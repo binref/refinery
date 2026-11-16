@@ -127,29 +127,7 @@ class TestAntiDebug(TestJsDeobfuscator):
         )
 
     def test_redos_guard_invoked_as_return_sequence_operand_is_removed_whole(self):
-        source = inspect.cleandoc(
-            """
-            var total = 0;
-            function add(n) {
-              var a = (function () {
-                var b = true;
-                return function (c, d) {
-                  var e = b ? function () {
-                    if (d) { var f = d.apply(c, arguments); return d = null, f; }
-                  } : function () {};
-                  return b = false, e;
-                };
-              }());
-              var g = a(this, function () {
-                return g.toString().length + 'x'.search('(((.+)+)+)+$');
-              });
-              return g(), total += n, total;
-            }
-            add(1);
-            add(2);
-            console.log(total);
-            """
-        )
+        source = A_REDOS_GUARD_EMISSION['the guard is invoked as a return sequence operand'].text
         self.assertEqual(
             inspect.cleandoc(
                 """
@@ -166,24 +144,7 @@ class TestAntiDebug(TestJsDeobfuscator):
         )
 
     def test_redos_guard_whose_result_is_read_is_preserved_whole(self):
-        source = inspect.cleandoc(
-            """
-            var a = (function () {
-              var b = true;
-              return function (c, d) {
-                var e = b ? function () {
-                  if (d) { var f = d.apply(c, arguments); return d = null, f; }
-                } : function () {};
-                return b = false, e;
-              };
-            }());
-            var g = a(this, function () {
-              return g.toString().length + 'x'.search('(((.+)+)+)+$');
-            });
-            var r = g();
-            console.log(typeof r);
-            """
-        )
+        source = A_REDOS_GUARD_EMISSION['the guard result is read'].text
         self.assertEqual(
             self._run_transformers(source),
             self._run_transformer(source, JsRemoveSelfDefending),

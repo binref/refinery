@@ -20,10 +20,13 @@ from refinery.lib.scripts.js.deobfuscation.restunpack import JsRestArrayUnpackin
 from refinery.lib.scripts.js.options import ExecutionModel
 
 
-class TestVariableDemasking(TestJsDeobfuscator):
+class _UnpackingTest(TestJsDeobfuscator):
 
     def _demask(self, source: str) -> str:
         return self._run_transformer(source, JsRestArrayUnpacking)
+
+
+class TestVariableDemasking(_UnpackingTest):
 
     def test_simple_two_params(self):
         self.assertEqual(
@@ -343,10 +346,7 @@ class TestVariableDemasking(TestJsDeobfuscator):
         self.assertEqual(source, self._demask(source))
 
 
-class TestStackKeysThatOnlyLookLikeIndices(TestJsDeobfuscator):
-
-    def _demask(self, source: str) -> str:
-        return self._run_transformer(source, JsRestArrayUnpacking)
+class TestStackKeysThatOnlyLookLikeIndices(_UnpackingTest):
 
     def test_an_arabic_indic_digit_names_a_property_and_not_a_parameter(self):
         self.assertEqual(
@@ -634,10 +634,7 @@ _A_REST_ARRAY_THE_PASS_UNPACKS: dict[str, tuple[str, str]] = {
 }
 
 
-class TestARestParameterTheArgumentsObjectWouldObserve(TestJsDeobfuscator):
-
-    def _demask(self, source: str) -> str:
-        return self._run_transformer(source, JsRestArrayUnpacking)
+class TestARestParameterTheArgumentsObjectWouldObserve(_UnpackingTest):
 
     def test_the_pass_keeps_the_names_inside_a_rest_pattern(self):
         rows = _A_REWRITE_THE_ARGUMENTS_OBJECT_WOULD_OBSERVE
@@ -661,10 +658,7 @@ class TestARestParameterTheArgumentsObjectWouldObserve(TestJsDeobfuscator):
         )
 
 
-class TestARestArrayThePassUnpacks(TestJsDeobfuscator):
-
-    def _demask(self, source: str) -> str:
-        return self._run_transformer(source, JsRestArrayUnpacking)
+class TestARestArrayThePassUnpacks(_UnpackingTest):
 
     def test_the_rest_parameter_becomes_the_named_list_the_row_records(self):
         rows = _A_REST_ARRAY_THE_PASS_UNPACKS
@@ -688,14 +682,11 @@ class TestARestArrayThePassUnpacks(TestJsDeobfuscator):
         )
 
 
-class TestABodyThatOpensWithADirective(TestJsDeobfuscator):
+class TestABodyThatOpensWithADirective(_UnpackingTest):
     """
     A body under a rest parameter may not open with `'use strict'`, so the program the pass is given
     is a `SyntaxError`, and only the unpacked function can tell Node which mode it runs in.
     """
-
-    def _demask(self, source: str) -> str:
-        return self._run_transformer(source, JsRestArrayUnpacking)
 
     A_BODY_DECLARING_STRICT_MODE = inspect.cleandoc("""
         var f = function (...s) { 'use strict'; s.length = 1; s.a = 1; leaked = s.a; return s[0] + s.a; };
@@ -826,10 +817,7 @@ _A_REST_ARRAY_NAMED_BEYOND_ITS_OWN_BODY = {
 
 
 @requires_node
-class TestARestArrayNamedBeyondItsOwnBody(TestJsDeobfuscator):
-
-    def _demask(self, source: str) -> str:
-        return self._run_transformer(source, JsRestArrayUnpacking)
+class TestARestArrayNamedBeyondItsOwnBody(_UnpackingTest):
 
     def test_node_prints_the_same_before_and_after_the_unpacking(self):
         rows = _A_REST_ARRAY_NAMED_BEYOND_ITS_OWN_BODY
@@ -859,10 +847,7 @@ _A_REST_ARRAY_AN_OBJECT_HOLDS = {
 }
 
 
-class TestARestArrayAnObjectHoldsIsNotTheRestParameter(TestJsDeobfuscator):
-
-    def _demask(self, source: str) -> str:
-        return self._run_transformer(source, JsRestArrayUnpacking)
+class TestARestArrayAnObjectHoldsIsNotTheRestParameter(_UnpackingTest):
 
     def test_a_truncation_written_on_an_object_holding_the_rest_array_is_left_alone(self):
         source = inspect.cleandoc(

@@ -19,6 +19,9 @@ from refinery.lib.tools import RecursionDepth
 
 class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
 
+    def _assert_declined(self, source: str):
+        self.assertEqual(self._run_transformers(source), self._run_transformer(source, JsStateMachineUnflattening))
+
     FIZZBUZZ_CFF = inspect.cleandoc(
         """
         function fizzbuzz(n) {
@@ -435,10 +438,7 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
     def test_generator_cff_machine_with_more_blocks_than_the_limit_is_declined(self):
         source = self.LOOPING_CFF
         with mock.patch.object(statemachine, '_MAX_BLOCKS', 3):
-            self.assertEqual(
-                self._run_transformers(source),
-                self._run_transformer(source, JsStateMachineUnflattening),
-            )
+            self._assert_declined(source)
         with mock.patch.object(statemachine, '_MAX_BLOCKS', 4):
             self.assertNotIn('function*', self._run_transformer(source, JsStateMachineUnflattening))
 
@@ -2315,10 +2315,7 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
 
     def test_generator_cff_state_read_by_the_field_of_a_class_is_declined(self):
         source = self.STATE_READ_BY_THE_FIELD_OF_A_CLASS_CFF
-        self.assertEqual(
-            self._run_transformers(source),
-            self._run_transformer(source, JsStateMachineUnflattening),
-        )
+        self._assert_declined(source)
 
     MAIN_RUN_WRITES_ITS_ARGUMENTS_CFF = inspect.cleandoc(
         """
@@ -2550,10 +2547,7 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
             self.FUNCTION_BETWEEN_GENERATOR_AND_CALL_CFF,
         ):
             with self.subTest(source):
-                self.assertEqual(
-                    self._run_transformers(source),
-                    self._run_transformer(source, JsStateMachineUnflattening),
-                )
+                self._assert_declined(source)
 
     MAIN_SLOT_NAMED_LIKE_A_WRAPPER_SLOT_CFF = inspect.cleandoc(
         """
@@ -3442,10 +3436,7 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
     def test_generator_cff_namespace_holding_more_than_data_is_declined(self):
         for source in (self.NAMESPACE_WITH_A_SETTER_CFF, self.NAMESPACE_WITH_A_PROTOTYPE_CFF):
             with self.subTest(source):
-                self.assertEqual(
-                    self._run_transformers(source),
-                    self._run_transformer(source, JsStateMachineUnflattening),
-                )
+                self._assert_declined(source)
 
     FALSE_BESIDE_A_ZERO_DISCRIMINANT_CFF = inspect.cleandoc(
         """
@@ -3855,10 +3846,7 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
             self.NEGATIVE_ZERO_STATE_CFF,
         ):
             with self.subTest(source):
-                self.assertEqual(
-                    self._run_transformers(source),
-                    self._run_transformer(source, JsStateMachineUnflattening),
-                )
+                self._assert_declined(source)
 
     ROUTING_OBJECT_NAME_A_REST_PARAMETER_REBINDS_CFF = inspect.cleandoc(
         """
@@ -4031,10 +4019,7 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
                 """
             )
             with self.subTest(name):
-                self.assertEqual(
-                    self._run_transformers(source),
-                    self._run_transformer(source, JsStateMachineUnflattening),
-                )
+                self._assert_declined(source)
 
     def test_generator_cff_recovery_declines_a_body_the_obfuscator_does_not_write(self):
         for source in (
@@ -4054,10 +4039,7 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
             self.VAR_DECLARED_IN_A_BODY_NO_RUN_REACHES_CFF,
         ):
             with self.subTest(source):
-                self.assertEqual(
-                    self._run_transformers(source),
-                    self._run_transformer(source, JsStateMachineUnflattening),
-                )
+                self._assert_declined(source)
 
     def test_generator_cff_bare_name_every_object_inherits_is_declined(self):
         for source in (
@@ -4065,10 +4047,7 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
             self.GLOBAL_CALLED_BY_A_NAME_THE_SCOPE_OBJECT_INHERITS_CFF,
         ):
             with self.subTest(source):
-                self.assertEqual(
-                    self._run_transformers(source),
-                    self._run_transformer(source, JsStateMachineUnflattening),
-                )
+                self._assert_declined(source)
 
     def test_generator_cff_last_body_needs_no_break(self):
         self.assertEqual(
@@ -4106,10 +4085,7 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
             }
             """
         )
-        self.assertEqual(
-            self._run_transformers(source),
-            self._run_transformer(source, JsStateMachineUnflattening),
-        )
+        self._assert_declined(source)
 
     def test_generator_cff_recovery_declines_what_its_new_home_would_change(self):
         for source in (
@@ -4129,10 +4105,7 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
             self.STRICT_BLOCK_FUNCTION_CFF,
         ):
             with self.subTest(source):
-                self.assertEqual(
-                    self._run_transformers(source),
-                    self._run_transformer(source, JsStateMachineUnflattening),
-                )
+                self._assert_declined(source)
 
     def test_generator_cff_wrapper_making_itself_again_is_declined_in_time(self):
         source = self.WRAPPER_MAKING_ITSELF_AGAIN_CFF
@@ -4701,10 +4674,7 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
 
     def test_generator_cff_machine_starting_at_its_end_state_is_left_as_it_is(self):
         source = self.ENTRY_STATE_AT_THE_END_CFF
-        self.assertEqual(
-            self._run_transformers(source),
-            self._run_transformer(source, JsStateMachineUnflattening),
-        )
+        self._assert_declined(source)
 
     def test_generator_cff_namespace_used_whole_keeps_its_routing_store(self):
         self.assertEqual(
@@ -6314,10 +6284,7 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
             self.LADDER_OF_FOUR_LEVELS_CFF,
         ):
             with self.subTest(source):
-                self.assertEqual(
-                    self._run_transformers(source),
-                    self._run_transformer(source, JsStateMachineUnflattening),
-                )
+                self._assert_declined(source)
 
     def test_generator_cff_recovered_code_holds_every_node_in_one_place(self):
         for source in (
@@ -6976,10 +6943,7 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
 
     def test_generator_cff_wrapper_made_in_a_block_placed_twice_is_declined(self):
         source = self.WRAPPER_MADE_IN_A_BLOCK_PLACED_TWICE_CFF
-        self.assertEqual(
-            self._run_transformers(source),
-            self._run_transformer(source, JsStateMachineUnflattening),
-        )
+        self._assert_declined(source)
 
     def test_generator_cff_return_in_a_loop_of_the_payload_is_recovered(self):
         self.assertEqual(
@@ -7101,10 +7065,7 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
             self.FLAGGED_RETURN_IN_A_WITH_OF_THE_PAYLOAD_CFF,
         ):
             with self.subTest(source):
-                self.assertEqual(
-                    self._run_transformers(source),
-                    self._run_transformer(source, JsStateMachineUnflattening),
-                )
+                self._assert_declined(source)
 
 
 #: The statements that run each generator fixture above and print what it did. A fixture that prints

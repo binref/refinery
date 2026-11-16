@@ -51,7 +51,7 @@ _STRING_ARRAY_REVEALS_A_GLOBAL_FINDER = (
 )
 
 
-class TestReflectionInlining(TestJsDeobfuscator):
+class _ReflectionTest(TestJsDeobfuscator):
 
     def _reflect(self, source: str) -> str:
         return self._run_transformer(source, JsReflectionInlining)
@@ -60,6 +60,9 @@ class TestReflectionInlining(TestJsDeobfuscator):
         return self._run_transformer(
             source, JsReflectionInlining, DeobfuscationOptions(execution=ExecutionModel.module)
         )
+
+
+class TestReflectionInlining(_ReflectionTest):
 
     def _reflect_in_a_browser(self, source: str) -> str:
         return self._run_transformer(
@@ -1812,10 +1815,7 @@ class TestWhichPayloadsTheEngineReads(TestJsDeobfuscator):
         self.assertEqual(self._refused(rows), {payload: False for payload in rows})
 
 
-class TestAPayloadTheLanguageRefusesIsNotInlined(TestJsDeobfuscator):
-
-    def _reflect(self, source: str) -> str:
-        return self._run_transformer(source, JsReflectionInlining)
+class TestAPayloadTheLanguageRefusesIsNotInlined(_ReflectionTest):
 
     def test_no_surface_inlines_a_payload_no_engine_reads(self):
         for surface, template in A_SURFACE_THAT_EVALUATES_A_STRING.items():
@@ -1885,10 +1885,7 @@ def _a_program_naming_what_one_payload_throws(template: str, payload: str) -> st
     )
 
 
-class TestAPayloadOnlyModuleCodeMayHoldIsNotInlined(TestJsDeobfuscator):
-
-    def _reflect(self, source: str) -> str:
-        return self._run_transformer(source, JsReflectionInlining)
+class TestAPayloadOnlyModuleCodeMayHoldIsNotInlined(_ReflectionTest):
 
     def test_no_surface_inlines_a_payload_only_module_code_may_hold(self):
         for surface, template in A_SURFACE_THAT_EVALUATES_A_STRING.items():
@@ -2049,10 +2046,7 @@ def _a_program_reporting_what_each_payload_did(template: str, payloads: list[str
     return '\n'.join([*attempts, "console.log('done');"]) + '\n'
 
 
-class TestAPayloadCutShortIsNotInlined(TestJsDeobfuscator):
-
-    def _reflect(self, source: str) -> str:
-        return self._run_transformer(source, JsReflectionInlining)
+class TestAPayloadCutShortIsNotInlined(_ReflectionTest):
 
     def test_no_surface_inlines_a_payload_cut_short(self):
         for surface, template in A_SURFACE_THAT_EVALUATES_A_STRING.items():
@@ -2367,10 +2361,7 @@ class TestAStatementSpliceMovesTheTreeVersion(TestBase):
         self.assertGreater(tree_version(script), before)
 
 
-class TestAPayloadIsWeighedAgainstTheContextOfItsSite(TestJsDeobfuscator):
-
-    def _reflect(self, source: str) -> str:
-        return self._run_transformer(source, JsReflectionInlining)
+class TestAPayloadIsWeighedAgainstTheContextOfItsSite(_ReflectionTest):
 
     def test_a_static_initializer_refuses_an_await_operator_payload(self):
         source = 'async function f() { class C { static p = eval("await 1;"); } }'
@@ -2539,10 +2530,7 @@ class TestAPayloadIsWeighedAgainstTheContextOfItsSite(TestJsDeobfuscator):
         self.assertEqual({source: self._reflect(source) for source in rows}, rows)
 
 
-class TestAFileSpellingModuleSyntaxIsAModuleDestination(TestJsDeobfuscator):
-
-    def _reflect(self, source: str) -> str:
-        return self._run_transformer(source, JsReflectionInlining)
+class TestAFileSpellingModuleSyntaxIsAModuleDestination(_ReflectionTest):
 
     def test_an_indirect_eval_binding_await_is_left_standing_beside_an_export(self):
         source = inspect.cleandoc("""
@@ -2611,19 +2599,11 @@ class TestAFileSpellingModuleSyntaxIsAModuleDestination(TestJsDeobfuscator):
         self.assertEqual(source, self._reflect(source))
 
 
-class TestAnHtmlCommentPayloadInlinesOnlyAtAScriptDestination(TestJsDeobfuscator):
+class TestAnHtmlCommentPayloadInlinesOnlyAtAScriptDestination(_ReflectionTest):
     """
     Script code reads `<!--`, and `-->` at the head of a line, as opening a comment; module code
     refuses both.
     """
-
-    def _reflect(self, source: str) -> str:
-        return self._run_transformer(source, JsReflectionInlining)
-
-    def _reflect_module(self, source: str) -> str:
-        return self._run_transformer(
-            source, JsReflectionInlining, DeobfuscationOptions(execution=ExecutionModel.module)
-        )
 
     def test_an_opener_payload_is_inlined_into_a_script(self):
         rows = {
@@ -2726,10 +2706,7 @@ class TestAnHtmlCommentPayloadInlinesOnlyAtAScriptDestination(TestJsDeobfuscator
         )
 
 
-class TestAPayloadIsScriptCodeWhereverItIsEvaluated(TestJsDeobfuscator):
-
-    def _reflect(self, source: str) -> str:
-        return self._run_transformer(source, JsReflectionInlining)
+class TestAPayloadIsScriptCodeWhereverItIsEvaluated(_ReflectionTest):
 
     def test_an_await_operator_payload_is_left_standing_in_an_async_body(self):
         source = inspect.cleandoc(
@@ -2899,10 +2876,7 @@ _A_GLOBAL_STORE_NO_STATIC_GATE_NAMES = [
 ]
 
 
-class TestAConstructionCallTheEvaluationRouteExecutes(TestJsDeobfuscator):
-
-    def _reflect(self, source: str) -> str:
-        return self._run_transformer(source, JsReflectionInlining)
+class TestAConstructionCallTheEvaluationRouteExecutes(_ReflectionTest):
 
     def test_every_write_form_a_constructed_body_stores_a_free_name_with_declines(self):
         rows = _EVERY_WRITE_FORM_A_CONSTRUCTED_BODY_CAN_STORE
@@ -3005,10 +2979,7 @@ class TestAConstructionCallTheEvaluationRouteExecutes(TestJsDeobfuscator):
         """), self._deobfuscate(source))
 
 
-class TestAnInvocationPassingArgumentsToAConstruction(TestJsDeobfuscator):
-
-    def _reflect(self, source: str) -> str:
-        return self._run_transformer(source, JsReflectionInlining)
+class TestAnInvocationPassingArgumentsToAConstruction(_ReflectionTest):
 
     def test_a_literal_argument_inlines(self):
         self.assertEqual(
@@ -3413,10 +3384,7 @@ class TestAPayloadReadingANameTheCommonJsWrapperBinds(TestJsDeobfuscator):
         )
 
 
-class TestAPackedTypeofThroughAGetterReturningAName(TestJsDeobfuscator):
-
-    def _reflect(self, source: str) -> str:
-        return self._run_transformer(source, JsReflectionInlining)
+class TestAPackedTypeofThroughAGetterReturningAName(_ReflectionTest):
 
     def test_typeof_of_a_key_whose_getter_returns_a_name_is_left_packed(self):
         rows = [
@@ -3540,10 +3508,7 @@ class TestAPackedCompoundWriteBecomesTheSameOperatorOnTheName(TestJsDeobfuscator
         )
 
 
-class TestAPackTheBareNamesDoNotReproduce(TestJsDeobfuscator):
-
-    def _reflect(self, source: str) -> str:
-        return self._run_transformer(source, JsReflectionInlining)
+class TestAPackTheBareNamesDoNotReproduce(_ReflectionTest):
 
     def test_a_pack_whose_parameter_text_is_no_single_name_stays_packed(self):
         rows = [

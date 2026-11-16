@@ -14,6 +14,18 @@ from refinery.lib.scripts.js.synth import JsSynthesizer
 from refinery.lib.scripts.pipeline import DeobfuscationTimeout
 
 
+AN_EMPTY_CLASS_GUARD = inspect.cleandoc(
+    """
+    class Sentinel {}
+    if ("randomJunk" in Sentinel) {
+      dead();
+    } else {
+      live();
+    }
+    """
+)
+
+
 class TestDeadCodeElimination(TestJsDeobfuscator):
 
     def test_dead_code_string_comparison(self):
@@ -56,16 +68,7 @@ class TestDeadCodeElimination(TestJsDeobfuscator):
         self.assertEqual(self._deobfuscate(source), 'live();')
 
     def test_in_empty_class_guard_folded(self):
-        source = inspect.cleandoc(
-            """
-            class Sentinel {}
-            if ("randomJunk" in Sentinel) {
-              dead();
-            } else {
-              live();
-            }
-            """
-        )
+        source = AN_EMPTY_CLASS_GUARD
         self.assertIn(
             self._deobfuscate(source),
             (
@@ -81,16 +84,7 @@ class TestDeadCodeElimination(TestJsDeobfuscator):
 
     @opportunity
     def test_an_empty_class_only_a_folded_guard_read_is_removed(self):
-        source = inspect.cleandoc(
-            """
-            class Sentinel {}
-            if ("randomJunk" in Sentinel) {
-              dead();
-            } else {
-              live();
-            }
-            """
-        )
+        source = AN_EMPTY_CLASS_GUARD
         self.assertEqual(self._deobfuscate(source), 'live();')
 
     def test_in_const_empty_object_guard_folded(self):
@@ -226,6 +220,60 @@ class TestConstantPoolIntegration(TestJsDeobfuscator):
         ))
 
 
+A_FREE_VARIABLE_A_CALL_MODIFIES = inspect.cleandoc(
+    """
+    function modifyGlobal() {
+      x = 9;
+    }
+    var x = 12;
+    modifyGlobal();
+    console.log(x);
+    """
+)
+
+A_LOCAL_COPY_OF_A_GLOBAL_A_CALL_MODIFIES = inspect.cleandoc(
+    """
+    function f() {
+      x = 9;
+    }
+    var a = 1;
+    var x = a;
+    f();
+    console.log(x);
+    """
+)
+
+A_READ_OF_A_LEXICAL_BINDING_IN_ITS_DEAD_ZONE = inspect.cleandoc(
+    """
+    (function () {
+        var r = x;
+        let x;
+        return r;
+    })();
+    """
+)
+
+A_TYPEOF_OF_A_LEXICAL_BINDING_IN_ITS_DEAD_ZONE = inspect.cleandoc(
+    """
+    (function () {
+        var r = typeof x;
+        let x;
+        return r;
+    })();
+    """
+)
+
+AN_OBJECT_READING_A_LEXICAL_BINDING_IN_ITS_DEAD_ZONE = inspect.cleandoc(
+    """
+    (function () {
+        var o = { p: x };
+        let x;
+        return o.p;
+    })();
+    """
+)
+
+
 class TestRegressionBugs(TestJsDeobfuscator):
 
     def test_dispatcher_sparse_payload_preserves_arity(self):
@@ -291,16 +339,7 @@ class TestRegressionBugs(TestJsDeobfuscator):
         )
 
     def test_free_variable_not_inlined_past_modifying_call(self):
-        source = inspect.cleandoc(
-            """
-            function modifyGlobal() {
-              x = 9;
-            }
-            var x = 12;
-            modifyGlobal();
-            console.log(x);
-            """
-        )
+        source = A_FREE_VARIABLE_A_CALL_MODIFIES
         self.assertIn(
             self._deobfuscate_iterative(source),
             (
@@ -317,16 +356,7 @@ class TestRegressionBugs(TestJsDeobfuscator):
 
     @opportunity
     def test_a_global_a_call_overwrites_is_read_as_the_value_the_call_stored(self):
-        source = inspect.cleandoc(
-            """
-            function modifyGlobal() {
-              x = 9;
-            }
-            var x = 12;
-            modifyGlobal();
-            console.log(x);
-            """
-        )
+        source = A_FREE_VARIABLE_A_CALL_MODIFIES
         self.assertEqual('console.log(9);', self._deobfuscate_iterative(source))
 
     def test_free_variable_is_inlined_past_harmless_call(self):
@@ -351,17 +381,7 @@ class TestRegressionBugs(TestJsDeobfuscator):
             )))
 
     def test_local_variable_not_inlined_past_modifying_call(self):
-        source = inspect.cleandoc(
-            """
-            function f() {
-              x = 9;
-            }
-            var a = 1;
-            var x = a;
-            f();
-            console.log(x);
-            """
-        )
+        source = A_LOCAL_COPY_OF_A_GLOBAL_A_CALL_MODIFIES
         self.assertIn(
             self._deobfuscate(source),
             (
@@ -378,29 +398,11 @@ class TestRegressionBugs(TestJsDeobfuscator):
 
     @opportunity
     def test_a_copied_global_a_call_overwrites_is_read_as_the_value_the_call_stored(self):
-        source = inspect.cleandoc(
-            """
-            function f() {
-              x = 9;
-            }
-            var a = 1;
-            var x = a;
-            f();
-            console.log(x);
-            """
-        )
+        source = A_LOCAL_COPY_OF_A_GLOBAL_A_CALL_MODIFIES
         self.assertEqual('console.log(9);', self._deobfuscate(source))
 
     def test_read_of_lexical_in_dead_zone_is_not_relocated(self):
-        source = inspect.cleandoc(
-            """
-            (function () {
-                var r = x;
-                let x;
-                return r;
-            })();
-            """
-        )
+        source = A_READ_OF_A_LEXICAL_BINDING_IN_ITS_DEAD_ZONE
         self.assertIn(
             self._deobfuscate(source),
             (
@@ -425,15 +427,7 @@ class TestRegressionBugs(TestJsDeobfuscator):
 
     @opportunity
     def test_a_dead_zone_read_whose_binding_nothing_reads_is_kept_as_a_bare_read(self):
-        source = inspect.cleandoc(
-            """
-            (function () {
-                var r = x;
-                let x;
-                return r;
-            })();
-            """
-        )
+        source = A_READ_OF_A_LEXICAL_BINDING_IN_ITS_DEAD_ZONE
         self.assertEqual(
             inspect.cleandoc(
                 """
@@ -447,15 +441,7 @@ class TestRegressionBugs(TestJsDeobfuscator):
         )
 
     def test_typeof_of_lexical_in_dead_zone_is_not_folded(self):
-        source = inspect.cleandoc(
-            """
-            (function () {
-                var r = typeof x;
-                let x;
-                return r;
-            })();
-            """
-        )
+        source = A_TYPEOF_OF_A_LEXICAL_BINDING_IN_ITS_DEAD_ZONE
         self.assertIn(
             self._deobfuscate(source),
             (
@@ -488,15 +474,7 @@ class TestRegressionBugs(TestJsDeobfuscator):
 
     @opportunity
     def test_a_dead_zone_typeof_whose_binding_nothing_reads_is_kept_without_the_binding(self):
-        source = inspect.cleandoc(
-            """
-            (function () {
-                var r = typeof x;
-                let x;
-                return r;
-            })();
-            """
-        )
+        source = A_TYPEOF_OF_A_LEXICAL_BINDING_IN_ITS_DEAD_ZONE
         self.assertIn(
             self._deobfuscate(source),
             (
@@ -543,15 +521,7 @@ class TestRegressionBugs(TestJsDeobfuscator):
         self.assertEqual('', self._deobfuscate(source))
 
     def test_object_property_reading_lexical_in_dead_zone_is_not_folded(self):
-        source = inspect.cleandoc(
-            """
-            (function () {
-                var o = { p: x };
-                let x;
-                return o.p;
-            })();
-            """
-        )
+        source = AN_OBJECT_READING_A_LEXICAL_BINDING_IN_ITS_DEAD_ZONE
         self.assertIn(
             self._deobfuscate(source),
             (
@@ -577,15 +547,7 @@ class TestRegressionBugs(TestJsDeobfuscator):
 
     @opportunity
     def test_a_dead_zone_read_building_an_object_nothing_reads_is_kept_as_a_bare_read(self):
-        source = inspect.cleandoc(
-            """
-            (function () {
-                var o = { p: x };
-                let x;
-                return o.p;
-            })();
-            """
-        )
+        source = AN_OBJECT_READING_A_LEXICAL_BINDING_IN_ITS_DEAD_ZONE
         self.assertEqual(
             inspect.cleandoc(
                 """

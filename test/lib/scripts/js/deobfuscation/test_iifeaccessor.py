@@ -11,10 +11,13 @@ from test.lib.scripts.js.printing import printed
 from refinery.lib.scripts.js.deobfuscation.iifeaccessor import JsIIFEAccessorPromoter
 
 
-class TestIIFEAccessorPromoter(TestJsDeobfuscator):
+class _PromotionTest(TestJsDeobfuscator):
 
     def _promote(self, source: str) -> str:
         return self._run_transformer(source, JsIIFEAccessorPromoter)
+
+
+class TestIIFEAccessorPromoter(_PromotionTest):
 
     def test_does_not_promote_when_an_inner_list_is_handed_out(self):
         source = inspect.cleandoc(
@@ -325,10 +328,7 @@ _AN_ACCESSOR_RETURNING_A_FUNCTION_OF_EACH_KIND: dict[str, tuple[str, str]] = {
 }
 
 
-class TestAPromotedAccessorIsTheKindOfFunctionItReturned(TestJsDeobfuscator):
-
-    def _promote(self, source: str) -> str:
-        return self._run_transformer(source, JsIIFEAccessorPromoter)
+class TestAPromotedAccessorIsTheKindOfFunctionItReturned(_PromotionTest):
 
     def test_the_declaration_is_written_the_way_the_row_records(self):
         rows = _AN_ACCESSOR_RETURNING_A_FUNCTION_OF_EACH_KIND
@@ -422,10 +422,7 @@ _AN_ACCESSOR_A_PROMOTION_REWRITES: dict[str, tuple[str, str]] = {
 }
 
 
-class TestWhatTheKindOfTheIIFEAndAnArrowsArgumentsCostThePromotion(TestJsDeobfuscator):
-
-    def _promote(self, source: str) -> str:
-        return self._run_transformer(source, JsIIFEAccessorPromoter)
+class TestWhatTheKindOfTheIIFEAndAnArrowsArgumentsCostThePromotion(_PromotionTest):
 
     def test_the_promotion_leaves_each_of_those_accessors_as_it_found_it(self):
         rows = _AN_ACCESSOR_A_PROMOTION_MUST_LEAVE_ALONE
@@ -496,10 +493,7 @@ _AN_ACCESSOR_AN_IIFE_BUILDS_IN_A_BLOCK: dict[str, str] = {
 }
 
 
-class TestAnAccessorAnIIFEBuildsInABlockIsNotPromoted(TestJsDeobfuscator):
-
-    def _promote(self, source: str) -> str:
-        return self._run_transformer(source, JsIIFEAccessorPromoter)
+class TestAnAccessorAnIIFEBuildsInABlockIsNotPromoted(_PromotionTest):
 
     def test_the_promotion_leaves_each_accessor_in_a_block_as_it_found_it(self):
         rows = _AN_ACCESSOR_AN_IIFE_BUILDS_IN_A_BLOCK
@@ -627,10 +621,7 @@ _AN_ACCESSOR_THAT_ONLY_READS_WHAT_IT_CLOSES_OVER: dict[str, tuple[str, str]] = {
 }
 
 
-class TestAnAccessorWhoseClosedOverValueOutlivesACallIsNotPromoted(TestJsDeobfuscator):
-
-    def _promote(self, source: str) -> str:
-        return self._run_transformer(source, JsIIFEAccessorPromoter)
+class TestAnAccessorWhoseClosedOverValueOutlivesACallIsNotPromoted(_PromotionTest):
 
     def test_the_promotion_leaves_each_of_those_accessors_as_it_found_it(self):
         rows = _AN_ACCESSOR_WHOSE_CLOSED_OVER_VALUE_OUTLIVES_A_CALL
