@@ -22,11 +22,10 @@ from test.lib.scripts.js.ledger import (
 )
 from test.lib.scripts.js.node.oracle import behavior, host_behavior, requires_node
 from test.lib.scripts.js.printing import printed
-from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.run import deobfuscate_source, folded
 from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.options import ExecutionModel
-from refinery.units.scripting.djs import djs
 
 A_CALL_THE_TABLE_IS_IN_PLACE_FOR = {
     a_program("""
@@ -524,7 +523,7 @@ class TestATableReadThroughAnAccessorStillPrintsTheSame(TestBase):
             {
                 source: (
                     host_behavior(source),
-                    host_behavior(source.encode('utf8') | djs | str),
+                    host_behavior(folded(source, strict=False)),
                 )
                 for source in rows
             },
@@ -1375,14 +1374,6 @@ FOLDED_FROM_A_TABLE_A_METHOD_CHAIN_BUILDS: dict[str, str] = {
 }
 
 
-def deobfuscated_by_the_unit(source: str) -> str:
-    """
-    What the unit writes for *source* as a CommonJS file for Node, without `-s`, so that it trusts
-    the code `eval` and `Function` run.
-    """
-    return source.encode('utf8') | djs.assemble('-c', '-e', 'node') | str
-
-
 @requires_node
 class TestATableAMethodChainBuildsStillPrintsTheSame(TestBase):
 
@@ -1399,7 +1390,7 @@ class TestATableAMethodChainBuildsStillPrintsTheSame(TestBase):
     def test_each_table_read_after_an_unknown_call_still_prints_it_where_the_unit_trusts_eval(self):
         for label, row in A_TABLE_READ_AFTER_AN_UNKNOWN_CALL.items():
             with self.subTest(label=label):
-                self.assertEqual(behavior(deobfuscated_by_the_unit(row.text)), row.prints)
+                self.assertEqual(behavior(folded(row.text, strict=False, commonjs=True, environment='node')), row.prints)
 
 
 class TestATableAMethodChainBuildsIsFolded(TestBase):

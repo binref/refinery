@@ -17,8 +17,6 @@ from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import folded
 
-from refinery.units.scripting.djs import djs
-
 
 class _Row(NamedTuple):
     """
@@ -38,10 +36,6 @@ def _standing(body: str) -> str:
     return F'function f() {{\n  {body}\n}}\nvar x = f();\nconsole.log(x);'
 
 
-def _deobfuscated(source: str) -> str:
-    return source.encode('utf8') | djs | str
-
-
 def _printed(rows: dict[str, _Row]) -> dict[str, tuple[str, str | None]]:
     return {source: (row.printed, None) for source, row in rows.items()}
 
@@ -49,8 +43,8 @@ def _printed(rows: dict[str, _Row]) -> dict[str, tuple[str, str | None]]:
 def _assert_both_ways(testcase: unittest.TestCase, rows: dict[str, _Row]) -> None:
     testcase.assertEqual({source: behavior(source) for source in rows}, _printed(rows))
     testcase.assertEqual(
-        {source: behavior(_deobfuscated(source)) for source in rows}, _printed(rows))
-    written = {source: _deobfuscated(source) for source in rows}
+        {source: behavior(folded(source, strict=False)) for source in rows}, _printed(rows))
+    written = {source: folded(source, strict=False) for source in rows}
     testcase.assertEqual(
         {source: text for source, text in written.items() if text not in rows[source].texts},
         {},
@@ -307,7 +301,7 @@ class TestAnOwnConversionFoldsToWhatItAnswers(unittest.TestCase):
     def test_each_row_folds_to_the_value_its_conversion_answers(self):
         rows = _AN_OWN_CONVERSION_ANSWERS | _A_PRIMITIVE_FIRST_OBJECT_SECOND
         self.assertEqual(
-            {source: _deobfuscated(source) for source in rows},
+            {source: folded(source, strict=False) for source in rows},
             {source: row.answer for source, row in rows.items()},
         )
 

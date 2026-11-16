@@ -11,20 +11,16 @@ from datetime import date, datetime, timezone
 from test import TestBase, opportunity
 from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
 from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import deobfuscate_source
 
 from refinery.lib.scripts.js.analysis.environment import ASSUMED_CLOCK, ClockWindow
-from refinery.lib.scripts.js.deobfuscation import deobfuscate
 from refinery.lib.scripts.js.options import ExecutionModel
-from refinery.lib.scripts.js.parser import JsParser
-from refinery.lib.scripts.js.synth import JsSynthesizer
 
 _COMPARISONS = ('<', '<=', '>', '>=', '==', '===', '!=', '!==')
 
 
 def _deobfuscated(source: str, clock: ClockWindow | None = ASSUMED_CLOCK) -> str:
-    ast = JsParser(source).parse()
-    deobfuscate(ast, execution=ExecutionModel.module, clock=clock)
-    return JsSynthesizer().convert(ast)
+    return deobfuscate_source(source, execution=ExecutionModel.module, clock=clock)
 
 
 class TestTheWindowDecidesOnlyATimeOutsideIt(TestBase):

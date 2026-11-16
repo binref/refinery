@@ -6,21 +6,12 @@ from __future__ import annotations
 from test import TestBase, opportunity
 from test.lib.scripts.js.ledger import Program, Reading, prints
 from test.lib.scripts.js.node.oracle import behavior, requires_node
-from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.run import deobfuscate_source, folded
 from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.deobfuscation.flatfunctions import JsFunctionUnflattening
 from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
-from refinery.units.scripting.djs import djs
-
-
-def deobfuscated_by_the_unit(source: str) -> str:
-    """
-    The text `refinery.djs` writes for *source* as a CommonJS file for Node; without `-s`, the unit
-    trusts the code a direct `eval` runs.
-    """
-    return source.encode('utf8') | djs.assemble('-c', '-e', 'node') | str
 
 
 DEFAULTED_PARAMETERS: dict[str, Program] = {
@@ -493,10 +484,10 @@ class TestAFunctionMadeFromAStringStillPrintsWhatItPrints(TestBase):
                 if label in HOLDS_AN_EVAL_THE_TRUSTING_MODEL_MAY_ASSUME_INERT:
                     continue
                 with self.subTest(label=label):
-                    self.assertEqual(behavior(deobfuscated_by_the_unit(row.text)), row.prints)
+                    self.assertEqual(behavior(folded(row.text, strict=False, commonjs=True, environment='node')), row.prints)
 
     def test_all_three_together_still_print_it_where_the_unit_trusts_eval(self):
-        self.assertEqual(behavior(deobfuscated_by_the_unit(ALL_THREE)), prints('5'))
+        self.assertEqual(behavior(folded(ALL_THREE, strict=False, commonjs=True, environment='node')), prints('5'))
 
 
 class TestAFunctionMadeFromAStringIsWrittenOut(TestBase):
@@ -529,8 +520,11 @@ class TestAFunctionMadeFromAStringIsWrittenOut(TestBase):
 
     def test_each_text_declaring_and_answering_a_function_becomes_that_function(self):
         self.assertEqual(
-            deobfuscated_by_the_unit(
+            folded(
                 CALLS_RUNNING_THEIR_ARGUMENT['a function the text declares and answers'].text,
+                strict=False,
+                commonjs=True,
+                environment='node',
             ),
             a_program("""
                 var A = [function E() {
@@ -543,7 +537,7 @@ class TestAFunctionMadeFromAStringIsWrittenOut(TestBase):
 
     def test_a_strict_text_becomes_a_strict_function(self):
         self.assertEqual(
-            deobfuscated_by_the_unit(CALLS_RUNNING_THEIR_ARGUMENT['a strict text'].text),
+            folded(CALLS_RUNNING_THEIR_ARGUMENT['a strict text'].text, strict=False, commonjs=True, environment='node'),
             a_program("""
                 var S = function E() {
                   "use strict";
@@ -565,7 +559,7 @@ class TestAFunctionMadeFromAStringIsWrittenOut(TestBase):
             'a function replaced before the call',
         ):
             with self.subTest(label=label):
-                self.assertNotIn('eval(', deobfuscated_by_the_unit(CALLS_RUNNING_THEIR_ARGUMENT[label].text))
+                self.assertNotIn('eval(', folded(CALLS_RUNNING_THEIR_ARGUMENT[label].text, strict=False, commonjs=True, environment='node'))
 
     def test_a_forwarder_of_the_arguments_takes_the_function_back(self):
         self.assertEqual(
@@ -640,7 +634,7 @@ class TestAFunctionMadeFromAStringIsWrittenOut(TestBase):
 
     def test_all_three_together_leave_the_program(self):
         self.assertEqual(
-            deobfuscated_by_the_unit(ALL_THREE),
+            folded(ALL_THREE, strict=False, commonjs=True, environment='node'),
             a_program("""
                 class C {
                   m() {

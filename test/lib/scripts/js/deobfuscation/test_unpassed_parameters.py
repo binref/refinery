@@ -11,12 +11,9 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.deobfuscation.test_a_table_read_through_an_accessor import (
-    deobfuscated_by_the_unit,
-)
 from test.lib.scripts.js.ledger import Program, Reading, prints
 from test.lib.scripts.js.node.oracle import behavior, requires_node
-from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.run import deobfuscate_for_node, deobfuscate_source, folded
 from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
@@ -29,10 +26,6 @@ from refinery.lib.scripts.js.model import (
 )
 from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
-
-
-def deobfuscated(source: str) -> str:
-    return deobfuscate_source(source, execution=ExecutionModel.commonjs, environment=HostEnvironment.node)
 
 
 A_PROGRAM_CALLING_OR_READING_A_PROPERTY_OF_FUNCTION = (
@@ -953,12 +946,12 @@ class TestAParameterNoCallPassesIsADeclarationAgain(TestBase):
 
     def test_each_function_restored_reads_as_pinned(self):
         self.assertEqual(
-            {label: deobfuscated(UNPASSED[label].text) for label in RESTORED},
+            {label: deobfuscate_for_node(UNPASSED[label].text) for label in RESTORED},
             RESTORED,
         )
 
     def test_a_check_standing_before_the_store_is_no_read_of_the_parameter(self):
-        text = deobfuscated(UNPASSED['a check standing before the store'].text)
+        text = deobfuscate_for_node(UNPASSED['a check standing before the store'].text)
         self.assertIn('function f(a) {', text)
         self.assertIn('function p(x) {', text)
 
@@ -1345,7 +1338,7 @@ class TestAFunctionCalledThroughATableOrCallBehavesAsItDid(TestBase):
     def test_each_program_still_prints_it_after_the_unit_trusting_what_eval_runs(self):
         for label, row in THROUGH_A_TABLE.items():
             with self.subTest(label=label):
-                self.assertEqual(behavior(deobfuscated_by_the_unit(row.text)), row.prints)
+                self.assertEqual(behavior(folded(row.text, strict=False, commonjs=True, environment='node')), row.prints)
 
 
 class TestAFunctionEveryCallOfWhichATableOrCallShowsDeclaresWhatWasMoved(TestBase):
@@ -1357,7 +1350,7 @@ class TestAFunctionEveryCallOfWhichATableOrCallShowsDeclaresWhatWasMoved(TestBas
             'a table a parameter holds',
         ):
             with self.subTest(label=label):
-                text = deobfuscated(THROUGH_A_TABLE[label].text)
+                text = deobfuscate_for_node(THROUGH_A_TABLE[label].text)
                 self.assertIn('run: function() {', text)
                 self.assertNotIn('if (!p)', text)
 
@@ -1367,7 +1360,7 @@ class TestAFunctionEveryCallOfWhichATableOrCallShowsDeclaresWhatWasMoved(TestBas
             ('a function run where it is written through call', 'function(a) {'),
         ):
             with self.subTest(label=label):
-                text = deobfuscated(THROUGH_A_TABLE[label].text)
+                text = deobfuscate_for_node(THROUGH_A_TABLE[label].text)
                 self.assertIn(head, text)
                 self.assertIn('function p() {', text)
 

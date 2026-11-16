@@ -9,9 +9,9 @@ import contextlib
 from test import TestBase
 from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.run import folded
 
 from refinery.lib.scripts.modelcache import ModelCacheBase
-from refinery.units.scripting.djs import djs
 
 _A_KEY_A_FOLD_SPELLS: dict[str, tuple[str, str | None]] = {
     "var w = (function () { return this; })(); w[1 ? 'eval' : 'x']('g()'); var o = {}; o.x = 1;"
@@ -47,19 +47,11 @@ def _holding_nothing(self):
     yield self
 
 
-def _deobfuscated(source: str, strict: bool) -> str:
-    return source.encode('utf8') | djs(strict=strict) | str
-
-
-def _deobfuscated_as_a_commonjs_file(source: str, strict: bool) -> str:
-    return source.encode('utf8') | djs(strict=strict, commonjs=True) | str
-
-
 def _deobfuscated_rebuilding_the_models(source: str, strict: bool) -> str:
     pinned = ModelCacheBase.pinned
     ModelCacheBase.pinned = _holding_nothing  # type: ignore
     try:
-        return _deobfuscated(source, strict)
+        return folded(source, strict=strict)
     finally:
         ModelCacheBase.pinned = pinned  # type: ignore
 
@@ -71,7 +63,7 @@ class TestAKeyAFoldSpellsRenewsTheModels(TestBase):
             for strict in _EVERY_MODEL:
                 with self.subTest(source=source, strict=strict):
                     self.assertEqual(
-                        _deobfuscated(source, strict),
+                        folded(source, strict=strict),
                         _deobfuscated_rebuilding_the_models(source, strict),
                     )
 
@@ -86,7 +78,7 @@ class TestAKeyAFoldSpellsRenewsTheModels(TestBase):
         for source, does in _A_KEY_A_FOLD_SPELLS.items():
             for strict in _EVERY_MODEL:
                 with self.subTest(source=source, strict=strict):
-                    self.assertEqual(behavior(_deobfuscated_as_a_commonjs_file(source, strict)), does)
+                    self.assertEqual(behavior(folded(source, strict=strict, commonjs=True)), does)
 
 
 @requires_node

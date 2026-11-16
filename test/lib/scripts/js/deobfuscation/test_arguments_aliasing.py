@@ -9,12 +9,7 @@ import inspect
 
 from test import TestBase, opportunity
 from test.lib.scripts.js.node.oracle import behavior, requires_node
-
-from refinery.units.scripting.djs import djs
-
-
-def _deobfuscated(source: str, *, module: bool = False) -> str:
-    return source.encode('utf8') | djs(module=module, strict=True) | str
+from test.lib.scripts.js.run import folded
 
 
 def _printed(rows: dict[str, str]) -> dict[str, tuple[str, str | None]]:
@@ -26,7 +21,7 @@ def _said_by_node(rows: dict[str, str]) -> dict[str, tuple[str, str | None]]:
 
 
 def _said_after_deobfuscation(rows: dict[str, str]) -> dict[str, tuple[str, str | None]]:
-    return {source: behavior(_deobfuscated(source)) for source in rows}
+    return {source: behavior(folded(source)) for source in rows}
 
 
 #: A body the `Function` constructor compiles is sloppy unless it declares otherwise itself, even
@@ -414,7 +409,7 @@ class TestAModuleIsStrictCode(TestBase):
         rows = _A_MODULE_IS_STRICT_WITH_NOTHING_SAYING_SO
         self.assertEqual(
             {
-                source: behavior(_deobfuscated(source, module=True), module=True)
+                source: behavior(folded(source, module=True), module=True)
                 for source in rows
             },
             _printed(rows),
@@ -445,7 +440,7 @@ class TestAKeyHostileToAnIntegerConversionIsStillRead(TestBase):
 
     def test_a_numeric_key_denoting_an_infinity_is_left_as_written_or_folded(self):
         self.assertIn(
-            _deobfuscated(_keyed('arguments[1e400] = 9')),
+            folded(_keyed('arguments[1e400] = 9')),
             (
                 inspect.cleandoc(
                     """
@@ -462,7 +457,7 @@ class TestAKeyHostileToAnIntegerConversionIsStillRead(TestBase):
 
     def test_a_string_key_spelled_with_a_digit_outside_ascii_is_left_as_written_or_folded(self):
         self.assertIn(
-            _deobfuscated(_keyed("arguments['١'] = 9")),
+            folded(_keyed("arguments['١'] = 9")),
             (
                 inspect.cleandoc(
                     """
@@ -479,7 +474,7 @@ class TestAKeyHostileToAnIntegerConversionIsStillRead(TestBase):
 
     def test_a_string_key_spelled_with_a_superscript_digit_is_left_as_written_or_folded(self):
         self.assertIn(
-            _deobfuscated(_keyed("arguments['²'] = 9")),
+            folded(_keyed("arguments['²'] = 9")),
             (
                 inspect.cleandoc(
                     """
@@ -498,7 +493,7 @@ class TestAKeyHostileToAnIntegerConversionIsStillRead(TestBase):
     def test_a_call_writing_through_a_key_hostile_to_an_integer_conversion_folds_to_its_value(self):
         for statement in ('arguments[1e400] = 9', "arguments['١'] = 9", "arguments['²'] = 9"):
             with self.subTest(statement=statement):
-                self.assertEqual("console.log('1:2:3');", _deobfuscated(_keyed(statement)))
+                self.assertEqual("console.log('1:2:3');", folded(_keyed(statement)))
 
 
 @requires_node
@@ -557,33 +552,33 @@ class TestTheAliasingIsHonouredWithoutForfeitingTheSimplification(TestBase):
 
     def test_a_write_the_aliasing_does_not_reach_is_removed(self):
         rows = _AN_ALIASING_NOTHING_OBSERVES
-        self.assertEqual({source: _deobfuscated(source) for source in rows}, rows)
+        self.assertEqual({source: folded(source) for source in rows}, rows)
 
     def test_a_write_the_aliasing_does_not_reach_is_removed_from_a_call_left_standing_or_folded(self):
         rows = _AN_ALIASING_NOTHING_OBSERVES_IN_A_CALL_THAT_MAY_STAND
-        for source, (standing, folded) in rows.items():
+        for source, (standing, folded_text) in rows.items():
             with self.subTest(source=source):
-                self.assertIn(_deobfuscated(source), (standing, folded))
+                self.assertIn(folded(source), (standing, folded_text))
 
     @opportunity
     def test_a_call_whose_write_the_aliasing_does_not_reach_folds_to_its_value(self):
         rows = _AN_ALIASING_NOTHING_OBSERVES_IN_A_CALL_THAT_MAY_STAND
         self.assertEqual(
-            {source: _deobfuscated(source) for source in rows},
-            {source: folded for source, (_, folded) in rows.items()},
+            {source: folded(source) for source in rows},
+            {source: folded_text for source, (_, folded_text) in rows.items()},
         )
 
     def test_a_call_whose_write_the_aliasing_reaches_is_left_as_written_or_folded(self):
-        for source, (written, folded) in _AN_ALIASING_THAT_IS_OBSERVED.items():
+        for source, (written, folded_text) in _AN_ALIASING_THAT_IS_OBSERVED.items():
             with self.subTest(source=source):
-                self.assertIn(_deobfuscated(source), (written, folded))
+                self.assertIn(folded(source), (written, folded_text))
 
     @opportunity
     def test_a_call_whose_write_the_aliasing_reaches_folds_to_the_value_read_back(self):
         rows = _AN_ALIASING_THAT_IS_OBSERVED
         self.assertEqual(
-            {source: _deobfuscated(source) for source in rows},
-            {source: folded for source, (_, folded) in rows.items()},
+            {source: folded(source) for source in rows},
+            {source: folded_text for source, (_, folded_text) in rows.items()},
         )
 
 
@@ -858,16 +853,16 @@ _A_STORE_NO_MENTION_OF_THE_OBJECT_KEEPS_ALIVE: dict[str, tuple[str, str]] = {
 class TestAStoreNoMentionOfTheObjectKeepsAlive(TestBase):
 
     def test_the_store_is_removed_and_the_calls_left_standing_or_folded(self):
-        for source, (standing, folded) in _A_STORE_NO_MENTION_OF_THE_OBJECT_KEEPS_ALIVE.items():
+        for source, (standing, folded_text) in _A_STORE_NO_MENTION_OF_THE_OBJECT_KEEPS_ALIVE.items():
             with self.subTest(source=source):
-                self.assertIn(_deobfuscated(source), (standing, folded))
+                self.assertIn(folded(source), (standing, folded_text))
 
     @opportunity
     def test_the_calls_fold_to_what_they_print(self):
         rows = _A_STORE_NO_MENTION_OF_THE_OBJECT_KEEPS_ALIVE
         self.assertEqual(
-            {source: _deobfuscated(source) for source in rows},
-            {source: folded for source, (_, folded) in rows.items()},
+            {source: folded(source) for source in rows},
+            {source: folded_text for source, (_, folded_text) in rows.items()},
         )
 
 
@@ -1039,21 +1034,21 @@ class TestAUseThatCanTouchNoParameter(TestBase):
 class TestTheSimplificationAHarmlessUseDoesNotForfeit(TestBase):
 
     def test_the_store_is_removed_and_the_use_kept_or_the_call_folded(self):
-        for source, (kept, folded) in _THE_STORE_SUCH_A_USE_RELEASES.items():
+        for source, (kept, folded_text) in _THE_STORE_SUCH_A_USE_RELEASES.items():
             with self.subTest(source=source):
-                self.assertIn(_deobfuscated(source), (kept, folded))
+                self.assertIn(folded(source), (kept, folded_text))
 
     @opportunity
     def test_the_call_beside_a_harmless_use_folds_to_what_it_prints(self):
         rows = _THE_STORE_SUCH_A_USE_RELEASES
         self.assertEqual(
-            {source: _deobfuscated(source) for source in rows},
-            {source: folded for source, (_, folded) in rows.items()},
+            {source: folded(source) for source in rows},
+            {source: folded_text for source, (_, folded_text) in rows.items()},
         )
 
     def test_the_call_is_folded_to_its_value(self):
         rows = _A_CALL_FOLDED_PAST_A_USE_THAT_TOUCHES_NOTHING
-        self.assertEqual({source: _deobfuscated(source) for source in rows}, rows)
+        self.assertEqual({source: folded(source) for source in rows}, rows)
 
 
 @requires_node

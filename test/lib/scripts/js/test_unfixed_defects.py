@@ -25,10 +25,7 @@ import inspect
 
 from test import TestBase, backlog, opportunity, todo, wontfix
 from test.lib.scripts.js.deobfuscation import test_the_file_kind as the_file_kind
-from test.lib.scripts.js.deobfuscation.test_a_table_read_through_an_accessor import (
-    deobfuscated_by_the_unit,
-    with_words,
-)
+from test.lib.scripts.js.deobfuscation.test_a_table_read_through_an_accessor import with_words
 from test.lib.scripts.js.deobfuscation.test_array_length_reads import (
     A_COUNT_THE_FOLD_DOES_NOT_REACH,
 )
@@ -102,7 +99,6 @@ from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.model import static_string
 from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
-from refinery.units.scripting.djs import djs
 
 
 @requires_node
@@ -465,7 +461,7 @@ class TestAGlobalObjectReturnedAsAFunctionsThisKeepsTheWritesReadThroughIt(TestB
             "var k = 5; var g = new Function('a', 'var G = Function(\"return this\")(); return a + G.k');"
             " console.log(g(1));"
         )
-        self.assertEqual(host_behavior(source.encode('utf8') | djs() | str), host_behavior(source))
+        self.assertEqual(host_behavior(folded(source, strict=False)), host_behavior(source))
 
     @todo
     @requires_node
@@ -493,7 +489,7 @@ class TestAGlobalObjectReturnedAsAFunctionsThisKeepsTheWritesReadThroughIt(TestB
         }
         self.assertEqual(
             {
-                (label, strict): host_behavior(source.encode('utf8') | djs(strict=strict) | str)
+                (label, strict): host_behavior(folded(source, strict=strict))
                 for label, source in rows.items()
                 for strict in (False, True)
             },
@@ -1748,7 +1744,7 @@ class TestABuiltInReplacedWithoutSpellingItsNameIsNotFolded(TestBase):
             ' eval(String.fromCharCode(99, 111, 110, 115, 111, 108, 101, 46, 108, 111, 103, 40, 49, 41));': '2\n',
         }
         self.assertEqual(
-            {source: behavior(source.encode('utf8') | djs() | str) for source in rows},
+            {source: behavior(folded(source, strict=False)) for source in rows},
             {source: (output, None) for source, output in rows.items()},
         )
 
@@ -4808,7 +4804,7 @@ class TestACheckOfDefineIsNotDecidedPastCodeFunctionBuilds(TestBase):
     def test_the_deobfuscation_by_the_unit_prints_what_the_program_prints(self):
         for label, row in A_CHECK_OF_DEFINE_AFTER_CODE_FUNCTION_BUILDS.items():
             with self.subTest(label=label):
-                self.assertEqual(behavior(deobfuscated_by_the_unit(row.text)), row.prints)
+                self.assertEqual(behavior(folded(row.text, strict=False, commonjs=True, environment='node')), row.prints)
 
 
 A_TABLE_A_CALL_RETURNS = {
@@ -5566,7 +5562,7 @@ class TestAPayloadDeclaringAVariableIsDecodedByTheStrictDeobfuscation(TestBase):
 
     @opportunity
     def test_the_construction_is_decoded(self):
-        decoded = A_PAYLOAD_DECLARING_A_VARIABLE.encode('utf8') | djs(strict=True, environment='node') | str
+        decoded = folded(A_PAYLOAD_DECLARING_A_VARIABLE, environment='node')
         self.assertNotIn('constructor', decoded)
 
 
@@ -5576,7 +5572,7 @@ class TestOneReadNoFoldDecidesKeepsTheSecondRunFromTheOthers(TestBase):
     def test_the_read_the_second_run_decides_is_folded(self):
         source = "console.log('abc'[[1]], 'abc'[{}]);"
         self.assertIn(
-            source.encode('utf8') | djs() | str,
+            folded(source, strict=False),
             (
                 "console.log('b', 'abc'[{}]);",
                 "console.log('b', void 0);",
@@ -5603,7 +5599,7 @@ class TestABuiltInWrittenThroughWhatALiteralReadsIsSeen(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         rows = A_BUILT_IN_WRITTEN_THROUGH_WHAT_A_LITERAL_READS
         self.assertEqual(
-            {source: behavior(source.encode('utf8') | djs() | str) for source in rows},
+            {source: behavior(folded(source, strict=False)) for source in rows},
             {source: (output, None) for source, output in rows.items()},
         )
 
@@ -5652,7 +5648,7 @@ class TestAStoreOnAFunctionNothingReadsKeepsItsEffect(TestBase):
     def test_the_deobfuscation_behaves_as_the_program_does(self):
         rows = A_STORE_ON_A_FUNCTION_NOTHING_READS_WITH_AN_EFFECT
         self.assertEqual(
-            {source: behavior(source.encode('utf8') | djs() | str) for source in rows},
+            {source: behavior(folded(source, strict=False)) for source in rows},
             rows,
         )
 
@@ -5684,7 +5680,7 @@ class TestATopLevelNameAReadableBodyReadsIsKeptWhereTheBodyStaysPacked(TestBase)
         rows = A_TOP_LEVEL_NAME_A_READABLE_BODY_READS_WHERE_THE_BODY_STAYS_PACKED
         self.assertEqual(
             {
-                label: host_behavior(source.encode('utf8') | djs() | str, prelude=STRING_TIMERS)
+                label: host_behavior(folded(source, strict=False), prelude=STRING_TIMERS)
                 for label, source in rows.items()
             },
             {label: host_behavior(source, prelude=STRING_TIMERS) for label, source in rows.items()},
@@ -5700,7 +5696,7 @@ class TestAnUnpackedBodyKeepsItsOwnDeclarationsFromTheLaterScriptsOfThePage(Test
     )
     def test_a_later_script_finds_no_name_the_body_declares(self):
         source = "let k = process.argv.length; Function('function j() { return k > 0; } console.log(j())')();"
-        output = source.encode('utf8') | djs() | str
+        output = folded(source, strict=False)
         self.assertEqual(host_behavior(output, calls=('j',)), host_behavior(source, calls=('j',)))
 
     @wontfix(
@@ -5712,7 +5708,7 @@ class TestAnUnpackedBodyKeepsItsOwnDeclarationsFromTheLaterScriptsOfThePage(Test
             Function('let k = 1; console.log(k)')();
             setTimeout(process.argv.length > 99 ? '' : 'console.log(typeof k)', 0);
         """)
-        output = source.encode('utf8') | djs(strict=True) | str
+        output = folded(source)
         self.assertEqual(
             host_behavior(output, prelude=STRING_TIMERS),
             host_behavior(source, prelude=STRING_TIMERS),
@@ -5751,7 +5747,7 @@ class TestAWrapperFunctionIsKeptWhereCodeOutsideTheTextCallsIt(TestBase):
         self.assertEqual(
             {
                 label: behavior_where_a_host_calls_run_and_onload(
-                    source.encode('utf8') | djs(*entrypoints) | str
+                    folded(source, strict=False, entrypoints=tuple(entrypoints))
                 )
                 for label, (source, entrypoints) in rows.items()
             },
@@ -5767,7 +5763,7 @@ class TestAWildcardEntrypointKeepsOnlyTheFunctionsAHostCalls(TestBase):
     @opportunity
     def test_a_top_level_table_is_folded_under_a_wildcard(self):
         source = "const _0x1 = ['log', 'hello']; console[_0x1[0]](_0x1[1]);"
-        self.assertEqual(source.encode('utf8') | djs('*') | str, "console.log('hello');")
+        self.assertEqual(folded(source, strict=False, entrypoints=('*',)), "console.log('hello');")
 
 
 @requires_node
@@ -5777,7 +5773,7 @@ class TestADirectEvalInAnUnpackedBodyReadsWhatTheBodyRead(TestBase):
     def test_the_deobfuscation_behaves_as_the_program_does(self):
         source = "let k = 5; function g() { var k = 1; return Function('return eval(\"k\")')(); } console.log(g());"
         self.assertEqual(
-            [host_behavior(source.encode('utf8') | djs(strict=strict) | str) for strict in (False, True)],
+            [host_behavior(folded(source, strict=strict)) for strict in (False, True)],
             [host_behavior(source)] * 2,
         )
 
@@ -5792,7 +5788,7 @@ class TestAFunctionDeclaredInABlockReplacedByCodeRunFromAString(TestBase):
     def test_the_deobfuscation_behaves_as_the_program_does(self):
         source = "{ function f() { return 1; } (0, eval)('f = function () { return 2; }'); console.log(f()); } console.log(f());"
         self.assertEqual(
-            [host_behavior(source.encode('utf8') | djs(strict=strict) | str) for strict in (False, True)],
+            [host_behavior(folded(source, strict=strict)) for strict in (False, True)],
             [host_behavior(source)] * 2,
         )
 
@@ -5838,7 +5834,7 @@ class TestTheTrustingModelReadsCodeThroughWhichTheGlobalObjectEscapesAsOpaque(Te
             ),
         }
         self.assertEqual(
-            {label: host_behavior(source.encode('utf8') | djs() | str) for label, source in rows.items()},
+            {label: host_behavior(folded(source, strict=False)) for label, source in rows.items()},
             {label: host_behavior(source) for label, source in rows.items()},
         )
 
@@ -5860,7 +5856,7 @@ class TestTheTrustingModelReadsCodeThroughWhichTheGlobalObjectEscapesAsOpaque(Te
             ),
         }
         self.assertEqual(
-            {label: host_behavior(source.encode('utf8') | djs() | str, prelude=host) for label, source in rows.items()},
+            {label: host_behavior(folded(source, strict=False), prelude=host) for label, source in rows.items()},
             {label: host_behavior(source, prelude=host) for label, source in rows.items()},
         )
 
@@ -5880,7 +5876,7 @@ class TestAWriteThroughANameHoldingTheGlobalObjectInAFunctionIsKept(TestBase):
         }
         self.assertEqual(
             {
-                (label, strict): host_behavior(source.encode('utf8') | djs(strict=strict) | str)
+                (label, strict): host_behavior(folded(source, strict=strict))
                 for label, source in rows.items()
                 for strict in (False, True)
             },
@@ -5897,7 +5893,7 @@ class TestAGlobalObjectAHostObjectHandsBackKeepsTheWritesReadThroughIt(TestBase)
         source = 'globalThis.k = 1; console.log(globalThis.document.defaultView.k);'
         self.assertEqual(
             {
-                strict: host_behavior(source.encode('utf8') | djs(strict=strict) | str, prelude=prelude)
+                strict: host_behavior(folded(source, strict=strict), prelude=prelude)
                 for strict in (False, True)
             },
             {strict: host_behavior(source, prelude=prelude) for strict in (False, True)},
@@ -5965,7 +5961,7 @@ class TestTheSuspectingModelReadsANameOneCallDeclaresAsWrittenByAnotherTextOfTha
             "var k = 5; for (var i = 0; i < 2; i++)"
             " eval(i ? \"var next = ''; load(); eval(next);\" : \"load = function () { next = 'console.log(k)'; };\");"
         )
-        self.assertEqual(host_behavior(source.encode('utf8') | djs(strict=True) | str), host_behavior(source))
+        self.assertEqual(host_behavior(folded(source)), host_behavior(source))
 
 
 @requires_node
@@ -5978,7 +5974,7 @@ class TestAVarWhoseNameTheProgramDefinedAsAGetterStillThrows(TestBase):
             " var code = 'console.log(1)'; eval(code);"
         )
         self.assertEqual(
-            {strict: host_behavior(source.encode('utf8') | djs(strict=strict) | str) for strict in (False, True)},
+            {strict: host_behavior(folded(source, strict=strict)) for strict in (False, True)},
             {strict: host_behavior(source) for strict in (False, True)},
         )
 
@@ -5989,7 +5985,7 @@ class TestTheDefaultModelReadsAForInVariableAsHoldingEachKey(TestBase):
     @wontfix('no program declares a for-in variable with an initializer, a form only sloppy scripts still parse')
     def test_a_text_held_by_a_for_in_variable_is_read_as_each_key(self):
         source = "let x = 5; var o = {'console.log(x)': 1}; for (var code = 'console.log(1)' in o) {} eval(code);"
-        self.assertEqual(host_behavior(source.encode('utf8') | djs() | str), host_behavior(source))
+        self.assertEqual(host_behavior(folded(source, strict=False)), host_behavior(source))
 
 
 @requires_node
@@ -5999,7 +5995,7 @@ class TestAVariableAnUnreadableStringTimerMayAssignIsNotWrittenIntoACallbackRead
     def test_under_the_suspecting_model(self):
         source = "var y = 1; setTimeout(process.argv.slice(99) + 'y = 2', 0); setTimeout(function () { console.log(y); }, 10);"
         self.assertEqual(
-            host_behavior(source.encode('utf8') | djs(strict=True) | str, prelude=STRING_TIMERS),
+            host_behavior(folded(source), prelude=STRING_TIMERS),
             host_behavior(source, prelude=STRING_TIMERS),
         )
 
@@ -6027,7 +6023,7 @@ class TestCodeRunThroughEvalOrFunctionReplacedOnTheGlobalObjectIsNotUnpacked(Tes
         }
         self.assertEqual(
             {
-                (label, strict): host_behavior(source.encode('utf8') | djs(strict=strict) | str)
+                (label, strict): host_behavior(folded(source, strict=strict))
                 for label, source in rows.items()
                 for strict in (False, True)
             },
@@ -6102,7 +6098,7 @@ class TestABufferMethodIsFoldedAsTheMethodOfABuffer(TestBase):
     def test_a_search_for_a_text(self):
         source = "function f() { return Buffer.from('abc').indexOf('b'); } console.log(f());"
         self.assertEqual(
-            {strict: behavior(source.encode('utf8') | djs(strict=strict, environment='node') | str) for strict in (False, True)},
+            {strict: behavior(folded(source, strict=strict, environment='node')) for strict in (False, True)},
             {strict: behavior(source) for strict in (False, True)},
         )
 
@@ -6113,7 +6109,7 @@ class TestABufferMethodIsFoldedAsTheMethodOfABuffer(TestBase):
             ' console.log(k);'
         )
         self.assertEqual(
-            {strict: behavior(source.encode('utf8') | djs(strict=strict, environment='node') | str) for strict in (False, True)},
+            {strict: behavior(folded(source, strict=strict, environment='node')) for strict in (False, True)},
             {strict: behavior(source) for strict in (False, True)},
         )
 
@@ -6125,7 +6121,7 @@ class TestANumberTheEngineApproximatesIsNotFoldedToOneItDoesNotCompute(TestBase)
     def test_a_logarithm(self):
         source = 'var k = Math.log(3); var three = process.argv.length * 0 + 3; console.log(k === Math.log(three));'
         self.assertEqual(
-            {strict: behavior(source.encode('utf8') | djs(strict=strict) | str) for strict in (False, True)},
+            {strict: behavior(folded(source, strict=strict)) for strict in (False, True)},
             {strict: behavior(source) for strict in (False, True)},
         )
 
@@ -6136,7 +6132,7 @@ class TestANumberTheEngineApproximatesIsNotFoldedToOneItDoesNotCompute(TestBase)
             " console.log(k === parseInt('gf4i0vtvqr1', radix));"
         )
         self.assertEqual(
-            {strict: behavior(source.encode('utf8') | djs(strict=strict) | str) for strict in (False, True)},
+            {strict: behavior(folded(source, strict=strict)) for strict in (False, True)},
             {strict: behavior(source) for strict in (False, True)},
         )
 
@@ -6152,7 +6148,7 @@ class TestAHostGlobalDeletedThroughANestedThisInAStoredBodyIsTakenForDeleted(Tes
         )
         self.assertEqual(
             [
-                host_behavior(source.encode('utf8') | djs(strict=strict, environment='node') | str)
+                host_behavior(folded(source, strict=strict, environment='node'))
                 for strict in (False, True)
             ],
             [host_behavior(source)] * 2,
@@ -6168,7 +6164,7 @@ class TestTheSuspectingModelKeepsAFrameCodeItCannotReadMayFindAsACaller(TestBase
             "function inner() { return eval(process.argv.slice(99) + 'inner.caller').name; }"
             ' (function () { function w(a) { return inner(a); } console.log(w(1), w(2)); })();'
         )
-        self.assertEqual(host_behavior(source.encode('utf8') | djs(strict=True) | str), host_behavior(source))
+        self.assertEqual(host_behavior(folded(source)), host_behavior(source))
 
 
 @requires_node
@@ -6182,7 +6178,7 @@ class TestCodeInAStringCopyingAConversionOntoAFunctionKeepsItsText(TestBase):
             ' function check() { return String(f).length; } console.log(check());'
         )
         self.assertEqual(
-            [host_behavior(source.encode('utf8') | djs(strict=strict) | str) for strict in (False, True)],
+            [host_behavior(folded(source, strict=strict)) for strict in (False, True)],
             [host_behavior(source)] * 2,
         )
 
@@ -6193,7 +6189,7 @@ class TestTheTrustingModelReadsTheDefaultOfAParameterAnUndefinedArgumentLeaves(T
     @wontfix('no program hands undefined to a helper whose parameter defaults to code')
     def test_the_deobfuscation_behaves_as_the_program_does(self):
         source = "function mk(src = 'return k') { return Function(src); } var k = 5; console.log(mk(undefined)());"
-        self.assertEqual(host_behavior(source.encode('utf8') | djs() | str), host_behavior(source))
+        self.assertEqual(host_behavior(folded(source, strict=False)), host_behavior(source))
 
 
 @requires_node
@@ -6213,7 +6209,7 @@ class TestAPassRemovingACallFrameKeepsWhatAFrameAccessorReads(TestBase):
         }
         self.assertEqual(
             {
-                (label, strict): host_behavior(source.encode('utf8') | djs(strict=strict) | str)
+                (label, strict): host_behavior(folded(source, strict=strict))
                 for label, source in rows.items()
                 for strict in (False, True)
             },
@@ -6230,7 +6226,7 @@ class TestTheTrustingModelFollowsAFunctionConstructorHandedOn(TestBase):
     )
     def test_a_helper_whose_arguments_object_replaces_the_text_keeps_the_name_the_new_text_reads(self):
         source = "var k = 5; function mk(src) { arguments[0] = 'return k'; return Function(src); } console.log(mk('return 1')());"
-        self.assertEqual(host_behavior(source.encode('utf8') | djs() | str), host_behavior(source))
+        self.assertEqual(host_behavior(folded(source, strict=False)), host_behavior(source))
 
     @wontfix(
         'a helper reached only through a closure that another function returns, with its two texts '
@@ -6241,7 +6237,7 @@ class TestTheTrustingModelFollowsAFunctionConstructorHandedOn(TestBase):
             "var k = 5; function outer(p) { function inner(b) { return new Function(p, b); } return inner; }"
             " console.log(outer('a')('return a + k')(1));"
         )
-        self.assertEqual(host_behavior(source.encode('utf8') | djs() | str), host_behavior(source))
+        self.assertEqual(host_behavior(folded(source, strict=False)), host_behavior(source))
 
     @wontfix(
         'a body that reads a top-level name and is constructed through Function.call, '
@@ -6264,7 +6260,7 @@ class TestTheTrustingModelFollowsAFunctionConstructorHandedOn(TestBase):
             ),
         }
         self.assertEqual(
-            {label: host_behavior(source.encode('utf8') | djs() | str) for label, source in rows.items()},
+            {label: host_behavior(folded(source, strict=False)) for label, source in rows.items()},
             {label: host_behavior(source) for label, source in rows.items()},
         )
 
@@ -6274,7 +6270,7 @@ class TestTheTrustingModelFollowsAFunctionConstructorHandedOn(TestBase):
     )
     def test_a_body_reading_the_name_that_holds_its_text_finds_it(self):
         source = "var s = 'return typeof s'; var f = new Function(s); console.log(f());"
-        self.assertEqual(host_behavior(source.encode('utf8') | djs() | str), host_behavior(source))
+        self.assertEqual(host_behavior(folded(source, strict=False)), host_behavior(source))
 
 
 @requires_node
@@ -6297,7 +6293,7 @@ class TestTheTrustingModelFollowsATextAHelperHandsToAnEval(TestBase):
             ),
         }
         self.assertEqual(
-            {label: host_behavior(source.encode('utf8') | djs() | str) for label, source in rows.items()},
+            {label: host_behavior(folded(source, strict=False)) for label, source in rows.items()},
             {label: host_behavior(source) for label, source in rows.items()},
         )
 
@@ -6326,7 +6322,7 @@ class TestABodyWhoseTextAFoldSpellsKeepsTheNamesItReads(TestBase):
             ),
         }
         self.assertEqual(
-            {label: host_behavior(source.encode('utf8') | djs() | str) for label, source in rows.items()},
+            {label: host_behavior(folded(source, strict=False)) for label, source in rows.items()},
             {label: host_behavior(source) for label, source in rows.items()},
         )
 
@@ -6338,14 +6334,14 @@ class TestTheTrustingModelReadsEverySpellingOfARunOfCode(TestBase):
     def test_an_optional_call_of_eval_in_a_function_is_an_indirect_eval(self):
         source = "function f() { var s = 'ab'; eval?.('s = \"abc\"'); return s.length; } console.log(f(), typeof s);"
         self.assertEqual(
-            [host_behavior(source.encode('utf8') | djs(strict=strict) | str) for strict in (False, True)],
+            [host_behavior(folded(source, strict=strict)) for strict in (False, True)],
             [host_behavior(source)] * 2,
         )
 
     @backlog
     def test_a_body_constructed_through_the_constructor_of_a_built_in_method_keeps_the_name_it_reads(self):
         source = "var k = 5; var add = []['filter']['constructor']('a', 'return a + k'); console.log(add(1));"
-        self.assertEqual(host_behavior(source.encode('utf8') | djs() | str), host_behavior(source))
+        self.assertEqual(host_behavior(folded(source, strict=False)), host_behavior(source))
 
     @wontfix(
         'a body that reads a top-level name and is built by a tagged template on Function is made up '
@@ -6353,7 +6349,7 @@ class TestTheTrustingModelReadsEverySpellingOfARunOfCode(TestBase):
     )
     def test_a_body_built_by_a_tagged_template_keeps_the_name_it_reads(self):
         source = 'var k = 5; var add = Function`return k`; console.log(add());'
-        self.assertEqual(host_behavior(source.encode('utf8') | djs() | str), host_behavior(source))
+        self.assertEqual(host_behavior(folded(source, strict=False)), host_behavior(source))
 
     @wontfix(
         'a constructor property the program replaces on its own function and calls with text is made '
@@ -6364,7 +6360,7 @@ class TestTheTrustingModelReadsEverySpellingOfARunOfCode(TestBase):
             "function f() {} f.constructor = function () { return function () { return 'mine'; }; };"
             " console.log(f.constructor('return 1')());"
         )
-        self.assertEqual(host_behavior(source.encode('utf8') | djs() | str), host_behavior(source))
+        self.assertEqual(host_behavior(folded(source, strict=False)), host_behavior(source))
 
 
 #: A host function that writes the var `k`, which the programs it runs beside declare.
@@ -6387,7 +6383,7 @@ class TestAFunctionTheFileCallsButDoesNotDefineMayWriteAVarTheFileDeclares(TestB
         self.assertEqual(
             {
                 (label, strict): host_behavior(
-                    source.encode('utf8') | djs(strict=strict) | str, prelude=A_HOST_FUNCTION_WRITING_K
+                    folded(source, strict=strict), prelude=A_HOST_FUNCTION_WRITING_K
                 )
                 for label, source in rows.items()
                 for strict in (False, True)
@@ -6403,7 +6399,7 @@ class TestAFunctionTheFileCallsButDoesNotDefineMayWriteAVarTheFileDeclares(TestB
     def test_a_body_writing_the_var_folds_with_its_call_and_the_program_collapses(self):
         source = "var k = 5; var g = new Function('a', 'k = 9'); g(1); console.log(k);"
         self.assertEqual(
-            [source.encode('utf8') | djs(strict=strict) | str for strict in (False, True)],
+            [folded(source, strict=strict) for strict in (False, True)],
             ['console.log(9);'] * 2,
         )
 
@@ -6417,6 +6413,6 @@ class TestAFunctionAJavaScriptAddressCallsIsKept(TestBase):
             location.href = 'javascript:run()';
         """)
         self.assertEqual(
-            ['function run()' in (source.encode('utf8') | djs(strict=strict) | str) for strict in (False, True)],
+            ['function run()' in (folded(source, strict=strict)) for strict in (False, True)],
             [True, True],
         )

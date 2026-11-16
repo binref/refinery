@@ -13,11 +13,11 @@ import inspect
 
 from test import TestBase
 from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.run import folded
 
 from refinery.lib.scripts.js.deobfuscation import deobfuscate
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.pipeline import PipelineObserver
-from refinery.units.scripting.djs import djs
 
 _K = "('constr' + ([] + []) + 'uctor')"
 
@@ -69,25 +69,21 @@ _EVERY_MODE = [
 ]
 
 
-def _deobfuscated(source: str, strict: bool, environment: str) -> str:
-    return source.encode('utf8') | djs(strict=strict, environment=environment) | str
-
-
 class TestTheSecondRunDecodesWhatTheHandOffBlocked(TestBase):
 
     def test_each_deobfuscation_writes_the_folded_text(self):
         rows = _A_HAND_OFF_A_FOLD_READS_AWAY | _A_HAND_OFF_NO_EXECUTION_REACHES
-        for source, (_, folded) in rows.items():
+        for source, (_, folded_text) in rows.items():
             for strict, environment in _EVERY_MODE:
                 with self.subTest(source=source, strict=strict, environment=environment):
-                    self.assertEqual(_deobfuscated(source, strict, environment), folded)
+                    self.assertEqual(folded(source, strict=strict, environment=environment), folded_text)
 
     @requires_node
     def test_node_prints_the_same_for_the_program_and_for_the_folded_text(self):
         rows = _A_HAND_OFF_A_FOLD_READS_AWAY | _A_HAND_OFF_NO_EXECUTION_REACHES
-        for source, (prints, folded) in rows.items():
+        for source, (prints, folded_text) in rows.items():
             with self.subTest(source=source):
-                self.assertEqual((behavior(source), behavior(folded)), ((prints, None), (prints, None)))
+                self.assertEqual((behavior(source), behavior(folded_text)), ((prints, None), (prints, None)))
 
 
 class TestTheSecondRunKeepsNoFoldTheWriteDisproves(TestBase):
@@ -97,7 +93,7 @@ class TestTheSecondRunKeepsNoFoldTheWriteDisproves(TestBase):
         for source, (_, read) in rows.items():
             for strict, environment in _EVERY_MODE:
                 with self.subTest(source=source, strict=strict, environment=environment):
-                    self.assertIn(read, _deobfuscated(source, strict, environment))
+                    self.assertIn(read, folded(source, strict=strict, environment=environment))
 
     @requires_node
     def test_node_prints_what_each_row_records(self):
@@ -111,14 +107,14 @@ class TestTheSecondRunKeepsNoFoldTheWriteDisproves(TestBase):
         for source, (prints, _) in _A_WRITE_THE_ASSUMPTION_WOULD_HIDE.items():
             for strict, environment in _EVERY_MODE:
                 with self.subTest(source=source, strict=strict, environment=environment):
-                    self.assertEqual(behavior(_deobfuscated(source, strict, environment)), (prints, None))
+                    self.assertEqual(behavior(folded(source, strict=strict, environment=environment)), (prints, None))
 
     @requires_node
     def test_each_deobfuscation_of_a_result_still_handing_a_built_in_on_prints_it_too(self):
         for source, (prints, _) in _A_RESULT_THAT_STILL_HANDS_A_BUILT_IN_ON.items():
             for strict, environment in _EVERY_MODE:
                 with self.subTest(source=source, strict=strict, environment=environment):
-                    self.assertEqual(behavior(_deobfuscated(source, strict, environment)), (prints, None))
+                    self.assertEqual(behavior(folded(source, strict=strict, environment=environment)), (prints, None))
 
 
 class _PassCounter(PipelineObserver):

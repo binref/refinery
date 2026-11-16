@@ -10,18 +10,13 @@ import inspect
 from test import TestBase, opportunity
 from test.lib.scripts.js.ledger import Program, Reading, prints
 from test.lib.scripts.js.node.oracle import requires_node
-from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.run import deobfuscate_for_node
 from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.cff import JsStateMachineUnflattening
-from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
-
-
-def deobfuscated(source: str) -> str:
-    return deobfuscate_source(source, execution=ExecutionModel.commonjs, environment=HostEnvironment.node)
 
 
 def recovered(source: str) -> str:
@@ -2826,11 +2821,11 @@ FLATTENED_INTO_ONE_ARRAY_SHA256 = '4fb00b022544cfca0e98913b10c1a20ffd6c30b850535
 class TestTheFilesTheObfuscationWrote(TestBase):
 
     def test_the_file_of_the_first_version_reads_as_pinned(self):
-        self.assertEqual(deobfuscated(FLATTENED_TWICE), FLATTENED_TWICE_DEOBFUSCATED)
+        self.assertEqual(deobfuscate_for_node(FLATTENED_TWICE), FLATTENED_TWICE_DEOBFUSCATED)
 
     def test_the_file_of_the_later_version_reads_as_pinned(self):
-        self.assertEqual(deobfuscated(FLATTENED_TWICE_AGAIN), FLATTENED_TWICE_AGAIN_DEOBFUSCATED)
+        self.assertEqual(deobfuscate_for_node(FLATTENED_TWICE_AGAIN), FLATTENED_TWICE_AGAIN_DEOBFUSCATED)
 
     def test_the_file_of_the_version_keeping_the_state_in_one_array_reads_as_pinned(self):
         source = self.download_sample(FLATTENED_INTO_ONE_ARRAY_SHA256).decode('utf-8')
-        self.assertEqual(deobfuscated(source), FLATTENED_INTO_ONE_ARRAY_DEOBFUSCATED)
+        self.assertEqual(deobfuscate_for_node(source), FLATTENED_INTO_ONE_ARRAY_DEOBFUSCATED)

@@ -9,8 +9,7 @@ import inspect
 
 from test import TestBase
 from test.lib.scripts.js.node.oracle import behavior, requires_node
-
-from refinery.units.scripting.djs import djs
+from test.lib.scripts.js.run import folded_expression
 
 
 _CAP = chr(0x10400)
@@ -79,12 +78,6 @@ def _case_mapped(source: str, method: str) -> str:
 _NODE_INPUTS = frozenset({'buffer_from_utf8'})
 
 
-def _fold(expression: str, environment: str = 'universal') -> str:
-    source = F'console.log({expression});'.encode('utf8')
-    printed = source | djs(strict=True, environment=environment) | str
-    return printed.removeprefix('console.log(').removesuffix(');')
-
-
 def _host_of(input_name: str) -> str:
     return 'node' if input_name in _NODE_INPUTS else 'universal'
 
@@ -102,14 +95,14 @@ class TestAstralCaseMapping(TestBase):
         for mapping, (method, inputs) in _MAPPINGS.items():
             literal_subject = _case_mapped(inputs['literal'], method)
             for probe_name, probe in _PROBES.items():
-                expected = _fold(probe.format(S=literal_subject))
+                expected = folded_expression(probe.format(S=literal_subject))
                 for input_name, source in inputs.items():
                     if input_name == 'literal':
                         continue
                     subject = _case_mapped(source, method)
                     host = _host_of(input_name)
                     with self.subTest(mapping=mapping, probe=probe_name, input=input_name):
-                        self.assertEqual(_fold(probe.format(S=subject), host), expected)
+                        self.assertEqual(folded_expression(probe.format(S=subject), host), expected)
 
     @requires_node
     def test_folded_case_mapping_matches_node_code_units(self):
@@ -121,8 +114,8 @@ class TestAstralCaseMapping(TestBase):
                     host = _host_of(input_name)
                     with self.subTest(mapping=mapping, probe=probe_name, input=input_name):
                         self.assertEqual(_node_units(expression), node_units)
-                        self.assertEqual(_node_units(_fold(expression, host)), node_units)
+                        self.assertEqual(_node_units(folded_expression(expression, host)), node_units)
         for expression, node_units in _ASCII_CONTROL.items():
             with self.subTest(control=expression):
                 self.assertEqual(_node_units(expression), node_units)
-                self.assertEqual(_node_units(_fold(expression)), node_units)
+                self.assertEqual(_node_units(folded_expression(expression)), node_units)

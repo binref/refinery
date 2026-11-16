@@ -29,17 +29,13 @@ from test.lib.scripts.js.ledger import (
     prints,
 )
 from test.lib.scripts.js.node.oracle import requires_node
-from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.run import deobfuscate_for_node, deobfuscate_source
 from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.flatfunctions import JsFunctionUnflattening
 from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
-
-
-def deobfuscated(source: str) -> str:
-    return deobfuscate_source(source, execution=ExecutionModel.commonjs, environment=HostEnvironment.node)
 
 
 FLATTENED: dict[str, Program] = {
@@ -2554,23 +2550,23 @@ class TestTheFilesTheObfuscationWrote(TestBase):
 
     def test_the_file_passing_the_arguments_first_reads_as_pinned_or_less_simplified(self):
         self.assertIn(
-            deobfuscated(ARGUMENTS_FIRST),
+            deobfuscate_for_node(ARGUMENTS_FIRST),
             (ARGUMENTS_FIRST_DEOBFUSCATED_LESS_SIMPLIFIED, ARGUMENTS_FIRST_DEOBFUSCATED),
         )
 
     @opportunity
     def test_the_file_passing_the_arguments_first_reads_as_pinned(self):
-        self.assertEqual(deobfuscated(ARGUMENTS_FIRST), ARGUMENTS_FIRST_DEOBFUSCATED)
+        self.assertEqual(deobfuscate_for_node(ARGUMENTS_FIRST), ARGUMENTS_FIRST_DEOBFUSCATED)
 
     def test_the_file_passing_the_object_first_reads_as_pinned_or_less_simplified(self):
         self.assertIn(
-            deobfuscated(OBJECT_FIRST),
+            deobfuscate_for_node(OBJECT_FIRST),
             (OBJECT_FIRST_DEOBFUSCATED_LESS_SIMPLIFIED, OBJECT_FIRST_DEOBFUSCATED),
         )
 
     @opportunity
     def test_the_file_passing_the_object_first_reads_as_pinned(self):
-        self.assertEqual(deobfuscated(OBJECT_FIRST), OBJECT_FIRST_DEOBFUSCATED)
+        self.assertEqual(deobfuscate_for_node(OBJECT_FIRST), OBJECT_FIRST_DEOBFUSCATED)
 
 
 @requires_node
@@ -2589,7 +2585,7 @@ class TestAFlattenedFunctionIsPutBackTogether(TestBase):
 
     def test_each_function_put_back_reads_as_pinned(self):
         self.assertEqual(
-            {label: deobfuscated(FLATTENED[label].text) for label in PUT_BACK},
+            {label: deobfuscate_for_node(FLATTENED[label].text) for label in PUT_BACK},
             PUT_BACK,
         )
 
@@ -2597,20 +2593,20 @@ class TestAFlattenedFunctionIsPutBackTogether(TestBase):
         for label, moved_in in MOVED_IN.items():
             with self.subTest(label=label):
                 self.assertIn(
-                    deobfuscated(FLATTENED[label].text),
+                    deobfuscate_for_node(FLATTENED[label].text),
                     (MOVED_IN_LESS_SIMPLIFIED[label], moved_in),
                 )
 
     @opportunity
     def test_each_async_function_moved_in_takes_no_parameters_of_its_own(self):
         self.assertEqual(
-            {label: deobfuscated(FLATTENED[label].text) for label in MOVED_IN},
+            {label: deobfuscate_for_node(FLATTENED[label].text) for label in MOVED_IN},
             MOVED_IN,
         )
 
     def test_the_function_reading_typeof_members_is_put_back_and_inlined(self):
         self.assertIn(
-            deobfuscated(FLATTENED['typeof members'].text),
+            deobfuscate_for_node(FLATTENED['typeof members'].text),
             (
                 inspect.cleandoc("""
                     var later;
@@ -2629,7 +2625,7 @@ class TestAFlattenedFunctionIsPutBackTogether(TestBase):
     @opportunity
     def test_both_calls_reading_typeof_members_fold(self):
         self.assertEqual(
-            deobfuscated(FLATTENED['typeof members'].text),
+            deobfuscate_for_node(FLATTENED['typeof members'].text),
             inspect.cleandoc("""
                 console.log('undefined:number:function');
                 console.log('number:string:function');
@@ -2811,7 +2807,7 @@ class TestAFunctionAStoreHoldsIsPutBackWhereTheStoreRunsFirst(TestBase):
 
     def test_each_program_reads_as_pinned(self):
         self.assertEqual(
-            {label: deobfuscated(STORED[label].text) for label in STORED_DEOBFUSCATED},
+            {label: deobfuscate_for_node(STORED[label].text) for label in STORED_DEOBFUSCATED},
             STORED_DEOBFUSCATED,
         )
 
@@ -2820,7 +2816,7 @@ class TestAFunctionAStoreHoldsIsPutBackWhereTheStoreRunsFirst(TestBase):
 
     def test_the_async_function_has_its_flat_function_moved_in(self):
         self.assertIn(
-            deobfuscated(STORED['an async flat function stored under a name of its own'].text),
+            deobfuscate_for_node(STORED['an async flat function stored under a name of its own'].text),
             (
                 inspect.cleandoc("""
                     async function twice(...A) {
@@ -2850,7 +2846,7 @@ class TestAFunctionAStoreHoldsIsPutBackWhereTheStoreRunsFirst(TestBase):
     @opportunity
     def test_the_async_function_moved_in_takes_no_parameters_of_its_own(self):
         self.assertEqual(
-            deobfuscated(STORED['an async flat function stored under a name of its own'].text),
+            deobfuscate_for_node(STORED['an async flat function stored under a name of its own'].text),
             inspect.cleandoc("""
                 async function twice(v) {
                   async function F() {
@@ -3360,13 +3356,13 @@ class TestAForwardedFunctionIsPutBackTogether(TestBase):
 
     def test_each_function_put_back_reads_as_pinned(self):
         self.assertEqual(
-            {label: deobfuscated(FORWARDED[label].text) for label in FORWARDED_PUT_BACK},
+            {label: deobfuscate_for_node(FORWARDED[label].text) for label in FORWARDED_PUT_BACK},
             FORWARDED_PUT_BACK,
         )
 
     def test_the_forwarder_of_a_target_reading_its_arguments_beyond_its_parameters_takes_the_body_back(self):
         self.assertIn(
-            deobfuscated(FORWARDED['a target reading its arguments beyond its parameters'].text),
+            deobfuscate_for_node(FORWARDED['a target reading its arguments beyond its parameters'].text),
             (
                 inspect.cleandoc("""
                     function f(a) {
@@ -3381,7 +3377,7 @@ class TestAForwardedFunctionIsPutBackTogether(TestBase):
     @opportunity
     def test_both_calls_of_a_target_reading_its_arguments_beyond_its_parameters_fold(self):
         self.assertEqual(
-            deobfuscated(FORWARDED['a target reading its arguments beyond its parameters'].text),
+            deobfuscate_for_node(FORWARDED['a target reading its arguments beyond its parameters'].text),
             "console.log('1,3,3', ',0,');",
         )
 
@@ -3445,7 +3441,7 @@ class TestAForwarderKeepingTheHashCallOfItsGuard(TestBase):
 
     @opportunity
     def test_the_forwarder_takes_the_body_back(self):
-        self.assertNotIn('double(...arguments)', deobfuscated(A_FORWARDER_KEEPING_THE_HASH_CALL_OF_ITS_GUARD))
+        self.assertNotIn('double(...arguments)', deobfuscate_for_node(A_FORWARDER_KEEPING_THE_HASH_CALL_OF_ITS_GUARD))
 
     @requires_node
     def test_the_deobfuscation_prints_what_the_program_prints(self):

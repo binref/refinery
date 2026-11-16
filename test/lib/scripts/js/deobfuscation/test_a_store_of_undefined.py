@@ -8,16 +8,11 @@ from test.lib.scripts.js.node.oracle import module_graph_behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.js.text import a_program
 
-from refinery.lib.scripts.js.deobfuscation import deobfuscate
 from refinery.lib.scripts.js.options import ExecutionModel
-from refinery.lib.scripts.js.parser import JsParser
-from refinery.lib.scripts.js.synth import JsSynthesizer
 
 
 def deobfuscated_for_a_file_others_load(source: str, execution: ExecutionModel) -> str:
-    ast = JsParser(source).parse()
-    deobfuscate(ast, execution=execution, loaded_by_other_files=True)
-    return JsSynthesizer().convert(ast)
+    return deobfuscate_source(source, execution=execution, loaded_by_other_files=True)
 
 
 STORES_OF_UNDEFINED: dict[str, Program] = {

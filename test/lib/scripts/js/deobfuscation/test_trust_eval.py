@@ -8,9 +8,10 @@ from inspect import cleandoc
 
 from test import TestBase, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
+from test.lib.scripts.js.printing import printed
+from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.js.text import on_separate_lines
 
-from refinery.lib.scripts.js.deobfuscation import deobfuscate
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
 from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.parser import JsParser
@@ -24,14 +25,8 @@ _JUNK = "console.log('abc'.charAt(1));"
 _JUNK_FOLDED = "console.log('b');"
 
 
-def _printed(source: str) -> str:
-    return JsSynthesizer().convert(JsParser(source).parse())
-
-
 def _deobfuscated(source: str, *, trust_eval: bool = False) -> str:
-    ast = JsParser(source).parse()
-    deobfuscate(ast, trust_eval=trust_eval)
-    return JsSynthesizer().convert(ast)
+    return deobfuscate_source(source, trust_eval=trust_eval)
 
 
 class TestJsTrustedEvalExcusesTheSurfacesThatRunUnreadableCode(TestJsDeobfuscator):
@@ -50,7 +45,7 @@ class TestJsTrustedEvalExcusesTheSurfacesThatRunUnreadableCode(TestJsDeobfuscato
             with self.subTest(opener):
                 self.assertEqual(
                     _deobfuscated(on_separate_lines(opener, _JUNK)),
-                    on_separate_lines(_printed(opener), _JUNK),
+                    on_separate_lines(printed(opener), _JUNK),
                 )
 
     def test_the_read_below_one_is_folded_under_the_option(self):
@@ -58,7 +53,7 @@ class TestJsTrustedEvalExcusesTheSurfacesThatRunUnreadableCode(TestJsDeobfuscato
             with self.subTest(opener):
                 self.assertEqual(
                     _deobfuscated(on_separate_lines(opener, _JUNK), trust_eval=True),
-                    on_separate_lines(_printed(opener), _JUNK_FOLDED),
+                    on_separate_lines(printed(opener), _JUNK_FOLDED),
                 )
 
 
@@ -83,7 +78,7 @@ class TestJsTrustedEvalDoesNotExcuseAMutationTheScriptWritesDown(TestJsDeobfusca
             with self.subTest(mutation):
                 self.assertEqual(
                     _deobfuscated(on_separate_lines(mutation, _JUNK)),
-                    on_separate_lines(_printed(mutation), _JUNK),
+                    on_separate_lines(printed(mutation), _JUNK),
                 )
 
     def test_the_read_below_one_is_left_standing_under_the_option_too(self):
@@ -91,7 +86,7 @@ class TestJsTrustedEvalDoesNotExcuseAMutationTheScriptWritesDown(TestJsDeobfusca
             with self.subTest(mutation):
                 self.assertEqual(
                     _deobfuscated(on_separate_lines(mutation, _JUNK), trust_eval=True),
-                    on_separate_lines(_printed(mutation), _JUNK),
+                    on_separate_lines(printed(mutation), _JUNK),
                 )
 
     @opportunity
@@ -105,7 +100,7 @@ class TestJsTrustedEvalDoesNotExcuseAMutationTheScriptWritesDown(TestJsDeobfusca
             with self.subTest(trust_eval=trust_eval):
                 self.assertEqual(
                     _deobfuscated(on_separate_lines(writes_another_name, _JUNK), trust_eval=trust_eval),
-                    on_separate_lines(_printed(writes_another_name), _JUNK_FOLDED),
+                    on_separate_lines(printed(writes_another_name), _JUNK_FOLDED),
                 )
 
     def test_a_read_a_runtime_key_store_may_replace_is_left_standing_under_the_option(self):
@@ -132,7 +127,7 @@ class TestJsTrustedEvalDoesNotExcuseAnIndirectEval(TestJsDeobfuscator):
             with self.subTest(opener):
                 self.assertEqual(
                     _deobfuscated(on_separate_lines(opener, _JUNK), trust_eval=True),
-                    on_separate_lines(_printed(opener), _JUNK),
+                    on_separate_lines(printed(opener), _JUNK),
                 )
 
     def test_a_computed_eval_destructuring_key_is_not_trusted(self):

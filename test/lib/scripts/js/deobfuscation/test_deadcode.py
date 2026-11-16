@@ -8,12 +8,11 @@ from test import TestBase, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import Program, Reading, prints
 from test.lib.scripts.js.node.oracle import requires_node
-from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.run import deobfuscate_for_node, deobfuscate_source
 from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.deadcode import JsDeadCodeElimination
-from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 
 
@@ -534,10 +533,6 @@ class TestALocalContainerBindingIsTruthyWhereEstablished(TestJsDeobfuscator):
             """
         )
         self.assertEqual(source, deobfuscate_source(source))
-
-
-def deobfuscated(source: str) -> str:
-    return deobfuscate_source(source, execution=ExecutionModel.commonjs, environment=HostEnvironment.node)
 
 
 NEVER_RUNS: dict[str, Program] = {
@@ -1574,7 +1569,7 @@ class TestAStatementThatNeverRunsGoes(TestBase):
             expected = NEVER_RUNS_DEOBFUSCATED[label]
             cleaner = NEVER_RUNS_WITHOUT_THE_CONSTRUCT_LEFT_DOING_NOTHING.get(label, expected)
             with self.subTest(label=label):
-                self.assertIn(deobfuscated(NEVER_RUNS[label].text), (expected, cleaner))
+                self.assertIn(deobfuscate_for_node(NEVER_RUNS[label].text), (expected, cleaner))
 
     def test_what_never_runs_behind_a_jump_is_gone_from_each_program(self):
         never_completing = NEVER_RUNS_BEHIND_A_STATEMENT_THAT_NEVER_COMPLETES
@@ -1590,7 +1585,7 @@ class TestAStatementThatNeverRunsGoes(TestBase):
     def test_a_construct_left_doing_nothing_goes_as_well(self):
         for label, clean in NEVER_RUNS_WITHOUT_THE_CONSTRUCT_LEFT_DOING_NOTHING.items():
             with self.subTest(label=label):
-                self.assertEqual(deobfuscated(NEVER_RUNS[label].text), clean)
+                self.assertEqual(deobfuscate_for_node(NEVER_RUNS[label].text), clean)
 
 
 class TestWhatNeverRunsButIsNotCodeThatRunsStays(TestJsDeobfuscator):

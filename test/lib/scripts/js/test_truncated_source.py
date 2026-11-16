@@ -5,6 +5,7 @@ import inspect
 from typing import NamedTuple
 
 from test import TestBase
+from test.lib.scripts.js.run import folded
 
 from refinery.lib.scripts import Expression, canonical, is_well_formed
 from refinery.lib.scripts.guess import guess_language
@@ -18,7 +19,6 @@ from refinery.lib.scripts.js.model import (
 )
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
-from refinery.units.scripting.djs import djs
 
 
 _TOP_LEVEL = inspect.cleandoc("""
@@ -454,9 +454,6 @@ class TestAFoldOverALiteralTheCutLeftOpen(TestBase):
     analyst could then no longer tell that the file was cut.
     """
 
-    def _deobfuscated(self, source: str) -> str:
-        return source.encode('utf8') | djs(strict=True) | str
-
     def test_a_fold_that_reaches_a_literal_the_cut_left_open_leaves_the_file_cut(self):
         expected = {
             'template_at_top_level': 'const banner = `loading ` + `the alpha module',
@@ -468,12 +465,12 @@ class TestAFoldOverALiteralTheCutLeftOpen(TestBase):
         }
         for name, last_line in expected.items():
             with self.subTest(name):
-                deobfuscated = self._deobfuscated(_FOLDS[name].cut)
+                deobfuscated = folded(_FOLDS[name].cut)
                 self.assertEqual(deobfuscated.splitlines()[-1], last_line)
                 self.assertEqual(deobfuscated.endswith(last_line), True)
 
     def test_the_same_file_with_its_delimiter_restored_deobfuscates_to_a_program(self):
         for name, truncation in _FOLDS.items():
             with self.subTest(name):
-                printed = self._deobfuscated(truncation.whole)
+                printed = folded(truncation.whole)
                 self.assertEqual(is_well_formed(JsParser(printed).parse()), True)

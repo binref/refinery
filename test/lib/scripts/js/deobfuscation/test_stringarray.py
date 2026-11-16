@@ -6,10 +6,10 @@ import re
 from test import TestBase, opportunity, wontfix
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.model import build_semantic_model
-from refinery.lib.scripts.js.deobfuscation import deobfuscate
 from refinery.lib.scripts.js.deobfuscation.stringarray import (
     Encoding,
     JsStringArrayResolver,
@@ -168,9 +168,8 @@ class TestStringArray(TestJsDeobfuscator):
         self.assertEqual("console.evil('evil');", self._deobfuscate(source))
 
     def test_string_array_alias_a_module_exports_keeps_its_export(self):
-        ast = JsParser(_UNROTATED_SOURCE + 'export const dec = _0x1b07;').parse()
-        deobfuscate(ast, execution=ExecutionModel.module)
-        result = JsSynthesizer().convert(ast).splitlines()
+        source = _UNROTATED_SOURCE + 'export const dec = _0x1b07;'
+        result = deobfuscate_source(source, execution=ExecutionModel.module).splitlines()
         self.assertIn("console.log('test string');", result)
         self.assertIn('export const dec = _0x1b07;', result)
 

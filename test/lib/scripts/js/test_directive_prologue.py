@@ -42,7 +42,7 @@ from test.lib.scripts.js.node.oracle import (
     host_behavior,
     requires_node,
 )
-from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.run import deobfuscate_source, folded
 from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import Node
@@ -69,7 +69,6 @@ from refinery.lib.scripts.js.strict import (
     joins_directive_prologue,
     strict_mode_at,
 )
-from refinery.units.scripting.djs import djs
 
 NOT_A_PROGRAM = 'throw SyntaxError'
 
@@ -620,10 +619,6 @@ def _a_body_with_the_directive_at(index: int) -> str:
     return F'{" ".join(statements)} 010;'
 
 
-def _deobfuscated(source: str) -> str:
-    return source.encode('utf8') | djs(strict=True) | str
-
-
 def _before_and_after(source: str) -> tuple[tuple[str, str | None], tuple[str, str | None]]:
     return behavior(source), behavior(deobfuscate_source(source))
 
@@ -675,7 +670,7 @@ def _the_call_of_g(root: Node) -> JsCallExpression:
 
 
 def _the_mode_the_deobfuscation_calls_g_in(source: str) -> bool:
-    return strict_mode_at(_the_call_of_g(JsParser(_deobfuscated(source)).parse()))
+    return strict_mode_at(_the_call_of_g(JsParser(folded(source)).parse()))
 
 
 def _strings_standing_as_statements(root: Node) -> list[str]:
@@ -985,7 +980,7 @@ class TestDeobfuscationLeavesEveryModeWhereItWas(TestBase):
     def test_the_deobfuscation_of_each_program_prints_the_same(self):
         rows = A_PROGRAM_REPORTING_ITS_MODE
         self.assertEqual(
-            {source: host_behavior(_deobfuscated(source)) for source in rows},
+            {source: host_behavior(folded(source)) for source in rows},
             {source: (printed, None) for source, printed in rows.items()},
         )
 
@@ -993,20 +988,20 @@ class TestDeobfuscationLeavesEveryModeWhereItWas(TestBase):
 class TestAFoldDeclinesOnlyWhereADirectiveCouldBeRead(TestBase):
 
     def test_a_read_in_a_body_that_opens_no_prologue_is_folded_or_removed(self):
-        for source, (folded, removed) in A_READ_WHERE_NO_PROLOGUE_IS_READ.items():
+        for source, (folded_text, removed) in A_READ_WHERE_NO_PROLOGUE_IS_READ.items():
             with self.subTest(source=source):
-                self.assertIn(_deobfuscated(source), (folded, removed))
+                self.assertIn(folded(source), (folded_text, removed))
 
     def test_a_read_that_would_join_a_prologue_is_left_standing_or_removed(self):
         for source, (standing, removed) in A_READ_WHERE_A_PROLOGUE_IS_READ.items():
             with self.subTest(source=source):
-                self.assertIn(_deobfuscated(source), (standing, removed))
+                self.assertIn(folded(source), (standing, removed))
 
     @opportunity
     def test_a_read_whose_string_nothing_uses_is_removed_wherever_it_stands(self):
         rows = {**A_READ_WHERE_NO_PROLOGUE_IS_READ, **A_READ_WHERE_A_PROLOGUE_IS_READ}
         self.assertEqual(
-            {source: _deobfuscated(source) for source in rows},
+            {source: folded(source) for source in rows},
             {source: removed for source, (_, removed) in rows.items()},
         )
 
@@ -1155,7 +1150,7 @@ class TestThePrinterWritesOnlyADirectiveTheSourceWrote(TestBase):
 
     @staticmethod
     def _deobfuscation_of(head: str) -> Node:
-        return JsParser(_deobfuscated(_a_function_body_opening_with_and_calling_g(head))).parse()
+        return JsParser(folded(_a_function_body_opening_with_and_calling_g(head))).parse()
 
     def test_the_call_below_each_head_stands_in_the_mode_the_source_gave_it(self):
         rows = A_HEAD_DECLARING_A_MODE

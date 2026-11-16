@@ -10,12 +10,12 @@ from test import backlog, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, code_units, completion_values, requires_node
+from test.lib.scripts.js.run import folded
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.evaluator import JsFunctionEvaluator
 from refinery.lib.scripts.js.deobfuscation.interpreter import InterpreterError, registered_builtin
 from refinery.lib.scripts.js.options import DeobfuscationOptions
-from refinery.units.scripting.djs import djs
 
 
 class _InNode(TestJsDeobfuscator):
@@ -397,11 +397,11 @@ class TestABufferConvertsToTheTextItsBytesDecodeTo(_InNode):
             "Buffer.from('ab') == 'ab'",
             "Buffer.from([0xff, 0x41]).toString('utf8')",
         ]
-        folded = [self._fold_in_node(expression) for expression in expressions]
-        self.assertEqual([], [text for text in folded if not text.startswith('var x = ')])
+        folded_text = [self._fold_in_node(expression) for expression in expressions]
+        self.assertEqual([], [text for text in folded_text if not text.startswith('var x = ')])
         self.assertEqual(
             code_units(expressions),
-            code_units([text.removeprefix('var x = ').removesuffix(';') for text in folded]),
+            code_units([text.removeprefix('var x = ').removesuffix(';') for text in folded_text]),
         )
 
 
@@ -428,11 +428,11 @@ class TestABufferDecodesOnlyTheBytesFromItsStartToItsEnd(_InNode):
             "Buffer.from('hello').toString('latin1', null, 2)",
             "Buffer.from([0xe2, 0x82, 0xac]).toString('utf8', 1)",
         ]
-        folded = [self._fold_in_node(expression) for expression in expressions]
-        self.assertEqual([], [text for text in folded if not text.startswith('var x = ')])
+        folded_text = [self._fold_in_node(expression) for expression in expressions]
+        self.assertEqual([], [text for text in folded_text if not text.startswith('var x = ')])
         self.assertEqual(
             code_units(expressions),
-            code_units([text.removeprefix('var x = ').removesuffix(';') for text in folded]),
+            code_units([text.removeprefix('var x = ').removesuffix(';') for text in folded_text]),
         )
 
 
@@ -1705,7 +1705,7 @@ class TestInterpreterTrustVerdictBoundaries(TestJsDeobfuscator):
             """
         )
         self.assertEqual(('10\n', None), behavior(source))
-        self.assertEqual(('10\n', None), behavior(source.encode('utf8') | djs | str))
+        self.assertEqual(('10\n', None), behavior(folded(source, strict=False)))
 
     def test_a_static_object_method_call_folds_every_time_it_is_asked(self):
         source = inspect.cleandoc(
@@ -1750,7 +1750,7 @@ class TestAReplacementFunctionIsCalledRatherThanConverted(TestJsDeobfuscator):
 
 
 def _deobfuscated_by_either_model(source: str) -> dict[bool, str]:
-    return {strict: source.encode('utf8') | djs(strict=strict) | str for strict in (False, True)}
+    return {strict: folded(source, strict=strict) for strict in (False, True)}
 
 
 class TestABuiltInRefusesAStringLongerThanAnyTheEngineFoldsBeforeBuildingIt(TestJsDeobfuscator):

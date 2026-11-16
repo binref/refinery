@@ -8,6 +8,7 @@ from test import TestBase, lines_executed, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
+from test.lib.scripts.js.run import folded_expression
 from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import Expression, tree_version
@@ -18,7 +19,6 @@ from refinery.lib.scripts.js.model import JsCallExpression, JsExpressionStatemen
 from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
-from refinery.units.scripting.djs import djs
 
 _ASTRAL = chr(0x1F600)
 
@@ -28,11 +28,6 @@ A JavaScript string literal whose middle character is above the basic multilingu
 four code units long and JavaScript indexes it as `a`, a high surrogate, a low surrogate, `b`,
 while Python sees three code points, so every offset past the middle character differs by one.
 """
-
-
-def _folded_value(expression: str) -> str:
-    printed = F'console.log({expression});'.encode('utf8') | djs(strict=True) | str
-    return printed.removeprefix('console.log(').removesuffix(');')
 
 
 class TestBasicSimplifications(TestJsDeobfuscator):
@@ -2186,8 +2181,8 @@ class TestStringMethodsIndexInUtf16CodeUnits(TestJsDeobfuscator):
     def test_char_at_returns_one_code_unit(self):
         self.assertEqual(
             (
-                _folded_value(F'{_SPANNING}.charAt(1)'),
-                _folded_value(F'{_SPANNING}.charAt(2)'),
+                folded_expression(F'{_SPANNING}.charAt(1)'),
+                folded_expression(F'{_SPANNING}.charAt(2)'),
             ),
             (R"'\uD83D'", R"'\uDE00'"),
         )
@@ -2195,8 +2190,8 @@ class TestStringMethodsIndexInUtf16CodeUnits(TestJsDeobfuscator):
     def test_at_indexes_code_units_from_either_end(self):
         self.assertEqual(
             (
-                _folded_value(F'{_SPANNING}.at(1)'),
-                _folded_value(F'{_SPANNING}.at(-2)'),
+                folded_expression(F'{_SPANNING}.at(1)'),
+                folded_expression(F'{_SPANNING}.at(-2)'),
             ),
             (R"'\uD83D'", R"'\uDE00'"),
         )
@@ -2204,8 +2199,8 @@ class TestStringMethodsIndexInUtf16CodeUnits(TestJsDeobfuscator):
     def test_substring_cuts_between_code_units(self):
         self.assertEqual(
             (
-                _folded_value(F'{_SPANNING}.substring(1, 2)'),
-                _folded_value(F'{_SPANNING}.substring(2)'),
+                folded_expression(F'{_SPANNING}.substring(1, 2)'),
+                folded_expression(F'{_SPANNING}.substring(2)'),
             ),
             (R"'\uD83D'", R"'\uDE00b'"),
         )
@@ -2213,33 +2208,33 @@ class TestStringMethodsIndexInUtf16CodeUnits(TestJsDeobfuscator):
     def test_index_of_reports_a_code_unit_offset(self):
         self.assertEqual(
             (
-                _folded_value(F"{_SPANNING}.indexOf('b')"),
-                _folded_value(F"{_SPANNING}.indexOf('b', 3)"),
+                folded_expression(F"{_SPANNING}.indexOf('b')"),
+                folded_expression(F"{_SPANNING}.indexOf('b', 3)"),
             ),
             ('3', '3'),
         )
 
     def test_last_index_of_reports_a_code_unit_offset(self):
-        self.assertEqual(_folded_value(F"{_SPANNING}.lastIndexOf('b')"), '3')
+        self.assertEqual(folded_expression(F"{_SPANNING}.lastIndexOf('b')"), '3')
 
     def test_includes_takes_a_code_unit_position(self):
-        self.assertEqual(_folded_value(F"{_SPANNING}.includes('b', 3)"), 'true')
+        self.assertEqual(folded_expression(F"{_SPANNING}.includes('b', 3)"), 'true')
 
     def test_starts_with_takes_a_code_unit_position(self):
-        self.assertEqual(_folded_value(F"{_SPANNING}.startsWith('b', 3)"), 'true')
+        self.assertEqual(folded_expression(F"{_SPANNING}.startsWith('b', 3)"), 'true')
 
     def test_ends_with_takes_a_code_unit_end_position(self):
         self.assertEqual(
-            _folded_value(F"{_SPANNING}.endsWith('{_ASTRAL}', 3)"),
+            folded_expression(F"{_SPANNING}.endsWith('{_ASTRAL}', 3)"),
             'true',
         )
 
     def test_slice_cuts_between_code_units(self):
         self.assertEqual(
             (
-                _folded_value(F'{_SPANNING}.slice(1, 3)'),
-                _folded_value(F'{_SPANNING}.slice(2)'),
-                _folded_value(F'{_SPANNING}.slice(-2)'),
+                folded_expression(F'{_SPANNING}.slice(1, 3)'),
+                folded_expression(F'{_SPANNING}.slice(2)'),
+                folded_expression(F'{_SPANNING}.slice(-2)'),
             ),
             (F"'{_ASTRAL}'", R"'\uDE00b'", R"'\uDE00b'"),
         )
@@ -2247,21 +2242,21 @@ class TestStringMethodsIndexInUtf16CodeUnits(TestJsDeobfuscator):
     def test_substr_counts_its_length_in_code_units(self):
         self.assertEqual(
             (
-                _folded_value(F'{_SPANNING}.substr(1, 2)'),
-                _folded_value(F'{_SPANNING}.substr(2, 1)'),
+                folded_expression(F'{_SPANNING}.substr(1, 2)'),
+                folded_expression(F'{_SPANNING}.substr(2, 1)'),
             ),
             (F"'{_ASTRAL}'", R"'\uDE00'"),
         )
 
     def test_pad_start_measures_the_target_length_in_code_units(self):
         self.assertEqual(
-            _folded_value(F"{_SPANNING}.padStart(6, '-')"),
+            folded_expression(F"{_SPANNING}.padStart(6, '-')"),
             F"'--a{_ASTRAL}b'",
         )
 
     def test_pad_end_measures_the_target_length_in_code_units(self):
         self.assertEqual(
-            _folded_value(F"{_SPANNING}.padEnd(6, '-')"),
+            folded_expression(F"{_SPANNING}.padEnd(6, '-')"),
             F"'a{_ASTRAL}b--'",
         )
 

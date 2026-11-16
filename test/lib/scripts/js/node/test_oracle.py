@@ -5,7 +5,7 @@ import unittest
 import unittest.mock
 
 from test import TestBase
-from test.lib.scripts.js.node.oracle import behavior, node_reads_as_a_program, requires_node
+from test.lib.scripts.js.node.oracle import behavior, code_units, node_reads_as_a_program, requires_node
 
 
 @requires_node
@@ -43,3 +43,11 @@ class TestTheLineBreaksOfASnippetAreTheLineBreaksNodeChecks(TestBase):
 
     def test_a_backslash_before_a_carriage_return_and_line_feed_continues_a_string(self):
         self.assertTrue(node_reads_as_a_program('var s = "a\\\r\nb";'))
+
+
+@requires_node
+class TestAQuestionNodeCannotAnswerIsAnErrorAndNotAFailedAssertion(TestBase):
+
+    def test_an_expression_that_throws_is_reported_as_an_error(self):
+        with self.assertRaises(RuntimeError):
+            code_units(['(function () { throw new Error(); })()'])

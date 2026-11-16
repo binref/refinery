@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from typing import Any
+
 from test import TestBase
+from test.lib.scripts.js.run import deobfuscate_source
 
 from refinery.lib.scripts import Transformer
 from refinery.lib.scripts.js.deobfuscation import deobfuscate
@@ -16,14 +19,12 @@ from refinery.lib.scripts.js.synth import JsSynthesizer
 
 class TestJsDeobfuscator(TestBase):
 
-    def _deobfuscate(self, source: str) -> str:
-        ast = JsParser(source).parse()
-        deobfuscate(ast)
-        return JsSynthesizer().convert(ast)
+    def _deobfuscate(self, source: str, **options: Any) -> str:
+        return deobfuscate_source(source, **options)
 
-    def _deobfuscate_iterative(self, source: str, iterations: int = 100) -> str:
+    def _deobfuscate_iterative(self, source: str) -> str:
         ast = JsParser(source).parse()
-        for _ in range(iterations):
+        for _ in range(100):
             if not deobfuscate(ast):
                 break
         return JsSynthesizer().convert(ast)

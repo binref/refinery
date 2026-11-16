@@ -6,8 +6,7 @@ from typing import NamedTuple
 
 from test import TestBase, opportunity
 from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
-
-from refinery.units.scripting.djs import djs
+from test.lib.scripts.js.run import folded, folded_expression
 
 
 class _Store(NamedTuple):
@@ -205,15 +204,6 @@ invisible to Node, which is why the text is what these rows assert.
 """
 
 
-def _deobfuscated(source: str) -> str:
-    return source.encode('utf8') | djs(strict=True) | str
-
-
-def _fold(expression: str) -> str:
-    printed = _deobfuscated(F'console.log({expression});')
-    return printed.removeprefix('console.log(').removesuffix(');')
-
-
 @requires_node
 class TestAStorePerformedWhileTheCallIsEvaluated(TestBase):
 
@@ -224,7 +214,7 @@ class TestAStorePerformedWhileTheCallIsEvaluated(TestBase):
 
     def test_the_deobfuscated_program_prints_the_same(self):
         for position, store in _A_STORE_INSIDE_THE_CALL.items():
-            deobfuscated = _deobfuscated(store.program)
+            deobfuscated = folded(store.program)
             with self.subTest(position=position):
                 self.assertEqual(
                     behavior(deobfuscated),
@@ -236,9 +226,9 @@ class TestAStorePerformedWhileTheCallIsEvaluated(TestBase):
 class TestACallNothingInWhichStoresIsFoldedAway(TestBase):
 
     def test_each_call_folds_to_the_value_it_computes(self):
-        for expression, folded in _FOLDED.items():
+        for expression, folded_text in _FOLDED.items():
             with self.subTest(expression=expression):
-                self.assertEqual(_fold(expression), folded)
+                self.assertEqual(folded_expression(expression), folded_text)
 
     @requires_node
     def test_node_values_each_call_and_the_text_it_folded_to_alike(self):
@@ -250,13 +240,13 @@ class TestAStoreTheFoldDoesNotReachDoesNotStopIt(TestBase):
     def test_each_program_is_left_as_a_text_the_row_records(self):
         for name, rewrite in _FOLDS_BESIDE_A_STORE.items():
             with self.subTest(name=name):
-                self.assertIn(_deobfuscated(rewrite.source), rewrite.texts)
+                self.assertIn(folded(rewrite.source), rewrite.texts)
 
     @opportunity
     def test_a_store_a_later_read_takes_is_carried_into_the_read(self):
         rows = {name: rewrite for name, rewrite in _FOLDS_BESIDE_A_STORE.items() if rewrite.cleaned}
         self.assertEqual(
-            {name: _deobfuscated(rewrite.source) for name, rewrite in rows.items()},
+            {name: folded(rewrite.source) for name, rewrite in rows.items()},
             {name: rewrite.cleaned for name, rewrite in rows.items()},
         )
 

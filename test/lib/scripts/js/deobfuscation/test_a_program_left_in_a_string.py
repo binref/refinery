@@ -13,11 +13,10 @@ from test.lib.scripts.js.ledger import (
 )
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.printing import printed
-from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.run import deobfuscate_source, folded
 from test.lib.scripts.js.text import NL, a_program
 
 from refinery.lib.scripts.js.options import ExecutionModel
-from refinery.units.scripting.djs import djs
 
 
 def _runs_a_string(source: str) -> bool:
@@ -1204,23 +1203,24 @@ PACKED_GLOBALS_UNPACKED = inspect.cleandoc(
 
 class TestThePackersOwnOutputIsUnpacked(TestBase):
 
-    def _deobfuscated(self, source: str, *switches: str) -> str:
-        return source.encode('utf8') | djs.assemble(*switches, '-e', 'node') | str
-
     def test_a_program_reading_no_global_is_recovered_as_the_line_it_prints(self):
         printed_line = (
             'console.log(\'FizzBuzz: 1, 2, Fizz, 4, Buzz, Fizz, 7, 8, Fizz, Buzz, 11, Fizz, 13, 14,'
             ' FizzBuzz\');'
         )
-        for switch in ('-c', '-m'):
-            with self.subTest(switch):
-                self.assertEqual(self._deobfuscated(PACKED_FIZZBUZZ, switch), printed_line)
+        for commonjs in (True, False):
+            with self.subTest(commonjs=commonjs):
+                self.assertEqual(
+                    folded(PACKED_FIZZBUZZ, strict=False, module=True, commonjs=commonjs, environment='node'),
+                    printed_line,
+                )
 
     def test_a_program_reading_and_writing_globals_is_recovered(self):
-        for switch in ('-c', '-m'):
-            with self.subTest(switch):
+        for commonjs in (True, False):
+            with self.subTest(commonjs=commonjs):
                 self.assertEqual(
-                    self._deobfuscated(PACKED_GLOBALS, switch), PACKED_GLOBALS_UNPACKED
+                    folded(PACKED_GLOBALS, strict=False, module=True, commonjs=commonjs, environment='node'),
+                    PACKED_GLOBALS_UNPACKED,
                 )
 
 

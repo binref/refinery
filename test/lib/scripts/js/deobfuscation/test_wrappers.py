@@ -5,11 +5,11 @@ import inspect
 from test import TestBase, todo
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.node.oracle import host_behavior, requires_node
+from test.lib.scripts.js.run import folded
 
 from refinery.lib.scripts.js.deobfuscation.unused import JsUnusedCodeRemoval
 from refinery.lib.scripts.js.deobfuscation.wrappers import JsCallWrapperInliner
 from refinery.lib.scripts.js.parser import JsParser
-from refinery.units.scripting.djs import djs
 
 A_CHAIN_OF_WRAPPERS = (
     'function target(a) { return a; }'
@@ -419,10 +419,6 @@ def _behavior_where_a_host_calls_run_and_onload(source: str) -> tuple[str, str |
     return host_behavior(source, calls=('run',), handlers=('onload',))
 
 
-def _deobfuscated(source: str, entrypoints: tuple[str, ...], strict: bool) -> str:
-    return source.encode('utf8') | djs(*entrypoints, strict=strict) | str
-
-
 @requires_node
 class TestAWrapperIsKeptWhereCodeOutsideTheTextCallsIt(TestBase):
 
@@ -445,7 +441,9 @@ class TestAWrapperIsKeptWhereCodeOutsideTheTextCallsIt(TestBase):
         }
         self.assertEqual(
             {
-                (label, strict): _behavior_where_a_host_calls_run_and_onload(_deobfuscated(source, entrypoints, strict))
+                (label, strict): _behavior_where_a_host_calls_run_and_onload(
+                    folded(source, strict=strict, entrypoints=entrypoints)
+                )
                 for label, (source, entrypoints) in rows.items()
                 for strict in (False, True)
             },

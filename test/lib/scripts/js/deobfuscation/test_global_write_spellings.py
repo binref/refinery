@@ -7,17 +7,12 @@ from typing import NamedTuple
 
 from test import opportunity
 from test.lib.scripts.js.node.oracle import behavior, requires_node
-
-from refinery.units.scripting.djs import djs
+from test.lib.scripts.js.run import folded
 
 
 class _Row(NamedTuple):
     node_behavior: tuple[str, str | None]
     text: str
-
-
-def _deobfuscated(source: str) -> str:
-    return source.encode('utf8') | djs | str
 
 
 def _assert_both_ways(testcase: unittest.TestCase, rows: dict[str, _Row]) -> None:
@@ -28,11 +23,11 @@ def _assert_both_ways(testcase: unittest.TestCase, rows: dict[str, _Row]) -> Non
 def _assert_behaves(testcase: unittest.TestCase, rows: dict[str, _Row]) -> None:
     testcase.assertEqual({source: behavior(source) for source in rows}, _behaviors(rows))
     testcase.assertEqual(
-        {source: behavior(_deobfuscated(source)) for source in rows}, _behaviors(rows))
+        {source: behavior(folded(source, strict=False)) for source in rows}, _behaviors(rows))
 
 
 def _assert_writes(testcase: unittest.TestCase, rows: dict[str, _Row]) -> None:
-    testcase.assertEqual({source: _deobfuscated(source) for source in rows}, _row_text(rows))
+    testcase.assertEqual({source: folded(source, strict=False) for source in rows}, _row_text(rows))
 
 
 def _behaviors(rows: dict[str, _Row]) -> dict[str, tuple[str, str | None]]:
@@ -246,7 +241,7 @@ class TestAWriteTheReceiverSupplies(unittest.TestCase):
         for source, row in _A_WRITE_ANOTHER_RECEIVER_TAKES.items():
             with self.subTest(source=source):
                 self.assertIn(
-                    _deobfuscated(source),
+                    folded(source, strict=False),
                     (_A_WRITE_ANOTHER_RECEIVER_TAKES_LEFT_STANDING[source], row.text),
                 )
 

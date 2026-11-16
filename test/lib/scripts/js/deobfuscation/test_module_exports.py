@@ -18,21 +18,16 @@ from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.js.text import NL, a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
-from refinery.lib.scripts.js.deobfuscation import deobfuscate
 from refinery.lib.scripts.js.options import ExecutionModel
-from refinery.lib.scripts.js.parser import JsParser
-from refinery.lib.scripts.js.synth import JsSynthesizer
 
 
 def _loaded_by_other_files(source: str) -> str:
-    ast = JsParser(source).parse()
-    deobfuscate(
-        ast,
+    return deobfuscate_source(
+        source,
         execution=ExecutionModel.commonjs,
         environment=HostEnvironment.node,
         loaded_by_other_files=True,
     )
-    return JsSynthesizer().convert(ast)
 
 
 A_STORE_INTO_THE_MODULE_OBJECTS = {

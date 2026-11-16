@@ -13,9 +13,8 @@ import inspect
 
 from test import TestBase
 from test.lib.scripts.js.node.oracle import behavior, completion_values, requires_node
-from test.lib.scripts.js.run import deobfuscate_within
+from test.lib.scripts.js.run import deobfuscate_within, folded
 
-from refinery.units.scripting.djs import djs
 
 _A_NUMERAL_IS_VISITED_BEFORE_A_NAME: dict[str, str] = {
     '{ b: 1, a: 2, c: 3 }'               : 'b|a|c',
@@ -154,7 +153,7 @@ def _walk(body: str) -> str:
 
 
 def _walked(body: str) -> str:
-    return _walk(body).encode('utf8') | djs(strict=True) | str
+    return folded(_walk(body))
 
 
 def _keys_of(literal: str) -> str:

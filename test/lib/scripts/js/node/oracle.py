@@ -46,7 +46,8 @@ def node_reads_as_a_program(source: str) -> bool:
 @functools.lru_cache(maxsize=None)
 def _node_checks(source: str) -> bool:
     executable = node_executable()
-    assert executable is not None
+    if executable is None:
+        raise RuntimeError('node.js is not available')
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / 'snippet.js'
         path.write_text(source, encoding='utf8', newline='')
@@ -185,7 +186,7 @@ def code_units(expressions: Sequence[str], *, timeout: float = NODE_TIMEOUT) -> 
     probes = '\n'.join(F'console.log(enc({expression}));' for expression in expressions)
     stdout, error = behavior(F'{_CODE_UNIT_ENCODER}\n{probes}\n', timeout=timeout)
     if error is not None:
-        raise AssertionError(F'node refused one of {len(expressions)} expressions: {error}')
+        raise RuntimeError(F'node refused one of {len(expressions)} expressions: {error}')
     return stdout.splitlines()
 
 
@@ -256,7 +257,7 @@ def completion_values(
         })
         _, error = behavior(F'{_COMPLETION_DRIVER}\nreport({request});\n', timeout=timeout, fresh=True)
         if error is not None:
-            raise AssertionError(F'node refused a table of {len(programs)} programs: {error}')
+            raise RuntimeError(F'node refused a table of {len(programs)} programs: {error}')
         with open(path, 'r', encoding='utf-8') as stream:
             return json.load(stream)
 

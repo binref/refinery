@@ -18,10 +18,10 @@ from test import (
 )
 from test.lib.scripts.js.deobfuscation.test_dispatcher import a_dispatcher
 from test.lib.scripts.js.node.oracle import STRING_TIMERS, behavior, host_behavior, requires_node
+from test.lib.scripts.js.run import folded
 
 from refinery.lib.scripts.js.deobfuscation import deobfuscate
 from refinery.lib.scripts.js.parser import JsParser
-from refinery.units.scripting.djs import djs
 
 _EITHER_MODEL = (False, True)
 
@@ -40,10 +40,6 @@ def _model(strict: bool) -> str:
     return 'the suspecting model' if strict else 'the default model'
 
 
-def _deobfuscated(source: str, strict: bool, environment: str = 'universal') -> str:
-    return source.encode('utf8') | djs(strict=strict, environment=environment) | str
-
-
 class _NodeDecides(TestBase):
 
     def assertEachModelBehavesAsTheProgramDoes(
@@ -57,7 +53,7 @@ class _NodeDecides(TestBase):
         prelude = STRING_TIMERS + host
         self.assertEqual(
             {
-                (label, _model(strict)): host_behavior(_deobfuscated(source, strict, environment), prelude=prelude)
+                (label, _model(strict)): host_behavior(folded(source, strict=strict, environment=environment), prelude=prelude)
                 for label, source in rows.items()
                 for strict in models
             },
@@ -70,7 +66,7 @@ class _NodeDecides(TestBase):
 
     def assertEachModelPrints(self, rows: dict[str, str], *, models: tuple[bool, ...] = _EITHER_MODEL):
         self.assertEqual(
-            {(source, _model(strict)): _deobfuscated(source, strict) for source in rows for strict in models},
+            {(source, _model(strict)): folded(source, strict=strict) for source in rows for strict in models},
             {(source, _model(strict)): output for source, output in rows.items() for strict in models},
         )
 
@@ -851,7 +847,7 @@ class TestEitherModelReadsTheCodeAStringSpells(_NodeDecides):
     def test_a_commonjs_var_is_not_a_name_the_code_finds(self):
         source = "var k = 5; var add = new Function('a', 'return a + k'); console.log(add(1));"
         self.assertEqual(
-            {_model(strict): behavior(source.encode('utf8') | djs(commonjs=True, strict=strict) | str) for strict in _EITHER_MODEL},
+            {_model(strict): behavior(folded(source, strict=strict, commonjs=True)) for strict in _EITHER_MODEL},
             {_model(strict): behavior(source) for strict in _EITHER_MODEL},
         )
 
@@ -1400,7 +1396,7 @@ class TestTheTextsOfAProgramAreReadInTimeThatGrowsWithTheProgram(TestBase):
         for strict in _EITHER_MODEL:
             with self.subTest(_model(strict)):
                 self.assertLess(_fastest_deobfuscation(source, strict), 1.0)
-                self.assertIn("'x'.repeat(40000000)", _deobfuscated(source, strict))
+                self.assertIn("'x'.repeat(40000000)", folded(source, strict=strict))
 
     @todo
     def test_a_string_longer_than_any_the_engine_folds_is_not_built_from_shorter_ones(self):
@@ -1412,7 +1408,7 @@ class TestTheTextsOfAProgramAreReadInTimeThatGrowsWithTheProgram(TestBase):
         for source in sources:
             for strict in _EITHER_MODEL:
                 with self.subTest(source=source, model=_model(strict)):
-                    self.assertLess(len(_deobfuscated(source, strict)), 2_000_000)
+                    self.assertLess(len(folded(source, strict=strict)), 2_000_000)
 
 
 @requires_node

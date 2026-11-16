@@ -15,11 +15,10 @@ from test.lib.scripts.js.ledger import (
 )
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.printing import printed
-from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.run import deobfuscate_source, folded
 from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.options import ExecutionModel
-from refinery.units.scripting.djs import djs
 
 EVERY_MODULE_READING = (Reading.COMMONJS, Reading.MODULE, Reading.ES_MODULE)
 
@@ -612,7 +611,7 @@ class TestTheTopOfACommonJsFileIsTheBodyOfTheWrapper(TestBase):
     A_TEST_FOR_MODULE = 'if (typeof module === "object") console.log("cjs"); else console.log("global");'
 
     def _a_commonjs_file_in_a_browser(self, source: str) -> str:
-        return source.encode('utf8') | djs.assemble('-c', '-e', 'browser') | str
+        return folded(source, strict=False, commonjs=True, environment='browser')
 
     def test_a_commonjs_file_in_a_browser_keeps_its_test_for_module_or_decides_it_true(self):
         self.assertIn(

@@ -14,6 +14,7 @@ from typing import Any
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation import deobfuscate
+from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 from refinery.units.scripting.djs import djs
@@ -32,13 +33,20 @@ def deobfuscate_source(source: str, **options: Any) -> str:
     return JsSynthesizer().convert(ast)
 
 
+def deobfuscate_for_node(source: str) -> str:
+    """
+    The text `deobfuscate_source` writes for *source* as a CommonJS file that Node runs.
+    """
+    return deobfuscate_source(source, execution=ExecutionModel.commonjs, environment=HostEnvironment.node)
+
+
 def folded(
-    source: str,
+    source: str | bytes,
     *,
     strict: bool = True,
     module: bool = False,
     commonjs: bool = False,
-    environment: HostEnvironment = HostEnvironment.universal,
+    environment: HostEnvironment | str = HostEnvironment.universal,
     entrypoints: tuple[str, ...] = (),
     loaded: bool = False,
 ) -> str:
@@ -49,11 +57,20 @@ def folded(
         *entrypoints,
         module=module,
         commonjs=commonjs,
-        environment=environment.name,
+        environment=environment,
         loaded=loaded,
         strict=strict,
     )
-    return source.encode('utf8') | unit | str
+    data = source.encode('utf8') if isinstance(source, str) else source
+    return data | unit | str
+
+
+def folded_expression(expression: str, environment: HostEnvironment | str = HostEnvironment.universal) -> str:
+    """
+    The text `folded` writes for *expression* where the program only prints it.
+    """
+    printed = folded(F'console.log({expression});', environment=environment)
+    return printed.removeprefix('console.log(').removesuffix(');')
 
 
 _DEOBFUSCATE_IN_CHILD = R'''

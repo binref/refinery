@@ -10,9 +10,9 @@ from __future__ import annotations
 from test import TestBase
 from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.run import folded
 from test.lib.scripts.js.text import a_program
 
-from refinery.units.scripting.djs import djs
 
 _GETTER_OF_SEVEN = 'function () { return function () { return 7; }; }'
 _GETTER_OF_X = "function () { return function () { return 'X'; }; }"
@@ -96,17 +96,13 @@ _EVERY_MODE = [
 ]
 
 
-def _deobfuscated(source: str, strict: bool, environment: str) -> str:
-    return source.encode('utf8') | djs(strict=strict, environment=environment) | str
-
-
 class TestAWriteUnderAKeyTheScanCannotReadIsSeen(TestBase):
 
     def test_each_deobfuscation_leaves_standing_the_read_the_write_decides(self):
         for source, (_, read) in _A_WRITE_UNDER_A_KEY_NOT_READ.items():
             for strict, environment in _EVERY_MODE:
                 with self.subTest(source=source, strict=strict, environment=environment):
-                    self.assertIn(read, _deobfuscated(source, strict, environment))
+                    self.assertIn(read, folded(source, strict=strict, environment=environment))
 
     @requires_node
     def test_node_prints_what_each_row_records(self):
@@ -119,7 +115,7 @@ class TestAWriteUnderAKeyTheScanCannotReadIsSeen(TestBase):
         for source, (prints, _) in _A_WRITE_UNDER_A_KEY_NOT_READ.items():
             for strict, environment in _EVERY_MODE:
                 with self.subTest(source=source, strict=strict, environment=environment):
-                    self.assertEqual(behavior(_deobfuscated(source, strict, environment)), (prints, None))
+                    self.assertEqual(behavior(folded(source, strict=strict, environment=environment)), (prints, None))
 
     @requires_node
     def test_a_key_another_object_reads_after_a_copy_installed_it_is_found(self):
@@ -133,10 +129,10 @@ class TestAWriteUnderAKeyTheScanCannotReadIsSeen(TestBase):
 class TestACallThatInstallsNothingBlocksNoFold(TestBase):
 
     def test_each_deobfuscation_folds_the_read(self):
-        for source, (_, folded) in _A_CALL_THAT_INSTALLS_NOTHING.items():
+        for source, (_, folded_text) in _A_CALL_THAT_INSTALLS_NOTHING.items():
             for strict, environment in _EVERY_MODE:
                 with self.subTest(source=source, strict=strict, environment=environment):
-                    self.assertTrue(_deobfuscated(source, strict, environment).endswith(folded))
+                    self.assertTrue(folded(source, strict=strict, environment=environment).endswith(folded_text))
 
     @requires_node
     def test_node_prints_what_each_row_records(self):
@@ -149,4 +145,4 @@ class TestACallThatInstallsNothingBlocksNoFold(TestBase):
         for source, (prints, _) in _A_CALL_THAT_INSTALLS_NOTHING.items():
             for strict, environment in _EVERY_MODE:
                 with self.subTest(source=source, strict=strict, environment=environment):
-                    self.assertEqual(behavior(_deobfuscated(source, strict, environment)), (prints, None))
+                    self.assertEqual(behavior(folded(source, strict=strict, environment=environment)), (prints, None))

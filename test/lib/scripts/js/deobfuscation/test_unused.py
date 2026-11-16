@@ -9,6 +9,7 @@ from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
 from test.lib.scripts.js.node.oracle import JsEvaluation, behavior, completion_values, requires_node
 from test.lib.scripts.js.printing import printed
+from test.lib.scripts.js.run import folded
 from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import tree_version
@@ -21,7 +22,6 @@ from refinery.lib.scripts.js.deobfuscation.unused import (
 from refinery.lib.scripts.js.model import JsAssignmentExpression
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
-from refinery.units.scripting.djs import djs
 
 
 class TestUnusedCodeRemoval(TestJsDeobfuscator):
@@ -2582,7 +2582,7 @@ class TestNodePrintsTheSameWhereAMemberOfTheGlobalObjectReadsAGlobalProperty(Tes
         ]
         self.assertEqual(
             {
-                (source, strict): behavior(source.encode('utf8') | djs(strict=strict) | str)
+                (source, strict): behavior(folded(source, strict=strict))
                 for source in rows
                 for strict in (False, True)
             },
@@ -2597,7 +2597,7 @@ class TestNodePrintsTheSameWhereAMemberOfTheGlobalObjectReadsAGlobalProperty(Tes
         ]
         self.assertEqual(
             {
-                (source, strict): behavior(source.encode('utf8') | djs(strict=strict) | str)
+                (source, strict): behavior(folded(source, strict=strict))
                 for source in rows
                 for strict in (False, True)
             },
@@ -2611,7 +2611,7 @@ class TestNodePrintsTheSameWhereAMemberOfTheGlobalObjectReadsAGlobalProperty(Tes
         ]
         self.assertEqual(
             {
-                (source, strict): behavior(source.encode('utf8') | djs(strict=strict) | str)
+                (source, strict): behavior(folded(source, strict=strict))
                 for source in rows
                 for strict in (False, True)
             },
@@ -4245,7 +4245,7 @@ class TestNodePrintsTheSameAboutAWriteToAFunctionNothingReads(TestJsDeobfuscator
         for source, prints in A_WRITE_TO_A_FUNCTION_NOTHING_READS_WITH_AN_EFFECT.items():
             for strict in (False, True):
                 with self.subTest(source=source, strict=strict):
-                    deobfuscated = source.encode('utf8') | djs(strict=strict) | str
+                    deobfuscated = folded(source, strict=strict)
                     self.assertEqual(
                         (behavior(source), behavior(deobfuscated)),
                         ((prints, None), (prints, None)),

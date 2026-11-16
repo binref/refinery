@@ -5,13 +5,9 @@ import inspect
 from refinery.lib.scripts.js.deobfuscation.evaluator import JsFunctionEvaluator
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
-from refinery.units.scripting.djs import djs
 from test import TestBase
 from test.lib.scripts.js.node.oracle import STRING_TIMERS, behavior, host_behavior, requires_node
-
-
-def deobfuscated(source: str, *, strict: bool, commonjs: bool = False) -> str:
-    return source.encode('utf8') | djs(strict=strict, commonjs=commonjs) | str
+from test.lib.scripts.js.run import folded
 
 
 BOTH_MODELS = (False, True)
@@ -78,7 +74,7 @@ class TestCodeRunFromAStringFindsATopLevelLet(TestBase):
         for label, source in A_TOP_LEVEL_LET_READ_BY_CODE_RUN_FROM_A_STRING.items():
             for strict in BOTH_MODELS:
                 with self.subTest(label=label, strict=strict):
-                    output = deobfuscated(source, strict=strict)
+                    output = folded(source, strict=strict)
                     self.assertEqual(
                         host_behavior(source, prelude=STRING_TIMERS),
                         host_behavior(output, prelude=STRING_TIMERS),
@@ -89,7 +85,7 @@ class TestCodeRunFromAStringFindsATopLevelLet(TestBase):
         for label, source in A_TOP_LEVEL_LET_READ_BY_CODE_RUN_FROM_A_STRING.items():
             for strict in BOTH_MODELS:
                 with self.subTest(label=label, strict=strict):
-                    output = deobfuscated(source, strict=strict)
+                    output = folded(source, strict=strict)
                     self.assertNotIn('Function(', output)
                     self.assertNotIn('eval', output)
                     self.assertNotIn('setTimeout("', output)
@@ -104,7 +100,7 @@ class TestCodeRunFromAStringFindsATopLevelLet(TestBase):
         self.assertEqual(host_behavior(source), ('', 'ReferenceError'))
         for strict in BOTH_MODELS:
             with self.subTest(strict=strict):
-                output = deobfuscated(source, strict=strict)
+                output = folded(source, strict=strict)
                 self.assertEqual(host_behavior(source), host_behavior(output), output)
 
     def test_no_top_level_let_of_a_commonjs_file_is_found(self):
@@ -114,7 +110,7 @@ class TestCodeRunFromAStringFindsATopLevelLet(TestBase):
             self.assertEqual(behavior(source), ('', 'ReferenceError'))
             for strict in BOTH_MODELS:
                 with self.subTest(label=label, strict=strict):
-                    output = deobfuscated(source, strict=strict, commonjs=True)
+                    output = folded(source, strict=strict, commonjs=True)
                     self.assertEqual(behavior(source), behavior(output), output)
 
 
@@ -132,7 +128,7 @@ class TestALetInABlockIsNoNameGlobalCodeFinds(TestBase):
         )
         for strict in BOTH_MODELS:
             with self.subTest(strict=strict):
-                output = deobfuscated(source, strict=strict)
+                output = folded(source, strict=strict)
                 self.assertEqual(host_behavior(source), host_behavior(output), output)
 
     def test_code_run_from_a_string_writes_what_its_scope_finds(self):
@@ -157,7 +153,7 @@ class TestALetInABlockIsNoNameGlobalCodeFinds(TestBase):
         for label, (source, models) in rows.items():
             for strict in models:
                 with self.subTest(label=label, strict=strict):
-                    output = deobfuscated(source, strict=strict)
+                    output = folded(source, strict=strict)
                     self.assertEqual(host_behavior(source), host_behavior(output), output)
 
     def test_a_dead_let_in_a_block_is_removed_beside_code_the_file_cannot_read(self):
@@ -170,7 +166,7 @@ class TestALetInABlockIsNoNameGlobalCodeFinds(TestBase):
             setTimeout(process.argv.length > 99 ? "" : "console.log(3)", 0);
             """
         )
-        output = deobfuscated(source, strict=True)
+        output = folded(source)
         self.assertNotIn('dead', output)
         self.assertEqual(host_behavior(source), host_behavior(output), output)
 
@@ -205,7 +201,7 @@ class TestALetDeclaredByAStringTimerJoinsTheGlobalScope(TestBase):
         for label, source in A_LET_DECLARED_BY_A_STRING_TIMER.items():
             for strict in BOTH_MODELS:
                 with self.subTest(label=label, strict=strict):
-                    output = deobfuscated(source, strict=strict)
+                    output = folded(source, strict=strict)
                     self.assertEqual(
                         host_behavior(source, prelude=STRING_TIMERS),
                         host_behavior(output, prelude=STRING_TIMERS),
@@ -214,7 +210,7 @@ class TestALetDeclaredByAStringTimerJoinsTheGlobalScope(TestBase):
 
     def test_one_the_file_already_declares_still_throws_when_the_timer_runs(self):
         source = A_LET_A_STRING_TIMER_DECLARES_BESIDE_ONE_OF_THE_FILE
-        output = deobfuscated(source, strict=True)
+        output = folded(source)
         self.assertEqual(host_behavior(source, prelude=STRING_TIMERS), ('', 'SyntaxError'))
         self.assertEqual(
             host_behavior(source, prelude=STRING_TIMERS),
@@ -237,7 +233,7 @@ class TestAStoreIntoTheGlobalObjectUnderAKeyOnlyTheRuntimeKnows(TestBase):
         self.assertEqual(host_behavior(source), ('2\n', None))
         for strict in BOTH_MODELS:
             with self.subTest(strict=strict):
-                output = deobfuscated(source, strict=strict)
+                output = folded(source, strict=strict)
                 self.assertEqual(host_behavior(source), host_behavior(output), output)
 
     def test_it_leaves_a_top_level_let_alone(self):
@@ -249,6 +245,6 @@ class TestAStoreIntoTheGlobalObjectUnderAKeyOnlyTheRuntimeKnows(TestBase):
         self.assertEqual(host_behavior(source), ('1\n', None))
         for strict in BOTH_MODELS:
             with self.subTest(strict=strict):
-                output = deobfuscated(source, strict=strict)
+                output = folded(source, strict=strict)
                 self.assertIn('console.log(1);', output)
                 self.assertEqual(host_behavior(source), host_behavior(output), output)

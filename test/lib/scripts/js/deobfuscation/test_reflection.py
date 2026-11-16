@@ -16,7 +16,7 @@ from test.lib.scripts.js.node.oracle import (
     requires_node,
 )
 from test.lib.scripts.js.printing import printed
-from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.run import deobfuscate_source, folded
 from test.lib.scripts.js.test_directive_prologue import NOT_A_PROGRAM
 from test.lib.scripts.js.text import a_program
 
@@ -26,7 +26,6 @@ from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.deobfuscation.reflection import JsReflectionInlining
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
-from refinery.units.scripting.djs import djs
 
 
 #: A string array whose entry `0xac` decodes to `return this`, followed by a `Function` global
@@ -3577,7 +3576,7 @@ class TestAConstructionWhoseTextClosesTheFunctionStillThrows(TestBase):
             " catch (e) { console.log(e.name); }"
         )
         self.assertEqual(
-            {strict: host_behavior(source.encode('utf8') | djs(strict=strict) | str) for strict in (False, True)},
+            {strict: host_behavior(folded(source, strict=strict)) for strict in (False, True)},
             {strict: host_behavior(source) for strict in (False, True)},
         )
 
@@ -3588,7 +3587,7 @@ class TestAConstructionWhoseTextClosesTheFunctionStillThrows(TestBase):
         ]
         self.assertEqual(
             {
-                (source, strict): host_behavior(source.encode('utf8') | djs(strict=strict) | str)
+                (source, strict): host_behavior(folded(source, strict=strict))
                 for source in rows
                 for strict in (False, True)
             },

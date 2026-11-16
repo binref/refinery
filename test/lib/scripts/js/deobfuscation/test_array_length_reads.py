@@ -4,9 +4,9 @@ import inspect
 
 from test import TestBase
 from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
+from test.lib.scripts.js.run import folded, folded_expression
 from test.lib.scripts.js.test_array_holes import SHAPES
 
-from refinery.units.scripting.djs import djs
 
 _DECIDED: dict[str, str] = {
     "[1, 2, 3]['length']"              : '3',
@@ -170,15 +170,6 @@ _CALLING_WHAT_THE_COUNT_ANSWERS: dict[str, tuple[str, str]] = {
 _TARGET = '[1, 2, 3].length'
 
 
-def _deobfuscated(source: str) -> str:
-    return source.encode('utf8') | djs(strict=True) | str
-
-
-def _fold(expression: str) -> str:
-    printed = _deobfuscated(F'console.log({expression});')
-    return printed.removeprefix('console.log(').removesuffix(');')
-
-
 def _in_position(template: str, target: str) -> str:
     return template.replace('TARGET', target)
 
@@ -188,14 +179,14 @@ class TestTheCommasDecideHowLongTheLiteralIs(TestBase):
     def test_every_spelling_of_the_commas_folds_to_the_length_it_spells(self):
         for shape in SHAPES:
             with self.subTest(literal=shape.literal):
-                self.assertEqual(_fold(F'{shape.literal}.length'), str(shape.length))
+                self.assertEqual(folded_expression(F'{shape.literal}.length'), str(shape.length))
 
     @requires_node
     def test_node_reads_the_folded_count_from_the_literal_it_replaced(self):
         reads = [F'{shape.literal}.length' for shape in SHAPES]
         expected = [str(shape.length) for shape in SHAPES]
         self.assertEqual(
-            (code_units(reads), code_units([_fold(read) for read in reads])),
+            (code_units(reads), code_units([folded_expression(read) for read in reads])),
             (expected, expected),
         )
 
@@ -203,9 +194,9 @@ class TestTheCommasDecideHowLongTheLiteralIs(TestBase):
 class TestALengthReadTheLiteralDecides(TestBase):
 
     def test_each_read_folds_to_the_count_the_literal_was_written_with(self):
-        for expression, folded in _DECIDED.items():
+        for expression, folded_text in _DECIDED.items():
             with self.subTest(expression=expression):
-                self.assertEqual(_fold(expression), folded)
+                self.assertEqual(folded_expression(expression), folded_text)
 
     @requires_node
     def test_node_answers_each_read_with_the_number_it_was_folded_to(self):
@@ -225,7 +216,7 @@ class TestAKeyThatIsNotLength(TestBase):
     def test_a_name_that_is_only_close_to_length_folds_to_undefined(self):
         for name, read in _A_NAME_THAT_IS_NOT_LENGTH.items():
             with self.subTest(name=name):
-                self.assertEqual(_fold(read), 'void 0')
+                self.assertEqual(folded_expression(read), 'void 0')
 
     @requires_node
     def test_node_reads_undefined_for_each_of_them(self):
@@ -242,7 +233,7 @@ class TestWhatTheLiteralCannotDecideIsLeftToTheEngine(TestBase):
         self.assertEqual(
             (
                 code_units(expressions),
-                code_units([_fold(expression) for expression in expressions]),
+                code_units([folded_expression(expression) for expression in expressions]),
             ),
             (expected, expected),
         )
@@ -253,7 +244,7 @@ class TestWhatTheLiteralCannotDecideIsLeftToTheEngine(TestBase):
             console.log(n('abc'), n([1]), n(new Set([1, 1])));
         """)
         self.assertEqual(
-            (behavior(source), behavior(_deobfuscated(source))),
+            (behavior(source), behavior(folded(source))),
             (('3 1 1\n', None), ('3 1 1\n', None)),
         )
 
@@ -262,7 +253,7 @@ class TestWhatTheLiteralCannotDecideIsLeftToTheEngine(TestBase):
             source = F"Array.prototype['{name}'] = 99; console.log({read});"
             with self.subTest(name=name):
                 self.assertEqual(
-                    (behavior(source), behavior(_deobfuscated(source))),
+                    (behavior(source), behavior(folded(source))),
                     (('99\n', None), ('99\n', None)),
                 )
 
@@ -273,7 +264,7 @@ class TestNoPrototypeCanShadowTheLengthAnArrayOwns(TestBase):
     def test_a_length_on_the_prototype_does_not_reach_an_array_that_has_its_own(self):
         source = 'Array.prototype.length = 99; console.log([1, 2, 3].length);'
         self.assertEqual(
-            (behavior(source), behavior(_deobfuscated(source))),
+            (behavior(source), behavior(folded(source))),
             (('3\n', None), ('3\n', None)),
         )
 
@@ -288,7 +279,7 @@ class TestCountingALiteralDoesNotDiscardWhatBuildingItDoes(TestBase):
 
     def test_the_deobfuscated_program_still_answers_that_way(self):
         for source, answer in _BUILDING_THE_ARRAY_DOES_SOMETHING:
-            deobfuscated = _deobfuscated(source)
+            deobfuscated = folded(source)
             with self.subTest(source=source):
                 self.assertEqual(
                     behavior(deobfuscated),
@@ -304,11 +295,11 @@ class TestALengthAccessThatIsNotARead(TestBase):
             source = _in_position(template, _TARGET)
             evaluated = _WRITE_POSITIONS_EVALUATED.get(position, source)
             with self.subTest(position=position):
-                self.assertIn(_deobfuscated(source), (source, evaluated))
+                self.assertIn(folded(source), (source, evaluated))
 
     def test_a_read_inside_a_write_target_is_folded(self):
         self.assertIn(
-            _deobfuscated('console.log([1, 2, 3].length.x = 5);'),
+            folded('console.log([1, 2, 3].length.x = 5);'),
             ('console.log((3).x = 5);', 'console.log(5);'),
         )
 
@@ -318,10 +309,10 @@ class TestACalleeIsReadForItsReceiverToo(TestBase):
     def test_a_callee_survives_deobfuscation_as_an_access(self):
         for call, (standing, _) in _CALLING_WHAT_THE_COUNT_ANSWERS.items():
             with self.subTest(call=call):
-                self.assertEqual(_fold(call), standing)
+                self.assertEqual(folded_expression(call), standing)
 
     def test_a_read_inside_a_callee_is_folded(self):
-        self.assertIn(_fold('[1, 2, 3].length.toFixed()'), ('(3).toFixed()', "'3'"))
+        self.assertIn(folded_expression('[1, 2, 3].length.toFixed()'), ('(3).toFixed()', "'3'"))
 
     @requires_node
     def test_the_type_error_a_called_count_throws_names_the_access(self):
@@ -329,7 +320,7 @@ class TestACalleeIsReadForItsReceiverToo(TestBase):
             source = F'try {{ {call}; }} catch (e) {{ console.log(e.message); }}'
             said = (F'{message}\n', None)
             with self.subTest(call=call):
-                self.assertEqual((behavior(source), behavior(_deobfuscated(source))), (said, said))
+                self.assertEqual((behavior(source), behavior(folded(source))), (said, said))
 
 
 @requires_node
@@ -350,6 +341,6 @@ class TestNodeDecidesWhatAWritePositionMayNotBecome(TestBase):
     def test_a_read_inside_a_write_target_keeps_what_the_program_did(self):
         source = 'console.log([1, 2, 3].length.x = 5);'
         self.assertEqual(
-            (behavior(source), behavior(_deobfuscated(source))),
+            (behavior(source), behavior(folded(source))),
             (('5\n', None), ('5\n', None)),
         )

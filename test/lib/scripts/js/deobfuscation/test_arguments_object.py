@@ -7,8 +7,7 @@ from typing import Mapping, NamedTuple
 
 from test import opportunity
 from test.lib.scripts.js.node.oracle import behavior, requires_node
-
-from refinery.units.scripting.djs import djs
+from test.lib.scripts.js.run import folded
 
 
 class _Row(NamedTuple):
@@ -159,10 +158,6 @@ _AN_OBJECT_THE_CALL_CANNOT_MODEL: dict[str, _StandingRow] = {
 }
 
 
-def _deobfuscated(source: str) -> str:
-    return source.encode('utf8') | djs(strict=True) | str
-
-
 def _printed(rows: Mapping[str, _Row | _StandingRow]) -> dict[str, tuple[str, str | None]]:
     return {source: (row.printed, None) for source, row in rows.items()}
 
@@ -181,13 +176,13 @@ class TestAnAdmittedArgumentsObjectAnswersWhatItReads(unittest.TestCase):
     def test_the_deobfuscation_answers_it_the_same_way(self):
         rows = _AN_ADMITTED_OBJECT_ANSWERS
         self.assertEqual(
-            {source: behavior(_deobfuscated(source)) for source in rows},
+            {source: behavior(folded(source)) for source in rows},
             _printed(rows),
         )
 
     def test_the_deobfuscation_writes_the_text_the_row_records(self):
         rows = _AN_ADMITTED_OBJECT_ANSWERS
-        self.assertEqual({source: _deobfuscated(source) for source in rows}, _deobfuscated_text(rows))
+        self.assertEqual({source: folded(source) for source in rows}, _deobfuscated_text(rows))
 
 
 @requires_node
@@ -200,19 +195,19 @@ class TestAnObjectTheCallCannotModel(unittest.TestCase):
     def test_the_deobfuscation_answers_it_the_same_way(self):
         rows = _AN_OBJECT_THE_CALL_CANNOT_MODEL
         self.assertEqual(
-            {source: behavior(_deobfuscated(source)) for source in rows},
+            {source: behavior(folded(source)) for source in rows},
             _printed(rows),
         )
 
     def test_the_deobfuscation_leaves_the_call_standing_or_folds_it(self):
         for source, row in _AN_OBJECT_THE_CALL_CANNOT_MODEL.items():
             with self.subTest(source=source):
-                self.assertIn(_deobfuscated(source), (row.standing, row.folded))
+                self.assertIn(folded(source), (row.standing, row.folded))
 
     @opportunity
     def test_the_deobfuscation_folds_the_call_to_the_value_node_prints(self):
         rows = _AN_OBJECT_THE_CALL_CANNOT_MODEL
         self.assertEqual(
-            {source: _deobfuscated(source) for source in rows},
+            {source: folded(source) for source in rows},
             {source: row.folded for source, row in rows.items()},
         )

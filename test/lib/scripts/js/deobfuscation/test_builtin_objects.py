@@ -11,11 +11,11 @@ import inspect
 
 from test import TestBase, opportunity
 from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
+from test.lib.scripts.js.run import folded, folded_expression
 
 from refinery.lib.scripts.js.analysis.effects import build_effects
 from refinery.lib.scripts.js.analysis.model import build_semantic_model
 from refinery.lib.scripts.js.parser import JsParser
-from refinery.units.scripting.djs import djs
 
 _FOLDED: dict[str, str] = {
     'false + []'     : "'false'",
@@ -224,10 +224,6 @@ _A_BUILTIN_FUNCTION_CHANGED: dict[str, str] = {
 _FOLDED_PROGRAM = "var a = false + [], b = [] + [], c = 1 + [0], d = [][[]] + '', e = 'abc'.nope + ''; console.log(a, b, c, d, e);"
 
 
-def _deobfuscated(source: str, strict: bool, environment: str = 'universal') -> str:
-    return source.encode('utf8') | djs(strict=strict, environment=environment) | str
-
-
 _EVERY_MODE = [
     (strict, environment)
     for strict in (True, False)
@@ -235,23 +231,18 @@ _EVERY_MODE = [
 ]
 
 
-def _fold(expression: str) -> str:
-    printed = _deobfuscated(F'console.log({expression});', strict=True)
-    return printed.removeprefix('console.log(').removesuffix(');')
-
-
 class TestAnOperatorOrAReadOnlyTheBuiltinsAnswer(TestBase):
 
     def test_each_expression_folds_to_the_value_the_builtins_give(self):
-        for expression, folded in _FOLDED.items():
+        for expression, folded_text in _FOLDED.items():
             with self.subTest(expression=expression):
-                self.assertEqual(_fold(expression), folded)
+                self.assertEqual(folded_expression(expression), folded_text)
 
     def test_a_program_of_them_prints_its_values_as_constants(self):
         for strict in (True, False):
             with self.subTest(strict=strict):
                 self.assertEqual(
-                    _deobfuscated(_FOLDED_PROGRAM, strict),
+                    folded(_FOLDED_PROGRAM, strict=strict),
                     "console.log('false', '', '10', 'undefined', 'undefined');",
                 )
 
@@ -273,12 +264,12 @@ class TestAWriteThroughABuiltinNoNameShows(TestBase):
         for source, prints in _A_WRITE_NO_NAME_SHOWS.items():
             for strict in (True, False):
                 with self.subTest(source=source, strict=strict):
-                    self.assertEqual(behavior(_deobfuscated(source, strict)), (prints, None))
+                    self.assertEqual(behavior(folded(source, strict=strict)), (prints, None))
 
     def test_the_suspecting_deobfuscation_prints_what_a_string_of_code_changed(self):
         for source, prints in _A_WRITE_IN_A_STRING_OF_CODE.items():
             with self.subTest(source=source):
-                self.assertEqual(behavior(_deobfuscated(source, strict=True)), (prints, None))
+                self.assertEqual(behavior(folded(source)), (prints, None))
 
 
 @requires_node
@@ -293,25 +284,25 @@ class TestAWriteAFoldSpells(TestBase):
         for source, prints in _A_WRITE_A_FOLD_SPELLS.items():
             for strict in (True, False):
                 with self.subTest(source=source, strict=strict):
-                    self.assertEqual(behavior(_deobfuscated(source, strict)), (prints, None))
+                    self.assertEqual(behavior(folded(source, strict=strict)), (prints, None))
 
 
 class TestAFunctionTheLanguageInstalls(TestBase):
 
     def test_a_read_of_one_folds_in_every_host(self):
-        for source, (_, folded) in _A_BUILTIN_FUNCTION_READ.items():
+        for source, (_, folded_text) in _A_BUILTIN_FUNCTION_READ.items():
             for strict, environment in _EVERY_MODE:
                 with self.subTest(source=source, strict=strict, environment=environment):
-                    self.assertEqual(_deobfuscated(source, strict, environment), folded)
+                    self.assertEqual(folded(source, strict=strict, environment=environment), folded_text)
 
     def test_a_constructor_called_off_a_value_folds_under_the_default_model_in_every_host(self):
         typed = _A_CONSTRUCTED_OBJECT_TYPED
-        for source, (_, folded) in _A_CONSTRUCTOR_CALLED.items():
+        for source, (_, folded_text) in _A_CONSTRUCTOR_CALLED.items():
             for environment in ('universal', 'node'):
                 with self.subTest(source=source, environment=environment):
                     self.assertIn(
-                        _deobfuscated(source, False, environment),
-                        (folded, typed.get(source, folded)),
+                        folded(source, strict=False, environment=environment),
+                        (folded_text, typed.get(source, folded_text)),
                     )
 
     @opportunity
@@ -319,16 +310,16 @@ class TestAFunctionTheLanguageInstalls(TestBase):
         for source, typed in _A_CONSTRUCTED_OBJECT_TYPED.items():
             for environment in ('universal', 'node'):
                 with self.subTest(source=source, environment=environment):
-                    self.assertEqual(_deobfuscated(source, False, environment), typed)
+                    self.assertEqual(folded(source, strict=False, environment=environment), typed)
 
     def test_a_conversion_of_one_folds_where_the_host_is_node(self):
-        for source, (_, folded) in _A_BUILTIN_FUNCTION_CONVERTED.items():
+        for source, (_, folded_text) in _A_BUILTIN_FUNCTION_CONVERTED.items():
             with self.subTest(source=source):
-                self.assertEqual(_deobfuscated(source, False, 'node'), folded)
+                self.assertEqual(folded(source, strict=False, environment='node'), folded_text)
 
     def test_a_conversion_of_one_is_kept_where_the_host_is_not_settled(self):
         for source in _A_BUILTIN_FUNCTION_CONVERTED:
-            deobfuscated = _deobfuscated(source, False)
+            deobfuscated = folded(source, strict=False)
             for function in ('Number', '[].at', "''.trimLeft"):
                 with self.subTest(source=source, function=function):
                     self.assertIn(function, deobfuscated)
@@ -353,14 +344,14 @@ class TestAFunctionTheLanguageInstalls(TestBase):
         for source, (prints, _) in rows.items():
             for strict, environment in _EVERY_MODE:
                 with self.subTest(source=source, strict=strict, environment=environment):
-                    self.assertEqual(behavior(_deobfuscated(source, strict, environment)), (prints, None))
+                    self.assertEqual(behavior(folded(source, strict=strict, environment=environment)), (prints, None))
 
     @requires_node
     def test_each_deobfuscation_of_a_program_changing_one_prints_what_it_printed(self):
         for source, prints in _A_BUILTIN_FUNCTION_CHANGED.items():
             for strict, environment in _EVERY_MODE:
                 with self.subTest(source=source, strict=strict, environment=environment):
-                    self.assertEqual(behavior(_deobfuscated(source, strict, environment)), (prints, None))
+                    self.assertEqual(behavior(folded(source, strict=strict, environment=environment)), (prints, None))
 
 
 class TestTheGuardOfTheFolds(TestBase):

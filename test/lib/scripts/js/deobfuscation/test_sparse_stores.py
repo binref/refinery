@@ -6,8 +6,7 @@ import unittest
 from typing import NamedTuple
 
 from test.lib.scripts.js.node.oracle import behavior, requires_node
-
-from refinery.units.scripting.djs import djs
+from test.lib.scripts.js.run import folded
 
 
 class _Row(NamedTuple):
@@ -206,10 +205,6 @@ _A_RESULT_HOLDING_A_HOLE: dict[str, _Row] = {
 }
 
 
-def _deobfuscated(source: str) -> str:
-    return source.encode('utf8') | djs | str
-
-
 def _printed(rows: dict[str, _Row]) -> dict[str, tuple[str, str | None]]:
     return {source: (row.printed, None) for source, row in rows.items()}
 
@@ -217,11 +212,11 @@ def _printed(rows: dict[str, _Row]) -> dict[str, tuple[str, str | None]]:
 def _assert_both_ways(testcase: unittest.TestCase, rows: dict[str, _Row]) -> None:
     testcase.assertEqual({source: behavior(source) for source in rows}, _printed(rows))
     testcase.assertEqual(
-        {source: behavior(_deobfuscated(source)) for source in rows}, _printed(rows))
+        {source: behavior(folded(source, strict=False)) for source in rows}, _printed(rows))
     for source, row in rows.items():
         written = (row.text,) if row.left_as is None else (row.text, row.left_as)
         with testcase.subTest(source=source):
-            testcase.assertIn(_deobfuscated(source), written)
+            testcase.assertIn(folded(source, strict=False), written)
 
 
 @requires_node

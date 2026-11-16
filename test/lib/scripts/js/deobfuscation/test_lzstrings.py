@@ -16,10 +16,10 @@ from test.lib.scripts.js.ledger import (
     prints,
 )
 from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.run import folded
 from test.lib.scripts.js.text import NL
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
-from refinery.units.scripting.djs import djs
 
 #: The minified build of lz-string 1.5.0, copyright (c) 2013 pieroxy, MIT license.
 LIBRARY = (
@@ -655,12 +655,9 @@ class TestTheInsertedShapeIsDecompressed(TestBase):
         rows = with_compressed_strings(A_PROGRAM_DECOMPRESSING_ITS_STRINGS)
         return rows['the inserted shape: library, its export line, the accessor'].text
 
-    def _deobfuscated(self, source: str, *switches: str) -> str:
-        return source.encode('utf8') | djs.assemble(*switches) | str
-
     def test_the_library_its_export_line_and_the_accessor_go_from_a_commonjs_file(self):
         self.assertEqual(
-            self._deobfuscated(self._inserted, '-c', '-e', 'node'),
+            folded(self._inserted, strict=False, commonjs=True, environment='node'),
             inspect.cleandoc("""
                 console.log('line', 'BrainfuckError', ' at line move');
                 console.log('ADD');
@@ -668,7 +665,7 @@ class TestTheInsertedShapeIsDecompressed(TestBase):
         )
 
     def test_the_strings_decode_and_the_library_stays_where_the_file_may_be_an_es_module(self):
-        deobfuscated = self._deobfuscated(self._inserted, '-m', '-e', 'node')
+        deobfuscated = folded(self._inserted, strict=False, module=True, environment='node')
         self.assertNotIn('.decompressFromUTF16("', deobfuscated)
         self.assertIn('decompressFromUTF16:', deobfuscated)
         self.assertTrue(deobfuscated.endswith(NL.join((
@@ -677,26 +674,23 @@ class TestTheInsertedShapeIsDecompressed(TestBase):
         ))))
 
     def test_nothing_decodes_where_other_files_load_the_input(self):
-        self.assertIn('.decompressFromUTF16("', self._deobfuscated(self._inserted, '-c', '-l', '-e', 'node'))
+        self.assertIn('.decompressFromUTF16("', folded(self._inserted, strict=False, commonjs=True, loaded=True, environment='node'))
 
     def test_nothing_decodes_where_a_page_may_hand_the_library_to_its_loader(self):
-        self.assertIn('.decompressFromUTF16("', self._deobfuscated(self._inserted, '-c', '-e', 'browser'))
+        self.assertIn('.decompressFromUTF16("', folded(self._inserted, strict=False, commonjs=True, environment='browser'))
 
 
 class TestAProgramAnObfuscatorCompressedTheStringsOf(TestBase):
 
-    def _deobfuscated(self, *switches: str) -> str:
-        return STRINGS_COMPRESSED.encode('utf8') | djs.assemble(*switches) | str
-
     def test_a_commonjs_file_is_recovered_as_the_line_it_prints(self):
-        self.assertEqual(self._deobfuscated('-c', '-e', 'node'), FIZZBUZZ_PRINTED)
+        self.assertEqual(folded(STRINGS_COMPRESSED, strict=False, commonjs=True, environment='node'), FIZZBUZZ_PRINTED)
 
     def test_where_the_file_may_be_an_es_module_the_line_follows_the_library(self):
-        deobfuscated = self._deobfuscated('-m', '-e', 'node')
+        deobfuscated = folded(STRINGS_COMPRESSED, strict=False, module=True, environment='node')
         self.assertTrue(deobfuscated.endswith(NL + FIZZBUZZ_PRINTED))
 
     def test_where_other_files_load_the_input_the_strings_stay_compressed(self):
-        self.assertIn('.decompressFromUTF16(', self._deobfuscated('-c', '-l', '-e', 'node'))
+        self.assertIn('.decompressFromUTF16(', folded(STRINGS_COMPRESSED, strict=False, commonjs=True, loaded=True, environment='node'))
 
 
 COMPRESSED_AND_SCRAMBLED_DEOBFUSCATED = inspect.cleandoc(
@@ -728,7 +722,7 @@ class TestTheFileTheObfuscationCompressedAndScrambled(TestBase):
         source = self.download_sample(COMPRESSED_AND_SCRAMBLED_SHA256)
         joined = 'var counter = 0;'
         self.assertIn(
-            source | djs.assemble('-c', '-e', 'node') | str,
+            folded(source, strict=False, commonjs=True, environment='node'),
             (
                 COMPRESSED_AND_SCRAMBLED_DEOBFUSCATED,
                 COMPRESSED_AND_SCRAMBLED_DEOBFUSCATED.replace(joined, F'var counter;{NL}counter = 0;'),
@@ -738,4 +732,4 @@ class TestTheFileTheObfuscationCompressedAndScrambled(TestBase):
     @opportunity
     def test_the_file_reads_as_the_program_it_conceals(self):
         source = self.download_sample(COMPRESSED_AND_SCRAMBLED_SHA256)
-        self.assertEqual(source | djs.assemble('-c', '-e', 'node') | str, COMPRESSED_AND_SCRAMBLED_DEOBFUSCATED)
+        self.assertEqual(folded(source, strict=False, commonjs=True, environment='node'), COMPRESSED_AND_SCRAMBLED_DEOBFUSCATED)

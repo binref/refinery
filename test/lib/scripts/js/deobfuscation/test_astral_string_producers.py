@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from test import TestBase
 from test.lib.scripts.js.node.oracle import code_units, requires_node
-
-from refinery.units.scripting.djs import djs
+from test.lib.scripts.js.run import folded_expression
 
 
 _ASTRAL = chr(0x1F600)
@@ -46,12 +45,6 @@ _NODE_UNITS: dict[str, str] = {
 _NODE_PRODUCERS = frozenset({'buffer_from_utf8'})
 
 
-def _fold(expression: str, environment: str = 'universal') -> str:
-    source = F'console.log({expression});'.encode('utf8')
-    printed = source | djs(strict=True, environment=environment) | str
-    return printed.removeprefix('console.log(').removesuffix(');')
-
-
 def _node_units(expression: str) -> str:
     return code_units([expression])[0]
 
@@ -60,11 +53,11 @@ class TestAstralStringProducers(TestBase):
 
     def test_produced_astral_string_folds_like_the_literal(self):
         for probe_name, probe in _PROBES.items():
-            expected = _fold(probe.format(S=_LITERAL))
+            expected = folded_expression(probe.format(S=_LITERAL))
             for producer_name, producer in _PRODUCERS.items():
                 environment = 'node' if producer_name in _NODE_PRODUCERS else 'universal'
                 with self.subTest(probe=probe_name, producer=producer_name):
-                    self.assertEqual(_fold(probe.format(S=producer), environment), expected)
+                    self.assertEqual(folded_expression(probe.format(S=producer), environment), expected)
 
     @requires_node
     def test_folded_constants_match_node_code_units(self):
@@ -72,4 +65,4 @@ class TestAstralStringProducers(TestBase):
             probe = _PROBES[probe_name]
             with self.subTest(probe=probe_name):
                 self.assertEqual(_node_units(probe.format(S=_LITERAL)), node_units)
-                self.assertEqual(_node_units(_fold(probe.format(S=_LITERAL))), node_units)
+                self.assertEqual(_node_units(folded_expression(probe.format(S=_LITERAL))), node_units)

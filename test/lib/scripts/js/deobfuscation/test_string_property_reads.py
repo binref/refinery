@@ -4,8 +4,8 @@ import inspect
 
 from test import TestBase, opportunity
 from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
+from test.lib.scripts.js.run import folded, folded_expression
 
-from refinery.units.scripting.djs import djs
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
@@ -116,21 +116,12 @@ _A_READ_AT_THE_TOP_OF_A_BODY: dict[str, str] = {
 _REPORTS_ITS_MODE = 'function probe() { return this; } console.log(probe() === undefined);'
 
 
-def _deobfuscated(source: str) -> str:
-    return source.encode('utf8') | djs(strict=True) | str
-
-
 def _simplified(source: str) -> str:
     ast = JsParser(source).parse()
     instance = JsSimplifications()
     instance.options = None
     instance.visit(ast)
     return JsSynthesizer().convert(ast)
-
-
-def _fold(expression: str) -> str:
-    printed = _deobfuscated(F'console.log({expression});')
-    return printed.removeprefix('console.log(').removesuffix(');')
 
 
 def _caught_message(call: str) -> str:
@@ -153,7 +144,7 @@ def _the_head_it_is_left_as(head: str) -> str:
 class _NodeDecides(TestBase):
 
     def _preserves(self, source: str):
-        deobfuscated = source.encode('utf8') | djs(strict=True) | str
+        deobfuscated = folded(source)
         self.assertEqual(
             behavior(source),
             behavior(deobfuscated),
@@ -164,9 +155,9 @@ class _NodeDecides(TestBase):
 class TestAReadTheStringDecides(TestBase):
 
     def test_length_and_an_index_in_range_fold_to_a_constant(self):
-        for expression, (folded, _) in _DECIDED.items():
+        for expression, (folded_text, _) in _DECIDED.items():
             with self.subTest(expression=expression):
-                self.assertEqual(_fold(expression), folded)
+                self.assertEqual(folded_expression(expression), folded_text)
 
     @requires_node
     def test_node_reads_the_folded_constant_from_the_access_it_replaced(self):
@@ -184,7 +175,7 @@ class TestAReadNoPrototypeAnswers(TestBase):
     def test_a_key_no_prototype_holds_folds_to_undefined(self):
         for expression in _NO_PROTOTYPE_HOLDS:
             with self.subTest(expression=expression):
-                self.assertEqual(_fold(expression), 'void 0')
+                self.assertEqual(folded_expression(expression), 'void 0')
 
     @requires_node
     def test_node_reads_undefined_for_each_of_them(self):
@@ -196,24 +187,24 @@ class TestAReadTheStringDoesNotDecide(TestBase):
     def test_a_key_no_string_owns_is_left_standing(self):
         for expression, standing in _LEFT_STANDING.items():
             with self.subTest(expression=expression):
-                self.assertEqual(_fold(expression), standing)
+                self.assertEqual(folded_expression(expression), standing)
 
     def test_a_length_off_a_number_or_a_boolean_is_left_standing_or_folds_to_undefined(self):
         for expression in ['(1).length', 'true.length']:
             with self.subTest(expression=expression):
-                self.assertIn(_fold(expression), (expression, 'void 0'))
+                self.assertIn(folded_expression(expression), (expression, 'void 0'))
 
     def test_a_method_that_is_only_a_name_when_read_still_folds_when_called(self):
-        self.assertEqual(_fold("'abc'['charAt'](1)"), "'b'")
-        self.assertEqual(_fold("'abc'.toUpperCase()"), "'ABC'")
+        self.assertEqual(folded_expression("'abc'['charAt'](1)"), "'b'")
+        self.assertEqual(folded_expression("'abc'.toUpperCase()"), "'ABC'")
 
 
 class TestAKeyThatIsNotAPrimitive(TestBase):
 
     def test_a_key_an_untouched_method_converts_folds_to_what_it_names(self):
-        for expression, (folded, _) in _A_KEY_AN_UNTOUCHED_METHOD_CONVERTS.items():
+        for expression, (folded_text, _) in _A_KEY_AN_UNTOUCHED_METHOD_CONVERTS.items():
             with self.subTest(expression=expression):
-                self.assertEqual(_fold(expression), folded)
+                self.assertEqual(folded_expression(expression), folded_text)
 
     @requires_node
     def test_node_reads_the_folded_value_from_the_access_it_replaced(self):
@@ -229,7 +220,7 @@ class TestAKeyThatIsNotAPrimitive(TestBase):
     def test_a_key_a_prototype_method_converts_is_left_standing_or_folds_to_undefined(self):
         for expression, (standing, _) in _A_KEY_A_PROTOTYPE_METHOD_CONVERTS.items():
             with self.subTest(expression=expression):
-                self.assertIn(_fold(expression), (standing, 'void 0'))
+                self.assertIn(folded_expression(expression), (standing, 'void 0'))
 
     @requires_node
     def test_node_answers_each_read_with_what_the_untouched_conversion_names(self):
@@ -372,11 +363,11 @@ class TestACalleeIsReadForItsReceiverToo(TestBase):
     def test_a_callee_survives_deobfuscation_as_an_access(self):
         for call, (standing, _) in _CALLING_WHAT_THE_STRING_DECIDES.items():
             with self.subTest(call=call):
-                self.assertEqual(_fold(call), standing)
+                self.assertEqual(folded_expression(call), standing)
 
     def test_a_read_inside_a_callee_is_folded(self):
-        self.assertIn(_fold("'abc'.length.toFixed()"), ('(3).toFixed()', "'3'"))
-        self.assertEqual(_fold("'abc'[0].toUpperCase()"), "'A'")
+        self.assertIn(folded_expression("'abc'.length.toFixed()"), ('(3).toFixed()', "'3'"))
+        self.assertEqual(folded_expression("'abc'[0].toUpperCase()"), "'A'")
 
     @requires_node
     def test_the_type_error_names_the_access_and_not_the_value_it_reads(self):
@@ -384,7 +375,7 @@ class TestACalleeIsReadForItsReceiverToo(TestBase):
             source = _caught_message(call)
             said = (F'{message}\n', None)
             with self.subTest(call=call):
-                self.assertEqual((behavior(source), behavior(_deobfuscated(source))), (said, said))
+                self.assertEqual((behavior(source), behavior(folded(source))), (said, said))
 
 
 class TestAReadThatWouldOpenADirectivePrologue(TestBase):
@@ -409,7 +400,7 @@ class TestAReadThatWouldOpenADirectivePrologue(TestBase):
     @opportunity
     def test_a_read_below_a_statement_that_is_no_directive_is_removed_with_its_statement(self):
         self.assertEqual(
-            _deobfuscated(inspect.cleandoc("""
+            folded(inspect.cleandoc("""
                 console.log(1);
                 'abc'[0];
             """)),
@@ -423,6 +414,6 @@ class TestAReadThatWouldOpenADirectivePrologue(TestBase):
             sloppy = ('false\n', None)
             with self.subTest(head=head):
                 self.assertEqual(
-                    (behavior(source), behavior(_deobfuscated(source))),
+                    (behavior(source), behavior(folded(source))),
                     (sloppy, sloppy),
                 )

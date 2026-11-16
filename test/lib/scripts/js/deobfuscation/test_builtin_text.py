@@ -14,8 +14,8 @@ import inspect
 from test import TestBase, opportunity
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.printing import printed
+from test.lib.scripts.js.run import folded
 
-from refinery.units.scripting.djs import djs
 
 #: A program mapped to what it prints, to the text the default deobfuscation writes for it, and to
 #: the text the deobfuscation writes for it in Node.
@@ -130,10 +130,6 @@ _EVERY_MODE = [
 ]
 
 
-def _deobfuscated(source: str, strict: bool, environment: str) -> str:
-    return source.encode('utf8') | djs(strict=strict, environment=environment) | str
-
-
 class TestAStringABuiltInWrites(TestBase):
 
     def test_the_default_deobfuscation_folds_only_escape(self):
@@ -141,7 +137,7 @@ class TestAStringABuiltInWrites(TestBase):
         for source, (_, universal, _) in _A_STRING_A_BUILT_IN_WRITES.items():
             with self.subTest(source=source):
                 self.assertIn(
-                    _deobfuscated(source, False, 'universal'),
+                    folded(source, strict=False),
                     (universal, named.get(source, universal)),
                 )
 
@@ -149,7 +145,7 @@ class TestAStringABuiltInWrites(TestBase):
     def test_the_default_deobfuscation_names_a_built_in_reached_through_a_constructed_function(self):
         for source, named in _A_BUILT_IN_REACHED_THROUGH_A_CONSTRUCTED_FUNCTION.items():
             with self.subTest(source=source):
-                self.assertEqual(_deobfuscated(source, False, 'universal'), named)
+                self.assertEqual(folded(source, strict=False), named)
 
     @requires_node
     def test_node_prints_the_same_for_the_text_naming_the_built_in(self):
@@ -158,10 +154,10 @@ class TestAStringABuiltInWrites(TestBase):
                 self.assertEqual(behavior(named), behavior(source))
 
     def test_each_deobfuscation_in_node_folds_every_one(self):
-        for source, (_, _, folded) in _A_STRING_A_BUILT_IN_WRITES.items():
+        for source, (_, _, folded_text) in _A_STRING_A_BUILT_IN_WRITES.items():
             for strict in (False, True):
                 with self.subTest(source=source, strict=strict):
-                    self.assertEqual(_deobfuscated(source, strict, 'node'), folded)
+                    self.assertEqual(folded(source, strict=strict, environment='node'), folded_text)
 
     @requires_node
     def test_node_prints_what_each_row_records(self):
@@ -176,16 +172,16 @@ class TestAStringABuiltInWrites(TestBase):
         for source, prints in (rows | _EVERY_HTML_METHOD).items():
             for strict, environment in _EVERY_MODE:
                 with self.subTest(source=source, strict=strict, environment=environment):
-                    self.assertEqual(behavior(_deobfuscated(source, strict, environment)), (prints, None))
+                    self.assertEqual(behavior(folded(source, strict=strict, environment=environment)), (prints, None))
 
 
 class TestAStringTheProgramOrTheEngineDecides(TestBase):
 
     @requires_node
     def test_node_prints_what_each_read_it_writes_alike_records_and_so_does_its_text(self):
-        for source, (prints, folded) in _A_STRING_NODE_WRITES.items():
+        for source, (prints, folded_text) in _A_STRING_NODE_WRITES.items():
             with self.subTest(source=source):
-                self.assertEqual((behavior(source), behavior(folded)), ((prints, None), (prints, None)))
+                self.assertEqual((behavior(source), behavior(folded_text)), ((prints, None), (prints, None)))
 
     def test_each_deobfuscation_leaves_the_read_standing(self):
         for source in [*_A_STRING_THE_PROGRAM_DECIDES, *_A_STRING_LEFT_TO_THE_ENGINE]:
@@ -197,27 +193,27 @@ class TestAStringTheProgramOrTheEngineDecides(TestBase):
             ]
             for strict, environment in modes:
                 with self.subTest(source=source, strict=strict, environment=environment):
-                    self.assertIn(last, _deobfuscated(source, strict, environment))
+                    self.assertIn(last, folded(source, strict=strict, environment=environment))
 
     def test_each_deobfuscation_in_node_leaves_a_read_node_writes_alike_standing_or_writes_its_text(self):
-        for source, (_, folded) in _A_STRING_NODE_WRITES.items():
+        for source, (_, folded_text) in _A_STRING_NODE_WRITES.items():
             for strict in (False, True):
                 with self.subTest(source=source, strict=strict):
-                    self.assertIn(_deobfuscated(source, strict, 'node'), (printed(source), folded))
+                    self.assertIn(folded(source, strict=strict, environment='node'), (printed(source), folded_text))
 
     @opportunity
     def test_each_deobfuscation_in_node_writes_the_text_of_a_read_node_writes_alike(self):
-        for source, (_, folded) in _A_STRING_NODE_WRITES.items():
+        for source, (_, folded_text) in _A_STRING_NODE_WRITES.items():
             for strict in (False, True):
                 with self.subTest(source=source, strict=strict):
-                    self.assertEqual(_deobfuscated(source, strict, 'node'), folded)
+                    self.assertEqual(folded(source, strict=strict, environment='node'), folded_text)
 
     @requires_node
     def test_each_deobfuscation_does_what_the_program_does(self):
         for source in [*_A_STRING_THE_PROGRAM_DECIDES, *_A_STRING_LEFT_TO_THE_ENGINE]:
             for strict, environment in _EVERY_MODE:
                 with self.subTest(source=source, strict=strict, environment=environment):
-                    self.assertEqual(behavior(_deobfuscated(source, strict, environment)), behavior(source))
+                    self.assertEqual(behavior(folded(source, strict=strict, environment=environment)), behavior(source))
 
 
 class TestAMethodNotEveryHostAnswersAlike(TestBase):
@@ -225,30 +221,30 @@ class TestAMethodNotEveryHostAnswersAlike(TestBase):
     def test_the_default_deobfuscation_leaves_what_the_windows_script_host_answers_otherwise(self):
         for source, (_, universal, _) in _A_METHOD_NOT_EVERY_HOST_ANSWERS_ALIKE.items():
             with self.subTest(source=source):
-                self.assertEqual(_deobfuscated(source, False, 'universal'), universal)
+                self.assertEqual(folded(source, strict=False), universal)
 
     def test_the_deobfuscation_in_node_folds_it(self):
-        for source, (_, _, folded) in _A_METHOD_NOT_EVERY_HOST_ANSWERS_ALIKE.items():
+        for source, (_, _, folded_text) in _A_METHOD_NOT_EVERY_HOST_ANSWERS_ALIKE.items():
             with self.subTest(source=source):
-                self.assertEqual(_deobfuscated(source, False, 'node'), folded)
+                self.assertEqual(folded(source, strict=False, environment='node'), folded_text)
 
     @requires_node
     def test_node_prints_what_each_row_records_for_the_program_and_its_folded_text(self):
-        for source, (prints, _, folded) in _A_METHOD_NOT_EVERY_HOST_ANSWERS_ALIKE.items():
+        for source, (prints, _, folded_text) in _A_METHOD_NOT_EVERY_HOST_ANSWERS_ALIKE.items():
             with self.subTest(source=source):
-                self.assertEqual((behavior(source), behavior(folded)), ((prints, None), (prints, None)))
+                self.assertEqual((behavior(source), behavior(folded_text)), ((prints, None), (prints, None)))
 
 
 class TestAReadNamedLikeAMethodOfARegularExpression(TestBase):
 
     def test_each_deobfuscation_still_folds_what_the_prototype_of_strings_answers(self):
-        for source, (_, folded) in _A_READ_NAMED_LIKE_A_METHOD_OF_A_REGULAR_EXPRESSION.items():
+        for source, (_, folded_text) in _A_READ_NAMED_LIKE_A_METHOD_OF_A_REGULAR_EXPRESSION.items():
             for strict, environment in _EVERY_MODE:
                 with self.subTest(source=source, strict=strict, environment=environment):
-                    self.assertEqual(_deobfuscated(source, strict, environment), folded)
+                    self.assertEqual(folded(source, strict=strict, environment=environment), folded_text)
 
     @requires_node
     def test_node_prints_what_each_row_records_for_the_program_and_its_folded_text(self):
-        for source, (prints, folded) in _A_READ_NAMED_LIKE_A_METHOD_OF_A_REGULAR_EXPRESSION.items():
+        for source, (prints, folded_text) in _A_READ_NAMED_LIKE_A_METHOD_OF_A_REGULAR_EXPRESSION.items():
             with self.subTest(source=source):
-                self.assertEqual((behavior(source), behavior(folded)), ((prints, None), (prints, None)))
+                self.assertEqual((behavior(source), behavior(folded_text)), ((prints, None), (prints, None)))
