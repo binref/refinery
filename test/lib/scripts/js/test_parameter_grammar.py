@@ -24,8 +24,8 @@ from test.lib.scripts.js.grammar_programs import (
     every_one_of,
     reported,
 )
-from test.lib.scripts.js.node.oracle import behavior, refused, requires_node
-from test.lib.scripts.js.printing import each_well_formed
+from test.lib.scripts.js.node.oracle import Behavior, behavior, refused, requires_node
+from test.lib.scripts.js.printing import each_well_formed, printed
 
 from refinery.lib.scripts.js.model import (
     JsArrowFunctionExpression,
@@ -34,7 +34,6 @@ from refinery.lib.scripts.js.model import (
 )
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.strict import ParameterGrammar, parameter_grammar
-from refinery.lib.scripts.js.synth import JsSynthesizer
 
 _FUNCTION_NODES = (JsFunctionDeclaration, JsFunctionExpression, JsArrowFunctionExpression)
 
@@ -650,37 +649,33 @@ def _a_declaration_named(enclosing: str, kind: str, name: str) -> str:
 
 
 A_NAMED_FUNCTION_EXPRESSION_UNDER_EVERY_ENCLOSING_KIND: dict[str, str | None] = {
-    _an_expression_named(enclosing, kind, name): printed
+    _an_expression_named(enclosing, kind, name): printed_text
     for enclosing in A_CALL_THAT_RUNS_THE_BODY_OF
     for kind, answers in A_FUNCTION_EXPRESSION_OF_KIND_NAMED.items()
-    for name, printed in answers.items()
+    for name, printed_text in answers.items()
 }
 
 A_NAMED_FUNCTION_DECLARATION_OF_EVERY_KIND: dict[str, str | None] = {
-    _a_declaration_named(enclosing, kind, name): printed
+    _a_declaration_named(enclosing, kind, name): printed_text
     for enclosing, answers in A_FUNCTION_DECLARATION_INSIDE_KIND_NAMED.items()
     for kind in A_KIND_OF_FUNCTION
-    for name, printed in answers.items()
+    for name, printed_text in answers.items()
 }
 
 
-def _the_pair_recorded_by(rows: dict[str, str | None]) -> dict[str, tuple[str, str | None]]:
+def _the_pair_recorded_by(rows: dict[str, str | None]) -> dict[str, Behavior]:
     return {
-        source: ('', 'SyntaxError') if printed is None else (printed, None)
-        for source, printed in rows.items()
+        source: ('', 'SyntaxError') if printed_text is None else (printed_text, None)
+        for source, printed_text in rows.items()
     }
 
 
-def _spoken_by_node(programs: Iterable[str]) -> dict[str, tuple[str, str | None]]:
+def _spoken_by_node(programs: Iterable[str]) -> dict[str, Behavior]:
     return {program: behavior(program) for program in programs}
 
 
-def _printed_and_parsed_again(source: str) -> str:
-    return JsSynthesizer().convert(JsParser(source).parse())
-
-
-def _spoken_after_a_round_trip(programs: Iterable[str]) -> dict[str, tuple[str, str | None]]:
-    return {program: behavior(_printed_and_parsed_again(program)) for program in programs}
+def _spoken_after_a_round_trip(programs: Iterable[str]) -> dict[str, Behavior]:
+    return {program: behavior(printed(program)) for program in programs}
 
 
 def _refused_as_a_strict_file(programs: Iterable[str]) -> dict[str, bool]:
@@ -691,7 +686,7 @@ def _refused_as_a_strict_file(programs: Iterable[str]) -> dict[str, bool]:
 
 
 def _node_refuses(rows: dict[str, str | None]) -> dict[str, bool]:
-    return {source: printed is None for source, printed in rows.items()}
+    return {source: printed_text is None for source, printed_text in rows.items()}
 
 
 @requires_node
@@ -715,17 +710,17 @@ class TestAFunctionNamedYieldOrAwaitKeepsItsName(TestBase):
 
     def test_printing_a_named_expression_a_second_time_writes_the_same_text(self):
         rows = A_NAMED_FUNCTION_EXPRESSION_UNDER_EVERY_ENCLOSING_KIND
-        once = {source: _printed_and_parsed_again(source) for source in rows}
+        once = {source: printed(source) for source in rows}
         self.assertEqual(
-            {source: _printed_and_parsed_again(text) for source, text in once.items()},
+            {source: printed(text) for source, text in once.items()},
             once,
         )
 
     def test_printing_a_named_declaration_a_second_time_writes_the_same_text(self):
         rows = A_NAMED_FUNCTION_DECLARATION_OF_EVERY_KIND
-        once = {source: _printed_and_parsed_again(source) for source in rows}
+        once = {source: printed(source) for source in rows}
         self.assertEqual(
-            {source: _printed_and_parsed_again(text) for source, text in once.items()},
+            {source: printed(text) for source, text in once.items()},
             once,
         )
 

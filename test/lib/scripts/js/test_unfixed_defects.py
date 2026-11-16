@@ -71,6 +71,7 @@ from test.lib.scripts.js.ledger import (
     an_accessor_at,
     as_classic_scripts,
     before_and_after,
+    each_completion_value_still_holds,
     each_program_still_prints,
     each_program_still_prints_what_it_pins,
     evaluated_in_a_body,
@@ -80,10 +81,9 @@ from test.lib.scripts.js.ledger import (
     prints,
 )
 from test.lib.scripts.js.node.oracle import (
-    JsEvaluation,
+    Behavior,
     STRING_TIMERS,
     behavior,
-    completion_values,
     host_behavior,
     module_graph_behavior,
     requires_node,
@@ -1839,13 +1839,7 @@ class TestTheScriptValueOfAnUntakenBranchIsHeld(TestBase):
             1;
             if (false) { 2; }
         """)
-        deobfuscated = deobfuscate_source(source, preserve_script_return=True)
-        for evaluation in JsEvaluation:
-            with self.subTest(evaluation=evaluation.value):
-                self.assertEqual(
-                    completion_values([deobfuscated], evaluation),
-                    completion_values([source], evaluation),
-                )
+        each_completion_value_still_holds(self, [source])
 
 
 A_FRAME_OR_A_METHOD_REACHED_ONLY_AT_RUNTIME = {
@@ -2090,6 +2084,7 @@ A_BINDING_PATTERN_NAMING_A_RESERVED_WORD = tuple(
     )
 )
 
+
 @requires_node
 class TestAFileRefusedWithNothingFabricatedIsNotAnsweredWithAProgram(TestBase):
 
@@ -2232,6 +2227,7 @@ A_DIRECT_EVAL_IN_A_DEFAULT_DECLARING_A_NAME_IN_A_SCRIPT = as_classic_scripts(
     A_DIRECT_EVAL_IN_A_DEFAULT_DECLARING_A_NAME
 )
 
+
 @requires_node
 @one_expected_failure_per_program(
     A_DIRECT_EVAL_IN_A_DEFAULT_DECLARING_A_NAME_IN_A_SCRIPT,
@@ -2247,6 +2243,7 @@ class TestADirectEvalInADefaultDeclaresWhereItRuns(TestBase):
 A_DIRECT_EVAL_IN_A_BODY_DECLARING_A_NAME_IN_A_SCRIPT = as_classic_scripts(
     A_DIRECT_EVAL_IN_A_BODY_DECLARING_A_NAME
 )
+
 
 @requires_node
 @one_expected_failure_per_program(A_DIRECT_EVAL_IN_A_BODY_DECLARING_A_NAME_IN_A_SCRIPT, todo)
@@ -2412,6 +2409,7 @@ A_FUNCTION_CALLED_THROUGH_THE_GLOBAL_OBJECT = Program(
     Reading.SCRIPT,
 )
 
+
 @requires_node
 class TestAFunctionCalledThroughTheGlobalObjectRuns(TestBase):
 
@@ -2476,6 +2474,7 @@ AN_INTRINSIC_PATCHED_THROUGH_A_CONDITIONAL_BASE = Program(
     prints('7'),
     Reading.SCRIPT,
 )
+
 
 @requires_node
 class TestAnIntrinsicPatchedThroughAConditionalBaseIsSeen(TestBase):
@@ -2769,15 +2768,7 @@ class TestPreserveScriptReturnDoesNotHoldASelfDefendingGuardCompletion(TestBase)
     )
     def test_it_holds_a_self_defending_guard_call_at_the_completion(self):
         source = self._DEFENSE_CODE + 'g();'
-        deobfuscated = deobfuscate_source(source, preserve_script_return=True)
-        for evaluation in JsEvaluation:
-            with self.subTest(evaluation=evaluation.value):
-                self.assertEqual(
-                    completion_values([deobfuscated], evaluation),
-                    completion_values([source], evaluation),
-                    F'preserve_script_return changed the completion; result was:'
-                    F'{chr(10)}{deobfuscated}',
-                )
+        each_completion_value_still_holds(self, [source])
 
 
 A_PACKED_ACCESS_A_WITH_OBJECT_SUPPLIES = {
@@ -3294,6 +3285,7 @@ A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES_IN_A_SCRIPT = as_classic_scripts(
     A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES
 )
 
+
 @requires_node
 @one_expected_failure_per_program(A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES_IN_A_SCRIPT, todo)
 class TestANamespaceAnUnreadableEvalReachesStaysWhole(TestBase):
@@ -3311,6 +3303,7 @@ A_RECURSIVE_FUNCTION_CALLED_THROUGH_THE_GLOBAL_OBJECT_UNDER_ANOTHER_NAME = Progr
     prints('undefined'),
     Reading.SCRIPT,
 )
+
 
 @requires_node
 class TestARecursiveFunctionCalledThroughTheGlobalObjectReadsTheValueUnset(TestBase):
@@ -3395,6 +3388,7 @@ A_GLOBAL_AN_IMPORTER_IN_A_CYCLE_READS_BEFORE_IT_EXISTS = (
         console.log(f());
         """),
 )
+
 
 @requires_node
 class TestAGlobalAnImporterInACycleReadsEarlyMayNotExistYet(TestBase):
@@ -3886,13 +3880,7 @@ class TestAScriptKeptForItsValueEndsOnTheValueOfItsLastStore(TestBase):
             var acc;
             acc = 5;
         """)
-        deobfuscated = deobfuscate_source(source, preserve_script_return=True)
-        for evaluation in JsEvaluation:
-            with self.subTest(evaluation=evaluation.value):
-                self.assertEqual(
-                    completion_values([deobfuscated], evaluation),
-                    completion_values([source], evaluation),
-                )
+        each_completion_value_still_holds(self, [source])
 
 
 A_CALL_WRITING_ONLY_ITS_OWN_LOCAL_BESIDE_A_CLASS = {
@@ -3987,6 +3975,7 @@ A_STATIC_BLOCK_DECLARING_THE_NAME_OF_THE_SCOPE_OBJECT = Program(
     prints('1'),
     Reading.SCRIPT,
 )
+
 
 @requires_node
 class TestANameAStaticBlockDeclaresIsTheBlocksOwnInARecoveredRun(TestBase):
@@ -4110,6 +4099,7 @@ PACKED_THIS = (
     r'Function("cP2i872","globalThis[\"helper\"]=function(){return this===globalThis};return c'
     r'onsole[\"log\"](cP2i872[\"JC7DQ0X\"]());")({get"JC7DQ0X"(){return helper}});'
 )
+
 
 @requires_node
 @one_expected_failure_per_program(A_FUNCTION_CALLED_THROUGH_THE_PACKED_ACCESSOR_OBJECT, todo)
@@ -4753,6 +4743,7 @@ A_CALLER_READ_UNDER_A_KEY_BUILT_AT_RUN_TIME = Program(
     Reading.COMMONJS,
 )
 
+
 @requires_node
 class TestACallerReadUnderAKeyBuiltAtRunTimeIsSeenToRunTheFunctionAgain(TestBase):
 
@@ -4773,6 +4764,7 @@ A_FUNCTION_EXPRESSION_ASSIGNING_TO_ITS_OWN_NAME = Program(
     prints('function'),
     Reading.COMMONJS,
 )
+
 
 @requires_node
 class TestAFunctionExpressionAssigningToItsOwnNameKeepsItself(TestBase):
@@ -5166,6 +5158,7 @@ A_WRAPPER_NAME_STORED_ON_THE_GLOBAL_OBJECT_FOR_A_LOADED_FILE = (
         """),
 )
 
+
 @requires_node
 class TestAWrapperNameStoredOnTheGlobalObjectIsAGlobal(TestBase):
 
@@ -5346,6 +5339,7 @@ A_PAYLOAD_DECLARING_A_VARIABLE = (
     " + ', q' + ([]['flat'] + '')[9] + ');')();"
 )
 
+
 class TestAPayloadDeclaringAVariableIsDecodedByTheStrictDeobfuscation(TestBase):
 
     @opportunity
@@ -5518,7 +5512,7 @@ A_WRAPPER_CODE_OUTSIDE_THE_TEXT_CALLS = {
 }
 
 
-def behavior_where_a_host_calls_run_and_onload(source: str) -> tuple[str, str | None]:
+def behavior_where_a_host_calls_run_and_onload(source: str) -> Behavior:
     return host_behavior(source, calls=('run',), handlers=('onload',))
 
 

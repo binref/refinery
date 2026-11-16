@@ -38,6 +38,7 @@ A_CLAUSE_WITH_NO_FROM_TO_FOLLOW = (
     "export { default as j } with { type: 'json' };",
 )
 
+
 def _reads_a_binding_named(source: str, name: str) -> int:
     tree = JsParser(source).parse()
     return sum(

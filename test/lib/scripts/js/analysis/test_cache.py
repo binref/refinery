@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gc
 import inspect
+import unittest.mock
 
 from contextlib import contextmanager
 
@@ -38,6 +39,10 @@ from refinery.lib.scripts.pipeline import PipelineObserver
 @contextmanager
 def _no_pin(self):
     yield self
+
+
+def _without_the_pin():
+    return unittest.mock.patch.object(ModelCache, 'pinned', _no_pin)
 
 
 def _transform_root_builds(
@@ -537,12 +542,8 @@ class TestSimplificationDoesNotRebuildPerFold(TestBase):
     def test_holding_the_models_does_not_change_the_result(self):
         source = self._gated(40)
         with_pin = self._builds(source)[2]
-        original = ModelCache.pinned
-        ModelCache.pinned = _no_pin
-        try:
+        with _without_the_pin():
             without_pin_builds, _, without_pin = self._builds(source)
-        finally:
-            ModelCache.pinned = original
         self.assertEqual(with_pin, without_pin)
         self.assertGreater(without_pin_builds, 1)
 
@@ -584,12 +585,8 @@ class TestReflectiveInliningDoesNotRebuildPerSite(TestBase):
     def test_holding_the_model_does_not_change_the_result(self):
         source = self._sites(8)
         with_pin = self._root_builds(source)[1]
-        original = ModelCache.pinned
-        ModelCache.pinned = _no_pin
-        try:
+        with _without_the_pin():
             without_pin_builds, without_pin = self._root_builds(source)
-        finally:
-            ModelCache.pinned = original
         self.assertEqual(with_pin, without_pin)
         self.assertGreater(without_pin_builds, 1)
 
@@ -615,12 +612,8 @@ class TestWrapperInliningDoesNotRebuildPerSite(TestBase):
     def test_holding_the_model_does_not_change_the_result(self):
         source = self._sites(8)
         with_pin = self._root_builds(source)[1]
-        original = ModelCache.pinned
-        ModelCache.pinned = _no_pin
-        try:
+        with _without_the_pin():
             without_pin_builds, without_pin = self._root_builds(source)
-        finally:
-            ModelCache.pinned = original
         self.assertEqual(with_pin, without_pin)
         self.assertGreater(without_pin_builds, 1)
 
@@ -684,12 +677,8 @@ class TestUnusedCodeRemovalHoldsTheModelsForASweep(TestBase):
 
     @staticmethod
     def _released(source: str) -> tuple[int, str]:
-        original = ModelCache.pinned
-        ModelCache.pinned = _no_pin
-        try:
+        with _without_the_pin():
             return _transform_root_builds(JsUnusedCodeRemoval, source)
-        finally:
-            ModelCache.pinned = original
 
     @a_property_of_the_pin_itself
     def test_the_models_are_built_as_often_for_sixteen_bodies_as_for_two(self):
@@ -757,12 +746,8 @@ class TestGeneratorUnflatteningHoldsTheModelsForARun(TestBase):
 
     @staticmethod
     def _released(source: str) -> tuple[int, str]:
-        original = ModelCache.pinned
-        ModelCache.pinned = _no_pin
-        try:
+        with _without_the_pin():
             return _transform_root_builds(JsStateMachineUnflattening, source)
-        finally:
-            ModelCache.pinned = original
 
     @a_property_of_the_pin_itself
     def test_the_models_are_built_as_often_for_sixteen_machines_as_for_two(self):
@@ -948,12 +933,8 @@ class TestObjectFoldingHoldsTheModelsForARun(TestBase):
 
     @staticmethod
     def _released(source: str) -> tuple[int, str]:
-        original = ModelCache.pinned
-        ModelCache.pinned = _no_pin
-        try:
+        with _without_the_pin():
             return _transform_root_builds(JsObjectFold, source)
-        finally:
-            ModelCache.pinned = original
 
     @a_property_of_the_pin_itself
     def test_the_models_are_built_as_often_for_sixteen_objects_as_for_two(self):
@@ -1106,15 +1087,12 @@ _CORPUS = tuple(generate(seed) for seed in range(16)) + (
     'var A = {k: "C"}; var C = {x: 1}; globalThis[A.k] = {x: 5}; console.log(C.x);',
 )
 
+
 class TestPinnedAndUnpinnedRunsAgree(TestBase):
 
     def _unpinned(self, source: str) -> str:
-        original = ModelCache.pinned
-        ModelCache.pinned = _no_pin
-        try:
+        with _without_the_pin():
             return deobfuscate_source(source)
-        finally:
-            ModelCache.pinned = original
 
     def test_the_corpus_reaches_the_same_final_output(self):
         for index, source in enumerate(_CORPUS):

@@ -412,6 +412,7 @@ A_SCRIPT_ENDING_WHERE_A_HASH_IS_DECIDED = (
     ),
 )
 
+
 class TestTheCheckTheInputTextDecidesIsGone(TestBase):
 
     def test_the_deobfuscation_no_longer_holds_the_check(self):

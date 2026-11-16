@@ -6,12 +6,12 @@ import unittest
 from typing import NamedTuple
 
 from test import opportunity
-from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.node.oracle import Behavior, behavior, requires_node
 from test.lib.scripts.js.run import folded
 
 
 class _Row(NamedTuple):
-    node_behavior: tuple[str, str | None]
+    node_behavior: Behavior
     text: str
 
 
@@ -30,7 +30,7 @@ def _assert_writes(testcase: unittest.TestCase, rows: dict[str, _Row]) -> None:
     testcase.assertEqual({source: folded(source, strict=False) for source in rows}, _row_text(rows))
 
 
-def _behaviors(rows: dict[str, _Row]) -> dict[str, tuple[str, str | None]]:
+def _behaviors(rows: dict[str, _Row]) -> dict[str, Behavior]:
     return {source: row.node_behavior for source, row in rows.items()}
 
 

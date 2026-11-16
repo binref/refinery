@@ -2547,6 +2547,7 @@ OBJECT_FIRST_DEOBFUSCATED_LESS_SIMPLIFIED = inspect.cleandoc(
     """
 )
 
+
 class TestTheFilesTheObfuscationWrote(TestBase):
 
     def test_the_file_passing_the_arguments_first_reads_as_pinned_or_less_simplified(self):
@@ -3427,6 +3428,7 @@ A_FORWARDER_KEEPING_THE_HASH_CALL_OF_ITS_GUARD = guarded(
     'console.log(guarded(21), guarded(4));\n',
     LOOP_DATED_NEW_HELPERS,
 )
+
 
 class TestAForwarderKeepingTheHashCallOfItsGuard(TestBase):
 

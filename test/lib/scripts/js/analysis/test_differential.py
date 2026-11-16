@@ -6,7 +6,13 @@ import unicodedata
 
 from test import TestBase, backlog, opportunity
 from test.lib.scripts.js.ledger import NodeDecides
-from test.lib.scripts.js.node.oracle import STRING_TIMERS, behavior, host_behavior, requires_node
+from test.lib.scripts.js.node.oracle import (
+    Behavior,
+    STRING_TIMERS,
+    behavior,
+    host_behavior,
+    requires_node,
+)
 from test.lib.scripts.js.run import DeobfuscationFailed, deobfuscate_source, deobfuscate_within
 from test.lib.scripts.js.text import a_program
 
@@ -2550,7 +2556,7 @@ class TestStringTrimReadsTheWhitespaceOfTheLanguage(NodeDecides):
 @requires_node
 class TestParseIntEvaluatesEveryArgumentItIsWrittenWith(NodeDecides):
 
-    def _preserves(self, source: str, expected: tuple[str, str | None]):
+    def _preserves(self, source: str, expected: Behavior):
         self.assertEqual(expected, behavior(source))
         deobfuscated = deobfuscate_source(source)
         self.assertEqual(

@@ -16,6 +16,7 @@ from test.lib.scripts.js.ledger import (
     prints,
 )
 from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import deobfuscate_for_node
 from test.lib.scripts.js.text import a_program
 
@@ -29,10 +30,6 @@ def recovered(source: str) -> str:
     ast = JsParser(source).parse()
     JsStateMachineUnflattening().visit(ast)
     return JsSynthesizer().convert(ast)
-
-
-def written(source: str) -> str:
-    return JsSynthesizer().convert(JsParser(source).parse())
 
 
 NESTED: dict[str, Program] = {
@@ -908,7 +905,7 @@ class TestANestedMachineIsTakenApartOnlyWhereItsScaffoldingIsPrivate(TestBase):
         for label in NESTED_KEPT:
             with self.subTest(label=label):
                 source = NESTED[label].text
-                self.assertEqual(recovered(source), written(source))
+                self.assertEqual(recovered(source), printed(source))
 
 
 HANDED_ON: dict[str, Program] = {
@@ -1392,7 +1389,7 @@ class TestAHandedOnScopeObjectIsSharedOnlyWhereItsStoresComeFirst(TestBase):
         for label in HANDED_ON_KEPT:
             with self.subTest(label=label):
                 source = HANDED_ON[label].text
-                self.assertEqual(recovered(source), written(source))
+                self.assertEqual(recovered(source), printed(source))
 
 
 FLATTENED_TWICE = inspect.cleandoc(

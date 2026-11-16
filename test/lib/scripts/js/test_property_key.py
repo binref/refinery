@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from test import TestBase
 from test.lib.scripts.js.node.oracle import node_reads_as_a_program, requires_node
-from test.lib.scripts.js.printing import printed, well_formed
+from test.lib.scripts.js.printing import printed, well_formed, without_whitespace
 
 from refinery.lib.scripts.js.model import JsBigIntLiteral, JsNumericLiteral, JsProperty
 from refinery.lib.scripts.js.parser import JsParser
@@ -43,10 +43,6 @@ def _sole_property(source: str) -> JsProperty:
     ][0]
 
 
-def _canonical(text: str) -> str:
-    return ''.join(text.split())
-
-
 class TestAPropertyKeyIsSpelledByAName(TestBase):
     def test_a_key_that_spells_no_property_name_is_not_a_well_formed_program(self):
         self.assertEqual(
@@ -65,8 +61,8 @@ class TestAPropertyKeyIsSpelledByAName(TestBase):
 
     def test_a_key_the_rule_refuses_still_prints_back_as_it_was_written(self):
         self.assertEqual(
-            {source: _canonical(printed(source)) for source in A_PROPERTY_KEY},
-            {source: _canonical(source) for source in A_PROPERTY_KEY},
+            {source: without_whitespace(printed(source)) for source in A_PROPERTY_KEY},
+            {source: without_whitespace(source) for source in A_PROPERTY_KEY},
         )
 
 

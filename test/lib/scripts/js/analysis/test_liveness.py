@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from test import TestBase, opportunity
+from test.lib.scripts.js.printing import function_named
 
 from refinery.lib.scripts.js.analysis.liveness import build_liveness
 from refinery.lib.scripts.js.analysis.model import build_semantic_model
 from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,
     JsCallExpression,
-    JsFunctionDeclaration,
     JsIdentifier,
     JsReturnStatement,
     JsVariableDeclaration,
@@ -51,17 +51,6 @@ class TestLiveness(TestBase):
     @staticmethod
     def _names(bindings) -> set[str]:
         return {binding.name for binding in bindings}
-
-    @staticmethod
-    def _func(ast, name: str) -> JsFunctionDeclaration:
-        for node in ast.walk_in_order():
-            if (
-                isinstance(node, JsFunctionDeclaration)
-                and node.id is not None
-                and node.id.name == name
-            ):
-                return node
-        raise AssertionError(name)
 
     @staticmethod
     def _binding(lv, name: str):
@@ -253,7 +242,7 @@ class TestLiveness(TestBase):
 
     def test_a_var_read_and_stored_only_in_one_function_body_is_owned_by_that_function(self):
         ast, lv = self._build('var x; function f() { x = 1; return x; } f();')
-        self.assertIs(lv.pseudo_local_owner(self._binding(lv, 'x')), self._func(ast, 'f'))
+        self.assertIs(lv.pseudo_local_owner(self._binding(lv, 'x')), function_named(ast, 'f'))
 
     def test_a_var_with_a_site_outside_one_function_body_has_no_owner(self):
         for source in (
@@ -268,7 +257,7 @@ class TestLiveness(TestBase):
 
     def test_a_var_a_function_reads_before_any_write_is_not_dead_on_its_entry(self):
         ast, lv = self._build('var x; function f() { return x; } function g() { x = 1; }')
-        self.assertFalse(lv.is_dead_on_entry(self._binding(lv, 'x'), self._func(ast, 'f')))
+        self.assertFalse(lv.is_dead_on_entry(self._binding(lv, 'x'), function_named(ast, 'f')))
 
     def test_a_binding_read_after_a_call_is_live_around_it(self):
         ast, lv = self._build('function f() { var x = 1; g(); return x; }')

@@ -67,6 +67,7 @@ A_LET_A_STRING_TIMER_DECLARES_BESIDE_ONE_OF_THE_FILE = inspect.cleandoc(
     """
 )
 
+
 @requires_node
 class TestCodeRunFromAStringFindsATopLevelLet(TestBase):
 

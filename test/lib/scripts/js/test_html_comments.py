@@ -15,7 +15,12 @@ import inspect
 
 from test import TestBase
 from test.lib.scripts.js.ledger import prints
-from test.lib.scripts.js.node.oracle import behavior, node_reads_as_a_program, requires_node
+from test.lib.scripts.js.node.oracle import (
+    Behavior,
+    behavior,
+    node_reads_as_a_program,
+    requires_node,
+)
 from test.lib.scripts.js.printing import each_well_formed, printed, well_formed
 from test.lib.scripts.js.run import folded
 
@@ -172,7 +177,7 @@ A_FILE_NODE_REFUSES_OVER_A_MISPLACED_CLOSER = [
 ]
 
 
-def _every_file_holding_a_comment() -> dict[str, tuple[str, str | None]]:
+def _every_file_holding_a_comment() -> dict[str, Behavior]:
     return {
         **A_FILE_HOLDING_A_COMMENT_A_STATEMENT_CARRIES,
         **A_FILE_HOLDING_A_COMMENT_NO_STATEMENT_CARRIES,

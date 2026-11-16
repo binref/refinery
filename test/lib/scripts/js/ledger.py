@@ -8,10 +8,17 @@ from __future__ import annotations
 import unittest
 
 from enum import Enum, auto
-from typing import Any, Callable, Mapping, NamedTuple
+from typing import Any, Callable, Mapping, NamedTuple, Sequence
 
 from test import TestBase
-from test.lib.scripts.js.node.oracle import Behavior, behavior, host_behavior, window_behavior
+from test.lib.scripts.js.node.oracle import (
+    Behavior,
+    JsEvaluation,
+    behavior,
+    completion_values,
+    host_behavior,
+    window_behavior,
+)
 from test.lib.scripts.js.run import deobfuscate_source, folded
 from test.lib.scripts.js.text import NL, a_program
 
@@ -259,6 +266,24 @@ def each_reading_still_prints(
             program = row.read_as(reading)
             with test.subTest(label=label, reading=reading.name):
                 test.assertEqual(program.read(), program.required())
+
+
+def each_completion_value_still_holds(test: unittest.TestCase, programs: Sequence[str]):
+    """
+    Assert that the deobfuscation of each of *programs* that keeps the value a script completes
+    with evaluates to what the program does, under each kind of `JsEvaluation`.
+    """
+    deobfuscated = [deobfuscate_source(program, preserve_script_return=True) for program in programs]
+    for evaluation in JsEvaluation:
+        before = completion_values(programs, evaluation)
+        after = completion_values(deobfuscated, evaluation)
+        for program, result, source_value, result_value in zip(programs, deobfuscated, before, after):
+            with test.subTest(evaluation=evaluation.value, program=program):
+                test.assertEqual(
+                    result_value,
+                    source_value,
+                    F'deobfuscation changed what the program evaluates to; result was:\n{result}',
+                )
 
 
 def prints(*lines: str) -> Behavior:

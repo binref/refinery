@@ -12,7 +12,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase
-from test.lib.scripts.js.node.oracle import behavior, completion_values, requires_node
+from test.lib.scripts.js.node.oracle import Behavior, behavior, completion_values, requires_node
 from test.lib.scripts.js.run import deobfuscate_within, folded
 
 
@@ -117,7 +117,7 @@ _A_WALK_ANSWERED_THE_SAME_BEFORE_AND_AFTER: dict[str, str] = {
 #: The last position an array holds is `4294967294`: a write above it is an ordinary key that leaves
 #: `length` alone, and a `length` that is not a whole number from `0` to `4294967295` throws a
 #: `RangeError`.
-_THE_END_OF_THE_INDEX_SPACE: dict[str, tuple[str, str | None]] = {
+_THE_END_OF_THE_INDEX_SPACE: dict[str, Behavior] = {
     'var a = []; a[4294967293] = 1; return a.length;'                                     : ('4294967294\n', None),
     'var a = []; a[4294967294] = 1; return a.length;'                                     : ('4294967295\n', None),
     'var a = []; a[4294967295] = 1; return a.length;'                                     : ('0\n', None),

@@ -17,7 +17,7 @@ from typing import NamedTuple
 
 from test import TestBase
 from test.lib.scripts.js.node.oracle import behavior, requires_node
-from test.lib.scripts.js.printing import strip_parentheses
+from test.lib.scripts.js.printing import printed, strip_parentheses
 from test.lib.scripts.js.run import deobfuscate_source
 
 from refinery.lib.scripts.js.parser import JsParser
@@ -40,10 +40,6 @@ def _program(loop: str) -> str:
 def node_says(source: str) -> str:
     out, error = behavior(source)
     return error or out.strip()
-
-
-def printed_from_the_parse(source: str) -> str:
-    return JsSynthesizer().convert(JsParser(source).parse())
 
 
 def printed_without_the_brackets(source: str) -> str:
@@ -245,6 +241,7 @@ HEADS = [
     ),
 ]
 
+
 class TestJsForHeadCorpus(TestBase):
 
     def test_every_head_is_recorded_as_a_program(self):
@@ -271,17 +268,17 @@ class TestJsForHeadSurvivesPrinting(TestBase):
     def test_printing_a_parsed_head_keeps_what_it_does(self):
         for head in HEADS:
             with self.subTest(loop=head.loop):
-                printed = printed_from_the_parse(head.source)
-                self.assertEqual(node_says(printed), head.prints, printed)
+                printed_text = printed(head.source)
+                self.assertEqual(node_says(printed_text), head.prints, printed_text)
 
     def test_printing_a_head_whose_brackets_left_the_tree_keeps_what_it_does(self):
         for head in HEADS:
             with self.subTest(loop=head.loop):
-                printed = printed_without_the_brackets(head.source)
-                self.assertEqual(node_says(printed), head.prints, printed)
+                printed_text = printed_without_the_brackets(head.source)
+                self.assertEqual(node_says(printed_text), head.prints, printed_text)
 
     def test_deobfuscating_a_head_keeps_what_it_does(self):
         for head in HEADS:
             with self.subTest(loop=head.loop):
-                printed = deobfuscate_source(head.source)
-                self.assertEqual(node_says(printed), head.prints, printed)
+                printed_text = deobfuscate_source(head.source)
+                self.assertEqual(node_says(printed_text), head.prints, printed_text)

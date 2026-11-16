@@ -6,6 +6,8 @@ import inspect
 from dataclasses import replace
 
 from test import TestBase, backlog, fastest_processor_time, opportunity, processor_time_ratio
+from test.lib.scripts.js.analysis.jsgen import generate
+from test.lib.scripts.js.printing import function_named
 
 from refinery.lib.scripts import set_child, tree_version
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
@@ -39,7 +41,6 @@ from refinery.lib.scripts.js.model import (
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 
-from test.lib.scripts.js.analysis.jsgen import generate
 
 _GLOBALS_THE_SPECIFICATION_MANDATES = (
     'AggregateError',
@@ -125,19 +126,12 @@ class TestEffectModel(TestBase):
         return ast, build_effects(build_semantic_model(ast))
 
     @staticmethod
-    def _func(ast, name: str) -> JsFunctionDeclaration:
-        for node in ast.walk():
-            if isinstance(node, JsFunctionDeclaration) and node.id is not None and node.id.name == name:
-                return node
-        raise AssertionError(F'no function named {name}')
-
-    @staticmethod
     def _only_call(ast) -> JsCallExpression:
         return next(n for n in ast.walk_in_order() if isinstance(n, JsCallExpression))
 
     def _summary(self, source: str, name: str):
         ast, effects = self._effects(source)
-        return effects.summary_of(self._func(ast, name))
+        return effects.summary_of(function_named(ast, name))
 
     def _binding(self, ast, model, name: str):
         for node in ast.walk():
@@ -152,11 +146,11 @@ class TestEffectModel(TestBase):
 
     def test_a_function_only_called_by_its_name_does_not_escape(self):
         ast, effects = self._effects('function f() {} f();')
-        self.assertFalse(effects.function_escapes(self._func(ast, 'f')))
+        self.assertFalse(effects.function_escapes(function_named(ast, 'f')))
 
     def test_an_exported_function_escapes_to_its_importers(self):
         ast, effects = self._effects('export function f() {} f();')
-        self.assertTrue(effects.function_escapes(self._func(ast, 'f')))
+        self.assertTrue(effects.function_escapes(function_named(ast, 'f')))
 
     def test_a_function_whose_body_runs_where_no_call_of_its_name_shows_escapes(self):
         for label, source in {
@@ -170,14 +164,14 @@ class TestEffectModel(TestBase):
         }.items():
             with self.subTest(label):
                 ast, effects = self._effects(source)
-                self.assertTrue(effects.function_escapes(self._func(ast, 'f')))
+                self.assertTrue(effects.function_escapes(function_named(ast, 'f')))
 
     def test_a_function_a_host_calls_by_name_escapes_where_the_name_is_a_global(self):
         for kind, expected in ((FileKind.script, True), (FileKind.commonjs, False)):
             with self.subTest(kind.name):
                 ast = JsParser('function f() {} f();').parse()
                 model = build_semantic_model(ast, file_kind=kind, host_entrypoint=lambda name: name == 'f')
-                self.assertEqual(build_effects(model).function_escapes(self._func(ast, 'f')), expected)
+                self.assertEqual(build_effects(model).function_escapes(function_named(ast, 'f')), expected)
 
     def test_a_function_code_outside_the_file_reaches_by_name_is_no_object_the_file_alone_uses(self):
         for label, (source, kind, declared, expected) in {
@@ -189,7 +183,7 @@ class TestEffectModel(TestBase):
             with self.subTest(label):
                 ast = JsParser(source).parse()
                 model = build_semantic_model(ast, file_kind=kind, host_entrypoint=declared.__contains__)
-                untouched = build_effects(model).function_object_untouched(self._func(ast, 'f'))
+                untouched = build_effects(model).function_object_untouched(function_named(ast, 'f'))
                 self.assertEqual(untouched, expected)
 
     def test_a_write_a_callee_makes_to_a_local_of_its_caller_is_no_effect_of_the_caller(self):
@@ -214,7 +208,7 @@ class TestEffectModel(TestBase):
             ' saved = function () { inc(); }; inc(); return n; } f();'
         )
         ast, effects = self._effects(source)
-        summary = effects.summary_of(self._func(ast, 'f'))
+        summary = effects.summary_of(function_named(ast, 'f'))
         n = self._binding(ast, effects.model, 'n')
         self.assertEqual((summary.captured_writes, summary.written_bindings), ({n}, {n}))
 
@@ -231,7 +225,7 @@ class TestEffectModel(TestBase):
         }.items():
             with self.subTest(label):
                 ast, effects = self._effects(source)
-                summary = effects.summary_of(self._func(ast, 'f'))
+                summary = effects.summary_of(function_named(ast, 'f'))
                 t = self._binding(ast, effects.model, 't')
                 self.assertEqual((t in summary.captured_writes, t in summary.written_bindings), (True, True))
 
@@ -239,7 +233,7 @@ class TestEffectModel(TestBase):
         ast, effects = self._effects(
             'var x = 0; function t(s) { x = 1; } function g() { t`a`; } g(); console.log(x);'
         )
-        g = self._func(ast, 'g')
+        g = function_named(ast, 'g')
         self.assertTrue(effects.function_can_mutate(g, self._binding(ast, effects.model, 'x')))
         self.assertFalse(effects.summary_of(g).is_pure)
 
@@ -299,17 +293,17 @@ class TestEffectModel(TestBase):
     def test_mutated_bindings_records_captured_write(self):
         ast, effects = self._effects('function f(){ var x = 0; function g(){ x = 2; } g(); return x; }')
         x = self._binding(ast, effects.model, 'x')
-        self.assertEqual(effects.mutated_bindings(self._func(ast, 'g')), frozenset({x}))
+        self.assertEqual(effects.mutated_bindings(function_named(ast, 'g')), frozenset({x}))
 
     def test_mutated_bindings_is_transitive_through_calls(self):
         ast, effects = self._effects(
             'var x = 1; function w(){ x = 2; } function f(){ w(); } function r(){ return x; }')
         x = self._binding(ast, effects.model, 'x')
-        self.assertTrue(effects.function_can_mutate(self._func(ast, 'f'), x))
+        self.assertTrue(effects.function_can_mutate(function_named(ast, 'f'), x))
 
     def test_mutated_bindings_excludes_own_local(self):
         ast, effects = self._effects('function f(){ var s = 0; s = s + 1; return s; }')
-        self.assertEqual(effects.mutated_bindings(self._func(ast, 'f')), frozenset())
+        self.assertEqual(effects.mutated_bindings(function_named(ast, 'f')), frozenset())
 
     def test_mutated_bindings_distinguishes_same_named_bindings(self):
         source = (
@@ -318,10 +312,10 @@ class TestEffectModel(TestBase):
         )
         ast, effects = self._effects(source)
         model = effects.model
-        x_a = model.lookup('x', model.function_scope(self._func(ast, 'a')))
-        x_b = model.lookup('x', model.function_scope(self._func(ast, 'b')))
+        x_a = model.lookup('x', model.function_scope(function_named(ast, 'a')))
+        x_b = model.lookup('x', model.function_scope(function_named(ast, 'b')))
         assert x_a is not None and x_b is not None
-        w = self._func(ast, 'w')
+        w = function_named(ast, 'w')
         self.assertTrue(effects.function_can_mutate(w, x_a))
         self.assertFalse(effects.function_can_mutate(w, x_b))
 
@@ -329,36 +323,36 @@ class TestEffectModel(TestBase):
         source = 'var x = 0; function f(){ x = 1; g(); } function g(){ x = 2; f(); } function r(){ return x; }'
         ast, effects = self._effects(source)
         x = self._binding(ast, effects.model, 'x')
-        self.assertTrue(effects.function_can_mutate(self._func(ast, 'f'), x))
-        self.assertTrue(effects.function_can_mutate(self._func(ast, 'g'), x))
+        self.assertTrue(effects.function_can_mutate(function_named(ast, 'f'), x))
+        self.assertTrue(effects.function_can_mutate(function_named(ast, 'g'), x))
 
     def test_write_only_unobservable_global_is_pure_with_no_mutated_bindings(self):
         ast, effects = self._effects('function f(){ scratch = 1; }')
-        f = self._func(ast, 'f')
+        f = function_named(ast, 'f')
         self.assertTrue(effects.summary_of(f).is_pure)
         self.assertEqual(effects.mutated_bindings(f), frozenset())
 
     def test_summary_equality_accounts_for_written_bindings(self):
         ast, effects = self._effects('var x = 0; function f(){ x = 1; } function r(){ return x; }')
-        populated = effects.summary_of(self._func(ast, 'f'))
+        populated = effects.summary_of(function_named(ast, 'f'))
         self.assertTrue(populated.written_bindings)
         self.assertNotEqual(populated, EffectSummary(writes_global=True))
 
     def test_mutated_bindings_records_confined_but_read_write(self):
         ast, effects = self._effects('var x = 1; function f(){ var a = x; x = 2; var b = x; }')
-        f = self._func(ast, 'f')
+        f = function_named(ast, 'f')
         x = self._binding(ast, effects.model, 'x')
         self.assertEqual(effects.mutated_bindings(f), frozenset({x}))
 
     def test_call_to_redeclared_function_is_unknown(self):
         ast, effects = self._effects('function g(){} function g(){} function h(){ g(); }')
-        self.assertTrue(effects.summary_of(self._func(ast, 'h')).calls_unknown)
+        self.assertTrue(effects.summary_of(function_named(ast, 'h')).calls_unknown)
 
     def test_write_to_never_read_global_under_reflection_is_impure(self):
         source = "function f(){ scratch = 1; } eval('1');"
         ast, effects = self._effects(source)
         self.assertFalse(effects.global_pristine)
-        self.assertFalse(effects.summary_of(self._func(ast, 'f')).is_pure)
+        self.assertFalse(effects.summary_of(function_named(ast, 'f')).is_pure)
 
     def test_write_to_never_read_global_under_accessor_install_is_impure(self):
         source = (
@@ -367,7 +361,7 @@ class TestEffectModel(TestBase):
         )
         ast, effects = self._effects(source)
         self.assertFalse(effects.global_pristine)
-        self.assertFalse(effects.summary_of(self._func(ast, 'f')).is_pure)
+        self.assertFalse(effects.summary_of(function_named(ast, 'f')).is_pure)
 
     def test_write_to_a_global_only_one_function_names_is_a_global_write(self):
         summary = self._summary('function f(n){ acc = 0; acc = acc + n; return acc; }', 'f')
@@ -894,7 +888,7 @@ class TestEffectModel(TestBase):
 
     def test_static_callee_resolves_function_not_named_by_with(self):
         ast, effects = self._effects('function g(){ return 1; } with (o) { z = 1; } g();')
-        self.assertIs(effects.static_callee(self._only_call(ast)), self._func(ast, 'g'))
+        self.assertIs(effects.static_callee(self._only_call(ast)), function_named(ast, 'g'))
 
     def test_clean_program_is_pristine(self):
         _, effects = self._effects('function f(n){ return String.fromCharCode(n); }')
@@ -904,19 +898,19 @@ class TestEffectModel(TestBase):
         source = 'Math.floor = function(){ return 0; }; function f(){ return Math.floor(1.5); }'
         ast, effects = self._effects(source)
         self.assertFalse(effects.intrinsics_pristine)
-        self.assertFalse(effects.summary_of(self._func(ast, 'f')).is_pure)
+        self.assertFalse(effects.summary_of(function_named(ast, 'f')).is_pure)
 
     def test_reflection_surface_voids_pristine(self):
         source = "function f(){ return String.fromCharCode(65); } eval('1');"
         ast, effects = self._effects(source)
         self.assertFalse(effects.intrinsics_pristine)
-        self.assertFalse(effects.summary_of(self._func(ast, 'f')).is_pure)
+        self.assertFalse(effects.summary_of(function_named(ast, 'f')).is_pure)
 
     def test_indirect_eval_voids_pristine(self):
         source = "function f(){ return String.fromCharCode(65); } (0, eval)('1');"
         ast, effects = self._effects(source)
         self.assertFalse(effects.intrinsics_pristine)
-        self.assertFalse(effects.summary_of(self._func(ast, 'f')).is_pure)
+        self.assertFalse(effects.summary_of(function_named(ast, 'f')).is_pure)
 
     def test_opaque_global_write_voids_pristine(self):
         source = (
@@ -926,7 +920,7 @@ class TestEffectModel(TestBase):
         )
         ast, effects = self._effects(source)
         self.assertFalse(effects.intrinsics_pristine)
-        self.assertFalse(effects.summary_of(self._func(ast, 'f')).is_pure)
+        self.assertFalse(effects.summary_of(function_named(ast, 'f')).is_pure)
 
     def test_opaque_global_write_through_a_name_holding_the_object_voids_pristine(self):
         source = (
@@ -937,13 +931,13 @@ class TestEffectModel(TestBase):
         )
         ast, effects = self._effects(source)
         self.assertFalse(effects.intrinsics_pristine)
-        self.assertFalse(effects.summary_of(self._func(ast, 'f')).is_pure)
+        self.assertFalse(effects.summary_of(function_named(ast, 'f')).is_pure)
 
     def test_opaque_global_write_voids_global_pristine(self):
         source = 'var k = process.env.KEY; globalThis[k] = 0; function f(){ return globalThis.Math; }'
         ast, effects = self._effects(source)
         self.assertFalse(effects.global_pristine)
-        self.assertFalse(effects.summary_of(self._func(ast, 'f')).is_pure)
+        self.assertFalse(effects.summary_of(function_named(ast, 'f')).is_pure)
 
     def test_locally_shadowed_intrinsic_is_not_trusted(self):
         source = 'function f(){ var Math = { get floor() { return ext(); } }; return Math.floor; }'
@@ -975,7 +969,7 @@ class TestEffectModel(TestBase):
         )
         ast, effects = self._effects(source)
         self.assertFalse(effects.global_pristine)
-        self.assertFalse(effects.summary_of(self._func(ast, 'f')).is_pure)
+        self.assertFalse(effects.summary_of(function_named(ast, 'f')).is_pure)
 
     def test_global_read_voided_by_computed_accessor_install(self):
         source = (
@@ -984,7 +978,7 @@ class TestEffectModel(TestBase):
         )
         ast, effects = self._effects(source)
         self.assertFalse(effects.global_pristine)
-        self.assertFalse(effects.summary_of(self._func(ast, 'f')).is_pure)
+        self.assertFalse(effects.summary_of(function_named(ast, 'f')).is_pure)
 
     def test_global_read_voided_by_concatenated_accessor_install(self):
         source = (
@@ -1006,7 +1000,7 @@ class TestEffectModel(TestBase):
         source = "function f(){ return globalThis.Uint8Array; } eval('1');"
         ast, effects = self._effects(source)
         self.assertFalse(effects.global_pristine)
-        self.assertFalse(effects.summary_of(self._func(ast, 'f')).is_pure)
+        self.assertFalse(effects.summary_of(function_named(ast, 'f')).is_pure)
 
     def test_shadowed_global_alias_read_is_not_trusted(self):
         source = 'function f(){ var globalThis = { get String() { return ext(); } }; return globalThis.String; }'
@@ -1765,43 +1759,43 @@ class TestTrustedIntrinsic(TestBase):
         self._refuses('Object.prototype.zz = 1; console.log(Object.keys({ a: 1 }));', 'Object')
 
 
+def _trusted(source: str, value_type: type) -> bool:
+    ast = JsParser(source).parse()
+    effects = build_effects(build_semantic_model(ast))
+    return effects.trusted_prototype(value_type)
+
+
 class TestTrustedPrototype(TestBase):
 
-    @staticmethod
-    def _trusted(source: str, value_type: type) -> bool:
-        ast = JsParser(source).parse()
-        effects = build_effects(build_semantic_model(ast))
-        return effects.trusted_prototype(value_type)
-
     def test_untouched_prototypes_are_trusted(self):
-        self.assertTrue(self._trusted("var r = 'ab'.toUpperCase();", str))
-        self.assertTrue(self._trusted("var r = [1, 2].join('-');", list))
+        self.assertTrue(_trusted("var r = 'ab'.toUpperCase();", str))
+        self.assertTrue(_trusted("var r = [1, 2].join('-');", list))
 
     def test_patched_string_prototype_is_refused(self):
-        self.assertFalse(self._trusted(
+        self.assertFalse(_trusted(
             "String.prototype.toUpperCase = function () { return 'X'; };", str))
 
     def test_patched_array_prototype_is_refused(self):
-        self.assertFalse(self._trusted(
+        self.assertFalse(_trusted(
             "Array.prototype.join = function () { return 'X'; };", list))
 
     def test_patch_of_one_prototype_leaves_the_other_trusted(self):
         source = "Array.prototype.join = function () { return 'X'; };"
-        self.assertFalse(self._trusted(source, list))
-        self.assertTrue(self._trusted(source, str))
+        self.assertFalse(_trusted(source, list))
+        self.assertTrue(_trusted(source, str))
 
     def test_define_property_on_a_prototype_is_refused(self):
-        self.assertFalse(self._trusted(
+        self.assertFalse(_trusted(
             "Object.defineProperty(Array.prototype, 'join', { value: 1 });", list))
 
     def test_shadowing_the_owner_name_is_refused(self):
-        self.assertFalse(self._trusted('var String = {};', str))
+        self.assertFalse(_trusted('var String = {};', str))
 
     def test_reflection_surface_refuses_every_prototype(self):
-        self.assertFalse(self._trusted("eval('x');", str))
+        self.assertFalse(_trusted("eval('x');", str))
 
     def test_type_with_no_known_owner_is_refused(self):
-        self.assertFalse(self._trusted('var r = 1;', object))
+        self.assertFalse(_trusted('var r = 1;', object))
 
 
 class TestReadChainIntact(TestBase):
@@ -1811,12 +1805,6 @@ class TestReadChainIntact(TestBase):
         ast = JsParser(source).parse()
         effects = build_effects(build_semantic_model(ast))
         return effects.read_chain_intact(value_type)
-
-    @staticmethod
-    def _trusted(source: str, value_type: type) -> bool:
-        ast = JsParser(source).parse()
-        effects = build_effects(build_semantic_model(ast))
-        return effects.trusted_prototype(value_type)
 
     def test_untouched_chains_are_intact(self):
         self.assertTrue(self._intact('var r = [1, 2].length;', list))
@@ -1834,7 +1822,7 @@ class TestReadChainIntact(TestBase):
 
     def test_object_prototype_patch_divides_the_read_from_the_call(self):
         source = 'Object.prototype.zz = 1;'
-        self.assertTrue(self._trusted(source, list))
+        self.assertTrue(_trusted(source, list))
         self.assertFalse(self._intact(source, list))
 
     def test_patch_of_an_unrelated_owner_leaves_the_chain_intact(self):
@@ -1854,10 +1842,10 @@ class TestReadChainIntact(TestBase):
         self.assertFalse(self._intact('var r = 1;', object))
 
     def test_number_and_boolean_owners_are_recognized(self):
-        self.assertTrue(self._trusted('var r = 1;', int))
-        self.assertTrue(self._trusted('var r = 1;', bool))
-        self.assertFalse(self._trusted('Number.prototype.toFixed = function () {};', int))
-        self.assertFalse(self._trusted('Boolean.prototype.toString = function () {};', bool))
+        self.assertTrue(_trusted('var r = 1;', int))
+        self.assertTrue(_trusted('var r = 1;', bool))
+        self.assertFalse(_trusted('Number.prototype.toFixed = function () {};', int))
+        self.assertFalse(_trusted('Boolean.prototype.toString = function () {};', bool))
 
 
 class TestCallIsFoldable(TestBase):
@@ -2086,18 +2074,21 @@ class TestFoldsRevealNoTrust(TestBase):
             'function log(o) { return o.PI; } log(Math); console.log(Math.floor(1.7));')
 
 
-class TestAliasedIntrinsicWrites(TestBase):
+def _written(source: str) -> frozenset[str]:
+    ast = JsParser(source).parse()
+    return frozenset(build_effects(build_semantic_model(ast))._globals_written)
 
-    @staticmethod
-    def _written(source: str) -> frozenset[str]:
-        ast = JsParser(source).parse()
-        return frozenset(build_effects(build_semantic_model(ast))._globals_written)
+
+class _GlobalWritesRecorded(TestBase):
 
     def _records(self, source: str, name: str):
-        self.assertEqual(name in self._written(source), True, F'{name} not recorded for {source!r}')
+        self.assertEqual(name in _written(source), True, F'{name} not recorded for {source!r}')
 
     def _omits(self, source: str, name: str):
-        self.assertEqual(name in self._written(source), False, F'{name} wrongly recorded for {source!r}')
+        self.assertEqual(name in _written(source), False, F'{name} wrongly recorded for {source!r}')
+
+
+class TestAliasedIntrinsicWrites(_GlobalWritesRecorded):
 
     def test_write_through_a_plain_alias_is_recorded(self):
         self._records('var m = Math; m.floor = f;', 'Math')
@@ -2164,18 +2155,7 @@ class TestAliasedIntrinsicWrites(TestBase):
         self._records('var a = Math; var b = a; a = b; b.floor = f;', 'Math')
 
 
-class TestEscapedIntrinsicWrites(TestBase):
-
-    @staticmethod
-    def _written(source: str) -> frozenset[str]:
-        ast = JsParser(source).parse()
-        return frozenset(build_effects(build_semantic_model(ast))._globals_written)
-
-    def _records(self, source: str, name: str):
-        self.assertEqual(name in self._written(source), True, F'{name} not recorded for {source!r}')
-
-    def _omits(self, source: str, name: str):
-        self.assertEqual(name in self._written(source), False, F'{name} wrongly recorded for {source!r}')
+class TestEscapedIntrinsicWrites(_GlobalWritesRecorded):
 
     def test_an_intrinsic_passed_to_a_patching_function_is_recorded(self):
         self._records('function p(o) { o.floor = f; } p(Math);', 'Math')

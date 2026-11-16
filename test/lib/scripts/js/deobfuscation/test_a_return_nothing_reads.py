@@ -6,12 +6,12 @@ from test import TestBase, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import (
     Program,
+    each_completion_value_still_holds,
     each_program_still_prints_what_it_pins,
     node_prints_what_each_program_pins,
     prints,
 )
-from test.lib.scripts.js.node.oracle import JsEvaluation, completion_values, requires_node
-from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.deobfuscation.unused import JsUnusedCodeRemoval
@@ -403,17 +403,9 @@ SCRIPTS_COMPLETING_WITH_A_DISCARDED_RETURN = (
     '(function () { var r = Math.random(); globalThis.k = r; return 5; })();\n',
 )
 
+
 @requires_node
 class TestAReturnTheScriptCompletesWithStaysWhereTheCompletionIsKept(TestBase):
 
     def test_each_script_still_completes_with_the_value_of_its_last_call(self):
-        deobfuscated = [
-            deobfuscate_source(program, preserve_script_return=True)
-            for program in SCRIPTS_COMPLETING_WITH_A_DISCARDED_RETURN
-        ]
-        for evaluation in JsEvaluation:
-            before = completion_values(SCRIPTS_COMPLETING_WITH_A_DISCARDED_RETURN, evaluation)
-            after = completion_values(deobfuscated, evaluation)
-            for program, source_value, result_value in zip(SCRIPTS_COMPLETING_WITH_A_DISCARDED_RETURN, before, after):
-                with self.subTest(evaluation=evaluation.value, program=program):
-                    self.assertEqual(result_value, source_value)
+        each_completion_value_still_holds(self, SCRIPTS_COMPLETING_WITH_A_DISCARDED_RETURN)

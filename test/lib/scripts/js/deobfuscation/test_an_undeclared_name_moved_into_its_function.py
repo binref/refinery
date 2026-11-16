@@ -243,6 +243,7 @@ A_STORE_A_SETTER_AN_INSTALLER_BOUND_OUT_OF_OBJECT_INSTALLED_RUNS = Program(
     Reading.SCRIPT,
 )
 
+
 @requires_node
 class TestANameOnlyOneFunctionUsesMovesIntoIt(TestBase):
 

@@ -5,7 +5,7 @@ import json
 
 from test import TestBase
 from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
-from test.lib.scripts.js.node.oracle import behavior, module_graph_behavior, requires_node
+from test.lib.scripts.js.node.oracle import Behavior, behavior, module_graph_behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.js.text import a_program
 
@@ -463,7 +463,7 @@ def run_by_a_host_that_fires(
     source: str,
     entrypoint: str,
     method: str | None = None,
-) -> tuple[str, str | None]:
+) -> Behavior:
     target = F'globalThis[{json.dumps(entrypoint)}]'
     if method is not None:
         target = F'{target}[{json.dumps(method)}]'

@@ -11,7 +11,7 @@ from typing import Iterable
 from test import TestBase, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import Reading, each_program_still_prints
-from test.lib.scripts.js.node.oracle import behavior, module_graph_behavior, requires_node
+from test.lib.scripts.js.node.oracle import Behavior, behavior, module_graph_behavior, requires_node
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import deobfuscate_source, folded
 
@@ -34,11 +34,11 @@ def spelled_as_expected(rows: dict[str, str]) -> dict[str, str]:
     return {source: printed(expected) for source, expected in rows.items()}
 
 
-def run_by_node(programs: Iterable[str]) -> dict[str, tuple[str, str | None]]:
+def run_by_node(programs: Iterable[str]) -> dict[str, Behavior]:
     return {program: behavior(program) for program in programs}
 
 
-def run_by_node_as_expected(rows: dict[str, str]) -> dict[str, tuple[str, str | None]]:
+def run_by_node_as_expected(rows: dict[str, str]) -> dict[str, Behavior]:
     return {source: behavior(expected) for source, expected in rows.items()}
 
 
@@ -988,6 +988,7 @@ AN_IMPORTER_CHANGING_THE_EXPORTED_TABLE = inspect.cleandoc(
     console.log(get());
     """
 )
+
 
 class TestAnExportDeclarationKeepsTheBindingItExports(TestBase):
 

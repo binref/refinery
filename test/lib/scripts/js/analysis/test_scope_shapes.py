@@ -1260,6 +1260,7 @@ AN_EXPORTED_DECLARATION_THE_FILE_ALSO_NAMES = Program(
     Reading.ES_MODULE,
 )
 
+
 @requires_node
 class TestAnExportedDeclarationIsStillADeclaration(TestBase):
 

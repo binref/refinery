@@ -58,12 +58,12 @@ exempt.
 _GLOBAL_LOOP_HEAD_POSITIONS = ('for-in head', 'for-of head')
 
 
-class TestSemanticModel(TestBase):
+def _model(source: str):
+    ast = JsParser(source).parse()
+    return ast, build_semantic_model(ast)
 
-    @staticmethod
-    def _model(source: str):
-        ast = JsParser(source).parse()
-        return ast, build_semantic_model(ast)
+
+class TestSemanticModel(TestBase):
 
     @staticmethod
     def _idents(ast, name: str) -> list[JsIdentifier]:
@@ -95,7 +95,7 @@ class TestSemanticModel(TestBase):
         )
 
     def test_var_use_before_declaration_resolves_to_function_var(self):
-        ast, model = self._model('function f(){ x; var x; }')
+        ast, model = _model('function f(){ x; var x; }')
         x_use, x_decl = self._idents(ast, 'x')
         binding = model.binding_of(x_decl)
         self.assertIs(model.resolve(x_use), binding)
@@ -103,13 +103,13 @@ class TestSemanticModel(TestBase):
         self.assertEqual(binding.scope.kind, ScopeKind.FUNCTION)
 
     def test_var_in_block_is_function_scoped(self):
-        ast, model = self._model('function f(c){ if (c) { var a; } return a; }')
+        ast, model = _model('function f(c){ if (c) { var a; } return a; }')
         binding = model.binding_of(self._decl(ast, model, 'a'))
         self.assertIs(model.resolve(self._use(ast, model, 'a')), binding)
         self.assertEqual(binding.scope.kind, ScopeKind.FUNCTION)
 
     def test_singular_value_resolves_declaration_and_assignment_forms(self):
-        ast, model = self._model(
+        ast, model = _model(
             inspect.cleandoc("""
                 function f() {}
                 var g = function () {};
@@ -131,7 +131,7 @@ class TestSemanticModel(TestBase):
         )
 
     def test_singular_value_is_none_for_reassigned_binding(self):
-        ast, model = self._model(inspect.cleandoc("""
+        ast, model = _model(inspect.cleandoc("""
             var x;
             x = 1;
             x = 2;
@@ -145,13 +145,13 @@ class TestSemanticModel(TestBase):
             'class declaration': 'class x {} x = 5; console.log(x);',
         }.items():
             with self.subTest(label):
-                ast, model = self._model(source)
+                ast, model = _model(source)
                 binding = model.binding_of(self._decl(ast, model, 'x'))
                 self.assertIsNone(model.singular_value(binding))
                 self.assertIsNone(model.binding_establishment_sites(binding))
 
     def test_binding_values_lists_every_spelled_value_of_a_multiply_written_name(self):
-        ast, model = self._model(inspect.cleandoc("""
+        ast, model = _model(inspect.cleandoc("""
             var x = 1;
             x = 2;
             x = 3;
@@ -167,7 +167,7 @@ class TestSemanticModel(TestBase):
             'function f(p) { p = 1; return p; }': ['1'],
         }.items():
             with self.subTest(label):
-                ast, model = self._model(label)
+                ast, model = _model(label)
                 values, complete = model.binding_values(model.binding_of(self._decl(ast, model, 'p')))
                 self.assertFalse(complete)
                 self.assertEqual([JsSynthesizer().convert(value) for value in values], expected)
@@ -183,13 +183,13 @@ class TestSemanticModel(TestBase):
             'catch parameter': 'try {} catch (x) { console.log(x); }',
         }.items():
             with self.subTest(label):
-                ast, model = self._model(source)
+                ast, model = _model(source)
                 _, complete = model.binding_values(model.binding_of(self._decl(ast, model, 'x')))
                 self.assertFalse(complete)
                 self.assertIsNone(model.singular_value(model.binding_of(self._decl(ast, model, 'x'))))
 
     def test_values_at_call_admits_the_mapped_argument_as_the_entry_channel(self):
-        ast, model = self._model(inspect.cleandoc("""
+        ast, model = _model(inspect.cleandoc("""
             function f(p) { return p; }
             f(1);
         """))
@@ -200,7 +200,7 @@ class TestSemanticModel(TestBase):
         self.assertEqual([JsSynthesizer().convert(value) for value in values], ['1'])
 
     def test_values_at_call_lists_the_argument_and_every_later_write(self):
-        ast, model = self._model(inspect.cleandoc("""
+        ast, model = _model(inspect.cleandoc("""
             function f(p) { p = 2; return p; }
             f(1);
         """))
@@ -211,7 +211,7 @@ class TestSemanticModel(TestBase):
         self.assertEqual(sorted(JsSynthesizer().convert(value) for value in values), ['1', '2'])
 
     def test_values_at_call_with_a_missing_argument_is_incomplete(self):
-        ast, model = self._model(inspect.cleandoc("""
+        ast, model = _model(inspect.cleandoc("""
             function f(p) { return p; }
             f();
         """))
@@ -236,14 +236,14 @@ class TestSemanticModel(TestBase):
             """),
         }.items():
             with self.subTest(label):
-                ast, model = self._model(source)
+                ast, model = _model(source)
                 binding = model.binding_of(self._decl(ast, model, 'p'))
                 call = self._call(ast, 'f')
                 _, complete = model.values_at_call(binding, {binding: call.arguments[0]})
                 self.assertFalse(complete)
 
     def test_let_is_block_scoped_and_outer_use_is_free(self):
-        ast, model = self._model('{ let a; a; } a;')
+        ast, model = _model('{ let a; a; } a;')
         a_decl, a_inner, a_outer = self._idents(ast, 'a')
         binding = model.binding_of(a_decl)
         self.assertEqual(binding.kind, BindingKind.LET)
@@ -252,7 +252,7 @@ class TestSemanticModel(TestBase):
         self.assertIsNone(model.resolve(a_outer))
 
     def test_const_at_script_scope_is_bound(self):
-        ast, model = self._model('const c = 1; c;')
+        ast, model = _model('const c = 1; c;')
         c_decl, c_use = self._idents(ast, 'c')
         binding = model.binding_of(c_decl)
         self.assertEqual(binding.kind, BindingKind.CONST)
@@ -260,7 +260,7 @@ class TestSemanticModel(TestBase):
         self.assertIs(model.resolve(c_use), binding)
 
     def test_lexical_declaration_in_function_body_is_bound(self):
-        ast, model = self._model('function f(){ const c = 1; let d = 2; return c + d; }')
+        ast, model = _model('function f(){ const c = 1; let d = 2; return c + d; }')
         for name, kind in (('c', BindingKind.CONST), ('d', BindingKind.LET)):
             binding = model.binding_of(self._decl(ast, model, name))
             self.assertEqual(binding.kind, kind, name)
@@ -268,7 +268,7 @@ class TestSemanticModel(TestBase):
             self.assertIs(model.resolve(self._use(ast, model, name)), binding, name)
 
     def test_param_shadows_outer_var(self):
-        ast, model = self._model('var x; function f(x){ return x; }')
+        ast, model = _model('var x; function f(x){ return x; }')
         x_outer_decl, x_param, x_use = self._idents(ast, 'x')
         self.assertEqual(model.binding_of(x_outer_decl).kind, BindingKind.VAR)
         param_binding = model.binding_of(x_param)
@@ -276,7 +276,7 @@ class TestSemanticModel(TestBase):
         self.assertIs(model.resolve(x_use), param_binding)
 
     def test_closure_capture_resolves_to_outer_binding(self):
-        ast, model = self._model('function o(){ var x; return function(){ return x; }; }')
+        ast, model = _model('function o(){ var x; return function(){ return x; }; }')
         x_decl, x_use = self._idents(ast, 'x')
         binding = model.binding_of(x_decl)
         self.assertIs(model.resolve(x_use), binding)
@@ -284,7 +284,7 @@ class TestSemanticModel(TestBase):
         self.assertIs(binding.scope.node, ast.body[0])
 
     def test_catch_param_scoped_to_catch(self):
-        ast, model = self._model('try {} catch (e) { e; } e;')
+        ast, model = _model('try {} catch (e) { e; } e;')
         e_decl, e_inner, e_outer = self._idents(ast, 'e')
         binding = model.binding_of(e_decl)
         self.assertEqual(binding.kind, BindingKind.CATCH)
@@ -293,7 +293,7 @@ class TestSemanticModel(TestBase):
         self.assertIsNone(model.resolve(e_outer))
 
     def test_named_function_expression_name_visible_only_inside(self):
-        ast, model = self._model('var f = function g(){ return g; }; g;')
+        ast, model = _model('var f = function g(){ return g; }; g;')
         g_decl, g_inner, g_outer = self._idents(ast, 'g')
         binding = model.binding_of(g_decl)
         self.assertEqual(binding.kind, BindingKind.FUNC_NAME)
@@ -301,7 +301,7 @@ class TestSemanticModel(TestBase):
         self.assertIsNone(model.resolve(g_outer))
 
     def test_destructuring_params_bind_all_targets(self):
-        ast, model = self._model('function f({a, b: c}, [d]){ return a + c + d; }')
+        ast, model = _model('function f({a, b: c}, [d]){ return a + c + d; }')
         for name in ('a', 'c', 'd'):
             decl = self._decl(ast, model, name)
             use = self._use(ast, model, name)
@@ -310,46 +310,46 @@ class TestSemanticModel(TestBase):
             self.assertIs(model.resolve(use), binding, name)
 
     def test_arguments_is_bound_in_non_arrow_function(self):
-        ast, model = self._model('function f(){ return arguments; }')
+        ast, model = _model('function f(){ return arguments; }')
         binding = model.resolve(self._idents(ast, 'arguments')[0])
         self.assertEqual(binding.kind, BindingKind.ARGUMENTS)
         self.assertEqual(binding.scope.kind, ScopeKind.FUNCTION)
 
     def test_arrow_inherits_enclosing_arguments(self):
-        ast, model = self._model('function f(){ return () => arguments; }')
+        ast, model = _model('function f(){ return () => arguments; }')
         binding = model.resolve(self._idents(ast, 'arguments')[0])
         self.assertEqual(binding.kind, BindingKind.ARGUMENTS)
         self.assertIs(binding.scope.node, ast.body[0])
 
     def test_top_level_arguments_is_free(self):
-        ast, model = self._model('var f = () => arguments;')
+        ast, model = _model('var f = () => arguments;')
         self.assertIsNone(model.resolve(self._idents(ast, 'arguments')[0]))
 
     def test_with_body_use_is_unresolved(self):
-        ast, model = self._model('var z; with (o) { z; }')
+        ast, model = _model('var z; with (o) { z; }')
         z_decl, z_use = self._idents(ast, 'z')
         self.assertEqual(model.binding_of(z_decl).kind, BindingKind.VAR)
         self.assertIsNone(model.resolve(z_use))
 
     def test_read_has_dynamic_effect_for_with_body_read_backed_by_binding(self):
-        ast, model = self._model('var x = 1; with (o) { x; }')
+        ast, model = _model('var x = 1; with (o) { x; }')
         self.assertTrue(model.read_has_dynamic_effect(self._use(ast, model, 'x')))
 
     def test_read_has_dynamic_effect_for_unresolved_with_body_read(self):
-        ast, model = self._model('with (o) { y; }')
+        ast, model = _model('with (o) { y; }')
         y_use = next(n for n in self._idents(ast, 'y') if model.binding_of(n) is None)
         self.assertTrue(model.read_has_dynamic_effect(y_use))
 
     def test_read_has_no_dynamic_effect_for_static_read(self):
-        ast, model = self._model('var x = 1; x;')
+        ast, model = _model('var x = 1; x;')
         self.assertFalse(model.read_has_dynamic_effect(self._use(ast, model, 'x')))
 
     def test_read_has_no_dynamic_effect_for_declaration(self):
-        ast, model = self._model('var x = 1;')
+        ast, model = _model('var x = 1;')
         self.assertFalse(model.read_has_dynamic_effect(self._decl(ast, model, 'x')))
 
     def test_for_let_head_scopes_iteration_variable(self):
-        ast, model = self._model('for (let i = 0; i < 1; i++) { i; } i;')
+        ast, model = _model('for (let i = 0; i < 1; i++) { i; } i;')
         i_decl = self._decl(ast, model, 'i')
         binding = model.binding_of(i_decl)
         self.assertEqual(binding.kind, BindingKind.LET)
@@ -364,17 +364,17 @@ class TestSemanticModel(TestBase):
             'var V = {}; for (const V in V) {}',
         ):
             with self.subTest(source):
-                ast, model = self._model(source)
+                ast, model = _model(source)
                 _, declared, read = self._idents(ast, 'V')
                 self.assertIs(model.resolve(read), model.binding_of(declared))
 
     def test_the_extends_clause_of_a_class_expression_reads_its_own_name(self):
-        ast, model = self._model('var V = class {}; var K = class V extends V {};')
+        ast, model = _model('var V = class {}; var K = class V extends V {};')
         _, declared, read = self._idents(ast, 'V')
         self.assertIs(model.resolve(read), model.binding_of(declared))
 
     def test_function_declaration_hoisted_and_visible_before_definition(self):
-        ast, model = self._model('f(); function f(){}')
+        ast, model = _model('f(); function f(){}')
         f_use, f_decl = self._idents(ast, 'f')
         binding = model.binding_of(f_decl)
         self.assertEqual(binding.kind, BindingKind.FUNCTION)
@@ -382,18 +382,18 @@ class TestSemanticModel(TestBase):
         self.assertIs(model.resolve(f_use), binding)
 
     def test_free_identifier_resolves_to_none(self):
-        ast, model = self._model('foo(bar);')
+        ast, model = _model('foo(bar);')
         self.assertIsNone(model.resolve(self._idents(ast, 'foo')[0]))
         self.assertIsNone(model.resolve(self._idents(ast, 'bar')[0]))
 
     def test_member_property_name_is_not_resolved(self):
-        ast, model = self._model('var x; o.x;')
+        ast, model = _model('var x; o.x;')
         x_decl, x_property = self._idents(ast, 'x')
         self.assertIsNotNone(model.binding_of(x_decl))
         self.assertIsNone(model.resolve(x_property))
 
     def test_object_literal_shorthand_value_is_a_use(self):
-        ast, model = self._model('var a = 1; var o = {a};')
+        ast, model = _model('var a = 1; var o = {a};')
         a_decl, a_shorthand = self._idents(ast, 'a')
         binding = model.binding_of(a_decl)
         self.assertEqual(binding.kind, BindingKind.VAR)
@@ -405,87 +405,87 @@ class TestSemanticModel(TestBase):
         return binding
 
     def test_reads_and_writes_are_counted(self):
-        ast, model = self._model('function f(){ var x = 1; x; x = 2; x += 1; }')
+        ast, model = _model('function f(){ var x = 1; x; x = 2; x += 1; }')
         binding = self._binding(ast, model, 'x')
         self.assertEqual(len(binding.reads), 2)
         self.assertEqual(len(binding.writes), 2)
 
     def test_dead_local_has_no_reads(self):
-        ast, model = self._model('function f(){ var x = 1; return 2; }')
+        ast, model = _model('function f(){ var x = 1; return 2; }')
         self.assertTrue(self._binding(ast, model, 'x').is_dead)
 
     def test_read_local_is_live(self):
-        ast, model = self._model('function f(){ var x = 1; return x; }')
+        ast, model = _model('function f(){ var x = 1; return x; }')
         self.assertFalse(self._binding(ast, model, 'x').is_dead)
 
     def test_local_read_only_through_with_is_not_dead(self):
-        ast, model = self._model('function f(o){ var x = 1; with (o) { x; } }')
+        ast, model = _model('function f(o){ var x = 1; with (o) { x; } }')
         binding = self._binding(ast, model, 'x')
         self.assertEqual(binding.reads, [])
         self.assertFalse(binding.is_dead)
 
     def test_simple_assignment_is_write_only(self):
-        ast, model = self._model('function f(){ var x; x = 1; }')
+        ast, model = _model('function f(){ var x; x = 1; }')
         binding = self._binding(ast, model, 'x')
         self.assertEqual(len(binding.writes), 1)
         self.assertTrue(binding.is_dead)
 
     def test_compound_assignment_reads_and_writes(self):
-        ast, model = self._model('function f(){ var x = 0; x += 1; }')
+        ast, model = _model('function f(){ var x = 0; x += 1; }')
         binding = self._binding(ast, model, 'x')
         self.assertEqual(len(binding.reads), 1)
         self.assertEqual(len(binding.writes), 1)
 
     def test_update_expression_reads_and_writes(self):
-        ast, model = self._model('function f(){ var x = 0; x++; }')
+        ast, model = _model('function f(){ var x = 0; x++; }')
         binding = self._binding(ast, model, 'x')
         self.assertEqual(len(binding.reads), 1)
         self.assertEqual(len(binding.writes), 1)
 
     def test_destructuring_assignment_target_is_write_only(self):
-        ast, model = self._model('function f(){ var a; [a] = arr; }')
+        ast, model = _model('function f(){ var a; [a] = arr; }')
         binding = self._binding(ast, model, 'a')
         self.assertEqual(len(binding.writes), 1)
         self.assertTrue(binding.is_dead)
 
     def test_destructuring_default_target_is_write_only(self):
-        ast, model = self._model('function f(){ var a; [a = 9] = arr; }')
+        ast, model = _model('function f(){ var a; [a = 9] = arr; }')
         binding = self._binding(ast, model, 'a')
         self.assertEqual(len(binding.writes), 1)
         self.assertEqual(len(binding.reads), 0)
         self.assertTrue(binding.is_dead)
 
     def test_for_of_rest_target_is_write_only(self):
-        ast, model = self._model('function f(){ var a; for ([...a] of xs) {} }')
+        ast, model = _model('function f(){ var a; for ([...a] of xs) {} }')
         binding = self._binding(ast, model, 'a')
         self.assertEqual(len(binding.writes), 1)
         self.assertEqual(len(binding.reads), 0)
         self.assertTrue(binding.is_dead)
 
     def test_closure_read_marks_captured_and_keeps_binding_live(self):
-        ast, model = self._model('function o(){ var x; x = 7; return function(){ return x; }; }')
+        ast, model = _model('function o(){ var x; x = 7; return function(){ return x; }; }')
         binding = self._binding(ast, model, 'x')
         self.assertTrue(binding.captured)
         self.assertFalse(binding.is_dead)
         self.assertEqual(len(binding.writes), 1)
 
     def test_a_read_in_a_field_initializer_marks_captured(self):
-        ast, model = self._model('function o(){ var x = 1; class A { v = x; } return new A(); }')
+        ast, model = _model('function o(){ var x = 1; class A { v = x; } return new A(); }')
         self.assertTrue(self._binding(ast, model, 'x').captured)
 
     def test_local_use_is_not_captured(self):
-        ast, model = self._model('function o(){ var x = 1; return x; }')
+        ast, model = _model('function o(){ var x = 1; return x; }')
         self.assertFalse(self._binding(ast, model, 'x').captured)
 
     def test_references_can_exclude_a_subtree(self):
-        ast, model = self._model('function f(){ var x = 1; x; return x; }')
+        ast, model = _model('function f(){ var x = 1; x; return x; }')
         binding = self._binding(ast, model, 'x')
         self.assertEqual(len(model.references(binding)), 2)
         ret = next(n for n in ast.walk_in_order() if isinstance(n, JsReturnStatement))
         self.assertEqual(len(model.references(binding, exclude=ret)), 1)
 
     def test_is_shadowed_by_inner_binding(self):
-        ast, model = self._model(
+        ast, model = _model(
             'function outer(){ var x; function inner(){ var x; return x; } return x; }')
         outer_scope = model.root_scope.children[0]
         _, _, inner_use, outer_use = self._idents(ast, 'x')
@@ -493,34 +493,34 @@ class TestSemanticModel(TestBase):
         self.assertFalse(model.is_shadowed('x', outer_use, outer_scope))
 
     def test_would_capture_is_false_when_all_occurrences_are_shadowed(self):
-        _, model = self._model(
+        _, model = _model(
             'function outer(){ function inner(){ var x; return x; } }')
         outer_scope = model.root_scope.children[0]
         self.assertFalse(model.would_capture({'x'}, outer_scope))
 
     def test_would_capture_is_true_for_a_free_reference(self):
-        _, model = self._model('function outer(){ return x; }')
+        _, model = _model('function outer(){ return x; }')
         outer_scope = model.root_scope.children[0]
         self.assertTrue(model.would_capture({'x'}, outer_scope))
 
     def test_would_capture_is_true_for_a_reference_bound_in_the_scope(self):
-        _, model = self._model('function outer(){ var x; return x; }')
+        _, model = _model('function outer(){ var x; return x; }')
         outer_scope = model.root_scope.children[0]
         self.assertTrue(model.would_capture({'x'}, outer_scope))
 
     def test_would_capture_is_true_for_a_nested_closure_reference(self):
-        _, model = self._model(
+        _, model = _model(
             'function outer(){ function inner(){ return x; } }')
         outer_scope = model.root_scope.children[0]
         self.assertTrue(model.would_capture({'x'}, outer_scope))
 
     def test_would_capture_is_false_when_the_name_is_absent(self):
-        _, model = self._model('function outer(){ return y; }')
+        _, model = _model('function outer(){ return y; }')
         outer_scope = model.root_scope.children[0]
         self.assertFalse(model.would_capture({'x'}, outer_scope))
 
     def test_captured_names_are_the_names_would_capture_holds_for(self):
-        _, model = self._model(
+        _, model = _model(
             'function outer(){ function inner(){ var x; return x; } var w; return y + w; }'
         )
         outer_scope = model.root_scope.children[0]
@@ -533,7 +533,7 @@ class TestSemanticModel(TestBase):
             )
 
     def test_implicit_global_assignment_creates_script_binding(self):
-        ast, model = self._model('g = 1; g;')
+        ast, model = _model('g = 1; g;')
         g_write, g_read = self._idents(ast, 'g')
         binding = model.resolve(g_write)
         self.assertEqual(binding.kind, BindingKind.IMPLICIT_GLOBAL)
@@ -541,7 +541,7 @@ class TestSemanticModel(TestBase):
         self.assertIs(model.resolve(g_read), binding)
 
     def test_implicit_global_links_write_and_read_across_functions(self):
-        ast, model = self._model('function f(){ s = 4; } function h(){ return s; }')
+        ast, model = _model('function f(){ s = 4; } function h(){ return s; }')
         s_write, s_read = self._idents(ast, 's')
         binding = model.resolve(s_write)
         self.assertEqual(binding.kind, BindingKind.IMPLICIT_GLOBAL)
@@ -551,18 +551,18 @@ class TestSemanticModel(TestBase):
         self.assertEqual(len(binding.reads), 1)
 
     def test_read_only_free_name_stays_unresolved(self):
-        ast, model = self._model('console.log(foo);')
+        ast, model = _model('console.log(foo);')
         self.assertIsNone(model.resolve(self._idents(ast, 'foo')[0]))
         self.assertNotIn('foo', model.root_scope.bindings)
 
     def test_write_only_implicit_global_is_dead(self):
-        ast, model = self._model('leak = 5;')
+        ast, model = _model('leak = 5;')
         binding = model.resolve(self._idents(ast, 'leak')[0])
         self.assertEqual(binding.kind, BindingKind.IMPLICIT_GLOBAL)
         self.assertTrue(binding.is_dead)
 
     def test_local_var_is_distinct_from_script_implicit_global(self):
-        ast, model = self._model('function f(){ var x; x = 2; } x = 9; x;')
+        ast, model = _model('function f(){ var x; x = 2; } x = 9; x;')
         x_decl, x_local_write, x_global_write, x_global_read = self._idents(ast, 'x')
         local = model.binding_of(x_decl)
         self.assertEqual(local.kind, BindingKind.VAR)
@@ -573,12 +573,12 @@ class TestSemanticModel(TestBase):
         self.assertIs(model.resolve(x_global_read), glob)
 
     def test_write_inside_with_does_not_create_implicit_global(self):
-        ast, model = self._model('with (o) { g = 1; }')
+        ast, model = _model('with (o) { g = 1; }')
         self.assertNotIn('g', model.root_scope.bindings)
         self.assertIsNone(model.resolve(self._idents(ast, 'g')[0]))
 
     def test_for_in_undeclared_target_is_a_live_implicit_global(self):
-        ast, model = self._model('for (k in o) { k; }')
+        ast, model = _model('for (k in o) { k; }')
         k_target, k_read = self._idents(ast, 'k')
         binding = model.resolve(k_target)
         self.assertEqual(binding.kind, BindingKind.IMPLICIT_GLOBAL)
@@ -586,14 +586,14 @@ class TestSemanticModel(TestBase):
         self.assertIs(model.resolve(k_read), binding)
 
     def test_compound_assignment_to_undeclared_name_is_implicit_global(self):
-        ast, model = self._model('g += 1;')
+        ast, model = _model('g += 1;')
         binding = model.resolve(self._idents(ast, 'g')[0])
         self.assertEqual(binding.kind, BindingKind.IMPLICIT_GLOBAL)
         self.assertEqual(len(binding.reads), 1)
         self.assertEqual(len(binding.writes), 1)
 
     def test_global_alias_member_write_creates_implicit_global(self):
-        ast, model = self._model('globalThis.g = 99; g;')
+        ast, model = _model('globalThis.g = 99; g;')
         prop_g, read_g = self._idents(ast, 'g')
         binding = model.root_scope.bindings['g']
         self.assertEqual(binding.kind, BindingKind.IMPLICIT_GLOBAL)
@@ -601,57 +601,57 @@ class TestSemanticModel(TestBase):
         self.assertIs(model.resolve(read_g), binding)
 
     def test_global_alias_computed_string_member_write_creates_implicit_global(self):
-        ast, model = self._model("globalThis['g'] = 99; g;")
+        ast, model = _model("globalThis['g'] = 99; g;")
         binding = model.root_scope.bindings['g']
         self.assertEqual(binding.kind, BindingKind.IMPLICIT_GLOBAL)
         self.assertEqual(len(binding.writes), 1)
         self.assertIs(model.resolve(self._idents(ast, 'g')[0]), binding)
 
     def test_global_alias_member_write_records_on_declared_global_var(self):
-        ast, model = self._model('var g; globalThis.g = 99;')
+        ast, model = _model('var g; globalThis.g = 99;')
         binding = self._binding(ast, model, 'g')
         self.assertEqual(binding.kind, BindingKind.VAR)
         self.assertEqual(len(binding.writes), 1)
 
     def test_a_write_after_the_name_is_given_the_global_object_records_on_the_global(self):
-        ast, model = self._model('var g = 1; var w; w = globalThis; w.g = 2;')
+        ast, model = _model('var g = 1; var w; w = globalThis; w.g = 2;')
         self.assertEqual(len(self._binding(ast, model, 'g').writes), 1)
 
     def test_a_write_written_before_the_name_is_given_the_global_object_records_on_the_global(self):
-        ast, model = self._model('var g = 1; var w; function f() { w.g = 2; } w = globalThis; f();')
+        ast, model = _model('var g = 1; var w; function f() { w.g = 2; } w = globalThis; f();')
         self.assertEqual(len(self._binding(ast, model, 'g').writes), 1)
 
     def test_non_alias_member_write_does_not_create_global(self):
-        ast, model = self._model('obj.g = 99; g;')
+        ast, model = _model('obj.g = 99; g;')
         self.assertNotIn('g', model.root_scope.bindings)
         self.assertIsNone(model.resolve(self._idents(ast, 'g')[-1]))
 
     def test_shadowed_alias_member_write_does_not_create_global(self):
-        ast, model = self._model('function f(){ var window = {}; window.g = 99; }')
+        ast, model = _model('function f(){ var window = {}; window.g = 99; }')
         self.assertNotIn('g', model.root_scope.bindings)
 
     def test_alias_member_read_does_not_create_global(self):
-        ast, model = self._model('var x = globalThis.g;')
+        ast, model = _model('var x = globalThis.g;')
         self.assertNotIn('g', model.root_scope.bindings)
 
     def test_alias_member_write_inside_with_does_not_create_global(self):
-        ast, model = self._model('with (o) { globalThis.g = 99; }')
+        ast, model = _model('with (o) { globalThis.g = 99; }')
         self.assertNotIn('g', model.root_scope.bindings)
 
     def test_dynamic_alias_member_write_does_not_create_named_global(self):
-        ast, model = self._model('globalThis[k] = 99;')
+        ast, model = _model('globalThis[k] = 99;')
         self.assertNotIn('k', model.root_scope.bindings)
 
     def test_has_member_reference_true_for_alias_member_write(self):
-        _, model = self._model('var g; globalThis.g = 99;')
+        _, model = _model('var g; globalThis.g = 99;')
         self.assertTrue(model.root_scope.bindings['g'].has_member_reference)
 
     def test_has_member_reference_true_for_alias_member_read(self):
-        _, model = self._model('var g = 1; globalThis.g;')
+        _, model = _model('var g = 1; globalThis.g;')
         self.assertTrue(model.root_scope.bindings['g'].has_member_reference)
 
     def test_has_member_reference_false_for_plain_local(self):
-        _, model = self._model('function f(){ var x = 1; return x; }')
+        _, model = _model('function f(){ var x = 1; return x; }')
         function_scope = model.root_scope.children[0]
         self.assertFalse(function_scope.bindings['x'].has_member_reference)
 
@@ -671,33 +671,33 @@ class TestSemanticModel(TestBase):
                 )
 
     def test_reaches_global_object_false_for_top_level_let(self):
-        _, model = self._model('let x = 1;')
+        _, model = _model('let x = 1;')
         x = model.root_scope.bindings['x']
         self.assertFalse(model.reaches_global_object(x))
 
     def test_reaches_global_object_false_for_nested_var(self):
-        _, model = self._model('function f(){ var n = 1; return n; }')
+        _, model = _model('function f(){ var n = 1; return n; }')
         n = model.root_scope.children[0].bindings['n']
         self.assertFalse(model.reaches_global_object(n))
 
     def test_reference_role_reads_global_alias_member_value(self):
-        ast, _ = self._model('sink(globalThis.g);')
+        ast, _ = _model('sink(globalThis.g);')
         self.assertIs(reference_role(self._member(ast)), Role.READ)
 
     def test_reference_role_writes_global_alias_member_target(self):
-        ast, _ = self._model('globalThis.g = 1;')
+        ast, _ = _model('globalThis.g = 1;')
         self.assertIs(reference_role(self._member(ast)), Role.WRITE)
 
     def test_reference_role_readwrites_global_alias_member_compound(self):
-        ast, _ = self._model('globalThis.g += 1;')
+        ast, _ = _model('globalThis.g += 1;')
         self.assertIs(reference_role(self._member(ast)), Role.READWRITE)
 
     def test_reference_role_writes_global_alias_member_for_in_head(self):
-        ast, _ = self._model('for (globalThis.g in o) {}')
+        ast, _ = _model('for (globalThis.g in o) {}')
         self.assertIs(reference_role(self._member(ast)), Role.WRITE)
 
     def test_global_alias_member_read_records_on_declared_global_var(self):
-        ast, model = self._model('var g = 7; sink(globalThis.g);')
+        ast, model = _model('var g = 7; sink(globalThis.g);')
         binding = self._binding(ast, model, 'g')
         self.assertEqual(binding.kind, BindingKind.VAR)
         self.assertEqual(len(binding.reads), 1)
@@ -705,25 +705,25 @@ class TestSemanticModel(TestBase):
         self.assertFalse(binding.is_dead)
 
     def test_global_alias_computed_member_read_records_on_declared_global_var(self):
-        ast, model = self._model("var g = 7; sink(globalThis['g']);")
+        ast, model = _model("var g = 7; sink(globalThis['g']);")
         self.assertEqual(len(self._binding(ast, model, 'g').reads), 1)
 
     def test_global_alias_member_compound_records_read_and_write(self):
-        ast, model = self._model('var g = 0; globalThis.g += 1;')
+        ast, model = _model('var g = 0; globalThis.g += 1;')
         binding = self._binding(ast, model, 'g')
         self.assertEqual(len(binding.reads), 1)
         self.assertEqual(len(binding.writes), 1)
 
     def test_shadowed_alias_member_read_attributes_nothing(self):
-        ast, model = self._model('var g = 1; function f(){ var globalThis = {}; return globalThis.g; }')
+        ast, model = _model('var g = 1; function f(){ var globalThis = {}; return globalThis.g; }')
         self.assertEqual(self._binding(ast, model, 'g').reads, [])
 
     def test_alias_member_read_inside_with_attributes_nothing(self):
-        ast, model = self._model('var g = 1; with (o) { sink(globalThis.g); }')
+        ast, model = _model('var g = 1; with (o) { sink(globalThis.g); }')
         self.assertEqual(self._binding(ast, model, 'g').reads, [])
 
     def _role(self, source: str, name: str = 'a') -> ContainerRole:
-        ast, model = self._model(source)
+        ast, model = _model(source)
         ref = next(n for n in self._idents(ast, name) if model.binding_of(n) is None)
         return container_reference_role(ref)
 
@@ -806,7 +806,7 @@ class TestSemanticModel(TestBase):
         self.assertEqual(self._role('var a = [1]; a.tag`x`;'), ContainerRole.MEMBER_CALL)
 
     def _ref_role(self, source: str, name: str = 'a') -> Role:
-        ast, model = self._model(source)
+        ast, model = _model(source)
         ref = next(n for n in self._idents(ast, name) if model.binding_of(n) is None)
         return reference_role(ref)
 
@@ -838,7 +838,7 @@ class TestSemanticModel(TestBase):
         self.assertEqual(self._ref_role('var a = []; delete a[0];'), Role.READ)
 
     def _is_simple_target(self, source: str, name: str = 'a') -> bool:
-        ast, model = self._model(source)
+        ast, model = _model(source)
         ref = next(n for n in self._idents(ast, name) if model.binding_of(n) is None)
         return is_simple_assignment_target(ref)
 
@@ -879,65 +879,65 @@ class TestSemanticModel(TestBase):
         self.assertFalse(self._is_simple_target('({a = d} = o);', 'd'))
 
     def test_object_assignment_shorthand_default_target_is_a_write(self):
-        ast, _ = self._model('({a = d} = o);')
+        ast, _ = _model('({a = d} = o);')
         target = self._idents(ast, 'a')[0]
         self.assertEqual(reference_role(target), Role.WRITE)
         self.assertTrue(is_simple_assignment_target(target))
 
     def test_is_reference_true_for_bound_read(self):
-        ast, model = self._model('function f(x){ return x; }')
+        ast, model = _model('function f(x){ return x; }')
         self.assertTrue(model.is_reference(self._use(ast, model, 'x')))
 
     def test_is_reference_false_for_binding_sites(self):
-        ast, model = self._model('function f(x){ return x; }')
+        ast, model = _model('function f(x){ return x; }')
         self.assertFalse(model.is_reference(self._decl(ast, model, 'x')))
         self.assertFalse(model.is_reference(self._decl(ast, model, 'f')))
 
     def test_is_reference_false_for_property_name_true_for_base(self):
-        ast, model = self._model('o.p;')
+        ast, model = _model('o.p;')
         self.assertTrue(model.is_reference(self._idents(ast, 'o')[0]))
         self.assertFalse(model.is_reference(self._idents(ast, 'p')[0]))
 
     def test_is_reference_true_for_free_name_that_resolves_to_nothing(self):
-        ast, model = self._model('g();')
+        ast, model = _model('g();')
         g = self._idents(ast, 'g')[0]
         self.assertTrue(model.is_reference(g))
         self.assertIsNone(model.resolve(g))
 
     def test_eval_is_a_reflection_surface(self):
-        _, model = self._model('eval(payload);')
+        _, model = _model('eval(payload);')
         self.assertTrue(model.has_reflection_surface())
 
     def test_function_constructor_is_a_reflection_surface(self):
-        _, model = self._model("var f = Function('return 1'); new Function('a');")
+        _, model = _model("var f = Function('return 1'); new Function('a');")
         self.assertTrue(model.has_reflection_surface())
 
     def test_string_timer_is_a_reflection_surface(self):
-        _, model = self._model("setTimeout('x()', 10);")
+        _, model = _model("setTimeout('x()', 10);")
         self.assertTrue(model.has_reflection_surface())
 
     def test_function_timer_is_not_a_reflection_surface(self):
-        _, model = self._model('setTimeout(function(){ x(); }, 10);')
+        _, model = _model('setTimeout(function(){ x(); }, 10);')
         self.assertFalse(model.has_reflection_surface())
 
     def test_member_form_string_timer_is_a_reflection_surface(self):
-        _, model = self._model("window.setTimeout('x()', 10);")
+        _, model = _model("window.setTimeout('x()', 10);")
         self.assertTrue(model.has_reflection_surface())
 
     def test_member_form_computed_string_timer_is_a_reflection_surface(self):
-        _, model = self._model("globalThis['setInterval']('x()', 10);")
+        _, model = _model("globalThis['setInterval']('x()', 10);")
         self.assertTrue(model.has_reflection_surface())
 
     def test_member_form_function_timer_is_not_a_reflection_surface(self):
-        _, model = self._model('window.setTimeout(function(){ x(); }, 10);')
+        _, model = _model('window.setTimeout(function(){ x(); }, 10);')
         self.assertFalse(model.has_reflection_surface())
 
     def test_string_timer_on_non_global_object_is_not_a_reflection_surface(self):
-        _, model = self._model("obj.setTimeout('x()', 10);")
+        _, model = _model("obj.setTimeout('x()', 10);")
         self.assertFalse(model.has_reflection_surface())
 
     def test_dynamic_global_access_is_a_reflection_surface(self):
-        _, model = self._model('window[key]();')
+        _, model = _model('window[key]();')
         self.assertTrue(model.has_reflection_surface())
 
     def test_a_computed_global_write_names_nothing_but_stores_one(self):
@@ -945,7 +945,7 @@ class TestSemanticModel(TestBase):
         for position, roles in _GLOBAL_WRITE_ROLES.items():
             source = templates[position].replace('TARGET', 'globalThis[key]')
             with self.subTest(position=position):
-                _, model = self._model(source)
+                _, model = _model(source)
                 self.assertEqual(
                     (model.has_reflection_surface(), model.has_opaque_global_write()),
                     roles,
@@ -957,7 +957,7 @@ class TestSemanticModel(TestBase):
         for position in _GLOBAL_LOOP_HEAD_POSITIONS:
             source = templates[position].replace('TARGET', 'globalThis[key]')
             with self.subTest(position=position):
-                _, model = self._model(source)
+                _, model = _model(source)
                 self.assertEqual(
                     (model.has_reflection_surface(), model.has_opaque_global_write()),
                     (False, True),
@@ -968,193 +968,193 @@ class TestSemanticModel(TestBase):
         for position in _GLOBAL_LOOP_HEAD_POSITIONS:
             source = templates[position].replace('TARGET', 'globalThis[key]')
             with self.subTest(position=position):
-                _, model = self._model(source)
+                _, model = _model(source)
                 self.assertTrue(model.has_opaque_global_write())
 
     def test_a_computed_global_read_stores_nothing(self):
-        _, model = self._model('console.log(globalThis[key]); globalThis[key]();')
+        _, model = _model('console.log(globalThis[key]); globalThis[key]();')
         self.assertTrue(model.has_reflection_surface())
         self.assertFalse(model.has_opaque_global_write())
 
     def test_a_computed_global_write_through_a_name_holding_the_object_stores_one(self):
-        _, model = self._model('var g = globalThis; g[key] = 1;')
+        _, model = _model('var g = globalThis; g[key] = 1;')
         self.assertFalse(model.has_reflection_surface())
         self.assertTrue(model.has_opaque_global_write())
 
     def test_a_statically_keyed_global_write_is_neither_fact(self):
-        _, model = self._model("var g = globalThis; g['q'] = 1; globalThis.q = 2;")
+        _, model = _model("var g = globalThis; g['q'] = 1; globalThis.q = 2;")
         self.assertFalse(model.has_reflection_surface())
         self.assertFalse(model.has_opaque_global_write())
 
     def test_a_computed_write_on_another_object_stores_no_global(self):
-        _, model = self._model('var o = {}; o[key] = 1;')
+        _, model = _model('var o = {}; o[key] = 1;')
         self.assertFalse(model.has_reflection_surface())
         self.assertFalse(model.has_opaque_global_write())
 
     def test_static_global_access_is_not_a_reflection_surface(self):
-        _, model = self._model("window['x']; self.y;")
+        _, model = _model("window['x']; self.y;")
         self.assertFalse(model.has_reflection_surface())
 
     def test_with_is_a_reflection_surface(self):
-        _, model = self._model('with (o) { z; }')
+        _, model = _model('with (o) { z; }')
         self.assertTrue(model.has_reflection_surface())
 
     def test_plain_program_has_no_reflection_surface(self):
-        _, model = self._model('var a = 1; console.log(a);')
+        _, model = _model('var a = 1; console.log(a);')
         self.assertFalse(model.has_reflection_surface())
 
     def test_an_escaping_constructor_read_is_a_reflection_surface(self):
-        _, model = self._model("var F = (function () {}).constructor; F('x')();")
+        _, model = _model("var F = (function () {}).constructor; F('x')();")
         self.assertTrue(model.has_reflection_surface())
 
     def test_an_invoked_constructor_read_is_not_a_reflection_surface(self):
-        _, model = self._model("g.toString().constructor(g).search('a');")
+        _, model = _model("g.toString().constructor(g).search('a');")
         self.assertFalse(model.has_reflection_surface())
 
     def test_a_constructor_read_ending_in_a_plain_key_is_not_a_reflection_surface(self):
-        _, model = self._model("t(''.__proto__.constructor.name);")
+        _, model = _model("t(''.__proto__.constructor.name);")
         self.assertFalse(model.has_reflection_surface())
 
     def test_local_reachable_by_eval_inside_its_function(self):
-        ast, model = self._model("function f(){ var x; eval('x'); }")
+        ast, model = _model("function f(){ var x; eval('x'); }")
         self.assertTrue(model.reflection_can_reach(model.binding_of(self._decl(ast, model, 'x'))))
 
     def test_local_not_reachable_by_eval_outside_its_function(self):
-        ast, model = self._model('function f(){ var x; } eval(payload);')
+        ast, model = _model('function f(){ var x; } eval(payload);')
         self.assertFalse(model.reflection_can_reach(model.binding_of(self._decl(ast, model, 'x'))))
 
     def test_local_reachable_by_with_inside_its_function(self):
-        ast, model = self._model('function f(o){ var x; with (o) { x; } }')
+        ast, model = _model('function f(o){ var x; with (o) { x; } }')
         self.assertTrue(model.reflection_can_reach(model.binding_of(self._decl(ast, model, 'x'))))
 
     def test_local_not_reachable_by_with_that_does_not_name_it(self):
-        ast, model = self._model('function f(o){ var x; with (o) { z; } }')
+        ast, model = _model('function f(o){ var x; with (o) { z; } }')
         self.assertFalse(model.reflection_can_reach(self._binding(ast, model, 'x')))
 
     def test_local_reachable_by_eval_in_nested_function(self):
-        ast, model = self._model("function f(){ var x; function g(){ eval('x'); } }")
+        ast, model = _model("function f(){ var x; function g(){ eval('x'); } }")
         self.assertTrue(model.reflection_can_reach(model.binding_of(self._decl(ast, model, 'x'))))
 
     def test_local_not_reachable_by_global_scope_surfaces(self):
-        ast, model = self._model(
+        ast, model = _model(
             'function f(){ var x; }'
             " var g = Function('return 1'); setTimeout('y()', 1); window[k]();")
         self.assertFalse(model.reflection_can_reach(model.binding_of(self._decl(ast, model, 'x'))))
 
     def test_local_not_reachable_by_indirect_eval_inside_its_function(self):
-        ast, model = self._model("function f(o){ var x; o.eval('x'); }")
+        ast, model = _model("function f(o){ var x; o.eval('x'); }")
         self.assertFalse(model.reflection_can_reach(model.binding_of(self._decl(ast, model, 'x'))))
 
     def test_global_reachable_by_any_surface(self):
-        ast, model = self._model('var x; eval(payload);')
+        ast, model = _model('var x; eval(payload);')
         self.assertTrue(model.reflection_can_reach(model.binding_of(self._decl(ast, model, 'x'))))
 
     def test_global_not_reachable_without_surface(self):
-        ast, model = self._model('var x = 1; console.log(x);')
+        ast, model = _model('var x = 1; console.log(x);')
         self.assertFalse(model.reflection_can_reach(model.binding_of(self._decl(ast, model, 'x'))))
 
     def test_global_reachable_by_an_opaque_global_write(self):
-        ast, model = self._model('var x = 1; globalThis[k] = 2; console.log(x);')
+        ast, model = _model('var x = 1; globalThis[k] = 2; console.log(x);')
         self.assertFalse(model.has_reflection_surface())
         self.assertTrue(model.reflection_can_reach(model.binding_of(self._decl(ast, model, 'x'))))
 
     def test_local_not_reachable_by_an_opaque_global_write(self):
-        ast, model = self._model('function f(){ var x; } globalThis[k] = 2;')
+        ast, model = _model('function f(){ var x; } globalThis[k] = 2;')
         self.assertFalse(model.reflection_can_reach(model.binding_of(self._decl(ast, model, 'x'))))
 
     def test_opaque_reflection_reaches_global_through_eval(self):
-        ast, model = self._model('var x; eval(payload);')
+        ast, model = _model('var x; eval(payload);')
         self.assertTrue(model.reachable_by_opaque_reflection(self._binding(ast, model, 'x')))
 
     def test_opaque_reflection_ignores_a_with_that_does_not_name_the_global(self):
-        ast, model = self._model('var x; with (o) { z; }')
+        ast, model = _model('var x; with (o) { z; }')
         self.assertFalse(model.reachable_by_opaque_reflection(self._binding(ast, model, 'x')))
 
     @opportunity
     def test_a_with_that_does_not_name_a_global_does_not_reach_it(self):
-        ast, model = self._model('var x; with (o) { z; }')
+        ast, model = _model('var x; with (o) { z; }')
         self.assertFalse(model.reflection_can_reach(self._binding(ast, model, 'x')))
 
     def test_opaque_reflection_reaches_global_through_function_and_timer(self):
-        ast, model = self._model("var x; var g = Function('return 1'); setTimeout('y()', 1);")
+        ast, model = _model("var x; var g = Function('return 1'); setTimeout('y()', 1);")
         self.assertTrue(model.reachable_by_opaque_reflection(self._binding(ast, model, 'x')))
 
     def test_opaque_reflection_absent_without_surface(self):
-        ast, model = self._model('var x = 1; console.log(x);')
+        ast, model = _model('var x = 1; console.log(x);')
         self.assertFalse(model.reachable_by_opaque_reflection(self._binding(ast, model, 'x')))
 
     def test_opaque_reflection_reaches_local_through_direct_eval(self):
-        ast, model = self._model("function f(){ var x; eval('x'); }")
+        ast, model = _model("function f(){ var x; eval('x'); }")
         self.assertTrue(model.reachable_by_opaque_reflection(self._binding(ast, model, 'x')))
 
     def test_opaque_reflection_does_not_reach_local_through_global_surfaces(self):
-        ast, model = self._model('function f(){ var x; } eval(payload);')
+        ast, model = _model('function f(){ var x; } eval(payload);')
         self.assertFalse(model.reachable_by_opaque_reflection(self._binding(ast, model, 'x')))
 
     def test_binding_never_reassigned_holds_for_a_write_free_binding(self):
-        ast, model = self._model('var x = 1; console.log(x);')
+        ast, model = _model('var x = 1; console.log(x);')
         self.assertTrue(model.binding_never_reassigned(self._binding(ast, model, 'x')))
 
     def test_binding_never_reassigned_false_when_statically_written(self):
-        ast, model = self._model('var x = 1; x = 2; console.log(x);')
+        ast, model = _model('var x = 1; x = 2; console.log(x);')
         self.assertFalse(model.binding_never_reassigned(self._binding(ast, model, 'x')))
 
     def test_binding_never_reassigned_false_when_a_with_may_rebind_it(self):
-        ast, model = self._model('var x = 1; function f(o){ with (o) { x = 2; } }')
+        ast, model = _model('var x = 1; function f(o){ with (o) { x = 2; } }')
         self.assertFalse(model.binding_never_reassigned(self._binding(ast, model, 'x')))
 
     def test_binding_never_reassigned_holds_when_a_with_only_reads_it(self):
-        ast, model = self._model('var x = 1; function f(o){ with (o) { g(x); } }')
+        ast, model = _model('var x = 1; function f(o){ with (o) { g(x); } }')
         self.assertTrue(model.binding_never_reassigned(self._binding(ast, model, 'x')))
 
     def test_binding_never_reassigned_false_when_a_local_direct_eval_may_rebind_it(self):
-        ast, model = self._model('function f(){ var x = 1; eval("x = 2"); return x; }')
+        ast, model = _model('function f(){ var x = 1; eval("x = 2"); return x; }')
         self.assertFalse(model.binding_never_reassigned(self._binding(ast, model, 'x')))
 
     def test_indirect_comma_eval_is_a_reflection_surface(self):
-        _, model = self._model("var G = 1; (0, eval)('G');")
+        _, model = _model("var G = 1; (0, eval)('G');")
         self.assertTrue(model.has_reflection_surface())
 
     def test_computed_literal_eval_access_is_a_reflection_surface(self):
-        _, model = self._model("window['eval']('G');")
+        _, model = _model("window['eval']('G');")
         self.assertTrue(model.has_reflection_surface())
 
     def test_computed_literal_eval_on_unknown_base_is_a_reflection_surface(self):
-        _, model = self._model("o['eval']('G');")
+        _, model = _model("o['eval']('G');")
         self.assertTrue(model.has_reflection_surface())
 
     def test_eval_alias_is_a_reflection_surface(self):
-        _, model = self._model("var e = eval; e('G');")
+        _, model = _model("var e = eval; e('G');")
         self.assertTrue(model.has_reflection_surface())
 
     @opportunity
     def test_an_eval_alias_nothing_calls_is_no_reflection_surface(self):
-        _, model = self._model('var e = eval;')
+        _, model = _model('var e = eval;')
         self.assertFalse(model.has_reflection_surface())
 
     def test_function_value_read_is_a_reflection_surface(self):
-        _, model = self._model("var p = Function.prototype; p.constructor('return G')();")
+        _, model = _model("var p = Function.prototype; p.constructor('return G')();")
         self.assertTrue(model.has_reflection_surface())
 
     @opportunity
     def test_a_function_prototype_nothing_reads_from_is_no_reflection_surface(self):
-        _, model = self._model('var p = Function.prototype;')
+        _, model = _model('var p = Function.prototype;')
         self.assertFalse(model.has_reflection_surface())
 
     def test_shadowed_eval_is_not_a_reflection_surface(self):
-        _, model = self._model('function eval(){ return 0; } eval();')
+        _, model = _model('function eval(){ return 0; } eval();')
         self.assertFalse(model.has_reflection_surface())
 
     def test_global_reachable_by_indirect_comma_eval(self):
-        ast, model = self._model("var G = 1; (0, eval)('G');")
+        ast, model = _model("var G = 1; (0, eval)('G');")
         self.assertTrue(model.reflection_can_reach(model.binding_of(self._decl(ast, model, 'G'))))
 
     def test_local_not_reachable_by_indirect_comma_eval_outside_its_function(self):
-        ast, model = self._model("function f(){ var x; } (0, eval)('x');")
+        ast, model = _model("function f(){ var x; } (0, eval)('x');")
         self.assertFalse(model.reflection_can_reach(model.binding_of(self._decl(ast, model, 'x'))))
 
     def _dynamic_role(self, source: str, name: str = 'o') -> ContainerRole:
-        ast, model = self._model(source)
+        ast, model = _model(source)
         refs = model.dynamic_references(self._binding(ast, model, name))
         self.assertEqual(len(refs), 1)
         return container_reference_role(refs[0])
@@ -1176,17 +1176,17 @@ class TestSemanticModel(TestBase):
             self._dynamic_role('var o = [1]; var y; with (q) { y = o[0]; }'), ContainerRole.MEMBER_READ)
 
     def test_with_not_naming_container_attributes_nothing(self):
-        ast, model = self._model('var o = [1]; with (q) { z = 2; }')
+        ast, model = _model('var o = [1]; with (q) { z = 2; }')
         self.assertEqual(model.dynamic_references(self._binding(ast, model, 'o')), [])
 
     def test_dynamic_reference_is_not_a_static_reference(self):
-        ast, model = self._model('var o = [1]; with (q) { o[0] = 2; }')
+        ast, model = _model('var o = [1]; with (q) { o[0] = 2; }')
         binding = self._binding(ast, model, 'o')
         self.assertEqual(model.references(binding), [])
         self.assertEqual(len(model.dynamic_references(binding)), 1)
 
     def test_dynamic_reference_respects_shadowing(self):
-        ast, model = self._model('var o = [1]; function f(q){ var o = [2]; with (q) { o.push(3); } }')
+        ast, model = _model('var o = [1]; function f(q){ var o = [2]; with (q) { o.push(3); } }')
         outer_decl, inner_decl = (n for n in self._idents(ast, 'o') if model.binding_of(n) is not None)
         outer, inner = model.binding_of(outer_decl), model.binding_of(inner_decl)
         assert outer is not None and inner is not None
@@ -1200,47 +1200,42 @@ class TestSemanticModel(TestBase):
             self._dynamic_role('var o = [1]; with (a) { with (b) { o.push(2); } }'), ContainerRole.MEMBER_CALL)
 
     def test_free_name_in_with_is_not_attributed(self):
-        model = self._model('with (q) { missing.push(1); }')[1]
+        model = _model('with (q) { missing.push(1); }')[1]
         self.assertNotIn('missing', model.root_scope.bindings)
 
     def test_local_reachable_by_direct_eval_in_its_function(self):
-        ast, model = self._model("function f(){ var x; eval('x'); }")
+        ast, model = _model("function f(){ var x; eval('x'); }")
         self.assertTrue(model.local_reachable_by_direct_eval(self._binding(ast, model, 'x')))
 
     def test_local_not_reachable_by_direct_eval_when_only_with(self):
-        ast, model = self._model('function f(o){ var x; with (o) { x; } }')
+        ast, model = _model('function f(o){ var x; with (o) { x; } }')
         self.assertFalse(model.local_reachable_by_direct_eval(self._binding(ast, model, 'x')))
 
     def test_local_reachable_by_direct_eval_in_nested_function(self):
-        ast, model = self._model("function f(){ var x; function g(){ eval('x'); } }")
+        ast, model = _model("function f(){ var x; function g(){ eval('x'); } }")
         self.assertTrue(model.local_reachable_by_direct_eval(self._binding(ast, model, 'x')))
 
     def test_local_not_reachable_by_indirect_eval(self):
-        ast, model = self._model("function f(o){ var x; o.eval('x'); }")
+        ast, model = _model("function f(o){ var x; o.eval('x'); }")
         self.assertFalse(model.local_reachable_by_direct_eval(self._binding(ast, model, 'x')))
 
     def test_local_reachable_by_parenthesized_direct_eval(self):
-        ast, model = self._model("function f(){ var x; (eval)('x'); }")
+        ast, model = _model("function f(){ var x; (eval)('x'); }")
         self.assertTrue(model.local_reachable_by_direct_eval(self._binding(ast, model, 'x')))
 
     def test_local_not_reachable_by_indirect_comma_eval(self):
-        ast, model = self._model("function f(){ var x; (0, eval)('x'); }")
+        ast, model = _model("function f(){ var x; (0, eval)('x'); }")
         self.assertFalse(model.local_reachable_by_direct_eval(self._binding(ast, model, 'x')))
 
     def test_global_not_reachable_by_direct_eval(self):
-        ast, model = self._model('var x; eval(payload);')
+        ast, model = _model('var x; eval(payload);')
         self.assertFalse(model.local_reachable_by_direct_eval(self._binding(ast, model, 'x')))
 
 
 class TestWhereADynamicScopeCouldRebindABinding(TestBase):
 
-    @staticmethod
-    def _model(source: str):
-        ast = JsParser(source).parse()
-        return ast, build_semantic_model(ast)
-
     def _located(self, source: str) -> tuple[Node, Binding, list[Node] | None, bool]:
-        ast, model = self._model(source)
+        ast, model = _model(source)
         decl = next(
             n for n in ast.walk_in_order()
             if isinstance(n, JsIdentifier) and n.name == 'x' and model.binding_of(n) is not None
@@ -1298,7 +1293,7 @@ class TestWhereADynamicScopeCouldRebindABinding(TestBase):
         self.assertEqual(len(sites), 1)
 
     def test_the_entry_write_is_the_nodeless_kill(self):
-        ast, model = self._model('function f(x = 1) { var x; }')
+        ast, model = _model('function f(x = 1) { var x; }')
         declarator = next(
             n for n in ast.walk()
             if isinstance(n, JsVariableDeclarator) and n.id.name == 'x'
@@ -1334,13 +1329,8 @@ class TestWhereADynamicScopeCouldRebindABinding(TestBase):
 
 class TestFreeNameReachableByDirectEval(TestBase):
 
-    @staticmethod
-    def _model(source: str):
-        ast = JsParser(source).parse()
-        return ast, build_semantic_model(ast)
-
     def _reachable(self, source: str, name: str) -> bool:
-        ast, model = self._model(source)
+        ast, model = _model(source)
         node = next(
             n for n in ast.walk_in_order()
             if isinstance(n, JsIdentifier) and n.name == name and model.is_reference(n)
@@ -2114,11 +2104,6 @@ class TestAFunctionDeclaredInABlockHasTwoNames(TestBase):
     """
 
     @staticmethod
-    def _model(source: str):
-        ast = JsParser(source).parse()
-        return ast, build_semantic_model(ast)
-
-    @staticmethod
     def _names(ast, name: str = 'f') -> list[JsIdentifier]:
         return [
             node for node in ast.walk_in_order()
@@ -2142,7 +2127,7 @@ class TestAFunctionDeclaredInABlockHasTwoNames(TestBase):
         return binding
 
     def test_a_read_inside_the_block_reads_the_block_binding_and_one_after_it_the_variable(self):
-        ast, model = self._model('function g() { { f; function f() {} } f; }')
+        ast, model = _model('function g() { { f; function f() {} } f; }')
         inside, declared, after = self._names(ast)
         block = model.binding_of(declared)
         var = model.resolve(after)
@@ -2152,7 +2137,7 @@ class TestAFunctionDeclaredInABlockHasTwoNames(TestBase):
         self.assertTrue(var.scope.is_var_scope)
 
     def test_the_copy_is_one_record_both_bindings_list(self):
-        ast, model = self._model('{ function f() {} } f;')
+        ast, model = _model('{ function f() {} } f;')
         declaration = self._declaration(ast)
         block = self._block_binding(ast, model)
         var = model.resolve(self._names(ast)[-1])
@@ -2169,7 +2154,7 @@ class TestAFunctionDeclaredInABlockHasTwoNames(TestBase):
             'a generator': '{ function* f() {} } typeof f;',
         }.items():
             with self.subTest(label):
-                ast, model = self._model(source)
+                ast, model = _model(source)
                 self.assertEqual(self._block_binding(ast, model).copies_made, [])
 
     def test_the_copy_reads_the_block_binding_where_something_observes_the_variable(self):
@@ -2181,7 +2166,7 @@ class TestAFunctionDeclaredInABlockHasTwoNames(TestBase):
             '{ function f() {} f(); }': False,
         }.items():
             with self.subTest(source):
-                ast, model = self._model(source)
+                ast, model = _model(source)
                 declaration = self._declaration(ast)
                 block = self._block_binding(ast, model)
                 self.assertEqual(any(read is declaration for read in block.reads), observed)
@@ -2196,7 +2181,7 @@ class TestAFunctionDeclaredInABlockHasTwoNames(TestBase):
             'function g() { var f; { function f() {} } { function f() {} } return f; }',
         ]:
             with self.subTest(source):
-                _, model = self._model(source)
+                _, model = _model(source)
                 scopes = [model.root_scope]
                 while scopes:
                     scope = scopes.pop()
@@ -2210,7 +2195,7 @@ class TestAFunctionDeclaredInABlockHasTwoNames(TestBase):
                             )
 
     def test_a_function_written_as_the_clause_of_an_if_is_bound_in_a_block_of_its_own(self):
-        ast, model = self._model('function g(c) { if (c) function f() {} return f; }')
+        ast, model = _model('function g(c) { if (c) function f() {} return f; }')
         declaration = self._declaration(ast)
         block = self._block_binding(ast, model)
         copy, = block.copies_made
@@ -2219,27 +2204,27 @@ class TestAFunctionDeclaredInABlockHasTwoNames(TestBase):
         self.assertIs(model.resolve(self._names(ast)[-1]), copy.var)
 
     def test_a_function_written_as_the_clause_of_an_if_stands_in_its_block(self):
-        ast, model = self._model('function g(c) { if (c) function f() {} return f; }')
+        ast, model = _model('function g(c) { if (c) function f() {} return f; }')
         declaration = self._declaration(ast)
         block = self._block_binding(ast, model)
         self.assertIs(model.scope_of(declaration), block.scope)
         self.assertIs(model.lookup('f', model.scope_of(declaration)), block)
 
     def test_a_name_is_shadowed_at_the_name_of_a_block_function_only_if_it_is_that_name(self):
-        ast, model = self._model('function g() { { function f() {} } }')
+        ast, model = _model('function g() { { function f() {} } }')
         declared = self._names(ast)[0]
         self.assertTrue(model.is_shadowed('f', declared, model.root_scope))
         self.assertFalse(model.is_shadowed('x', declared, model.root_scope))
 
     def test_a_labelled_function_whose_copy_a_let_stops_is_bound_in_its_block(self):
-        ast, model = self._model('let f = 1; { lab: function f() {} f; }')
+        ast, model = _model('let f = 1; { lab: function f() {} f; }')
         _, declared, inside = self._names(ast)
         block = model.binding_of(declared)
         self.assertIsNotNone(block)
         self.assertIs(model.resolve(inside), block)
 
     def test_the_variable_is_a_name_of_the_function_only_where_the_copy_is_observed(self):
-        ast, model = self._model('{ function f() {} f(); } f();')
+        ast, model = _model('{ function f() {} f(); } f();')
         declaration = self._declaration(ast)
         block = self._block_binding(ast, model)
         _, inside, after = self._names(ast)
@@ -2247,7 +2232,7 @@ class TestAFunctionDeclaredInABlockHasTwoNames(TestBase):
         assert names is not None
         self.assertEqual(names.bindings, (block, model.resolve(after)))
         self.assertEqual(names.reads_of(block), [inside])
-        ast, model = self._model('{ function f() {} f(); }')
+        ast, model = _model('{ function f() {} f(); }')
         names = model.function_names(self._declaration(ast))
         assert names is not None
         self.assertEqual(names.bindings, (self._block_binding(ast, model),))
@@ -2262,7 +2247,7 @@ class TestAFunctionDeclaredInABlockHasTwoNames(TestBase):
             '{ function f() {} function f() {} } f;': False,
         }.items():
             with self.subTest(source):
-                ast, model = self._model(source)
+                ast, model = _model(source)
                 copy = self._block_binding(ast, model).copies_made[0]
                 self.assertEqual(model.copy_stores_the_function(copy), stores)
 
@@ -2274,7 +2259,7 @@ class TestAFunctionDeclaredInABlockHasTwoNames(TestBase):
             'function g(a = 1) { { function arguments() {} } var arguments; return typeof arguments; }',
         ):
             with self.subTest(source):
-                ast, model = self._model(source)
+                ast, model = _model(source)
                 *_, read = self._names(ast, 'arguments')
                 declaration = self._declaration(ast, 'arguments')
                 copy, = self._block_binding(ast, model, 'arguments').copies_made

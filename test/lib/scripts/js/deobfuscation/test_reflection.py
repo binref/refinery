@@ -50,6 +50,7 @@ _STRING_ARRAY_REVEALS_A_GLOBAL_FINDER = (
     r"eturn _0x581e61;};return _0x2fc0();}var _m = Function(_0xe6abe5(0xac)); sink(_m());"
 )
 
+
 class TestReflectionInlining(TestJsDeobfuscator):
 
     def _reflect(self, source: str) -> str:

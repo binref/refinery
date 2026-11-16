@@ -4,15 +4,10 @@ obfuscator fixture may be fed to this.
 """
 from __future__ import annotations
 
-import inspect
-
 from test import TestBase
 from test.lib.scripts.js.ledger import each_program_still_prints
 from test.lib.scripts.js.node.oracle import requires_node
-
-
-def a_program(text: str) -> str:
-    return inspect.cleandoc(text) + chr(10)
+from test.lib.scripts.js.text import a_program
 
 
 A_STORE_WHOSE_STATEMENT_THREW = {

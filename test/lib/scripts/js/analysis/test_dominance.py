@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from test import TestBase, opportunity
+from test.lib.scripts.js.printing import function_named
 
 from refinery.lib.scripts.analysis.cfg import Projection
 from refinery.lib.scripts.js.analysis.dominance import build_dominance
@@ -74,13 +75,6 @@ class TestDominance(TestBase):
         self.assertFalse(dom.dominates(decl, use))
 
     @staticmethod
-    def _func(ast, name: str) -> JsFunctionDeclaration:
-        for node in ast.walk_in_order():
-            if isinstance(node, JsFunctionDeclaration) and node.id is not None and node.id.name == name:
-                return node
-        raise AssertionError(F'no function named {name}')
-
-    @staticmethod
     def _def(ast, name: str) -> JsIdentifier:
         for node in ast.walk_in_order():
             if isinstance(node, JsVariableDeclarator) and isinstance(node.id, JsIdentifier):
@@ -90,66 +84,66 @@ class TestDominance(TestBase):
 
     def test_runs_before_direct_call_after_definition(self):
         ast, dom = self._dominance('const c = 5; function f(){ return c; } f();')
-        self.assertTrue(dom.runs_before_function(self._def(ast, 'c'), self._func(ast, 'f')))
+        self.assertTrue(dom.runs_before_function(self._def(ast, 'c'), function_named(ast, 'f')))
 
     def test_does_not_run_before_direct_call_before_definition(self):
         ast, dom = self._dominance('function f(){ return c; } f(); const c = 5;')
-        self.assertFalse(dom.runs_before_function(self._def(ast, 'c'), self._func(ast, 'f')))
+        self.assertFalse(dom.runs_before_function(self._def(ast, 'c'), function_named(ast, 'f')))
 
     def test_runs_before_nested_call_when_caller_runs_after_definition(self):
         ast, dom = self._dominance(
             'const c = 5; function f(){ return c; } function main(){ return f(); } main();')
-        self.assertTrue(dom.runs_before_function(self._def(ast, 'c'), self._func(ast, 'f')))
+        self.assertTrue(dom.runs_before_function(self._def(ast, 'c'), function_named(ast, 'f')))
 
     def test_does_not_run_before_nested_call_when_caller_runs_before_definition(self):
         ast, dom = self._dominance(
             'function f(){ return c; } function main(){ return f(); } main(); const c = 5;')
-        self.assertFalse(dom.runs_before_function(self._def(ast, 'c'), self._func(ast, 'f')))
+        self.assertFalse(dom.runs_before_function(self._def(ast, 'c'), function_named(ast, 'f')))
 
     def test_runs_before_function_passed_as_argument_after_definition(self):
         ast, dom = self._dominance('const c = 5; function f(){ return c; } g(f);')
-        self.assertTrue(dom.runs_before_function(self._def(ast, 'c'), self._func(ast, 'f')))
+        self.assertTrue(dom.runs_before_function(self._def(ast, 'c'), function_named(ast, 'f')))
 
     def test_does_not_run_before_function_passed_before_definition(self):
         ast, dom = self._dominance('function f(){ return c; } g(f); const c = 5;')
-        self.assertFalse(dom.runs_before_function(self._def(ast, 'c'), self._func(ast, 'f')))
+        self.assertFalse(dom.runs_before_function(self._def(ast, 'c'), function_named(ast, 'f')))
 
     def test_does_not_run_before_function_invoked_through_with(self):
         ast, dom = self._dominance('function f(){ return c; } with (o) { f(); } const c = 5;')
-        self.assertFalse(dom.runs_before_function(self._def(ast, 'c'), self._func(ast, 'f')))
+        self.assertFalse(dom.runs_before_function(self._def(ast, 'c'), function_named(ast, 'f')))
 
     def test_uncalled_function_is_vacuously_safe(self):
         ast, dom = self._dominance('const c = 5; function f(){ return c; }')
-        self.assertTrue(dom.runs_before_function(self._def(ast, 'c'), self._func(ast, 'f')))
+        self.assertTrue(dom.runs_before_function(self._def(ast, 'c'), function_named(ast, 'f')))
 
     def test_mutual_recursion_entered_after_the_definition_is_ordered(self):
         ast, dom = self._dominance(
             'const c = 5; function f(){ return g(); } function g(){ return f(); } f();')
-        self.assertTrue(dom.runs_before_function(self._def(ast, 'c'), self._func(ast, 'f')))
+        self.assertTrue(dom.runs_before_function(self._def(ast, 'c'), function_named(ast, 'f')))
 
     def test_mutual_recursion_entered_before_the_definition_is_refused(self):
         ast, dom = self._dominance(
             'function f(){ return g(); } function g(){ return f(); } f(); const c = 5;')
-        self.assertFalse(dom.runs_before_function(self._def(ast, 'c'), self._func(ast, 'f')))
+        self.assertFalse(dom.runs_before_function(self._def(ast, 'c'), function_named(ast, 'f')))
 
     def test_a_function_called_only_from_a_recursive_one_is_ordered_by_its_entry(self):
         ast, dom = self._dominance(
             'const c = 5; function g(){ return c; } function f(n){ return n ? f(n - 1) : g(); } f(2);')
-        self.assertTrue(dom.runs_before_function(self._def(ast, 'c'), self._func(ast, 'g')))
+        self.assertTrue(dom.runs_before_function(self._def(ast, 'c'), function_named(ast, 'g')))
 
     def test_a_reader_only_its_own_recursion_calls_is_not_entered(self):
         ast, dom = self._dominance('var c = 5; function f(n){ return n ? f(n - 1) : c; }')
-        definition, function = self._def(ast, 'c'), self._func(ast, 'f')
+        definition, function = self._def(ast, 'c'), function_named(ast, 'f')
         self.assertTrue(dom.runs_before_function(definition, function))
         self.assertFalse(dom.runs_before_every_invocation(definition, function))
 
     def test_a_reader_only_an_uncalled_function_calls_is_not_entered(self):
         ast, dom = self._dominance('var c = 5; function f(){ return c; } function g(){ return f(); }')
-        self.assertFalse(dom.runs_before_every_invocation(self._def(ast, 'c'), self._func(ast, 'f')))
+        self.assertFalse(dom.runs_before_every_invocation(self._def(ast, 'c'), function_named(ast, 'f')))
 
     def test_a_recursive_reader_called_after_the_definition_is_entered(self):
         ast, dom = self._dominance('var c = 5; function f(n){ return n ? f(n - 1) : c; } f(1);')
-        self.assertTrue(dom.runs_before_every_invocation(self._def(ast, 'c'), self._func(ast, 'f')))
+        self.assertTrue(dom.runs_before_every_invocation(self._def(ast, 'c'), function_named(ast, 'f')))
 
     def test_a_long_chain_of_callers_is_ordered(self):
         """
@@ -159,7 +153,7 @@ class TestDominance(TestBase):
         count = 3000
         functions = ' '.join(F'function f{k}(){{ return f{k + 1}(); }}' for k in range(count))
         ast, dom = self._dominance(F'const c = 5; function f{count}(){{ return c; }} {functions} f0();')
-        self.assertTrue(dom.runs_before_function(self._def(ast, 'c'), self._func(ast, F'f{count}')))
+        self.assertTrue(dom.runs_before_function(self._def(ast, 'c'), function_named(ast, F'f{count}')))
 
     @staticmethod
     def _func_expr(ast) -> JsFunctionExpression:
@@ -199,17 +193,17 @@ class TestDominance(TestBase):
 
     def test_does_not_run_before_call_sharing_the_definition_statement(self):
         ast, dom = self._dominance('var x = f(), c = 5; function f(){ return c; }')
-        self.assertFalse(dom.runs_before_function(self._def(ast, 'c'), self._func(ast, 'f')))
+        self.assertFalse(dom.runs_before_function(self._def(ast, 'c'), function_named(ast, 'f')))
 
     def test_does_not_run_before_caller_default_parameter_evaluated_before_definition(self):
         ast, dom = self._dominance(
             'inner(); const c = 5; function f(){ return c; } function inner(a = f()){ return a; }')
-        self.assertFalse(dom.runs_before_function(self._def(ast, 'c'), self._func(ast, 'f')))
+        self.assertFalse(dom.runs_before_function(self._def(ast, 'c'), function_named(ast, 'f')))
 
     def test_runs_before_caller_default_parameter_evaluated_after_definition(self):
         ast, dom = self._dominance(
             'const c = 5; function f(){ return c; } function inner(a = f()){ return a; } inner();')
-        self.assertTrue(dom.runs_before_function(self._def(ast, 'c'), self._func(ast, 'f')))
+        self.assertTrue(dom.runs_before_function(self._def(ast, 'c'), function_named(ast, 'f')))
 
     def test_runs_before_namespace_method_called_after_definition(self):
         ast, dom = self._dominance(
@@ -313,7 +307,7 @@ class TestDominance(TestBase):
                     file_kind=kind,
                     host_entrypoint=lambda name: name == 'OnEvent',
                 ))
-                ordered = dom.runs_before_function(self._def(ast, 'c'), self._func(ast, 'OnEvent'))
+                ordered = dom.runs_before_function(self._def(ast, 'c'), function_named(ast, 'OnEvent'))
                 self.assertEqual(ordered, expected)
 
     def test_an_export_of_a_module_in_an_import_cycle_has_no_orderable_invocations(self):
@@ -333,7 +327,7 @@ class TestDominance(TestBase):
         for source, expected in cases.items():
             with self.subTest(source=source):
                 ast, dom = self._dominance(source)
-                ordered = dom.runs_before_function(self._def(ast, 'c'), self._func(ast, 'f'))
+                ordered = dom.runs_before_function(self._def(ast, 'c'), function_named(ast, 'f'))
                 self.assertEqual(ordered, expected)
 
     def test_an_anonymous_default_export_of_a_module_in_an_import_cycle_is_unordered(self):
@@ -464,7 +458,7 @@ class TestDominance(TestBase):
                 ast = JsParser(source).parse()
                 dom = build_dominance(build_semantic_model(ast))
                 store = next(node for node in ast.walk() if isinstance(node, JsAssignmentExpression))
-                self.assertEqual(dom.runs_before_function(store, self._func(ast, 'use')), expected)
+                self.assertEqual(dom.runs_before_function(store, function_named(ast, 'use')), expected)
 
     def test_a_function_installed_as_the_prototype_is_ordered_by_its_creation(self):
         """
@@ -490,7 +484,7 @@ class TestDominance(TestBase):
         for source, expected in cases.items():
             with self.subTest(source=source):
                 ast, dom = self._dominance(source)
-                ordered = dom.runs_before_function(self._def(ast, 'y'), self._func(ast, 'f'))
+                ordered = dom.runs_before_function(self._def(ast, 'y'), function_named(ast, 'f'))
                 self.assertEqual(ordered, expected)
 
     def test_a_method_stored_after_the_definition_is_ordered_whatever_hands_its_object_over(self):
@@ -506,7 +500,7 @@ class TestDominance(TestBase):
                 method = self._method(ast, 'NS', 'g')
                 self.assertEqual(dom.runs_before_function(self._def(ast, 'c'), method), expected)
         ast, dom = self._dominance('g(); const c = 5; function g(){ return c; }')
-        self.assertFalse(dom.runs_before_function(self._def(ast, 'c'), self._func(ast, 'g')))
+        self.assertFalse(dom.runs_before_function(self._def(ast, 'c'), function_named(ast, 'g')))
 
     def test_a_method_no_code_obtains_is_not_entered_through_its_object(self):
         sources = [
@@ -654,12 +648,12 @@ class TestDominance(TestBase):
     def test_a_declarator_behind_one_that_may_throw_does_not_run_before_a_later_call(self):
         ast, dom = self._dominance(
             'try { var a = window, w = 5; } catch (e) {} function g() { return w; } g();')
-        self.assertFalse(dom.runs_before_function(self._def(ast, 'w'), self._func(ast, 'g')))
+        self.assertFalse(dom.runs_before_function(self._def(ast, 'w'), function_named(ast, 'g')))
 
     def test_a_declaration_that_cannot_throw_runs_before_a_call_after_its_handler(self):
         ast, dom = self._dominance(
             'try { var w = 5; h(); } catch (e) {} function g() { return w; } g();')
-        self.assertTrue(dom.runs_before_function(self._def(ast, 'w'), self._func(ast, 'g')))
+        self.assertTrue(dom.runs_before_function(self._def(ast, 'w'), function_named(ast, 'g')))
 
     def test_a_function_declared_in_a_try_block_in_a_loop_is_in_place_for_a_call_after_it(self):
         ast, dom = self._dominance(

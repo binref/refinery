@@ -149,6 +149,7 @@ A_BASE91_ALPHABET = (
     + chr(92) + '"s<d'
 )
 
+
 def a_base91_table(
     decoder_kw: str = '',
     accessor_kw: str = '',

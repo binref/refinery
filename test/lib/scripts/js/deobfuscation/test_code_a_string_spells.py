@@ -36,6 +36,7 @@ _A_FUNCTION_READING_ITS_CALLER_IN_A_BODY = (
     "function inner() { return Function('return inner.caller === null ? \"top\" : \"fn\"')(); }"
 )
 
+
 def _model(strict: bool) -> str:
     return 'the suspecting model' if strict else 'the default model'
 

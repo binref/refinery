@@ -1199,6 +1199,7 @@ PACKED_GLOBALS_UNPACKED = inspect.cleandoc(
     """
 )
 
+
 class TestThePackersOwnOutputIsUnpacked(TestBase):
 
     def test_a_program_reading_no_global_is_recovered_as_the_line_it_prints(self):

@@ -216,6 +216,7 @@ A_READ_OF_AN_ABSENT_KEY_BEHIND_AN_ORDINARY_UNRESOLVED_CALL = evaluated_in_a_body
     '{a: 1}', 'v.zz', 'sink(payload);'
 )
 
+
 class TestAnUnresolvableEvalCostsTheReadsItCouldHaveAnswered(TestBase):
 
     def test_a_read_of_an_absent_key_is_left_standing_behind_an_unresolvable_eval(self):

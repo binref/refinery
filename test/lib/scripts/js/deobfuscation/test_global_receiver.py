@@ -8,15 +8,10 @@ obfuscator fixture may be fed to this.
 """
 from __future__ import annotations
 
-import inspect
-
 from test import TestBase
 from test.lib.scripts.js.ledger import Reading, before_and_after
 from test.lib.scripts.js.node.oracle import requires_node
-
-
-def a_program(text: str) -> str:
-    return inspect.cleandoc(text) + chr(10)
+from test.lib.scripts.js.text import a_program
 
 
 A_BARE_CALL_READS_THE_GLOBAL_OBJECT = {

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from test import TestBase
 from test.lib.scripts.js.node.oracle import node_reads_as_a_program, requires_node
-from test.lib.scripts.js.printing import printed, well_formed
+from test.lib.scripts.js.printing import printed, well_formed, without_whitespace
 
 
 A_DECLARATION_AS_A_STATEMENT = {
@@ -50,10 +50,6 @@ A_DECLARATION_WHEREVER_IT_STANDS = {
 }
 
 
-def _canonical(text: str) -> str:
-    return ''.join(text.split())
-
-
 class TestADeclarationIsWrittenWithAnInitializerAsItsKeywordAndTargetDecide(TestBase):
     def test_a_statement_declaration_may_omit_the_initializer_only_for_a_named_var_or_let(self):
         self.assertEqual(
@@ -69,8 +65,8 @@ class TestADeclarationIsWrittenWithAnInitializerAsItsKeywordAndTargetDecide(Test
 
     def test_a_declaration_the_rule_refuses_still_prints_back_as_it_was_written(self):
         self.assertEqual(
-            {source: _canonical(printed(source)) for source in A_DECLARATION_WHEREVER_IT_STANDS},
-            {source: _canonical(source) for source in A_DECLARATION_WHEREVER_IT_STANDS},
+            {source: without_whitespace(printed(source)) for source in A_DECLARATION_WHEREVER_IT_STANDS},
+            {source: without_whitespace(source) for source in A_DECLARATION_WHEREVER_IT_STANDS},
         )
 
 

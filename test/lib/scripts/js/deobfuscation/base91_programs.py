@@ -23,6 +23,7 @@ HEAD = a_program(
     """
 )
 
+
 def decoder_body(alphabet: str = ALPHABET) -> str:
     alphabet = alphabet.replace('"', '\\"')
     return (

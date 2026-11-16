@@ -198,6 +198,7 @@ _A_NAME_WRITTEN_OVER_AFTER_IT_HELD_THE_OBJECT = (
     ),
 )
 
+
 class TestANameThatIsNotTheGlobalObjectStillFolds(TestBase):
 
     def test_each_cost_row_folds_to_one_of_the_pinned_texts(self):

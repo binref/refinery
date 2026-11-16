@@ -6,7 +6,7 @@ import unittest
 from typing import Mapping, NamedTuple
 
 from test import opportunity
-from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.node.oracle import Behavior, behavior, requires_node
 from test.lib.scripts.js.run import folded
 
 
@@ -158,7 +158,7 @@ _AN_OBJECT_THE_CALL_CANNOT_MODEL: dict[str, _StandingRow] = {
 }
 
 
-def _printed(rows: Mapping[str, _Row | _StandingRow]) -> dict[str, tuple[str, str | None]]:
+def _printed(rows: Mapping[str, _Row | _StandingRow]) -> dict[str, Behavior]:
     return {source: (row.printed, None) for source, row in rows.items()}
 
 

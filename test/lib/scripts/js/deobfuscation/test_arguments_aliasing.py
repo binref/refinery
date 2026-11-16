@@ -8,19 +8,19 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.node.oracle import Behavior, behavior, requires_node
 from test.lib.scripts.js.run import folded
 
 
-def _printed(rows: dict[str, str]) -> dict[str, tuple[str, str | None]]:
+def _printed(rows: dict[str, str]) -> dict[str, Behavior]:
     return {source: (printed, None) for source, printed in rows.items()}
 
 
-def _said_by_node(rows: dict[str, str]) -> dict[str, tuple[str, str | None]]:
+def _said_by_node(rows: dict[str, str]) -> dict[str, Behavior]:
     return {source: behavior(source) for source in rows}
 
 
-def _said_after_deobfuscation(rows: dict[str, str]) -> dict[str, tuple[str, str | None]]:
+def _said_after_deobfuscation(rows: dict[str, str]) -> dict[str, Behavior]:
     return {source: behavior(folded(source)) for source in rows}
 
 
@@ -318,7 +318,7 @@ class TestASloppyListOfPlainNamesIsAliasedByTheObject(TestBase):
 
 #: A function the `Function` constructor built is compiled in the global scope, so it cannot read
 #: `i`, which only the function around the construction declares, and throws.
-_A_CALL_TO_A_NAME_THE_CONSTRUCTOR_BUILT: dict[str, tuple[str, str | None]] = {
+_A_CALL_TO_A_NAME_THE_CONSTRUCTOR_BUILT: dict[str, Behavior] = {
     "var f = Function('a', 'b', 'return arguments[1];'); console.log(f(1, 2));": ('2\n', None),
     "var f = Function('return arguments.length'); console.log(f(1, 2));": ('2\n', None),
     "var f = Function('a', 'a = 2; return arguments[0];'); console.log(f(1));": ('2\n', None),
@@ -734,7 +734,7 @@ _A_STORE_A_MENTION_OF_THE_OBJECT_KEEPS_ALIVE: dict[str, str] = {
 #: no program. A `var` without an initializer keeps the object, a function expression's own name is
 #: shadowed by the object, and a class may not be named `arguments` because a class name is strict
 #: code.
-_EVERY_WAY_A_BODY_BINDS_THE_NAME_ITSELF: dict[str, tuple[str, str | None]] = {
+_EVERY_WAY_A_BODY_BINDS_THE_NAME_ITSELF: dict[str, Behavior] = {
     'function f(arguments) { console.log(Object.prototype.toString.call(arguments)); } f(1);':
         ('[object Number]\n', None),
     'function f(p) { var arguments;'

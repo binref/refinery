@@ -15,10 +15,10 @@ from typing import NamedTuple
 from test import TestBase
 from test.lib.scripts.js.array_programs import SHAPES
 from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.printing import printed
 
 from refinery.lib.scripts.js.model import JsArrayExpression, JsArrayPattern
 from refinery.lib.scripts.js.parser import JsParser
-from refinery.lib.scripts.js.synth import JsSynthesizer
 
 
 class Written(NamedTuple):
@@ -49,6 +49,7 @@ PATTERNS = tuple(
     for keyword in ('', 'var ', 'let ')
 )
 
+
 def _bracketed_list(source: str) -> JsArrayExpression | JsArrayPattern:
     return [
         node for node in JsParser(source).parse().walk_in_order()
@@ -60,10 +61,6 @@ def _holes(source: str) -> tuple[int, ...]:
     return tuple(
         index for index, element in enumerate(_bracketed_list(source).elements) if element is None
     )
-
-
-def _printed(source: str) -> str:
-    return JsSynthesizer().convert(JsParser(source).parse())
 
 
 def _lengths_according_to_node(literals: tuple[str, ...]) -> list[int]:
@@ -108,14 +105,14 @@ class TestAnArrayLiteralIsAsLongAsItsCommasSpell(TestBase):
     def test_the_printer_gives_a_hole_at_the_end_a_comma_of_its_own(self):
         for row in LITERALS:
             with self.subTest(source=row.source):
-                self.assertEqual(_printed(row.source), row.printed)
+                self.assertEqual(printed(row.source), row.printed)
 
     def test_parsing_the_print_gives_an_array_of_the_same_length_and_the_same_holes(self):
         for row in LITERALS:
             with self.subTest(source=row.source):
-                printed = _printed(row.source)
+                printed_text = printed(row.source)
                 self.assertEqual(
-                    (len(_bracketed_list(printed).elements), _holes(printed)),
+                    (len(_bracketed_list(printed_text).elements), _holes(printed_text)),
                     (row.length, row.holes),
                 )
 
@@ -138,13 +135,13 @@ class TestAPatternPullsOneValueForEveryPositionItsCommasSpell(TestBase):
     def test_the_printer_gives_a_hole_at_the_end_a_comma_of_its_own(self):
         for row in PATTERNS:
             with self.subTest(source=row.source):
-                self.assertEqual(_printed(row.source), row.printed)
+                self.assertEqual(printed(row.source), row.printed)
 
     def test_parsing_the_print_gives_a_pattern_of_the_same_length_and_the_same_holes(self):
         for row in PATTERNS:
             with self.subTest(source=row.source):
-                printed = _printed(row.source)
+                printed_text = printed(row.source)
                 self.assertEqual(
-                    (len(_bracketed_list(printed).elements), _holes(printed)),
+                    (len(_bracketed_list(printed_text).elements), _holes(printed_text)),
                     (row.length, row.holes),
                 )

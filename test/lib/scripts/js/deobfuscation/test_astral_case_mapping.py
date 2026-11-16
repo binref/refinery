@@ -5,10 +5,8 @@ uppercases back to U+10400.
 """
 from __future__ import annotations
 
-import inspect
-
 from test import TestBase
-from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.node.oracle import code_units, requires_node
 from test.lib.scripts.js.run import folded_expression
 
 
@@ -59,17 +57,6 @@ _ASCII_CONTROL: dict[str, str] = {
     "'abc'.toUpperCase()" : 'S[65,66,67]',
 }
 
-_ENCODER = inspect.cleandoc(
-    """
-    function enc(x) {
-      if (typeof x === 'number' || typeof x === 'boolean') return JSON.stringify(x);
-      if (typeof x === 'string')
-        return 'S[' + Array.from({length: x.length}, (_, i) => x.charCodeAt(i)).join(',') + ']';
-      if (Array.isArray(x)) return 'A[' + x.map(enc).join(',') + ']';
-      return JSON.stringify(x);
-    }
-    """
-)
 
 def _case_mapped(source: str, method: str) -> str:
     return F'({source}).{method}()'
@@ -83,10 +70,7 @@ def _host_of(input_name: str) -> str:
 
 
 def _node_units(expression: str) -> str:
-    stdout, error = behavior(F'{_ENCODER}\nconsole.log(enc({expression}));\n')
-    if error is not None:
-        raise AssertionError(F'node rejected {expression!r}: {error}')
-    return stdout.strip()
+    return code_units([expression])[0]
 
 
 class TestAstralCaseMapping(TestBase):

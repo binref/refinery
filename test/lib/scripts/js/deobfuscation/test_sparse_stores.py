@@ -5,7 +5,7 @@ import unittest
 
 from typing import NamedTuple
 
-from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.node.oracle import Behavior, behavior, requires_node
 from test.lib.scripts.js.run import folded
 
 
@@ -205,7 +205,7 @@ _A_RESULT_HOLDING_A_HOLE: dict[str, _Row] = {
 }
 
 
-def _printed(rows: dict[str, _Row]) -> dict[str, tuple[str, str | None]]:
+def _printed(rows: dict[str, _Row]) -> dict[str, Behavior]:
     return {source: (row.printed, None) for source, row in rows.items()}
 
 

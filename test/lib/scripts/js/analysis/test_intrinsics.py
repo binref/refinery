@@ -112,11 +112,11 @@ class TestBindingsWhoseValuesDenoteARootTheScanWatches(TestBase):
                 self.assertFalse(self._denotes(source))
 
 
-class TestAWriteThroughAFormThatForwardsItsValueWritesTheRoot(TestBase):
+def _written(source: str) -> frozenset[str]:
+    return ModelCache(JsParser(source).parse()).intrinsic_writes.names
 
-    @staticmethod
-    def _written(source: str) -> frozenset[str]:
-        return ModelCache(JsParser(source).parse()).intrinsic_writes.names
+
+class TestAWriteThroughAFormThatForwardsItsValueWritesTheRoot(TestBase):
 
     def test_a_key_written_through_a_comma_a_logical_or_a_conditional_writes_each_root(self):
         for source, roots in (
@@ -128,7 +128,7 @@ class TestAWriteThroughAFormThatForwardsItsValueWritesTheRoot(TestBase):
             ('(c ? Date : Math).now = f;', {'Date', 'Math'}),
         ):
             with self.subTest(source=source):
-                self.assertEqual(self._written(source) & roots, roots)
+                self.assertEqual(_written(source) & roots, roots)
 
     def test_a_root_handed_to_a_function_writing_through_such_a_form_is_written(self):
         for source in (
@@ -136,7 +136,7 @@ class TestAWriteThroughAFormThatForwardsItsValueWritesTheRoot(TestBase):
             'function patch(m) { (m || 0).floor = f; } patch(Math);',
         ):
             with self.subTest(source=source):
-                self.assertIn('Math', self._written(source))
+                self.assertIn('Math', _written(source))
 
 
 class TestAFunctionStoringThroughItsParameterInAPatternWritesTheRoot(TestBase):
@@ -181,10 +181,6 @@ class TestTheTestOfABranchOrALoopHandsItsValueToNothing(TestBase):
     reads reaches no code that could write a property on it.
     """
 
-    @staticmethod
-    def _written(source: str) -> frozenset[str]:
-        return ModelCache(JsParser(source).parse()).intrinsic_writes.names
-
     def test_an_intrinsic_read_as_a_test_is_not_written(self):
         for source in (
             'if (String.prototype) { f(); }',
@@ -196,7 +192,7 @@ class TestTheTestOfABranchOrALoopHandsItsValueToNothing(TestBase):
             'var S = String; if (S[k]) {}',
         ):
             with self.subTest(source=source):
-                self.assertNotIn('String', self._written(source))
+                self.assertNotIn('String', _written(source))
 
     def test_an_intrinsic_a_test_reads_and_a_call_is_handed_is_written(self):
         for source in (
@@ -204,7 +200,7 @@ class TestTheTestOfABranchOrALoopHandsItsValueToNothing(TestBase):
             'if (g(String.prototype)) {}',
         ):
             with self.subTest(source=source):
-                self.assertIn('String', self._written(source))
+                self.assertIn('String', _written(source))
 
 
 AN_INTRINSIC_READ_AS_A_TEST: dict[str, Program] = {
@@ -463,10 +459,6 @@ class TestAMethodOfAStringFoldsPastATestOfItsPrototype(TestBase):
 
 class TestABuiltInReadAsAPropertyIsJudgedWhereTheAccessStands(TestBase):
 
-    @staticmethod
-    def _written(source: str) -> frozenset[str]:
-        return ModelCache(JsParser(source).parse()).intrinsic_writes.names
-
     def test_a_built_in_read_off_the_global_object_and_called_or_read_from_is_not_written(self):
         for source in (
             'globalThis.String(1);',
@@ -476,7 +468,7 @@ class TestABuiltInReadAsAPropertyIsJudgedWhereTheAccessStands(TestBase):
             'new globalThis.Array(3);',
         ):
             with self.subTest(source=source):
-                self.assertFalse(self._written(source) & {'String', 'Array'})
+                self.assertFalse(_written(source) & {'String', 'Array'})
 
     def test_a_built_in_read_as_a_property_and_handed_on_is_written(self):
         for source in (
@@ -487,7 +479,7 @@ class TestABuiltInReadAsAPropertyIsJudgedWhereTheAccessStands(TestBase):
             'globalThis.String.prototype.x = 1;',
         ):
             with self.subTest(source=source):
-                self.assertIn('String', self._written(source))
+                self.assertIn('String', _written(source))
 
     @opportunity
     def test_a_built_in_read_as_a_property_and_stored_where_nothing_writes_it_is_not_written(self):
@@ -497,7 +489,7 @@ class TestABuiltInReadAsAPropertyIsJudgedWhereTheAccessStands(TestBase):
             'var s = {}; s.x = o.String;',
         ):
             with self.subTest(source=source):
-                self.assertNotIn('String', self._written(source))
+                self.assertNotIn('String', _written(source))
 
 
 class TestABuiltInReplacedThroughAKeyedMemberOfTheGlobalObjectIsWritten(TestBase):
@@ -515,10 +507,6 @@ class TestABuiltInReplacedThroughAKeyedMemberOfTheGlobalObjectIsWritten(TestBase
 
 class TestABuiltInReturnedIsJudgedWhereEachCallStands(TestBase):
 
-    @staticmethod
-    def _written(source: str) -> frozenset[str]:
-        return ModelCache(JsParser(source).parse()).intrinsic_writes.names
-
     def test_a_built_in_returned_to_calls_that_read_from_it_is_not_written(self):
         for source in (
             "function g(k) { switch (k) { case 'a': return String; } } g('a').fromCharCode(65);",
@@ -529,7 +517,7 @@ class TestABuiltInReturnedIsJudgedWhereEachCallStands(TestBase):
             'function g() { return String; } function h() { return g(); } h().fromCharCode(65);',
         ):
             with self.subTest(source=source):
-                self.assertNotIn('String', self._written(source))
+                self.assertNotIn('String', _written(source))
 
     def test_a_built_in_returned_to_a_call_handing_it_on_or_writing_through_it_is_written(self):
         for source in (
@@ -544,7 +532,7 @@ class TestABuiltInReturnedIsJudgedWhereEachCallStands(TestBase):
             'var g = () => String; g().prototype.x = 1;',
         ):
             with self.subTest(source=source):
-                self.assertIn('String', self._written(source))
+                self.assertIn('String', _written(source))
 
     def test_a_built_in_returned_where_a_call_may_come_another_way_is_written(self):
         for source in (
@@ -554,7 +542,7 @@ class TestABuiltInReturnedIsJudgedWhereEachCallStands(TestBase):
             'function* g() { return String; } g().next().value.fromCharCode = f;',
         ):
             with self.subTest(source=source):
-                self.assertIn('String', self._written(source))
+                self.assertIn('String', _written(source))
 
     @opportunity
     def test_a_built_in_returned_where_nothing_writes_through_it_is_not_written(self):
@@ -565,7 +553,7 @@ class TestABuiltInReturnedIsJudgedWhereEachCallStands(TestBase):
             'function* g() { return String; } g().next();',
         ):
             with self.subTest(source=source):
-                self.assertNotIn('String', self._written(source))
+                self.assertNotIn('String', _written(source))
 
 
 A_BUILT_IN_REACHED_THROUGH_A_PROPERTY_OR_A_RETURN: dict[str, Program] = {
@@ -644,6 +632,7 @@ A_PROTOTYPE_WRITTEN_BY_ITS_OWN_METHOD = (
     'function g() { return Array.prototype; } g().push(5);',
     'function id(o) { return o; } id(Array.prototype).push(5);',
 )
+
 
 class TestAMethodWritingItsReceiverCalledThroughAChainWritesTheBuiltIn(TestBase):
 

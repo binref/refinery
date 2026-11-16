@@ -144,9 +144,6 @@ what the tool does with them is pinned on its own.
 
 class TestParserRecoveryAlwaysPrints(TestBase):
 
-    def _print(self, source: str) -> str:
-        return JsSynthesizer().convert(JsParser(source).parse())
-
     def _errors(self, source: str) -> list[tuple[str, str]]:
         return [
             (node.text, node.message)
@@ -188,7 +185,7 @@ class TestParserRecoveryAlwaysPrints(TestBase):
             'member_access_in_a_template_with_no_name': 'String(`a${registry.',
         }
         self.assertEqual(
-            {name: self._print(_STOPS[name].cut) for name in expected},
+            {name: printed(_STOPS[name].cut) for name in expected},
             {name: F'{_HEAD}{tail}' for name, tail in expected.items()},
         )
 
@@ -290,11 +287,11 @@ class TestParserRecoveryAlwaysPrints(TestBase):
             with self.subTest(name):
                 whole = _STOPS[name].whole
                 self.assertEqual(is_well_formed(JsParser(whole).parse()), True)
-                self.assertEqual(self._print(whole), F'{_HEAD}{tail}')
+                self.assertEqual(printed(whole), F'{_HEAD}{tail}')
 
     def test_printing_what_was_printed_for_a_source_that_stops_mid_construct_writes_it_again(self):
-        once = {name: self._print(stop.cut) for name, stop in _STOPS.items()}
-        self.assertEqual({name: self._print(text) for name, text in once.items()}, once)
+        once = {name: printed(stop.cut) for name, stop in _STOPS.items()}
+        self.assertEqual({name: printed(text) for name, text in once.items()}, once)
 
     def test_ppjscript_prints_a_source_that_stops_mid_construct(self):
         expected = {
@@ -337,9 +334,6 @@ class TestParserRecoveryAlwaysPrints(TestBase):
 
 class TestParserRecoveryOverAMalformedNamePosition(TestBase):
 
-    def _print(self, source: str) -> str:
-        return JsSynthesizer().convert(JsParser(source).parse())
-
     def test_a_malformed_name_position_prints_the_text_it_read(self):
         expected = {
             'doubled_dot': 'registry..alpha;',
@@ -358,7 +352,7 @@ class TestParserRecoveryOverAMalformedNamePosition(TestBase):
             """),
         }
         self.assertEqual(
-            {name: self._print(F'{_HEAD}{_MALFORMED[name]}') for name in expected},
+            {name: printed(F'{_HEAD}{_MALFORMED[name]}') for name in expected},
             {name: F'{_HEAD}{tail}' for name, tail in expected.items()},
         )
 
@@ -390,8 +384,8 @@ class TestParserRecoveryOverAMalformedNamePosition(TestBase):
         )
 
     def test_printing_what_was_printed_for_a_malformed_name_position_writes_it_again(self):
-        once = {name: self._print(F'{_HEAD}{tail}') for name, tail in _MALFORMED.items()}
-        self.assertEqual({name: self._print(text) for name, text in once.items()}, once)
+        once = {name: printed(F'{_HEAD}{tail}') for name, tail in _MALFORMED.items()}
+        self.assertEqual({name: printed(text) for name, text in once.items()}, once)
 
     def test_ppjscript_prints_a_malformed_name_position(self):
         expected = {
@@ -446,41 +440,34 @@ MODULE_DECLARATIONS_THAT_NAME_THEIR_SPECIFIER = (
     'export { a as b };',
 )
 
+
 class TestAModuleDeclarationIsReadOnlyWhereItsSpecifierIsWritten(TestBase):
-
-    @staticmethod
-    def _well_formed(source: str) -> bool:
-        return is_well_formed(JsParser(source).parse())
-
-    @staticmethod
-    def _printed(source: str) -> str:
-        return JsSynthesizer().convert(JsParser(source).parse())
 
     def test_a_declaration_cut_before_its_specifier_is_not_a_well_formed_program(self):
         sources = MODULE_DECLARATIONS_CUT_BEFORE_THEIR_SPECIFIER
         self.assertEqual(
-            {source: self._well_formed(source) for source in sources},
+            {source: well_formed(source) for source in sources},
             {source: False for source in sources},
         )
 
     def test_a_declaration_cut_before_its_specifier_is_printed_as_the_source_wrote_it(self):
         sources = MODULE_DECLARATIONS_CUT_BEFORE_THEIR_SPECIFIER
         self.assertEqual(
-            {source: self._printed(source) for source in sources},
+            {source: printed(source) for source in sources},
             {source: source for source in sources},
         )
 
     def test_printing_a_declaration_cut_before_its_specifier_twice_writes_the_source_again(self):
         sources = MODULE_DECLARATIONS_CUT_BEFORE_THEIR_SPECIFIER
         self.assertEqual(
-            {source: self._printed(self._printed(source)) for source in sources},
+            {source: printed(printed(source)) for source in sources},
             {source: source for source in sources},
         )
 
     def test_a_declaration_that_names_its_specifier_is_a_program_printed_as_it_was_written(self):
         sources = MODULE_DECLARATIONS_THAT_NAME_THEIR_SPECIFIER
         self.assertEqual(
-            {source: (self._well_formed(source), self._printed(source)) for source in sources},
+            {source: (well_formed(source), printed(source)) for source in sources},
             {source: (True, source) for source in sources},
         )
 
@@ -564,14 +551,6 @@ SOURCES_THAT_STOP_INSIDE_A_CONSTRUCT = {
 class TestAFileThatStopsInsideAConstructIsNotAProgram(TestBase):
 
     @staticmethod
-    def _well_formed(source: str) -> bool:
-        return is_well_formed(JsParser(source).parse())
-
-    @staticmethod
-    def _printed(source: str) -> str:
-        return JsSynthesizer().convert(JsParser(source).parse())
-
-    @staticmethod
     def _sources() -> list[str]:
         return [
             source
@@ -582,17 +561,17 @@ class TestAFileThatStopsInsideAConstructIsNotAProgram(TestBase):
     def test_a_file_that_stops_inside_a_construct_is_not_a_well_formed_program(self):
         sources = self._sources()
         self.assertEqual(
-            {source: self._well_formed(source) for source in sources},
+            {source: well_formed(source) for source in sources},
             {source: False for source in sources},
         )
 
     def test_a_file_that_stops_inside_a_construct_drops_no_character_and_prints_to_itself(self):
         sources = self._sources()
-        printed = {source: self._printed(source) for source in sources}
+        texts = {source: printed(source) for source in sources}
         self.assertEqual(
             {
-                source: (dropped_source_characters(source, text), self._printed(text) == text)
-                for source, text in printed.items()
+                source: (dropped_source_characters(source, text), printed(text) == text)
+                for source, text in texts.items()
             },
             {source: ('', True) for source in sources},
         )
@@ -600,7 +579,7 @@ class TestAFileThatStopsInsideAConstructIsNotAProgram(TestBase):
     def test_a_bracket_the_file_closes_with_something_else_is_not_a_well_formed_program(self):
         source = 'var x = (1 + 2; g(x);'
         self.assertEqual(
-            (self._well_formed(source), self._printed(source)),
+            (well_formed(source), printed(source)),
             (False, 'var x = (1 + 2; g(x);'),
         )
 
@@ -999,6 +978,7 @@ A_NUMERAL_THE_LANGUAGE_REFUSES = (
     '1.toString()',
 )
 
+
 class TestANumeralTheLanguageRefusesIsNoProgram(TestBase):
 
     def test_the_statement_holding_the_numeral_is_kept_as_text_and_is_no_program(self):
@@ -1038,6 +1018,7 @@ A_FILE_THE_PARSER_REFUSES_THAT_AN_ENGINE_REFUSES_TOO = (
     'new x => y;',
     'new (x) => y;',
 )
+
 
 @requires_node
 class TestAFileTheParserRefusesIsNotAnsweredWithAProgram(TestBase):
@@ -1118,6 +1099,7 @@ AN_INSERTION = (
     '/* c */',
     '// c' + chr(10),
 )
+
 
 def every_file_one_edit_away(source: str, rng: random.Random, count: int) -> list[str]:
     mutants: list[str] = []

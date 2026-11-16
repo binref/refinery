@@ -2044,6 +2044,7 @@ _BINARY_OPERATORS = (
     '!==',
 )
 
+
 def _sunk(printed: str) -> list[Expression]:
     arguments = []
     for statement in JsParser(printed).parse().body:

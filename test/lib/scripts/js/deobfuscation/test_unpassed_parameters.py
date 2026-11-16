@@ -39,6 +39,7 @@ A_PROGRAM_CALLING_OR_READING_A_PROPERTY_OF_FUNCTION = (
     'Function.prototype.toString.call(g); function f(a, p) {} f.call(null, 1);',
 )
 
+
 class TestTheModelAnswersWhetherACallPassesAParameter(TestBase):
 
     @staticmethod

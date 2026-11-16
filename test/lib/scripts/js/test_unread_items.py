@@ -198,6 +198,7 @@ A_FILE_THE_PARSER_REFUSED_IN_A_SHAPE_A_PASS_REACHES = (
     "x = 'abc",
 )
 
+
 @requires_node
 class TestAFileTheParserRefusedIsNotAnsweredWithAProgram(TestBase):
 

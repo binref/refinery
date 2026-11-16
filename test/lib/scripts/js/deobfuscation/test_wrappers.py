@@ -4,7 +4,7 @@ import inspect
 
 from test import TestBase, todo
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.node.oracle import host_behavior, requires_node
+from test.lib.scripts.js.node.oracle import Behavior, host_behavior, requires_node
 from test.lib.scripts.js.run import folded
 
 from refinery.lib.scripts.js.deobfuscation.unused import JsUnusedCodeRemoval
@@ -16,6 +16,7 @@ A_CHAIN_OF_WRAPPERS = (
     'function inner(x, y) { return target(y - -5); }'
     'function outer(a, b, c) { return inner(a, c - -10); }'
 )
+
 
 class TestCallWrapperInliner(TestJsDeobfuscator):
 
@@ -415,7 +416,7 @@ class TestAConstantWrapperMayCallThroughALiteral(TestJsDeobfuscator):
         )
 
 
-def _behavior_where_a_host_calls_run_and_onload(source: str) -> tuple[str, str | None]:
+def _behavior_where_a_host_calls_run_and_onload(source: str) -> Behavior:
     return host_behavior(source, calls=('run',), handlers=('onload',))
 
 

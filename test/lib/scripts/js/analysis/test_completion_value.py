@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase
+from test.lib.scripts.js.ledger import each_completion_value_still_holds
 from test.lib.scripts.js.node.oracle import JsEvaluation, completion_values, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 
@@ -57,6 +58,7 @@ PROGRAMS_WITH_A_VALUE_TO_PRESERVE: tuple[str, ...] = (
     "'a'; throw 0;",
     "'a'; null.x;",
 )
+
 
 @requires_node
 class TestWhichStatementSuppliesTheValueOfAProgram(TestBase):
@@ -193,22 +195,7 @@ class TestWhichStatementSuppliesTheValueOfAProgram(TestBase):
 class TestDeobfuscationPreservesWhatAProgramEvaluatesTo(TestBase):
 
     def test_with_the_option_the_deobfuscation_of_a_program_evaluates_to_what_the_program_does(self):
-        deobfuscated = [
-            deobfuscate_source(program, preserve_script_return=True)
-            for program in PROGRAMS_WITH_A_VALUE_TO_PRESERVE
-        ]
-        for evaluation in JsEvaluation:
-            before = completion_values(PROGRAMS_WITH_A_VALUE_TO_PRESERVE, evaluation)
-            after = completion_values(deobfuscated, evaluation)
-            rows = zip(PROGRAMS_WITH_A_VALUE_TO_PRESERVE, deobfuscated, before, after)
-            for program, result, source_value, result_value in rows:
-                with self.subTest(evaluation=evaluation.value, program=program):
-                    self.assertEqual(
-                        result_value,
-                        source_value,
-                        F'deobfuscation changed what the program evaluates to; result was:'
-                        F'{chr(10)}{result}',
-                    )
+        each_completion_value_still_holds(self, PROGRAMS_WITH_A_VALUE_TO_PRESERVE)
 
     def test_with_the_option_a_script_that_takes_a_block_function_for_its_value_still_does(self):
         programs = ["'a'; { function g() {} }", "'a'; if (true) { function g() {} }"]
@@ -228,26 +215,12 @@ A_WRAPPER_WHOSE_END_VALUE_WOULD_LEAK = (
     'new Function("1; 42")();',
 )
 
+
 @requires_node
 class TestPreserveScriptReturnHoldsAWrapperEndValue(TestBase):
 
     def test_the_option_holds_the_end_value_the_call_gave(self):
-        deobfuscated = [
-            deobfuscate_source(program, preserve_script_return=True)
-            for program in A_WRAPPER_WHOSE_END_VALUE_WOULD_LEAK
-        ]
-        for evaluation in JsEvaluation:
-            before = completion_values(A_WRAPPER_WHOSE_END_VALUE_WOULD_LEAK, evaluation)
-            after = completion_values(deobfuscated, evaluation)
-            rows = zip(A_WRAPPER_WHOSE_END_VALUE_WOULD_LEAK, deobfuscated, before, after)
-            for program, result, source_value, result_value in rows:
-                with self.subTest(evaluation=evaluation.value, program=program):
-                    self.assertEqual(
-                        result_value,
-                        source_value,
-                        F'preserve_script_return did not hold the end value; result was:'
-                        F'{chr(10)}{result}',
-                    )
+        each_completion_value_still_holds(self, A_WRAPPER_WHOSE_END_VALUE_WOULD_LEAK)
 
     def test_the_default_drops_the_inserted_undefined(self):
         self.assertEqual('', deobfuscate_source('function w(){ Math.max(7); } w();'))
@@ -277,23 +250,9 @@ A_COMPLETION_POSITION_THE_OPTION_HOLDS = (
     'while (true) { globalThis.g = 111; break; globalThis.gg; }',
 )
 
+
 @requires_node
 class TestPreserveScriptReturnHoldsEveryCompletionPosition(TestBase):
 
     def test_the_option_holds_the_completion_at_every_position(self):
-        deobfuscated = [
-            deobfuscate_source(program, preserve_script_return=True)
-            for program in A_COMPLETION_POSITION_THE_OPTION_HOLDS
-        ]
-        for evaluation in JsEvaluation:
-            before = completion_values(A_COMPLETION_POSITION_THE_OPTION_HOLDS, evaluation)
-            after = completion_values(deobfuscated, evaluation)
-            rows = zip(A_COMPLETION_POSITION_THE_OPTION_HOLDS, deobfuscated, before, after)
-            for program, result, source_value, result_value in rows:
-                with self.subTest(evaluation=evaluation.value, program=program):
-                    self.assertEqual(
-                        result_value,
-                        source_value,
-                        F'preserve_script_return did not hold the completion; result was:'
-                        F'{chr(10)}{result}',
-                    )
+        each_completion_value_still_holds(self, A_COMPLETION_POSITION_THE_OPTION_HOLDS)

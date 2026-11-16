@@ -20,19 +20,16 @@ from test.lib.scripts.js.ledger import (
     each_program_still_prints,
     returned_from_a_body,
 )
-from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.node.oracle import Behavior, behavior, requires_node
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import deobfuscate_source, folded
-
-
-_Behavior = tuple[str, str | None]
 
 
 def _programs(rows: dict[str, str]) -> dict[str, str]:
     return {spelled_with_escapes(source): prints for source, prints in rows.items()}
 
 
-def _refused(sources: Iterable[str]) -> dict[str, tuple[_Behavior, _Behavior]]:
+def _refused(sources: Iterable[str]) -> dict[str, tuple[Behavior, Behavior]]:
     return {source: (('', 'SyntaxError'), ('', 'SyntaxError')) for source in sources}
 
 
@@ -154,6 +151,7 @@ AN_ASTRAL_KEY_SPELLED_THREE_WAYS = (
     spelled_with_escapes("Object.keys({ 'LITERAL[1D465]': 1 })[0]"),
     spelled_with_escapes('Object.keys({ ESCAPED[1D465]: 1 })[0]'),
 )
+
 
 def _reading_back_the_units_of(key: str) -> str:
     return F'var k = {key}; console.log(k.length, k.charCodeAt(0), k.charCodeAt(1));'
@@ -335,6 +333,7 @@ A_PROGRAM_THE_TOOL_ONLY_MOVES = tuple(
         ' console.log(f(1));',
     )
 )
+
 
 @requires_node
 class TestABindingWrittenWithAnEscapeIsTheNameThatEscapeDenotes(TestBase):

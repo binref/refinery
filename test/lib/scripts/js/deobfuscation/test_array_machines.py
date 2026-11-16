@@ -81,6 +81,7 @@ GRADE = inspect.cleandoc(
     """
 )
 
+
 def graded(
     payload: str = '',
     read: str = '',
@@ -138,6 +139,7 @@ COPIED = inspect.cleandoc(
     """
 )
 
+
 def copied(read: str = '', between: str = '') -> str:
     return '\n'.join((PRELUDE, COPIED.replace('READ', read).replace('BETWEEN', between)))
 
@@ -165,6 +167,7 @@ GREET = inspect.cleandoc(
     M([...slice(0, 3)]);
     """
 )
+
 
 def greeted(arguments: str, before: str = '') -> str:
     return '\n'.join((PRELUDE, GREET.replace('ARGUMENTS', arguments).replace('BEFORE', before)))
@@ -1208,6 +1211,7 @@ _FELL_THROUGH = (
     '  return undefined;\n}\nconsole.log(grade(3), grade(30));',
     "  return 'fell';\n}\nconsole.log(grade(3), grade(30), grade(60));",
 )
+
 
 def flagged(*edits: tuple[str, str]) -> str:
     text = A_MACHINE_RETURNING_THROUGH_A_FLAG

@@ -8,12 +8,12 @@ import contextlib
 
 from test import TestBase
 from test.lib.scripts.js.ledger import each_program_still_prints
-from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.node.oracle import Behavior, behavior, requires_node
 from test.lib.scripts.js.run import folded
 
 from refinery.lib.scripts.modelcache import ModelCacheBase
 
-_A_KEY_A_FOLD_SPELLS: dict[str, tuple[str, str | None]] = {
+_A_KEY_A_FOLD_SPELLS: dict[str, Behavior] = {
     "var w = (function () { return this; })(); w[1 ? 'eval' : 'x']('g()'); var o = {}; o.x = 1;"
     " globalThis[Math.random()]; g(); function g() { console.log('x' in o); }": ('', 'ReferenceError'),
     "var e = globalThis[String.fromCharCode(101, 118, 97, 108)];"

@@ -128,6 +128,7 @@ A_SPECIFIER_HALF_NO_NAME_IS_READ_FROM = (
     'import { a as ' + F'{chr(92)}u{{110000}}' + " } from './src.mjs';",
 )
 
+
 class TestANameWrittenAsAStringIsTheTextThatStringDenotes(TestBase):
 
     def test_a_name_written_as_a_string_is_the_text_that_string_denotes(self):

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from test import TestBase
 from test.lib.scripts.js.grammar_programs import A_PROGRAM_REPORTING_ITS_MODE
-from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.node.oracle import Behavior, behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.js.text import a_program
 
@@ -379,7 +379,7 @@ def _audited(source: str) -> str:
     return audit.report()
 
 
-def _before_and_after(source: str) -> tuple[tuple[str, str | None], tuple[str, str | None]]:
+def _before_and_after(source: str) -> tuple[Behavior, Behavior]:
     return behavior(source), behavior(deobfuscate_source(source))
 
 

@@ -13,7 +13,7 @@ from test.lib.scripts.js.ledger import (
     prints,
     returned_from_a_body,
 )
-from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.node.oracle import Behavior, behavior, requires_node
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import folded
 
@@ -36,7 +36,7 @@ def _standing(body: str) -> str:
     return F'function f() {{\n  {body}\n}}\nvar x = f();\nconsole.log(x);'
 
 
-def _printed(rows: dict[str, _Row]) -> dict[str, tuple[str, str | None]]:
+def _printed(rows: dict[str, _Row]) -> dict[str, Behavior]:
     return {source: (row.printed, None) for source, row in rows.items()}
 
 

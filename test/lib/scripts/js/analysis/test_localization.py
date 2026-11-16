@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from test import TestBase, opportunity
+from test.lib.scripts.js.printing import function_named
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.analysis.localization import localizable_bindings, localization_target
-from refinery.lib.scripts.js.model import JsFunctionDeclaration
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 
@@ -19,24 +19,13 @@ class TestLocalization(TestBase):
         return ast, ModelCache(ast)
 
     @staticmethod
-    def _func(ast: Node, name: str) -> JsFunctionDeclaration:
-        for node in ast.walk_in_order():
-            if (
-                isinstance(node, JsFunctionDeclaration)
-                and node.id is not None
-                and node.id.name == name
-            ):
-                return node
-        raise AssertionError(name)
-
-    @staticmethod
     def _target(cache: ModelCache) -> Node | None:
         binding = cache.model.root_scope.bindings['x']
         return localization_target(cache.liveness, cache.reaching, binding)
 
     def assertMovesIntoF(self, source: str):
         ast, cache = self._build(source)
-        self.assertIs(self._target(cache), self._func(ast, 'f'))
+        self.assertIs(self._target(cache), function_named(ast, 'f'))
 
     def assertStays(self, source: str):
         _, cache = self._build(source)
@@ -96,7 +85,7 @@ class TestLocalization(TestBase):
             ' function f() { a = []; b = 0; while (b < 3) { a.push(b); b = b + 1; } return a; }'
             ' f();'
         )
-        f = self._func(ast, 'f')
+        f = function_named(ast, 'f')
         bindings = cache.model.root_scope.bindings
         self.assertEqual(
             localizable_bindings(cache.liveness, cache.reaching),
@@ -141,7 +130,7 @@ class TestLocalization(TestBase):
         options = DeobfuscationOptions(entrypoints=('onClick',), execution=ExecutionModel.commonjs)
         ast = JsParser(source).parse()
         cache = ModelCache(ast, options)
-        self.assertIs(self._target(cache), self._func(ast, 'onClick'))
+        self.assertIs(self._target(cache), function_named(ast, 'onClick'))
 
     def test_a_var_read_after_a_call_that_may_run_the_function_again_stays(self):
         for source in (
@@ -230,7 +219,7 @@ class TestLocalization(TestBase):
         source = 'var x; function f(v) { x = v; run(); return x; }'
         ast = JsParser(source).parse()
         cache = ModelCache(ast, DeobfuscationOptions(execution=ExecutionModel.commonjs))
-        self.assertIs(self._target(cache), self._func(ast, 'f'))
+        self.assertIs(self._target(cache), function_named(ast, 'f'))
 
     def test_a_var_dead_wherever_another_run_may_store_it_moves(self):
         for source in (

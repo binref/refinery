@@ -1370,6 +1370,7 @@ A_FOLD_NAMING_THE_GLOBAL_OBJECT = inspect.cleandoc(
     """
 )
 
+
 @requires_node
 class TestNodePrintsTheSameWhereOneFoldChangesAnotherObject(TestJsDeobfuscator):
 

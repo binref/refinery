@@ -4,7 +4,7 @@ import inspect
 
 from test import TestBase
 from test.lib.scripts.js.array_programs import A_COUNT_THE_FOLD_DOES_NOT_REACH, SHAPES
-from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
+from test.lib.scripts.js.node.oracle import Behavior, behavior, code_units, requires_node
 from test.lib.scripts.js.run import folded, folded_expression
 
 
@@ -35,7 +35,7 @@ _A_SPREAD_IS_NOT_ONE_ELEMENT: dict[str, str] = {
     "[...'abc'.split('')].length" : '3',
 }
 
-_BUILDING_THE_ARRAY_DOES_SOMETHING: tuple[tuple[str, tuple[str, str | None]], ...] = (
+_BUILDING_THE_ARRAY_DOES_SOMETHING: tuple[tuple[str, Behavior], ...] = (
     (
         "function f() { console.log('ran'); return 1; } console.log([f()].length);",
         ('ran\n1\n', None),
@@ -134,7 +134,7 @@ _WRITE_POSITIONS_EVALUATED: dict[str, str] = {
     'for-of head'         : 'console.log(1);',
 }
 
-_WRITE_POSITION_ANSWERS: dict[str, tuple[tuple[str, str | None], tuple[str, str | None]]] = {
+_WRITE_POSITION_ANSWERS: dict[str, tuple[Behavior, Behavior]] = {
     'assignment'          : (('9\n', None), ('', 'SyntaxError')),
     'compound assignment' : (('8\n', None), ('', 'SyntaxError')),
     'postfix increment'   : (('3\n', None), ('', 'SyntaxError')),

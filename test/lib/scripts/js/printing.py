@@ -1,5 +1,6 @@
 """
-Parse and print hand-written programs, and tell which characters of a program its print lost.
+Parse, print and search hand-written programs, and tell which characters of a program its print
+lost.
 """
 from __future__ import annotations
 
@@ -15,10 +16,10 @@ from refinery.lib.scripts import (
     set_child_list,
 )
 from refinery.lib.scripts.js.lexer import JsLexer
+from refinery.lib.scripts.js.model import JsErrorNode, JsFunctionDeclaration, JsParenthesizedExpression
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 from refinery.lib.scripts.js.token import JsTokenKind
-from refinery.lib.scripts.js.model import JsErrorNode, JsParenthesizedExpression, Node
 
 
 def well_formed(source: str) -> bool:
@@ -30,7 +31,7 @@ class _Spelled(NamedTuple):
     is_comment: bool
 
 
-def _without_whitespace(text: str) -> str:
+def without_whitespace(text: str) -> str:
     return ''.join(character for character in text if not character.isspace())
 
 
@@ -57,11 +58,11 @@ def dropped_source_characters(source: str, printed: str) -> str:
     """
     written = list(_spelled_in(printed))
     code = ''.join(part.text for part in written if not part.is_comment)
-    comments = Counter(_without_whitespace(part.text) for part in written if part.is_comment)
+    comments = Counter(without_whitespace(part.text) for part in written if part.is_comment)
     missing: list[str] = []
     cursor = 0
     for part in _spelled_in(source):
-        spelling = _without_whitespace(part.text)
+        spelling = without_whitespace(part.text)
         if part.is_comment and comments[spelling] > 0:
             comments[spelling] -= 1
             continue
@@ -108,3 +109,10 @@ def strip_parentheses(root: Node) -> bool:
             continue
         changed = True
     return changed
+
+
+def function_named(root: Node, name: str) -> JsFunctionDeclaration:
+    for node in root.walk_in_order():
+        if isinstance(node, JsFunctionDeclaration) and node.id is not None and node.id.name == name:
+            return node
+    raise AssertionError(F'no function named {name}')

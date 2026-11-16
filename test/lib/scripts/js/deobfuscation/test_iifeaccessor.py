@@ -6,10 +6,9 @@ from test import opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import before_and_after
 from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.printing import printed
 
 from refinery.lib.scripts.js.deobfuscation.iifeaccessor import JsIIFEAccessorPromoter
-from refinery.lib.scripts.js.parser import JsParser
-from refinery.lib.scripts.js.synth import JsSynthesizer
 
 
 class TestIIFEAccessorPromoter(TestJsDeobfuscator):
@@ -344,8 +343,8 @@ class TestAPromotedAccessorIsTheKindOfFunctionItReturned(TestJsDeobfuscator):
         self.assertEqual(
             {source: (behavior(source), behavior(self._promote(source))) for source in rows},
             {
-                source: ((printed, None), (printed, None))
-                for source, (_, printed) in rows.items()
+                source: ((printed_text, None), (printed_text, None))
+                for source, (_, printed_text) in rows.items()
             },
         )
 
@@ -428,12 +427,9 @@ class TestWhatTheKindOfTheIIFEAndAnArrowsArgumentsCostThePromotion(TestJsDeobfus
     def _promote(self, source: str) -> str:
         return self._run_transformer(source, JsIIFEAccessorPromoter)
 
-    def _canonical(self, source: str) -> str:
-        return JsSynthesizer().convert(JsParser(source).parse())
-
     def test_the_promotion_leaves_each_of_those_accessors_as_it_found_it(self):
         rows = _AN_ACCESSOR_A_PROMOTION_MUST_LEAVE_ALONE
-        written = {source: self._canonical(source) for source in rows}
+        written = {source: printed(source) for source in rows}
         self.assertEqual({source: self._promote(text) for source, text in written.items()}, written)
 
     def test_the_promotion_writes_the_declaration_the_row_records(self):
@@ -448,7 +444,7 @@ class TestWhatTheKindOfTheIIFEAndAnArrowsArgumentsCostThePromotion(TestJsDeobfus
         rows = _AN_ACCESSOR_A_PROMOTION_MUST_LEAVE_ALONE
         self.assertEqual(
             {source: (behavior(source), behavior(self._promote(source))) for source in rows},
-            {source: ((printed, None), (printed, None)) for source, printed in rows.items()},
+            {source: ((printed_text, None), (printed_text, None)) for source, printed_text in rows.items()},
         )
 
     @requires_node
@@ -457,8 +453,8 @@ class TestWhatTheKindOfTheIIFEAndAnArrowsArgumentsCostThePromotion(TestJsDeobfus
         self.assertEqual(
             {source: (behavior(source), behavior(self._promote(source))) for source in rows},
             {
-                source: ((printed, None), (printed, None))
-                for source, (_, printed) in rows.items()
+                source: ((printed_text, None), (printed_text, None))
+                for source, (_, printed_text) in rows.items()
             },
         )
 
@@ -466,7 +462,7 @@ class TestWhatTheKindOfTheIIFEAndAnArrowsArgumentsCostThePromotion(TestJsDeobfus
         rows = _AN_ARROW_READING_THE_ARGUMENTS_OF_THE_RETURNED_FUNCTION
         for source, (promoted, _) in rows.items():
             with self.subTest(source=source):
-                self.assertIn(self._promote(source), (self._canonical(source), promoted))
+                self.assertIn(self._promote(source), (printed(source), promoted))
 
     @opportunity
     def test_an_arrow_reading_the_returned_functions_arguments_does_not_stop_the_promotion(self):
@@ -482,8 +478,8 @@ class TestWhatTheKindOfTheIIFEAndAnArrowsArgumentsCostThePromotion(TestJsDeobfus
         self.assertEqual(
             {source: (behavior(source), behavior(self._promote(source))) for source in rows},
             {
-                source: ((printed, None), (printed, None))
-                for source, (_, printed) in rows.items()
+                source: ((printed_text, None), (printed_text, None))
+                for source, (_, printed_text) in rows.items()
             },
         )
 
@@ -505,12 +501,9 @@ class TestAnAccessorAnIIFEBuildsInABlockIsNotPromoted(TestJsDeobfuscator):
     def _promote(self, source: str) -> str:
         return self._run_transformer(source, JsIIFEAccessorPromoter)
 
-    def _canonical(self, source: str) -> str:
-        return JsSynthesizer().convert(JsParser(source).parse())
-
     def test_the_promotion_leaves_each_accessor_in_a_block_as_it_found_it(self):
         rows = _AN_ACCESSOR_AN_IIFE_BUILDS_IN_A_BLOCK
-        written = {source: self._canonical(source) for source in rows}
+        written = {source: printed(source) for source in rows}
         self.assertEqual({source: self._promote(text) for source, text in written.items()}, written)
 
     @requires_node
@@ -518,7 +511,7 @@ class TestAnAccessorAnIIFEBuildsInABlockIsNotPromoted(TestJsDeobfuscator):
         rows = _AN_ACCESSOR_AN_IIFE_BUILDS_IN_A_BLOCK
         self.assertEqual(
             {source: (behavior(source), behavior(self._promote(source))) for source in rows},
-            {source: ((printed, None), (printed, None)) for source, printed in rows.items()},
+            {source: ((printed_text, None), (printed_text, None)) for source, printed_text in rows.items()},
         )
 
     def test_an_exported_accessor_at_the_top_level_of_a_module_is_promoted(self):
@@ -639,12 +632,9 @@ class TestAnAccessorWhoseClosedOverValueOutlivesACallIsNotPromoted(TestJsDeobfus
     def _promote(self, source: str) -> str:
         return self._run_transformer(source, JsIIFEAccessorPromoter)
 
-    def _canonical(self, source: str) -> str:
-        return JsSynthesizer().convert(JsParser(source).parse())
-
     def test_the_promotion_leaves_each_of_those_accessors_as_it_found_it(self):
         rows = _AN_ACCESSOR_WHOSE_CLOSED_OVER_VALUE_OUTLIVES_A_CALL
-        written = {source: self._canonical(source) for source in rows}
+        written = {source: printed(source) for source in rows}
         self.assertEqual({source: self._promote(text) for source, text in written.items()}, written)
 
     @requires_node
@@ -652,7 +642,7 @@ class TestAnAccessorWhoseClosedOverValueOutlivesACallIsNotPromoted(TestJsDeobfus
         rows = _AN_ACCESSOR_WHOSE_CLOSED_OVER_VALUE_OUTLIVES_A_CALL
         self.assertEqual(
             {source: before_and_after(source) for source in rows},
-            {source: ((printed, None), (printed, None)) for source, printed in rows.items()},
+            {source: ((printed_text, None), (printed_text, None)) for source, printed_text in rows.items()},
         )
 
     def test_an_accessor_that_only_reads_what_it_closes_over_is_still_promoted(self):
@@ -667,5 +657,5 @@ class TestAnAccessorWhoseClosedOverValueOutlivesACallIsNotPromoted(TestJsDeobfus
         rows = _AN_ACCESSOR_THAT_ONLY_READS_WHAT_IT_CLOSES_OVER
         self.assertEqual(
             {source: (behavior(source), behavior(self._promote(source))) for source in rows},
-            {source: ((printed, None), (printed, None)) for source, (_, printed) in rows.items()},
+            {source: ((printed_text, None), (printed_text, None)) for source, (_, printed_text) in rows.items()},
         )

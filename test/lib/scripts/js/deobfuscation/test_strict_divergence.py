@@ -9,11 +9,14 @@ from refinery.lib.scripts.js.strict import collect_strict_violations
 from refinery.lib.scripts.js.deobfuscation.strict_divergence import diverges_under_strict
 
 
-class TestStrictDivergence(TestBase):
+class _DivergenceTest(TestBase):
 
     def _diverges(self, source: str) -> bool:
         parsed = JsParser(source).parse()
         return diverges_under_strict(parsed, build_semantic_model(parsed))
+
+
+class TestStrictDivergence(_DivergenceTest):
 
     def test_direct_eval_diverges(self):
         for source in ['eval("var zz = 1");', '(eval)("var zz = 1");']:
@@ -93,7 +96,7 @@ class TestStrictDivergence(TestBase):
 
 
 @requires_node
-class TestStrictDivergenceDifferential(TestBase):
+class TestStrictDivergenceDifferential(_DivergenceTest):
 
     CORPUS = [
         'x = 5;',
@@ -137,10 +140,6 @@ class TestStrictDivergenceDifferential(TestBase):
         '(function () {{ return (function () {{ {frag} }})(); }})();',
         '(() => {{ {frag} }})();',
     ]
-
-    def _diverges(self, source: str) -> bool:
-        parsed = JsParser(source).parse()
-        return diverges_under_strict(parsed, build_semantic_model(parsed))
 
     def _oracle_diverges(self, source: str) -> bool:
         sloppy = behavior(F'(function () {{ {source} }})();')
