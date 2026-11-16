@@ -17,6 +17,7 @@ import inspect
 
 from test import TestBase
 from test.lib.scripts.js.corpus import SNIPPETS
+from test.lib.scripts.js.differential import prints
 from test.lib.scripts.js.grammar_programs import (
     A_FUNCTION_EXPRESSION_NAME_ITS_OWN_KIND_LEAVES_ALONE,
     A_FUNCTION_EXPRESSION_NAME_ONLY_THE_ENCLOSING_KIND_RESERVES,
@@ -24,7 +25,6 @@ from test.lib.scripts.js.grammar_programs import (
     every_one_of,
     reported,
 )
-from test.lib.scripts.js.ledger import prints
 from test.lib.scripts.js.node.oracle import behavior, refused, requires_node
 from test.lib.scripts.js.printing import each_well_formed, printed
 from test.lib.scripts.js.run import folded

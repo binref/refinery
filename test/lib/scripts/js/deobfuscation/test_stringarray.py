@@ -5,7 +5,7 @@ import re
 
 from test import TestBase, opportunity, wontfix
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import each_program_still_prints
+from test.lib.scripts.js.differential import each_program_still_prints
 from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.js.text import a_program
 

@@ -4,7 +4,7 @@ import inspect
 import json
 
 from test import TestBase
-from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.differential import before_and_after, each_program_still_prints
 from test.lib.scripts.js.node.oracle import Behavior, behavior, module_graph_behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.js.text import a_program

@@ -6,7 +6,7 @@ from typing import Iterable
 
 from test import TestBase, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import (
+from test.lib.scripts.js.differential import (
     Program,
     Reading,
     each_program_still_prints_what_it_pins,

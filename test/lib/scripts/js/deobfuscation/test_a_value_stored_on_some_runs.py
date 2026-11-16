@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from test import TestBase
-from test.lib.scripts.js.ledger import each_program_still_prints
+from test.lib.scripts.js.differential import each_program_still_prints
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.text import a_program
 

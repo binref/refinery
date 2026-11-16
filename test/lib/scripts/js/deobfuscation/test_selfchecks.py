@@ -26,7 +26,7 @@ from test.lib.scripts.js.deobfuscation.selfcheck_programs import (
     inserted_at_the_start_of_the_hash_loop,
     joined,
 )
-from test.lib.scripts.js.ledger import Reading, each_program_still_prints
+from test.lib.scripts.js.differential import Reading, each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, completion_values, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 

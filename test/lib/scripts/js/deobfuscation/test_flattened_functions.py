@@ -21,7 +21,7 @@ from test.lib.scripts.js.deobfuscation.selfcheck_programs import (
     guarded,
     inserted_at_the_start_of_the_hash_loop,
 )
-from test.lib.scripts.js.ledger import (
+from test.lib.scripts.js.differential import (
     Program,
     Reading,
     Unpinned,

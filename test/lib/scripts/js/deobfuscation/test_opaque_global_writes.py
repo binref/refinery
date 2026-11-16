@@ -7,7 +7,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, backlog
-from test.lib.scripts.js.ledger import Reading, before_and_after, prints
+from test.lib.scripts.js.differential import Reading, before_and_after, prints
 from test.lib.scripts.js.node.oracle import host_behavior, requires_node
 from test.lib.scripts.js.run import folded
 from test.lib.scripts.js.text import a_program

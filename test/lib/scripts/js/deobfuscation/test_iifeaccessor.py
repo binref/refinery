@@ -4,7 +4,7 @@ import inspect
 
 from test import opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import before_and_after
+from test.lib.scripts.js.differential import before_and_after
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.printing import printed
 

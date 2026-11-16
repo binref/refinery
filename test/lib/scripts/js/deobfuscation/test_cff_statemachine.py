@@ -2194,7 +2194,7 @@ class TestNodePrintsTheSameForEachRecoveredFixture(TestJsDeobfuscator):
 
     def _fixtures(self):
         for name, value in vars(cff_programs).items():
-            if name.endswith('_CFF') and isinstance(value, str) and 'function*' in value:
+            if isinstance(value, str) and 'function*' in value:
                 yield name, value
 
     def _program(self, name: str) -> str:

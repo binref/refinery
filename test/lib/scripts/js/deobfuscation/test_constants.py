@@ -4,7 +4,7 @@ import inspect
 
 from test import TestBase, a_property_of_the_batch_itself, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import (
+from test.lib.scripts.js.differential import (
     Program,
     Reading,
     each_program_still_prints,

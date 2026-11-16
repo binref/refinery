@@ -41,7 +41,7 @@ def _model(strict: bool) -> str:
     return 'the suspecting model' if strict else 'the default model'
 
 
-class _NodeDecides(TestBase):
+class _EachModel(TestBase):
 
     def assertEachModelBehavesAsTheProgramDoes(
         self,
@@ -73,7 +73,7 @@ class _NodeDecides(TestBase):
 
 
 @requires_node
-class TestEitherModelReadsTheCodeAStringSpells(_NodeDecides):
+class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
 
     @backlog
     def test_a_top_level_name_the_code_reads_is_kept(self):
@@ -854,7 +854,7 @@ class TestEitherModelReadsTheCodeAStringSpells(_NodeDecides):
 
 
 @requires_node
-class TestEitherModelReadsTheTextAHelperHandsToTheCodeItRuns(_NodeDecides):
+class TestEitherModelReadsTheTextAHelperHandsToTheCodeItRuns(_EachModel):
 
     @backlog
     def test_a_helper_handing_its_parameter_on_keeps_the_name_the_text_reads(self):
@@ -1053,7 +1053,7 @@ class TestEitherModelReadsTheTextAHelperHandsToTheCodeItRuns(_NodeDecides):
 
 
 @requires_node
-class TestEitherModelReadsAChoiceBetweenTextsAsEachText(_NodeDecides):
+class TestEitherModelReadsAChoiceBetweenTextsAsEachText(_EachModel):
 
     @backlog
     def test_each_text_of_a_choice_is_read(self):
@@ -1141,7 +1141,7 @@ class TestEitherModelReadsAChoiceBetweenTextsAsEachText(_NodeDecides):
 
 
 @requires_node
-class TestTheSuspectingModelReadsNoTextANameHoldsThatOtherCodeMayReplace(_NodeDecides):
+class TestTheSuspectingModelReadsNoTextANameHoldsThatOtherCodeMayReplace(_EachModel):
 
     def test_a_text_other_code_may_replace_is_not_read_as_the_declared_one(self):
         self.assertEachModelBehavesAsTheProgramDoes({
@@ -1274,7 +1274,7 @@ class TestTheSuspectingModelReadsNoTextANameHoldsThatOtherCodeMayReplace(_NodeDe
 
 
 @requires_node
-class TestEitherModelRunsATextANameTheHostKeepsHoldsAsTheProgramDoes(_NodeDecides):
+class TestEitherModelRunsATextANameTheHostKeepsHoldsAsTheProgramDoes(_EachModel):
 
     @backlog
     def test_a_text_held_by_a_name_a_window_keeps_runs_as_the_program_runs_it(self):
@@ -1289,7 +1289,7 @@ class TestEitherModelRunsATextANameTheHostKeepsHoldsAsTheProgramDoes(_NodeDecide
 
 
 @requires_node
-class TestEitherModelReadsTheTextAFoldWouldWrite(_NodeDecides):
+class TestEitherModelReadsTheTextAFoldWouldWrite(_EachModel):
 
     @backlog
     def test_a_text_a_fold_would_write_runs_as_the_program_runs_it(self):
@@ -1413,7 +1413,7 @@ class TestTheTextsOfAProgramAreReadInTimeThatGrowsWithTheProgram(TestBase):
 
 
 @requires_node
-class TestTheSuspectingModelReadsNoCodeThroughWhichTheGlobalObjectEscapes(_NodeDecides):
+class TestTheSuspectingModelReadsNoCodeThroughWhichTheGlobalObjectEscapes(_EachModel):
 
     def test_a_name_the_code_reads_through_a_global_object_it_finds_is_kept(self):
         self.assertEachModelBehavesAsTheProgramDoes({
@@ -1521,7 +1521,7 @@ class TestTheSuspectingModelReadsNoCodeThroughWhichTheGlobalObjectEscapes(_NodeD
         }, models=_THE_SUSPECTING_MODEL)
 
 
-class TestCodeInAStringInsideAFunctionNothingCallsKeepsNothing(_NodeDecides):
+class TestCodeInAStringInsideAFunctionNothingCallsKeepsNothing(_EachModel):
 
     @backlog
     def test_the_suspecting_model_removes_the_function_and_what_only_it_reaches(self):
@@ -1588,7 +1588,7 @@ class TestCodeInAStringInsideAFunctionNothingCallsKeepsNothing(_NodeDecides):
 
 
 @requires_node
-class TestAPassRemovingACallFrameKeepsWhatCallerReads(_NodeDecides):
+class TestAPassRemovingACallFrameKeepsWhatCallerReads(_EachModel):
 
     @backlog
     def test_a_caller_the_file_reads(self):
@@ -1652,7 +1652,7 @@ class TestAPassRemovingACallFrameKeepsWhatCallerReads(_NodeDecides):
 
 
 @requires_node
-class TestACallCodeInAStringMayMakeIsNotTakenForNone(_NodeDecides):
+class TestACallCodeInAStringMayMakeIsNotTakenForNone(_EachModel):
 
     @backlog
     def test_a_call_of_a_function_through_call_the_code_replaces(self):
@@ -1683,7 +1683,7 @@ class TestACallCodeInAStringMayMakeIsNotTakenForNone(_NodeDecides):
 
 
 @requires_node
-class TestAStringTimerKeepsWhatCallerReads(_NodeDecides):
+class TestAStringTimerKeepsWhatCallerReads(_EachModel):
 
     @backlog
     def test_a_function_a_string_timer_calls_finds_no_caller(self):

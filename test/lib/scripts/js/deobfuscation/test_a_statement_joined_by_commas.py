@@ -7,7 +7,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase
-from test.lib.scripts.js.ledger import (
+from test.lib.scripts.js.differential import (
     Program,
     Reading,
     each_program_still_prints_what_it_pins,

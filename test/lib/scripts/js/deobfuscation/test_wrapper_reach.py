@@ -16,7 +16,7 @@ import inspect
 from typing import NamedTuple
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.ledger import Reading, before_and_after, prints
+from test.lib.scripts.js.differential import Reading, before_and_after, prints
 from test.lib.scripts.js.node.oracle import Behavior, requires_node
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import folded

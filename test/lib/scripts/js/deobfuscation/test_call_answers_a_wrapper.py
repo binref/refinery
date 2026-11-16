@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from test import TestBase
 from test.lib.scripts.js.deobfuscation.wrapper_programs import a_string_array_whose_rotation_runs
-from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.differential import before_and_after, each_program_still_prints
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.printing import well_formed
 from test.lib.scripts.js.run import deobfuscate_within, folded

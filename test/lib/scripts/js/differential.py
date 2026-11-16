@@ -17,6 +17,7 @@ from test.lib.scripts.js.node.oracle import (
     behavior,
     completion_values,
     host_behavior,
+    requires_node,
     window_behavior,
 )
 from test.lib.scripts.js.run import deobfuscate_source, folded
@@ -126,6 +127,7 @@ def each_program_still_prints(
     )
 
 
+@requires_node
 class NodeDecides(TestBase):
     """
     A test whose programs Node runs as CommonJS files, before and after one call of the

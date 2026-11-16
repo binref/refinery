@@ -5,7 +5,7 @@ import json
 import unicodedata
 
 from test import TestBase, backlog, opportunity
-from test.lib.scripts.js.ledger import NodeDecides
+from test.lib.scripts.js.differential import NodeDecides
 from test.lib.scripts.js.node.oracle import Behavior, behavior, host_behavior, requires_node
 from test.lib.scripts.js.run import DeobfuscationFailed, deobfuscate_source, deobfuscate_within
 from test.lib.scripts.js.text import a_program
@@ -21,7 +21,6 @@ from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.token import JsTokenKind
 
 
-@requires_node
 class TestDeobfuscationDifferential(NodeDecides):
 
     def test_closure_counter(self):
@@ -601,7 +600,6 @@ class TestDeobfuscationDifferential(NodeDecides):
             'function* g(){ yield 1; yield* [2, 3]; } console.log([...g()].join(","));')
 
 
-@requires_node
 class TestDeobfuscationWithScope(NodeDecides):
 
     def test_with_scoped_getter_read_in_sequence_not_dropped(self):
@@ -826,7 +824,6 @@ class TestGuaranteedGlobalNamesInWithScope(TestBase):
         )
 
 
-@requires_node
 class TestDeobfuscationModuleScope(NodeDecides):
 
     def test_indirect_eval_global_declaration_preserved_in_module_scope(self):
@@ -839,7 +836,6 @@ class TestDeobfuscationModuleScope(NodeDecides):
         )
 
 
-@requires_node
 class TestDeobfuscationExpressionRegressions(NodeDecides):
 
     def test_method_value_read_is_not_invoked(self):
@@ -985,7 +981,6 @@ class TestDeobfuscationExpressionRegressions(NodeDecides):
         self.assertIn('Buffer', deobfuscated)
 
 
-@requires_node
 class TestDeobfuscationReflectionScope(NodeDecides):
 
     def test_indirect_eval_lexical_declaration_is_transient(self):
@@ -1030,7 +1025,6 @@ class TestDeobfuscationReflectionScope(NodeDecides):
             " f(); console.log(out.join('|'));")
 
 
-@requires_node
 class TestDeobfuscationInlinerScope(NodeDecides):
 
     def test_substitution_does_not_recapture_an_outer_binding_shadowed_at_the_call_site(self):
@@ -1047,7 +1041,6 @@ class TestDeobfuscationInlinerScope(NodeDecides):
             ' console.log(caller());')
 
 
-@requires_node
 class TestDeobfuscationDirectEvalScope(NodeDecides):
 
     def test_direct_eval_lexical_declaration_is_transient(self):
@@ -1067,7 +1060,6 @@ class TestDeobfuscationDirectEvalScope(NodeDecides):
             ' console.log(f());')
 
 
-@requires_node
 class TestModelBlindFoldRegressions(NodeDecides):
 
     def test_shadowed_string_from_char_code_is_not_the_builtin(self):
@@ -1151,7 +1143,6 @@ class TestModelBlindFoldRegressions(NodeDecides):
             " console.log('a-b'.split('-').join('+'));")
 
 
-@requires_node
 class TestBuiltinNameBoundByAnEnclosingParameter(NodeDecides):
 
     def test_a_top_level_binding_shadows_a_called_builtin(self):
@@ -1252,7 +1243,6 @@ class TestBuiltinNameBoundByAnEnclosingParameter(NodeDecides):
         )
 
 
-@requires_node
 class TestBuiltinNameBoundByACatchClause(NodeDecides):
 
     def test_a_var_in_the_catch_block_shadows_a_called_builtin(self):
@@ -1356,7 +1346,6 @@ class TestBuiltinNameBoundByACatchClause(NodeDecides):
         )
 
 
-@requires_node
 class TestMemberCalleeChainFolds(NodeDecides):
 
     def _folds_to(self, source: str, expected: str):
@@ -1441,7 +1430,6 @@ class TestMemberCalleeChainFolds(NodeDecides):
             ' catch (e) { console.log(e.constructor.name); }')
 
 
-@requires_node
 class TestMemberBaseSafety(NodeDecides):
 
     def test_getter_on_object_literal_base_still_runs(self):
@@ -1558,7 +1546,6 @@ class TestMemberBaseSafety(NodeDecides):
         self.assertIn('console.log(0);', deobfuscated)
 
 
-@requires_node
 class TestPrototypeChainTrust(NodeDecides):
 
     def _getter(self, owner: str) -> str:
@@ -1688,7 +1675,6 @@ class TestPrototypeChainTrust(NodeDecides):
         self.assertNotIn('.call(', deobfuscated)
 
 
-@requires_node
 class TestAliasedIntrinsicPatches(NodeDecides):
 
     def test_patch_through_a_plain_alias_is_honored(self):
@@ -1768,7 +1754,6 @@ class TestAliasedIntrinsicPatches(NodeDecides):
         self.assertIn("console.log('B');", deobfuscated)
 
 
-@requires_node
 class TestEscapedIntrinsicPatches(NodeDecides):
 
     def test_patch_through_a_positional_argument_is_honored(self):
@@ -1893,7 +1878,6 @@ class TestEscapedIntrinsicPatches(NodeDecides):
         self.assertIn("console.log('1');", deobfuscated)
 
 
-@requires_node
 class TestHostEntrypointPreservation(NodeDecides):
 
     def test_named_entrypoint_is_still_callable_by_the_host(self):
@@ -1989,7 +1973,6 @@ class TestHostEntrypointPreservation(NodeDecides):
             entrypoints=('run',))
 
 
-@requires_node
 class TestNumericLiteralsAreDoubles(NodeDecides):
 
     def _folds_to(self, source: str, expected: str):
@@ -2353,7 +2336,6 @@ class TestNumericLiteralsAreDoubles(NodeDecides):
             'console.log(16, 10, 255);')
 
 
-@requires_node
 class TestParseFloatGrammar(NodeDecides):
 
     def test_the_grammar_without_an_exponent_or_an_infinity_folds_to_its_numbers(self):
@@ -2457,7 +2439,6 @@ class TestParseFloatGrammar(NodeDecides):
             '2.5 1 NaN\n')
 
 
-@requires_node
 class TestStringTrimReadsTheWhitespaceOfTheLanguage(NodeDecides):
 
     def test_the_padding_only_python_strips_survives_a_trim(self):
@@ -2495,7 +2476,6 @@ class TestStringTrimReadsTheWhitespaceOfTheLanguage(NodeDecides):
             'true\n')
 
 
-@requires_node
 class TestParseIntEvaluatesEveryArgumentItIsWrittenWith(NodeDecides):
 
     def _preserves(self, source: str, expected: Behavior):
@@ -2520,7 +2500,6 @@ class TestParseIntEvaluatesEveryArgumentItIsWrittenWith(NodeDecides):
             ('2 third\n', None))
 
 
-@requires_node
 class TestUnaryOperatorFoldCoverage(NodeDecides):
 
     def _folds(self, source: str, token: str):
@@ -2693,7 +2672,6 @@ class TestFoldedNegativeNumbers(TestBase):
             " console.log(f() * 2, [10, 20, 30][f() + 6], String(f()), 'abcdef'.slice(f()));")
 
 
-@requires_node
 class TestClassMemberNamesArePropertyKeys(NodeDecides):
 
     def test_a_computed_class_member_name_is_a_variable_read(self):
@@ -2849,7 +2827,6 @@ class TestANamedEntrypointIsKeptInTheEmittedText(TestBase):
         )
 
 
-@requires_node
 class TestUndeclaredHostObservableGlobals(NodeDecides):
     def test_handler_held_by_var_01(self):
         source = 'var handler = function () { return 5; };'
@@ -2890,7 +2867,6 @@ class TestDeobfuscateWithin(TestBase):
         self.assertEqual(deobfuscate_within(source, seconds=20), source)
 
 
-@requires_node
 class TestDecidedTestsKeepTheirEffects(NodeDecides):
 
     _CALL = inspect.cleandoc("""
@@ -3080,7 +3056,6 @@ class TestDecidedTestsKeepTheirEffects(NodeDecides):
         )
 
 
-@requires_node
 class TestFoldsIntoScopesThatRebindAGlobalName(NodeDecides):
 
     def test_undefined_keeps_its_value_in_a_function_whose_parameter_rebinds_the_name(self):
@@ -3237,7 +3212,6 @@ class TestFoldsIntoScopesThatRebindAGlobalName(NodeDecides):
         """))
 
 
-@requires_node
 class TestGuaranteedGlobalNamesAreOrdinaryBindings(NodeDecides):
 
     @staticmethod
@@ -3535,7 +3509,6 @@ class TestValueNameClobberedThroughTheGlobalObject(TestBase):
         """))
 
 
-@requires_node
 class TestFoldedCalleeKeepsHowTheFunctionIsReached(NodeDecides):
 
     def _receiver_program(self, callee: str) -> str:
@@ -3732,7 +3705,6 @@ class TestTokensAreSeparatedByTheWhitespaceOfTheLanguage(TestBase):
         self.assertEqual(behavior('var x = 1; console.log(x);'), ('1\n', None))
 
 
-@requires_node
 class TestAutomaticSemicolonInsertionIsWhereTheLineEnds(NodeDecides):
 
     def test_a_line_feed_after_return_ends_the_return_statement(self):
@@ -3770,7 +3742,6 @@ class TestAutomaticSemicolonInsertionIsWhereTheLineEnds(NodeDecides):
                 self._prints(F'function f() {{ return{chr(cp)}42; }} console.log(f());', '42\n')
 
 
-@requires_node
 class TestTheLineSeparatorsEndALineRatherThanSeparateLikeASpace(NodeDecides):
 
     def test_a_line_separator_ends_a_single_line_comment(self):
@@ -3870,7 +3841,6 @@ class TestAtobRemovesTheWhitespaceOfAForgivingBase64Decode(TestBase):
         self.assertEqual(behavior(deobfuscate_source(source)), ('', 'ERROR'))
 
 
-@requires_node
 class TestNumberParseIntAndParseFloatAreTheGlobalFunctions(NodeDecides):
 
     def _parse_int_calls(self, spelling: str) -> str:
@@ -3908,7 +3878,6 @@ class TestNumberParseIntAndParseFloatAreTheGlobalFunctions(NodeDecides):
         self.assertEqual(deobfuscate_source(through_number), deobfuscate_source(through_global))
 
 
-@requires_node
 class TestANumberWrittenInABaseOtherThanTenIsReadAtAnyLength(NodeDecides):
 
     def test_a_run_of_digits_a_double_holds_names_the_integer_it_spells(self):
@@ -4369,7 +4338,6 @@ class TestAnEncodeRefusesASurrogateThatNamesNoCharacter(TestBase):
         )
 
 
-@requires_node
 class TestAWellKnownObjectNameThatABindingHasClaimed(NodeDecides):
 
     def test_a_local_variable_named_math_is_what_a_floor_call_reaches(self):
@@ -4587,7 +4555,6 @@ class TestAWellKnownObjectNameThatABindingHasClaimed(NodeDecides):
         )
 
 
-@requires_node
 class TestANumberParseCallWrittenWhereNothingReadsItsValue(NodeDecides):
 
     def test_a_discarded_call_prints_what_the_program_around_it_prints(self):
@@ -4626,7 +4593,6 @@ IdentifierStart, so a name may hold one anywhere but its beginning.
 """
 
 
-@requires_node
 class TestAJoinerInsideANameIsPartOfTheNameItStandsIn(NodeDecides):
 
     def test_a_binding_whose_name_holds_a_joiner_is_read_by_that_name(self):
@@ -4672,7 +4638,6 @@ one ending and not two, and the line separator and the paragraph separator.
 """
 
 
-@requires_node
 class TestAFileThatOpensWithAHashBangLine(NodeDecides):
 
     def test_a_file_is_read_the_same_whichever_terminator_ends_its_hash_bang_line(self):
@@ -4743,7 +4708,6 @@ reports the result equal to every spelling of the character.
 """
 
 
-@requires_node
 class TestHowAStringIsSpelledIsNoPartOfTheStringItDenotes(NodeDecides):
 
     def _compared(self, spellings: list[str], operator: str) -> str:

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from test import TestBase
 from test.lib.scripts.js.deobfuscation.dispatcher_programs import a_dispatcher
-from test.lib.scripts.js.ledger import (
+from test.lib.scripts.js.differential import (
     Program,
     Reading,
     each_program_still_prints_what_it_pins,

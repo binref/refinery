@@ -13,13 +13,13 @@ import inspect
 from collections.abc import Iterable
 
 from test import TestBase
-from test.lib.scripts.js.grammar_programs import spelled_with_escapes
-from test.lib.scripts.js.ledger import (
+from test.lib.scripts.js.differential import (
     Reading,
     before_and_after,
     each_program_still_prints,
     returned_from_a_body,
 )
+from test.lib.scripts.js.grammar_programs import spelled_with_escapes
 from test.lib.scripts.js.node.oracle import Behavior, behavior, requires_node
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import deobfuscate_source, folded

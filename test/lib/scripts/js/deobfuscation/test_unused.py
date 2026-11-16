@@ -6,7 +6,7 @@ import threading
 
 from test import TestBase, fastest_processor_time, opportunity, processor_time_ratio
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import each_program_still_prints
+from test.lib.scripts.js.differential import each_program_still_prints
 from test.lib.scripts.js.node.oracle import JsEvaluation, behavior, completion_values, requires_node
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import folded

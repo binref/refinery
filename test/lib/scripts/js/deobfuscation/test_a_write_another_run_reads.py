@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import inspect
 from test import TestBase, opportunity
-from test.lib.scripts.js.ledger import (
+from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
+from test.lib.scripts.js.differential import (
     Program,
     Reading,
     each_program_still_prints_what_it_pins,
@@ -12,7 +13,6 @@ from test.lib.scripts.js.ledger import (
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.js.text import a_program
-from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 
 ANOTHER_RUN_READS: dict[str, Program] = {
     'a guard running the function once': Program(

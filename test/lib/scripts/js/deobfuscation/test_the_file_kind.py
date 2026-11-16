@@ -9,7 +9,7 @@ from test.lib.scripts.js.deobfuscation.file_kind_programs import (
     A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES,
     A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION,
 )
-from test.lib.scripts.js.ledger import (
+from test.lib.scripts.js.differential import (
     EVERY_MODULE_READING,
     FileProgram,
     Program,

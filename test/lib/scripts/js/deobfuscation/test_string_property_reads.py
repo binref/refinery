@@ -141,7 +141,7 @@ def _the_head_it_is_left_as(head: str) -> str:
 
 
 @requires_node
-class _NodeDecides(TestBase):
+class _NodeRunsWhatTheUnitWrites(TestBase):
 
     def _preserves(self, source: str):
         deobfuscated = folded(source)
@@ -231,7 +231,7 @@ class TestAKeyThatIsNotAPrimitive(TestBase):
         )
 
 
-class TestAReplacedConversionDecidesWhichPropertyIsNamed(_NodeDecides):
+class TestAReplacedConversionDecidesWhichPropertyIsNamed(_NodeRunsWhatTheUnitWrites):
 
     def test_node_reads_the_property_the_replaced_conversion_names(self):
         for source, printed in _A_REPLACED_CONVERSION_DECIDES_THE_KEY.items():
@@ -244,7 +244,7 @@ class TestAReplacedConversionDecidesWhichPropertyIsNamed(_NodeDecides):
                 self._preserves(source)
 
 
-class TestNoPrototypeCanShadowAnOwnProperty(_NodeDecides):
+class TestNoPrototypeCanShadowAnOwnProperty(_NodeRunsWhatTheUnitWrites):
 
     def test_a_prototype_length_does_not_reach_a_string_that_has_its_own(self):
         self._preserves("String.prototype.length = 99; console.log('abc'.length);")
@@ -260,7 +260,7 @@ class TestNoPrototypeCanShadowAnOwnProperty(_NodeDecides):
         )
 
 
-class TestTheReadsThatAreLeftToTheEngine(_NodeDecides):
+class TestTheReadsThatAreLeftToTheEngine(_NodeRunsWhatTheUnitWrites):
 
     def test_a_prototype_index_past_the_end_is_still_found(self):
         for source in [
@@ -304,7 +304,7 @@ class TestTheReadsThatAreLeftToTheEngine(_NodeDecides):
                 self._preserves(source)
 
 
-class TestAnAccessThatIsNotARead(_NodeDecides):
+class TestAnAccessThatIsNotARead(_NodeRunsWhatTheUnitWrites):
 
     def test_a_destructuring_target_survives_as_a_target(self):
         for source in [

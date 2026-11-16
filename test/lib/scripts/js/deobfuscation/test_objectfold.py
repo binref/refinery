@@ -5,7 +5,7 @@ import inspect
 
 from test import TestBase, a_property_of_the_pin_itself, backlog, fastest_processor_time
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import (
+from test.lib.scripts.js.differential import (
     FileProgram,
     Reading,
     before_and_after,

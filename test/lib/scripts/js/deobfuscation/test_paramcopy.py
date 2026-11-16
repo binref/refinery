@@ -4,7 +4,7 @@ import inspect
 
 from test import opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import each_program_still_prints
+from test.lib.scripts.js.differential import each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 from refinery.lib.scripts.js.deobfuscation.paramcopy import JsParameterCopyCoalescing

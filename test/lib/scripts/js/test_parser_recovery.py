@@ -7,6 +7,7 @@ from typing import NamedTuple
 
 from test import TestBase
 from test.lib.scripts.js.comment_programs import every_program_holding_a_comment
+from test.lib.scripts.js.differential import before_and_after
 from test.lib.scripts.js.grammar_programs import (
     AN_ESCAPED_ACCESSOR_TERMINAL,
     AN_ESCAPED_ASYNC_TERMINAL,
@@ -16,7 +17,6 @@ from test.lib.scripts.js.grammar_programs import (
     A_POSITION_NAMING_A_BINDING_THE_FILE_CREATES,
     A_WORD_NO_MODULE_MAY_BIND,
 )
-from test.lib.scripts.js.ledger import before_and_after
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.printing import (
     dropped_source_characters,

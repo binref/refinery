@@ -10,7 +10,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.ledger import (
+from test.lib.scripts.js.differential import (
     a_walk_of,
     an_accessor_at,
     before_and_after,

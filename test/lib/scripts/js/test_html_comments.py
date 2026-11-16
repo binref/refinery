@@ -14,7 +14,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase
-from test.lib.scripts.js.ledger import prints
+from test.lib.scripts.js.differential import prints
 from test.lib.scripts.js.node.oracle import (
     Behavior,
     behavior,

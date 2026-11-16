@@ -9,7 +9,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase
-from test.lib.scripts.js.ledger import Reading, each_program_still_prints
+from test.lib.scripts.js.differential import Reading, each_program_still_prints
 from test.lib.scripts.js.node.oracle import requires_node
 
 A_FINDER_ANSWERING_SOMETHING_ELSE = {

@@ -11,7 +11,7 @@ may be fed to this.
 from __future__ import annotations
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.ledger import (
+from test.lib.scripts.js.differential import (
     EVERY_MODULE_READING,
     FileProgram,
     Reading,

@@ -3,7 +3,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase
-from test.lib.scripts.js.ledger import each_completion_value_still_holds
+from test.lib.scripts.js.differential import each_completion_value_still_holds
 from test.lib.scripts.js.node.oracle import JsEvaluation, completion_values, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 

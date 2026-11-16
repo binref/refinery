@@ -5,7 +5,7 @@ so a store into the exports of a CommonJS file that never reads them back may go
 from __future__ import annotations
 
 from test import TestBase, opportunity, wontfix
-from test.lib.scripts.js.ledger import (
+from test.lib.scripts.js.differential import (
     FileProgram,
     Reading,
     each_reading_still_prints,

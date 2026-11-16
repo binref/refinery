@@ -9,7 +9,7 @@ obfuscator fixture may be fed to this.
 from __future__ import annotations
 
 from test import TestBase
-from test.lib.scripts.js.ledger import Reading, before_and_after
+from test.lib.scripts.js.differential import Reading, before_and_after
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.text import a_program
 

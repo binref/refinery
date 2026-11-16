@@ -59,12 +59,7 @@ from test.lib.scripts.js.deobfuscation.selfcheck_programs import (
     guarded,
 )
 from test.lib.scripts.js.deobfuscation.wrapper_programs import a_string_array_whose_rotation_runs
-from test.lib.scripts.js.grammar_programs import (
-    A_FUNCTION_EXPRESSION_NAME_ONLY_THE_ENCLOSING_KIND_RESERVES,
-    A_POSITION_NAMING_A_BINDING_THE_FILE_CREATES,
-    A_WORD_NO_MODULE_MAY_BIND,
-)
-from test.lib.scripts.js.ledger import (
+from test.lib.scripts.js.differential import (
     Program,
     Reading,
     a_walk_of,
@@ -79,6 +74,11 @@ from test.lib.scripts.js.ledger import (
     one_expected_failure_per_program,
     one_expected_failure_per_script,
     prints,
+)
+from test.lib.scripts.js.grammar_programs import (
+    A_FUNCTION_EXPRESSION_NAME_ONLY_THE_ENCLOSING_KIND_RESERVES,
+    A_POSITION_NAMING_A_BINDING_THE_FILE_CREATES,
+    A_WORD_NO_MODULE_MAY_BIND,
 )
 from test.lib.scripts.js.node.oracle import (
     Behavior,

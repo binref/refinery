@@ -26,7 +26,7 @@ from test.lib.scripts.js.deobfuscation.base91_programs import (
     defaulted,
     slicing,
 )
-from test.lib.scripts.js.ledger import Reading, each_program_still_prints
+from test.lib.scripts.js.differential import Reading, each_program_still_prints
 from test.lib.scripts.js.node.oracle import completion_values, module_graph_behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.js.text import a_program

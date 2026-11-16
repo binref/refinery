@@ -27,6 +27,7 @@ import inspect
 from typing import Sequence
 
 from test import TestBase, opportunity
+from test.lib.scripts.js.differential import NodeDecides, each_program_still_prints
 from test.lib.scripts.js.grammar_programs import (
     A_FUNCTION_WRITTEN_AS,
     A_PARAMETER_LIST,
@@ -34,7 +35,6 @@ from test.lib.scripts.js.grammar_programs import (
     REPORTS_THE_MODE_IT_STANDS_IN,
     THE_MODE_IT_STANDS_IN,
 )
-from test.lib.scripts.js.ledger import NodeDecides, each_program_still_prints
 from test.lib.scripts.js.node.oracle import (
     Behavior,
     JsEvaluation,
@@ -1128,7 +1128,6 @@ class TestThePrinterWritesOnlyADirectiveTheSourceWrote(TestBase):
         )
 
 
-@requires_node
 class TestWhetherAStatementIsADirectiveIsDecidedByHowItIsWritten(NodeDecides):
 
     def test_a_plainly_written_string_is_the_directive_and_stays_one(self):

@@ -7,7 +7,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase
-from test.lib.scripts.js.ledger import before_and_after
+from test.lib.scripts.js.differential import before_and_after
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.printing import well_formed
 from test.lib.scripts.js.run import deobfuscate_source

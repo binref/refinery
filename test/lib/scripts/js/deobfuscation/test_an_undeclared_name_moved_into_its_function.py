@@ -5,7 +5,12 @@ and no stored obfuscator fixture may ever be added here.
 from __future__ import annotations
 
 from test import TestBase
-from test.lib.scripts.js.ledger import Program, Reading, node_prints_what_each_program_pins, prints
+from test.lib.scripts.js.differential import (
+    Program,
+    Reading,
+    node_prints_what_each_program_pins,
+    prints,
+)
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import deobfuscate_source, folded
 from test.lib.scripts.js.text import a_program

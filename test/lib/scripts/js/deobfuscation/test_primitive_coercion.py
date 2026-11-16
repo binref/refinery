@@ -6,7 +6,7 @@ import unittest
 from typing import NamedTuple
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.ledger import (
+from test.lib.scripts.js.differential import (
     Program,
     Reading,
     before_and_after,

@@ -10,7 +10,7 @@ from test.lib.scripts.js.deobfuscation.dispatcher_programs import (
     a_dispatcher,
     a_router,
 )
-from test.lib.scripts.js.ledger import Reading, before_and_after, each_program_still_prints
+from test.lib.scripts.js.differential import Reading, before_and_after, each_program_still_prints
 from test.lib.scripts.js.node.oracle import host_behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 

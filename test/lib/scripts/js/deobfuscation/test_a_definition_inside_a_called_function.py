@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from test import TestBase
-from test.lib.scripts.js.ledger import (
+from test.lib.scripts.js.differential import (
     FileProgram,
     Reading,
     each_reading_still_prints,

@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-from test.lib.scripts.js.ledger import NodeDecides
-from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.differential import NodeDecides
 
 
-@requires_node
 class TestLiteralReceiverWriteTargets(NodeDecides):
 
     def test_assignment_targets_preserve_behavior(self):

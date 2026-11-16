@@ -7,7 +7,7 @@ import re
 from typing import Mapping
 
 from test import TestBase, opportunity, wontfix
-from test.lib.scripts.js.ledger import (
+from test.lib.scripts.js.differential import (
     FileProgram,
     Reading,
     Unpinned,

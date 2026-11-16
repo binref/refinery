@@ -3,7 +3,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.ledger import (
+from test.lib.scripts.js.differential import (
     FileProgram,
     Reading,
     each_reading_still_prints,

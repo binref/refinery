@@ -6,7 +6,7 @@ import refinery.lib.scripts as scripts
 
 from test import TestBase, lines_executed, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import each_program_still_prints
+from test.lib.scripts.js.differential import each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
 from test.lib.scripts.js.run import folded_expression
 from test.lib.scripts.js.text import a_program
