@@ -234,7 +234,7 @@ A_TYPEOF_OF_A_NAME_THE_PROGRAM_MAY_CREATE = {
 @requires_node
 class TestATypeofOfANameTheProgramMayCreateStillPrintsWhatItPrints(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_TYPEOF_OF_A_NAME_THE_PROGRAM_MAY_CREATE)
 
     def test_each_program_still_prints_what_it_prints(self):
@@ -304,7 +304,7 @@ A_NAME_CREATED_ON_A_PROTOTYPE_OF_THE_GLOBAL_OBJECT = {
 @requires_node
 class TestANameCreatedOnAPrototypeOfTheGlobalObject(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_NAME_CREATED_ON_A_PROTOTYPE_OF_THE_GLOBAL_OBJECT)
 
     @wontfix(
@@ -402,7 +402,7 @@ A_METHOD_CALL_ON_A_LITERAL_THE_PROGRAM_MAY_REPLACE = {
 @requires_node
 class TestAMethodCallOnALiteralStillPrintsWhatItPrints(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_METHOD_CALL_ON_A_LITERAL_THE_PROGRAM_MAY_REPLACE)
 
     def test_each_program_still_prints_what_it_prints(self):
@@ -456,7 +456,7 @@ A_METHOD_REPLACED_THROUGH_A_SYMBOL_OR_THE_PROTOTYPE_OF_A_LITERAL = {
 @requires_node
 class TestAMethodReplacedThroughASymbolOrThePrototypeOfALiteral(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_METHOD_REPLACED_THROUGH_A_SYMBOL_OR_THE_PROTOTYPE_OF_A_LITERAL)
 
     @wontfix(

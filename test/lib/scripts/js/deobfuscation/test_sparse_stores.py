@@ -5,6 +5,7 @@ import unittest
 
 from typing import NamedTuple
 
+from test import TestBase
 from test.lib.scripts.js.node.oracle import Behavior, behavior, requires_node
 from test.lib.scripts.js.run import folded
 
@@ -220,42 +221,42 @@ def _assert_both_ways(testcase: unittest.TestCase, rows: dict[str, _Row]) -> Non
 
 
 @requires_node
-class TestAStoreGrowingAnArrayPastItsEnd(unittest.TestCase):
+class TestAStoreGrowingAnArrayPastItsEnd(TestBase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _A_STORE_GROWING_AN_ARRAY)
 
 
 @requires_node
-class TestAMethodReadingAHole(unittest.TestCase):
+class TestAMethodReadingAHole(TestBase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _A_METHOD_READING_A_HOLE)
 
 
 @requires_node
-class TestAMethodSkippingAHole(unittest.TestCase):
+class TestAMethodSkippingAHole(TestBase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _A_METHOD_SKIPPING_A_HOLE)
 
 
 @requires_node
-class TestTheShapeOfAHoleyArray(unittest.TestCase):
+class TestTheShapeOfAHoleyArray(TestBase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _THE_SHAPE_OF_A_HOLEY_ARRAY)
 
 
 @requires_node
-class TestIncludesComparingAsTheSpecificationSays(unittest.TestCase):
+class TestIncludesComparingAsTheSpecificationSays(TestBase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _INCLUDES_COMPARING_AS_THE_SPECIFICATION_SAYS)
 
 
 @requires_node
-class TestAResultHoldingAHole(unittest.TestCase):
+class TestAResultHoldingAHole(TestBase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _A_RESULT_HOLDING_A_HOLE)

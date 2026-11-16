@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from typing import Mapping, NamedTuple
 
-from test import opportunity
+from test import TestBase, opportunity
 from test.lib.scripts.js.node.oracle import Behavior, behavior, requires_node
 from test.lib.scripts.js.run import folded
 
@@ -167,7 +166,7 @@ def _deobfuscated_text(rows: dict[str, _Row]) -> dict[str, str]:
 
 
 @requires_node
-class TestAnAdmittedArgumentsObjectAnswersWhatItReads(unittest.TestCase):
+class TestAnAdmittedArgumentsObjectAnswersWhatItReads(TestBase):
 
     def test_node_answers_each_program_the_way_the_row_records(self):
         rows = _AN_ADMITTED_OBJECT_ANSWERS
@@ -186,7 +185,7 @@ class TestAnAdmittedArgumentsObjectAnswersWhatItReads(unittest.TestCase):
 
 
 @requires_node
-class TestAnObjectTheCallCannotModel(unittest.TestCase):
+class TestAnObjectTheCallCannotModel(TestBase):
 
     def test_node_answers_each_program_the_way_the_row_records(self):
         rows = _AN_OBJECT_THE_CALL_CANNOT_MODEL

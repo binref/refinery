@@ -573,7 +573,7 @@ A_PROGRAM_DECOMPRESSING_ITS_STRINGS = {
 @requires_node
 class TestAProgramDecompressingItsStringsStillPrintsWhatItPrints(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, with_compressed_strings(A_PROGRAM_DECOMPRESSING_ITS_STRINGS))
 
     def test_each_program_still_prints_what_it_prints(self):
@@ -629,7 +629,7 @@ A_METHOD_THE_LIBRARY_CALLS_REPLACED_THROUGH_THE_PROTOTYPE_OF_A_LITERAL = {
 @requires_node
 class TestAMethodTheLibraryCallsReplacedThroughThePrototypeOfALiteral(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(
             self,
             with_compressed_strings(A_METHOD_THE_LIBRARY_CALLS_REPLACED_THROUGH_THE_PROTOTYPE_OF_A_LITERAL),

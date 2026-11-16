@@ -285,7 +285,7 @@ A_DEFINITION_INSIDE_A_FUNCTION_CALLED_WHERE_IT_IS_WRITTEN = {
 @requires_node
 class TestADefinitionInsideAFunctionCalledWhereItIsWrittenStillPrintsWhatItPrints(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_DEFINITION_INSIDE_A_FUNCTION_CALLED_WHERE_IT_IS_WRITTEN)
 
     def test_each_program_still_prints_what_it_prints(self):

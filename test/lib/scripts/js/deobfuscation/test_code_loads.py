@@ -204,7 +204,7 @@ A_PROGRAM_THAT_LOADS_CODE = {
 @requires_node
 class TestAProgramThatLoadsCodeStillPrintsWhatItPrints(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_PROGRAM_THAT_LOADS_CODE)
 
     def test_each_program_still_prints_what_it_prints(self):

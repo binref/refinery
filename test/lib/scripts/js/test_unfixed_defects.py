@@ -564,6 +564,9 @@ class TestAFinderWhoseLocalHoldsTheGlobalObjectOnlyForAWhileIsKept(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         each_program_still_prints_what_it_pins(self, A_FINDER_WHOSE_LOCAL_HOLDS_THE_GLOBAL_OBJECT_ONLY_FOR_A_WHILE)
 
+    def test_node_prints_what_each_row_pins(self):
+        node_prints_what_each_program_pins(self, A_FINDER_WHOSE_LOCAL_HOLDS_THE_GLOBAL_OBJECT_ONLY_FOR_A_WHILE)
+
 
 A_FINDER_RUNNING_CODE_THAT_WRITES_OUTSIDE_IT: dict[str, Program] = {
     'a getter of an object literal': Program(
@@ -620,6 +623,9 @@ class TestAFinderRunningCodeThatWritesOutsideItIsKept(TestBase):
     )
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         each_program_still_prints_what_it_pins(self, A_FINDER_RUNNING_CODE_THAT_WRITES_OUTSIDE_IT)
+
+    def test_node_prints_what_each_row_pins(self):
+        node_prints_what_each_program_pins(self, A_FINDER_RUNNING_CODE_THAT_WRITES_OUTSIDE_IT)
 
 
 A_STORE_SKIPPED_BEFORE_A_CATCH_LEAVES_FOR_THE_FINALLY = {
@@ -1747,6 +1753,10 @@ class TestAFunctionReadingItsArgumentsIsNotInlined(TestBase):
         row = A_FUNCTION_REPLACING_ITS_ARGUMENTS['arguments replaced by an array of its elements']
         self.assertEqual(row.read(), row.required())
 
+    def test_the_program_prints_what_is_pinned(self):
+        row = A_FUNCTION_REPLACING_ITS_ARGUMENTS['arguments replaced by an array of its elements']
+        self.assertEqual(row.behaves(), row.prints)
+
 
 A_BLOCK_FUNCTION_NAMED_ARGUMENTS_AFTER_A_READ_OF_THE_OBJECT = {
     'a mapped element read before a copy that never runs': Program(
@@ -1782,6 +1792,9 @@ class TestTheObjectABlockFunctionNamedArgumentsReplacesIsReadBeforeTheCopy(TestB
     @wontfix('no program names a function it declares in a block arguments: strict code forbids the name, and no renamer picks it')
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         each_program_still_prints_what_it_pins(self, A_BLOCK_FUNCTION_NAMED_ARGUMENTS_AFTER_A_READ_OF_THE_OBJECT)
+
+    def test_node_prints_what_each_row_pins(self):
+        node_prints_what_each_program_pins(self, A_BLOCK_FUNCTION_NAMED_ARGUMENTS_AFTER_A_READ_OF_THE_OBJECT)
 
 
 @requires_node
@@ -3274,6 +3287,10 @@ class TestARecursiveFunctionCalledThroughTheGlobalObjectReadsTheValueUnset(TestB
         row = A_RECURSIVE_FUNCTION_CALLED_THROUGH_THE_GLOBAL_OBJECT_UNDER_ANOTHER_NAME
         self.assertEqual(row.read(), row.required())
 
+    def test_the_program_prints_what_is_pinned(self):
+        row = A_RECURSIVE_FUNCTION_CALLED_THROUGH_THE_GLOBAL_OBJECT_UNDER_ANOTHER_NAME
+        self.assertEqual(row.behaves(), row.prints)
+
 
 class TestAValueNameWrittenThroughTheThisOfAFunctionStopsTheFold(TestBase):
     """
@@ -3945,6 +3962,10 @@ class TestANameAStaticBlockDeclaresIsTheBlocksOwnInARecoveredRun(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         row = A_STATIC_BLOCK_DECLARING_THE_NAME_OF_THE_SCOPE_OBJECT
         self.assertEqual(row.read(), row.required())
+
+    def test_the_program_prints_what_is_pinned(self):
+        row = A_STATIC_BLOCK_DECLARING_THE_NAME_OF_THE_SCOPE_OBJECT
+        self.assertEqual(row.behaves(), row.prints)
 
 
 A_KEY_WRITTEN_INTO_THE_OBJECT_PROTOTYPE_THROUGH_ANOTHER_OBJECT = {

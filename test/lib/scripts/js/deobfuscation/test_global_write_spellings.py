@@ -5,7 +5,7 @@ import unittest
 
 from typing import NamedTuple
 
-from test import opportunity
+from test import TestBase, opportunity
 from test.lib.scripts.js.node.oracle import Behavior, behavior, requires_node
 from test.lib.scripts.js.run import folded
 
@@ -222,14 +222,14 @@ _AN_INSTALL_ON_THE_GLOBAL_OBJECT: dict[str, _Row] = {
 
 
 @requires_node
-class TestAWriteThroughAnAliasOfTheGlobalObject(unittest.TestCase):
+class TestAWriteThroughAnAliasOfTheGlobalObject(TestBase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _A_WRITE_THROUGH_AN_ALIAS_OF_THE_GLOBAL_OBJECT)
 
 
 @requires_node
-class TestAWriteTheReceiverSupplies(unittest.TestCase):
+class TestAWriteTheReceiverSupplies(TestBase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _A_WRITE_THE_RECEIVER_SUPPLIES)
@@ -251,21 +251,21 @@ class TestAWriteTheReceiverSupplies(unittest.TestCase):
 
 
 @requires_node
-class TestTheObjectHandedToACall(unittest.TestCase):
+class TestTheObjectHandedToACall(TestBase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _THE_OBJECT_HANDED_TO_A_CALL)
 
 
 @requires_node
-class TestADestructuredIntrinsic(unittest.TestCase):
+class TestADestructuredIntrinsic(TestBase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _A_DESTRUCTURED_INTRINSIC)
 
 
 @requires_node
-class TestAnInstallOnTheGlobalObject(unittest.TestCase):
+class TestAnInstallOnTheGlobalObject(TestBase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _AN_INSTALL_ON_THE_GLOBAL_OBJECT)

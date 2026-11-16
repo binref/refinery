@@ -186,7 +186,7 @@ A_PACKED_PROGRAM_STRICT_CODE_RUNS_ALIKE = {
 @requires_node
 class TestAPayloadOnlySloppyCodeRunsAsWrittenIsUnpackedOnlyIntoACommonJsFile(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_PAYLOAD_ONLY_SLOPPY_CODE_RUNS_AS_WRITTEN)
 
     def test_a_commonjs_file_holds_each_payload_unpacked(self):
@@ -249,7 +249,7 @@ class TestAPayloadStrictCodeCanReproduceIsUnpackedIntoAFileThatMayBeAnEsModule(T
 @requires_node
 class TestAPackedProgramStrictCodeRunsAlikeIsUnpackedIntoACommonJsFile(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_PACKED_PROGRAM_STRICT_CODE_RUNS_ALIKE)
 
     def test_a_commonjs_file_holds_each_payload_unpacked(self):
@@ -313,7 +313,7 @@ A_FILE_SPELLING_EXPORT = a_program("""
 @requires_node
 class TestAPayloadAtAStrictSiteStaysInItsStringInACommonJsFile(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_program_pins(self, A_PAYLOAD_AT_A_STRICT_SITE)
 
     def test_each_payload_stays_as_written(self):
@@ -488,7 +488,7 @@ A_PAYLOAD_DECLARING_A_WRAPPER_NAME_AT_THE_TOP_OF_THE_FILE = {
 @requires_node
 class TestAPayloadReadingANameTheCommonJsWrapperBindsStaysInItsString(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_PAYLOAD_READING_A_WRAPPER_NAME)
         node_prints_what_each_row_pins(self, A_PAYLOAD_BINDING_A_WRAPPER_NAME_FOR_ITSELF)
         node_prints_what_each_row_pins(
@@ -665,7 +665,7 @@ AN_INDIRECT_EVAL_READING_ONE_GLOBAL_NAME = {
 @requires_node
 class TestAPayloadReadingAWrapperNameReadsItAsGlobalCode(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_PAYLOAD_READING_A_WRAPPER_NAME_AS_GLOBAL_CODE)
         node_prints_what_each_row_pins(self, A_PAYLOAD_READING_A_WRAPPER_NAME_A_REWRITTEN_GLOBAL_READ_REPRODUCES)
         node_prints_what_each_row_pins(self, A_PAYLOAD_READING_A_WRAPPER_NAME_NO_GLOBAL_READ_REPRODUCES)
@@ -827,7 +827,7 @@ A_FUNCTION_CALLED_ONCE_DECLARING_A_WRAPPER_NAME = {
 @requires_node
 class TestAFunctionDeclaringAWrapperNameStillPrintsWhatItPrints(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_FUNCTION_CALLED_ONCE_DECLARING_A_WRAPPER_NAME)
 
     def test_each_program_still_prints_what_it_prints(self):
@@ -882,7 +882,7 @@ A_PAYLOAD_BOTH_READINGS_TREAT_ALIKE = {
 @requires_node
 class TestAPayloadBothReadingsTreatAlikeIsDeobfuscatedAlike(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_PAYLOAD_BOTH_READINGS_TREAT_ALIKE)
 
     def test_each_payload_is_deobfuscated_the_same_under_either_model(self):
@@ -936,7 +936,7 @@ A_PAYLOAD_HOLDING_A_DIRECT_EVAL = {
 @requires_node
 class TestAPayloadHoldingADirectEvalStaysInItsString(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_PAYLOAD_HOLDING_A_DIRECT_EVAL)
 
     def test_each_payload_stays_as_written_where_the_file_runs_as_a_module(self):
@@ -1002,7 +1002,7 @@ A_DIRECT_EVAL_DECLARING_A_NAME_THE_SCOPE_DECLARES = {
 @requires_node
 class TestADirectEvalDeclaringANameTheScopeDeclaresStillPrintsWhatItPrints(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_DIRECT_EVAL_DECLARING_A_NAME_THE_SCOPE_DECLARES)
 
     def test_each_program_still_prints_what_it_prints(self):
@@ -1041,7 +1041,7 @@ A_PACKED_TYPEOF_OF_A_KEY = {
 @requires_node
 class TestAPackedTypeofOfAKeyStillThrowsWhereItsGetterThrows(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_PACKED_TYPEOF_OF_A_KEY)
 
     def test_each_program_still_prints_what_it_prints(self):
@@ -1117,7 +1117,7 @@ A_PACKED_COMPOUND_WRITE_ON_A_GLOBAL = {
 @requires_node
 class TestAPackedCompoundWriteOnAGlobalStillPrintsWhatItPrints(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_PACKED_COMPOUND_WRITE_ON_A_GLOBAL)
 
     def test_each_program_still_prints_what_it_prints(self):
@@ -1149,7 +1149,7 @@ A_PACKED_ACCESS_THE_BARE_NAME_DOES_NOT_REPRODUCE = {
 @requires_node
 class TestAPackedAccessTheBareNameDoesNotReproduceStillPrintsWhatItPrints(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_PACKED_ACCESS_THE_BARE_NAME_DOES_NOT_REPRODUCE)
 
     def test_each_program_still_prints_what_it_prints(self):

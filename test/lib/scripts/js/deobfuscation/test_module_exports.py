@@ -485,7 +485,7 @@ A_STORE_INTO_THE_MODULE_OBJECTS = {
 @requires_node
 class TestAStoreIntoTheModuleObjectsStillPrintsWhatItPrints(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_STORE_INTO_THE_MODULE_OBJECTS)
 
     def test_each_program_still_prints_what_it_prints(self):
@@ -543,7 +543,7 @@ A_FILE_READING_ITS_OWN_EXPORTS_THROUGH_THE_REGISTRY = {
 @requires_node
 class TestAFileReadingItsOwnExportsThroughTheRegistry(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_FILE_READING_ITS_OWN_EXPORTS_THROUGH_THE_REGISTRY)
 
     @wontfix(

@@ -5,7 +5,7 @@ import unittest
 
 from typing import NamedTuple
 
-from test import opportunity
+from test import TestBase, opportunity
 from test.lib.scripts.js.ledger import (
     Program,
     Reading,
@@ -268,34 +268,34 @@ _THE_UNINSTALLED_CONVERSION_FOLDS: dict[str, _Row] = {
 
 
 @requires_node
-class TestAnOwnConversionAnswers(unittest.TestCase):
+class TestAnOwnConversionAnswers(TestBase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _AN_OWN_CONVERSION_ANSWERS)
 
 
 @requires_node
-class TestAWrittenChainAnswers(unittest.TestCase):
+class TestAWrittenChainAnswers(TestBase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _A_WRITTEN_CHAIN_ANSWERS)
 
 
 @requires_node
-class TestTheUninstalledConversionFolds(unittest.TestCase):
+class TestTheUninstalledConversionFolds(TestBase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _THE_UNINSTALLED_CONVERSION_FOLDS)
 
 
 @requires_node
-class TestAPrimitiveFirstObjectSecond(unittest.TestCase):
+class TestAPrimitiveFirstObjectSecond(TestBase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _A_PRIMITIVE_FIRST_OBJECT_SECOND)
 
 
-class TestAnOwnConversionFoldsToWhatItAnswers(unittest.TestCase):
+class TestAnOwnConversionFoldsToWhatItAnswers(TestBase):
 
     @opportunity
     def test_each_row_folds_to_the_value_its_conversion_answers(self):
@@ -353,7 +353,7 @@ AN_ARRAY_CONVERTED_THROUGH_A_REPLACED_CHAIN = {
 
 
 @requires_node
-class TestAConversionThroughAReplacedChainIsNotFolded(unittest.TestCase):
+class TestAConversionThroughAReplacedChainIsNotFolded(TestBase):
 
     def test_each_program_still_prints_what_node_prints(self):
         rows = AN_ARRAY_CONVERTED_THROUGH_A_REPLACED_CHAIN
@@ -363,7 +363,7 @@ class TestAConversionThroughAReplacedChainIsNotFolded(unittest.TestCase):
         )
 
 
-class TestTheSameConversionsFoldWhereNothingWasReplaced(unittest.TestCase):
+class TestTheSameConversionsFoldWhereNothingWasReplaced(TestBase):
 
     _TOP_LEVEL = 'console.log(Number([5]), parseInt([5]), String([5]), +[5], +[], +[] + 1);'
 
@@ -400,7 +400,7 @@ AN_ARRAY_HOLDING_ITSELF = {
 }
 
 
-class TestAnArrayHoldingItself(unittest.TestCase):
+class TestAnArrayHoldingItself(TestBase):
 
     def test_the_deobfuscation_writes_the_concatenation_as_it_reads(self):
         text = AN_ARRAY_HOLDING_ITSELF['concatenated by an operator'].text
@@ -419,7 +419,7 @@ class TestAnArrayHoldingItself(unittest.TestCase):
         )
 
 
-class TestASearchOfAnArrayHoldingItselfFolds(unittest.TestCase):
+class TestASearchOfAnArrayHoldingItselfFolds(TestBase):
 
     @opportunity
     def test_the_search_folds_to_the_index_it_finds(self):
@@ -454,7 +454,7 @@ A_DISCARDED_CALL_CONVERTING_THROUGH_A_REPLACED_CHAIN = {
 
 
 @requires_node
-class TestADiscardedConversionThroughAReplacedChainStays(unittest.TestCase):
+class TestADiscardedConversionThroughAReplacedChainStays(TestBase):
 
     def test_each_program_still_prints_what_node_prints(self):
         rows = A_DISCARDED_CALL_CONVERTING_THROUGH_A_REPLACED_CHAIN
@@ -464,7 +464,7 @@ class TestADiscardedConversionThroughAReplacedChainStays(unittest.TestCase):
         )
 
 
-class TestADiscardedCallOverPrimitivesIsRemoved(unittest.TestCase):
+class TestADiscardedCallOverPrimitivesIsRemoved(TestBase):
 
     def test_the_calls_are_removed(self):
         self.assertEqual(

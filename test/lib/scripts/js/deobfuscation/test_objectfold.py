@@ -1617,7 +1617,7 @@ A_METHOD_CALLED_ON_AN_OBJECT_LITERAL = {
 @requires_node
 class TestAMethodCalledOnAnObjectLiteralStillPrintsWhatItPrints(TestBase):
 
-    def testnode_prints_what_each_row_pins(self):
+    def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_row_pins(self, A_METHOD_CALLED_ON_AN_OBJECT_LITERAL)
 
     def test_each_program_still_prints_what_it_prints(self):
