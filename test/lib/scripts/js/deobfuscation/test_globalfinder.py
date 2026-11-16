@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import opportunity
+from test import backlog, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import before_and_after
 from test.lib.scripts.js.node.oracle import requires_node
@@ -222,6 +222,19 @@ class TestGlobalFinderInlining(TestJsDeobfuscator):
             '''
         )
         self.assertEqual(before_and_after(source), (('true\n', None), ('true\n', None)))
+
+    @backlog
+    @requires_node
+    def test_a_finder_whose_statement_ahead_of_the_return_throws_still_throws(self):
+        rows = (
+            'function g(o) { return o.k, globalThis; }',
+            'function g(o) { o.k; return globalThis; }',
+        )
+        call = 'try { console.log(g() === globalThis); } catch (e) { console.log(e.name); }'
+        self.assertEqual(
+            {finder: before_and_after(F'{finder}\n{call}') for finder in rows},
+            {finder: (('TypeError\n', None), ('TypeError\n', None)) for finder in rows},
+        )
 
     def test_non_finder_returning_constant_is_unchanged(self):
         source = inspect.cleandoc(

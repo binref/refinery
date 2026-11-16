@@ -31,6 +31,7 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     names_global_value,
     self_disabling_wrapper_calls,
 )
+from refinery.lib.scripts.js.deobfuscation.sequences import statement_parts
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
     LOOP_NODES,
@@ -138,9 +139,11 @@ class NormalForm:
     becomes that helper's placeholder, `undefined` where it still names the global value becomes
     `void 0`, parentheses go, a computed key that is a fixed name becomes a dotted one, the body of
     an `if` or a loop becomes a block, a `var` or `let` declaration becomes the assignments it
-    makes, a sequence or a call that only evaluates its arguments in statement position becomes one
-    statement per operand, a negated number literal becomes the negative number constant folding
-    leaves, and `!0` and `!1` become the `true` and `false` a minifier spells that way.
+    makes, a statement evaluating a sequence becomes the statements its parts make, as the normalize
+    group writes them (`refinery.lib.scripts.js.deobfuscation.sequences.statement_parts`), a call
+    that only evaluates its arguments in statement position becomes one statement per argument, a
+    negated number literal becomes the negative number constant folding leaves, and `!0` and `!1`
+    become the `true` and `false` a minifier spells that way.
     Those are the changes minifying, moving declarations and the other transforms of the obfuscator
     make to a helper. A negated zero stays negated, since a literal compares by its value and zero
     equals its negation.
@@ -308,23 +311,16 @@ class NormalForm:
         return result
 
     def _split(self, statement: Node) -> list[Node]:
-        if not isinstance(statement, JsExpressionStatement):
-            return [statement]
-        expression = statement.expression
-        if isinstance(expression, JsSequenceExpression):
-            parts = expression.expressions
-        elif (
-            isinstance(expression, JsCallExpression)
-            and isinstance(expression.callee, JsIdentifier)
-            and expression.callee.name == '#empty'
-        ):
-            parts = expression.arguments
-        else:
-            return [statement]
-        result: list[Node] = []
-        for part in parts:
-            result.extend(self._split(JsExpressionStatement(expression=part)))
-        return result
+        if (parts := statement_parts(statement)) is None:
+            if not (
+                isinstance(statement, JsExpressionStatement)
+                and isinstance(call := statement.expression, JsCallExpression)
+                and isinstance(call.callee, JsIdentifier)
+                and call.callee.name == '#empty'
+            ):
+                return [statement]
+            parts = [JsExpressionStatement(expression=argument) for argument in call.arguments]
+        return [split for part in parts for split in self._split(part)]
 
 
 def _shape_of(clone: Node) -> Shape:

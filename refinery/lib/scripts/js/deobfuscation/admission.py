@@ -45,6 +45,7 @@ from refinery.lib.scripts.js.model import (
     JsCatchClause,
     JsClassDeclaration,
     JsClassExpression,
+    JsExpressionStatement,
     JsFunctionDeclaration,
     JsFunctionExpression,
     JsFunctionNode,
@@ -147,10 +148,12 @@ def _default_is_value_closed(
 def _computed_parts(body: Node) -> list[Node]:
     """
     The parts of a function's *body* a call computes, which is all of it but for one shape: a body
-    that opens with a switch whose every case is one `return` of an expression, a lookup by key. A
-    case's expression may read names the call cannot resolve, because a return of an expression
-    the interpreter cannot reduce is spliced into the call site with the parameters substituted;
-    the discriminant, the case tests and every statement after the switch are computed.
+    that opens with a switch whose every case is a `return` of an expression with nothing but
+    expression statements ahead of it, a lookup by key. A case may read names the call cannot
+    resolve: a `return` of an expression the interpreter cannot reduce is spliced into the call site
+    with the parameters substituted, and the interpreter refuses a call that reaches a statement
+    ahead of it which it cannot reduce. The discriminant, the case tests and every statement after
+    the switch are computed.
     """
     if not isinstance(body, JsBlockStatement) or not body.body:
         return [body]
@@ -159,9 +162,11 @@ def _computed_parts(body: Node) -> list[Node]:
         return [body]
     tests: list[Node] = []
     for case in switch.cases:
-        if not isinstance(case, JsSwitchCase) or len(case.body) != 1:
+        if not isinstance(case, JsSwitchCase) or not case.body:
             return [body]
-        returned = case.body[0]
+        *evaluated, returned = case.body
+        if not all(isinstance(statement, JsExpressionStatement) for statement in evaluated):
+            return [body]
         if not isinstance(returned, JsReturnStatement) or returned.argument is None:
             return [body]
         if case.test is not None:

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase
+from test import TestBase, wontfix
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
     Program,
@@ -148,6 +148,39 @@ LOOKUPS_BY_KEY: dict[str, Program] = {
             """),
         prints('undefined true'),
     ),
+    'a case that calls a function ahead of its return': Program(
+        a_program("""
+            var calls = 0;
+            function count() { calls = calls + 1; }
+            function lookup(key) {
+              switch (key) {
+                case 'm':
+                  return count(), Math;
+                case 'j':
+                  return JSON;
+              }
+            }
+            console.log(lookup('m').abs(-2), lookup('j').stringify([1]), calls);
+            """),
+        prints('2 [1] 1'),
+    ),
+    'a case that calls a function in a statement ahead of its return': Program(
+        a_program("""
+            var calls = 0;
+            function count() { calls = calls + 1; }
+            function lookup(key) {
+              switch (key) {
+                case 'm':
+                  count();
+                  return Math;
+                case 'j':
+                  return JSON;
+              }
+            }
+            console.log(lookup('m').abs(-2), lookup('j').stringify([1]), calls);
+            """),
+        prints('2 [1] 1'),
+    ),
 }
 
 
@@ -162,6 +195,8 @@ class TestALookupByKeyBehavesAsItDid(TestBase):
 
 
 class TestALookupByKeyIsFoldedWhereTheStatementsAfterItResolve(TestJsDeobfuscator):
+
+    reads_the_normal_form = True
 
     def test_each_call_of_a_lookup_ending_in_a_return_of_undefined_is_folded(self):
         source = inspect.cleandoc("""
@@ -239,3 +274,36 @@ class TestALookupByKeyIsFoldedWhereTheStatementsAfterItResolve(TestJsDeobfuscato
             SINK(lookup('a'));
             """)
         self.assertEqual(source, self._evaluate(source))
+
+    def test_a_lookup_whose_case_calls_a_function_ahead_of_its_return_folds_its_other_cases(self):
+        expected = inspect.cleandoc("""
+            function lookup(key) {
+              switch (key) {
+                case 1:
+                  g();
+                  return 'one';
+                case 2:
+                  return 'two';
+              }
+            }
+            SINK(lookup(1), 'two');
+            """)
+        for case in ("return g(), 'one';", "g(); return 'one';"):
+            with self.subTest(case):
+                lookup = F"function lookup(key) {{ switch (key) {{ case 1: {case} case 2: return 'two'; }} }}"
+                self.assertEqual(expected, self._evaluate(F'{lookup} SINK(lookup(1), lookup(2));'))
+
+    @wontfix('no obfuscation writes a lookup by key whose case reads a name ahead of its return')
+    def test_a_lookup_case_reading_an_undeclared_name_ahead_of_its_return_is_spliced_into_the_call(self):
+        source = inspect.cleandoc("""
+            function lookup(key) {
+              switch (key) {
+                case 1:
+                  return x, 'one';
+                case 2:
+                  return 'two';
+              }
+            }
+            SINK(lookup(1), lookup(2));
+            """)
+        self.assertEqual("SINK((x, 'one'), 'two');", self._evaluate(source))

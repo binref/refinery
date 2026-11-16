@@ -299,7 +299,8 @@ class TestAnUnobservedHandOverFreesWhatAnObservedOneKeeps(TestBase):
                     var run = once ? function() {
                       return payload.apply(self, []);
                     } : function() {};
-                    return once = false, run;
+                    once = false;
+                    return run;
                   };
                 })();
                 wrap(this, function() {

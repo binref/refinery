@@ -100,6 +100,7 @@ from refinery.lib.scripts.js.model import (
     JsVariableDeclaration,
     JsVariableDeclarator,
     JsVarKind,
+    evaluated_expression,
     is_async_function,
     is_generator_function,
     strip_parens,
@@ -597,9 +598,9 @@ def _payload_in_front(
     """
     The assignment of an array to the payload that runs right before *expression*, or `None` where
     none does. The two make a pair, of which *expression* is the second half, or they are the two
-    statements that pair makes standing as a statement
-    (`refinery.lib.scripts.js.deobfuscation.sequences.JsSequenceStatementSplitting`), of which
-    *expression* makes up the second.
+    statements that pair makes where a statement evaluates it
+    (`refinery.lib.scripts.js.deobfuscation.sequences.statement_parts`), of which the second
+    evaluates *expression*: it stands as a statement, or it is returned or thrown.
     """
     holder = enclosing_operator(expression)
     statement = None
@@ -608,7 +609,8 @@ def _payload_in_front(
             return None
         site, store = holder, holder.expressions[0]
     elif (
-        isinstance(holder, JsExpressionStatement)
+        holder is not None
+        and evaluated_expression(holder) is not None
         and isinstance(statement := lists.preceding(holder), JsExpressionStatement)
     ):
         site, store = expression, statement.expression

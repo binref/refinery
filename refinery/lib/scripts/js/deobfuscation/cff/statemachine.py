@@ -18,6 +18,7 @@ from refinery.lib.scripts import (
     Node,
     Statement,
     _clone_node,
+    _remove_from_parent,
     _replace_in_parent,
     set_child,
     set_child_list,
@@ -4006,37 +4007,69 @@ def _own_returns(
 
 def _recover_returns(stmts: list[Statement], match: _MachineMatch) -> _RunReturns:
     """
-    Rewrite each return of the code of a run of the machine of *match* that raises the flag,
+    Remove the store that raises the flag ahead of each return of the code of a run of the machine
+    of *match* that raises it,
 
-        return didReturn = true, value;
+        didReturn = true;
+        return value;
 
-    to the return of its value, wherever in that code it stands; a function inside keeps its own
-    returns. A store under the flag's spelling where the generator binds its name for the code of
-    the switch (`_names_bound_for_the_switch`), or where something between binds it anew, stores to
-    that binding, and the return does not raise the flag.
+    wherever in that code it stands; a function inside keeps its own returns. The obfuscator joins
+    the store to the return, which the normal form writes as two statements
+    (`refinery.lib.scripts.js.deobfuscation.sequences.statement_parts`): a return raises the flag
+    where the statements ahead of it in its list are expression statements back to that store. A
+    store under the flag's spelling where the generator binds its name for the code of the switch
+    (`_names_bound_for_the_switch`), or where something between binds it anew, stores to that
+    binding, and the return does not raise the flag.
     """
     flag = match.flag
     name = flag.base if flag is not None else ''
     hidden = flag is not None and name in _names_bound_for_the_switch(match)
     plain = intercepted = False
+    raised: list[JsExpressionStatement] = []
     for stmt in stmts:
         for node, hidden_here, guarded in list(_own_returns(stmt, name, hidden)):
-            argument = node.argument
-            if (
-                hidden_here
-                or not isinstance(argument, JsSequenceExpression)
-                or len(argument.expressions) < 2
-                or not _raises_the_flag(argument.expressions[0], flag)
-            ):
+            store = None
+            if not hidden_here and (siblings := _statements_around(node, stmts)) is not None:
+                store = _flag_store_ahead(node, siblings, flag)
+            if store is None:
                 plain = True
                 continue
             intercepted = intercepted or guarded
-            value = (
-                argument.expressions[1] if len(argument.expressions) == 2
-                else JsSequenceExpression(expressions=argument.expressions[1:])
-            )
-            set_child(node, 'argument', value)
+            raised.append(store)
+    for store in raised:
+        _remove_from_parent(store)
+    stmts[:] = [statement for statement in stmts if all(statement is not store for store in raised)]
     return _RunReturns(plain, intercepted)
+
+
+def _statements_around(node: Statement, stmts: list[Statement]) -> list[Statement] | None:
+    """
+    The statement list holding *node*: the code of the run, *stmts*, or the body of the block or
+    the case it stands in; `None` where it is the whole body of another statement.
+    """
+    if any(statement is node for statement in stmts):
+        return stmts
+    if isinstance(parent := node.parent, (JsBlockStatement, JsSwitchCase)):
+        return parent.body
+    return None
+
+
+def _flag_store_ahead(
+    node: Statement,
+    siblings: list[Statement],
+    flag: _Flag | None,
+) -> JsExpressionStatement | None:
+    """
+    The statement raising the flag ahead of *node* in its list *siblings*, where every statement
+    between the two is an expression statement, or `None` where there is none.
+    """
+    index = next(k for k, statement in enumerate(siblings) if statement is node)
+    for statement in reversed(siblings[:index]):
+        if not isinstance(statement, JsExpressionStatement):
+            return None
+        if _raises_the_flag(statement.expression, flag):
+            return statement
+    return None
 
 
 def _names_bound_for_the_switch(match: _MachineMatch) -> set[str]:

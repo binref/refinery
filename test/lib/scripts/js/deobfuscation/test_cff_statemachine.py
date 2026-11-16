@@ -13,12 +13,13 @@ from test.lib.scripts.js.run import deobfuscate_within
 
 from refinery.lib.scripts import TREE_RECURSION_DEPTH
 from refinery.lib.scripts.js.deobfuscation.cff import JsStateMachineUnflattening, statemachine
-from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 from refinery.lib.tools import RecursionDepth
 
 
 class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
+
+    reads_the_normal_form = True
 
     def _assert_declined(self, source: str):
         self.assertEqual(self._run_transformers(source), self._run_transformer(source, JsStateMachineUnflattening))
@@ -111,6 +112,18 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
 
     def test_generator_cff_redirect_var_removed(self):
         result = self._run_transformer(cff_programs.REDIRECT_VAR_CFF, JsStateMachineUnflattening)
+        self.assertEqual(result, inspect.cleandoc(
+            """
+            function wrapper() {
+              y = 42;
+              return y;
+            }
+            """
+        ))
+
+    def test_generator_cff_flag_raised_in_a_statement_ahead_of_the_return(self):
+        source = cff_programs.REDIRECT_VAR_CFF.replace('return x = true, y;', 'x = true; return y;')
+        result = self._run_transformer(source, JsStateMachineUnflattening)
         self.assertEqual(result, inspect.cleandoc(
             """
             function wrapper() {
@@ -483,7 +496,8 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
                                 b = 0;
                                 break;
                               case 40:
-                                return done = true, v;
+                                done = true;
+                                return v;
                             }
                           }
                         }
@@ -1408,7 +1422,7 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
             }
             """
         )
-        ast = JsParser(source).parse()
+        ast = self._parse(source)
         JsStateMachineUnflattening().visit(ast)
         detached = [
             child for node in ast.walk() for child in node.children() if child.parent is not node
@@ -1955,7 +1969,7 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
             cff_programs.LADDER_WITH_A_LOOP_AHEAD_OF_EVERY_BLOCK_CFF,
         ):
             with self.subTest(source):
-                ast = JsParser(source).parse()
+                ast = self._parse(source)
                 JsStateMachineUnflattening().visit(ast)
                 held = [(node, child) for node in ast.walk() for child in node.children()]
                 self.assertNotIn('function*', JsSynthesizer().convert(ast))

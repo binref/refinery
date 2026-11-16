@@ -242,6 +242,13 @@ class TestJsDeobfuscator(TestUnitBase):
         ]:
             self.assertIn(fragment, test)
 
+    def test_string_array_decoder_replacing_itself_in_its_return(self):
+        data = self.download_sample('bda6d337cae45b4ca6cf068f65620c76370876fd5335cba76dbc05221f3b56e5')
+        test = data | self.load() | str
+        self.assertIn("console.log('Hello World!');", test)
+        self.assertNotIn('_0x7434(', test)
+
+
 class TestJsHostEnvironmentPin(TestUnitBase):
     """
     The `-e` switch pins the host, so a bare read of a name that host defines is resolved and the folds

@@ -615,6 +615,36 @@ class TestADispatchStandingAsAStatementIsRewritten(TestBase):
         )
 
 
+A_DISPATCH_RETURNED_OR_THROWN = {
+    a_dispatcher(
+        [ADD],
+        ['function run() { return p = [1, 2], d("k1"); }', 'console.log(run());'],
+    ): '3\n',
+    a_dispatcher(
+        [ADD],
+        ['function run() { p = [1, 2]; return d("k1"); }', 'console.log(run());'],
+    ): '3\n',
+    a_dispatcher(
+        [ADD],
+        ['function run() { throw p = [3, 4], d("k1"); }', 'try { run(); } catch (e) { console.log(e); }'],
+    ): '7\n',
+}
+
+
+class TestADispatchReturnedOrThrownIsRewritten(TestBase):
+
+    @requires_node
+    def test_each_program_still_prints(self):
+        each_program_still_prints(self, A_DISPATCH_RETURNED_OR_THROWN)
+
+    def test_the_router_is_gone_after_the_deobfuscation(self):
+        rows = A_DISPATCH_RETURNED_OR_THROWN
+        self.assertEqual(
+            {source: 'function d(' in deobfuscate_source(source, execution=ExecutionModel.module) for source in rows},
+            {source: False for source in rows},
+        )
+
+
 A_DISPATCH_THROUGH_A_COMPUTED_KEY = {
     a_dispatcher(
         dict_lines=['"f1": function() { var [a, b, c] = p; return a + b + c; }'],

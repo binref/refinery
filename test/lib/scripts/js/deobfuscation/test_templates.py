@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import itertools
 
-from test import TestBase
+from typing import Callable
 
+from test import TestBase, backlog
+
+from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.model import build_semantic_model
+from refinery.lib.scripts.js.deobfuscation import _pipeline, b91strings, lzstrings, selfchecks
+from refinery.lib.scripts.js.deobfuscation.sequences import JsSequenceStatementSplitting
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
 from refinery.lib.scripts.js.deobfuscation.templates import (
     Shuffle,
@@ -21,9 +26,21 @@ from refinery.lib.scripts.js.model import (
     JsStringLiteral,
     static_property_key,
 )
+from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.parser import JsParser
+from refinery.lib.scripts.js.synth import JsSynthesizer
 
 INDEX_IN_ALPHABET = Template('function F(s) { return ALPHABET.indexOf(s); }', frozenset({'ALPHABET'}))
+
+EVERY_TEMPLATE: dict[str, Template] = {
+    **{F'LZString decoder {index}': template for index, template in enumerate(lzstrings._TEMPLATES)},
+    **{F'base91 decoder {index}': template for index, template in enumerate(b91strings._DECODER_TEMPLATES)},
+    'base91 accessor with decoys': b91strings._DECOYED_ACCESSOR,
+    'self check hash': selfchecks._HASH_TEMPLATE,
+    'self check text hash': selfchecks._TEXT_HASH_TEMPLATE,
+    'self check text': selfchecks._TEXT_TEMPLATE,
+    'self check polyfill': selfchecks._POLYFILL_TEMPLATE,
+}
 
 
 def _matches(script: JsScript, template: Template, nodes: dict[int, str] | None = None) -> bool:
@@ -199,3 +216,34 @@ class TestTemplatesWithShuffledStatements(TestBase):
         ):
             with self.subTest(template=template, source=source):
                 self.assertEqual(_matches(JsParser(source).parse(), Template(template)), matched)
+
+
+def _rewritten(template: Template, rewrite: Callable[[JsScript], None]) -> Template:
+    ast = JsParser(template.text).parse()
+    rewrite(ast)
+    return template._replace(text=JsSynthesizer().convert(ast))
+
+
+def _split(ast: JsScript) -> None:
+    JsSequenceStatementSplitting().visit(ast)
+
+
+def _normalized(ast: JsScript) -> None:
+    options = DeobfuscationOptions()
+    _pipeline._groups['normalize'].run(ast, models=ModelCache(ast, options), options=options)
+
+
+class TestEveryTemplateHasTheNormalFormItsTextIsRewrittenTo(TestBase):
+
+    def test_every_template_has_the_normal_form_of_its_text_once_its_statements_are_split(self):
+        self.assertEqual(
+            {label: template_form(_rewritten(template, _split)) for label, template in EVERY_TEMPLATE.items()},
+            {label: template_form(template) for label, template in EVERY_TEMPLATE.items()},
+        )
+
+    @backlog
+    def test_every_template_has_the_normal_form_of_its_text_once_the_normalize_group_ran(self):
+        self.assertEqual(
+            {label: template_form(_rewritten(template, _normalized)) for label, template in EVERY_TEMPLATE.items()},
+            {label: template_form(template) for label, template in EVERY_TEMPLATE.items()},
+        )

@@ -879,6 +879,19 @@ def strip_parens(node: Node | None) -> Node | None:
     return node
 
 
+def evaluated_expression(statement: Node) -> Expression | None:
+    """
+    The one expression *statement* evaluates and then completes with: the expression of an
+    expression statement, or the argument of a `return` or a `throw`. Any other statement, and a
+    `return` without an argument, gives `None`.
+    """
+    if isinstance(statement, JsExpressionStatement):
+        return statement.expression
+    if isinstance(statement, (JsReturnStatement, JsThrowStatement)):
+        return statement.argument
+    return None
+
+
 def _stands_in_a_with_body(node: Node) -> bool:
     """
     Whether *node* lies in the body of a `with` statement at any depth, function boundaries

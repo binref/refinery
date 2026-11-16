@@ -728,7 +728,7 @@ class TestGeneratorUnflatteningHoldsTheModelsForARun(TestBase):
     def _machines(
         cls,
         count: int,
-        state: str = 'scope.v = INDEX; return done = true, scope.v;',
+        state: str = 'scope.v = INDEX; done = true; return scope.v;',
         scope: str = '{}',
     ) -> str:
         return '\n'.join(
@@ -740,7 +740,7 @@ class TestGeneratorUnflatteningHoldsTheModelsForARun(TestBase):
     def _keeping_the_global_object_in_a_namespace(cls, count: int) -> str:
         return cls._machines(
             count,
-            'scope.NS.g = globalThis; return done = true, scope.NS.g === globalThis;',
+            'scope.NS.g = globalThis; done = true; return scope.NS.g === globalThis;',
             '{NS: {}}',
         )
 
@@ -769,7 +769,7 @@ class TestGeneratorUnflatteningHoldsTheModelsForARun(TestBase):
 
     @a_property_of_the_pin_itself
     def test_a_slot_holding_a_property_of_the_global_object_needs_no_new_models(self):
-        state = 'scope.d = window.document; return done = true, scope.d.title;'
+        state = 'scope.d = window.document; done = true; return scope.d.title;'
         self.assertEqual(
             self._held(self._machines(2, state))[0],
             self._held(self._machines(16, state))[0],

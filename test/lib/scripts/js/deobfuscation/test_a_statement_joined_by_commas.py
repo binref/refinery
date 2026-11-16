@@ -137,6 +137,74 @@ STATEMENTS_JOINED_BY_COMMAS: dict[str, Program] = {
         prints('number number'),
         Reading.COMMONJS,
     ),
+    'a return in the body of a function': Program(
+        a_program("""
+            function f(log) { return log.push(1), log.push(2), log.join(); }
+            console.log(f([]));
+            """),
+        prints('1,2'),
+        Reading.COMMONJS,
+    ),
+    'a throw in the body of a function': Program(
+        a_program("""
+            function f(log) { throw log.push(1), new Error(log.join()); }
+            try { f([]); } catch (e) { console.log(e.message); }
+            """),
+        prints('1'),
+        Reading.COMMONJS,
+    ),
+    'a return and a throw as the bodies of a branch': Program(
+        a_program("""
+            function f(log, c) { if (c) return log.push(1), log.join(); else throw log.push(2), log.join(); }
+            try { console.log(f([], true)); f([], false); } catch (e) { console.log(e); }
+            """),
+        prints('1', '2'),
+        Reading.COMMONJS,
+    ),
+    'a return as the body of a label': Program(
+        a_program("""
+            function f(log) { L: return log.push(1), log.join(); }
+            console.log(f([]));
+            """),
+        prints('1'),
+        Reading.COMMONJS,
+    ),
+    'a return in a case': Program(
+        a_program("""
+            function f(log, k) { switch (k) { case 1: return log.push(1), log.join(); } return 'none'; }
+            console.log(f([], 1), f([], 2));
+            """),
+        prints('1 none'),
+        Reading.COMMONJS,
+    ),
+    'a return with a part that throws in a try with a finally': Program(
+        a_program("""
+            function f(log) {
+              try { return log.push(1), null.x, log.push(2); } catch (e) { log.push(e.name); } finally { log.push('f'); }
+              return log.join();
+            }
+            console.log(f([]));
+            """),
+        prints('1,TypeError,f'),
+        Reading.COMMONJS,
+    ),
+    'a return of a yield and a value': Program(
+        a_program("""
+            function* g() { return yield 1, 2; }
+            var it = g();
+            console.log(it.next().value, it.next().value);
+            """),
+        prints('1 2'),
+        Reading.COMMONJS,
+    ),
+    'the text use strict written first in a return': Program(
+        a_program("""
+            function f() { return 'use strict', u = 1, typeof u; }
+            console.log(f(), typeof u);
+            """),
+        prints('number number'),
+        Reading.COMMONJS,
+    ),
 }
 
 
@@ -228,26 +296,110 @@ class TestAStatementJoinedByCommasIsWrittenAsOneStatementPerPart(TestBase):
             ),
         )
 
+    def test_the_parts_of_a_return_take_its_place_and_the_last_is_returned(self):
+        self.assertEqual(
+            split('function f() { return a(), b(), c(); }'),
+            inspect.cleandoc(
+                """
+                function f() {
+                  a();
+                  b();
+                  return c();
+                }
+                """
+            ),
+        )
+
+    def test_the_parts_of_a_throw_take_its_place_and_the_last_is_thrown(self):
+        self.assertEqual(
+            split('function f() { throw a(), b(); }'),
+            inspect.cleandoc(
+                """
+                function f() {
+                  a();
+                  throw b();
+                }
+                """
+            ),
+        )
+
+    def test_a_sequence_in_parentheses_among_the_parts_of_a_return_is_split_with_them(self):
+        self.assertEqual(
+            split('function f() { return ((a(), b()), (c(), d())); }'),
+            inspect.cleandoc(
+                """
+                function f() {
+                  a();
+                  b();
+                  c();
+                  return d();
+                }
+                """
+            ),
+        )
+
+    def test_the_parts_of_a_return_in_the_body_of_a_branch_make_a_block(self):
+        self.assertEqual(
+            split('function f() { if (x) return a(), b(); }'),
+            inspect.cleandoc(
+                """
+                function f() {
+                  if (x) {
+                    a();
+                    return b();
+                  }
+                }
+                """
+            ),
+        )
+
+    def test_the_comments_stay_before_the_first_part_of_a_return_and_after_the_return(self):
+        self.assertEqual(
+            split(inspect.cleandoc("""
+                function f() {
+                  /* before */
+                  return a(), b(); // after
+                }
+            """)),
+            inspect.cleandoc(
+                """
+                function f() {
+                  /* before */
+                  a();
+                  return b();
+                  // after
+                }
+                """
+            ),
+        )
+
 
 class TestDeadStoresJoinedByCommasGoAsSeparateOnesDo(TestBase):
 
+    READS_KEPT = inspect.cleandoc(
+        """
+        function f(p, q) {
+          p.x;
+          q.y;
+          return p.z;
+        }
+        console.log(f(o1, o2), f(o3, o4));
+        """
+    )
+
+    @staticmethod
+    def _deobfuscated(body: str) -> str:
+        return deobfuscate_source(
+            F'function f(p, q) {{ var a, b; {body} }} console.log(f(o1, o2), f(o3, o4));',
+            execution=ExecutionModel.commonjs,
+        )
+
     def test_dead_stores_in_one_comma_sequence_are_removed_as_separate_ones_are(self):
-        def deobfuscated(stores: str) -> str:
-            return deobfuscate_source(
-                F'function f(p, q) {{ var a, b; {stores} return p.z; }} console.log(f(o1, o2), f(o3, o4));',
-                execution=ExecutionModel.commonjs,
-            )
-        reads_kept = inspect.cleandoc(
-            """
-            function f(p, q) {
-              p.x;
-              q.y;
-              return p.z;
-            }
-            console.log(f(o1, o2), f(o3, o4));
-            """
-        )
-        self.assertEqual(
-            (deobfuscated('a = p.x, b = q.y;'), deobfuscated('a = p.x; b = q.y;')),
-            (reads_kept, reads_kept),
-        )
+        joined = self._deobfuscated('a = p.x, b = q.y; return p.z;')
+        separate = self._deobfuscated('a = p.x; b = q.y; return p.z;')
+        self.assertEqual((joined, separate), (self.READS_KEPT, self.READS_KEPT))
+
+    def test_dead_stores_joined_to_a_return_are_removed_as_separate_ones_are(self):
+        joined = self._deobfuscated('return a = p.x, b = q.y, p.z;')
+        separate = self._deobfuscated('a = p.x; b = q.y; return p.z;')
+        self.assertEqual((joined, separate), (self.READS_KEPT, self.READS_KEPT))

@@ -12,12 +12,27 @@ from refinery.lib.scripts.js.deobfuscation.constants import JsConstantInlining
 from refinery.lib.scripts.js.deobfuscation.deadcode import JsDeadCodeElimination
 from refinery.lib.scripts.js.deobfuscation.evaluator import JsFunctionEvaluator
 from refinery.lib.scripts.js.deobfuscation.objectfold import JsObjectFold
+from refinery.lib.scripts.js.deobfuscation.sequences import JsSequenceStatementSplitting
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
+from refinery.lib.scripts.js.model import JsScript
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 
 
+def parsed_in_normal_form(source: str) -> JsScript:
+    ast = JsParser(source).parse()
+    JsSequenceStatementSplitting().visit(ast)
+    return ast
+
+
 class TestJsDeobfuscator(TestBase):
+
+    reads_the_normal_form = False
+
+    def _parse(self, source: str) -> JsScript:
+        if self.reads_the_normal_form:
+            return parsed_in_normal_form(source)
+        return JsParser(source).parse()
 
     def _deobfuscate(self, source: str, **options: Any) -> str:
         return deobfuscate_source(source, **options)
@@ -30,14 +45,14 @@ class TestJsDeobfuscator(TestBase):
         return JsSynthesizer().convert(ast)
 
     def _run_transformer(self, source: str, t: type[Transformer], options: object | None = None):
-        ast = JsParser(source).parse()
+        ast = self._parse(source)
         instance = t()
         instance.options = options
         instance.visit(ast)
         return JsSynthesizer().convert(ast)
 
     def _run_transformers(self, source: str, *transformers: type[Transformer]):
-        ast = JsParser(source).parse()
+        ast = self._parse(source)
         for t in transformers:
             t().visit(ast)
         return JsSynthesizer().convert(ast)

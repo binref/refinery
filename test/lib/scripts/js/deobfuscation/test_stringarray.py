@@ -575,6 +575,10 @@ _A_HAND_WRITTEN_STRING_ARRAY = a_program("""
     function ACC(i, k) { i = i - 0; var a = A(); var r = a[i]; return r; }
 """)
 
+_AN_ARRAY_OF_THREE_STRINGS = a_program("""
+    function A() { var s = ['hello', 'world', 'foo']; A = function () { return s; }; return A(); }
+""")
+
 
 class TestStringArrayShapesNoObfuscationEmits(TestBase):
 
@@ -617,5 +621,83 @@ class TestStringArrayShapesNoObfuscationEmits(TestBase):
                 main();
                 """
             ): 'evil\n',
+        }
+        each_program_still_prints(self, rows)
+
+    @wontfix('the obfuscation writes the decoder from its template, which returns the element it reads')
+    def test_a_decoder_that_changes_the_element_it_reads(self):
+        rows = {
+            _AN_ARRAY_OF_THREE_STRINGS + a_program(
+                """
+                function D(i, k) {
+                  var a = A();
+                  return D = function (i, k) { i = i - 476; var v = a[i]; return v.toUpperCase(); }, D(i, k);
+                }
+                console.log(D(476) + ' ' + D(477), D(478));
+                """
+            ): 'HELLO WORLD FOO\n',
+            _AN_ARRAY_OF_THREE_STRINGS + a_program(
+                """
+                function D(i, k) {
+                  var a = A();
+                  D = function (i, k) { i = i - 476; var v = a[i]; return v.toUpperCase(); };
+                  return D(i, k);
+                }
+                console.log(D(476) + ' ' + D(477), D(478));
+                """
+            ): 'HELLO WORLD FOO\n',
+        }
+        each_program_still_prints(self, rows)
+
+    @wontfix('the obfuscation writes the decoder from its template, which counts no calls')
+    def test_a_decoder_that_counts_its_first_call(self):
+        rows = {
+            _AN_ARRAY_OF_THREE_STRINGS + a_program(
+                """
+                var calls = 0;
+                function D(i, k) {
+                  var a = A();
+                  return calls++, D = function (i, k) { i = i - 476; var v = a[i]; return v; }, D(i, k);
+                }
+                console.log(D(476) + ' ' + D(477), D(478), calls);
+                """
+            ): 'hello world foo 1\n',
+            _AN_ARRAY_OF_THREE_STRINGS + a_program(
+                """
+                var calls = 0;
+                function D(i, k) {
+                  var a = A();
+                  calls++;
+                  D = function (i, k) { i = i - 476; var v = a[i]; return v; };
+                  return D(i, k);
+                }
+                console.log(D(476) + ' ' + D(477), D(478), calls);
+                """
+            ): 'hello world foo 1\n',
+        }
+        each_program_still_prints(self, rows)
+
+    @wontfix('the obfuscation writes the decoder from its template, which prints nothing')
+    def test_a_decoder_that_prints_what_it_reads(self):
+        rows = {
+            _AN_ARRAY_OF_THREE_STRINGS + a_program(
+                """
+                function D(i, k) {
+                  var a = A();
+                  return D = function (i, k) { i = i - 476; var v = a[i]; console.log('read', i); return v; }, D(i, k);
+                }
+                console.log(D(476) + ' ' + D(477));
+                """
+            ): 'read 0\nread 1\nhello world\n',
+            _AN_ARRAY_OF_THREE_STRINGS + a_program(
+                """
+                function D(i, k) {
+                  var a = A();
+                  D = function (i, k) { i = i - 476; var v = a[i]; console.log('read', i); return v; };
+                  return D(i, k);
+                }
+                console.log(D(476) + ' ' + D(477));
+                """
+            ): 'read 0\nread 1\nhello world\n',
         }
         each_program_still_prints(self, rows)

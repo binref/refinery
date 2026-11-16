@@ -8,6 +8,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, opportunity
+from test.lib.scripts.js.deobfuscation import parsed_in_normal_form
 from test.lib.scripts.js.differential import (
     Program,
     Reading,
@@ -16,20 +17,22 @@ from test.lib.scripts.js.differential import (
     prints,
 )
 from test.lib.scripts.js.node.oracle import requires_node
-from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import deobfuscate_for_node
 from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.cff import JsStateMachineUnflattening
-from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 
 
 def recovered(source: str) -> str:
-    ast = JsParser(source).parse()
+    ast = parsed_in_normal_form(source)
     JsStateMachineUnflattening().visit(ast)
     return JsSynthesizer().convert(ast)
+
+
+def in_normal_form(source: str) -> str:
+    return JsSynthesizer().convert(parsed_in_normal_form(source))
 
 
 NESTED: dict[str, Program] = {
@@ -905,7 +908,7 @@ class TestANestedMachineIsTakenApartOnlyWhereItsScaffoldingIsPrivate(TestBase):
         for label in NESTED_KEPT:
             with self.subTest(label=label):
                 source = NESTED[label].text
-                self.assertEqual(recovered(source), printed(source))
+                self.assertEqual(recovered(source), in_normal_form(source))
 
 
 HANDED_ON: dict[str, Program] = {
@@ -1389,7 +1392,7 @@ class TestAHandedOnScopeObjectIsSharedOnlyWhereItsStoresComeFirst(TestBase):
         for label in HANDED_ON_KEPT:
             with self.subTest(label=label):
                 source = HANDED_ON[label].text
-                self.assertEqual(recovered(source), printed(source))
+                self.assertEqual(recovered(source), in_normal_form(source))
 
 
 FLATTENED_TWICE = inspect.cleandoc(

@@ -18,7 +18,6 @@ from test.lib.scripts.js.text import a_program
 from refinery.lib.scripts.js.deobfuscation.cff import JsStateMachineUnflattening
 from refinery.lib.scripts.js.deobfuscation.evaluator import JsFunctionEvaluator
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
-from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 
 PRELUDE = inspect.cleandoc(
@@ -174,6 +173,10 @@ def greeted(arguments: str, before: str = '') -> str:
 
 
 A_FUNCTION_WHOSE_BODY_IS_A_MACHINE = graded()
+
+A_MACHINE_RAISING_ITS_FLAG_IN_A_STATEMENT_AHEAD_OF_THE_RETURN = graded().replace(
+    'return ret = true,', 'ret = true; return'
+)
 
 THE_MACHINE_OF_THE_PROGRAM = PRELUDE + '\n' + inspect.cleandoc(
     """
@@ -827,6 +830,7 @@ GRADE_RECOVERED_STATEMENTS = GRADE_RECOVERED.replace('A["label"]', 'A.label').pa
 
 RECOVERED = {
     A_FUNCTION_WHOSE_BODY_IS_A_MACHINE: GRADE_RECOVERED,
+    A_MACHINE_RAISING_ITS_FLAG_IN_A_STATEMENT_AHEAD_OF_THE_RETURN: GRADE_RECOVERED,
     THE_MACHINE_OF_THE_PROGRAM: inspect.cleandoc(
         """
         var A = {};
@@ -981,6 +985,8 @@ DECIDED_BY_THE_FILE = {
 
 class TestArrayMachines(TestJsDeobfuscator):
 
+    reads_the_normal_form = True
+
     def _recovered(self, source: str) -> str:
         return self._run_transformers(source, JsFunctionEvaluator, JsStateMachineUnflattening)
 
@@ -1068,7 +1074,7 @@ class TestArrayMachines(TestJsDeobfuscator):
         )
 
     def test_a_default_that_runs_code_stays_in_the_argument_store_where_eval_is_trusted(self):
-        ast = JsParser(A_DEFAULT_THAT_RUNS_CODE_READING_AN_ELEMENT).parse()
+        ast = self._parse(A_DEFAULT_THAT_RUNS_CODE_READING_AN_ELEMENT)
         for transformer in (JsFunctionEvaluator, JsStateMachineUnflattening):
             instance = transformer()
             instance.options = DeobfuscationOptions(trust_eval=True)
