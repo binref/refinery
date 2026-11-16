@@ -3,11 +3,11 @@ SECURITY: Node runs every program here. Each is written by hand; never add one t
 """
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import deobfuscate_source, host_behavior, node_executable
-from test.lib.scripts.js.ledger import Program, Reading, a_program, folded, prints
+from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.node.oracle import host_behavior, requires_node
+from test.lib.scripts.js.run import deobfuscate_source, folded
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 
@@ -62,7 +62,7 @@ A_LOAD_HANDLER_A_WINDOW_CALLS: dict[str, Program] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestALoadHandlerTheWindowCallsIsKept(TestBase):
 
     def test_a_window_prints_what_each_row_pins(self):
@@ -106,7 +106,7 @@ A_LOAD_HANDLER_LOCAL_TO_A_FUNCTION_BODY: dict[str, Program] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestALoadHandlerLocalToAFunctionBodyIsNotSplicedOntoTheWindow(TestBase):
 
     def test_a_window_prints_what_each_row_pins(self):
@@ -120,7 +120,7 @@ class TestALoadHandlerLocalToAFunctionBodyIsNotSplicedOntoTheWindow(TestBase):
                 self.assertEqual(row.read(), row.required())
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionTheAnalystDeclaredIsKeptWhereStoredOnTheGlobalObject(TestBase):
 
     def test_the_host_still_calls_it_after_the_deobfuscation(self):

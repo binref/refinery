@@ -3,7 +3,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase
-from test.lib.scripts.js.ledger import dropped_source_characters
+from test.lib.scripts.js.printing import dropped_source_characters
 
 from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,

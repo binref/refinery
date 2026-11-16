@@ -6,11 +6,12 @@ never be run.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import deobfuscate_source, node_executable
-from test.lib.scripts.js.ledger import Program, Reading, a_program, prints
+from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.cff import JsStateMachineUnflattening
@@ -881,7 +882,7 @@ NESTED_KEPT = [
 ]
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANestedMachineBehavesAsItDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
@@ -1359,7 +1360,7 @@ HANDED_ON_KEPT = [
 ]
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAHandedOnScopeObjectBehavesAsItDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
@@ -2073,7 +2074,6 @@ FLATTENED_TWICE_DEOBFUSCATED = inspect.cleandoc(
     """
 )
 
-
 FLATTENED_TWICE_AGAIN = inspect.cleandoc(
     """
     function* L9Hmk_(vwSDGEv, UOhdtOb, y4WZFZE, rknTMf, I2jooF = {
@@ -2783,7 +2783,6 @@ FLATTENED_TWICE_AGAIN_DEOBFUSCATED = inspect.cleandoc(
     console.log('6!', 'none!');
     """
 )
-
 
 FLATTENED_INTO_ONE_ARRAY_DEOBFUSCATED = inspect.cleandoc(
     """

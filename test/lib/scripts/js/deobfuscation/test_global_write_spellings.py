@@ -6,7 +6,7 @@ import unittest
 from typing import NamedTuple
 
 from test import opportunity
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
+from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 from refinery.units.scripting.djs import djs
 
@@ -226,14 +226,14 @@ _AN_INSTALL_ON_THE_GLOBAL_OBJECT: dict[str, _Row] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWriteThroughAnAliasOfTheGlobalObject(unittest.TestCase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _A_WRITE_THROUGH_AN_ALIAS_OF_THE_GLOBAL_OBJECT)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWriteTheReceiverSupplies(unittest.TestCase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
@@ -255,21 +255,21 @@ class TestAWriteTheReceiverSupplies(unittest.TestCase):
         _assert_writes(self, _A_WRITE_ANOTHER_RECEIVER_TAKES)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheObjectHandedToACall(unittest.TestCase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _THE_OBJECT_HANDED_TO_A_CALL)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestADestructuredIntrinsic(unittest.TestCase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _A_DESTRUCTURED_INTRINSIC)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnInstallOnTheGlobalObject(unittest.TestCase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):

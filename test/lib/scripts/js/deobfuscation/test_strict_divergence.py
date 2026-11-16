@@ -1,15 +1,12 @@
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase
+from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.analysis.model import build_semantic_model
 from refinery.lib.scripts.js.strict import collect_strict_violations
 from refinery.lib.scripts.js.deobfuscation.strict_divergence import diverges_under_strict
-
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
 
 
 class TestStrictDivergence(TestBase):
@@ -95,7 +92,7 @@ class TestStrictDivergence(TestBase):
                 self.assertFalse(self._diverges(source))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestStrictDivergenceDifferential(TestBase):
 
     CORPUS = [

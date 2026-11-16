@@ -2,20 +2,12 @@ from __future__ import annotations
 
 import inspect
 import json
-import unittest
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import (
-    behavior,
-    deobfuscate_source,
-    module_graph_behavior,
-    node_executable,
-)
-from test.lib.scripts.js.ledger import (
-    a_program,
-    before_and_after,
-    each_program_still_prints,
-)
+from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.node.oracle import behavior, module_graph_behavior, requires_node
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.options import ExecutionModel
 
@@ -481,7 +473,7 @@ def run_by_a_host_that_fires(
         """))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAMethodCalledThroughItsObject(TestBase):
 
     def test_a_call_before_the_constant_still_throws(self):
@@ -527,7 +519,7 @@ class TestAMethodCalledAfterTheConstantReadsItFolded(TestBase):
 
 class TestAFunctionCalledFromOutsideTheFile(TestBase):
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_host_firing_an_entrypoint_before_the_constant_still_throws(self):
         source = a_program("""
             function OnEvent() { console.log(K[0]); }
@@ -543,7 +535,7 @@ class TestAFunctionCalledFromOutsideTheFile(TestBase):
             (('', 'ReferenceError'), ('', 'ReferenceError')),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_host_firing_a_method_of_an_entrypoint_object_before_the_constant_still_throws(self):
         source = a_program("""
             var handlers = {};
@@ -560,7 +552,7 @@ class TestAFunctionCalledFromOutsideTheFile(TestBase):
             (('', 'ReferenceError'), ('', 'ReferenceError')),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_an_importer_calling_an_export_after_a_body_that_skipped_the_constant_reads_it_unset(self):
         rows = AN_EXPORT_AN_IMPORTER_CALLS_AFTER_A_BODY_THAT_SKIPPED_THE_CONSTANT
         results = {}
@@ -584,7 +576,7 @@ class TestAFunctionCalledFromOutsideTheFile(TestBase):
         output = deobfuscate_source(source, execution=ExecutionModel.module, entrypoints=('OnEvent',))
         self.assertNotIn('K[0]', output)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_an_importer_calling_an_export_before_the_constant_still_throws(self):
         """
         A function declaration is initialized when its module is linked. The importer runs first,
@@ -604,7 +596,7 @@ class TestAFunctionCalledFromOutsideTheFile(TestBase):
             {exporter: (('', 'ReferenceError'), ('', 'ReferenceError')) for exporter in rows},
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_an_export_of_a_module_that_imports_nothing_reads_the_constant_folded(self):
         exporter = a_program("""
             export function f() { return x[0]; }

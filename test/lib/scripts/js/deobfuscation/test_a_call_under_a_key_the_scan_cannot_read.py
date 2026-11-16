@@ -7,11 +7,10 @@ from `samples` may ever be handed to the engine.
 """
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
-from test.lib.scripts.js.ledger import a_program, before_and_after, each_program_still_prints
+from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.text import a_program
 
 from refinery.units.scripting.djs import djs
 
@@ -109,20 +108,20 @@ class TestAWriteUnderAKeyTheScanCannotReadIsSeen(TestBase):
                 with self.subTest(source=source, strict=strict, environment=environment):
                     self.assertIn(read, _deobfuscated(source, strict, environment))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_what_each_row_records(self):
         for source, (prints, _) in _A_WRITE_UNDER_A_KEY_NOT_READ.items():
             with self.subTest(source=source):
                 self.assertEqual(behavior(source), (prints, None))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_deobfuscation_prints_what_the_program_prints(self):
         for source, (prints, _) in _A_WRITE_UNDER_A_KEY_NOT_READ.items():
             for strict, environment in _EVERY_MODE:
                 with self.subTest(source=source, strict=strict, environment=environment):
                     self.assertEqual(behavior(_deobfuscated(source, strict, environment)), (prints, None))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_key_another_object_reads_after_a_copy_installed_it_is_found(self):
         rows = _A_KEY_ANOTHER_OBJECT_READS_AFTER_A_COPY_INSTALLED_IT
         self.assertEqual(
@@ -139,13 +138,13 @@ class TestACallThatInstallsNothingBlocksNoFold(TestBase):
                 with self.subTest(source=source, strict=strict, environment=environment):
                     self.assertTrue(_deobfuscated(source, strict, environment).endswith(folded))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_what_each_row_records(self):
         for source, (prints, _) in _A_CALL_THAT_INSTALLS_NOTHING.items():
             with self.subTest(source=source):
                 self.assertEqual(behavior(source), (prints, None))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_deobfuscation_prints_what_the_program_prints(self):
         for source, (prints, _) in _A_CALL_THAT_INSTALLS_NOTHING.items():
             for strict, environment in _EVERY_MODE:

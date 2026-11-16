@@ -8,19 +8,18 @@ from `samples` may ever be handed to the engine.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import node_executable
 from test.lib.scripts.js.ledger import (
     a_walk_of,
     an_accessor_at,
     before_and_after,
     each_program_still_prints,
     evaluated_in_a_body,
-    folded,
     returned_from_a_body,
 )
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import folded
 
 
 A_READ_OF_AN_INDEX_THE_RECEIVER_DOES_NOT_HOLD = {
@@ -131,7 +130,7 @@ A_SEARCH_FOR_UNDEFINED_IN_A_SLOT_GROWTH_PASSED_OVER = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnIndexTheReceiverDoesNotHoldIsTheChainsToAnswer(TestBase):
 
     def test_a_read_of_an_index_past_the_end_finds_what_the_chain_holds(self):
@@ -149,7 +148,7 @@ class TestAnIndexTheReceiverDoesNotHoldIsTheChainsToAnswer(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnUnansweredMembershipTestIsNotAYes(TestBase):
 
     def test_a_key_nobody_installed_is_in_nothing(self):
@@ -181,7 +180,7 @@ class TestAnUnansweredMembershipTestIsNotAYes(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnElisionWritesNoSlot(TestBase):
 
     def test_a_read_of_a_slot_an_elision_left_empty_finds_what_the_chain_holds(self):
@@ -199,7 +198,7 @@ class TestAnElisionWritesNoSlot(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWalkOfAnArrayVisitsOnlyThePositionsItHolds(TestBase):
 
     def test_a_position_no_element_was_written_in_is_visited_by_no_walk(self):
@@ -210,7 +209,7 @@ class TestAWalkOfAnArrayVisitsOnlyThePositionsItHolds(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestGrowingAnArrayWritesNoElement(TestBase):
 
     def test_a_position_growth_passed_over_is_in_no_array(self):
@@ -228,7 +227,7 @@ class TestGrowingAnArrayWritesNoElement(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAKeyAnObjectLiteralLacksIsTheChainsToAnswer(TestBase):
 
     def test_a_read_of_a_key_the_literal_lacks_finds_what_the_chain_holds(self):
@@ -243,7 +242,6 @@ A_READ_OF_AN_ABSENT_KEY_BEHIND_AN_UNRESOLVABLE_EVAL = evaluated_in_a_body(
     '{a: 1}', 'v.zz', 'eval(payload);'
 )
 
-
 A_READ_OF_AN_ABSENT_KEY_WITH_NOTHING_BEFORE_IT = evaluated_in_a_body('{a: 1}', 'v.zz')
 
 
@@ -252,12 +250,10 @@ A_MEMBERSHIP_TEST_FOR_AN_INHERITED_KEY_BEHIND_AN_UNRESOLVABLE_EVAL = (
     "eval(payload); var o = {}; console.log('toString' in o);",
 )
 
-
 A_MEMBERSHIP_TEST_FOR_AN_INHERITED_KEY_WITH_NOTHING_BEFORE_IT = (
     evaluated_in_a_body('{a: 1}', "'toString' in v"),
     "var o = {}; console.log('toString' in o);",
 )
-
 
 A_WALK_BEHIND_AN_UNRESOLVABLE_EVAL = a_walk_of('{a: 1, b: 2}', 'eval(payload);')
 
@@ -267,7 +263,6 @@ A_WALK_WITH_NOTHING_BEFORE_IT = a_walk_of('{a: 1, b: 2}')
 A_READ_OF_AN_ABSENT_KEY_BEHIND_AN_ORDINARY_UNRESOLVED_CALL = evaluated_in_a_body(
     '{a: 1}', 'v.zz', 'sink(payload);'
 )
-
 
 class TestAnUnresolvableEvalCostsTheReadsItCouldHaveAnswered(TestBase):
 
@@ -376,7 +371,7 @@ A_MEMBERSHIP_TEST_FOR_A_KEY_THE_PROGRAM_DELETED = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAKeyTheProgramDeletedIsInNothing(TestBase):
 
     def test_a_key_the_program_deleted_is_in_nothing(self):
@@ -404,7 +399,7 @@ A_NAMESPACE_KEY_THE_CHAIN_ANSWERS = {
 A_NAMESPACE_KEY_WRITTEN_BEFORE_IT_IS_READ = 'Object.prototype.z = 9; var o = {}; o.z = 1; console.log(o.z);'
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANamespaceKeyTheChainAnswersIsNotAVariable(TestBase):
 
     def test_a_key_the_chain_answers_is_not_flattened(self):
@@ -467,7 +462,7 @@ A_MEMBERSHIP_TEST_THE_CHAIN_STILL_ANSWERS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestATopLevelKeyTheProgramDeletedIsInNothing(TestBase):
 
     def test_a_key_the_program_deleted_is_in_nothing(self):
@@ -529,7 +524,7 @@ A_FOR_IN_WALK_THE_CHAIN_STILL_ANSWERS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAForInWalkReachesTheNamesTheChainWasGiven(TestBase):
 
     def test_a_name_written_onto_the_chain_is_walked(self):
@@ -570,7 +565,7 @@ A_PROTOTYPE_SPELLING_THAT_NAMES_A_DIFFERENT_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPrototypeWrittenWithoutNamingItsOwnerIsStillWritten(TestBase):
 
     def test_a_prototype_written_through_a_literal_answers_the_read(self):

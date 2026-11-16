@@ -1,19 +1,19 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import deobfuscate_source, node_executable
 from test.lib.scripts.js.ledger import (
     FileProgram,
     Reading,
-    a_program,
     each_reading_still_prints,
     node_prints_what_each_row_pins,
-    printed,
     prints,
 )
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.printing import printed
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.options import ExecutionModel
@@ -103,7 +103,7 @@ A_NAME_AT_THE_TOP_OF_A_FILE_WITH_A_SURFACE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANameAtTheTopOfAFileWithASurfaceStillPrintsWhatItPrints(TestBase):
 
     def testnode_prints_what_each_row_pins(self):

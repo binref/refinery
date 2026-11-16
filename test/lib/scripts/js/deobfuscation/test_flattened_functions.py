@@ -12,10 +12,8 @@ compared as text, never run.
 from __future__ import annotations
 
 import inspect
-import unittest
 
-from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import deobfuscate_source, node_executable
+from test import TestBase, opportunity, wontfix
 from test.lib.scripts.js.deobfuscation.test_selfchecks import (
     DOUBLE,
     DOUBLE_42,
@@ -27,11 +25,12 @@ from test.lib.scripts.js.ledger import (
     Program,
     Reading,
     Unpinned,
-    a_program,
     node_prints_what_each_program_pins,
     prints,
-    wontfix,
 )
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.flatfunctions import JsFunctionUnflattening
@@ -2551,7 +2550,6 @@ OBJECT_FIRST_DEOBFUSCATED_LESS_SIMPLIFIED = inspect.cleandoc(
     """
 )
 
-
 class TestTheFilesTheObfuscationWrote(TestBase):
 
     def test_the_file_passing_the_arguments_first_reads_as_pinned_or_less_simplified(self):
@@ -2575,7 +2573,7 @@ class TestTheFilesTheObfuscationWrote(TestBase):
         self.assertEqual(deobfuscated(OBJECT_FIRST), OBJECT_FIRST_DEOBFUSCATED)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFlattenedFunctionBehavesAsItDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
@@ -2795,7 +2793,7 @@ STORED_DEOBFUSCATED: dict[str, str] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionAStoreHoldsBehavesAsItDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
@@ -3344,7 +3342,7 @@ FORWARDED_PUT_BACK: dict[str, str] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAForwardedFunctionBehavesAsItDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
@@ -3443,14 +3441,13 @@ A_FORWARDER_KEEPING_THE_HASH_CALL_OF_ITS_GUARD = guarded(
     LOOP_DATED_NEW_HELPERS,
 )
 
-
 class TestAForwarderKeepingTheHashCallOfItsGuard(TestBase):
 
     @opportunity
     def test_the_forwarder_takes_the_body_back(self):
         self.assertNotIn('double(...arguments)', deobfuscated(A_FORWARDER_KEEPING_THE_HASH_CALL_OF_ITS_GUARD))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         row = Program(A_FORWARDER_KEEPING_THE_HASH_CALL_OF_ITS_GUARD, prints('42 8'), Reading.COMMONJS, HostEnvironment.node)
         self.assertEqual(row.read(), row.required())
@@ -3520,7 +3517,7 @@ A_SHAPE_MADE_UP_FOR_THE_DEFECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAShapeMadeUpForTheDefect(TestBase):
 
     def test_node_prints_what_each_row_pins(self):

@@ -1,16 +1,11 @@
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import (
-    behavior,
-    deobfuscate_source,
-    node_executable,
-)
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.run import deobfuscate_source
 
 
-@unittest.skipUnless(node_executable() is not None, 'node.js is required')
+@requires_node
 class TestLiteralReceiverWriteTargets(TestBase):
 
     def _preserves(self, source: str):

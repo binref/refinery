@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import functools
 import inspect
-import unittest
 
 from test import (
     TestBase,
@@ -17,9 +16,8 @@ from test import (
     processor_time_ratio,
     todo,
 )
-from test.lib.scripts.js.analysis.differential import behavior, host_behavior, node_executable
 from test.lib.scripts.js.deobfuscation.test_dispatcher import a_dispatcher
-from test.lib.scripts.js.ledger import STRING_TIMERS
+from test.lib.scripts.js.node.oracle import STRING_TIMERS, behavior, host_behavior, requires_node
 
 from refinery.lib.scripts.js.deobfuscation import deobfuscate
 from refinery.lib.scripts.js.parser import JsParser
@@ -37,7 +35,6 @@ _A_FUNCTION_READING_ITS_CALLER = "function inner() { return inner.caller === nul
 _A_FUNCTION_READING_ITS_CALLER_IN_A_BODY = (
     "function inner() { return Function('return inner.caller === null ? \"top\" : \"fn\"')(); }"
 )
-
 
 def _model(strict: bool) -> str:
     return 'the suspecting model' if strict else 'the default model'
@@ -78,7 +75,7 @@ class _NodeDecides(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestEitherModelReadsTheCodeAStringSpells(_NodeDecides):
 
     @backlog
@@ -859,7 +856,7 @@ class TestEitherModelReadsTheCodeAStringSpells(_NodeDecides):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestEitherModelReadsTheTextAHelperHandsToTheCodeItRuns(_NodeDecides):
 
     @backlog
@@ -1058,7 +1055,7 @@ class TestEitherModelReadsTheTextAHelperHandsToTheCodeItRuns(_NodeDecides):
         })
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestEitherModelReadsAChoiceBetweenTextsAsEachText(_NodeDecides):
 
     @backlog
@@ -1146,7 +1143,7 @@ class TestEitherModelReadsAChoiceBetweenTextsAsEachText(_NodeDecides):
         })
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheSuspectingModelReadsNoTextANameHoldsThatOtherCodeMayReplace(_NodeDecides):
 
     def test_a_text_other_code_may_replace_is_not_read_as_the_declared_one(self):
@@ -1279,7 +1276,7 @@ class TestTheSuspectingModelReadsNoTextANameHoldsThatOtherCodeMayReplace(_NodeDe
         }, models=_THE_SUSPECTING_MODEL)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestEitherModelRunsATextANameTheHostKeepsHoldsAsTheProgramDoes(_NodeDecides):
 
     @backlog
@@ -1294,7 +1291,7 @@ class TestEitherModelRunsATextANameTheHostKeepsHoldsAsTheProgramDoes(_NodeDecide
         })
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestEitherModelReadsTheTextAFoldWouldWrite(_NodeDecides):
 
     @backlog
@@ -1418,7 +1415,7 @@ class TestTheTextsOfAProgramAreReadInTimeThatGrowsWithTheProgram(TestBase):
                     self.assertLess(len(_deobfuscated(source, strict)), 2_000_000)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheSuspectingModelReadsNoCodeThroughWhichTheGlobalObjectEscapes(_NodeDecides):
 
     def test_a_name_the_code_reads_through_a_global_object_it_finds_is_kept(self):
@@ -1593,7 +1590,7 @@ class TestCodeInAStringInsideAFunctionNothingCallsKeepsNothing(_NodeDecides):
         }, models=_THE_SUSPECTING_MODEL)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPassRemovingACallFrameKeepsWhatCallerReads(_NodeDecides):
 
     @backlog
@@ -1657,7 +1654,7 @@ class TestAPassRemovingACallFrameKeepsWhatCallerReads(_NodeDecides):
         })
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestACallCodeInAStringMayMakeIsNotTakenForNone(_NodeDecides):
 
     @backlog
@@ -1688,7 +1685,7 @@ class TestACallCodeInAStringMayMakeIsNotTakenForNone(_NodeDecides):
         })
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAStringTimerKeepsWhatCallerReads(_NodeDecides):
 
     @backlog

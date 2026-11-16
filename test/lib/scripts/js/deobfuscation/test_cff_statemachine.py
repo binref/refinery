@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import inspect
 import threading
-import unittest
 
 from unittest import mock
 
-from test import opportunity
-from test.lib.scripts.js.analysis.differential import behavior, deobfuscate_within, node_executable
+from test import opportunity, wontfix
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import wontfix
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.run import deobfuscate_within
 
 from refinery.lib.scripts import TREE_RECURSION_DEPTH
 from refinery.lib.scripts.js.deobfuscation.cff import JsStateMachineUnflattening, statemachine
@@ -1009,7 +1008,7 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
             self._deobfuscate(self.MIXED_SEQUENCE_BRANCH_CFF),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_generator_cff_mixed_sequence_branch_behaviour_preserved(self):
         source = self.MIXED_SEQUENCE_BRANCH_CFF
         invoke = '\nconsole.log(JSON.stringify(wrapper()));'
@@ -7338,7 +7337,7 @@ ENTRY_POINTS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameForEachRecoveredFixture(TestJsDeobfuscator):
 
     def _fixtures(self):

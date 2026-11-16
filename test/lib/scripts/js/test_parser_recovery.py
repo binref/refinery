@@ -2,26 +2,21 @@ from __future__ import annotations
 
 import inspect
 import random
-import unittest
 
 from typing import NamedTuple
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import node_executable
-from test.lib.scripts.js.test_comment_carriers import every_program_holding_a_comment
 from test.lib.scripts.js.deobfuscation.test_escaped_identifiers import (
     AN_ESCAPED_ACCESSOR_TERMINAL,
     AN_ESCAPED_ASYNC_TERMINAL,
     AN_ESCAPED_KEYWORD_OPERATOR,
     AN_ESCAPED_STATIC_TERMINAL,
 )
-from test.lib.scripts.js.ledger import (
-    a_program,
-    before_and_after,
-    dropped_source_characters,
-    printed,
-    well_formed,
-)
+from test.lib.scripts.js.ledger import before_and_after
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.printing import dropped_source_characters, printed, well_formed
+from test.lib.scripts.js.test_comment_carriers import every_program_holding_a_comment
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import is_well_formed
 from refinery.lib.scripts.js.model import (
@@ -447,7 +442,6 @@ MODULE_DECLARATIONS_THAT_NAME_THEIR_SPECIFIER = (
     'export { a as b } from "m";',
     'export { a as b };',
 )
-
 
 class TestAModuleDeclarationIsReadOnlyWhereItsSpecifierIsWritten(TestBase):
 
@@ -1046,7 +1040,6 @@ A_NUMERAL_THE_LANGUAGE_REFUSES = (
     '1.toString()',
 )
 
-
 class TestANumeralTheLanguageRefusesIsNoProgram(TestBase):
 
     def test_the_statement_holding_the_numeral_is_kept_as_text_and_is_no_program(self):
@@ -1087,8 +1080,7 @@ A_FILE_THE_PARSER_REFUSES_THAT_AN_ENGINE_REFUSES_TOO = (
     'new (x) => y;',
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFileTheParserRefusesIsNotAnsweredWithAProgram(TestBase):
 
     def test_a_file_the_parser_refuses_comes_back_refused(self):
@@ -1184,7 +1176,6 @@ AN_INSERTION = (
     '/* c */',
     '// c' + chr(10),
 )
-
 
 def every_file_one_edit_away(source: str, rng: random.Random, count: int) -> list[str]:
     mutants: list[str] = []

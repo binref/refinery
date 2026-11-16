@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from typing import Iterable
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import deobfuscate_source, node_executable
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import Program, Reading, a_program, prints
+from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.deadcode import JsDeadCodeElimination
@@ -1552,7 +1553,7 @@ NEVER_RUNS_WITHOUT_THE_CONSTRUCT_LEFT_DOING_NOTHING: dict[str, str] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAStatementThatNeverRunsGoesWithoutAChangeInBehavior(TestBase):
 
     def test_node_prints_what_each_row_pins(self):

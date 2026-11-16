@@ -9,12 +9,15 @@ sample store is deobfuscated and compared as text, and never run.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import behavior, deobfuscate_source, node_executable
-from test.lib.scripts.js.deobfuscation.test_a_table_read_through_an_accessor import deobfuscated_by_the_unit
-from test.lib.scripts.js.ledger import Program, Reading, a_program, prints
+from test.lib.scripts.js.deobfuscation.test_a_table_read_through_an_accessor import (
+    deobfuscated_by_the_unit,
+)
+from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.analysis.model import build_semantic_model
@@ -36,7 +39,6 @@ A_PROGRAM_CALLING_OR_READING_A_PROPERTY_OF_FUNCTION = (
     'new Function("return this")(); function f(a, p) {} f.call(null, 1);',
     'Function.prototype.toString.call(g); function f(a, p) {} f.call(null, 1);',
 )
-
 
 class TestTheModelAnswersWhetherACallPassesAParameter(TestBase):
 
@@ -933,7 +935,7 @@ RESTORED: dict[str, str] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionWithParametersNoCallPassesBehavesAsItDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
@@ -1327,7 +1329,7 @@ THROUGH_A_TABLE: dict[str, Program] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionCalledThroughATableOrCallBehavesAsItDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):

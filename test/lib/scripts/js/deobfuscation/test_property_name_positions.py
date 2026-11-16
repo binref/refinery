@@ -5,24 +5,15 @@ SECURITY: every program here is written out by this module and Node runs only th
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from typing import Iterable
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import (
-    behavior,
-    deobfuscate_source,
-    module_graph_behavior,
-    node_executable,
-)
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import (
-    before_and_after,
-    each_program_still_prints,
-    folded,
-    printed,
-)
+from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.node.oracle import behavior, module_graph_behavior, requires_node
+from test.lib.scripts.js.printing import printed
+from test.lib.scripts.js.run import deobfuscate_source, folded
 
 from refinery.lib.scripts.js.analysis.model import build_semantic_model, is_use_position
 from refinery.lib.scripts.js.deobfuscation.namespaces import JsNamespaceFlattening
@@ -194,7 +185,7 @@ class TestAConstantReachingAShorthandPropertyIsWrittenBesideItsName(TestBase):
         rows = A_CONSTANT_REACHING_A_SHORTHAND_PROPERTY_BEYOND_THE_PLAINEST_SHAPE
         self.assertEqual(spelled_as_expected(rows), rewritten(rows))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_expected_program_runs_the_way_the_program_it_replaces_does(self):
         rows = A_CONSTANT_REACHING_A_SHORTHAND_PROPERTY_BEYOND_THE_PLAINEST_SHAPE
         self.assertEqual(run_by_node(rows), run_by_node_as_expected(rows))
@@ -384,7 +375,7 @@ class TestTheShorthandProtoIsADifferentProgramFromTheWrittenOutOne(TestBase):
     written-out one.
     """
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_every_spelling_of_a_proto_key_still_prints_what_it_printed(self):
         rows = THE_SPELLINGS_OF_A_PROTO_KEY
         self.assertEqual(
@@ -407,7 +398,7 @@ class TestTheShorthandProtoIsADifferentProgramFromTheWrittenOutOne(TestBase):
         rows = A_PROTO_KEY_A_VALUE_MAY_REACH
         self.assertEqual(spelled_as_expected(rows), rewritten(rows))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_expected_program_runs_the_way_the_program_it_replaces_does(self):
         rows = A_PROTO_KEY_A_VALUE_MAY_REACH
         self.assertEqual(run_by_node(rows), run_by_node_as_expected(rows))
@@ -517,7 +508,7 @@ class TestANamePositionNeverTakesAValue(TestBase):
         rows = A_CONSTANT_BESIDE_A_PROPERTY_OF_THE_SAME_NAME
         self.assertEqual(spelled_as_expected(rows), rewritten(rows))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_expected_program_runs_the_way_the_program_it_replaces_does(self):
         rows = A_CONSTANT_BESIDE_A_PROPERTY_OF_THE_SAME_NAME
         self.assertEqual(run_by_node(rows), run_by_node_as_expected(rows))
@@ -580,7 +571,7 @@ class TestAComputedKeyIsAnOrdinaryRead(TestBase):
         rows = A_COMPUTED_KEY_IS_A_READ
         self.assertEqual(spelled_as_expected(rows), rewritten(rows))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_expected_program_runs_the_way_the_program_it_replaces_does(self):
         rows = A_COMPUTED_KEY_IS_A_READ
         self.assertEqual(run_by_node(rows), run_by_node_as_expected(rows))
@@ -636,7 +627,7 @@ class TestADestructuringPatternBindsWhereALiteralReads(TestBase):
         rows = A_DESTRUCTURING_PATTERN_BINDS_WHERE_A_LITERAL_READS
         self.assertEqual(spelled_as_expected(rows), rewritten(rows))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_expected_program_runs_the_way_the_program_it_replaces_does(self):
         rows = A_DESTRUCTURING_PATTERN_BINDS_WHERE_A_LITERAL_READS
         self.assertEqual(run_by_node(rows), run_by_node_as_expected(rows))
@@ -683,7 +674,7 @@ class TestAShorthandKeepsTheDeclarationItReads(TestBase):
         rows = THE_SAME_DECLARATION_WITH_NO_SHORTHAND_READING_IT
         self.assertEqual(spelled_as_expected(rows), rewritten(rows))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_program_read_only_by_a_shorthand_still_prints_what_it_printed(self):
         rows = A_SHORTHAND_IS_THE_ONLY_READ_OF_ITS_BINDING
         self.assertEqual(
@@ -836,7 +827,7 @@ class TestAnExportListReadsTheBindingItNames(TestBase):
             rewritten_as_modules(rows),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_module_still_prints_what_it_printed(self):
         rows = A_MODULE_THAT_EXPORTS_A_BINDING_IT_DECLARES
         self.assertEqual(
@@ -844,7 +835,7 @@ class TestAnExportListReadsTheBindingItNames(TestBase):
             each_program_still_prints(rows),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_expected_module_runs_the_way_the_module_it_replaces_does(self):
         rows = A_MODULE_AN_EXPORT_LIST_DOES_NOT_KEEP_AS_IT_WAS
         self.assertEqual(
@@ -1010,7 +1001,6 @@ AN_IMPORTER_CHANGING_THE_EXPORTED_TABLE = inspect.cleandoc(
     """
 )
 
-
 class TestAnExportDeclarationKeepsTheBindingItExports(TestBase):
 
     def test_a_module_that_only_exports_comes_back_as_it_was(self):
@@ -1038,7 +1028,7 @@ class TestAnExportDeclarationKeepsTheBindingItExports(TestBase):
             rewritten_as_modules(rows),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_module_still_prints_what_it_printed(self):
         rows = A_MODULE_THAT_EXPORTS_THROUGH_ITS_DECLARATION
         self.assertEqual(
@@ -1046,7 +1036,7 @@ class TestAnExportDeclarationKeepsTheBindingItExports(TestBase):
             each_program_still_prints(rows),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_expected_module_runs_the_way_the_module_it_replaces_does(self):
         rows = A_DECLARATION_EXPORT_INLINES_ITS_READERS
         self.assertEqual(
@@ -1054,7 +1044,7 @@ class TestAnExportDeclarationKeepsTheBindingItExports(TestBase):
             {source: behavior(expected, module=True) for source, expected in rows.items()},
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_the_exported_write_is_read_by_an_importer_after_the_fold(self):
         module = A_MODULE_WHOSE_EXPORTED_WRITE_AN_IMPORTER_READS
         importer = AN_IMPORTER_READING_THE_EXPORTED_WRITE
@@ -1073,7 +1063,7 @@ class TestAnExportDeclarationKeepsTheBindingItExports(TestBase):
             (agreed, agreed),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_function_writing_the_export_keeps_the_write_an_importer_reads(self):
         module = A_MODULE_WHOSE_FUNCTION_WRITES_THE_EXPORT
         importer = AN_IMPORTER_READING_THE_EXPORTED_WRITE
@@ -1092,7 +1082,7 @@ class TestAnExportDeclarationKeepsTheBindingItExports(TestBase):
             (agreed, agreed),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_read_of_an_exported_table_answers_what_an_importer_wrote(self):
         importer = AN_IMPORTER_CHANGING_THE_EXPORTED_TABLE
         self.assertEqual(
@@ -1295,7 +1285,7 @@ class TestRenamingAVariableLeavesASameNamedPropertyAlone(TestJsDeobfuscator):
             {source: self._flatten(source) for source in rows},
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_flattened_program_prints_what_the_program_printed(self):
         rows = A_FLATTENED_NAMESPACE_BESIDE_A_PROPERTY_OF_THE_SAME_NAME
         self.assertEqual(

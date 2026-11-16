@@ -8,10 +8,9 @@ from `samples` may ever be handed to the engine.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import behavior, code_units, node_executable
+from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
 
 from refinery.lib.scripts.js.analysis.effects import build_effects
 from refinery.lib.scripts.js.analysis.model import build_semantic_model
@@ -256,13 +255,13 @@ class TestAnOperatorOrAReadOnlyTheBuiltinsAnswer(TestBase):
                     "console.log('false', '', '10', 'undefined', 'undefined');",
                 )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_answers_each_expression_with_the_value_it_folds_to(self):
         expressions = list(_FOLDED)
         self.assertEqual(code_units(expressions), code_units(list(_FOLDED.values())))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWriteThroughABuiltinNoNameShows(TestBase):
 
     def test_node_prints_what_the_row_records(self):
@@ -282,7 +281,7 @@ class TestAWriteThroughABuiltinNoNameShows(TestBase):
                 self.assertEqual(behavior(_deobfuscated(source, strict=True)), (prints, None))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWriteAFoldSpells(TestBase):
 
     def test_node_prints_what_the_row_records(self):
@@ -334,13 +333,13 @@ class TestAFunctionTheLanguageInstalls(TestBase):
                 with self.subTest(source=source, function=function):
                     self.assertIn(function, deobfuscated)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_the_same_for_each_object_type_folded_too(self):
         for source, typed in _A_CONSTRUCTED_OBJECT_TYPED.items():
             with self.subTest(source=source):
                 self.assertEqual(behavior(typed), behavior(source))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_what_each_row_records(self):
         rows = _A_BUILTIN_FUNCTION_READ | _A_CONSTRUCTOR_CALLED | _A_BUILTIN_FUNCTION_CONVERTED
         printed = {source: prints for source, (prints, _) in rows.items()}
@@ -348,7 +347,7 @@ class TestAFunctionTheLanguageInstalls(TestBase):
             with self.subTest(source=source):
                 self.assertEqual(behavior(source), (prints, None))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_deobfuscation_of_a_program_reading_one_prints_what_it_printed(self):
         rows = _A_BUILTIN_FUNCTION_READ | _A_CONSTRUCTOR_CALLED | _A_BUILTIN_FUNCTION_CONVERTED
         for source, (prints, _) in rows.items():
@@ -356,7 +355,7 @@ class TestAFunctionTheLanguageInstalls(TestBase):
                 with self.subTest(source=source, strict=strict, environment=environment):
                     self.assertEqual(behavior(_deobfuscated(source, strict, environment)), (prints, None))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_deobfuscation_of_a_program_changing_one_prints_what_it_printed(self):
         for source, prints in _A_BUILTIN_FUNCTION_CHANGED.items():
             for strict, environment in _EVERY_MODE:

@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import backlog, opportunity
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import before_and_after, before_and_after_in_a_host, prints
+from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 from refinery.lib.scripts.js.deobfuscation.namespaces import JsNamespaceFlattening
 from refinery.lib.scripts.js.options import DeobfuscationOptions
@@ -330,7 +329,7 @@ class TestNamespaceFlattening(TestJsDeobfuscator):
             self._flatten('var NS = {}; NS.x = 5; NS.f = function () { return this.x; }; log(NS.f());'),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_method_reading_its_namespace_through_this_still_reads_it(self):
         for source in [
             'var NS = {}; NS.x = 5; NS.f = function () { return this.x; }; console.log(NS.f());',
@@ -342,7 +341,7 @@ class TestNamespaceFlattening(TestJsDeobfuscator):
                 self.assertEqual(behavior(self._flatten(source)), ('5\n', None))
                 self.assertEqual(before_and_after(source), (('5\n', None), ('5\n', None)))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_method_stored_other_than_by_a_plain_assignment_still_reads_its_namespace(self):
         for store in [
             '[NS.f] = [function () { return this.x; }];',
@@ -399,7 +398,7 @@ class TestNamespaceFlattening(TestJsDeobfuscator):
             ),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     @backlog
     def test_a_this_method_called_detached_at_the_top_level_still_reads_the_global_object(self):
         for call in [
@@ -606,7 +605,7 @@ class TestNamespaceFlattening(TestJsDeobfuscator):
             with self.subTest(label):
                 self.assertEqual(self._flatten(source), JsSynthesizer().convert(JsParser(source).parse()))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_namespace_made_where_not_every_access_reaches_it_still_prints_it(self):
         for label, source in A_NAMESPACE_MADE_WHERE_NOT_EVERY_ACCESS_REACHES_IT.items():
             with self.subTest(label):
@@ -697,7 +696,7 @@ class TestNamespaceFlattening(TestJsDeobfuscator):
             with self.subTest(source):
                 self.assertEqual(self._flatten(source), self._flatten_one_plan_at_a_time(source))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_read_below_a_binding_of_its_name_still_reads_the_namespace(self):
         for source in [
             *A_READ_INSIDE_A_FUNCTION_BINDING_THE_NAMESPACES_NAME.values(),
@@ -707,7 +706,7 @@ class TestNamespaceFlattening(TestJsDeobfuscator):
                 self.assertEqual(behavior(source), behavior(self._flatten(source)))
                 self.assertEqual(*before_and_after(source))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_key_a_bare_name_cannot_carry_still_prints_what_it_printed(self):
         for source in A_KEY_A_BARE_NAME_CANNOT_CARRY:
             with self.subTest(source):

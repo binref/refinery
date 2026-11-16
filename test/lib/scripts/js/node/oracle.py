@@ -12,25 +12,26 @@ import functools
 import json
 import os
 import subprocess
-import sys
 import tempfile
+import unittest
 
 from enum import Enum
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from refinery.lib.scripts.js.analysis.environment import HostEnvironment
-from refinery.lib.scripts.js.deobfuscation import deobfuscate
-from refinery.lib.scripts.js.options import ExecutionModel
-from refinery.lib.scripts.js.parser import JsParser
-from refinery.lib.scripts.js.synth import JsSynthesizer
 from samples import refuse_script_host_near_a_sample
-from test.lib.scripts.js.analysis.node_answers import ask
-from test.lib.scripts.js.analysis.nodejs import (
+from test.lib.scripts.js.node.answers import ask
+from test.lib.scripts.js.node.process import (
     NODE_TIMEOUT,
     node_environment,
     node_executable,
 )
+from test.lib.scripts.js.text import a_program
+
+
+Behavior = tuple[str, str | None]
+
+requires_node = unittest.skipIf(node_executable() is None, 'node.js is not available')
 
 
 def node_reads_as_a_program(source: str) -> bool:
@@ -55,65 +56,6 @@ def _node_checks(source: str) -> bool:
             env=node_environment(),
         )
     return completed.returncode == 0
-
-
-def deobfuscate_source(
-    source: str,
-    *,
-    execution: ExecutionModel = ExecutionModel.script,
-    entrypoints: tuple[str, ...] = (),
-    preserve_script_return: bool = False,
-    environment: HostEnvironment = HostEnvironment.universal,
-) -> str:
-    """
-    `behavior` runs a snippet as a CommonJS file, where a top-level declaration stays inside the
-    file, so a snippet whose output depends on that compares with its deobfuscation only under the
-    *execution* `commonjs` or `module`.
-    """
-    ast = JsParser(source).parse()
-    deobfuscate(
-        ast,
-        execution=execution,
-        entrypoints=entrypoints,
-        environment=environment,
-        preserve_script_return=preserve_script_return,
-    )
-    return JsSynthesizer().convert(ast)
-
-
-_DEOBFUSCATE_IN_CHILD = R'''
-import sys
-sys.path.insert(0, sys.argv[1])
-from test.lib.scripts.js.analysis.differential import deobfuscate_source
-source = sys.stdin.buffer.read().decode('utf-8')
-sys.stdout.buffer.write(deobfuscate_source(source).encode('utf-8'))
-'''
-
-
-class DeobfuscationFailed(Exception):
-    pass
-
-
-def deobfuscate_within(source: str, seconds: float) -> str | None:
-    root = Path(__file__).resolve().parents[5]
-    with subprocess.Popen(
-        [sys.executable, '-c', _DEOBFUSCATE_IN_CHILD, str(root)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    ) as child:
-        try:
-            out, err = child.communicate(source.encode('utf-8'), timeout=seconds)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.communicate()
-            return None
-        except BaseException:
-            child.kill()
-            raise
-    if child.returncode != 0:
-        raise DeobfuscationFailed(err.decode('utf-8', 'replace'))
-    return out.decode('utf-8')
 
 
 def _as_global_script(
@@ -166,7 +108,7 @@ def host_behavior(
     handlers: tuple[str, ...] = (),
     prelude: str = '',
     timeout: float = NODE_TIMEOUT,
-) -> tuple[str, str | None]:
+) -> Behavior:
     """
     The observable behavior of *source* run as a classic global script, including the results of the
     host calling each name in *calls* and each handler in *handlers* once loading finishes. The host
@@ -181,7 +123,7 @@ def behavior(
     module: bool = False,
     timeout: float = NODE_TIMEOUT,
     fresh: bool = False,
-) -> tuple[str, str | None]:
+) -> Behavior:
     """
     Run *source* in Node.js as a CommonJS file, or as an ES module with *module*, and return what it
     prints and the type of the error it ended in, or `None` when it ended without one. The message
@@ -203,7 +145,7 @@ def module_graph_behavior(
     *,
     timeout: float = NODE_TIMEOUT,
     fresh: bool = False,
-) -> tuple[str, str | None]:
+) -> Behavior:
     """
     What running *entry* prints and the type of the error it ended in, as `behavior` reports them,
     with every file of *files* written beside it under its key. The extension of a key decides
@@ -317,3 +259,68 @@ def completion_values(
             raise AssertionError(F'node refused a table of {len(programs)} programs: {error}')
         with open(path, 'r', encoding='utf-8') as stream:
             return json.load(stream)
+
+
+#: The string form of the `setTimeout` of a browser, which Node refuses: the HTML standard runs the
+#: string as a classic script of the global scope when the timer fires. A function is scheduled
+#: with every argument the call passes.
+STRING_TIMERS = a_program("""
+    (function () {
+      var setTimeoutOfNode = setTimeout;
+      globalThis.setTimeout = function (code, ...rest) {
+        return setTimeoutOfNode(typeof code === 'string' ? function () {
+          require('vm').runInThisContext(code);
+        } : code, ...rest);
+      };
+    })();
+    """)
+
+
+#: The attributes of a browser window the entries observe, installed on the global object with the
+#: behavior the HTML standard gives each.
+WINDOW_ATTRIBUTES = a_program("""
+    (function () {
+      Object.setPrototypeOf(globalThis, Object.create(Object.getPrototypeOf(globalThis), {
+        TEMPORARY: { value: 0, enumerable: true }
+      }));
+      Object.defineProperty(globalThis, 'window', {
+        get: function () { return globalThis; }
+      });
+      Object.defineProperty(globalThis, 'top', {
+        get: function () { return globalThis; }
+      });
+      var history = { length: 1 };
+      Object.defineProperty(globalThis, 'history', {
+        get: function () { return history; },
+        configurable: true
+      });
+      var name = '';
+      var status = '';
+      var onload = null;
+      Object.defineProperty(globalThis, 'name', {
+        get: function () { return name; },
+        set: function (v) { name = String(v); },
+        configurable: true
+      });
+      Object.defineProperty(globalThis, 'status', {
+        get: function () { return status; },
+        set: function (v) { status = String(v); },
+        configurable: true
+      });
+      Object.defineProperty(globalThis, 'location', {
+        get: function () {
+          return { href: 'https://example.test/', toString: function () { return this.href; } };
+        },
+        set: function (v) { console.log('navigate ' + String(v)); }
+      });
+      Object.defineProperty(globalThis, 'onload', {
+        get: function () { return onload; },
+        set: function (v) { onload = typeof v === 'function' ? v : null; },
+        configurable: true
+      });
+    })();
+    """)
+
+
+def window_behavior(source: str) -> Behavior:
+    return host_behavior(source, handlers=('onload',), prelude=WINDOW_ATTRIBUTES)

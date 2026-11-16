@@ -4,16 +4,11 @@ may ever be fed to this module.
 """
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import (
-    behavior,
-    deobfuscate_source,
-    node_executable,
-)
-from test.lib.scripts.js.ledger import a_program
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.js.test_directive_prologue import A_PROGRAM_REPORTING_ITS_MODE
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import Node, Transformer, set_body
 from refinery.lib.scripts.js.deobfuscation import deobfuscate
@@ -388,7 +383,7 @@ def _before_and_after(source: str) -> tuple[tuple[str, str | None], tuple[str, s
     return behavior(source), behavior(deobfuscate_source(source))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodeCompilesEveryBodyInTheModeTheCorpusRecords(TestBase):
 
     def test_every_body_of_a_script_prints_the_mode_the_corpus_records(self):
@@ -447,7 +442,7 @@ class TestTheAuditNamesEveryBodyThatCameOutInTheOtherMode(TestBase):
             },
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_compiles_exactly_those_bodies_differently_after_the_edit(self):
         rows = AN_EDIT_AND_THE_BODIES_IT_LEAVES_IN_THE_OTHER_MODE
         self.assertEqual(
@@ -469,7 +464,7 @@ class TestAPassThatAddsOrRemovesAStrictBodyMovesNoMode(TestBase):
             {source: '' for source in rows},
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_the_same_for_each_of_them_and_for_its_deobfuscation(self):
         rows = A_PROGRAM_A_PASS_ADDS_OR_REMOVES_A_STRICT_BODY_IN
         self.assertEqual(

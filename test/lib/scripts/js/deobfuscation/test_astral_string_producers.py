@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import code_units, node_executable
+from test.lib.scripts.js.node.oracle import code_units, requires_node
 
 from refinery.units.scripting.djs import djs
 
@@ -68,7 +66,7 @@ class TestAstralStringProducers(TestBase):
                 with self.subTest(probe=probe_name, producer=producer_name):
                     self.assertEqual(_fold(probe.format(S=producer), environment), expected)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_folded_constants_match_node_code_units(self):
         for probe_name, node_units in _NODE_UNITS.items():
             probe = _PROBES[probe_name]

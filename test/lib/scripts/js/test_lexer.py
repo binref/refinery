@@ -3,16 +3,11 @@ from __future__ import annotations
 import inspect
 import itertools
 import unicodedata
-import unittest
 
 from collections.abc import Iterable
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import (
-    JsEvaluation,
-    completion_values,
-    node_executable,
-)
+from test.lib.scripts.js.node.oracle import JsEvaluation, completion_values, requires_node
 
 from refinery.lib.scripts.js.lexer import JsLexer
 from refinery.lib.scripts.js.parser import JsParser
@@ -763,7 +758,7 @@ class TestANameIsWrittenWithTheCharactersTheLanguageReadsOneFrom(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheCharactersNodeReadsANameFrom(TestBase):
     """
     SECURITY: every program here is written out by this module and Node runs only those. Nothing
@@ -1092,7 +1087,7 @@ A_ZERO_LED_DECIMAL_WITH_A_SEPARATOR_BEHIND_ITS_INTEGER_PART = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhatNodeMakesOfASeparatorBehindAZeroLedIntegerPart(TestBase):
 
     def test_node_evaluates_each_spelling_to_the_value_the_grammar_gives_it(self):

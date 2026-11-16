@@ -10,15 +10,10 @@ A key written as a number or computed is the text of its value, so `0x10` is the
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import (
-    behavior,
-    completion_values,
-    deobfuscate_within,
-    node_executable,
-)
+from test.lib.scripts.js.node.oracle import behavior, completion_values, requires_node
+from test.lib.scripts.js.run import deobfuscate_within
 
 from refinery.units.scripting.djs import djs
 
@@ -172,7 +167,7 @@ def _over(body: str) -> str:
 
 class TestTheOrderAnObjectVisitsItsOwnPropertiesIn(TestBase):
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_visits_the_keys_of_each_literal_in_the_recorded_order(self):
         self.assertEqual(
             completion_values([_keys_of(literal) for literal in _EVERY_ORDER]),
@@ -188,7 +183,7 @@ class TestTheOrderAnObjectVisitsItsOwnPropertiesIn(TestBase):
 
 class TestEveryWalkOfAnObjectReportsTheOneOrder(TestBase):
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_answers_every_walk_of_the_object_with_the_recorded_text(self):
         self.assertEqual(
             {body: behavior(_walk(_over(body))) for body in _EVERY_WALK_OF_ONE_OBJECT},
@@ -204,7 +199,7 @@ class TestEveryWalkOfAnObjectReportsTheOneOrder(TestBase):
 
 class TestWhatBuiltTheObjectDoesNotDecideTheOrder(TestBase):
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_answers_each_walk_with_the_recorded_text(self):
         rows = _A_WALK_OVER_A_BUILT_OBJECT
         self.assertEqual(
@@ -220,7 +215,7 @@ class TestWhatBuiltTheObjectDoesNotDecideTheOrder(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWalkIsAnsweredTheSameWhetherOrNotItFolds(TestBase):
 
     def test_node_answers_each_walk_with_the_recorded_text(self):
@@ -248,7 +243,7 @@ _A_POSITION_A_DELETE_EMPTIED: dict[str, str] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPositionADeleteEmptiedIsNoLongerAnOwnKey(TestBase):
 
     def test_node_answers_each_question_the_way_the_row_records(self):
@@ -266,7 +261,7 @@ class TestAPositionADeleteEmptiedIsNoLongerAnOwnKey(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheEndOfTheSpaceAnArrayDrawsItsPositionsFrom(TestBase):
 
     def test_a_position_at_the_end_of_the_space_is_deobfuscated_in_bounded_time(self):

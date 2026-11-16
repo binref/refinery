@@ -10,25 +10,20 @@ call runs.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import (
-    behavior,
-    deobfuscate_source,
-    host_behavior,
-    node_executable,
-)
 from test.lib.scripts.js.ledger import (
     Program,
     Reading,
-    a_program,
     before_and_after,
     before_and_after_in_a_host,
     each_program_still_prints,
-    printed,
     prints,
 )
+from test.lib.scripts.js.node.oracle import behavior, host_behavior, requires_node
+from test.lib.scripts.js.printing import printed
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.units.scripting.djs import djs
@@ -479,7 +474,7 @@ A_RECURSIVE_CALL_READING_A_LOCAL_BEFORE_ITS_DECLARATION = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestATableReadThroughAnAccessorStillPrintsTheSame(TestBase):
 
     def test_a_call_the_table_is_in_place_for(self):
@@ -1388,7 +1383,7 @@ def deobfuscated_by_the_unit(source: str) -> str:
     return source.encode('utf8') | djs.assemble('-c', '-e', 'node') | str
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestATableAMethodChainBuildsStillPrintsTheSame(TestBase):
 
     def test_node_prints_what_each_row_pins(self):

@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import inspect
 import struct
-import unittest
 
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import printed
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.printing import printed
 
 from refinery.lib.scripts import Transformer
 from refinery.lib.scripts.js.analysis.model import build_semantic_model, is_use_position
@@ -229,7 +228,7 @@ class TestNumericLiteralRoundTrip(TestJsDeobfuscator):
             return F'refused: {value!r}'
         return self._bits(value)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_every_spelling_denotes_the_number_it_was_asked_to_spell(self):
         spelled = self._spellings()
         reads = self._node_reads([F'({text})' for _, text in spelled])
@@ -245,7 +244,7 @@ class TestNumericLiteralRoundTrip(TestJsDeobfuscator):
             {text: self._reader_reads(text) for _, text in spelled},
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_every_spelling_denotes_the_same_number_where_the_value_names_are_rebound(self):
         spelled = self._spellings()
         reads = self._node_reads([
@@ -257,7 +256,7 @@ class TestNumericLiteralRoundTrip(TestJsDeobfuscator):
             {text: read for (_, text), read in zip(spelled, reads)},
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_an_integer_is_spelled_as_the_number_its_own_digits_denote(self):
         integers = [
             2 ** 53 + 1,

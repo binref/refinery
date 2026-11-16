@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import opportunity
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 from refinery.lib.scripts.js.deobfuscation.paramcopy import JsParameterCopyCoalescing
 
@@ -140,7 +139,7 @@ class TestParameterCopyCoalescing(TestJsDeobfuscator):
             with self.subTest(source):
                 self.assertEqual(self._run_transformers(source), self._coalesce(source))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_copy_the_local_cannot_replace_still_prints_what_it_printed(self):
         rows = A_PARAMETER_COPY_THE_LOCAL_CANNOT_REPLACE
         self.assertEqual(
@@ -148,7 +147,7 @@ class TestParameterCopyCoalescing(TestJsDeobfuscator):
             each_program_still_prints(rows),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_function_prints_what_it_printed(self):
         for source in A_PARAMETER_COPIED_AT_ENTRY:
             with self.subTest(source):

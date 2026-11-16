@@ -6,14 +6,11 @@ engine.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import (
-    deobfuscate_source,
-    node_executable,
-)
 from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import deobfuscate_source
 
 from refinery.lib.scripts.js.analysis.model import build_semantic_model
 from refinery.lib.scripts.js.model import JsCallExpression, JsIdentifier
@@ -140,7 +137,7 @@ class TestADecoderIsKeptWhileACallToItSurvives(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheProgramPrintsWhatItPrintedBeforeTheDecoderWasRemoved(TestBase):
 
     def test_a_program_with_a_call_the_pass_cannot_answer(self):

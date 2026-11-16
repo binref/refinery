@@ -6,12 +6,12 @@ Every program here is written by hand, and Node runs each of them.
 """
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import node_executable
 from test.lib.scripts.js.deobfuscation.test_dispatcher import a_dispatcher
-from test.lib.scripts.js.ledger import Program, Reading, a_program, folded, prints
+from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import folded
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 
@@ -75,7 +75,7 @@ A_NAVIGATION_A_WINDOW_MAKES: dict[str, Program] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANavigationIsKept(TestBase):
 
     def test_a_window_prints_what_each_row_pins(self):
@@ -216,7 +216,7 @@ A_VALUE_OF_ITS_OWN_NAMED_LIKE_A_PROPERTY_THE_WINDOW_READS: dict[str, Program] = 
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAValueOfItsOwnNamedLikeAPropertyTheWindowReadsStaysItsOwn(TestBase):
 
     def test_a_window_prints_what_each_row_pins(self):
@@ -278,7 +278,7 @@ A_STORE_A_WINDOW_KEEPS_AS_A_STRING: dict[str, Program] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAStoreIntoNameIsReadAsTheWindowKeepsIt(TestBase):
 
     def test_a_window_prints_what_each_row_pins(self):

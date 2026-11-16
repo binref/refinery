@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import printed
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.printing import printed
 
 from refinery.lib.scripts import Expression
 from refinery.lib.scripts.js.deobfuscation.parameters import JsRestPatternParameters, parameter_list
@@ -150,7 +149,7 @@ class TestARestPatternBecomesParameters(TestJsDeobfuscator):
     def test_an_empty_rest_pattern_is_dropped(self):
         self.assertEqual(self._write(AN_EMPTY_REST_PATTERN), AN_EMPTY_REST_PATTERN_DROPPED)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_the_same_before_and_after_the_pass(self):
         rows = {
             **{source: prints for source, (_, prints) in A_REST_PATTERN_WRITTEN_AS_PARAMETERS.items()},

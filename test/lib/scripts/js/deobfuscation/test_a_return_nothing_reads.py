@@ -1,17 +1,13 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import (
-    JsEvaluation,
-    completion_values,
-    deobfuscate_source,
-    node_executable,
-)
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import Program, a_program, prints
+from test.lib.scripts.js.ledger import Program, prints
+from test.lib.scripts.js.node.oracle import JsEvaluation, completion_values, requires_node
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.deobfuscation.unused import JsUnusedCodeRemoval
 from refinery.lib.scripts.js.options import DeobfuscationOptions
@@ -204,7 +200,7 @@ RETURNS_NOTHING_READS: dict[str, Program] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAReturnNothingReadsBehavesAsItDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
@@ -406,8 +402,7 @@ SCRIPTS_COMPLETING_WITH_A_DISCARDED_RETURN = (
     '(function () { var r = Math.random(); globalThis.k = r; return 5; })();\n',
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAReturnTheScriptCompletesWithStaysWhereTheCompletionIsKept(TestBase):
 
     def test_each_script_still_completes_with_the_value_of_its_last_call(self):

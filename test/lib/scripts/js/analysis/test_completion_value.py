@@ -1,16 +1,10 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase
-
-from test.lib.scripts.js.analysis.differential import (
-    JsEvaluation,
-    completion_values,
-    deobfuscate_source,
-    node_executable,
-)
+from test.lib.scripts.js.node.oracle import JsEvaluation, completion_values, requires_node
+from test.lib.scripts.js.run import deobfuscate_source
 
 PROGRAMS_WITH_A_VALUE_TO_PRESERVE: tuple[str, ...] = (
     "'a';",
@@ -64,8 +58,7 @@ PROGRAMS_WITH_A_VALUE_TO_PRESERVE: tuple[str, ...] = (
     "'a'; null.x;",
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhichStatementSuppliesTheValueOfAProgram(TestBase):
     """
     The value of a program is its completion value: what `eval` of the text returns, and what
@@ -196,7 +189,7 @@ class TestWhichStatementSuppliesTheValueOfAProgram(TestBase):
         self.assertEqual(completion_values(settled, JsEvaluation.SCRIPT), ['"a"'])
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestDeobfuscationPreservesWhatAProgramEvaluatesTo(TestBase):
 
     def test_with_the_option_the_deobfuscation_of_a_program_evaluates_to_what_the_program_does(self):
@@ -235,8 +228,7 @@ A_WRAPPER_WHOSE_END_VALUE_WOULD_LEAK = (
     'new Function("1; 42")();',
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestPreserveScriptReturnHoldsAWrapperEndValue(TestBase):
 
     def test_the_option_holds_the_end_value_the_call_gave(self):
@@ -285,8 +277,7 @@ A_COMPLETION_POSITION_THE_OPTION_HOLDS = (
     'while (true) { globalThis.g = 111; break; globalThis.gg; }',
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestPreserveScriptReturnHoldsEveryCompletionPosition(TestBase):
 
     def test_the_option_holds_the_completion_at_every_position(self):

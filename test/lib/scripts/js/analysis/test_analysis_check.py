@@ -1,16 +1,13 @@
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase
-
 from test.lib.scripts.js.analysis.analysis_check import (
     generate_probe,
     model_view,
     observed_changes,
     unsound_misses,
 )
-from test.lib.scripts.js.analysis.differential import node_executable
+from test.lib.scripts.js.node.oracle import requires_node
 
 
 class TestAnalysisCheckGenerator(TestBase):
@@ -20,7 +17,7 @@ class TestAnalysisCheckGenerator(TestBase):
             self.assertEqual(generate_probe(seed).source, generate_probe(seed).source)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestMutationAnalysisIsSound(TestBase):
 
     def test_mutated_bindings_covers_runtime_mutations(self):

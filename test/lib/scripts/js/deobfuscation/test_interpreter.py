@@ -3,19 +3,13 @@ from __future__ import annotations
 import inspect
 import json
 import tracemalloc
-import unittest
 
 from typing import NamedTuple
 
 from test import backlog, opportunity
-from test.lib.scripts.js.analysis.differential import (
-    behavior,
-    code_units,
-    completion_values,
-    node_executable,
-)
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.node.oracle import behavior, code_units, completion_values, requires_node
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.evaluator import JsFunctionEvaluator
@@ -279,7 +273,7 @@ class TestInterpreterValueSemantics(TestJsDeobfuscator):
     def test_json_parse_null_is_object(self):
         self.assertEqual("var x = 'object';", self._fold("typeof JSON.parse('null')"))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_json_parse_calls_its_reviver_function(self):
         source = inspect.cleandoc("""
             function f() { return JSON.parse('[1]', function (k, v) { return 7; }); }
@@ -388,7 +382,7 @@ class TestABufferConvertsToTheTextItsBytesDecodeTo(_InNode):
             "var x = 'hello';", self._fold_in_node("Buffer.from('aGVsbG8=', 'base64') + ''")
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_conversion_folds_to_the_value_node_computes(self):
         expressions = [
             "Buffer.from('aGVsbG8=', 'base64') + ''",
@@ -421,7 +415,7 @@ class TestABufferDecodesOnlyTheBytesFromItsStartToItsEnd(_InNode):
         self.assertEqual("var x = 'té';", fold(F"{accented}.toString('utf8', 0, 3)"))
         self.assertEqual("var x = 'té';", fold(F"{accented}.toString(undefined, 0, 3)"))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_window_folds_to_the_value_node_computes(self):
         expressions = [
             "Buffer.from('hello').toString('hex', 1, 3)",
@@ -1653,7 +1647,7 @@ class TestInterpreterSwitchStatement(TestJsDeobfuscator):
                     self._evaluate(F'{run.source}\nvar x = f({run.argument});'),
                 )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_produces_every_pinned_switch_result(self):
         runs = _switch_runs()
         values = completion_values([F'{run.source}\nf({run.argument});' for run in runs])
@@ -1666,7 +1660,7 @@ class TestInterpreterSwitchStatement(TestJsDeobfuscator):
         source = F'{_SWITCH_WITH_TWO_DEFAULTS}\nvar x = f(9);'
         self.assertEqual(source, self._evaluate(source))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_refuses_a_switch_with_two_default_clauses(self):
         self.assertEqual(
             ['throw SyntaxError'],
@@ -1693,7 +1687,7 @@ class TestAStringDenotingNothingIsIrreducible(TestJsDeobfuscator):
 
 class TestInterpreterTrustVerdictBoundaries(TestJsDeobfuscator):
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_catch_binding_below_a_folded_call_still_refuses_the_shadowed_method_call(self):
         source = inspect.cleandoc(
             """
@@ -1744,7 +1738,7 @@ A_MATCH_REPLACED_BY_WHAT_A_FUNCTION_RETURNS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAReplacementFunctionIsCalledRatherThanConverted(TestJsDeobfuscator):
 
     def test_each_program_prints_what_the_function_returns(self):
@@ -1786,7 +1780,7 @@ class TestABuiltInRefusesAStringLongerThanAnyTheEngineFoldsBeforeBuildingIt(Test
         self.assertEqual(answers, {label: (True, True) for label in rows})
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestABuiltInIsFoldedToWhatTheEngineAnswers(TestJsDeobfuscator):
 
     def test_a_replacement_not_handed_is_the_word_undefined(self):

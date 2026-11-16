@@ -5,11 +5,12 @@ and no stored obfuscator fixture may ever be added here.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import deobfuscate_source, node_executable
-from test.lib.scripts.js.ledger import Program, Reading, a_program, prints
+from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.options import ExecutionModel
 
@@ -507,7 +508,7 @@ UNWRAPPED: dict[str, str] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestDeclaratorsInOrderBehaveAsTheyDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):

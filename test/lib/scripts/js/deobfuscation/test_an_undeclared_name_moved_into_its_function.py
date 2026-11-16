@@ -4,11 +4,11 @@ and no stored obfuscator fixture may ever be added here.
 """
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import deobfuscate_source, node_executable
-from test.lib.scripts.js.ledger import Program, Reading, a_program, folded, prints
+from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import deobfuscate_source, folded
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.options import ExecutionModel
@@ -243,8 +243,7 @@ A_STORE_A_SETTER_AN_INSTALLER_BOUND_OUT_OF_OBJECT_INSTALLED_RUNS = Program(
     Reading.SCRIPT,
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANameOnlyOneFunctionUsesMovesIntoIt(TestBase):
 
     def test_a_host_prints_what_each_row_pins(self):
@@ -278,7 +277,7 @@ class TestTheCallOfAFunctionUsingANameOfItsOwnFolds(TestBase):
         self.assertEqual(folded(source), 'console.log(5);')
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANameAStoreIntoWhichDoesMoreStays(TestBase):
 
     def test_a_host_prints_what_each_row_pins(self):

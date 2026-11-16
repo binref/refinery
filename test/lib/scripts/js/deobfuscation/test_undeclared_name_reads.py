@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from typing import NamedTuple
 
 from test import opportunity
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
+from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 
 class _Program(NamedTuple):
@@ -32,7 +31,6 @@ _ONLY_THE_UNREAD_RANDOM_LEFT = inspect.cleandoc(
     console.log('after');
     """
 )
-
 
 _A_READ_WHOSE_NAME_MAY_NOT_EXIST: dict[str, _Program] = {
     'a bare expression statement': _Program(
@@ -381,7 +379,7 @@ have stored.
 """
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAReadOfANameThatMayNotDenoteABinding(TestJsDeobfuscator):
 
     def test_node_does_what_each_row_records(self):
@@ -414,7 +412,7 @@ class TestAReadThatCannotThrowIsStillReduced(TestJsDeobfuscator):
             with self.subTest(name=name):
                 self.assertEqual(self._deobfuscate(rewrite.source), rewrite.result)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_does_the_same_for_each_program_and_each_text_it_may_be_left_as(self):
         for name, rewrite in _REDUCED.items():
             for text in (rewrite.result, *rewrite.short_of_it):
@@ -588,7 +586,7 @@ from being passed by refusing everything.
 """
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAParameterDefaultDecidesWhetherACallThrows(TestJsDeobfuscator):
 
     def test_node_does_what_each_row_records(self):
@@ -621,7 +619,7 @@ class TestAParameterDefaultThatCannotThrowIsStillReduced(TestJsDeobfuscator):
             with self.subTest(name=name):
                 self.assertEqual(self._deobfuscate(rewrite.source), rewrite.result)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_does_the_same_for_each_program_and_each_text_it_may_be_left_as(self):
         for name, rewrite in _A_PARAMETER_DEFAULT_THAT_CANNOT_THROW.items():
             for text in (rewrite.result, *rewrite.short_of_it):

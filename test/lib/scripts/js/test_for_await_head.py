@@ -9,11 +9,10 @@ may ever be fed to this.
 """
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
-from test.lib.scripts.js.ledger import each_well_formed, prints
+from test.lib.scripts.js.ledger import prints
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.printing import each_well_formed
 from test.lib.scripts.js.test_parameter_grammar import every_one_of, refused
 
 A_FOR_AWAIT_HEAD_OUTSIDE_ASYNC_CODE = [
@@ -41,7 +40,7 @@ A_FOR_AWAIT_HEAD_IN_ASYNC_CODE = {
 A_FOR_AWAIT_HEAD_AT_THE_TOP_LEVEL = 'for await (const x of [6]) console.log(x);'
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhatNodeMakesOfAForAwaitHead(TestBase):
 
     def test_node_refuses_the_head_outside_async_code_under_either_goal(self):

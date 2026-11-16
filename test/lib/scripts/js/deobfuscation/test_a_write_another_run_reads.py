@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import deobfuscate_source, node_executable
-from test.lib.scripts.js.ledger import Program, Reading, a_program, prints
+from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import a_program
 
 ANOTHER_RUN_READS: dict[str, Program] = {
     'a guard running the function once': Program(
@@ -146,7 +146,7 @@ A_WRITE_A_HOST_READS = a_program("""
     """)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWriteAnotherRunReadsBehavesAsItDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):

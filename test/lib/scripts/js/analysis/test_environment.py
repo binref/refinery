@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import inspect
 import json
-import unittest
 
 from test import TestBase, backlog
-from test.lib.scripts.js.analysis.differential import behavior, deobfuscate_source, node_executable
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.run import deobfuscate_source
 
 from refinery.lib.scripts.js.analysis.environment import (
     _NODE_ABSENT,
@@ -391,7 +391,7 @@ class TestARequireOfABuiltinModuleRunsNoCode(TestBase):
                 self.assertFalse(node_require_runs_no_code(specifier))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodeAgreesWithTheEnvironment(TestBase):
 
     def test_every_module_the_environment_counts_as_built_in_is_built_into_node(self):

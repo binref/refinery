@@ -20,7 +20,8 @@ from refinery.lib.scripts.js.analysis.model import build_semantic_model
 from refinery.lib.scripts.js.model import JsFunctionDeclaration
 from refinery.lib.scripts.js.parser import JsParser
 
-from test.lib.scripts.js.analysis.differential import NODE_TIMEOUT, behavior
+from test.lib.scripts.js.node.oracle import behavior
+from test.lib.scripts.js.node.process import NODE_TIMEOUT
 
 _CHECK_PREFIX = '__CHK__'
 _CHECK_RE = re.compile(F'^{_CHECK_PREFIX}(.*)$', re.MULTILINE)

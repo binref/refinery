@@ -1,18 +1,18 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, lines_executed, opportunity
-from test.lib.scripts.js.analysis.differential import deobfuscate_source, node_executable
 from test.lib.scripts.js.ledger import (
     Program,
     Reading,
-    a_program,
     before_and_after,
     each_program_still_prints,
     prints,
 )
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis import intrinsics
 from refinery.lib.scripts.js.analysis.cache import ModelCache
@@ -167,7 +167,7 @@ A_METHOD_REPLACED_THROUGH_A_FORM_THAT_FORWARDS_ITS_VALUE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutAMethodReplacedThroughAFormThatForwardsItsValue(TestBase):
 
     def test_each_program_still_prints_what_the_replaced_method_returns(self):
@@ -434,7 +434,7 @@ CLEANED_PAST_A_TEST: dict[str, str] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutAnIntrinsicReadAsATest(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
@@ -623,7 +623,7 @@ A_BUILT_IN_REACHED_THROUGH_A_PROPERTY_OR_A_RETURN: dict[str, Program] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutABuiltInReachedThroughAPropertyOrAReturn(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
@@ -655,7 +655,6 @@ A_PROTOTYPE_WRITTEN_BY_ITS_OWN_METHOD = (
     'function g() { return Array.prototype; } g().push(5);',
     'function id(o) { return o; } id(Array.prototype).push(5);',
 )
-
 
 class TestAMethodWritingItsReceiverCalledThroughAChainWritesTheBuiltIn(TestBase):
 

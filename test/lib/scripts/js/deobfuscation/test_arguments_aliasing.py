@@ -6,10 +6,9 @@ either is read back through the other.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
+from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 from refinery.units.scripting.djs import djs
 
@@ -310,7 +309,7 @@ _KEYS_THAT_MISS = {_keyed(k): v for k, v in _A_KEY_THAT_REACHES_NO_ELEMENT.items
 _KEYS_THAT_HIT = {_keyed(k): v for k, v in _A_KEY_THAT_REACHES_AN_ELEMENT.items()}
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestASloppyListOfPlainNamesIsAliasedByTheObject(TestBase):
 
     def test_node_reads_back_the_value_written_under_the_other_name(self):
@@ -339,7 +338,7 @@ _A_CALL_TO_A_NAME_THE_CONSTRUCTOR_BUILT: dict[str, tuple[str, str | None]] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestACallToANameTheConstructorBuilt(TestBase):
 
     def test_node_answers_each_program_the_way_the_row_records(self):
@@ -351,7 +350,7 @@ class TestACallToANameTheConstructorBuilt(TestBase):
         self.assertEqual(_said_after_deobfuscation(rows), dict(rows))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionWhoseObjectAliasesNothing(TestBase):
 
     def test_node_answers_each_read_with_the_value_the_call_passed(self):
@@ -363,7 +362,7 @@ class TestAFunctionWhoseObjectAliasesNothing(TestBase):
         self.assertEqual(_said_after_deobfuscation(rows), _printed(rows))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAUseStrictThatIsNoDirectiveLeavesTheBodySloppy(TestBase):
 
     def test_node_leaves_the_body_aliased(self):
@@ -375,7 +374,7 @@ class TestAUseStrictThatIsNoDirectiveLeavesTheBodySloppy(TestBase):
         self.assertEqual(_said_after_deobfuscation(rows), _printed(rows))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestHowTheObjectIsReached(TestBase):
 
     def test_node_answers_each_read_the_way_the_row_records(self):
@@ -391,7 +390,7 @@ class TestHowTheObjectIsReached(TestBase):
         self.assertEqual(_said_after_deobfuscation(_WRITES), _printed(_WRITES))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhereTheReferenceToTheObjectStands(TestBase):
 
     def test_node_answers_each_placement_the_way_the_row_records(self):
@@ -401,7 +400,7 @@ class TestWhereTheReferenceToTheObjectStands(TestBase):
         self.assertEqual(_said_after_deobfuscation(_PLACES), _printed(_PLACES))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAModuleIsStrictCode(TestBase):
 
     def test_node_answers_the_module_with_the_value_the_call_passed(self):
@@ -422,7 +421,7 @@ class TestAModuleIsStrictCode(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhichKeysReachAnElement(TestBase):
 
     def test_node_leaves_every_parameter_alone_for_a_key_that_is_no_index(self):
@@ -502,7 +501,7 @@ class TestAKeyHostileToAnIntegerConversionIsStillRead(TestBase):
                 self.assertEqual("console.log('1:2:3');", _deobfuscated(_keyed(statement)))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAKeyNoReadingOfTheTextComputes(TestBase):
 
     def test_node_writes_the_one_parameter_the_key_names_at_runtime(self):
@@ -514,7 +513,7 @@ class TestAKeyNoReadingOfTheTextComputes(TestBase):
         self.assertEqual(_said_after_deobfuscation(rows), _printed(rows))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestABodyThatBindsTheNameArgumentsItself(TestBase):
 
     def test_node_reaches_no_parameter_through_a_name_bound_to_something_else(self):
@@ -542,7 +541,7 @@ class TestABodyThatBindsTheNameArgumentsItself(TestBase):
         self.assertEqual(_said_after_deobfuscation(rows), _printed(rows))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAReceiverWrittenInParentheses(TestBase):
 
     def test_node_reaches_the_element_the_bare_spelling_reaches(self):
@@ -604,7 +603,7 @@ _A_VALUE_READ_AHEAD_OF_AN_UNDECIDABLE_WRITE: dict[str, str] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAValueReadAheadOfAWriteThroughAKeyNothingComputes(TestBase):
 
     def test_node_answers_each_program_with_the_value_read_ahead_of_the_write(self):
@@ -639,7 +638,7 @@ _A_NAME_THAT_IS_NOT_THE_OBJECT_AFTER_ALL: dict[str, str] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAParameterWrittenAtAPositionNothingDecides(TestBase):
 
     def test_node_answers_each_program_with_the_value_read_ahead_of_the_write(self):
@@ -651,7 +650,7 @@ class TestAParameterWrittenAtAPositionNothingDecides(TestBase):
         self.assertEqual(_said_after_deobfuscation(rows), _printed(rows))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWrittenNameThatIsNotTheObject(TestBase):
 
     def test_node_leaves_the_parameter_untouched(self):
@@ -795,7 +794,7 @@ _THE_ALIASING_UNDER_A_NAME_THE_BODY_BINDS: dict[str, str] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestHowManyArgumentsTheCallSupplied(TestBase):
 
     def test_node_answers_each_arity_the_way_the_row_records(self):
@@ -815,7 +814,7 @@ class TestHowManyArgumentsTheCallSupplied(TestBase):
         self.assertEqual(_said_after_deobfuscation(rows), _printed(rows))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAStoreAMentionOfTheObjectKeepsAlive(TestBase):
 
     def test_node_answers_each_mention_the_way_the_row_records(self):
@@ -872,7 +871,7 @@ class TestAStoreNoMentionOfTheObjectKeepsAlive(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestEveryWayABodyCanBindTheNameArguments(TestBase):
 
     def test_node_answers_each_binding_the_way_the_row_records(self):
@@ -1021,7 +1020,7 @@ _A_CALL_A_WRITING_USE_KEEPS_ALIVE: dict[str, str] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAUseThatCanTouchNoParameter(TestBase):
 
     def test_node_answers_each_use_without_the_stored_value(self):
@@ -1057,7 +1056,7 @@ class TestTheSimplificationAHarmlessUseDoesNotForfeit(TestBase):
         self.assertEqual({source: _deobfuscated(source) for source in rows}, rows)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWalkThatReadsTheElements(TestBase):
 
     def test_node_reads_the_stored_value_back_out_of_the_walk(self):
@@ -1080,7 +1079,7 @@ _A_WALK_THAT_HANDS_THE_OBJECT_TO_CODE: dict[str, str] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnAsynchronousWalkHandsTheObjectToCode(TestBase):
 
     def test_node_answers_the_call_with_the_value_the_protocol_wrote(self):
@@ -1092,7 +1091,7 @@ class TestAnAsynchronousWalkHandsTheObjectToCode(TestBase):
         self.assertEqual(_said_after_deobfuscation(rows), _printed(rows))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAConversionHandsTheObjectToCode(TestBase):
 
     def test_node_reads_the_parameter_through_the_poisoned_protocol(self):
@@ -1114,7 +1113,7 @@ _A_MENTION_A_STATEMENT_DISCARDS: dict[str, str] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAMentionAStatementDiscards(TestBase):
 
     def test_node_answers_each_use_the_way_the_row_records(self):
@@ -1126,7 +1125,7 @@ class TestAMentionAStatementDiscards(TestBase):
         self.assertEqual(_said_after_deobfuscation(rows), _printed(rows))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAUseThatCanWriteAParameter(TestBase):
 
     def test_node_answers_each_call_with_the_written_value(self):

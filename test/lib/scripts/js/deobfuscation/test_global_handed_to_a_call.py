@@ -8,11 +8,11 @@ obfuscator fixture may be fed to this.
 """
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import node_executable
-from test.lib.scripts.js.ledger import a_program, before_and_after_in_a_host, folded
+from test.lib.scripts.js.ledger import before_and_after_in_a_host
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import folded
+from test.lib.scripts.js.text import a_program
 
 
 A_CALL_IS_HANDED_THE_GLOBAL_OBJECT = {
@@ -52,7 +52,7 @@ A_CALL_IS_HANDED_THE_GLOBAL_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestACallHandedTheGlobalObjectReachesEveryGlobal(TestBase):
 
     def test_every_program_behaves_the_way_the_host_does(self):
@@ -116,7 +116,7 @@ class TestWhatIsNotTheGlobalObjectStillFolds(TestBase):
         self.assertEqual(folded(source), 'console.log(3);')
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhatIsNotTheGlobalObjectFoldsWithoutChangingBehaviour(TestBase):
 
     def test_each_cost_row_behaves_the_way_the_host_does(self):
@@ -272,7 +272,7 @@ _A_DISPLACED_APPLY_FORWARDS_THE_RECEIVER = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWrapperApplyingAPayloadBehavesTheWayTheHostDoes(TestBase):
 
     def test_every_program_behaves_the_way_the_host_does(self):

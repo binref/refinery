@@ -6,16 +6,16 @@ import unittest
 from typing import NamedTuple
 
 from test import opportunity
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
 from test.lib.scripts.js.ledger import (
     Program,
     Reading,
     before_and_after,
-    folded,
-    printed,
     prints,
     returned_from_a_body,
 )
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.printing import printed
+from test.lib.scripts.js.run import folded
 
 from refinery.units.scripting.djs import djs
 
@@ -273,28 +273,28 @@ _THE_UNINSTALLED_CONVERSION_FOLDS: dict[str, _Row] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnOwnConversionAnswers(unittest.TestCase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _AN_OWN_CONVERSION_ANSWERS)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWrittenChainAnswers(unittest.TestCase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _A_WRITTEN_CHAIN_ANSWERS)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheUninstalledConversionFolds(unittest.TestCase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _THE_UNINSTALLED_CONVERSION_FOLDS)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPrimitiveFirstObjectSecond(unittest.TestCase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
@@ -358,7 +358,7 @@ AN_ARRAY_CONVERTED_THROUGH_A_REPLACED_CHAIN = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAConversionThroughAReplacedChainIsNotFolded(unittest.TestCase):
 
     def test_each_program_still_prints_what_node_prints(self):
@@ -384,7 +384,7 @@ class TestTheSameConversionsFoldWhereNothingWasReplaced(unittest.TestCase):
     def test_the_interpreter_writes_each_value(self):
         self.assertEqual('console.log(11);', folded(self._IN_A_FUNCTION))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_the_values_written(self):
         self.assertEqual(
             (before_and_after(self._TOP_LEVEL), before_and_after(self._IN_A_FUNCTION)),
@@ -416,7 +416,7 @@ class TestAnArrayHoldingItself(unittest.TestCase):
         text = AN_ARRAY_HOLDING_ITSELF['searched for by an array method'].text
         self.assertIn(folded(text), (printed(text), 'console.log(0);'))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_program_still_prints_what_node_prints(self):
         rows = AN_ARRAY_HOLDING_ITSELF
         self.assertEqual(
@@ -459,7 +459,7 @@ A_DISCARDED_CALL_CONVERTING_THROUGH_A_REPLACED_CHAIN = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestADiscardedConversionThroughAReplacedChainStays(unittest.TestCase):
 
     def test_each_program_still_prints_what_node_prints(self):

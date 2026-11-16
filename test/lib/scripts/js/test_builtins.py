@@ -2,10 +2,9 @@ from __future__ import annotations
 
 import inspect
 import json
-import unittest
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
+from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 from refinery.lib.scripts.js.builtins import ALIASED_METHODS, PROTOTYPE_METHODS
 
@@ -31,7 +30,7 @@ _THE_PROTOTYPES_OF_NODE = inspect.cleandoc("""
 """)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestThePrototypeMethodsAreNodes(TestBase):
 
     @classmethod

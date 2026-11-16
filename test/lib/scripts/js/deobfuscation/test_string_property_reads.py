@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import behavior, code_units, node_executable
+from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
 
 from refinery.units.scripting.djs import djs
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
@@ -150,7 +149,7 @@ def _the_head_it_is_left_as(head: str) -> str:
     return _simplified(_a_script_whose_directive_stands_below(head)).splitlines()[0]
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class _NodeDecides(TestBase):
 
     def _preserves(self, source: str):
@@ -169,7 +168,7 @@ class TestAReadTheStringDecides(TestBase):
             with self.subTest(expression=expression):
                 self.assertEqual(_fold(expression), folded)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_reads_the_folded_constant_from_the_access_it_replaced(self):
         expressions = list(_DECIDED)
         answers = code_units(expressions)
@@ -187,7 +186,7 @@ class TestAReadNoPrototypeAnswers(TestBase):
             with self.subTest(expression=expression):
                 self.assertEqual(_fold(expression), 'void 0')
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_reads_undefined_for_each_of_them(self):
         self.assertEqual(code_units(_NO_PROTOTYPE_HOLDS), ['undefined'] * len(_NO_PROTOTYPE_HOLDS))
 
@@ -216,7 +215,7 @@ class TestAKeyThatIsNotAPrimitive(TestBase):
             with self.subTest(expression=expression):
                 self.assertEqual(_fold(expression), folded)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_reads_the_folded_value_from_the_access_it_replaced(self):
         reads = _A_KEY_AN_UNTOUCHED_METHOD_CONVERTS
         expressions = list(reads)
@@ -232,7 +231,7 @@ class TestAKeyThatIsNotAPrimitive(TestBase):
             with self.subTest(expression=expression):
                 self.assertIn(_fold(expression), (standing, 'void 0'))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_answers_each_read_with_what_the_untouched_conversion_names(self):
         reads = _A_KEY_A_PROTOTYPE_METHOD_CONVERTS
         self.assertEqual(
@@ -379,7 +378,7 @@ class TestACalleeIsReadForItsReceiverToo(TestBase):
         self.assertIn(_fold("'abc'.length.toFixed()"), ('(3).toFixed()', "'3'"))
         self.assertEqual(_fold("'abc'[0].toUpperCase()"), "'A'")
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_the_type_error_names_the_access_and_not_the_value_it_reads(self):
         for call, (_, message) in _CALLING_WHAT_THE_STRING_DECIDES.items():
             source = _caught_message(call)
@@ -417,7 +416,7 @@ class TestAReadThatWouldOpenADirectivePrologue(TestBase):
             'console.log(1);',
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_the_use_strict_below_the_read_is_no_directive_before_or_after(self):
         for head in _A_READ_AT_THE_TOP_OF_A_BODY:
             source = _a_script_whose_directive_stands_below(head)

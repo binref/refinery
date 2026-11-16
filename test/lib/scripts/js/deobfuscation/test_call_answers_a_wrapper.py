@@ -14,19 +14,11 @@ sample and no stored obfuscator fixture may ever be added here.
 """
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import (
-    deobfuscate_within,
-    node_executable,
-)
-from test.lib.scripts.js.ledger import (
-    before_and_after,
-    each_program_still_prints,
-    folded,
-    well_formed,
-)
+from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.printing import well_formed
+from test.lib.scripts.js.run import deobfuscate_within, folded
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.model import FUNCTION_NODES
@@ -184,7 +176,6 @@ A_BASE91_ALPHABET = (
     '0,Fz)`Q(lH=j5gK[i8~mJt_b&qr/fW^Y2]?#|@.!$cLZ9BN>A1o7ye+D%IM}O6;pV:P*E3CRnxXSh{wvaTUuk4G'
     + chr(92) + '"s<d'
 )
-
 
 def a_base91_table(
     decoder_kw: str = '',
@@ -485,7 +476,6 @@ AN_OPERATOR_THE_BODY_GAVE_MEANING_TO = (
     'console.log(typeof (function* () { return yield 7; })().next);' + NL,
 )
 
-
 A_FUNCTION_OF_EVERY_KIND = {
     'function f() {}': (False, False, False),
     'async function f() {}': (True, False, True),
@@ -728,7 +718,7 @@ class TestAWrapperThePassIsRightToAnswerIsStillAnswered(TestBase):
             {source: text for source, (_, text) in rows.items()},
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_of_them_prints_what_it_printed(self):
         rows = {
             source: prints
@@ -752,7 +742,7 @@ class TestTheDeobfuscationStillCallsAWrappingFunction(TestBase):
         self.assertEqual(_after_the_fold(rows), _each_row_keeps_what_wraps_and_what_calls_it(rows))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheProgramPrintsWhatItPrinted(TestBase):
 
     def test_a_call_wrapper(self):
@@ -907,7 +897,7 @@ AN_ASYNC_SHAPE_WRITTEN_ANOTHER_WAY = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnAsyncCallAnswersAPromiseInEverySpelling(TestBase):
 
     def test_a_call_to_an_async_function_is_not_folded_to_what_its_body_returned(self):
@@ -973,7 +963,7 @@ class TestTheInterpreterStillRunsACallItMayRun(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestEveryRouteIntoTheInterpreterPrintsWhatItPrinted(TestBase):
 
     def test_each_route_prints_what_it_printed(self):
@@ -987,7 +977,7 @@ class TestEveryRouteIntoTheInterpreterPrintsWhatItPrinted(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestARotationReadsWhatTheHolderAnswered(TestBase):
 
     def test_each_kind_of_holder_does_what_it_does(self):

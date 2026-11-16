@@ -3,14 +3,10 @@ from __future__ import annotations
 import inspect
 import re
 
-from test import TestBase, opportunity
+from test import TestBase, opportunity, wontfix
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import (
-    a_program,
-    before_and_after,
-    each_program_still_prints,
-    wontfix,
-)
+from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.model import build_semantic_model
 from refinery.lib.scripts.js.deobfuscation import deobfuscate

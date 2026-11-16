@@ -9,12 +9,11 @@ here. Nothing from `samples` may ever be fed to this.
 from __future__ import annotations
 
 import json
-import unittest
 
 from typing import NamedTuple
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
+from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 from refinery.lib.scripts.js.model import JsArrayExpression, JsArrayPattern
 from refinery.lib.scripts.js.parser import JsParser
@@ -45,7 +44,6 @@ SHAPES = (
     Shape('[, 1, ,]', '[, a, ,]', 3, (0, 2), '[, 1, ,]', '[, a, ,]'),
 )
 
-
 class Written(NamedTuple):
     source: str
     printed: str
@@ -74,7 +72,6 @@ PATTERNS = tuple(
     for keyword in ('', 'var ', 'let ')
 )
 
-
 def _bracketed_list(source: str) -> JsArrayExpression | JsArrayPattern:
     return [
         node for node in JsParser(source).parse().walk_in_order()
@@ -100,7 +97,7 @@ def _lengths_according_to_node(literals: tuple[str, ...]) -> list[int]:
     return json.loads(out)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodeIsTheAuthorityOnHowLongAnArrayIs(TestBase):
 
     def test_every_recorded_length_is_the_length_node_reports(self):

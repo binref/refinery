@@ -10,16 +10,14 @@ may be fed to this.
 """
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import node_executable
 from test.lib.scripts.js.ledger import (
-    a_program,
     before_and_after,
     before_and_after_in_a_host,
     each_program_still_prints,
 )
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.text import a_program
 
 A_CALL_ORDERED_BY_THE_NAME_IT_READS = {
     a_program("""
@@ -1197,7 +1195,7 @@ A_VARIABLE_ONLY_A_BLOCK_FUNCTION_DECLARES = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutAFunctionDeclaredInABlock(TestBase):
 
     def test_a_name_is_called_only_once_it_holds_the_function(self):

@@ -5,22 +5,17 @@ import functools
 import inspect
 import itertools
 import lzma
-import unittest
 
 from test import fastest_processor_time, opportunity, processor_time_ratio, wontfix
-from test.lib.scripts.js.analysis.differential import (
-    completion_values,
-    deobfuscate_source,
-    module_graph_behavior,
-    node_executable,
-)
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import (
-    a_program,
     before_and_after,
     before_and_after_in_a_host,
     each_program_still_prints,
 )
+from test.lib.scripts.js.node.oracle import completion_values, module_graph_behavior, requires_node
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.deobfuscation.b91strings import JsBase91StringDecoder, _decode_base91
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
@@ -54,7 +49,6 @@ HEAD = a_program(
     {TEXT_DECODER}
     """
 )
-
 
 def decoder_body(alphabet: str = ALPHABET) -> str:
     alphabet = alphabet.replace('"', '\\"')
@@ -1659,7 +1653,7 @@ class TestTheDecoysOfADefaultedAccessor(TestJsDeobfuscator):
         ))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutConcealedStrings(TestJsDeobfuscator):
 
     def test_each_program_holding_a_decoyed_accessor_prints_what_it_printed(self):

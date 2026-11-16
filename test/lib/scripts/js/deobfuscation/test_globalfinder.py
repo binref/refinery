@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import opportunity
-from test.lib.scripts.js.analysis.differential import node_executable
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import before_and_after
+from test.lib.scripts.js.node.oracle import requires_node
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.globalfinder import JsGlobalFinderInlining
@@ -213,7 +212,7 @@ class TestGlobalFinderInlining(TestJsDeobfuscator):
         )
         self.assertEqual(source, self._find(source))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_method_called_finder_whose_primary_lookup_threw_returns_its_receiver(self):
         source = inspect.cleandoc(
             '''

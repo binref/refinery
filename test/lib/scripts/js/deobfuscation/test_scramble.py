@@ -3,9 +3,9 @@ from __future__ import annotations
 import inspect
 
 from test import backlog
-from test.lib.scripts.js.analysis.differential import deobfuscate_within
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import printed
+from test.lib.scripts.js.printing import printed
+from test.lib.scripts.js.run import deobfuscate_within
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.scramble import JsScrambleStringDecoder, ScrambleCipher

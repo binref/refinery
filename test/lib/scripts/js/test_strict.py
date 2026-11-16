@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
-from test.lib.scripts.js.ledger import a_program, well_formed
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.printing import well_formed
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import Statement, set_body
 from refinery.lib.scripts.js.model import JsBlockStatement, JsScript
@@ -401,7 +401,7 @@ THE_SAME_FILES_WITHOUT_THE_MODULE_SYNTAX = [
 ]
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodeRefusesAStrictErrorInAFileThatSpellsModuleSyntax(TestBase):
 
     def test_node_refuses_every_one_of_them_as_a_module(self):
@@ -597,7 +597,7 @@ A_FUNCTION_DECLARATION_AS_AN_IF_CLAUSE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodeReadsAClausePositionDeclarationOnlyWhereAnnexBSaysSo(TestBase):
 
     def test_node_runs_the_sloppy_file_and_refuses_the_strict_one(self):

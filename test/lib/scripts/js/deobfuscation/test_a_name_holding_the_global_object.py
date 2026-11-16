@@ -4,11 +4,11 @@ sample and no stored obfuscator fixture may ever be added here.
 """
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import node_executable
-from test.lib.scripts.js.ledger import a_program, before_and_after_in_a_host, folded
+from test.lib.scripts.js.ledger import before_and_after_in_a_host
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import folded
+from test.lib.scripts.js.text import a_program
 
 
 A_NAME_HOLDS_THE_GLOBAL_OBJECT = {
@@ -84,7 +84,7 @@ A_NAME_HOLDS_THE_GLOBAL_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANameHoldingTheGlobalObjectReachesTheGlobals(TestBase):
 
     def test_every_program_behaves_the_way_the_host_does(self):
@@ -119,7 +119,7 @@ A_NAME_THAT_MAY_HOLD_THE_GLOBAL_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANameThatMayHoldTheGlobalObjectIsNotTakenForIt(TestBase):
 
     def test_every_program_behaves_the_way_the_host_does(self):
@@ -198,7 +198,6 @@ _A_NAME_WRITTEN_OVER_AFTER_IT_HELD_THE_OBJECT = (
     ),
 )
 
-
 class TestANameThatIsNotTheGlobalObjectStillFolds(TestBase):
 
     def test_each_cost_row_folds_to_one_of_the_pinned_texts(self):
@@ -234,7 +233,7 @@ class TestANameThatIsNotTheGlobalObjectStillFolds(TestBase):
                 self.assertEqual(folded(source), _BOTH_READS_FOLDED)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANameThatIsNotTheGlobalObjectFoldsWithoutChangingBehaviour(TestBase):
 
     def test_each_cost_row_behaves_the_way_the_host_does(self):

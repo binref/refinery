@@ -5,18 +5,13 @@ obfuscator fixture may be fed to this.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, backlog, opportunity
-from test.lib.scripts.js.analysis.differential import node_executable
-from test.lib.scripts.js.ledger import (
-    Program,
-    Reading,
-    a_program,
-    folded,
-    printed,
-    prints,
-)
+from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.printing import printed
+from test.lib.scripts.js.run import folded
+from test.lib.scripts.js.text import a_program
 
 
 def _still_answered(rows: dict[str, Program]) -> dict[str, tuple]:
@@ -141,7 +136,7 @@ A_BLOCK_FUNCTION_THE_PROGRAM_STILL_ANSWERS_FOR = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestABlockFunctionIsWhereItsModeAndItsPositionPutIt(TestBase):
 
     def test_a_block_function_the_program_answers_for_is_answered_the_same_way(self):
@@ -278,7 +273,7 @@ A_BLOCK_FUNCTION_NAMED_ARGUMENTS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestABlockFunctionNamedArgumentsReplacesTheObject(TestBase):
 
     def test_a_block_function_named_arguments_is_answered_the_way_node_runs_it(self):
@@ -371,7 +366,7 @@ A_PARAMETER_DEFAULT_READING_PAST_THE_BODY = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAParameterDefaultReadsPastTheBody(TestBase):
 
     def test_a_parameter_default_reads_the_scope_around_the_function(self):
@@ -436,7 +431,7 @@ class TestAWrapperADefaultNamesIsStillExpanded(TestBase):
             },
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_program_prints_what_it_printed(self):
         rows = {
             label: row for label, (row, _) in A_WRAPPER_A_DEFAULT_AND_A_BODY_BOTH_NAME.items()}
@@ -534,7 +529,7 @@ A_TOP_LEVEL_THIS_REACHING_THE_GLOBAL_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestATopLevelThisNamesTheGlobalObject(TestBase):
 
     def test_a_declaration_a_top_level_this_reads_is_still_read(self):
@@ -691,7 +686,7 @@ A_FUNCTION_DECLARED_INSIDE_A_BLOCK = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionDeclaredInsideABlockIsDeclaredInsideIt(TestBase):
 
     def test_a_block_function_is_read_from_where_the_language_binds_it(self):
@@ -727,7 +722,7 @@ A_DECLARATION_A_DEAD_BLOCK_HOLDS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestADeclarationADeadBlockHoldsIsStillDeclared(TestBase):
 
     def test_a_declaration_a_dead_block_holds_is_still_read(self):
@@ -802,7 +797,7 @@ A_CALL_TO_A_BLOCK_FUNCTION_THAT_WRITES_PAST_ITS_BLOCK = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestACallWhoseCalleeCannotBeValuedStillWrites(TestBase):
 
     def test_a_write_from_a_block_function_still_reaches_the_name_outside(self):
@@ -935,7 +930,7 @@ A_PARAMETER_SCOPE_THE_PROGRAM_STILL_ANSWERS_FOR = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAParameterAndItsBodyAnswerForOneName(TestBase):
 
     def test_a_parameter_scope_the_program_answers_for_is_answered_the_same_way(self):
@@ -1038,7 +1033,7 @@ THE_RECEIVER_A_POSITION_OF_A_SCRIPT_HOLDS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheReceiverAPositionOfAScriptHolds(TestBase):
 
     def test_each_position_reports_the_receiver_it_holds(self):
@@ -1113,7 +1108,7 @@ A_DECLARATION_A_TAKEN_BRANCH_HOLDS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestATakenBranchKeepsWhatItsBlockScopes(TestBase):
 
     def test_a_taken_branch_answers_what_it_answered(self):
@@ -1226,7 +1221,7 @@ A_CALL_TO_A_NAME_THE_CALL_WROTE_AT_ENTRY = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAParameterScopeDoesNotHideWhatACallDoes(TestBase):
 
     def test_a_call_the_parameter_scope_splits_still_writes(self):
@@ -1265,8 +1260,7 @@ AN_EXPORTED_DECLARATION_THE_FILE_ALSO_NAMES = Program(
     Reading.ES_MODULE,
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnExportedDeclarationIsStillADeclaration(TestBase):
 
     def test_an_exported_declaration_answers_the_call_the_file_makes(self):

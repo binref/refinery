@@ -9,16 +9,11 @@ from __future__ import annotations
 
 import inspect
 import textwrap
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import (
-    behavior,
-    completion_values,
-    deobfuscate_source,
-    node_executable,
-)
 from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.node.oracle import behavior, completion_values, requires_node
+from test.lib.scripts.js.run import deobfuscate_source
 
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
@@ -501,7 +496,6 @@ A_SCRIPT_ENDING_WHERE_A_HASH_IS_DECIDED = (
     ),
 )
 
-
 class TestTheCheckTheInputTextDecidesIsGone(TestBase):
 
     def test_the_deobfuscation_no_longer_holds_the_check(self):
@@ -566,7 +560,7 @@ class TestTheCheckTheInputTextDoesNotDecideStays(TestBase):
                 self.assertIn('export var h', deobfuscate_source(source, execution=ExecutionModel.module))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutASelfCheck(TestBase):
 
     def _assert_each_still_prints(self, rows: dict[str, str]):

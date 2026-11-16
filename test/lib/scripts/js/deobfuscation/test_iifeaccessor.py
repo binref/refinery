@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import opportunity
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import before_and_after
+from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 from refinery.lib.scripts.js.deobfuscation.iifeaccessor import JsIIFEAccessorPromoter
 from refinery.lib.scripts.js.parser import JsParser
@@ -339,7 +338,7 @@ class TestAPromotedAccessorIsTheKindOfFunctionItReturned(TestJsDeobfuscator):
             {source: promoted for source, (promoted, _) in rows.items()},
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_the_same_before_and_after_the_promotion(self):
         rows = _AN_ACCESSOR_RETURNING_A_FUNCTION_OF_EACH_KIND
         self.assertEqual(
@@ -444,7 +443,7 @@ class TestWhatTheKindOfTheIIFEAndAnArrowsArgumentsCostThePromotion(TestJsDeobfus
             {source: promoted for source, (promoted, _) in rows.items()},
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_the_same_before_and_after_a_promotion_it_declines(self):
         rows = _AN_ACCESSOR_A_PROMOTION_MUST_LEAVE_ALONE
         self.assertEqual(
@@ -452,7 +451,7 @@ class TestWhatTheKindOfTheIIFEAndAnArrowsArgumentsCostThePromotion(TestJsDeobfus
             {source: ((printed, None), (printed, None)) for source, printed in rows.items()},
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_the_same_before_and_after_a_promotion_it_makes(self):
         rows = _AN_ACCESSOR_A_PROMOTION_REWRITES
         self.assertEqual(
@@ -477,7 +476,7 @@ class TestWhatTheKindOfTheIIFEAndAnArrowsArgumentsCostThePromotion(TestJsDeobfus
             {source: promoted for source, (promoted, _) in rows.items()},
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_the_same_before_and_after_promoting_an_arrow_reading_its_arguments(self):
         rows = _AN_ARROW_READING_THE_ARGUMENTS_OF_THE_RETURNED_FUNCTION
         self.assertEqual(
@@ -514,7 +513,7 @@ class TestAnAccessorAnIIFEBuildsInABlockIsNotPromoted(TestJsDeobfuscator):
         written = {source: self._canonical(source) for source in rows}
         self.assertEqual({source: self._promote(text) for source, text in written.items()}, written)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_the_same_before_and_after_the_promotion(self):
         rows = _AN_ACCESSOR_AN_IIFE_BUILDS_IN_A_BLOCK
         self.assertEqual(
@@ -648,7 +647,7 @@ class TestAnAccessorWhoseClosedOverValueOutlivesACallIsNotPromoted(TestJsDeobfus
         written = {source: self._canonical(source) for source in rows}
         self.assertEqual({source: self._promote(text) for source, text in written.items()}, written)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_the_same_before_and_after_the_deobfuscation(self):
         rows = _AN_ACCESSOR_WHOSE_CLOSED_OVER_VALUE_OUTLIVES_A_CALL
         self.assertEqual(
@@ -663,7 +662,7 @@ class TestAnAccessorWhoseClosedOverValueOutlivesACallIsNotPromoted(TestJsDeobfus
             {source: promoted for source, (promoted, _) in rows.items()},
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_the_same_before_and_after_a_promotion_it_makes(self):
         rows = _AN_ACCESSOR_THAT_ONLY_READS_WHAT_IT_CLOSES_OVER
         self.assertEqual(

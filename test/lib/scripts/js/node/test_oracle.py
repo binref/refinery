@@ -5,15 +5,10 @@ import unittest
 import unittest.mock
 
 from test import TestBase
-
-from test.lib.scripts.js.analysis.differential import (
-    behavior,
-    node_executable,
-    node_reads_as_a_program,
-)
+from test.lib.scripts.js.node.oracle import behavior, node_reads_as_a_program, requires_node
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameWhateverTheShellSaysAboutColors(TestBase):
 
     def test_a_number_is_printed_without_colors_when_the_shell_forces_them(self):
@@ -21,7 +16,7 @@ class TestNodePrintsTheSameWhateverTheShellSaysAboutColors(TestBase):
             self.assertEqual(behavior('console.log(1);', fresh=True), ('1\n', None))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheLineBreaksNodePrintsAreTheLineBreaksTheTestReads(TestBase):
 
     def test_a_carriage_return_alone_or_before_a_line_feed_is_read_as_node_printed_it(self):
@@ -29,7 +24,7 @@ class TestTheLineBreaksNodePrintsAreTheLineBreaksTheTestReads(TestBase):
         self.assertEqual(behavior(program, fresh=True), ('a\rb\r\nc\n', None))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheErrorAProgramEndsInIsTheOneNodeNames(TestBase):
 
     def test_each_uncaught_error_is_named_by_its_type_and_a_thrown_string_by_none(self):
@@ -43,7 +38,7 @@ class TestTheErrorAProgramEndsInIsTheOneNodeNames(TestBase):
                 self.assertEqual(behavior(program, fresh=True), ('', error))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheLineBreaksOfASnippetAreTheLineBreaksNodeChecks(TestBase):
 
     def test_a_backslash_before_a_carriage_return_and_line_feed_continues_a_string(self):

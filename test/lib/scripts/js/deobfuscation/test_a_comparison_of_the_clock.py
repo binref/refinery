@@ -5,13 +5,12 @@ stored obfuscator fixture may ever be handed to it.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from datetime import date, datetime, timezone
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import node_executable
 from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.node.oracle import requires_node
 
 from refinery.lib.scripts.js.analysis.environment import ASSUMED_CLOCK, ClockWindow
 from refinery.lib.scripts.js.deobfuscation import deobfuscate
@@ -314,7 +313,7 @@ A_COMPARISON_OF_THE_CLOCK = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutAComparisonOfTheClock(TestBase):
 
     def test_a_comparison_folds_only_where_the_clock_is_the_built_in(self):

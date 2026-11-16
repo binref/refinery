@@ -2,21 +2,16 @@ from __future__ import annotations
 
 import inspect
 import time
-import unittest
 
-from test import TestBase, backlog, opportunity, todo
-from test.lib.scripts.js.analysis.differential import (
-    deobfuscate_source,
-    host_behavior,
-    node_executable,
-)
+from test import TestBase, backlog, opportunity, todo, wontfix
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import (
     before_and_after,
     before_and_after_in_a_host,
     each_program_still_prints,
-    wontfix,
 )
+from test.lib.scripts.js.node.oracle import host_behavior, requires_node
+from test.lib.scripts.js.run import deobfuscate_source
 
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.deobfuscation.dispatcher import (
@@ -287,7 +282,7 @@ A_ROUTER_DECLARED_AGAIN = {
 
 class TestOnlyTheRouterIsUnwrapped(TestBase):
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_ordinary_code_shaped_like_the_router_still_prints(self):
         rows = ORDINARY_CODE_SHAPED_LIKE_THE_ROUTER
         self.assertEqual(
@@ -295,7 +290,7 @@ class TestOnlyTheRouterIsUnwrapped(TestBase):
             each_program_still_prints(rows),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_router_declared_again_still_prints(self):
         rows = A_ROUTER_DECLARED_AGAIN
         self.assertEqual(
@@ -303,7 +298,7 @@ class TestOnlyTheRouterIsUnwrapped(TestBase):
             each_program_still_prints(rows),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_the_router_with_its_inner_names_reused_still_prints(self):
         rows = THE_ROUTER_WITH_ITS_INNER_NAMES_REUSED
         self.assertEqual(
@@ -415,7 +410,7 @@ KEYS_THAT_ARE_NOT_FREE_NAMES_IN_A_SCRIPT = {
 
 class TestARecoveredFunctionNeitherCapturesNorIsCaptured(TestBase):
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_keys_that_are_not_free_names_still_print(self):
         rows = KEYS_THAT_ARE_NOT_FREE_NAMES
         self.assertEqual(
@@ -423,7 +418,7 @@ class TestARecoveredFunctionNeitherCapturesNorIsCaptured(TestBase):
             each_program_still_prints(rows),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_keys_that_are_not_free_names_in_a_script_still_print(self):
         rows = KEYS_THAT_ARE_NOT_FREE_NAMES_IN_A_SCRIPT
         self.assertEqual(
@@ -639,7 +634,7 @@ DISPATCHES_WHOSE_RESULT_IS_CALLED = {
 
 class TestEveryDispatchIsRewrittenToWhatItDenotes(TestBase):
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_dispatches_inside_the_table_still_print(self):
         rows = DISPATCHES_INSIDE_THE_TABLE
         self.assertEqual(
@@ -647,7 +642,7 @@ class TestEveryDispatchIsRewrittenToWhatItDenotes(TestBase):
             each_program_still_prints(rows),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_every_form_of_a_dispatch_still_prints(self):
         rows = EVERY_FORM_OF_A_DISPATCH
         self.assertEqual(
@@ -655,7 +650,7 @@ class TestEveryDispatchIsRewrittenToWhatItDenotes(TestBase):
             each_program_still_prints(rows),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_dispatches_whose_result_is_called_still_print(self):
         rows = DISPATCHES_WHOSE_RESULT_IS_CALLED
         self.assertEqual(
@@ -695,7 +690,7 @@ A_DISPATCH_STANDING_AS_A_STATEMENT = {
 
 class TestADispatchStandingAsAStatementIsRewritten(TestBase):
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_program_still_prints(self):
         rows = A_DISPATCH_STANDING_AS_A_STATEMENT
         self.assertEqual(
@@ -722,7 +717,7 @@ A_DISPATCH_THROUGH_A_COMPUTED_KEY = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestADispatcherIsKeptWhileACallToItSurvives(TestBase):
 
     def test_a_dispatch_through_a_computed_key_still_prints(self):
@@ -741,7 +736,7 @@ A_DISPATCH_WHOSE_PAYLOAD_HOLDS_A_HOLE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestADispatcherPayloadHoleIsTheChainsToAnswer(TestBase):
 
     def test_a_payload_position_no_element_was_written_in_finds_what_the_chain_holds(self):
@@ -789,7 +784,7 @@ A_DISPATCH_SPELLED_AROUND_THE_CALL = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestEveryDispatchThroughADispatcherIsAccountedFor(TestBase):
 
     def test_a_dispatch_written_into_another_dispatchs_payload_is_accounted_for(self):
@@ -925,7 +920,7 @@ A_WRAPPED_REFERENCE_THAT_IS_CALLED = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWrappedReferenceIsCallableAfterUnwrapping(TestBase):
 
     def test_a_called_wrapped_reference_still_prints(self):
@@ -936,7 +931,7 @@ class TestAWrappedReferenceIsCallableAfterUnwrapping(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestADispatchIsReadPastItsKey(TestBase):
 
     def test_a_dispatch_whose_flags_say_something_else_is_left_alone(self):
@@ -1053,7 +1048,7 @@ ENTRIES_OF_EVERY_KIND = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnEntryMovesOutOnlyIfItCannotTell(TestBase):
 
     def test_entries_that_see_the_router_still_print(self):
@@ -1205,7 +1200,7 @@ UNPACKINGS_READ_AS_PARAMETERS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnUnpackingBecomesAParameterListOnlyWhereItMeansTheSame(TestBase):
 
     def test_unpackings_read_as_parameters_still_print(self):
@@ -1247,7 +1242,7 @@ THE_PAYLOAD_AND_THE_CACHE_READ_ELSEWHERE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestThePayloadAndTheCacheAreReadOnlyWhereTheUnwrapRemovesThem(TestBase):
 
     def test_the_payload_and_the_cache_read_elsewhere_still_print(self):
@@ -1318,7 +1313,7 @@ A_MODULE_EXPORTING_THE_PAYLOAD_AND_THE_CACHE = {
 
 class TestTheUnwrapRemovesOnlyWhatOnlyTheRouterUsed(TestBase):
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_length_helper_something_else_reads_still_prints(self):
         rows = A_LENGTH_HELPER_SOMETHING_ELSE_READS
         self.assertEqual(
@@ -1326,7 +1321,7 @@ class TestTheUnwrapRemovesOnlyWhatOnlyTheRouterUsed(TestBase):
             each_program_still_prints(rows),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_cache_initializer_that_runs_program_code_still_prints(self):
         rows = A_CACHE_INITIALIZER_THAT_RUNS_PROGRAM_CODE
         self.assertEqual(
@@ -1334,7 +1329,7 @@ class TestTheUnwrapRemovesOnlyWhatOnlyTheRouterUsed(TestBase):
             each_program_still_prints(rows),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_module_exporting_the_payload_and_the_cache_still_prints(self):
         rows = A_MODULE_EXPORTING_THE_PAYLOAD_AND_THE_CACHE
         self.assertEqual(
@@ -1376,7 +1371,7 @@ class TestTheUnwrapRemovesOnlyWhatOnlyTheRouterUsed(TestBase):
             each_program_still_prints(rows),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_an_empty_function_a_host_calls_stays(self):
         source = '\n'.join((
             'function OnHostEvent() {}',
@@ -1472,7 +1467,7 @@ A_PAYLOAD_WRITTEN_INSIDE_A_WITH_BODY = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheRouterIsReachedOnlyThroughWhatThePassReads(TestBase):
 
     def test_other_ways_to_the_router_still_print(self):
@@ -1523,7 +1518,7 @@ WHAT_ONLY_THE_STAND_IN_ANSWERS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAValueFormIsTheFunctionItStandsFor(TestBase):
 
     def test_what_a_value_form_is_asked_still_prints(self):

@@ -1,20 +1,11 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase
-
-from test.lib.scripts.js.analysis.differential import (
-    behavior,
-    deobfuscate_source,
-    node_executable,
-)
-from test.lib.scripts.js.analysis.jsgen import (
-    _Generator,
-    _Scope,
-    generate,
-)
+from test.lib.scripts.js.analysis.jsgen import _Generator, _Scope, generate
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.run import deobfuscate_source
 
 _SWEPT_SEEDS = range(176)
 
@@ -53,7 +44,7 @@ class TestFuzzGenerator(TestBase):
         self.assertEqual(scope.mutators[0][1], 'array')
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestFuzzGeneratorRunsInNode(TestBase):
 
     def test_generated_programs_beyond_the_sweep_run_cleanly(self):
@@ -79,7 +70,7 @@ class TestFuzzGeneratorRunsInNode(TestBase):
             )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestDeobfuscationFuzzSweep(TestBase):
 
     def test_deobfuscation_preserves_behavior_across_seeds(self):
@@ -270,7 +261,7 @@ diverging. The seed is recorded as the provenance of the text and nothing genera
 """
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheProgramsWhoseDivergenceWasFixed(TestBase):
 
     def test_each_program_is_a_sound_oracle_input(self):

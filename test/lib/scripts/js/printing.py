@@ -1,0 +1,78 @@
+"""
+Parse and print hand-written programs, and tell which characters of a program its print lost.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from typing import Iterable, Iterator, NamedTuple
+
+from refinery.lib.scripts import is_well_formed
+from refinery.lib.scripts.js.lexer import JsLexer
+from refinery.lib.scripts.js.parser import JsParser
+from refinery.lib.scripts.js.synth import JsSynthesizer
+from refinery.lib.scripts.js.token import JsTokenKind
+
+
+def well_formed(source: str) -> bool:
+    return is_well_formed(JsParser(source).parse())
+
+
+class _Spelled(NamedTuple):
+    text: str
+    is_comment: bool
+
+
+def _without_whitespace(text: str) -> str:
+    return ''.join(character for character in text if not character.isspace())
+
+
+def _spelled_in(text: str) -> Iterator[_Spelled]:
+    cut = 0
+    for token in JsLexer(text).tokenize():
+        if token.kind is not JsTokenKind.COMMENT:
+            continue
+        for character in text[cut:token.offset]:
+            if not character.isspace():
+                yield _Spelled(character, False)
+        yield _Spelled(token.value, True)
+        cut = token.offset + len(token.value)
+    for character in text[cut:]:
+        if not character.isspace():
+            yield _Spelled(character, False)
+
+
+def dropped_source_characters(source: str, printed: str) -> str:
+    """
+    The characters of *source* that *printed* does not account for, whitespace aside, or the empty
+    string where it accounts for all of them. Code has to stand in *printed* in the order *source*
+    wrote it, while a comment may stand anywhere.
+    """
+    written = list(_spelled_in(printed))
+    code = ''.join(part.text for part in written if not part.is_comment)
+    comments = Counter(_without_whitespace(part.text) for part in written if part.is_comment)
+    missing: list[str] = []
+    cursor = 0
+    for part in _spelled_in(source):
+        spelling = _without_whitespace(part.text)
+        if part.is_comment and comments[spelling] > 0:
+            comments[spelling] -= 1
+            continue
+        position = cursor
+        for character in spelling:
+            position = code.find(character, position)
+            if position < 0:
+                break
+            position += 1
+        if position < 0:
+            missing.append(part.text)
+        else:
+            cursor = position
+    return ''.join(missing)
+
+
+def each_well_formed(programs: Iterable[str]) -> dict[str, bool]:
+    return {program: well_formed(program) for program in programs}
+
+
+def printed(source: str) -> str:
+    return JsSynthesizer().convert(JsParser(source).parse())

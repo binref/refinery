@@ -4,21 +4,18 @@ so a store into the exports of a CommonJS file that never reads them back may go
 """
 from __future__ import annotations
 
-import unittest
-
-from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import deobfuscate_source, node_executable
+from test import TestBase, opportunity, wontfix
 from test.lib.scripts.js.ledger import (
-    NL,
     FileProgram,
     Reading,
-    a_program,
     each_reading_still_prints,
     node_prints_what_each_row_pins,
-    printed,
     prints,
-    wontfix,
 )
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.printing import printed
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import NL, a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation import deobfuscate
@@ -490,7 +487,7 @@ A_STORE_INTO_THE_MODULE_OBJECTS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAStoreIntoTheModuleObjectsStillPrintsWhatItPrints(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -548,7 +545,7 @@ A_FILE_READING_ITS_OWN_EXPORTS_THROUGH_THE_REGISTRY = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFileReadingItsOwnExportsThroughTheRegistry(TestBase):
 
     def testnode_prints_what_each_row_pins(self):

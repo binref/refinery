@@ -12,16 +12,12 @@ the oracle. Nothing from `samples` may ever be fed to this.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from typing import NamedTuple
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import (
-    behavior,
-    deobfuscate_source,
-    node_executable,
-)
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.js.test_fidelity import _strip_parentheses
 
 from refinery.lib.scripts.js.parser import JsParser
@@ -263,7 +259,7 @@ class TestJsForHeadCorpus(TestBase):
                 self.assertNotEqual(head.respelled, head.source)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestJsForHeadSurvivesPrinting(TestBase):
 
     def test_node_reads_both_spellings_of_every_head_as_the_corpus_records_them(self):

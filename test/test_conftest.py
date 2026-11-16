@@ -11,7 +11,7 @@ import unittest.mock
 from pathlib import Path
 
 from test import TestBase, conftest
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
+from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 
 def a_configuration(cache: unittest.mock.Mock | None, **options: bool) -> unittest.mock.Mock:
@@ -47,14 +47,14 @@ class TestTheFolderOfKeptNodeAnswers(unittest.TestCase):
         self.assertIsNone(conftest.node_answers_folder(a_configuration(None)))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestASessionThatAsksNodeAboutOneProgram(TestBase):
 
     def test_node_prints_one(self):
         self.assertEqual(behavior('console.log(1);'), ('1\n', None))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestASessionKeepsWhatNodeAnsweredWhenItEnds(TestBase):
 
     def test_the_one_answer_of_a_session_is_in_the_store_of_its_cache_after_it(self):

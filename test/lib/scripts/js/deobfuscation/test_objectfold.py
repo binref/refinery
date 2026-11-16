@@ -2,15 +2,12 @@ from __future__ import annotations
 
 import functools
 import inspect
-import unittest
 
 from test import TestBase, a_property_of_the_pin_itself, backlog, fastest_processor_time
-from test.lib.scripts.js.analysis.differential import node_executable
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import (
     FileProgram,
     Reading,
-    a_program,
     before_and_after,
     before_and_after_in_a_host,
     each_program_still_prints,
@@ -18,6 +15,8 @@ from test.lib.scripts.js.ledger import (
     node_prints_what_each_row_pins,
     prints,
 )
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 
@@ -1320,7 +1319,7 @@ class TestAFoldedFunctionKeepsItsIdentity(TestJsDeobfuscator):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutArgumentsTheFoldOwes(TestJsDeobfuscator):
 
     def test_each_argument_runs_once_and_in_the_order_it_is_written(self):
@@ -1376,8 +1375,7 @@ A_FOLD_NAMING_THE_GLOBAL_OBJECT = inspect.cleandoc(
     """
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameWhereOneFoldChangesAnotherObject(TestJsDeobfuscator):
 
     def test_each_program_prints_what_it_printed(self):
@@ -1463,7 +1461,6 @@ A_FOLD_DROPPING_THE_ONE_READ_OF_A_THROWING_VALUE = (
     ' console.log(B.y);',
 )
 
-
 #: Calling `eval` through a property is an indirect `eval`, which reads the global scope; a direct
 #: `eval` reads the scope of the function it is written in, not that of its caller.
 A_CALLED_VALUE_THAT_EVALUATES_CODE = {
@@ -1548,7 +1545,7 @@ AN_INSTALL_NAMED_BY_WHAT_AN_INLINED_CALL_ANSWERS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameWhereACopyLandsWhereTheModelsReadIt(TestJsDeobfuscator):
 
     def test_each_program_prints_what_it_printed(self):
@@ -1653,7 +1650,7 @@ A_METHOD_CALLED_ON_AN_OBJECT_LITERAL = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAMethodCalledOnAnObjectLiteralStillPrintsWhatItPrints(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -1685,7 +1682,7 @@ AN_ACCESSOR_INSTALLED_ON_A_NAMESPACE_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnAccessorInstalledOnANamespaceObjectIsStillRead(TestBase):
 
     def test_the_read_and_write_an_accessor_installed_on_the_namespace_answers(self):

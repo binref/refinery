@@ -23,19 +23,10 @@ may ever be fed to this.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from typing import Sequence
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import (
-    JsEvaluation,
-    behavior,
-    completion_values,
-    deobfuscate_source,
-    host_behavior,
-    node_executable,
-)
 from test.lib.scripts.js.analysis.test_differential import (
     SPELLINGS_A_FOLD_WRITES_AS_A_PLAIN_STRING,
     SPELLINGS_A_FOLD_WRITES_AS_THE_DIRECTIVE,
@@ -44,7 +35,15 @@ from test.lib.scripts.js.analysis.test_differential import (
     a_script_opening_with,
     a_script_whose_directive_stands_below,
 )
-from test.lib.scripts.js.ledger import a_program
+from test.lib.scripts.js.node.oracle import (
+    JsEvaluation,
+    behavior,
+    completion_values,
+    host_behavior,
+    requires_node,
+)
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.model import (
@@ -688,7 +687,7 @@ def _strings_standing_as_statements(root: Node) -> list[str]:
     return [literal.body for literal in literals if isinstance(literal, JsStringLiteral)]
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhichBodiesReadADirectivePrologue(TestBase):
 
     def test_a_directive_at_the_head_of_a_prologue_host_makes_the_code_below_it_strict(self):
@@ -769,7 +768,7 @@ class TestStrictModeAtAnswersTheModeTheEngineCompiled(TestBase):
         self.assertEqual(self._eval_modes(sources), [False] * len(sources))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestModeIsInheritedByEverythingAStrictBodyEncloses(TestBase):
 
     def test_node_compiles_each_position_in_the_mode_the_corpus_records(self):
@@ -780,7 +779,7 @@ class TestModeIsInheritedByEverythingAStrictBodyEncloses(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhatAFunctionBodysDirectiveGovernsBesidesThatBody(TestBase):
 
     def test_node_refuses_the_name_bound_in_the_code_the_directive_governs(self):
@@ -799,7 +798,7 @@ class TestWhatAFunctionBodysDirectiveGovernsBesidesThatBody(TestBase):
         self.assertEqual(_refused(sources), [False] * len(sources))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestHowFarADirectivePrologueReaches(TestBase):
 
     def test_a_directive_is_read_below_string_literal_statements_and_below_nothing_else(self):
@@ -905,7 +904,7 @@ class TestWhichStatementIsTheOneThatDeclaresTheMode(TestBase):
         self.assertEqual(answers, [[False], [False], [False]])
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhichStatementsWouldJoinADirectivePrologue(TestBase):
 
     def test_a_statement_that_is_no_string_literal_hands_no_directive_position_away(self):
@@ -935,7 +934,7 @@ class TestWhichStatementsWouldJoinADirectivePrologue(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhichParameterListsADirectiveMayStandUnder(TestBase):
 
     def test_node_refuses_a_directive_under_every_list_that_is_not_simple(self):
@@ -973,7 +972,7 @@ class TestHasSimpleParametersAnswersWhereADirectiveIsPermitted(TestBase):
                 self.assertEqual(answers, list(A_PARAMETER_LIST.values()))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestDeobfuscationLeavesEveryModeWhereItWas(TestBase):
 
     def test_node_prints_what_the_corpus_records_for_each_program(self):
@@ -1012,7 +1011,7 @@ class TestAFoldDeclinesOnlyWhereADirectiveCouldBeRead(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFoldWritesNoDirectiveWhereNoneWasWritten(TestBase):
 
     def test_a_statement_that_only_denotes_the_text_leaves_the_script_sloppy(self):
@@ -1065,7 +1064,7 @@ class TestAFoldWritesNoDirectiveWhereNoneWasWritten(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestMovingAStatementDoesNotChangeWhichStatementsAreDirectives(TestBase):
 
     def test_lifting_a_block_into_the_body_around_it_writes_no_directive(self):
@@ -1105,7 +1104,7 @@ class TestMovingAStatementDoesNotChangeWhichStatementsAreDirectives(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestADirectiveIsNotAStatementThatCanBeDiscarded(TestBase):
 
     def test_a_directive_survives_the_removal_of_a_binding_beside_it(self):
@@ -1127,7 +1126,7 @@ class TestADirectiveIsNotAStatementThatCanBeDiscarded(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAStringPromotedIntoAPrologueGovernsNothing(TestBase):
 
     def _programs(self) -> dict[str, str]:

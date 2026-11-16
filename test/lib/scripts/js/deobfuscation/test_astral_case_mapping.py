@@ -6,10 +6,9 @@ uppercases back to U+10400.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
+from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 from refinery.units.scripting.djs import djs
 
@@ -73,7 +72,6 @@ _ENCODER = inspect.cleandoc(
     """
 )
 
-
 def _case_mapped(source: str, method: str) -> str:
     return F'({source}).{method}()'
 
@@ -113,7 +111,7 @@ class TestAstralCaseMapping(TestBase):
                     with self.subTest(mapping=mapping, probe=probe_name, input=input_name):
                         self.assertEqual(_fold(probe.format(S=subject), host), expected)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_folded_case_mapping_matches_node_code_units(self):
         for mapping, (method, inputs) in _MAPPINGS.items():
             for probe_name, node_units in _NODE_UNITS[mapping].items():

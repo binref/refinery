@@ -5,7 +5,7 @@ import unittest
 
 from typing import NamedTuple
 
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
+from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 from refinery.units.scripting.djs import djs
 
@@ -224,42 +224,42 @@ def _assert_both_ways(testcase: unittest.TestCase, rows: dict[str, _Row]) -> Non
             testcase.assertIn(_deobfuscated(source), written)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAStoreGrowingAnArrayPastItsEnd(unittest.TestCase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _A_STORE_GROWING_AN_ARRAY)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAMethodReadingAHole(unittest.TestCase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _A_METHOD_READING_A_HOLE)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAMethodSkippingAHole(unittest.TestCase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _A_METHOD_SKIPPING_A_HOLE)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheShapeOfAHoleyArray(unittest.TestCase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _THE_SHAPE_OF_A_HOLEY_ARRAY)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestIncludesComparingAsTheSpecificationSays(unittest.TestCase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):
         _assert_both_ways(self, _INCLUDES_COMPARING_AS_THE_SPECIFICATION_SAYS)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAResultHoldingAHole(unittest.TestCase):
 
     def test_each_row_behaves_and_writes_as_recorded(self):

@@ -3,9 +3,11 @@ from __future__ import annotations
 import inspect
 import json
 import unicodedata
-import unittest
 
 from test import TestBase, backlog, opportunity
+from test.lib.scripts.js.node.oracle import STRING_TIMERS, behavior, host_behavior, requires_node
+from test.lib.scripts.js.run import DeobfuscationFailed, deobfuscate_source, deobfuscate_within
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import canonical
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
@@ -17,18 +19,8 @@ from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.token import JsTokenKind
 
-from test.lib.scripts.js.analysis.differential import (
-    DeobfuscationFailed,
-    behavior,
-    deobfuscate_source,
-    deobfuscate_within,
-    host_behavior,
-    node_executable,
-)
-from test.lib.scripts.js.ledger import STRING_TIMERS, a_program
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestDeobfuscationDifferential(TestBase):
 
     def _check(self, source: str) -> str:
@@ -617,7 +609,7 @@ class TestDeobfuscationDifferential(TestBase):
             'function* g(){ yield 1; yield* [2, 3]; } console.log([...g()].join(","));')
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestDeobfuscationWithScope(TestBase):
 
     def _check(self, source: str):
@@ -698,7 +690,7 @@ class TestDeobfuscationWithScope(TestBase):
             ' console.log(r);')
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestGuaranteedGlobalNamesInWithScope(TestBase):
 
     def _unchanged(self, source: str, output: str):
@@ -850,7 +842,7 @@ class TestGuaranteedGlobalNamesInWithScope(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestDeobfuscationModuleScope(TestBase):
 
     def _check(self, source: str):
@@ -870,7 +862,7 @@ class TestDeobfuscationModuleScope(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestDeobfuscationExpressionRegressions(TestBase):
 
     def _check(self, source: str, environment: HostEnvironment = HostEnvironment.universal) -> str:
@@ -1025,7 +1017,7 @@ class TestDeobfuscationExpressionRegressions(TestBase):
         self.assertIn('Buffer', deobfuscated)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestDeobfuscationReflectionScope(TestBase):
 
     def _check(self, source: str):
@@ -1078,7 +1070,7 @@ class TestDeobfuscationReflectionScope(TestBase):
             " f(); console.log(out.join('|'));")
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestDeobfuscationInlinerScope(TestBase):
 
     def _check(self, source: str):
@@ -1103,7 +1095,7 @@ class TestDeobfuscationInlinerScope(TestBase):
             ' console.log(caller());')
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestDeobfuscationDirectEvalScope(TestBase):
 
     def _check(self, source: str):
@@ -1131,7 +1123,7 @@ class TestDeobfuscationDirectEvalScope(TestBase):
             ' console.log(f());')
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestModelBlindFoldRegressions(TestBase):
 
     def _check(self, source: str) -> str:
@@ -1224,7 +1216,7 @@ class TestModelBlindFoldRegressions(TestBase):
             " console.log('a-b'.split('-').join('+'));")
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestBuiltinNameBoundByAnEnclosingParameter(TestBase):
 
     def _shadowed(self, source: str, misfolded: str):
@@ -1338,7 +1330,7 @@ class TestBuiltinNameBoundByAnEnclosingParameter(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestBuiltinNameBoundByACatchClause(TestBase):
 
     def _shadowed(self, source: str, misfolded: str):
@@ -1455,7 +1447,7 @@ class TestBuiltinNameBoundByACatchClause(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestMemberCalleeChainFolds(TestBase):
 
     def _check(self, source: str):
@@ -1548,7 +1540,7 @@ class TestMemberCalleeChainFolds(TestBase):
             ' catch (e) { console.log(e.constructor.name); }')
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestMemberBaseSafety(TestBase):
 
     def _check(self, source: str) -> str:
@@ -1674,7 +1666,7 @@ class TestMemberBaseSafety(TestBase):
         self.assertIn('console.log(0);', deobfuscated)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestPrototypeChainTrust(TestBase):
 
     def _check(self, source: str) -> str:
@@ -1813,7 +1805,7 @@ class TestPrototypeChainTrust(TestBase):
         self.assertNotIn('.call(', deobfuscated)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAliasedIntrinsicPatches(TestBase):
 
     def _check(self, source: str) -> str:
@@ -1902,7 +1894,7 @@ class TestAliasedIntrinsicPatches(TestBase):
         self.assertIn("console.log('B');", deobfuscated)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestEscapedIntrinsicPatches(TestBase):
 
     def _check(self, source: str) -> str:
@@ -2036,7 +2028,7 @@ class TestEscapedIntrinsicPatches(TestBase):
         self.assertIn("console.log('1');", deobfuscated)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestHostEntrypointPreservation(TestBase):
 
     def _check_host(self, source: str, *, calls: tuple[str, ...], entrypoints: tuple[str, ...]):
@@ -2140,7 +2132,7 @@ class TestHostEntrypointPreservation(TestBase):
             entrypoints=('run',))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheHostRunsAClassicScript(TestBase):
 
     def test_code_run_from_a_string_finds_a_top_level_let(self):
@@ -2192,7 +2184,7 @@ class TestTheHostRunsAClassicScript(TestBase):
         self.assertEqual(host_behavior(source, prelude=STRING_TIMERS), ('x\n', None))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNumericLiteralsAreDoubles(TestBase):
 
     def _folds_to(self, source: str, expected: str):
@@ -2560,7 +2552,7 @@ class TestNumericLiteralsAreDoubles(TestBase):
             'console.log(16, 10, 255);')
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestParseFloatGrammar(TestBase):
 
     def _prints(self, source: str, output: str):
@@ -2668,7 +2660,7 @@ class TestParseFloatGrammar(TestBase):
             '2.5 1 NaN\n')
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestStringTrimReadsTheWhitespaceOfTheLanguage(TestBase):
 
     def _prints(self, source: str, output: str):
@@ -2710,7 +2702,7 @@ class TestStringTrimReadsTheWhitespaceOfTheLanguage(TestBase):
             'true\n')
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestParseIntEvaluatesEveryArgumentItIsWrittenWith(TestBase):
 
     def _preserves(self, source: str, expected: tuple[str, str | None]):
@@ -2735,7 +2727,7 @@ class TestParseIntEvaluatesEveryArgumentItIsWrittenWith(TestBase):
             ('2 third\n', None))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestUnaryOperatorFoldCoverage(TestBase):
 
     def _folds(self, source: str, token: str):
@@ -2827,7 +2819,7 @@ class TestUnaryOperatorFoldCoverage(TestBase):
                 self._preserves(source)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNegatedInfinityTermination(TestBase):
 
     def _terminates_and_prints(self, source: str, output: str):
@@ -2857,7 +2849,7 @@ class TestNegatedInfinityTermination(TestBase):
             'console.log(String(-Infinity + 1), 1 / -Infinity);', '-Infinity -0\n')
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestFoldedNegativeNumbers(TestBase):
 
     _FOLDED = "console.log(-10, 20, '-5', 'bcdef');"
@@ -2916,7 +2908,7 @@ class TestFoldedNegativeNumbers(TestBase):
             " console.log(f() * 2, [10, 20, 30][f() + 6], String(f()), 'abcdef'.slice(f()));")
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestClassMemberNamesArePropertyKeys(TestBase):
 
     def _prints(self, source: str, output: str):
@@ -3076,7 +3068,7 @@ class TestANamedEntrypointIsKeptInTheEmittedText(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestUndeclaredHostObservableGlobals(TestBase):
     def assertSameBehavior(self, source: str, *, calls: tuple[str, ...], entrypoints: tuple[str, ...] = ()):
         deobfuscated = deobfuscate_source(source, entrypoints=entrypoints)
@@ -3125,7 +3117,7 @@ class TestDeobfuscateWithin(TestBase):
         self.assertEqual(deobfuscate_within(source, seconds=20), source)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestDecidedTestsKeepTheirEffects(TestBase):
 
     _CALL = inspect.cleandoc("""
@@ -3326,7 +3318,7 @@ class TestDecidedTestsKeepTheirEffects(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestFoldsIntoScopesThatRebindAGlobalName(TestBase):
 
     def _check(self, source: str):
@@ -3491,7 +3483,7 @@ class TestFoldsIntoScopesThatRebindAGlobalName(TestBase):
         """))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestGuaranteedGlobalNamesAreOrdinaryBindings(TestBase):
 
     @staticmethod
@@ -3802,7 +3794,7 @@ class TestValueNameClobberedThroughTheGlobalObject(TestBase):
         """))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestFoldedCalleeKeepsHowTheFunctionIsReached(TestBase):
 
     def _receiver_program(self, callee: str) -> str:
@@ -3935,7 +3927,7 @@ whitespace of the language as the engine reads it.
 """
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTokensAreSeparatedByTheWhitespaceOfTheLanguage(TestBase):
 
     def _node_reading(self) -> tuple[list[int], list[int]]:
@@ -4012,7 +4004,7 @@ class TestTokensAreSeparatedByTheWhitespaceOfTheLanguage(TestBase):
         self.assertEqual(behavior('var x = 1; console.log(x);'), ('1\n', None))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAutomaticSemicolonInsertionIsWhereTheLineEnds(TestBase):
 
     def _prints(self, source: str, output: str):
@@ -4054,7 +4046,7 @@ class TestAutomaticSemicolonInsertionIsWhereTheLineEnds(TestBase):
                 self._prints(F'function f() {{ return{chr(cp)}42; }} console.log(f());', '42\n')
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheLineSeparatorsEndALineRatherThanSeparateLikeASpace(TestBase):
 
     def _prints(self, source: str, output: str):
@@ -4101,7 +4093,7 @@ same experiment names both the padding a call may be folded through and the thro
 """
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAtobRemovesTheWhitespaceOfAForgivingBase64Decode(TestBase):
 
     def _folded(self, code_point: int) -> str:
@@ -4158,7 +4150,7 @@ class TestAtobRemovesTheWhitespaceOfAForgivingBase64Decode(TestBase):
         self.assertEqual(behavior(deobfuscate_source(source)), ('', 'ERROR'))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNumberParseIntAndParseFloatAreTheGlobalFunctions(TestBase):
 
     def _prints(self, source: str, output: str):
@@ -4200,7 +4192,7 @@ class TestNumberParseIntAndParseFloatAreTheGlobalFunctions(TestBase):
         self.assertEqual(deobfuscate_source(through_number), deobfuscate_source(through_global))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANumberWrittenInABaseOtherThanTenIsReadAtAnyLength(TestBase):
 
     def _prints(self, source: str, output: str):
@@ -4239,7 +4231,7 @@ no other meaning at all.
 """
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestABackslashThatBeginsNoEscapeDoesNotStallTheReader(TestBase):
 
     def _answered_within(self, source: str):
@@ -4308,7 +4300,7 @@ confused for one another.
 """
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAForgivingDecodeReadsTheLengthOfItsArgumentBeforeItsPadding(TestBase):
     """
     A forgiving base64 decode removes a trailing `=` or `==` only when the argument, with its
@@ -4378,7 +4370,6 @@ _URI_FUNCTIONS = (
     'encodeURIComponent',
     'unescape',
 )
-
 
 _URI_ARGUMENTS = [
     '',
@@ -4489,7 +4480,7 @@ never a null, so an answer and a refusal cannot be confused for one another.
 """
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheUriFunctionsAnswerEveryArgumentTheWayNodeDoes(TestBase):
 
     def _node_answers(self) -> list[list[list[int] | None]]:
@@ -4552,7 +4543,7 @@ encoding of a character second.
 """
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestADecodeThatRefusesItsArgumentIsNotFoldedToAString(TestBase):
 
     def _calls_that_catch(self, arguments: list[str]) -> str:
@@ -4601,7 +4592,7 @@ class TestADecodeThatRefusesItsArgumentIsNotFoldedToAString(TestBase):
                 self.assertEqual(deobfuscate_source(source), folded)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestUnescapeReadsEveryArgumentNoDecodeReads(TestBase):
 
     def test_every_argument_a_decode_refuses_is_one_unescape_reads(self):
@@ -4639,7 +4630,7 @@ class TestUnescapeReadsEveryArgumentNoDecodeReads(TestBase):
                 self.assertEqual(deobfuscate_source(source), folded)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnEncodeRefusesASurrogateThatNamesNoCharacter(TestBase):
 
     def test_a_surrogate_no_partner_completes_is_refused(self):
@@ -4666,7 +4657,7 @@ class TestAnEncodeRefusesASurrogateThatNamesNoCharacter(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWellKnownObjectNameThatABindingHasClaimed(TestBase):
 
     def _shadowed(self, source: str, misfolded: str):
@@ -4897,7 +4888,7 @@ class TestAWellKnownObjectNameThatABindingHasClaimed(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANumberParseCallWrittenWhereNothingReadsItsValue(TestBase):
 
     def _prints(self, source: str, output: str):
@@ -4945,7 +4936,7 @@ IdentifierStart, so a name may hold one anywhere but its beginning.
 """
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAJoinerInsideANameIsPartOfTheNameItStandsIn(TestBase):
 
     def _prints(self, source: str, output: str):
@@ -5000,7 +4991,7 @@ one ending and not two, and the line separator and the paragraph separator.
 """
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFileThatOpensWithAHashBangLine(TestBase):
 
     def _prints(self, source: str, output: str):
@@ -5080,7 +5071,7 @@ reports the result equal to every spelling of the character.
 """
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestHowAStringIsSpelledIsNoPartOfTheStringItDenotes(TestBase):
 
     def _prints(self, source: str, output: str):
@@ -5281,7 +5272,7 @@ def a_script_whose_directive_stands_below(head: str) -> str:
     return F"{head} 'use strict'; {A_PROGRAM_THAT_REPORTS_ITS_MODE}"
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhetherAStatementIsADirectiveIsDecidedByHowItIsWritten(TestBase):
 
     def _prints(self, source: str, output: str):

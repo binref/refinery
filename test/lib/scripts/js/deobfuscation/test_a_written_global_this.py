@@ -9,11 +9,10 @@ obfuscator fixture may be fed to this.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import node_executable
 from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.node.oracle import requires_node
 
 
 def a_program(text: str) -> str:
@@ -29,7 +28,7 @@ A_GLOBAL_THIS_LANDING_UNDER_A_BINDING_OF_ITS_NAME = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutAGlobalThisLandingUnderABindingOfItsName(TestBase):
 
     def test_the_call_keeps_what_it_read(self):

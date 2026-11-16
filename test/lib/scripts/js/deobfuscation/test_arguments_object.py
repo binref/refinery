@@ -6,7 +6,7 @@ import unittest
 from typing import Mapping, NamedTuple
 
 from test import opportunity
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
+from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 from refinery.units.scripting.djs import djs
 
@@ -171,7 +171,7 @@ def _deobfuscated_text(rows: dict[str, _Row]) -> dict[str, str]:
     return {source: row.text for source, row in rows.items()}
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnAdmittedArgumentsObjectAnswersWhatItReads(unittest.TestCase):
 
     def test_node_answers_each_program_the_way_the_row_records(self):
@@ -190,7 +190,7 @@ class TestAnAdmittedArgumentsObjectAnswersWhatItReads(unittest.TestCase):
         self.assertEqual({source: _deobfuscated(source) for source in rows}, _deobfuscated_text(rows))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnObjectTheCallCannotModel(unittest.TestCase):
 
     def test_node_answers_each_program_the_way_the_row_records(self):

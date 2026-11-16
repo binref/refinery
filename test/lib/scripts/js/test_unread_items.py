@@ -5,11 +5,12 @@ this.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import deobfuscate_source, node_executable
-from test.lib.scripts.js.ledger import before_and_after, well_formed
+from test.lib.scripts.js.ledger import before_and_after
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.printing import well_formed
+from test.lib.scripts.js.run import deobfuscate_source
 
 from refinery.lib.scripts import is_well_formed
 from refinery.lib.scripts.js.parser import JsParser
@@ -197,8 +198,7 @@ A_FILE_THE_PARSER_REFUSED_IN_A_SHAPE_A_PASS_REACHES = (
     "x = 'abc",
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFileTheParserRefusedIsNotAnsweredWithAProgram(TestBase):
 
     def test_a_file_the_parser_refused_is_refused(self):

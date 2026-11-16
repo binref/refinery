@@ -3,22 +3,20 @@ from __future__ import annotations
 import inspect
 import json
 import re
-import unittest
 
 from typing import Mapping
 
-from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
+from test import TestBase, opportunity, wontfix
 from test.lib.scripts.js.ledger import (
-    NL,
     FileProgram,
     Reading,
     Unpinned,
     each_reading_still_prints,
     node_prints_what_each_row_pins,
     prints,
-    wontfix,
 )
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.text import NL
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.units.scripting.djs import djs
@@ -572,7 +570,7 @@ A_PROGRAM_DECOMPRESSING_ITS_STRINGS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAProgramDecompressingItsStringsStillPrintsWhatItPrints(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -628,7 +626,7 @@ A_METHOD_THE_LIBRARY_CALLS_REPLACED_THROUGH_THE_PROTOTYPE_OF_A_LITERAL = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAMethodTheLibraryCallsReplacedThroughThePrototypeOfALiteral(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -649,7 +647,7 @@ class TestAMethodTheLibraryCallsReplacedThroughThePrototypeOfALiteral(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheInsertedShapeIsDecompressed(TestBase):
 
     @property

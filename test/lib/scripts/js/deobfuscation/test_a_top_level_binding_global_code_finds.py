@@ -1,15 +1,13 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from refinery.lib.scripts.js.deobfuscation.evaluator import JsFunctionEvaluator
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 from refinery.units.scripting.djs import djs
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import behavior, host_behavior, node_executable
-from test.lib.scripts.js.ledger import STRING_TIMERS
+from test.lib.scripts.js.node.oracle import STRING_TIMERS, behavior, host_behavior, requires_node
 
 
 def deobfuscated(source: str, *, strict: bool, commonjs: bool = False) -> str:
@@ -73,8 +71,7 @@ A_LET_A_STRING_TIMER_DECLARES_BESIDE_ONE_OF_THE_FILE = inspect.cleandoc(
     """
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestCodeRunFromAStringFindsATopLevelLet(TestBase):
 
     def test_each_program_prints_what_it_printed(self):
@@ -121,7 +118,7 @@ class TestCodeRunFromAStringFindsATopLevelLet(TestBase):
                     self.assertEqual(behavior(source), behavior(output), output)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestALetInABlockIsNoNameGlobalCodeFinds(TestBase):
 
     def test_code_run_from_a_string_does_not_find_it(self):
@@ -178,7 +175,7 @@ class TestALetInABlockIsNoNameGlobalCodeFinds(TestBase):
         self.assertEqual(host_behavior(source), host_behavior(output), output)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestCodeRunFromAStringCallsAFunctionDeclaredInABlockThroughItsCopy(TestBase):
 
     _SOURCE = inspect.cleandoc(
@@ -201,7 +198,7 @@ class TestCodeRunFromAStringCallsAFunctionDeclaredInABlockThroughItsCopy(TestBas
         self.assertEqual(host_behavior(self._SOURCE), host_behavior(output), output)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestALetDeclaredByAStringTimerJoinsTheGlobalScope(TestBase):
 
     def test_each_program_prints_what_it_printed(self):
@@ -226,7 +223,7 @@ class TestALetDeclaredByAStringTimerJoinsTheGlobalScope(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAStoreIntoTheGlobalObjectUnderAKeyOnlyTheRuntimeKnows(TestBase):
 
     _KEY = 'process.argv.length > 99 ? "x" : "k"'

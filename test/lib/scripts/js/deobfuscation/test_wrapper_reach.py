@@ -12,13 +12,14 @@ obfuscator fixture may be fed to this.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from typing import NamedTuple
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import node_executable
-from test.lib.scripts.js.ledger import before_and_after, folded, printed
+from test.lib.scripts.js.ledger import before_and_after
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.printing import printed
+from test.lib.scripts.js.run import folded
 
 NL = chr(10)
 
@@ -426,7 +427,7 @@ class TestOnlyACallThatReachesTheWrapperIsExpanded(TestBase):
                 self.assertEqual(folded(source), row.cleaner)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheProgramPrintsWhatItPrinted(TestBase):
 
     def test_a_wrapper_the_expansion_is_wrong_for_prints_what_it_printed(self):

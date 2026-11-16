@@ -10,11 +10,10 @@ from `samples` may ever be handed to the engine.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
-from test.lib.scripts.js.ledger import printed
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.printing import printed
 
 from refinery.units.scripting.djs import djs
 
@@ -152,7 +151,7 @@ class TestAStringABuiltInWrites(TestBase):
             with self.subTest(source=source):
                 self.assertEqual(_deobfuscated(source, False, 'universal'), named)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_the_same_for_the_text_naming_the_built_in(self):
         for source, named in _A_BUILT_IN_REACHED_THROUGH_A_CONSTRUCTED_FUNCTION.items():
             with self.subTest(source=source):
@@ -164,14 +163,14 @@ class TestAStringABuiltInWrites(TestBase):
                 with self.subTest(source=source, strict=strict):
                     self.assertEqual(_deobfuscated(source, strict, 'node'), folded)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_what_each_row_records(self):
         rows = {source: prints for source, (prints, _, _) in _A_STRING_A_BUILT_IN_WRITES.items()}
         for source, prints in (rows | _EVERY_HTML_METHOD | _A_STRING_THE_PROGRAM_DECIDES).items():
             with self.subTest(source=source):
                 self.assertEqual(behavior(source), (prints, None))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_deobfuscation_prints_what_the_program_prints(self):
         rows = {source: prints for source, (prints, _, _) in _A_STRING_A_BUILT_IN_WRITES.items()}
         for source, prints in (rows | _EVERY_HTML_METHOD).items():
@@ -182,7 +181,7 @@ class TestAStringABuiltInWrites(TestBase):
 
 class TestAStringTheProgramOrTheEngineDecides(TestBase):
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_what_each_read_it_writes_alike_records_and_so_does_its_text(self):
         for source, (prints, folded) in _A_STRING_NODE_WRITES.items():
             with self.subTest(source=source):
@@ -213,7 +212,7 @@ class TestAStringTheProgramOrTheEngineDecides(TestBase):
                 with self.subTest(source=source, strict=strict):
                     self.assertEqual(_deobfuscated(source, strict, 'node'), folded)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_deobfuscation_does_what_the_program_does(self):
         for source in [*_A_STRING_THE_PROGRAM_DECIDES, *_A_STRING_LEFT_TO_THE_ENGINE]:
             for strict, environment in _EVERY_MODE:
@@ -233,7 +232,7 @@ class TestAMethodNotEveryHostAnswersAlike(TestBase):
             with self.subTest(source=source):
                 self.assertEqual(_deobfuscated(source, False, 'node'), folded)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_what_each_row_records_for_the_program_and_its_folded_text(self):
         for source, (prints, _, folded) in _A_METHOD_NOT_EVERY_HOST_ANSWERS_ALIKE.items():
             with self.subTest(source=source):
@@ -248,7 +247,7 @@ class TestAReadNamedLikeAMethodOfARegularExpression(TestBase):
                 with self.subTest(source=source, strict=strict, environment=environment):
                     self.assertEqual(_deobfuscated(source, strict, environment), folded)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_what_each_row_records_for_the_program_and_its_folded_text(self):
         for source, (prints, folded) in _A_READ_NAMED_LIKE_A_METHOD_OF_A_REGULAR_EXPRESSION.items():
             with self.subTest(source=source):

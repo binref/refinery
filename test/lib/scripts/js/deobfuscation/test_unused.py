@@ -3,22 +3,13 @@ from __future__ import annotations
 import functools
 import inspect
 import threading
-import unittest
 
 from test import TestBase, fastest_processor_time, opportunity, processor_time_ratio
-from test.lib.scripts.js.analysis.differential import (
-    JsEvaluation,
-    behavior,
-    completion_values,
-    node_executable,
-)
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import (
-    a_program,
-    before_and_after,
-    each_program_still_prints,
-    printed,
-)
+from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.node.oracle import JsEvaluation, behavior, completion_values, requires_node
+from test.lib.scripts.js.printing import printed
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import tree_version
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
@@ -2311,7 +2302,7 @@ class TestAWriteSloppyCodeAnswersIsADeadStore(TestJsDeobfuscator):
         self.assertEqual({source: self._deobfuscate(source) for source in rows}, rows)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameOnceTheDeadStoreIsGone(TestJsDeobfuscator):
 
     def test_each_program_prints_what_it_printed_before_the_removal(self):
@@ -2367,7 +2358,7 @@ A_GLOBAL_PROPERTY_WRITE_NOTHING_READS: dict[str, str] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutAFunctionATaggedTemplateCalls(TestJsDeobfuscator):
 
     def test_the_write_of_a_tag_a_call_runs_still_prints(self):
@@ -2387,7 +2378,7 @@ class TestAPropertyWriteThroughAShadowedGlobalAliasSurvives(TestJsDeobfuscator):
         self.assertEqual({source: self._deobfuscate(source) for source in rows}, rows)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutTheObjectALocalAliasNameHolds(TestJsDeobfuscator):
 
     def test_each_object_program_prints_the_property_to_begin_with(self):
@@ -2504,7 +2495,7 @@ class TestALexicalBindingThatStopsABlockFunctionEscapingIsKept(TestJsDeobfuscato
     def _remove_unused(self, source: str) -> str:
         return self._run_transformer(source, JsUnusedCodeRemoval)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_the_name_the_suppressing_binding_keeps_from_escaping_stays_unbound(self):
         """
         The `let f` keeps Annex B from copying the inner `function f` into a `var` of `outer`, so
@@ -2569,7 +2560,7 @@ A_BLOCK_FUNCTION_CALLED_FROM_OUTSIDE_ITS_BLOCK = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutABlockFunctionCalledFromOutsideItsBlock(TestJsDeobfuscator):
 
     def test_the_call_outside_the_block_still_prints_what_it_printed(self):
@@ -2580,7 +2571,7 @@ class TestNodePrintsTheSameAboutABlockFunctionCalledFromOutsideItsBlock(TestJsDe
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameWhereAMemberOfTheGlobalObjectReadsAGlobalProperty(TestBase):
 
     def test_a_key_the_text_spells_keeps_the_write_of_its_property_under_either_model(self):
@@ -2628,7 +2619,7 @@ class TestNodePrintsTheSameWhereAMemberOfTheGlobalObjectReadsAGlobalProperty(Tes
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameWhereTheGlobalObjectEscapes(TestJsDeobfuscator):
 
     def test_each_program_prints_what_it_printed_before(self):
@@ -3063,7 +3054,7 @@ class TestAReadOfANameNothingBindsIsKept(TestJsDeobfuscator):
         self.assertEqual({source: self._deobfuscate(source) for source in rows}, rows)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutAReadOfANameNothingBinds(TestJsDeobfuscator):
 
     def test_each_free_reading_program_still_refuses_to_run(self):
@@ -3181,7 +3172,7 @@ class TestAReadOfANameNothingBindsSurvivesEveryDiscardingContext(TestJsDeobfusca
         self.assertEqual({source: self._deobfuscate(source) for source in rows}, rows)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAcrossEveryDiscardingContext(TestJsDeobfuscator):
 
     def test_each_discarded_reading_program_still_refuses_to_run(self):
@@ -3826,7 +3817,7 @@ A_DEBUGGER_STATEMENT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutADebuggerStatement(TestJsDeobfuscator):
 
     def test_a_program_holding_debugger_statements_still_prints_the_same(self):
@@ -3971,7 +3962,7 @@ class TestAFunctionNothingReachesGoesFromAListOfNothingButFunctions(TestJsDeobfu
         """))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodeTakesASloppyBlockFunctionForTheValueOfAScript(TestBase):
 
     def test_a_block_function_is_the_value_of_the_script_whether_or_not_its_body_is_strict(self):
@@ -4114,7 +4105,7 @@ A_LIST_OF_NOTHING_BUT_FUNCTIONS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutAListOfNothingButFunctions(TestJsDeobfuscator):
 
     def test_a_program_reaching_a_function_from_outside_its_list_still_prints_the_same(self):
@@ -4247,7 +4238,7 @@ class TestAWriteToAFunctionNothingReadsKeepsItsEffect(TestJsDeobfuscator):
         self.assertEqual('console.log(3);', self._remove_unused(source))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutAWriteToAFunctionNothingReads(TestJsDeobfuscator):
 
     def test_each_deobfuscation_prints_what_the_program_prints(self):
@@ -4278,7 +4269,7 @@ A_FUNCTION_ANOTHER_FUNCTION_READS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutAFunctionAnotherFunctionReads(TestJsDeobfuscator):
 
     def test_the_function_reading_the_property_still_prints_it(self):
@@ -4309,7 +4300,7 @@ A_FOR_LOOP_TESTING_A_NAME = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutAForLoopTestingAName(TestJsDeobfuscator):
 
     def test_a_loop_testing_a_name_still_prints_the_same(self):
@@ -4355,7 +4346,7 @@ A_STORE_IN_THE_SUBJECT_OF_A_LOOP = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutAStoreInTheSubjectOfALoop(TestJsDeobfuscator):
 
     def test_the_next_iteration_still_prints_the_store_of_the_body(self):
@@ -4446,7 +4437,7 @@ A_STORE_A_STATEMENT_MAY_SKIP = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutAStoreAStatementMaySkip(TestJsDeobfuscator):
 
     def test_the_earlier_store_still_prints_where_the_later_one_is_skipped(self):

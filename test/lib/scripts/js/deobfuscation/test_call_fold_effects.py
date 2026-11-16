@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from typing import NamedTuple
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import behavior, code_units, node_executable
+from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
 
 from refinery.units.scripting.djs import djs
 
@@ -215,7 +214,7 @@ def _fold(expression: str) -> str:
     return printed.removeprefix('console.log(').removesuffix(');')
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAStorePerformedWhileTheCallIsEvaluated(TestBase):
 
     def test_node_prints_what_each_row_records(self):
@@ -241,7 +240,7 @@ class TestACallNothingInWhichStoresIsFoldedAway(TestBase):
             with self.subTest(expression=expression):
                 self.assertEqual(_fold(expression), folded)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_values_each_call_and_the_text_it_folded_to_alike(self):
         self.assertEqual(code_units(list(_FOLDED)), code_units(list(_FOLDED.values())))
 
@@ -261,7 +260,7 @@ class TestAStoreTheFoldDoesNotReachDoesNotStopIt(TestBase):
             {name: rewrite.cleaned for name, rewrite in rows.items()},
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_the_same_for_each_program_and_each_text_it_may_be_left_as(self):
         for name, rewrite in _FOLDS_BESIDE_A_STORE.items():
             for text in rewrite.texts:

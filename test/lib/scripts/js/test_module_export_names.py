@@ -12,18 +12,13 @@ the engine.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from collections.abc import Iterable, Mapping
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import (
-    behavior,
-    deobfuscate_source,
-    module_graph_behavior,
-    node_executable,
-)
-from test.lib.scripts.js.ledger import printed, well_formed
+from test.lib.scripts.js.node.oracle import behavior, module_graph_behavior, requires_node
+from test.lib.scripts.js.printing import printed, well_formed
+from test.lib.scripts.js.run import deobfuscate_source
 
 from refinery.lib.scripts.js.model import (
     JsExportAllDeclaration,
@@ -136,7 +131,6 @@ A_SPECIFIER_HALF_NO_NAME_IS_READ_FROM = (
     'import { a as ' + F'{chr(92)}u{{110000}}' + " } from './src.mjs';",
 )
 
-
 class TestANameWrittenAsAStringIsTheTextThatStringDenotes(TestBase):
 
     def test_a_name_written_as_a_string_is_the_text_that_string_denotes(self):
@@ -145,7 +139,7 @@ class TestANameWrittenAsAStringIsTheTextThatStringDenotes(TestBase):
         self.assertEqual({source: _the_module_export_name(source) for source in rows}, rows)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAModuleReachesTheNameItsStringDenotesAndNotItsSpelling(TestBase):
 
     def test_two_spellings_of_one_name_reach_each_other_across_the_boundary(self):
@@ -178,7 +172,7 @@ class TestASpecifierHalfNoNameIsReadFromIsPrintedAsItWasWritten(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAProgramNodeRefusesIsNotAnsweredWithOneThatRuns(TestBase):
 
     def test_a_declaration_no_engine_reads_is_answered_with_one_no_engine_reads(self):
@@ -260,7 +254,7 @@ class TestAStringNamesTheBoundaryAndOnlyAWellFormedOne(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodeRefusesAStringOutOfPositionAndParsesItsTwin(TestBase):
     """
     Node refuses every left side of the two tables at parse with a `SyntaxError`, and parses every

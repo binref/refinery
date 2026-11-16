@@ -10,20 +10,19 @@ from __future__ import annotations
 
 import inspect
 import re
-import unittest
 
 from collections.abc import Iterable
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import behavior, deobfuscate_source, node_executable
 from test.lib.scripts.js.ledger import (
     before_and_after,
     deobfuscated_behavior,
     each_program_still_prints,
-    folded,
-    printed,
     returned_from_a_body,
 )
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.printing import printed
+from test.lib.scripts.js.run import deobfuscate_source, folded
 
 
 _A_SPELLING = re.compile(r'(ESCAPED|LITERAL)\[([0-9A-F]+)\]')
@@ -171,7 +170,6 @@ AN_ASTRAL_KEY_SPELLED_THREE_WAYS = (
     _spelled_with_escapes('Object.keys({ ESCAPED[1D465]: 1 })[0]'),
 )
 
-
 def _reading_back_the_units_of(key: str) -> str:
     return F'var k = {key}; console.log(k.length, k.charCodeAt(0), k.charCodeAt(1));'
 
@@ -202,7 +200,6 @@ THE_TWO_HALVES_OF_AN_ASTRAL_CHARACTER_WRITTEN_SEPARATELY = tuple(
     )
 )
 
-
 AN_ESCAPED_RESERVED_WORD_WHERE_A_VARIABLE_WAS_EXPECTED = tuple(
     _spelled_with_escapes(source) for source in (
         'var ESCAPED[0069]f = 1; console.log(2);',
@@ -212,7 +209,6 @@ AN_ESCAPED_RESERVED_WORD_WHERE_A_VARIABLE_WAS_EXPECTED = tuple(
     )
 )
 
-
 AN_ESCAPE_NAMING_NO_IDENTIFIER_CHARACTER = tuple(
     _spelled_with_escapes(source) for source in (
         'var aESCAPED[0020]b = 1; console.log(1);',
@@ -220,7 +216,6 @@ AN_ESCAPE_NAMING_NO_IDENTIFIER_CHARACTER = tuple(
         'var aESCAPED[002B]b = 1; console.log(1);',
     )
 )
-
 
 AN_ESCAPE_NAMING_NO_CODE_POINT = tuple(
     _spelled_with_escapes(source) for source in (
@@ -230,7 +225,6 @@ AN_ESCAPE_NAMING_NO_CODE_POINT = tuple(
         F'var a{chr(92)}u{{61 = 1; console.log(1);',
     )
 )
-
 
 #: A program spelling `get` or `set` with an escape where an accessor's name follows it. A terminal
 #: word of the grammar is matched by the characters typed, never by an escape, so no engine reads
@@ -243,7 +237,6 @@ AN_ESCAPED_ACCESSOR_TERMINAL = tuple(
     )
 )
 
-
 AN_ESCAPED_STATIC_TERMINAL = tuple(
     _spelled_with_escapes(source) for source in (
         'class C { ESCAPED[0073]tatic m(){ return 1; } } console.log(C.m());',
@@ -251,13 +244,11 @@ AN_ESCAPED_STATIC_TERMINAL = tuple(
     )
 )
 
-
 AN_ESCAPED_ASYNC_TERMINAL = tuple(
     _spelled_with_escapes(source) for source in (
         'ESCAPED[0061]sync function f(){ return 1; } console.log(typeof f);',
     )
 )
-
 
 AN_ESCAPED_OF_TERMINAL = tuple(
     _spelled_with_escapes(source) for source in (
@@ -266,13 +257,11 @@ AN_ESCAPED_OF_TERMINAL = tuple(
     )
 )
 
-
 AN_ESCAPED_TARGET_TERMINAL = tuple(
     _spelled_with_escapes(source) for source in (
         'function f(){ return new.ESCAPED[0074]arget; } console.log(typeof f());',
     )
 )
-
 
 AN_ESCAPED_KEYWORD_OPERATOR = tuple(
     _spelled_with_escapes(source) for source in (
@@ -283,7 +272,6 @@ AN_ESCAPED_KEYWORD_OPERATOR = tuple(
         'console.log(ESCAPED[0076]oid 0);',
     )
 )
-
 
 A_NAME_WHOSE_CHARACTERS_SPELL_A_TERMINAL_WORD = _programs({
     'var lESCAPED[0065]t = [0]; lESCAPED[0065]t[0] = 5; console.log(lESCAPED[0065]t[0]);': '5\n',
@@ -304,11 +292,9 @@ THE_NAME_LET_READ_AT_THE_HEAD_OF_A_STATEMENT = tuple(
     )
 )
 
-
 THE_SAME_FILE_WITH_NO_ESCAPE_AT_ALL = (
     'var let = [0]; let[0] = 5; console.log(let[0]);',
 )
-
 
 A_PARAMETER_NAMED_EVAL_OR_ARGUMENTS_WITH_AN_ESCAPE = tuple(map(_spelled_with_escapes, (
     "'use strict'; function f(evESCAPED[0061]l){ return 1; } console.log(typeof f);",
@@ -332,7 +318,6 @@ THE_SAME_PARAMETER_WRITTEN_OUT = (
     'class C { m(eval){} } console.log(typeof C);',
     'class C { m(arguments){} } console.log(typeof C);',
 )
-
 
 A_NAME_WRITTEN_WITH_AN_ESCAPE_AND_THE_TEXT_IT_COMES_BACK_AS = {
     _spelled_with_escapes(source): expected
@@ -398,8 +383,7 @@ A_PROGRAM_THE_TOOL_ONLY_MOVES = tuple(
     )
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestABindingWrittenWithAnEscapeIsTheNameThatEscapeDenotes(TestBase):
 
     def test_a_binding_and_a_read_spelled_differently_are_one_name(self):
@@ -411,7 +395,7 @@ class TestABindingWrittenWithAnEscapeIsTheNameThatEscapeDenotes(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPropertyNameWrittenWithAnEscapeIsTheNameThatEscapeDenotes(TestBase):
 
     def test_a_key_and_a_read_spelled_differently_are_one_name(self):
@@ -423,7 +407,7 @@ class TestAPropertyNameWrittenWithAnEscapeIsTheNameThatEscapeDenotes(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAClassMemberNameWrittenWithAnEscapeIsTheNameThatEscapeDenotes(TestBase):
 
     def test_a_class_member_and_its_use_spelled_differently_are_one_name(self):
@@ -435,7 +419,7 @@ class TestAClassMemberNameWrittenWithAnEscapeIsTheNameThatEscapeDenotes(TestBase
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestALabelWrittenWithAnEscapeIsTheNameThatEscapeDenotes(TestBase):
 
     def test_a_label_and_the_jump_to_it_spelled_differently_are_one_label(self):
@@ -447,7 +431,7 @@ class TestALabelWrittenWithAnEscapeIsTheNameThatEscapeDenotes(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnEscapedSpellingOfEvalIsStillADirectEval(TestBase):
 
     def test_an_escaped_eval_sees_the_locals_of_its_caller(self):
@@ -466,7 +450,7 @@ class TestAnEscapedSpellingOfEvalIsStillADirectEval(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnEscapedSpellingOfAnIntrinsicIsThatIntrinsic(TestBase):
 
     def test_an_intrinsic_named_with_an_escape_behaves_as_that_intrinsic(self):
@@ -486,7 +470,7 @@ class TestAnEscapedSpellingOfAnIntrinsicIsThatIntrinsic(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAKeyReadsBackAsTheCodeUnitsItIsSpelledIn(TestBase):
 
     def test_the_three_spellings_of_an_astral_key_read_the_same_code_units(self):
@@ -509,7 +493,7 @@ class TestTheThreeSpellingsOfAnAstralKeyFoldToOneText(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnAstralCharacterIsANameOnlyWhereItIsWrittenWhole(TestBase):
 
     def test_a_program_naming_with_an_astral_character_still_prints_what_it_printed(self):
@@ -536,7 +520,7 @@ class TestAnAstralCharacterIsANameOnlyWhereItIsWrittenWhole(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAProgramNodeRefusesIsNotAnsweredWithOneThatRuns(TestBase):
 
     def test_an_escaped_reserved_word_is_no_variable(self):
@@ -565,7 +549,7 @@ class TestAProgramNodeRefusesIsNotAnsweredWithOneThatRuns(TestBase):
         self.assertEqual({source: before_and_after(source) for source in rows}, _refused(rows))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANameSpellingATerminalWordKeepsTheSpellingThatRuns(TestBase):
 
     def test_a_name_whose_characters_spell_a_terminal_word_still_runs(self):
@@ -587,7 +571,7 @@ class TestANameSpellingATerminalWordKeepsTheSpellingThatRuns(TestBase):
         self.assertEqual({source: before_and_after(source) for source in rows}, _refused(rows))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAParameterNamedEvalOrArgumentsKeepsTheSpellingThatRuns(TestBase):
     """
     Strict code may not bind a parameter named `eval` or `arguments`. Node 24 checks that over the
@@ -623,7 +607,7 @@ class TestAnEscapeIsSpentWhereThePlainSpellingIsTheSameProgram(TestBase):
                 self.assertIn(printed(source), texts)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAProgramWithNothingToRespellIsLeftAlone(TestBase):
 
     def test_an_equivalent_program_with_no_escape_prints_the_same(self):

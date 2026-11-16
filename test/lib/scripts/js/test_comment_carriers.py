@@ -5,15 +5,11 @@ running none of them. Nothing from `samples` may ever be fed to this.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import (
-    deobfuscate_source,
-    node_executable,
-    node_reads_as_a_program,
-)
-from test.lib.scripts.js.ledger import dropped_source_characters, printed, well_formed
+from test.lib.scripts.js.node.oracle import node_reads_as_a_program, requires_node
+from test.lib.scripts.js.printing import dropped_source_characters, printed, well_formed
+from test.lib.scripts.js.run import deobfuscate_source
 
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
@@ -1010,7 +1006,6 @@ A_FILE_ALREADY_IN_THE_PRINTERS_FORM = (
     """),
 )
 
-
 def every_program_holding_a_comment() -> dict[str, tuple[str, str]]:
     return {
         **A_COMMENT_LEADING_A_STATEMENT,
@@ -1094,7 +1089,7 @@ class TestAFileIsAProgramWhereNodeReadsOne(TestBase):
             {source: source not in ended_inside for source in rows},
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_reads_a_program_exactly_where_the_verdict_says(self):
         self.assertEqual(
             {source: node_reads_as_a_program(source) for source in every_file_holding_a_comment()},

@@ -4,11 +4,12 @@ Every program here is written by hand, and Node runs each of them.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import node_executable
-from test.lib.scripts.js.ledger import Program, Reading, a_program, folded, prints
+from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import folded
+from test.lib.scripts.js.text import a_program
 
 A_DECODER_CALLED_IN_A_FIELD: dict[str, Program] = {
     'a built-in replaced through a computed global name': Program(
@@ -514,7 +515,7 @@ WHEN_THE_PARTS_OF_A_CLASS_RUN: dict[str, Program] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutADecoderCalledInAField(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
@@ -528,7 +529,7 @@ class TestNodePrintsTheSameAboutADecoderCalledInAField(TestBase):
                 self.assertEqual(row.read(), row.required())
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFieldReadsAVariableWhenAnInstanceIsConstructed(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
@@ -542,7 +543,7 @@ class TestAFieldReadsAVariableWhenAnInstanceIsConstructed(TestBase):
                 self.assertEqual(row.read(), row.required())
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAConstructionWritesWhatTheCodeAroundItReads(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
@@ -556,7 +557,7 @@ class TestAConstructionWritesWhatTheCodeAroundItReads(TestBase):
                 self.assertEqual(row.read(), row.required())
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestEachPartOfAClassRunsWhenTheLanguageSays(TestBase):
 
     def test_node_prints_what_each_row_pins(self):

@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
-import unittest
 
 from samples import ScriptHostRefused
 from test import TestBase
-from test.lib.scripts.js.analysis import nodejs
-from test.lib.scripts.js.analysis.differential import behavior, node_executable, node_reads_as_a_program
+from test.lib.scripts.js.node.oracle import behavior, node_reads_as_a_program, requires_node
+from test.lib.scripts.js.node.process import identity
 from test.lib.scripts.ps1.oracle import run
 
 
@@ -20,7 +19,7 @@ def _the_fuzzer():
     return module
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnAnswerNodeGaveBeforeASampleWasDecodedIsNotGivenAfterIt(TestBase):
 
     def test_a_program_answered_before_a_sample_was_decoded_is_refused_after_it(self):
@@ -48,7 +47,7 @@ class TestATestThatDecodedASampleCannotStartAScriptHost(TestBase):
 
     def test_node_is_not_asked_what_it_is(self):
         with self.assertRaises(ScriptHostRefused):
-            nodejs.identity('node')
+            identity('node')
 
     def test_node_does_not_check_a_snippet(self):
         with self.assertRaises(ScriptHostRefused):

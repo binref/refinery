@@ -2,22 +2,23 @@ from __future__ import annotations
 
 import inspect
 import json
-import unittest
 
 from typing import NamedTuple
 
 from test import TestBase, backlog, opportunity
-from test.lib.scripts.js.analysis.differential import (
+from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
+from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.node.oracle import (
     JsEvaluation,
     behavior,
     completion_values,
-    deobfuscate_source,
     host_behavior,
-    node_executable,
+    requires_node,
 )
-from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import Program, Reading, a_program, printed, prints
+from test.lib.scripts.js.printing import printed
+from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.js.test_directive_prologue import NOT_A_PROGRAM
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import tree_version
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
@@ -44,7 +45,6 @@ _STRING_ARRAY_REVEALS_A_GLOBAL_FINDER = (
     r"183450npXmbZ','4067550xFhrYl','462884STmCds','log','50725EqKMLb','48769HzjsUR'];_0x2fc0=function(){r"
     r"eturn _0x581e61;};return _0x2fc0();}var _m = Function(_0xe6abe5(0xac)); sink(_m());"
 )
-
 
 class TestReflectionInlining(TestJsDeobfuscator):
 
@@ -1788,7 +1788,7 @@ def _a_program_catching_what_each_payload_throws(template: str) -> str:
     return '\n'.join([*attempts, "console.log('done');"]) + '\n'
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhichPayloadsTheEngineReads(TestJsDeobfuscator):
 
     def _refused(self, payloads: list[str]) -> dict[str, bool]:
@@ -1838,7 +1838,7 @@ class TestAPayloadTheLanguageRefusesIsNotInlined(TestJsDeobfuscator):
         self.assertEqual({source: self._reflect(source) for source in rows}, dict(rows))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAProgramThatCatchesASyntaxErrorStillCatchesOne(TestJsDeobfuscator):
 
     def _programs(self) -> list[str]:
@@ -1908,7 +1908,7 @@ class TestAPayloadOnlyModuleCodeMayHoldIsNotInlined(TestJsDeobfuscator):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAProgramCatchingAModulePayloadStillCatchesIt(TestJsDeobfuscator):
 
     def _programs(self) -> list[str]:
@@ -1937,7 +1937,7 @@ class TestAProgramCatchingAModulePayloadStillCatchesIt(TestJsDeobfuscator):
 _A_PAYLOAD_BINDING_AWAIT = "(0, eval)('console.log(function (await) { return await + 2; }(1));');"
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPayloadBindingAwaitStaysBehindTheEvalInAModule(TestJsDeobfuscator):
 
     def test_a_module_keeps_printing_what_the_eval_printed(self):
@@ -2081,7 +2081,7 @@ class TestAPayloadCutShortIsNotInlined(TestJsDeobfuscator):
                 self.assertEqual({s: self._reflect(s) for s in rows}, dict(rows))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAProgramAroundAPayloadCutShortRunsOn(TestJsDeobfuscator):
 
     def _programs(self, payloads: list[str]) -> list[str]:
@@ -2139,7 +2139,7 @@ _A_GLOBAL_FINDER_THAT_PRINTS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestGlobalFinderFoldPreservesBehavior(TestJsDeobfuscator):
 
     def test_node_prints_the_same_before_and_after_deobfuscation(self):
@@ -2236,7 +2236,7 @@ A_REFLECTIVE_SPLICE_THE_SITE_WOULD_REBIND = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAReflectiveSpliceTheSiteWouldRebindIsDeclined(TestBase):
 
     def test_every_program_behaves_the_way_the_engine_does(self):
@@ -2262,7 +2262,7 @@ A_LOCAL_A_SPLICED_EVAL_REBINDS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestALocalASplicedEvalRebindsIsNotReadAtItsFormerValue(TestBase):
 
     def test_every_program_behaves_the_way_the_engine_does(self):
@@ -2336,7 +2336,7 @@ A_CONSUMED_TEMPORARY_SOMETHING_STILL_NAMES = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAConsumedTemporaryStillNamedKeepsItsDeclaration(TestBase):
 
     def test_every_program_behaves_the_way_the_engine_does(self):
@@ -2853,7 +2853,7 @@ A write that redirects `.constructor` navigation to a constructor of the program
 """
 
 
-@unittest.skipUnless(node_executable() is not None, 'node.js is required')
+@requires_node
 class TestAReplacedFunctionPrototypeConstructorRedirectsNavigation(TestJsDeobfuscator):
 
     def test_each_navigation_spelling_keeps_what_the_replacement_returns(self):
@@ -3134,7 +3134,7 @@ _A_VOLATILE_READ_ON_A_CYCLE: list[str] = [
 ]
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheDecoderFoldUnderAnEvalSiblingPreservesBehavior(TestJsDeobfuscator):
 
     def test_the_sample_shape_behaves_as_the_original(self):
@@ -3522,7 +3522,7 @@ class TestAPackedCompoundWriteBecomesTheSameOperatorOnTheName(TestJsDeobfuscator
             ),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_the_same_for_the_loop_heads_on_the_name(self):
         self.assertEqual(
             [behavior(self.LOOP_HEADS), behavior(self._reflect(self.LOOP_HEADS))],
@@ -3568,7 +3568,7 @@ class TestAPackTheBareNamesDoNotReproduce(TestJsDeobfuscator):
         self.assertEqual(self._reflect(source), printed(source))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAConstructionWhoseTextClosesTheFunctionStillThrows(TestBase):
 
     def test_either_model_prints_what_the_program_prints(self):

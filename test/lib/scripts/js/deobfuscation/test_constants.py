@@ -1,23 +1,19 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, a_property_of_the_batch_itself, opportunity
-from test.lib.scripts.js.analysis.differential import (
-    deobfuscate_source,
-    node_executable,
-)
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import (
     Program,
     Reading,
-    a_program,
     before_and_after,
     each_program_still_prints,
-    folded,
     prints,
 )
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import deobfuscate_source, folded
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import TREE_RECURSION_DEPTH
 from refinery.lib.scripts.js.deobfuscation.constants import JsConstantInlining
@@ -1882,7 +1878,6 @@ AN_ALIAS_OF_ANOTHER_GLOBAL_CALLED = (
     "function f(){ var g = parseInt; return g('7'); } console.log(f());"
 )
 
-
 A_CALL_THROUGH_A_NAME_BOUND_TO_EVAL = {
     AN_ALIAS_CALL_READING_A_LOCAL_OF_ITS_CALLER: inspect.cleandoc("""
         function f() {
@@ -1966,7 +1961,7 @@ class TestACallThroughANameBoundToEvalStaysIndirect(TestJsDeobfuscator):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutACallThroughANameBoundToEval(TestBase):
 
     def test_the_rewritten_call_sees_no_local_of_its_caller(self):
@@ -2007,7 +2002,7 @@ WHAT_A_DECLARATION_THAT_SHARES_ITS_ROUND_PRINTS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutADeclarationThatSharesItsRound(TestBase):
 
     def test_the_outer_name_still_prints_the_same(self):
@@ -2028,7 +2023,7 @@ WHAT_AN_INLINE_THAT_HAS_TO_SURVIVE_AN_EARLIER_PLAN_PRINTS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutAnInlineThatSurvivesAnEarlierPlan(TestBase):
 
     def test_the_rounds_that_were_held_back_still_print_the_same(self):
@@ -2067,7 +2062,7 @@ WHAT_A_CHAIN_OF_SINGLE_USE_LOCALS_READ_ACROSS_A_WRITE_PRINTS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutAChainReadAcrossAWrite(TestBase):
 
     def test_the_chain_still_prints_the_value_read_before_the_write(self):
@@ -2130,7 +2125,7 @@ A_MEMBER_ARRAY_READ_THROUGH_ANOTHER_RECEIVER = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutAMemberArrayReadThroughAnotherReceiver(TestBase):
 
     def test_each_read_prints_the_array_its_receiver_holds(self):
@@ -2190,7 +2185,7 @@ class TestALocalALaterStoreDefines(TestJsDeobfuscator):
             ),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_the_store_stays_local(self):
         rows = A_LOCAL_A_LATER_STORE_DEFINES
         self.assertEqual(
@@ -2216,7 +2211,7 @@ A_DECLARATION_A_LABEL_HOLDS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutAStoreItsStatementDoesNotAlwaysRun(TestBase):
 
     def test_the_read_after_the_statement_keeps_the_value_from_before(self):
@@ -2391,7 +2386,7 @@ A_VALUE_READ_BEFORE_A_SUSPENSION: dict[str, Program] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutAReadBeforeAChangeOrASuspension(TestBase):
 
     rows = {**AN_IN_OR_INSTANCEOF_BEFORE_A_CHANGE, **A_VALUE_READ_BEFORE_A_SUSPENSION}

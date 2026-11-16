@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
 from test.lib.scripts.js.analysis.write_positions import WRITE_POSITIONS
+from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 from refinery.units.scripting.djs import djs
 
@@ -182,7 +181,7 @@ class TestMemberWriteTargets(TestBase):
         )
 
 
-@unittest.skipUnless(node_executable() is not None, 'node.js is required')
+@requires_node
 class TestMemberWriteTargetsAgainstNode(TestBase):
 
     def test_deobfuscation_preserves_what_node_does(self):

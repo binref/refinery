@@ -1,19 +1,19 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import behavior, deobfuscate_source, node_executable
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import (
     Program,
     Reading,
-    a_program,
     before_and_after,
     each_program_still_prints,
     prints,
 )
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.deobfuscation.restunpack import JsRestArrayUnpacking
 from refinery.lib.scripts.js.options import ExecutionModel
@@ -645,7 +645,7 @@ class TestARestParameterTheArgumentsObjectWouldObserve(TestJsDeobfuscator):
             {source: written for source, (_, written, _, _) in rows.items()},
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_reads_the_plain_names_differently_and_the_rest_pattern_alike(self):
         rows = _A_REWRITE_THE_ARGUMENTS_OBJECT_WOULD_OBSERVE
         self.assertEqual(
@@ -672,7 +672,7 @@ class TestARestArrayThePassUnpacks(TestJsDeobfuscator):
             {source: unpacked for source, (unpacked, _) in rows.items()},
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_the_same_before_and_after_the_unpacking(self):
         rows = _A_REST_ARRAY_THE_PASS_UNPACKS
         self.assertEqual(
@@ -739,7 +739,7 @@ class TestABodyThatOpensWithADirective(TestJsDeobfuscator):
             self._demask(self.A_BODY_DECLARING_STRICT_MODE),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_runs_the_unpacked_function_strict(self):
         self.assertEqual(
             ('ReferenceError\n', None),
@@ -824,7 +824,7 @@ _A_REST_ARRAY_NAMED_BEYOND_ITS_OWN_BODY = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestARestArrayNamedBeyondItsOwnBody(TestJsDeobfuscator):
 
     def _demask(self, source: str) -> str:
@@ -876,7 +876,7 @@ class TestARestArrayAnObjectHoldsIsNotTheRestParameter(TestJsDeobfuscator):
         )
         self.assertEqual(source, self._demask(source))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_the_same_before_and_after_the_deobfuscation(self):
         rows = _A_REST_ARRAY_AN_OBJECT_HOLDS
         deobfuscated = {
@@ -1026,7 +1026,7 @@ A_REST_ARRAY_READ_THROUGH_A_CHAIN_OF_MEMBERS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAStackHangingOffAnObjectIsNotTheArgumentsOfACall(TestBase):
 
     def test_the_elements_the_object_holds_survive_the_unpacking(self):
@@ -1037,7 +1037,7 @@ class TestAStackHangingOffAnObjectIsNotTheArgumentsOfACall(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAKeyOfAStackHangingOffAnObjectStaysAKeyOfTheStack(TestBase):
 
     def test_each_program_still_prints_what_it_prints(self):
@@ -1048,7 +1048,7 @@ class TestAKeyOfAStackHangingOffAnObjectStaysAKeyOfTheStack(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestARestArrayIsUnpackedOnlyFromItsOwnName(TestBase):
 
     def test_node_prints_what_each_row_pins(self):

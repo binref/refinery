@@ -5,111 +5,17 @@ sample corpus.
 """
 from __future__ import annotations
 
-import inspect
 import unittest
 
-from collections import Counter
 from enum import Enum, auto
-from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, TypeVar
+from typing import Any, Callable, Mapping, NamedTuple
 
-from test.lib.scripts.js.analysis.differential import (
-    behavior,
-    deobfuscate_source,
-    host_behavior,
-)
+from test.lib.scripts.js.node.oracle import Behavior, behavior, host_behavior, window_behavior
+from test.lib.scripts.js.run import deobfuscate_source, folded
+from test.lib.scripts.js.text import NL, a_program
 
-from refinery.lib.scripts import is_well_formed
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
-from refinery.lib.scripts.js.lexer import JsLexer
 from refinery.lib.scripts.js.options import ExecutionModel
-from refinery.lib.scripts.js.parser import JsParser
-from refinery.lib.scripts.js.synth import JsSynthesizer
-from refinery.lib.scripts.js.token import JsTokenKind
-from refinery.units.scripting.djs import djs
-
-NL = chr(10)
-
-
-def a_program(text: str) -> str:
-    return inspect.cleandoc(text) + NL
-
-
-def on_separate_lines(*texts: str) -> str:
-    return NL.join(texts)
-
-
-def well_formed(source: str) -> bool:
-    return is_well_formed(JsParser(source).parse())
-
-
-class _Spelled(NamedTuple):
-    text: str
-    is_comment: bool
-
-
-def _without_whitespace(text: str) -> str:
-    return ''.join(character for character in text if not character.isspace())
-
-
-def _spelled_in(text: str) -> Iterator[_Spelled]:
-    cut = 0
-    for token in JsLexer(text).tokenize():
-        if token.kind is not JsTokenKind.COMMENT:
-            continue
-        for character in text[cut:token.offset]:
-            if not character.isspace():
-                yield _Spelled(character, False)
-        yield _Spelled(token.value, True)
-        cut = token.offset + len(token.value)
-    for character in text[cut:]:
-        if not character.isspace():
-            yield _Spelled(character, False)
-
-
-def dropped_source_characters(source: str, printed: str) -> str:
-    """
-    The characters of *source* that *printed* does not account for, whitespace aside, or the empty
-    string where it accounts for all of them. Code has to stand in *printed* in the order *source*
-    wrote it, while a comment may stand anywhere.
-    """
-    written = list(_spelled_in(printed))
-    code = ''.join(part.text for part in written if not part.is_comment)
-    comments = Counter(_without_whitespace(part.text) for part in written if part.is_comment)
-    missing: list[str] = []
-    cursor = 0
-    for part in _spelled_in(source):
-        spelling = _without_whitespace(part.text)
-        if part.is_comment and comments[spelling] > 0:
-            comments[spelling] -= 1
-            continue
-        position = cursor
-        for character in spelling:
-            position = code.find(character, position)
-            if position < 0:
-                break
-            position += 1
-        if position < 0:
-            missing.append(part.text)
-        else:
-            cursor = position
-    return ''.join(missing)
-
-
-def each_well_formed(programs: Iterable[str]) -> dict[str, bool]:
-    return {program: well_formed(program) for program in programs}
-
-
-def printed(source: str) -> str:
-    return JsSynthesizer().convert(JsParser(source).parse())
-
-
-def folded(
-    source: str,
-    *,
-    module: bool = False,
-    environment: HostEnvironment = HostEnvironment.universal,
-) -> str:
-    return source.encode('utf8') | djs(module=module, strict=True, environment=environment.name) | str
 
 
 def evaluated_in_a_body(receiver: str, read: str, installs: str = '') -> str:
@@ -150,7 +56,7 @@ def before_and_after(
     module: bool = False,
     execution: ExecutionModel = ExecutionModel.module,
     environment: HostEnvironment = HostEnvironment.universal,
-) -> tuple[tuple[str, str | None], tuple[str, str | None]]:
+) -> tuple[Behavior, Behavior]:
     """
     What Node makes of *source* and of its deobfuscation, each run as a CommonJS file, or as an ES
     module where *module* is set.
@@ -174,7 +80,7 @@ def deobfuscated_behavior(
 def before_and_after_in_a_host(
     source: str,
     environment: HostEnvironment = HostEnvironment.universal,
-) -> tuple[tuple[str, str | None], tuple[str, str | None]]:
+) -> tuple[Behavior, Behavior]:
     """
     What Node makes of *source* and of its deobfuscation, each run as a classic global script.
     """
@@ -188,81 +94,13 @@ def deobfuscated_host_behavior(
     return host_behavior(folded(source, environment=environment))
 
 
-#: The string form of the `setTimeout` of a browser, which Node refuses: the HTML standard runs the
-#: string as a classic script of the global scope when the timer fires. A function is scheduled
-#: with every argument the call passes.
-STRING_TIMERS = a_program("""
-    (function () {
-      var setTimeoutOfNode = setTimeout;
-      globalThis.setTimeout = function (code, ...rest) {
-        return setTimeoutOfNode(typeof code === 'string' ? function () {
-          require('vm').runInThisContext(code);
-        } : code, ...rest);
-      };
-    })();
-    """)
-
-
-#: The attributes of a browser window the entries observe, installed on the global object with the
-#: behavior the HTML standard gives each.
-WINDOW_ATTRIBUTES = a_program("""
-    (function () {
-      Object.setPrototypeOf(globalThis, Object.create(Object.getPrototypeOf(globalThis), {
-        TEMPORARY: { value: 0, enumerable: true }
-      }));
-      Object.defineProperty(globalThis, 'window', {
-        get: function () { return globalThis; }
-      });
-      Object.defineProperty(globalThis, 'top', {
-        get: function () { return globalThis; }
-      });
-      var history = { length: 1 };
-      Object.defineProperty(globalThis, 'history', {
-        get: function () { return history; },
-        configurable: true
-      });
-      var name = '';
-      var status = '';
-      var onload = null;
-      Object.defineProperty(globalThis, 'name', {
-        get: function () { return name; },
-        set: function (v) { name = String(v); },
-        configurable: true
-      });
-      Object.defineProperty(globalThis, 'status', {
-        get: function () { return status; },
-        set: function (v) { status = String(v); },
-        configurable: true
-      });
-      Object.defineProperty(globalThis, 'location', {
-        get: function () {
-          return { href: 'https://example.test/', toString: function () { return this.href; } };
-        },
-        set: function (v) { console.log('navigate ' + String(v)); }
-      });
-      Object.defineProperty(globalThis, 'onload', {
-        get: function () { return onload; },
-        set: function (v) { onload = typeof v === 'function' ? v : null; },
-        configurable: true
-      });
-    })();
-    """)
-
-
-def window_behavior(source: str) -> Behavior:
-    return host_behavior(source, handlers=('onload',), prelude=WINDOW_ATTRIBUTES)
-
-
 def each_program_still_prints(
     programs: dict[str, str],
-) -> dict[str, tuple[tuple[str, str | None], tuple[str, str | None]]]:
+) -> dict[str, tuple[Behavior, Behavior]]:
     return {
         source: ((prints, None), (prints, None))
         for source, prints in programs.items()
     }
-
-
-Behavior = tuple[str, str | None]
 
 
 class Reading(Enum):
@@ -452,7 +290,7 @@ def one_expected_failure_per_script(
         for label, source in rows.items():
             def test(self, source=source):
                 self.assertEqual(
-                    {strict: host_behavior(source.encode('utf8') | djs(strict=strict) | str) for strict in models},
+                    {strict: host_behavior(folded(source, strict=strict)) for strict in models},
                     {strict: host_behavior(source) for strict in models},
                 )
             test.__name__ = F"test_{label.replace(' ', '_').replace('-', '_')}"
@@ -461,20 +299,3 @@ def one_expected_failure_per_script(
             setattr(entry, test.__name__, marker(test))
         return entry
     return install
-
-
-_Entry = TypeVar('_Entry', bound=Callable[..., Any])
-
-
-def wontfix(reason: str) -> Callable[[_Entry], _Entry]:
-    """
-    Skip a test whose defect will not be fixed because only a shape made up for that defect reaches
-    it: no obfuscator emits it and no program is written that way. No fix is to be written for it
-    and no design decision made on its account.
-
-    *reason* says why no real input reaches the shape; it is printed wherever the test is reported
-    as skipped.
-    """
-    if not reason.strip():
-        raise ValueError('an entry is marked as not to be fixed only for a stated reason')
-    return unittest.skip(F'will not be fixed: {reason}')

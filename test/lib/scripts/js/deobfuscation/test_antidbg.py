@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import Program, Reading, a_program, prints
+from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.deobfuscation.antidbg import JsRemoveSelfDefending
 
@@ -83,7 +83,7 @@ class TestAntiDebug(TestJsDeobfuscator):
             self._run_transformer(self._REFERENCED_FACTORY, JsRemoveSelfDefending),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_redos_factory_preserved_when_referenced_preserves_behaviour(self):
         source = self._REFERENCED_FACTORY
         self.assertEqual(
@@ -113,7 +113,7 @@ class TestAntiDebug(TestJsDeobfuscator):
             self._run_transformer(self._SAME_NAME_FACTORY, JsRemoveSelfDefending),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_factory_removed_despite_same_name_in_other_scope_preserves_behaviour(self):
         source = self._SAME_NAME_FACTORY
         self.assertEqual(
@@ -341,7 +341,7 @@ A_BENIGN_RUN_ONCE_WRAPPER = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestABenignRunOnceWrapperKeepsRunning(TestBase):
 
     def test_every_program_behaves_the_way_the_host_does(self):
@@ -399,7 +399,7 @@ A_REDOS_GUARD_EMISSION = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestARedosGuardRemovalLeavesARunningProgram(TestBase):
 
     def test_every_program_behaves_the_way_the_engine_does(self):

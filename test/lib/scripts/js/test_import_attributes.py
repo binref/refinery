@@ -4,11 +4,9 @@ the engine.
 """
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
-from test.lib.scripts.js.ledger import printed, well_formed
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.printing import printed, well_formed
 
 from refinery.lib.scripts.js.analysis.model import is_use_position
 from refinery.lib.scripts.js.model import JsIdentifier
@@ -39,7 +37,6 @@ A_CLAUSE_WITH_NO_FROM_TO_FOLLOW = (
     "export * with { type: 'json' };",
     "export { default as j } with { type: 'json' };",
 )
-
 
 def _reads_a_binding_named(source: str, name: str) -> int:
     tree = JsParser(source).parse()
@@ -92,7 +89,7 @@ class TestAModuleDeclarationCarriesTheAttributesItWasWrittenWith(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodeReadsEachClauseAndRefusesOneWithNoFrom(TestBase):
 
     def test_node_parses_each_clause_and_refuses_a_clause_with_no_from(self):

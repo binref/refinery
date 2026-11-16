@@ -1,25 +1,20 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import (
-    behavior,
-    deobfuscate_source,
-    node_executable,
-)
 from test.lib.scripts.js.ledger import (
-    NL,
     FileProgram,
     Program,
     Reading,
-    a_program,
     each_reading_still_prints,
     node_prints_what_each_row_pins,
-    printed,
     prints,
 )
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.printing import printed
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import NL, a_program
 
 from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.units.scripting.djs import djs
@@ -187,7 +182,7 @@ A_PACKED_PROGRAM_STRICT_CODE_RUNS_ALIKE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPayloadOnlySloppyCodeRunsAsWrittenIsUnpackedOnlyIntoACommonJsFile(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -250,7 +245,7 @@ class TestAPayloadStrictCodeCanReproduceIsUnpackedIntoAFileThatMayBeAnEsModule(T
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPackedProgramStrictCodeRunsAlikeIsUnpackedIntoACommonJsFile(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -314,7 +309,7 @@ A_FILE_SPELLING_EXPORT = a_program("""
     """)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPayloadAtAStrictSiteStaysInItsStringInACommonJsFile(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -493,7 +488,7 @@ A_PAYLOAD_DECLARING_A_WRAPPER_NAME_AT_THE_TOP_OF_THE_FILE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPayloadReadingANameTheCommonJsWrapperBindsStaysInItsString(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -670,7 +665,7 @@ AN_INDIRECT_EVAL_READING_ONE_GLOBAL_NAME = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPayloadReadingAWrapperNameReadsItAsGlobalCode(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -832,7 +827,7 @@ A_FUNCTION_CALLED_ONCE_DECLARING_A_WRAPPER_NAME = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionDeclaringAWrapperNameStillPrintsWhatItPrints(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -887,7 +882,7 @@ A_PAYLOAD_BOTH_READINGS_TREAT_ALIKE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPayloadBothReadingsTreatAlikeIsDeobfuscatedAlike(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -941,7 +936,7 @@ A_PAYLOAD_HOLDING_A_DIRECT_EVAL = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPayloadHoldingADirectEvalStaysInItsString(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -1007,7 +1002,7 @@ A_DIRECT_EVAL_DECLARING_A_NAME_THE_SCOPE_DECLARES = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestADirectEvalDeclaringANameTheScopeDeclaresStillPrintsWhatItPrints(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -1046,7 +1041,7 @@ A_PACKED_TYPEOF_OF_A_KEY = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPackedTypeofOfAKeyStillThrowsWhereItsGetterThrows(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -1122,7 +1117,7 @@ A_PACKED_COMPOUND_WRITE_ON_A_GLOBAL = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPackedCompoundWriteOnAGlobalStillPrintsWhatItPrints(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -1154,7 +1149,7 @@ A_PACKED_ACCESS_THE_BARE_NAME_DOES_NOT_REPRODUCE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPackedAccessTheBareNameDoesNotReproduceStillPrintsWhatItPrints(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -1206,7 +1201,6 @@ PACKED_GLOBALS_UNPACKED = inspect.cleandoc(
     console.log("FizzBuzz: " + fizzbuzz(counter), typeof module === "object" ? "commonjs" : "other", require("path").basename("a/b.js"));
     """
 )
-
 
 class TestThePackersOwnOutputIsUnpacked(TestBase):
 
@@ -1320,7 +1314,7 @@ AN_INDIRECT_EVAL_OF_A_NAME_WHOSE_VALUE_GOES_ON: dict[str, Program] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnIndirectEvalOfANameWhoseValueGoesOnStillPrintsWhatItPrints(TestBase):
 
     def test_node_prints_what_each_row_pins(self):

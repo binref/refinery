@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, todo
-from test.lib.scripts.js.analysis.differential import host_behavior, node_executable
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
+from test.lib.scripts.js.node.oracle import host_behavior, requires_node
 
 from refinery.lib.scripts.js.deobfuscation.unused import JsUnusedCodeRemoval
 from refinery.lib.scripts.js.deobfuscation.wrappers import JsCallWrapperInliner
@@ -17,7 +16,6 @@ A_CHAIN_OF_WRAPPERS = (
     'function inner(x, y) { return target(y - -5); }'
     'function outer(a, b, c) { return inner(a, c - -10); }'
 )
-
 
 class TestCallWrapperInliner(TestJsDeobfuscator):
 
@@ -425,7 +423,7 @@ def _deobfuscated(source: str, entrypoints: tuple[str, ...], strict: bool) -> st
     return source.encode('utf8') | djs(*entrypoints, strict=strict) | str
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWrapperIsKeptWhereCodeOutsideTheTextCallsIt(TestBase):
 
     def test_the_deobfuscation_behaves_as_the_program_does_under_either_model(self):

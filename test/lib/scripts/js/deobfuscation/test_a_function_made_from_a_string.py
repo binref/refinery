@@ -3,15 +3,11 @@ SECURITY: Node runs every program here. Each is written by hand; never add one t
 """
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import (
-    behavior,
-    deobfuscate_source,
-    node_executable,
-)
-from test.lib.scripts.js.ledger import Program, Reading, a_program, prints
+from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.deobfuscation.flatfunctions import JsFunctionUnflattening
 from refinery.lib.scripts.js.options import ExecutionModel
@@ -473,7 +469,7 @@ ALL_THREE = a_program("""
     """)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionMadeFromAStringStillPrintsWhatItPrints(TestBase):
 
     def test_node_prints_what_each_row_pins(self):

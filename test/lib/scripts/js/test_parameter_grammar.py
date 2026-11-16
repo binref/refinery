@@ -11,18 +11,12 @@ may ever be fed to this.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from typing import Iterable, NamedTuple, Sequence
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import (
-    JsEvaluation,
-    behavior,
-    completion_values,
-    node_executable,
-)
-from test.lib.scripts.js.ledger import each_well_formed
+from test.lib.scripts.js.node.oracle import JsEvaluation, behavior, completion_values, requires_node
+from test.lib.scripts.js.printing import each_well_formed
 from test.lib.scripts.js.test_directive_prologue import (
     A_FUNCTION_WRITTEN_AS,
     A_PARAMETER_LIST,
@@ -365,7 +359,7 @@ def _the_function_written_as(
     return function
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhereNodeRefusesARepeatedParameterName(TestBase):
 
     def test_node_refuses_each_position_the_corpus_records(self):
@@ -397,7 +391,7 @@ class TestTheCollectorReportsARepeatedParameterNameWhereNodeDoes(TestBase):
         self.assertEqual(reported(rows, strict=True), every_one_of(rows, True))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhichParameterListsAnAccessorMayBeWrittenWith(TestBase):
 
     def test_node_refuses_each_getter_the_corpus_records(self):
@@ -437,7 +431,7 @@ class TestTheCollectorReportsAnAccessorsArityWhereNodeDoes(TestBase):
         self.assertEqual(reported(rows, strict=True), rows)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhereADirectiveMayStandUnderAParameterList(TestBase):
 
     def test_node_refuses_a_body_that_declares_one_under_a_list_that_is_not_simple(self):
@@ -546,7 +540,7 @@ class TestWhichGrammarAFunctionTakesItsParametersThrough(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhereTheStrictnessThatRefusesARepeatedNameComesFrom(TestBase):
 
     def test_node_decides_each_file_the_corpus_records(self):
@@ -561,7 +555,7 @@ class TestTheCollectorReadsTheStrictnessFromTheSamePlace(TestBase):
         self.assertEqual(reported(rows, strict=False), dict(rows))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANameTheKindOfFunctionReserves(TestBase):
 
     def test_node_refuses_every_one_of_them_as_a_sloppy_file(self):
@@ -595,7 +589,7 @@ class TestTheCollectorReportsANameTheKindOfFunctionReserves(TestBase):
         self.assertEqual(reported(rows, strict=True), every_one_of(rows, True))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhichContextGovernsAFunctionsOwnName(TestBase):
     """
     A function expression's name is read under the expression's own kind, a declaration's under the
@@ -627,7 +621,7 @@ class TestWhichContextGovernsAFunctionsOwnName(TestBase):
         self.assertEqual(refused(rows), every_one_of(rows, False))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhichContextGovernsAClassExpressionsOwnName(TestBase):
     """
     Unlike a function expression's name, a class expression's name is read under the code around it:
@@ -744,7 +738,7 @@ def _node_refuses(rows: dict[str, str | None]) -> dict[str, bool]:
     return {source: printed is None for source, printed in rows.items()}
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionNamedYieldOrAwaitKeepsItsName(TestBase):
 
     def test_node_answers_each_named_expression_the_way_the_row_records(self):
@@ -780,7 +774,7 @@ class TestAFunctionNamedYieldOrAwaitKeepsItsName(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheCollectorRefusesAReservedFunctionNameWhereNodeDoes(TestBase):
 
     def test_it_reports_on_exactly_the_named_expressions_node_refuses(self):

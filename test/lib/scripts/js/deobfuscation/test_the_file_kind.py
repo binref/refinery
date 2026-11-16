@@ -1,22 +1,22 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import behavior, deobfuscate_source, node_executable
 from test.lib.scripts.js.deobfuscation.test_b91strings import SLICED, decoder, slicing
 from test.lib.scripts.js.ledger import (
     FileProgram,
     Program,
     Reading,
-    a_program,
     deobfuscated_behavior,
     each_reading_still_prints,
     node_prints_what_each_row_pins,
-    printed,
     prints,
 )
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.printing import printed
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.units.scripting.djs import djs
@@ -504,7 +504,7 @@ THE_ARGUMENTS_OF_THE_WRAPPER_UNDER_A_DECLARATION_OF_ITS_NAME = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestABareWriteInSloppyCodeOfACommonJsFileCreatesTheGlobal(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
@@ -514,7 +514,7 @@ class TestABareWriteInSloppyCodeOfACommonJsFileCreatesTheGlobal(TestBase):
         each_reading_still_prints(self, A_BARE_WRITE, EVERY_MODULE_READING)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAThisIsTheGlobalObjectOnlyWhereTheCodeIsSloppy(TestBase):
     """
     A top-level `this` is the global object only in a classic script: in a CommonJS file it is the
@@ -538,7 +538,7 @@ class TestAThisIsTheGlobalObjectOnlyWhereTheCodeIsSloppy(TestBase):
                 self.assertEqual(row.read(), row.required())
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionDeclaredInABlockKeepsItsVarHalfOnlyInSloppyCode(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
@@ -574,7 +574,7 @@ class TestAFunctionDeclaredInABlockKeepsItsVarHalfOnlyInSloppyCode(TestBase):
                 self.assertEqual(behavior(deobfuscated, module=True), prints('40'))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestADirectEvalReachesTheTopLevelVariablesOfAModule(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
@@ -588,7 +588,7 @@ class TestADirectEvalReachesTheTopLevelVariablesOfAModule(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheTopOfACommonJsFileIsTheBodyOfTheWrapper(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
@@ -625,7 +625,7 @@ class TestTheTopOfACommonJsFileIsTheBodyOfTheWrapper(TestBase):
         self.assertEqual(self._a_commonjs_file_in_a_browser(self.A_TEST_FOR_MODULE), 'console.log("cjs");')
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheArgumentsOfTheWrapperAliasItsParameters(TestBase):
 
     def test_node_prints_what_each_row_pins(self):

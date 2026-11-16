@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import behavior, code_units, node_executable
-from test.lib.scripts.js.ledger import folded
+from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
+from test.lib.scripts.js.run import folded
 
 
 _ASTRAL = chr(0x1F600)
@@ -66,7 +64,7 @@ class TestADecodeTheSpecificationRefusesIsAThrow(TestBase):
                 self.assertEqual(folded(source), source)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodeAnswersEachRowTheWayItIsPinned(TestBase):
 
     def test_each_answered_call_and_the_literal_of_its_value_are_one_string(self):

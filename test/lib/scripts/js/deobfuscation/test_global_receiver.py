@@ -9,11 +9,10 @@ obfuscator fixture may be fed to this.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import node_executable
 from test.lib.scripts.js.ledger import before_and_after_in_a_host
+from test.lib.scripts.js.node.oracle import requires_node
 
 
 def a_program(text: str) -> str:
@@ -66,7 +65,7 @@ A_RECEIVER_THAT_IS_NOT_THE_GLOBAL_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestABareCallGivesItsBodyTheGlobalObject(TestBase):
 
     def test_every_program_behaves_the_way_the_host_does(self):
@@ -76,7 +75,7 @@ class TestABareCallGivesItsBodyTheGlobalObject(TestBase):
                 self.assertEqual(after, before)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAReceiverThatIsNotTheGlobalObjectKeepsItsOwnProperty(TestBase):
 
     def test_every_program_behaves_the_way_the_host_does(self):

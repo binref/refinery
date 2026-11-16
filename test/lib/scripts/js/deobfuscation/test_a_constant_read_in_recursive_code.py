@@ -1,14 +1,10 @@
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import deobfuscate_source, node_executable
-from test.lib.scripts.js.ledger import (
-    a_program,
-    before_and_after,
-    each_program_still_prints,
-)
+from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.options import ExecutionModel
 
@@ -103,7 +99,7 @@ A_LONG_STRING_READ_ONCE_BESIDE_A_PARAMETER_OF_ITS_NAME = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutAConstantReadInRecursiveCode(TestBase):
 
     def test_an_array_defined_first_still_prints_the_same(self):

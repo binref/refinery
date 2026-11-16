@@ -1,20 +1,19 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
-from test import TestBase
-from test.lib.scripts.js.analysis.differential import deobfuscate_source, node_executable
+from test import TestBase, wontfix
 from test.lib.scripts.js.ledger import (
     FileProgram,
     Reading,
     Unpinned,
-    a_program,
     each_reading_still_prints,
     node_prints_what_each_row_pins,
     prints,
-    wontfix,
 )
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.options import ExecutionModel
@@ -232,7 +231,7 @@ A_TYPEOF_OF_A_NAME_THE_PROGRAM_MAY_CREATE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestATypeofOfANameTheProgramMayCreateStillPrintsWhatItPrints(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -302,7 +301,7 @@ A_NAME_CREATED_ON_A_PROTOTYPE_OF_THE_GLOBAL_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANameCreatedOnAPrototypeOfTheGlobalObject(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -400,7 +399,7 @@ A_METHOD_CALL_ON_A_LITERAL_THE_PROGRAM_MAY_REPLACE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAMethodCallOnALiteralStillPrintsWhatItPrints(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -454,7 +453,7 @@ A_METHOD_REPLACED_THROUGH_A_SYMBOL_OR_THE_PROTOTYPE_OF_A_LITERAL = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAMethodReplacedThroughASymbolOrThePrototypeOfALiteral(TestBase):
 
     def testnode_prints_what_each_row_pins(self):

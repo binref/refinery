@@ -1,20 +1,18 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import node_executable
 from test.lib.scripts.js.ledger import (
     Program,
     Reading,
-    a_program,
     before_and_after,
     each_program_still_prints,
-    folded,
-    on_separate_lines,
     prints,
 )
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import folded
+from test.lib.scripts.js.text import a_program, on_separate_lines
 
 from refinery.lib.scripts.js.values import function_source
 from refinery.lib.scripts.js.model import JsFunctionExpression, JsMethodDefinition
@@ -140,7 +138,7 @@ class TestAFunctionStringifiesToItsWrittenSource(TestBase):
                 self.assertEqual(folded(source, module=True), expected)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheStringifiedFunctionRunsTheSameBeforeAndAfter(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         for label, (source, _) in A_FUNCTION_STRINGIFIES_TO_ITS_WRITTEN_SOURCE.items():
@@ -212,7 +210,7 @@ _PRINT_THE_MEMBER_OF_C = inspect.cleandoc('''
 ''')
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodeStringifiesAClassMemberAsEachRowPins(TestBase):
     def test_node_prints_what_each_row_pins(self):
         for label, (source, expected) in A_CLASS_MEMBER_EXCLUDES_A_LEADING_STATIC.items():
@@ -318,7 +316,7 @@ A_FUNCTION_GIVEN_A_TOSTRING_OF_ITS_OWN = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionGivenAToStringOfItsOwnIsConvertedByIt(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         rows = A_FUNCTION_GIVEN_A_TOSTRING_OF_ITS_OWN
@@ -443,7 +441,7 @@ A_FUNCTION_GIVEN_A_CONVERSION_THROUGH_ITS_OWN_REFERENCES = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionGivenAConversionThroughItsOwnReferencesIsConvertedByIt(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         rows = A_FUNCTION_GIVEN_A_CONVERSION_THROUGH_ITS_OWN_REFERENCES
@@ -763,7 +761,7 @@ A_FUNCTION_GIVEN_A_CONVERSION_BY_AN_INSTALL = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionGivenAConversionByAnInstallIsConvertedByIt(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         rows = A_FUNCTION_GIVEN_A_CONVERSION_BY_AN_INSTALL
@@ -1129,7 +1127,7 @@ A_FUNCTION_GIVEN_A_CONVERSION_UNDER_A_KEY_THE_RUN_CAN_READ = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionGivenAConversionUnderAKeyTheRunCanReadIsConvertedByIt(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         rows = A_FUNCTION_GIVEN_A_CONVERSION_UNDER_A_KEY_THE_RUN_CAN_READ
@@ -1344,7 +1342,7 @@ A_FUNCTION_GIVEN_A_CONVERSION_COPIED_FROM_A_SOURCE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionGivenAConversionCopiedFromASourceIsConvertedByIt(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         rows = A_FUNCTION_GIVEN_A_CONVERSION_COPIED_FROM_A_SOURCE
@@ -1666,7 +1664,7 @@ A_FUNCTION_GIVEN_A_CONVERSION_THROUGH_A_VALUE_THAT_MAY_HOLD_IT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionGivenAConversionThroughAValueThatMayHoldItIsConvertedByIt(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         rows = A_FUNCTION_GIVEN_A_CONVERSION_THROUGH_A_VALUE_THAT_MAY_HOLD_IT
@@ -1837,7 +1835,7 @@ A_FUNCTION_GIVEN_A_CONVERSION_BY_A_CONSTRUCTOR_RUN_ON_IT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionGivenAConversionByAConstructorRunOnItIsConvertedByIt(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         rows = A_FUNCTION_GIVEN_A_CONVERSION_BY_A_CONSTRUCTOR_RUN_ON_IT
@@ -1987,7 +1985,7 @@ A_FUNCTION_WHOSE_PROTOTYPES_ARE_GIVEN_A_CONVERSION = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionWhosePrototypesAreGivenAConversionIsConvertedByIt(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         rows = A_FUNCTION_WHOSE_PROTOTYPES_ARE_GIVEN_A_CONVERSION
@@ -2384,7 +2382,7 @@ A_FUNCTION_HANDED_ON_AND_CONVERTED_TO_ITS_WRITTEN_TEXT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionHandedOnIsConvertedToItsWrittenText(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         rows = A_FUNCTION_HANDED_ON_AND_CONVERTED_TO_ITS_WRITTEN_TEXT

@@ -7,11 +7,11 @@ Node runs every program here: each must be written by hand, never taken from a s
 """
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import node_executable
-from test.lib.scripts.js.ledger import Program, Reading, a_program, before_and_after, folded, prints
+from test.lib.scripts.js.ledger import Program, Reading, before_and_after, prints
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import folded
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 
@@ -52,7 +52,7 @@ A_VALUE_OF_ITS_OWN_NAMED_LIKE_A_PROPERTY_THE_HOST_HOLDS: dict[str, Program] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAValueOfItsOwnNamedLikeAPropertyTheHostHoldsStaysItsOwn(TestBase):
 
     def test_a_host_prints_what_each_row_pins(self):
@@ -136,7 +136,7 @@ A_NAME_OF_A_PROPERTY_THE_HOST_KEEPS_ITS_OWN_VALUE_IN: dict[str, Program] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANameOfAPropertyTheHostKeepsItsOwnValueInIsNoVariable(TestBase):
 
     def test_a_host_prints_what_each_row_pins(self):
@@ -194,7 +194,7 @@ A_STRICT_REGION_ASSIGNING_TO_A_NON_WRITABLE_GLOBAL = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWriteTheModeRefusesThrows(TestBase):
 
     def test_an_assignment_to_a_non_writable_global_throws_in_a_strict_region(self):

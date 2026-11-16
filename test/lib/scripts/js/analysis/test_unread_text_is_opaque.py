@@ -5,14 +5,10 @@ whether it reads one as a program.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import (
-    deobfuscate_source,
-    node_executable,
-    node_reads_as_a_program,
-)
+from test.lib.scripts.js.node.oracle import node_reads_as_a_program, requires_node
+from test.lib.scripts.js.run import deobfuscate_source
 
 from refinery.lib.scripts import is_well_formed
 from refinery.lib.scripts.js.parser import JsParser
@@ -143,7 +139,7 @@ class TestSourceTheParserNeverReadMayNameWhatIsInScopeWhereItStands(TestBase):
             {source: False for source in rows},
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_refuses_every_file(self):
         rows = A_FILE_HOLDING_SOURCE_THE_PARSER_NEVER_READ
         self.assertEqual(
@@ -172,7 +168,7 @@ class TestTheSameFileWithNothingUnreadInItLosesWhatNothingReads(TestBase):
             {source: True for source in rows},
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_reads_every_file_as_a_program(self):
         rows = THE_SAME_FILE_WITH_NOTHING_UNREAD_IN_IT
         self.assertEqual(

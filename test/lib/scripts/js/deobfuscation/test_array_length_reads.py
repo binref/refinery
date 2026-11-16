@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import behavior, code_units, node_executable
+from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
 from test.lib.scripts.js.test_array_holes import SHAPES
 
 from refinery.units.scripting.djs import djs
@@ -191,7 +190,7 @@ class TestTheCommasDecideHowLongTheLiteralIs(TestBase):
             with self.subTest(literal=shape.literal):
                 self.assertEqual(_fold(F'{shape.literal}.length'), str(shape.length))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_reads_the_folded_count_from_the_literal_it_replaced(self):
         reads = [F'{shape.literal}.length' for shape in SHAPES]
         expected = [str(shape.length) for shape in SHAPES]
@@ -208,12 +207,12 @@ class TestALengthReadTheLiteralDecides(TestBase):
             with self.subTest(expression=expression):
                 self.assertEqual(_fold(expression), folded)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_answers_each_read_with_the_number_it_was_folded_to(self):
         self.assertEqual(code_units(list(_DECIDED)), list(_DECIDED.values()))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestACountTheFoldDoesNotReach(TestBase):
 
     def test_node_answers_each_read_with_the_count_the_commas_spell(self):
@@ -228,13 +227,13 @@ class TestAKeyThatIsNotLength(TestBase):
             with self.subTest(name=name):
                 self.assertEqual(_fold(read), 'void 0')
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_reads_undefined_for_each_of_them(self):
         reads = list(_A_NAME_THAT_IS_NOT_LENGTH.values())
         self.assertEqual(code_units(reads), ['undefined'] * len(reads))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhatTheLiteralCannotDecideIsLeftToTheEngine(TestBase):
 
     def test_node_answers_a_spread_read_the_same_before_and_after(self):
@@ -268,7 +267,7 @@ class TestWhatTheLiteralCannotDecideIsLeftToTheEngine(TestBase):
                 )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNoPrototypeCanShadowTheLengthAnArrayOwns(TestBase):
 
     def test_a_length_on_the_prototype_does_not_reach_an_array_that_has_its_own(self):
@@ -279,7 +278,7 @@ class TestNoPrototypeCanShadowTheLengthAnArrayOwns(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestCountingALiteralDoesNotDiscardWhatBuildingItDoes(TestBase):
 
     def test_node_answers_the_program_the_way_the_row_records(self):
@@ -324,7 +323,7 @@ class TestACalleeIsReadForItsReceiverToo(TestBase):
     def test_a_read_inside_a_callee_is_folded(self):
         self.assertIn(_fold('[1, 2, 3].length.toFixed()'), ('(3).toFixed()', "'3'"))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_the_type_error_a_called_count_throws_names_the_access(self):
         for call, (_, message) in _CALLING_WHAT_THE_COUNT_ANSWERS.items():
             source = F'try {{ {call}; }} catch (e) {{ console.log(e.message); }}'
@@ -333,7 +332,7 @@ class TestACalleeIsReadForItsReceiverToo(TestBase):
                 self.assertEqual((behavior(source), behavior(_deobfuscated(source))), (said, said))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodeDecidesWhatAWritePositionMayNotBecome(TestBase):
 
     def test_the_count_in_place_of_the_target_answers_differently_in_every_position(self):

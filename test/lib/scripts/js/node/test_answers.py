@@ -18,10 +18,10 @@ import unittest.mock
 from pathlib import Path
 
 from test import TestBase
-
-from test.lib.scripts.js.analysis import node_answers, nodejs
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
-from test.lib.scripts.js.analysis.node_answers import KeptAnswers, answers_kept_in
+from test.lib.scripts.js.node import answers, process
+from test.lib.scripts.js.node.answers import KeptAnswers, answers_kept_in
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.node.process import node_executable
 
 A_PROGRAM_THAT_PRINTS_SOMETHING_ELSE_ON_EVERY_RUN = 'console.log(Math.random());'
 
@@ -63,7 +63,7 @@ def a_wrapper_around_node(path: Path, *options: str) -> None:
 
 @contextlib.contextmanager
 def a_store_opened_on(folder: str, day: int):
-    with unittest.mock.patch.object(node_answers, 'time') as clock:
+    with unittest.mock.patch.object(answers, 'time') as clock:
         clock.time.return_value = day * 24 * 60 * 60
         store = KeptAnswers(Path(folder))
     try:
@@ -72,7 +72,7 @@ def a_store_opened_on(folder: str, day: int):
         store.close()
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestARunRemembersWhatNodeAnswered(TestBase):
 
     def test_a_program_asked_about_twice_is_given_the_same_answer(self):
@@ -86,12 +86,12 @@ class TestARunRemembersWhatNodeAnswered(TestBase):
             self.assertNotEqual(behavior(program), behavior(program, fresh=True))
 
     def test_a_program_asked_about_in_two_time_zones_is_given_the_answer_of_each(self):
-        answers = []
+        heard = []
         with answers_kept_in(None):
             for time_zone in ['UTC', 'Asia/Tokyo']:
                 with unittest.mock.patch.dict(os.environ, {'TZ': time_zone}):
-                    answers.append(behavior(THE_HOUR_AT_THE_START_OF_1970))
-        self.assertEqual(answers, [('0\n', None), ('9\n', None)])
+                    heard.append(behavior(THE_HOUR_AT_THE_START_OF_1970))
+        self.assertEqual(heard, [('0\n', None), ('9\n', None)])
 
     def test_a_run_inside_another_remembers_nothing_of_it_and_the_outer_run_goes_on_after_it(self):
         program = A_PROGRAM_THAT_PRINTS_SOMETHING_ELSE_ON_EVERY_RUN
@@ -104,7 +104,7 @@ class TestARunRemembersWhatNodeAnswered(TestBase):
         self.assertEqual(outer, again)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnAnswerWithoutAnErrorIsKeptForTheNextRun(TestBase):
 
     def test_a_later_run_is_given_the_answer_an_earlier_run_kept(self):
@@ -138,40 +138,40 @@ class TestAnAnswerWithoutAnErrorIsKeptForTheNextRun(TestBase):
 
     def test_answers_kept_in_one_time_zone_are_given_in_it_and_not_in_another(self):
         program = A_PROGRAM_THAT_PRINTS_SOMETHING_ELSE_ON_EVERY_RUN
-        answers = []
+        heard = []
         with tempfile.TemporaryDirectory() as folder:
             for time_zone in ['UTC', 'Asia/Tokyo', 'UTC']:
                 with unittest.mock.patch.dict(os.environ, {'TZ': time_zone}):
                     with answers_kept_in(lambda: Path(folder)):
-                        answers.append(behavior(program))
-        utc, tokyo, utc_again = answers
+                        heard.append(behavior(program))
+        utc, tokyo, utc_again = heard
         self.assertEqual(utc, utc_again)
         self.assertNotEqual(utc, tokyo)
 
     def test_two_spellings_of_the_time_zone_that_node_reads_as_one_share_their_answers(self):
         program = A_PROGRAM_THAT_PRINTS_SOMETHING_ELSE_ON_EVERY_RUN
-        answers = []
+        heard = []
         with tempfile.TemporaryDirectory() as folder:
             for time_zone in ['UTC', 'Etc/UTC']:
                 with unittest.mock.patch.dict(os.environ, {'TZ': time_zone}):
                     with answers_kept_in(lambda: Path(folder)):
-                        answers.append(behavior(program))
-        utc, etc_utc = answers
+                        heard.append(behavior(program))
+        utc, etc_utc = heard
         self.assertEqual(utc, etc_utc)
 
     def test_a_node_in_the_same_place_that_reports_another_version_is_not_given_the_answers(self):
         program = A_PROGRAM_THAT_PRINTS_SOMETHING_ELSE_ON_EVERY_RUN
-        answers = []
+        heard = []
         with tempfile.TemporaryDirectory() as programs, tempfile.TemporaryDirectory() as folder:
             older = Path(programs, 'older.js')
             older.write_text('Object.defineProperty(process, "version", { value: "v0.0.1" });\n')
             node = Path(programs, 'node.cmd' if os.name == 'nt' else 'node')
             for options in [(), ('-r', F'"{older}"'), ()]:
                 a_wrapper_around_node(node, *options)
-                with unittest.mock.patch.object(nodejs, 'node_executable', return_value=str(node)):
+                with unittest.mock.patch.object(process, 'node_executable', return_value=str(node)):
                     with answers_kept_in(lambda: Path(folder)):
-                        answers.append(behavior(program))
-        first, older_node, first_again = answers
+                        heard.append(behavior(program))
+        first, older_node, first_again = heard
         self.assertEqual(first, first_again)
         self.assertNotEqual(first, older_node)
 
@@ -185,8 +185,8 @@ class TestAnAnswerWithoutAnErrorIsKeptForTheNextRun(TestBase):
                 ('impostor', impostor),
             ]:
                 with self.subTest(node=name):
-                    self.assertIsNone(nodejs.identity(executable))
-            with unittest.mock.patch.object(nodejs, 'node_executable', return_value=impostor):
+                    self.assertIsNone(process.identity(executable))
+            with unittest.mock.patch.object(process, 'node_executable', return_value=impostor):
                 with answers_kept_in(lambda: Path(folder)):
                     stdout, error = behavior(program)
             self.assertEqual((stdout.strip(), error), (AN_IMPOSTORS_REPORT, None))
@@ -199,15 +199,15 @@ class TestAnAnswerWithoutAnErrorIsKeptForTheNextRun(TestBase):
         with tempfile.TemporaryDirectory() as folder:
             for name, edit in [('copy', B''), ('edited', B'#\n')]:
                 copy = Path(folder, F'{name}.py')
-                copy.write_bytes(Path(nodejs.__file__).read_bytes() + edit)
-                spec = importlib.util.spec_from_file_location(F'nodejs_{name}', copy)
+                copy.write_bytes(Path(process.__file__).read_bytes() + edit)
+                spec = importlib.util.spec_from_file_location(F'process_{name}', copy)
                 assert spec is not None and spec.loader is not None
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
                 identities.append(module.identity(node))
         copied, edited = identities
         self.assertNotIn(None, identities)
-        self.assertEqual(copied, nodejs.identity(node))
+        self.assertEqual(copied, process.identity(node))
         self.assertNotEqual(edited, copied)
 
 
@@ -215,16 +215,16 @@ class TestNodeIsAskedWhatItIsOncePerRunAndLocaleAndTimeZone(TestBase):
 
     def test_another_test_or_variable_changes_nothing_but_the_locale_data_or_time_zone_does(self):
         with unittest.mock.patch.dict(os.environ, {'TZ': 'UTC', 'PYTEST_CURRENT_TEST': 'one'}):
-            first = nodejs.surroundings()
+            first = process.surroundings()
             os.environ['PYTEST_CURRENT_TEST'] = 'two'
             os.environ['REFINERY_UNRELATED'] = 'set'
-            self.assertEqual(nodejs.surroundings(), first)
+            self.assertEqual(process.surroundings(), first)
             for variable, value in [('NODE_ICU_DATA', 'icu'), ('TZ', 'Asia/Tokyo'), ('LC_ALL', 'C')]:
                 with self.subTest(variable=variable):
                     with unittest.mock.patch.dict(os.environ, {variable: value}):
-                        self.assertNotEqual(nodejs.surroundings(), first)
+                        self.assertNotEqual(process.surroundings(), first)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_starts_once_for_each_program_and_once_for_each_time_zone_of_a_run(self):
         node = node_executable()
         with tempfile.TemporaryDirectory() as folder, answers_kept_in(lambda: Path(folder)):
@@ -379,7 +379,7 @@ class TestTheFileOfKeptAnswers(TestBase):
             import hashlib, sys
             from pathlib import Path
             sys.path.insert(0, sys.argv[1])
-            from test.lib.scripts.js.analysis.node_answers import KeptAnswers
+            from test.lib.scripts.js.node.answers import KeptAnswers
             store = KeptAnswers(Path(sys.argv[2]))
             for n in range(200):
                 store.keep(hashlib.sha256(F'{sys.argv[3]}-{n}'.encode()).digest(), F'{sys.argv[3]} {n}')
@@ -412,7 +412,7 @@ class TestTheFileOfKeptAnswers(TestBase):
         self.assertEqual(lost, [])
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestARunOfTheTestsWithKeptAnswers(TestBase):
 
     def test_a_run_reads_nothing_before_its_first_question_and_holds_nothing_open_after_it(self):
@@ -473,12 +473,12 @@ class TestARunOfTheTestsWithKeptAnswers(TestBase):
 
     def test_a_question_asked_from_another_thread_is_answered_and_kept(self):
         program = A_PROGRAM_THAT_PRINTS_SOMETHING_ELSE_ON_EVERY_RUN
-        answers = []
+        heard = []
         with tempfile.TemporaryDirectory() as folder:
             with answers_kept_in(lambda: Path(folder)):
-                thread = threading.Thread(target=lambda: answers.append(behavior(program)))
+                thread = threading.Thread(target=lambda: heard.append(behavior(program)))
                 thread.start()
                 thread.join()
             with answers_kept_in(lambda: Path(folder)):
                 again = behavior(program)
-        self.assertEqual(answers, [again])
+        self.assertEqual(heard, [again])

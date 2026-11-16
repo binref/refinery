@@ -5,17 +5,16 @@ obfuscator fixture may be fed to this.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, backlog
-from test.lib.scripts.js.analysis.differential import host_behavior, node_executable
 from test.lib.scripts.js.ledger import (
-    a_program,
     before_and_after_in_a_host,
     deobfuscated_host_behavior,
-    folded,
     prints,
 )
+from test.lib.scripts.js.node.oracle import host_behavior, requires_node
+from test.lib.scripts.js.run import folded
+from test.lib.scripts.js.text import a_program
 
 _A_WRITE_NO_LONGER_BLOCKS_A_METHOD_CALL = {
     'a string method on a literal receiver': (
@@ -133,7 +132,7 @@ class TestAWriteThatNamesNothingStillFolds(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAGlobalWrittenUnderARuntimeKeyStillBinds(TestBase):
 
     def test_every_program_behaves_the_way_the_host_does(self):
@@ -224,7 +223,7 @@ class TestAReadTheWriteHasNotReachedYetFolds(TestBase):
                 self.assertEqual(folded(source), expected)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAReadTheWriteHasReachedStaysStanding(TestBase):
 
     def test_each_program_still_prints_and_throws_what_the_host_does(self):

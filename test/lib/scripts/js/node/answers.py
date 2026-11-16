@@ -26,7 +26,7 @@ from typing import Callable, Generator
 from urllib.parse import quote
 
 from samples import refuse_script_host_near_a_sample
-from test.lib.scripts.js.analysis import nodejs
+from test.lib.scripts.js.node import process
 
 _DEFINITION = (
     'CREATE TABLE answers ('
@@ -209,17 +209,17 @@ class _Run:
     ) -> tuple[str, str | None]:
         kept = self._store()
         if kept is None or (identity := self.identity(node, surroundings)) is None:
-            return nodejs.run(node, graph, entry, timeout)
+            return process.run(node, graph, entry, timeout)
         key = hashlib.sha256(json.dumps([identity, graph, entry, timeout]).encode('ascii')).digest()
         if (stdout := kept.answer(key)) is not None:
             return stdout, None
-        stdout, error = nodejs.run(node, graph, entry, timeout)
+        stdout, error = process.run(node, graph, entry, timeout)
         if error is None:
             kept.keep(key, stdout)
         return stdout, error
 
     def _identity(self, node: str, surroundings: tuple[tuple[str, str], ...]) -> str | None:
-        return nodejs.identity(node)
+        return process.identity(node)
 
     def close(self) -> None:
         with self.lock:
@@ -248,12 +248,12 @@ def ask(
     never depends on what an earlier test asked.
     """
     refuse_script_host_near_a_sample('node')
-    node = nodejs.node_executable()
+    node = process.node_executable()
     if node is None:
         raise RuntimeError('node.js is not available')
     if fresh:
-        return nodejs.run(node, graph, entry, timeout)
-    return _active.answer(node, nodejs.surroundings(), graph, entry, timeout)
+        return process.run(node, graph, entry, timeout)
+    return _active.answer(node, process.surroundings(), graph, entry, timeout)
 
 
 @contextmanager

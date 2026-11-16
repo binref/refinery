@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 import refinery.lib.scripts as scripts
 import refinery.lib.scripts.js.deobfuscation.protospelling as protospelling
 
 from test import TestBase, lines_executed
-from test.lib.scripts.js.analysis.differential import node_executable
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import a_program, before_and_after, each_program_still_prints
+from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.cache import model_cache
 from refinery.lib.scripts.js.deobfuscation.protospelling import JsPrototypeSpellingNormalization
@@ -79,7 +79,7 @@ class TestAPrototypeSpellingIsWrittenAsTheNameItReaches(TestJsDeobfuscator):
         self.assertEqual(self._run_transformer(source, JsPrototypeSpellingNormalization), source)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestASpellingThatReachesSomethingElseIsNotRewritten(TestJsDeobfuscator):
 
     def test_a_spelling_that_reaches_something_else_still_answers_it(self):
@@ -198,7 +198,7 @@ A_NAME_A_SCOPE_CAN_ANSWER = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestASpellingIsOnlyRewrittenWhereItIsRead(TestJsDeobfuscator):
 
     def test_a_spelling_standing_where_a_reference_goes_behaves_the_same_in_an_es_module(self):
@@ -209,7 +209,7 @@ class TestASpellingIsOnlyRewrittenWhereItIsRead(TestJsDeobfuscator):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAReceiverTheRewriteDropsIsFirstAskedWhatItRuns(TestJsDeobfuscator):
 
     def test_a_receiver_that_runs_something_is_left_alone(self):
@@ -237,7 +237,7 @@ A_RECEIVER_WHOSE_ELEMENT_THROWS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAReceiverWhoseElementThrowsIsLeftAlone(TestJsDeobfuscator):
 
     def test_a_receiver_whose_element_throws_is_left_alone(self):
@@ -248,7 +248,7 @@ class TestAReceiverWhoseElementThrowsIsLeftAlone(TestJsDeobfuscator):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAMechanismWrittenUnderAnotherNameStillRefusesTheRewrite(TestJsDeobfuscator):
 
     def test_a_mechanism_written_under_another_name_is_still_written(self):
@@ -259,7 +259,7 @@ class TestAMechanismWrittenUnderAnotherNameStillRefusesTheRewrite(TestJsDeobfusc
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANameAScopeCanAnswerIsNotTheIntrinsic(TestJsDeobfuscator):
 
     def test_a_name_a_scope_can_answer_is_left_alone(self):
@@ -290,7 +290,7 @@ A_MECHANISM_THIS_PASS_ITSELF_MAKES_VISIBLE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWriteThisPassSpellsOutIsAskedAboutByTheNextGate(TestJsDeobfuscator):
 
     def test_a_write_this_pass_spells_out_refuses_the_next_rewrite(self):

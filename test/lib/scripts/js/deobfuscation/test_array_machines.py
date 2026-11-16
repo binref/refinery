@@ -1,17 +1,13 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
-from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.differential import (
-    behavior,
-    deobfuscate_source,
-    deobfuscate_within,
-    node_executable,
-)
+from test import TestBase, opportunity, wontfix
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import Program, Reading, a_program, prints, wontfix
+from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_within
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.deobfuscation.cff import JsStateMachineUnflattening
 from refinery.lib.scripts.js.deobfuscation.evaluator import JsFunctionEvaluator
@@ -79,7 +75,6 @@ GRADE = inspect.cleandoc(
     """
 )
 
-
 def graded(
     payload: str = '',
     read: str = '',
@@ -137,7 +132,6 @@ COPIED = inspect.cleandoc(
     """
 )
 
-
 def copied(read: str = '', between: str = '') -> str:
     return '\n'.join((PRELUDE, COPIED.replace('READ', read).replace('BETWEEN', between)))
 
@@ -165,7 +159,6 @@ GREET = inspect.cleandoc(
     M([...slice(0, 3)]);
     """
 )
-
 
 def greeted(arguments: str, before: str = '') -> str:
     return '\n'.join((PRELUDE, GREET.replace('ARGUMENTS', arguments).replace('BEFORE', before)))
@@ -1116,7 +1109,7 @@ class TestArrayMachines(TestJsDeobfuscator):
         self.assertNotIn('switch (sum(states))', result or '')
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameForEachArrayMachine(TestJsDeobfuscator):
 
     def _machines(self):
@@ -1209,7 +1202,6 @@ _FELL_THROUGH = (
     '  return undefined;\n}\nconsole.log(grade(3), grade(30));',
     "  return 'fell';\n}\nconsole.log(grade(3), grade(30), grade(60));",
 )
-
 
 def flagged(*edits: tuple[str, str]) -> str:
     text = A_MACHINE_RETURNING_THROUGH_A_FLAG
@@ -1395,7 +1387,7 @@ RECOVERED_WITHOUT_A_RESET: dict[str, str] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameForEachMachineReturningThroughAFlag(TestBase):
 
     def test_node_prints_what_each_row_pins(self):

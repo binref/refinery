@@ -4,14 +4,9 @@ running one. Nothing from `samples` may ever be fed to this.
 """
 from __future__ import annotations
 
-import unittest
-
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import (
-    node_executable,
-    node_reads_as_a_program,
-)
-from test.lib.scripts.js.ledger import well_formed
+from test.lib.scripts.js.node.oracle import node_reads_as_a_program, requires_node
+from test.lib.scripts.js.printing import well_formed
 
 
 #: Each expression an update is written against, mapped to whether V8 reads it as a well-formed
@@ -62,7 +57,7 @@ class TestAnUpdateWritesBackToAReference(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheEngineReadsEachUpdateAsTheCorpusRecords(TestBase):
 
     def test_node_reads_each_update_as_the_corpus_records_it(self):

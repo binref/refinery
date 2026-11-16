@@ -14,15 +14,13 @@ may ever be fed to this.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import (
-    behavior,
-    node_executable,
-)
 from test.lib.scripts.js.corpus import SNIPPETS
-from test.lib.scripts.js.ledger import each_well_formed, folded, printed, prints
+from test.lib.scripts.js.ledger import prints
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.printing import each_well_formed, printed
+from test.lib.scripts.js.run import folded
 from test.lib.scripts.js.test_parameter_grammar import (
     A_FUNCTION_EXPRESSION_NAME_ITS_OWN_KIND_LEAVES_ALONE,
     A_FUNCTION_EXPRESSION_NAME_ONLY_THE_ENCLOSING_KIND_RESERVES,
@@ -164,7 +162,7 @@ def _readings_taken_in(source: str) -> list[tuple[str, bool]]:
     return readings
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhatNodeMakesOfAClassElementsOwnCode(TestBase):
 
     def test_node_refuses_every_element_naming_a_word_it_refuses(self):
@@ -231,7 +229,7 @@ class TestTheCollectorReportsWhereTheTreeSpellsTheRefusedWord(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPrintingFileKeepsWhatItPrints(TestBase):
 
     def test_each_file_prints_the_same_through_the_printer_and_through_the_deobfuscator(self):

@@ -12,15 +12,12 @@ the oracle. Nothing from `samples` may ever be fed to this.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import (
-    behavior,
-    node_executable,
-    node_reads_as_a_program,
-)
-from test.lib.scripts.js.ledger import each_well_formed, folded, printed, prints, well_formed
+from test.lib.scripts.js.ledger import prints
+from test.lib.scripts.js.node.oracle import behavior, node_reads_as_a_program, requires_node
+from test.lib.scripts.js.printing import each_well_formed, printed, well_formed
+from test.lib.scripts.js.run import folded
 
 from refinery.lib.scripts.js.model import JsErrorNode
 from refinery.lib.scripts.js.parser import JsParser
@@ -189,7 +186,7 @@ def the_module_rule_reported_in(source: str) -> list[str]:
     ]
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestWhatNodeMakesOfTheTwoDelimiters(TestBase):
 
     def test_node_prints_what_each_file_holding_a_comment_is_recorded_as_printing(self):
@@ -234,7 +231,7 @@ class TestTheVerdictAnswersAsNodeDoes(TestBase):
         self.assertEqual(each_well_formed(rows), {source: False for source in rows})
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFileKeepsWhatItPrints(TestBase):
 
     def test_a_file_holding_a_comment_prints_the_same_through_printer_and_deobfuscator(self):
@@ -431,7 +428,7 @@ class TestAWrappedListNeverPutsTheCloserAtALineHead(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodeAnswersTheSameAboutAWrappedList(TestBase):
 
     def test_node_refuses_a_list_holding_the_closer_and_the_text_written_for_it(self):

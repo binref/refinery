@@ -1,22 +1,18 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase, backlog
-from test.lib.scripts.js.analysis.differential import (
-    deobfuscate_source,
-    module_graph_behavior,
-    node_executable,
-)
 from test.lib.scripts.js.ledger import (
     FileProgram,
     Reading,
-    a_program,
     each_reading_still_prints,
     node_prints_what_each_row_pins,
     prints,
 )
+from test.lib.scripts.js.node.oracle import module_graph_behavior, requires_node
+from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import FileKind, HostEnvironment
 from refinery.lib.scripts.js.analysis.model import build_semantic_model
@@ -205,7 +201,7 @@ A_PROGRAM_THAT_LOADS_CODE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAProgramThatLoadsCodeStillPrintsWhatItPrints(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
@@ -262,7 +258,7 @@ class TestTheCallsThatLoadCode(TestBase):
         self.assertCountEqual(self._loaded('module.require("./setup.js"); module.require("fs");'), ['./setup.js'])
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnImportRunsTheFileItNamesBeforeTheModule(TestBase):
 
     def test_a_typeof_after_an_import_of_a_file_that_creates_the_name_still_prints_what_it_prints(self):

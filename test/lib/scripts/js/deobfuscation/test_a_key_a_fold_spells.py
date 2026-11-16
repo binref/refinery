@@ -5,11 +5,10 @@ from `samples` may ever be handed to the engine.
 from __future__ import annotations
 
 import contextlib
-import unittest
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import behavior, node_executable
 from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 from refinery.lib.scripts.modelcache import ModelCacheBase
 from refinery.units.scripting.djs import djs
@@ -76,13 +75,13 @@ class TestAKeyAFoldSpellsRenewsTheModels(TestBase):
                         _deobfuscated_rebuilding_the_models(source, strict),
                     )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_does_what_each_row_records(self):
         for source, does in _A_KEY_A_FOLD_SPELLS.items():
             with self.subTest(source=source):
                 self.assertEqual(behavior(source), does)
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_does_the_same_with_each_deobfuscation_written_for_a_commonjs_file(self):
         for source, does in _A_KEY_A_FOLD_SPELLS.items():
             for strict in _EVERY_MODEL:
@@ -90,7 +89,7 @@ class TestAKeyAFoldSpellsRenewsTheModels(TestBase):
                     self.assertEqual(behavior(_deobfuscated_as_a_commonjs_file(source, strict)), does)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAConcatenatedKeyIsReadAsTheStringItSpells(TestBase):
 
     def test_the_deobfuscation_prints_what_the_program_prints(self):

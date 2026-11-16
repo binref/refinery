@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 import inspect
-import unittest
 
 import refinery.lib.scripts as scripts
 
 from test import TestBase, lines_executed, opportunity
-from test.lib.scripts.js.analysis.differential import behavior, code_units, node_executable
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import a_program, before_and_after, each_program_still_prints
+from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
+from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import Expression, tree_version
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
@@ -1637,7 +1637,7 @@ A_KEY_AN_OBJECT_GAINS_OTHERWISE = {
 
 class TestMembershipOverAnObjectGainingAKeyOtherwiseIsLeftStanding(TestJsDeobfuscator):
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_the_same_about_each_key_gained_otherwise(self):
         rows = A_KEY_AN_OBJECT_GAINS_OTHERWISE
         self.assertEqual(
@@ -1699,7 +1699,7 @@ A_PROTOTYPE_AN_OBJECT_REPLACES_OR_HANDS_OUT = {
 
 class TestMembershipOverAReplacedOrHandedOutPrototypeIsLeftStanding(TestJsDeobfuscator):
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_the_same_about_each_prototype_replaced_or_handed_out(self):
         rows = A_PROTOTYPE_AN_OBJECT_REPLACES_OR_HANDS_OUT
         self.assertEqual(
@@ -1800,7 +1800,7 @@ class TestCalleeSequencePreserved(TestJsDeobfuscator):
     def test_sequence_callee_collapsed_for_a_name_in_a_with_object(self):
         self.assertEqual('with (f()) {}', self._simplify('with ((0, f)()) {}'))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_agrees_on_the_receiver_of_a_name_called_in_a_with_body(self):
         for source in [
             'var o = { f: function () { return this === o; } }; with (o) { console.log((0, f)()); }',
@@ -1816,7 +1816,7 @@ class TestCalleeSequencePreserved(TestJsDeobfuscator):
                 )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestASequenceOperandThatMayThrowIsKept(TestJsDeobfuscator):
 
     def test_a_throwing_operand_is_kept_at_the_head_of_a_statement(self):
@@ -1875,7 +1875,7 @@ class TestAnAllocationDiscardedForItsShapeKeepsWhatBuildingItThrows(TestJsDeobfu
                 console.log(typeof [a, b]);
             """)))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_refuses_each_throwing_allocation_before_and_after(self):
         for source in [
             'console.log(typeof [zzz]);',
@@ -2057,7 +2057,6 @@ _BINARY_OPERATORS = (
     '!==',
 )
 
-
 def _sunk(printed: str) -> list[Expression]:
     arguments = []
     for statement in JsParser(printed).parse().body:
@@ -2068,7 +2067,7 @@ def _sunk(printed: str) -> list[Expression]:
     return arguments
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestABinaryOperatorOverTwoPrimitivesIsFoldedToTheValueNodeComputes(TestJsDeobfuscator):
 
     def test_each_operator_folds_to_the_value_node_computes(self):
@@ -2111,7 +2110,7 @@ class TestAPowerTheEngineApproximatesIsNotFolded(TestJsDeobfuscator):
         self.assertEqual('f(10 ** -2);', self._simplify('f(10 ** -2);'))
         self.assertEqual('f(3 ** -1);', self._simplify('f(3 ** -1);'))
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_each_power_has_after_the_simplification_the_value_node_computes(self):
         expressions = [
             '9 ** 17',
@@ -2133,7 +2132,7 @@ class TestAPowerTheEngineApproximatesIsNotFolded(TestJsDeobfuscator):
             code_units([JsSynthesizer().convert(result) for result in results]),
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_computes_each_power_of_two_under_a_negative_exponent_as_folded(self):
         self.assertEqual(
             ['0.5', '0.00390625', '2'],

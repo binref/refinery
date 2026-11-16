@@ -7,15 +7,14 @@ obfuscator fixture may be fed to this.
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import node_executable
 from test.lib.scripts.js.ledger import (
     before_and_after,
     before_and_after_in_a_host,
     each_program_still_prints,
 )
+from test.lib.scripts.js.node.oracle import requires_node
 
 A_FINDER_ANSWERING_SOMETHING_ELSE = {
     inspect.cleandoc("""
@@ -54,7 +53,7 @@ A_CONSTRUCTED_BODY_UNDER_A_REBOUND_GLOBAL_THIS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestNodePrintsTheSameAboutACallAnsweringTheGlobalObject(TestBase):
 
     def test_a_finder_answering_something_else_still_answers_it(self):

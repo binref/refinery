@@ -22,24 +22,15 @@ is
 from __future__ import annotations
 
 import inspect
-import unittest
 
-from test import TestBase, backlog, opportunity, todo
-from test.lib.scripts.js.analysis.differential import (
-    JsEvaluation,
-    behavior,
-    completion_values,
-    deobfuscate_source,
-    host_behavior,
-    module_graph_behavior,
-    node_executable,
-)
-from test.lib.scripts.js.deobfuscation.test_array_length_reads import (
-    A_COUNT_THE_FOLD_DOES_NOT_REACH,
-)
+from test import TestBase, backlog, opportunity, todo, wontfix
+from test.lib.scripts.js.deobfuscation import test_the_file_kind as the_file_kind
 from test.lib.scripts.js.deobfuscation.test_a_table_read_through_an_accessor import (
     deobfuscated_by_the_unit,
     with_words,
+)
+from test.lib.scripts.js.deobfuscation.test_array_length_reads import (
+    A_COUNT_THE_FOLD_DOES_NOT_REACH,
 )
 from test.lib.scripts.js.deobfuscation.test_b91strings import (
     DEFAULTED_HEAD,
@@ -63,19 +54,17 @@ from test.lib.scripts.js.deobfuscation.test_call_answers_a_wrapper import (
 from test.lib.scripts.js.deobfuscation.test_selfchecks import (
     DOUBLE,
     DOUBLE_42,
+    NAME_OF,
+    NAME_OF_5,
     NEW_HELPERS,
     SET_A_LINE_BREAK,
     checked,
-    NAME_OF,
-    NAME_OF_5,
     checked_by_name,
     guarded,
 )
-from test.lib.scripts.js.deobfuscation import test_the_file_kind as the_file_kind
 from test.lib.scripts.js.ledger import (
     Program,
     Reading,
-    a_program,
     a_walk_of,
     an_accessor_at,
     as_classic_scripts,
@@ -83,16 +72,21 @@ from test.lib.scripts.js.ledger import (
     before_and_after_in_a_host,
     each_program_still_prints,
     evaluated_in_a_body,
-    folded,
-    on_separate_lines,
     one_expected_failure_per_program,
     one_expected_failure_per_script,
-    printed,
     prints,
-    STRING_TIMERS,
-    well_formed,
-    wontfix,
 )
+from test.lib.scripts.js.node.oracle import (
+    JsEvaluation,
+    STRING_TIMERS,
+    behavior,
+    completion_values,
+    host_behavior,
+    module_graph_behavior,
+    requires_node,
+)
+from test.lib.scripts.js.printing import printed, well_formed
+from test.lib.scripts.js.run import deobfuscate_source, folded
 from test.lib.scripts.js.test_parameter_grammar import (
     A_FUNCTION_EXPRESSION_NAME_ONLY_THE_ENCLOSING_KIND_RESERVES,
 )
@@ -101,6 +95,7 @@ from test.lib.scripts.js.test_parser_recovery import (
     A_WORD_NO_MODULE_MAY_BIND,
     unread_spans,
 )
+from test.lib.scripts.js.text import a_program, on_separate_lines
 
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
@@ -110,7 +105,7 @@ from refinery.lib.scripts.js.parser import JsParser
 from refinery.units.scripting.djs import djs
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnExpressionNamedByAWordOnlyTheEnclosingKindReservesIsAProgram(TestBase):
     """
     A function expression's own name is reserved only by the kind of that expression and not by the
@@ -153,7 +148,7 @@ class TestABindingNamedByAWordNoModuleMayBindIsNoProgram(TestBase):
 
 class TestAModulesTopLevelAwaitIsAProgram(TestBase):
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_module_awaiting_at_its_top_level_still_behaves_so(self):
         source = 'export {}; await 1; console.log(2);'
         self.assertEqual(before_and_after(source, module=True), (prints('2'), prints('2')))
@@ -191,7 +186,7 @@ class TestAUsingDeclarationIsAProgram(TestBase):
             {name: True for name in rows},
         )
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_the_deobfuscation_of_a_using_declaration_behaves_as_the_declaration_does(self):
         pairs = {
             name: before_and_after(source)
@@ -235,7 +230,7 @@ A_STRICT_BODY_ASSIGNING_TO_AN_UNDECLARED_NAME = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheEvaluatorRunsABodyInTheModeItDeclares(TestBase):
 
     @backlog
@@ -260,7 +255,7 @@ A_STRICT_REGION_ASSIGNING_TO_NO_BINDING = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWriteOnlyStrictCodeRefusesIsNotADeadStore(TestBase):
 
     @backlog
@@ -303,13 +298,13 @@ A_STORE_INTO_A_NAME_AN_ES_MODULE_LEAVES_UNBOUND = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_STORE_INTO_A_NAME_AN_ES_MODULE_LEAVES_UNBOUND, backlog)
 class TestAStoreIntoANameAnEsModuleLeavesUnboundIsNotADeadStore(TestBase):
     pass
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(
     A_STORE_INTO_A_WRAPPER_NAME_AN_ES_MODULE_LEAVES_UNBOUND,
     wontfix(
@@ -337,7 +332,7 @@ A_FILE_A_LEXICAL_WRAPPER_NAME_MAKES_AN_ES_MODULE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_FILE_A_LEXICAL_WRAPPER_NAME_MAKES_AN_ES_MODULE, backlog)
 class TestTheDeclarationThatMakesAFileAnEsModuleStays(TestBase):
     pass
@@ -376,7 +371,7 @@ A_READ_OF_THE_ALIAS_ONLY_ANOTHER_HOST_LACKS = a_program("""
 
 class TestABareGlobalObjectAliasIsNotCertainToResolve(TestBase):
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_read_of_an_alias_the_running_host_lacks_still_throws(self):
         rows = A_READ_OF_AN_ALIAS_THE_RUNNING_HOST_LACKS
         self.assertEqual(
@@ -455,7 +450,7 @@ A_GLOBAL_PROPERTY_READ_THROUGH_A_RETURNED_THIS = {
 class TestAGlobalObjectReturnedAsAFunctionsThisKeepsTheWritesReadThroughIt(TestBase):
 
     @todo
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_write_read_back_through_a_returned_this_is_kept(self):
         rows = A_GLOBAL_PROPERTY_READ_THROUGH_A_RETURNED_THIS
         self.assertEqual(
@@ -464,7 +459,7 @@ class TestAGlobalObjectReturnedAsAFunctionsThisKeepsTheWritesReadThroughIt(TestB
         )
 
     @todo
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_var_code_a_string_spells_reads_back_through_a_returned_this_is_kept(self):
         source = (
             "var k = 5; var g = new Function('a', 'var G = Function(\"return this\")(); return a + G.k');"
@@ -473,7 +468,7 @@ class TestAGlobalObjectReturnedAsAFunctionsThisKeepsTheWritesReadThroughIt(TestB
         self.assertEqual(host_behavior(source.encode('utf8') | djs() | str), host_behavior(source))
 
     @todo
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_a_functions_own_this_handed_on_or_stored_keeps_what_is_read_or_written_through_it(self):
         rows = {
             'handed to a body': (
@@ -573,7 +568,7 @@ A_FINDER_RETURNING_A_NAME_WHOSE_GLOBAL_STORE_THREW = inspect.cleandoc("""
 """)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFinderWhoseGlobalReturnACaughtThrowSkipsIsKept(TestBase):
 
     @backlog
@@ -610,7 +605,7 @@ A_FINDER_WHOSE_LOCAL_HOLDS_THE_GLOBAL_OBJECT_ONLY_FOR_A_WHILE: dict[str, Program
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFinderWhoseLocalHoldsTheGlobalObjectOnlyForAWhileIsKept(TestBase):
 
     @wontfix(
@@ -670,7 +665,7 @@ A_FINDER_RUNNING_CODE_THAT_WRITES_OUTSIDE_IT: dict[str, Program] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFinderRunningCodeThatWritesOutsideItIsKept(TestBase):
 
     @wontfix(
@@ -701,7 +696,7 @@ A_STORE_SKIPPED_BEFORE_A_CATCH_LEAVES_FOR_THE_FINALLY = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAStoreSkippedBeforeACatchLeavesIsNotDoneInTheFinally(TestBase):
 
     def test_the_finally_reads_the_value_from_before_the_store(self):
@@ -715,7 +710,7 @@ class TestAStoreSkippedBeforeACatchLeavesIsNotDoneInTheFinally(TestBase):
 AN_INDIRECT_EVAL_THROUGH_A_HOST_CONDITIONAL_ALIAS = "window.eval('console.log(1);');\n"
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnIndirectEvalThroughAHostConditionalAliasKeepsItsBaseThrow(TestBase):
 
     def test_an_indirect_eval_through_a_host_conditional_alias_is_kept(self):
@@ -751,7 +746,7 @@ A_READ_IN_THE_DEAD_ZONE_OF_A_LEXICAL_BINDING = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAReadOfALexicalBindingBeforeItsDeclarationThrows(TestBase):
 
     def test_a_read_before_the_declaration_runs_still_throws(self):
@@ -836,7 +831,7 @@ A_DEAD_ZONE_READ_REACHED_THROUGH_A_CALL = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestADeadZoneReadReachedThroughACallStillThrows(TestBase):
 
     def test_a_dead_store_call_to_a_dead_zone_reader_still_throws(self):
@@ -873,7 +868,7 @@ A_DEAD_ASSIGNMENT_TO_A_DEAD_ZONE_READER = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestADeadAssignmentToADeadZoneReaderStillThrows(TestBase):
 
     @backlog
@@ -900,7 +895,7 @@ A_FOLDED_MEMBER_BASE_IN_A_DEAD_ZONE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFoldedMemberBaseReadInADeadZoneStillThrows(TestBase):
 
     @backlog
@@ -944,7 +939,7 @@ A_WRITE_IN_THE_DEAD_ZONE_OF_A_LEXICAL_BINDING = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWriteInTheDeadZoneOfALexicalBindingStillThrows(TestBase):
 
     @backlog
@@ -965,7 +960,7 @@ AN_OBJECT_LITERAL_SPELLING_PROTO = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnObjectLiteralSpellingProtoIsCounted(TestBase):
 
     @opportunity
@@ -988,7 +983,7 @@ A_WALK_A_WRITTEN_CHAIN_STILL_DECIDES = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWalkAWrittenChainStillDecidesIsStillWalked(TestBase):
 
     @opportunity
@@ -1014,7 +1009,7 @@ A_READ_A_WRITTEN_CHAIN_DOES_NOT_REACH = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAReadAWrittenChainDoesNotReachIsStillAnswered(TestBase):
 
     @opportunity
@@ -1071,7 +1066,7 @@ AN_OBJECT_A_BUILTIN_TAKES_WITHOUT_CONVERTING_IT = {
 
 class TestABuiltinThatConvertsNoArgumentFoldsOverAnyObject(TestBase):
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_for_each_text_what_it_prints_for_the_program(self):
         rows = AN_OBJECT_A_BUILTIN_TAKES_WITHOUT_CONVERTING_IT
         self.assertEqual(
@@ -1098,7 +1093,7 @@ AN_ELEMENT_AN_ARRAY_METHOD_CONVERTS_THROUGH_A_REPLACED_CHAIN = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(AN_ELEMENT_AN_ARRAY_METHOD_CONVERTS_THROUGH_A_REPLACED_CHAIN, backlog)
 class TestAnArrayMethodConvertingAnElementConsultsTheChainThatConvertsIt(TestBase):
     pass
@@ -1126,7 +1121,7 @@ A_FUNCTION_A_BUILTIN_CONVERTS_THROUGH_ITS_OWN_TOSTRING = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_FUNCTION_A_BUILTIN_CONVERTS_THROUGH_ITS_OWN_TOSTRING, backlog)
 class TestABuiltinConvertingAFunctionRunsItsOwnToString(TestBase):
     pass
@@ -1218,7 +1213,7 @@ A_FUNCTION_HANDED_ON_WHERE_THE_FOLD_DOES_NOT_REACH = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_FUNCTION_HANDED_ON_WHERE_THE_FOLD_DOES_NOT_REACH, todo)
 class TestAFunctionHandedOnIsConvertedToItsWrittenTextWhereNoFoldReachesIt(TestBase):
     pass
@@ -1297,7 +1292,7 @@ A_FUNCTION_GIVEN_A_CONVERSION_UNDER_A_KEY_KNOWN_ONLY_AT_RUNTIME = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionGivenAConversionUnderAKeyKnownOnlyAtRuntimeIsConvertedByIt(TestBase):
 
     @wontfix(
@@ -1368,7 +1363,7 @@ A_FUNCTION_GIVEN_A_CONVERSION_THROUGH_A_MADE_UP_INSTALLER = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionGivenAConversionThroughAMadeUpInstallerIsConvertedByIt(TestBase):
 
     @wontfix(
@@ -1403,7 +1398,7 @@ A_FUNCTION_PROTOTYPE_REACHED_THROUGH_A_FUNCTION_LITERAL = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionPrototypeReachedThroughAFunctionLiteralIsSeen(TestBase):
 
     @wontfix(
@@ -1460,13 +1455,13 @@ A_FUNCTION_HANDED_ON_BESIDE_A_CONVERSION_ON_A_BOUND_FUNCTION = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_FUNCTION_HANDED_ON_BESIDE_A_CONVERSION_ON_A_VALUE_READ_AS_ANY_FUNCTION, todo)
 class TestAFunctionHandedOnConvertsToItsWrittenTextBesideAConversionOnAValueReadAsAnyFunction(TestBase):
     pass
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_FUNCTION_HANDED_ON_BESIDE_A_CONVERSION_ON_A_BOUND_FUNCTION, backlog)
 class TestAFunctionHandedOnConvertsToItsWrittenTextBesideAConversionOnABoundFunction(TestBase):
     pass
@@ -1498,7 +1493,7 @@ A_NAME_A_GLOBAL_WRITE_UNDER_A_RUNTIME_KEY_REPLACES = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_NAME_A_GLOBAL_WRITE_UNDER_A_RUNTIME_KEY_REPLACES, todo)
 class TestANameAGlobalWriteUnderARuntimeKeyReplacesIsNotReadAsItsDeclaration(TestBase):
     pass
@@ -1515,7 +1510,7 @@ A_FUNCTION_HANDED_ON_BESIDE_AN_INSTALLER_USED_AS_A_TAG = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionHandedOnBesideAnInstallerUsedAsATagConvertsToItsWrittenText(TestBase):
 
     @wontfix('no program calls an installer as the tag of a template, which passes it the strings of the template')
@@ -1527,7 +1522,7 @@ class TestAFunctionHandedOnBesideAnInstallerUsedAsATagConvertsToItsWrittenText(T
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestABuiltinTheProgramReplacedIsNotFoldedAsTheIntrinsic(TestBase):
 
     def test_a_bare_global_written_on_the_global_object_is_not_folded_as_the_builtin(self):
@@ -1559,7 +1554,7 @@ A_PROTOTYPE_REACHED_THROUGH_A_BINDING = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPrototypeReachedThroughABindingIsStillWritten(TestBase):
 
     @wontfix(
@@ -1593,7 +1588,7 @@ A_PROTOTYPE_HANDED_TO_SOMETHING_THAT_WRITES_IT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPrototypeHandedToAWriterIsStillWritten(TestBase):
 
     @backlog
@@ -1612,7 +1607,7 @@ A_PROTOTYPE_A_METHOD_RETURNS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPrototypeAMethodReturnsIsStillWrittenByItsCaller(TestBase):
 
     @wontfix('no obfuscator and no program writes Object.prototype through the result of a method returning it')
@@ -1630,7 +1625,7 @@ A_PROTOTYPE_WRITTEN_THROUGH_THE_GLOBAL_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPrototypeWrittenThroughTheGlobalObjectIsStillWritten(TestBase):
 
     @backlog
@@ -1649,7 +1644,7 @@ AN_ACCESSOR_ON_A_BUILT_IN_READ_BARE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnAccessorInstalledOnABuiltInRunsWhereItIsRead(TestBase):
 
     @wontfix(
@@ -1725,7 +1720,7 @@ A_BUILT_IN_REPLACED_WITHOUT_SPELLING_ITS_NAME = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestABuiltInReplacedWithoutSpellingItsNameIsNotFolded(TestBase):
 
     @wontfix(
@@ -1776,7 +1771,7 @@ A_PROTOTYPE_WRITTEN_THROUGH_A_NAME_HOLDING_A_CONSTRUCTOR = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPrototypeWrittenThroughAValueTheGuardDoesNotFollowIsNotFolded(TestBase):
 
     @wontfix(
@@ -1820,7 +1815,7 @@ A_PROTOTYPE_WRITTEN_BY_ITS_OWN_METHOD_AND_READ_IN_A_FUNCTION = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPrototypeWrittenByItsOwnMethodIsReadInAFunctionTheEvaluatorRuns(TestBase):
 
     @wontfix('no obfuscator and no program stores an element on Array.prototype through its own push')
@@ -1860,7 +1855,7 @@ A_FUNCTION_REPLACING_ITS_ARGUMENTS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionReadingItsArgumentsIsNotInlined(TestBase):
 
     @backlog
@@ -1897,7 +1892,7 @@ A_BLOCK_FUNCTION_NAMED_ARGUMENTS_AFTER_A_READ_OF_THE_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheObjectABlockFunctionNamedArgumentsReplacesIsReadBeforeTheCopy(TestBase):
 
     @wontfix('no program names a function it declares in a block arguments: strict code forbids the name, and no renamer picks it')
@@ -1907,7 +1902,7 @@ class TestTheObjectABlockFunctionNamedArgumentsReplacesIsReadBeforeTheCopy(TestB
                 self.assertEqual(row.read(), row.required())
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheScriptValueOfAnUntakenBranchIsHeld(TestBase):
     """
     An `if` whose branch is not taken gives the script the value `undefined`, so
@@ -1949,7 +1944,7 @@ A_FRAME_OR_A_METHOD_REACHED_ONLY_AT_RUNTIME = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFrameOrAMethodReachedOnlyAtRuntime(TestBase):
 
     @wontfix(
@@ -1982,7 +1977,7 @@ A_DISCARDED_CALL_WHOSE_DEFAULT_THROWS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestADiscardedCallWhoseDefaultThrowsStillThrows(TestBase):
 
     @wontfix(
@@ -2039,7 +2034,6 @@ A_FLATTENED_WRITER_OF_THAT_NAME_ON_EVERY_OBJECT = inspect.cleandoc(
     """
 )
 
-
 #: Inside a `with` statement a bare name resolves to a property its object inherits before it
 #: reaches the global, so once the writer has put `label` on `Object.prototype` the reader reads
 #: that `label` and not the global one.
@@ -2054,7 +2048,7 @@ A_NAME_PUT_ON_EVERY_OBJECT_BY_A_LATER_FLATTENED_WRITER = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANameAFlattenedWriterPutsOnEveryObjectStaysInheritedInTheReader(TestBase):
 
     @wontfix(
@@ -2089,7 +2083,7 @@ A_MECHANISM_WRITTEN_THROUGH_A_SPELLING_OF_ITS_OWN = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAMechanismWrittenThroughASpellingIsStillWritten(TestBase):
 
     @wontfix(
@@ -2188,8 +2182,7 @@ A_BINDING_PATTERN_NAMING_A_RESERVED_WORD = tuple(
     )
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFileRefusedWithNothingFabricatedIsNotAnsweredWithAProgram(TestBase):
 
     @wontfix(
@@ -2225,7 +2218,7 @@ A_WITH_OBJECT_CARRYING_A_WRAPPER_NAME = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWithObjectMayCarryTheNameAWrapperAnswersTo(TestBase):
 
     @wontfix(
@@ -2268,7 +2261,7 @@ A_WRAPPER_REBOUND_BY_AN_UNREADABLE_EVAL = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnUnreadableEvalMayRebindAWrapper(TestBase):
 
     def test_node_prints_what_the_row_pins(self):
@@ -2297,7 +2290,7 @@ A_WITH_OBJECT_WATCHING_FOR_A_WRAPPER_NAME = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWithObjectMayWatchForTheNameAWrapperAnswersTo(TestBase):
 
     @wontfix(
@@ -2321,7 +2314,7 @@ A_WRAPPER_REBOUND_UNDER_AN_UNREADABLE_KEY = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnUnreadableKeyMayRebindAWrapperThroughTheGlobalObject(TestBase):
 
     def test_a_host_prints_what_the_row_pins(self):
@@ -2347,8 +2340,7 @@ A_DIRECT_EVAL_IN_A_DEFAULT_DECLARING_A_NAME = as_classic_scripts(
     the_file_kind.A_DIRECT_EVAL_IN_A_DEFAULT_DECLARING_A_NAME
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(
     A_DIRECT_EVAL_IN_A_DEFAULT_DECLARING_A_NAME,
     wontfix(
@@ -2364,8 +2356,7 @@ A_DIRECT_EVAL_IN_A_BODY_DECLARING_A_NAME = as_classic_scripts(
     the_file_kind.A_DIRECT_EVAL_IN_A_BODY_DECLARING_A_NAME
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_DIRECT_EVAL_IN_A_BODY_DECLARING_A_NAME, todo)
 class TestADirectEvalInABodyDeclaresWhereItRuns(TestBase):
     pass
@@ -2384,7 +2375,7 @@ A_LONG_STRING_AN_UNREADABLE_EVAL_REPLACES = as_classic_scripts({
 })
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(
     A_LONG_STRING_AN_UNREADABLE_EVAL_REPLACES,
     wontfix('no program replaces the long string the obfuscator conceals its strings in from code it hands to eval'),
@@ -2393,7 +2384,7 @@ class TestALongStringAnUnreadableEvalMayReplaceIsNotWrittenIntoTheAccessor(TestB
     pass
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION, todo)
 class TestAVariableAnUnreadableEvalMayAssignIsNotWrittenIntoAFunctionReadingIt(TestBase):
     pass
@@ -2442,7 +2433,7 @@ A_NAME_THE_FILE_INSTALLS_ON_THE_GLOBAL_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_NAME_THE_FILE_INSTALLS_ON_THE_GLOBAL_OBJECT, todo)
 class TestANameTheFileInstallsOnTheGlobalObjectHoldsIt(TestBase):
     pass
@@ -2473,7 +2464,7 @@ A_GLOBAL_REACHED_INSIDE_A_CALL_THROUGH_A_NAME_HOLDING_THE_GLOBAL_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_GLOBAL_REACHED_INSIDE_A_CALL_THROUGH_A_NAME_HOLDING_THE_GLOBAL_OBJECT, todo)
 class TestAGlobalReachedInsideACallThroughANameHoldingTheGlobalObjectIsReachedThere(TestBase):
     pass
@@ -2512,7 +2503,7 @@ A_DECLARATION_ALSO_READ_THROUGH_THE_GLOBAL_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_DECLARATION_ALSO_READ_THROUGH_THE_GLOBAL_OBJECT, todo)
 class TestADeclarationAlsoReadThroughTheGlobalObjectIsKept(TestBase):
     pass
@@ -2529,8 +2520,7 @@ A_FUNCTION_CALLED_THROUGH_THE_GLOBAL_OBJECT = Program(
     Reading.SCRIPT,
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionCalledThroughTheGlobalObjectRuns(TestBase):
 
     @wontfix(
@@ -2579,7 +2569,7 @@ A_NAME_GIVEN_THE_GLOBAL_OBJECT_BY_A_HOST_TEST = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_NAME_GIVEN_THE_GLOBAL_OBJECT_BY_A_HOST_TEST, todo)
 class TestANameGivenTheGlobalObjectByAHostTestHoldsIt(TestBase):
     pass
@@ -2595,8 +2585,7 @@ AN_INTRINSIC_PATCHED_THROUGH_A_CONDITIONAL_BASE = Program(
     Reading.SCRIPT,
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnIntrinsicPatchedThroughAConditionalBaseIsSeen(TestBase):
 
     @wontfix(
@@ -2650,7 +2639,7 @@ THE_GLOBAL_OBJECT_A_CALL_SUPPLIES_HANDED_ON = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(THE_GLOBAL_OBJECT_A_CALL_SUPPLIES_HANDED_ON, todo)
 class TestAReceiverACallSuppliesMayBeHandedOn(TestBase):
     pass
@@ -2761,7 +2750,7 @@ A_CONVERSION_WITH_AN_EFFECT_THE_SCAN_CANNOT_SEE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAConversionWithAnEffectIsNeitherDroppedNorMoved(TestBase):
 
     @backlog
@@ -2790,7 +2779,7 @@ A_RELOCATED_MAY_THROW_READ_KEEPS_ITS_ORDER = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestARelocatedMayThrowReadIsReorderedPastAnEffect(TestBase):
 
     @backlog
@@ -2856,7 +2845,7 @@ CODE_RUN_THROUGH_A_CONSTRUCTOR_READ_IN_PLACE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestCodeRunThroughAConstructorReadInPlaceIsAReflectionSurface(TestBase):
 
     @backlog
@@ -2868,7 +2857,7 @@ class TestCodeRunThroughAConstructorReadInPlaceIsAReflectionSurface(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestPreserveScriptReturnDoesNotHoldASelfDefendingGuardCompletion(TestBase):
 
     _DEFENSE_CODE = (
@@ -2926,7 +2915,7 @@ A_PACKED_ACCESS_A_WITH_OBJECT_SUPPLIES = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_PACKED_ACCESS_A_WITH_OBJECT_SUPPLIES, backlog)
 class TestAPackedAccessAWithObjectSuppliesStillGoesThroughTheProxy(TestBase):
     pass
@@ -2980,7 +2969,7 @@ A_KEY_WRITTEN_WHERE_THE_IN_FOLD_DOES_NOT_LOOK = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAKeyWrittenThroughAnotherFormIsInTheObject(TestBase):
 
     @wontfix(
@@ -3007,7 +2996,7 @@ A_BUILT_IN_KEY_ASKED_OF_AN_OBJECT_WITHOUT_A_PROTOTYPE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestABuiltInKeyIsMissingFromAnObjectWithoutAPrototype(TestBase):
 
     @wontfix(
@@ -3034,7 +3023,7 @@ A_FUNCTION_WITHOUT_A_PROTOTYPE_PROPERTY = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnArrowOrAsyncFunctionHasNoPrototypeProperty(TestBase):
 
     @wontfix(
@@ -3092,7 +3081,7 @@ A_GETTER_INSTALLED_THROUGH_ANOTHER_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnIndirectWriteToObjectPrototypeIsSeen(TestBase):
 
     @wontfix(
@@ -3117,7 +3106,7 @@ class TestAnIndirectWriteToObjectPrototypeIsSeen(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAGetterInstalledThroughAnotherObjectIsSeen(TestBase):
 
     @wontfix(
@@ -3144,7 +3133,7 @@ AN_OBJECT_A_BUILT_IN_METHOD_MUTATES = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestABuiltInMethodCalledOnAnObjectMayChangeIt(TestBase):
 
     @wontfix(
@@ -3173,7 +3162,7 @@ AN_INTRINSIC_HELD_WHERE_THE_MODELS_DO_NOT_FOLLOW_IT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnIntrinsicWrittenThroughAnElementOrAThrownValueIsSeen(TestBase):
 
     @wontfix(
@@ -3211,7 +3200,7 @@ THE_GLOBAL_OBJECT_HELD_WHERE_THE_MODELS_DO_NOT_FOLLOW_IT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheGlobalObjectInAPropertyADefaultOrAPatternIsWrittenThrough(TestBase):
 
     @wontfix(
@@ -3239,7 +3228,7 @@ AN_OBJECT_READ_THROUGH_THE_GLOBAL_OBJECT_WITH_ITS_OWN_VALUE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnObjectReadThroughTheGlobalObjectWithItsOwnValueIsKept(TestBase):
 
     @wontfix(
@@ -3261,7 +3250,7 @@ A_GLOBAL_REWRITTEN_UNDER_A_KEY_OF_THE_OBJECT_HOLDING_ITS_VALUE = a_program("""
     """)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAValueAnObjectHoldsIsReadWhereTheLiteralReadIt(TestBase):
 
     @wontfix(
@@ -3285,7 +3274,7 @@ AN_ARROW_READING_NEW_TARGET_CALLED_FROM_A_NESTED_FUNCTION = a_program("""
     """)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnArrowReadingNewTargetReadsTheFunctionItWasWrittenIn(TestBase):
 
     @wontfix(
@@ -3308,7 +3297,7 @@ A_GETTER_ONE_CALL_INSTALLS_READ_IN_AN_ARGUMENT_ANOTHER_DROPS = a_program("""
     """)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestACallOfAnObjectSeesWhatAnEarlierCallOfItShowed(TestBase):
 
     @wontfix(
@@ -3334,7 +3323,7 @@ A_COPY_IN_A_WITH_BODY_READING_A_NAME_THROUGH_A_GETTER = a_program("""
     """)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAReadOfACopyInAWithBodyRunsItsGetter(TestBase):
 
     @wontfix(
@@ -3356,7 +3345,7 @@ AN_OBJECT_REPLACED_THROUGH_THE_GLOBAL_OBJECT_UNDER_A_RUNTIME_KEY = a_program("""
     """)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnObjectReplacedThroughTheGlobalObjectUnderARuntimeKeyIsRead(TestBase):
 
     @wontfix(
@@ -3376,7 +3365,7 @@ AN_OBJECT_NAMING_A_KEY_TWICE_WITH_A_THROWING_VALUE_FIRST = a_program("""
     """)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnEarlierValueOfAKeyNamedTwiceStillThrows(TestBase):
 
     @wontfix(
@@ -3397,7 +3386,7 @@ A_PARAMETER_NAMED_EVAL_CALLED_IN_AN_INLINED_FUNCTION = a_program("""
     """)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAParameterNamedEvalRunsTheCodeInTheScopeOfItsFunction(TestBase):
     """
     A call through a name spelled `eval` that holds the built-in `eval` is a direct `eval`, whatever
@@ -3437,7 +3426,7 @@ AN_INSTALLER_TAKEN_BY_DESTRUCTURING = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnInstallerTakenByDestructuringIsSeen(TestBase):
 
     @backlog
@@ -3453,8 +3442,7 @@ A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES = as_classic_scripts(
     the_file_kind.A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES, todo)
 class TestANamespaceAnUnreadableEvalReachesStaysWhole(TestBase):
     pass
@@ -3472,8 +3460,7 @@ A_RECURSIVE_FUNCTION_CALLED_THROUGH_THE_GLOBAL_OBJECT_UNDER_ANOTHER_NAME = Progr
     Reading.SCRIPT,
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestARecursiveFunctionCalledThroughTheGlobalObjectReadsTheValueUnset(TestBase):
 
     @wontfix(
@@ -3557,8 +3544,7 @@ A_GLOBAL_AN_IMPORTER_IN_A_CYCLE_READS_BEFORE_IT_EXISTS = (
         """),
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAGlobalAnImporterInACycleReadsEarlyMayNotExistYet(TestBase):
 
     @wontfix(
@@ -3627,7 +3613,7 @@ A_VAR_INITIALIZED_INSIDE_A_WITH_BODY = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_VAR_INITIALIZED_INSIDE_A_WITH_BODY, todo)
 class TestAVarInitializedInsideAWithBodyMayWriteTheObject(TestBase):
     pass
@@ -3648,7 +3634,7 @@ A_GLOBAL_WRITTEN_THROUGH_A_FOUND_GLOBAL_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_GLOBAL_WRITTEN_THROUGH_A_FOUND_GLOBAL_OBJECT, todo)
 class TestAGlobalWrittenThroughAFoundGlobalObjectChangesTheVariable(TestBase):
     pass
@@ -3773,7 +3759,7 @@ A_SELF_CHECK_TRIPPED_THROUGH_A_MADE_UP_ROUTE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestASelfCheckTrippedThroughAMadeUpRouteStillTrips(TestBase):
 
     @wontfix(
@@ -3802,7 +3788,7 @@ AN_ASSIGNMENT_TO_A_CONSTANT_INSIDE_A_TRY = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnAssignmentToAConstantStillThrows(TestBase):
 
     @backlog
@@ -3833,7 +3819,7 @@ A_CALL_THAT_ASSIGNS_A_CONSTANT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestACallThatAssignsAConstantStillThrows(TestBase):
 
     @backlog
@@ -3853,7 +3839,7 @@ A_NAMESPACE_PROPERTY_NAMED_LIKE_A_PARAMETER = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFlattenedNamespaceLeavesTheArgumentsAlone(TestBase):
 
     @backlog
@@ -3874,7 +3860,7 @@ A_SCRIPT_THAT_ASSIGNS_EVAL = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnEvalTheScriptAssignsIsStillEval(TestBase):
 
     @wontfix('no program assigns eval to a name of its own, and an obfuscator that hides eval aliases it')
@@ -4010,7 +3996,7 @@ A_CONCEALED_STRING_THE_PROGRAM_CHANGES = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAConcealedStringIsDecodedAsTheProgramChangesIt(TestBase):
 
     @wontfix(
@@ -4037,7 +4023,7 @@ AN_ACCESSOR_NAMED_BY_CODE_EVALUATED_AT_RUNTIME = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnAccessorCodeEvaluatedAtRuntimeNamesIsKept(TestBase):
 
     @wontfix('the obfuscator names its machinery with made-up names, which no code evaluated at runtime spells')
@@ -4059,7 +4045,7 @@ AN_INDEX_A_MASKED_ARRAY_INHERITS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAMaskedSlotReadsWhatTheArrayInherits(TestBase):
 
     @wontfix('no program puts an index on the array prototype that a masked function reads unwritten')
@@ -4071,7 +4057,7 @@ class TestAMaskedSlotReadsWhatTheArrayInherits(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAScriptKeptForItsValueEndsOnTheValueOfItsLastStore(TestBase):
 
     @backlog
@@ -4111,7 +4097,7 @@ A_CALL_WRITING_ONLY_ITS_OWN_LOCAL_BESIDE_A_CLASS = {
 
 class TestACallWritingOnlyItsOwnLocalBesideAClassIsRemoved(TestBase):
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_for_each_text_what_it_prints_for_the_program(self):
         rows = A_CALL_WRITING_ONLY_ITS_OWN_LOCAL_BESIDE_A_CLASS
         self.assertEqual(
@@ -4140,7 +4126,7 @@ A_BRANCH_A_STATIC_BLOCK_NEVER_TAKES = {
 
 class TestABranchAStaticBlockNeverTakesIsRemoved(TestBase):
 
-    @unittest.skipIf(node_executable() is None, 'node.js is not available')
+    @requires_node
     def test_node_prints_for_each_text_what_it_prints_for_the_program(self):
         rows = A_BRANCH_A_STATIC_BLOCK_NEVER_TAKES
         self.assertEqual(
@@ -4182,8 +4168,7 @@ A_STATIC_BLOCK_DECLARING_THE_NAME_OF_THE_SCOPE_OBJECT = Program(
     Reading.SCRIPT,
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANameAStaticBlockDeclaresIsTheBlocksOwnInARecoveredRun(TestBase):
 
     @wontfix(
@@ -4226,7 +4211,7 @@ A_KEY_WRITTEN_INTO_THE_OBJECT_PROTOTYPE_THROUGH_ANOTHER_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(
     A_KEY_WRITTEN_INTO_THE_OBJECT_PROTOTYPE_THROUGH_ANOTHER_OBJECT,
     wontfix(
@@ -4259,13 +4244,13 @@ A_TYPEOF_OF_A_PACKED_LOCAL_HOLDING_A_NAME_NOTHING_BINDS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_TYPEOF_OF_A_LOCAL_HOLDING_A_NAME_NOTHING_BINDS, todo)
 class TestATypeofOfALocalHoldingANameNothingBindsStillThrows(TestBase):
     pass
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_TYPEOF_OF_A_PACKED_LOCAL_HOLDING_A_NAME_NOTHING_BINDS, backlog)
 class TestATypeofOfAPackedLocalHoldingANameNothingBindsStillThrows(TestBase):
     pass
@@ -4281,7 +4266,7 @@ A_STRING_TIMER_THE_HOST_REFUSES = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_STRING_TIMER_THE_HOST_REFUSES, backlog)
 class TestAStringTimerTheHostRefusesStillThrows(TestBase):
     pass
@@ -4306,8 +4291,7 @@ PACKED_THIS = (
     r'onsole[\"log\"](cP2i872[\"JC7DQ0X\"]());")({get"JC7DQ0X"(){return helper}});'
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_FUNCTION_CALLED_THROUGH_THE_PACKED_ACCESSOR_OBJECT, todo)
 class TestAFunctionCalledThroughThePackedAccessorObjectKeepsItsReceiver(TestBase):
 
@@ -4329,7 +4313,7 @@ A_FILE_AWAITING_AT_ITS_TOP_LEVEL = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_FILE_AWAITING_AT_ITS_TOP_LEVEL, backlog)
 class TestAFileAwaitingAtItsTopLevelIsAnEsModule(TestBase):
     pass
@@ -4350,7 +4334,7 @@ A_FILE_DECLARING_A_WRAPPER_NAME_AT_ITS_TOP = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFileDeclaringAWrapperNameAtItsTopStaysAnEsModule(TestBase):
 
     @wontfix(
@@ -4386,7 +4370,7 @@ A_FUNCTIONS_OWN_VARIABLE_LIFTED_INTO_A_SCRIPT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_FUNCTIONS_OWN_VARIABLE_LIFTED_INTO_A_SCRIPT, todo)
 class TestAFunctionsOwnVariableStaysOffTheGlobalObject(TestBase):
     pass
@@ -4404,7 +4388,7 @@ A_DIRECT_EVAL_DECLARING_A_FUNCTION_THE_FILE_DECLARES = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionADirectEvalDeclaresAgainReplacesTheFilesOwn(TestBase):
 
     @wontfix(
@@ -4464,7 +4448,7 @@ A_PACKED_ACCESS_THE_PROGRAM_BEFORE_PACKING_MADE_OTHERWISE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPackedAccessDoesWhatTheAccessorDid(TestBase):
 
     @wontfix(
@@ -4492,7 +4476,7 @@ A_VARIABLE_A_DIRECT_EVAL_DECLARED_DELETED = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAVariableADirectEvalDeclaredCanBeDeleted(TestBase):
 
     @wontfix(
@@ -4517,7 +4501,7 @@ A_STRING_RUN_BY_EXECSCRIPT_UNDER_NODE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAStringRunByExecScriptRunsOnlyWhereTheHostDefinesIt(TestBase):
 
     @wontfix('no program run by Node calls execScript, which only Internet Explorer defines')
@@ -4541,7 +4525,7 @@ A_FOLD_RESTING_ON_SLOPPY_CODE_IN_AN_ES_MODULE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_FOLD_RESTING_ON_SLOPPY_CODE_IN_AN_ES_MODULE, todo)
 class TestAFoldRestingOnSloppyCodeHoldsInAnEsModule(TestBase):
     pass
@@ -4562,7 +4546,7 @@ A_FILE_REQUIRED_THROUGH_ANOTHER_NAME = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_FILE_REQUIRED_THROUGH_ANOTHER_NAME, todo)
 class TestAFileRequiredThroughAnotherNameIsALoad(TestBase):
     pass
@@ -4581,7 +4565,7 @@ AN_ACCESSOR_BUILT_OVER_VALUES_IT_CLOSES_OVER = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(AN_ACCESSOR_BUILT_OVER_VALUES_IT_CLOSES_OVER, backlog)
 class TestAnAccessorBuiltOverValuesItClosesOverIsPromotedOnlyWhereThatHolds(TestBase):
     pass
@@ -4601,7 +4585,7 @@ A_LOADED_FILE_REPLACING_A_BUILTIN = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_LOADED_FILE_REPLACING_A_BUILTIN, backlog)
 class TestALoadedFileReplacingABuiltinHoldsTheFoldBack(TestBase):
     pass
@@ -4653,7 +4637,7 @@ A_LENGTH_AN_UNPACKED_REST_PARAMETER_CHANGES = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_LENGTH_AN_UNPACKED_REST_PARAMETER_CHANGES, todo)
 class TestAnUnpackedRestParameterKeepsTheLengthOfTheFunction(TestBase):
     pass
@@ -4673,7 +4657,7 @@ AN_ANONYMOUS_FUNCTION_STORED_ON_A_NAMESPACE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnAnonymousFunctionStoredOnANamespaceKeepsItsEmptyName(TestBase):
 
     @backlog
@@ -4713,7 +4697,7 @@ A_VAR_REDECLARING_A_PARAMETER_READ_THROUGH_ARGUMENTS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAVarRedeclaringAParameterWritesTheMappedArguments(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
@@ -4757,7 +4741,7 @@ A_STORE_INTO_THE_NAME_OF_A_FUNCTION_DECLARATION = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionDeclarationDoesNotStoreWhereItStands(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
@@ -4812,7 +4796,7 @@ A_CHECK_OF_DEFINE_AFTER_CODE_FUNCTION_BUILDS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestACheckOfDefineIsNotDecidedPastCodeFunctionBuilds(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
@@ -4865,7 +4849,7 @@ class TestATableACallReturnsIsReadByTheAccessorFold(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAMaskedFunctionCalledAsAMethodIsUnmasked(TestBase):
 
     @opportunity
@@ -4963,8 +4947,7 @@ A_CALLER_READ_UNDER_A_KEY_BUILT_AT_RUN_TIME = Program(
     Reading.COMMONJS,
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestACallerReadUnderAKeyBuiltAtRunTimeIsSeenToRunTheFunctionAgain(TestBase):
 
     @wontfix('no program reads the caller of a function under a key it builds at run time')
@@ -4985,8 +4968,7 @@ A_FUNCTION_EXPRESSION_ASSIGNING_TO_ITS_OWN_NAME = Program(
     Reading.COMMONJS,
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionExpressionAssigningToItsOwnNameKeepsItself(TestBase):
 
     @wontfix('no program assigns to the name of a function expression inside its body')
@@ -5009,7 +4991,7 @@ A_FILE_LEVEL_VAR_OBSERVED_AS_A_PROPERTY_OF_THE_GLOBAL_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFileLevelVarObservedAsAPropertyOfTheGlobalObjectStays(TestBase):
 
     @wontfix('no program tests the global object for a var it declares itself')
@@ -5050,7 +5032,7 @@ A_NAME_NO_DECLARATION_BINDS_OBSERVED_AS_A_PROPERTY_OF_THE_GLOBAL_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANameNoDeclarationBindsObservedAsAPropertyOfTheGlobalObjectStays(TestBase):
 
     def test_a_host_prints_what_each_row_pins(self):
@@ -5137,7 +5119,7 @@ A_GLOBAL_OBJECT_LOCKED_OR_HOOKED_THROUGH_A_VALUE_NOT_SEEN_AS_IT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAGlobalObjectLockedOrHookedThroughAValueNotSeenAsItKeepsTheNamesStoredIntoIt(TestBase):
 
     def test_a_host_prints_what_each_row_pins(self):
@@ -5182,7 +5164,7 @@ A_NAME_A_STORE_INTO_WHICH_FINDS_WHAT_IS_NOT_SEEN_INSTALLED = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANameAStoreIntoWhichFindsWhatIsNotSeenInstalledStays(TestBase):
 
     def test_a_host_prints_what_each_row_pins(self):
@@ -5220,7 +5202,7 @@ class TestANameStaysWhereTheProgramReachesTheGlobalObjectOrItsPrototypesUnseen(T
         self.assertIn('rr = v', folded(source, environment=HostEnvironment.browser))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionRenamedOffAPropertyTheWindowReadsKeepsItsName(TestBase):
 
     @wontfix('no program reads the name of a function it declares under a name a browser reads')
@@ -5235,7 +5217,7 @@ class TestAFunctionRenamedOffAPropertyTheWindowReadsKeepsItsName(TestBase):
         self.assertEqual(row.deobfuscated(), row.prints)
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANameTakenOffAPropertyTheWindowReadsIsNoNameTheProgramAsksFor(TestBase):
 
     @wontfix('no program tests the global object for a name it never declares')
@@ -5275,7 +5257,7 @@ A_TABLE_HANDED_BACK_UNDER_A_KEY_KNOWN_ONLY_AT_RUNTIME = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnEntryOfATableHandedBackUnderAKeyKnownOnlyAtRuntimeKeepsWhatItIsHanded(TestBase):
 
     @wontfix(
@@ -5306,7 +5288,7 @@ A_RECEIVER_A_BARE_CALL_SUPPLIES_READ_UNDER_A_RUNTIME_KEY = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_RECEIVER_A_BARE_CALL_SUPPLIES_READ_UNDER_A_RUNTIME_KEY, todo)
 class TestAReceiverABareCallSuppliesReadUnderARuntimeKeyIsAReflectionSurface(TestBase):
     pass
@@ -5337,7 +5319,7 @@ THE_GLOBAL_OBJECT_RETURNED_BY_A_FUNCTION_AND_HANDED_ON = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(THE_GLOBAL_OBJECT_RETURNED_BY_A_FUNCTION_AND_HANDED_ON, backlog)
 class TestTheGlobalObjectReturnedByAFunctionIsTheGlobalObject(TestBase):
     pass
@@ -5388,8 +5370,7 @@ A_WRAPPER_NAME_STORED_ON_THE_GLOBAL_OBJECT_FOR_A_LOADED_FILE = (
         """),
 )
 
-
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWrapperNameStoredOnTheGlobalObjectIsAGlobal(TestBase):
 
     @wontfix(
@@ -5438,7 +5419,7 @@ A_REFLECTIVE_INTRINSIC_REPLACED_UNDER_A_RUNTIME_KEY = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(
     A_REFLECTIVE_INTRINSIC_REPLACED_UNDER_A_RUNTIME_KEY,
     wontfix(
@@ -5467,7 +5448,7 @@ A_GLOBAL_STORED_THROUGH_A_LOCAL_HOLDING_THE_GLOBAL_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_program(A_GLOBAL_STORED_THROUGH_A_LOCAL_HOLDING_THE_GLOBAL_OBJECT, todo)
 class TestAGlobalStoredThroughALocalHoldingTheGlobalObjectIsRead(TestBase):
     pass
@@ -5484,7 +5465,7 @@ A_BUILT_IN_A_BASE_CONSTRUCTOR_RETURNS_WRITTEN_THROUGH_THE_RECEIVER = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestABuiltInABaseConstructorReturnsIsTheReceiverOfTheDerivedOne(TestBase):
 
     @wontfix(
@@ -5506,7 +5487,7 @@ A_FUNCTION_BUILT_UNDER_A_KEY_THE_RUN_READS_LATE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionBuiltUnderAKeyTheRunReadsLateRunsItsCode(TestBase):
 
     def test_node_prints_what_each_row_records(self):
@@ -5529,7 +5510,7 @@ A_BUILT_IN_REPLACED_THROUGH_A_CALLBACK_OR_A_SPELLED_KEY = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestABuiltInReplacedThroughACallbackOrASpelledKeyIsNotFolded(TestBase):
 
     def test_node_prints_what_each_row_records(self):
@@ -5556,7 +5537,7 @@ CODE_HOLDING_AN_INVALID_REGULAR_EXPRESSION = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestCodeHoldingAnInvalidRegularExpressionIsNotSpliced(TestBase):
 
     def test_node_does_what_each_row_records(self):
@@ -5580,7 +5561,6 @@ A_PAYLOAD_DECLARING_A_VARIABLE = (
     "[]['flat']['constructor']('var q' + ([]['flat'] + '')[9] + ' = 1; console.log(q' + ([]['flat'] + '')[9]"
     " + ', q' + ([]['flat'] + '')[9] + ');')();"
 )
-
 
 class TestAPayloadDeclaringAVariableIsDecodedByTheStrictDeobfuscation(TestBase):
 
@@ -5613,7 +5593,7 @@ A_BUILT_IN_WRITTEN_THROUGH_WHAT_A_LITERAL_READS = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestABuiltInWrittenThroughWhatALiteralReadsIsSeen(TestBase):
 
     @wontfix(
@@ -5636,7 +5616,7 @@ A_METHOD_REPLACED_BY_A_CALL_THE_SCAN_DOES_NOT_READ_AS_A_WRITE = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAMethodReplacedByACallTheScanDoesNotReadAsAWriteIsSeen(TestBase):
 
     @wontfix(
@@ -5661,7 +5641,7 @@ A_STORE_ON_A_FUNCTION_NOTHING_READS_WITH_AN_EFFECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAStoreOnAFunctionNothingReadsKeepsItsEffect(TestBase):
 
     @wontfix(
@@ -5696,7 +5676,7 @@ A_TOP_LEVEL_NAME_A_READABLE_BODY_READS_WHERE_THE_BODY_STAYS_PACKED = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestATopLevelNameAReadableBodyReadsIsKeptWhereTheBodyStaysPacked(TestBase):
 
     @todo
@@ -5711,7 +5691,7 @@ class TestATopLevelNameAReadableBodyReadsIsKeptWhereTheBodyStaysPacked(TestBase)
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAnUnpackedBodyKeepsItsOwnDeclarationsFromTheLaterScriptsOfThePage(TestBase):
 
     @wontfix(
@@ -5762,7 +5742,7 @@ def behavior_where_a_host_calls_run_and_onload(source: str) -> tuple[str, str | 
     return host_behavior(source, calls=('run',), handlers=('onload',))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWrapperFunctionIsKeptWhereCodeOutsideTheTextCallsIt(TestBase):
 
     @todo
@@ -5790,7 +5770,7 @@ class TestAWildcardEntrypointKeepsOnlyTheFunctionsAHostCalls(TestBase):
         self.assertEqual(source.encode('utf8') | djs('*') | str, "console.log('hello');")
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestADirectEvalInAnUnpackedBodyReadsWhatTheBodyRead(TestBase):
 
     @backlog
@@ -5802,7 +5782,7 @@ class TestADirectEvalInAnUnpackedBodyReadsWhatTheBodyRead(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionDeclaredInABlockReplacedByCodeRunFromAString(TestBase):
 
     @wontfix(
@@ -5825,7 +5805,7 @@ class TestAReadThroughTheGlobalObjectIsNoReadOfATopLevelLet(TestBase):
         self.assertIn('console.log(1);', folded(source))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheTrustingModelReadsCodeThroughWhichTheGlobalObjectEscapesAsOpaque(TestBase):
 
     @todo
@@ -5885,7 +5865,7 @@ class TestTheTrustingModelReadsCodeThroughWhichTheGlobalObjectEscapesAsOpaque(Te
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAWriteThroughANameHoldingTheGlobalObjectInAFunctionIsKept(TestBase):
 
     @todo
@@ -5908,7 +5888,7 @@ class TestAWriteThroughANameHoldingTheGlobalObjectInAFunctionIsKept(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAGlobalObjectAHostObjectHandsBackKeepsTheWritesReadThroughIt(TestBase):
 
     @backlog
@@ -5949,7 +5929,7 @@ A_TEXT_WRITTEN_INTO_A_NAME_BESIDE_ITS_DECLARED_TEXT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_script(A_TEXT_WRITTEN_INTO_A_NAME_BESIDE_ITS_DECLARED_TEXT, todo, (False,))
 class TestTheDefaultModelReadsEachTextANameMayHold(TestBase):
     pass
@@ -5971,13 +5951,13 @@ A_TEXT_READ_AS_OPAQUE_WRITING_A_GLOBAL = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_script(A_TEXT_READ_AS_OPAQUE_WRITING_A_GLOBAL, todo, (True,))
 class TestTheSuspectingModelKeepsWhatAGlobalHoldsWhereCodeItReadsAsOpaqueMayWriteIt(TestBase):
     pass
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheSuspectingModelReadsANameOneCallDeclaresAsWrittenByAnotherTextOfThatCall(TestBase):
 
     def test_a_loop_running_a_loader_and_then_the_stage_it_fills(self):
@@ -5988,7 +5968,7 @@ class TestTheSuspectingModelReadsANameOneCallDeclaresAsWrittenByAnotherTextOfTha
         self.assertEqual(host_behavior(source.encode('utf8') | djs(strict=True) | str), host_behavior(source))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAVarWhoseNameTheProgramDefinedAsAGetterStillThrows(TestBase):
 
     @wontfix('no program redefines a var of its own through __defineGetter__')
@@ -6003,7 +5983,7 @@ class TestAVarWhoseNameTheProgramDefinedAsAGetterStillThrows(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheDefaultModelReadsAForInVariableAsHoldingEachKey(TestBase):
 
     @wontfix('no program declares a for-in variable with an initializer, a form only sloppy scripts still parse')
@@ -6012,7 +5992,7 @@ class TestTheDefaultModelReadsAForInVariableAsHoldingEachKey(TestBase):
         self.assertEqual(host_behavior(source.encode('utf8') | djs() | str), host_behavior(source))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAVariableAnUnreadableStringTimerMayAssignIsNotWrittenIntoACallbackReadingIt(TestBase):
 
     @todo
@@ -6024,7 +6004,7 @@ class TestAVariableAnUnreadableStringTimerMayAssignIsNotWrittenIntoACallbackRead
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestCodeRunThroughEvalOrFunctionReplacedOnTheGlobalObjectIsNotUnpacked(TestBase):
 
     @backlog
@@ -6090,7 +6070,7 @@ CODE_DECODED_WITH_A_BUILT_IN_REPLACED_ON_THE_GLOBAL_OBJECT = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_script(CODE_DECODED_WITH_A_BUILT_IN_REPLACED_ON_THE_GLOBAL_OBJECT, backlog, (False, True))
 class TestCodeDecodedWithABuiltInReplacedOnTheGlobalObjectIsNotUnpacked(TestBase):
     pass
@@ -6109,13 +6089,13 @@ A_DECODED_TEXT_REPLACING_ITS_DECODER = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 @one_expected_failure_per_script(A_DECODED_TEXT_REPLACING_ITS_DECODER, backlog, (False,))
 class TestTheDefaultModelReadsNoTextDecodedAfterTheTextThatReplacesItsDecoder(TestBase):
     pass
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestABufferMethodIsFoldedAsTheMethodOfABuffer(TestBase):
 
     @backlog
@@ -6138,7 +6118,7 @@ class TestABufferMethodIsFoldedAsTheMethodOfABuffer(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestANumberTheEngineApproximatesIsNotFoldedToOneItDoesNotCompute(TestBase):
 
     @backlog
@@ -6161,7 +6141,7 @@ class TestANumberTheEngineApproximatesIsNotFoldedToOneItDoesNotCompute(TestBase)
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAHostGlobalDeletedThroughANestedThisInAStoredBodyIsTakenForDeleted(TestBase):
 
     @backlog
@@ -6179,7 +6159,7 @@ class TestAHostGlobalDeletedThroughANestedThisInAStoredBodyIsTakenForDeleted(Tes
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheSuspectingModelKeepsAFrameCodeItCannotReadMayFindAsACaller(TestBase):
 
     @wontfix('no program reads the caller of a function through code it builds at run time')
@@ -6191,7 +6171,7 @@ class TestTheSuspectingModelKeepsAFrameCodeItCannotReadMayFindAsACaller(TestBase
         self.assertEqual(host_behavior(source.encode('utf8') | djs(strict=True) | str), host_behavior(source))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestCodeInAStringCopyingAConversionOntoAFunctionKeepsItsText(TestBase):
 
     @wontfix('no program copies a conversion of an object of the file onto a function from code in a string')
@@ -6207,7 +6187,7 @@ class TestCodeInAStringCopyingAConversionOntoAFunctionKeepsItsText(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheTrustingModelReadsTheDefaultOfAParameterAnUndefinedArgumentLeaves(TestBase):
 
     @wontfix('no program hands undefined to a helper whose parameter defaults to code')
@@ -6216,7 +6196,7 @@ class TestTheTrustingModelReadsTheDefaultOfAParameterAnUndefinedArgumentLeaves(T
         self.assertEqual(host_behavior(source.encode('utf8') | djs() | str), host_behavior(source))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAPassRemovingACallFrameKeepsWhatAFrameAccessorReads(TestBase):
 
     @wontfix('no program reads the arguments of a running function through it, or compares a caller with a method')
@@ -6241,7 +6221,7 @@ class TestAPassRemovingACallFrameKeepsWhatAFrameAccessorReads(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheTrustingModelFollowsAFunctionConstructorHandedOn(TestBase):
 
     @wontfix(
@@ -6297,7 +6277,7 @@ class TestTheTrustingModelFollowsAFunctionConstructorHandedOn(TestBase):
         self.assertEqual(host_behavior(source.encode('utf8') | djs() | str), host_behavior(source))
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheTrustingModelFollowsATextAHelperHandsToAnEval(TestBase):
 
     @todo
@@ -6322,7 +6302,7 @@ class TestTheTrustingModelFollowsATextAHelperHandsToAnEval(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestABodyWhoseTextAFoldSpellsKeepsTheNamesItReads(TestBase):
 
     @todo
@@ -6351,7 +6331,7 @@ class TestABodyWhoseTextAFoldSpellsKeepsTheNamesItReads(TestBase):
         )
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestTheTrustingModelReadsEverySpellingOfARunOfCode(TestBase):
 
     @backlog
@@ -6391,7 +6371,7 @@ class TestTheTrustingModelReadsEverySpellingOfARunOfCode(TestBase):
 A_HOST_FUNCTION_WRITING_K = 'globalThis.hostRun = function () { globalThis.k = 9; };'
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestAFunctionTheFileCallsButDoesNotDefineMayWriteAVarTheFileDeclares(TestBase):
 
     @todo

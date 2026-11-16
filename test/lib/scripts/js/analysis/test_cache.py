@@ -6,10 +6,9 @@ import inspect
 from contextlib import contextmanager
 
 from test import TestBase, a_property_of_the_batch_itself, a_property_of_the_pin_itself, todo
-
-from test.lib.scripts.js.analysis.differential import deobfuscate_source
 from test.lib.scripts.js.analysis.jsgen import generate
 from test.lib.scripts.js.deobfuscation import test_cff_statemachine as generator_fixtures
+from test.lib.scripts.js.run import deobfuscate_source
 
 import refinery.lib.scripts.js.analysis.cache as cache_module
 from refinery.lib.scripts import Node, Transformer, _remove_from_parent, canonical, set_body, tree_version
@@ -1106,7 +1105,6 @@ _CORPUS = tuple(generate(seed) for seed in range(16)) + (
     'var A = {o: Object}; Object.defineProperty(A.o.prototype, "k", {value: 1}); var B = {x: 1}; console.log(B.k);',
     'var A = {k: "C"}; var C = {x: 1}; globalThis[A.k] = {x: 5}; console.log(C.x);',
 )
-
 
 class TestPinnedAndUnpinnedRunsAgree(TestBase):
 

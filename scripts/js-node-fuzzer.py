@@ -41,15 +41,11 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 if True:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from test.lib.scripts.js.analysis.differential import (
-    behavior,
-    deobfuscate_source,
-    node_executable,
-)
 from test.lib.scripts.js.analysis.jsgen import generate
+from test.lib.scripts.js.node.oracle import Behavior, behavior
+from test.lib.scripts.js.node.process import node_executable
+from test.lib.scripts.js.run import deobfuscate_source
 from samples import refuse_script_host_near_a_sample
-
-Behavior = tuple[str, str | None]
 
 _BATCH_RUNNER_JS = r'''
 'use strict';

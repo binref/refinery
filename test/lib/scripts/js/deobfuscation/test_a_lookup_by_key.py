@@ -4,12 +4,12 @@ SECURITY: Node runs every program here. Each is written by hand; never add one t
 from __future__ import annotations
 
 import inspect
-import unittest
 
 from test import TestBase
-from test.lib.scripts.js.analysis.differential import node_executable
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import Program, Reading, a_program, prints
+from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.text import a_program
 
 LOOKUPS_BY_KEY: dict[str, Program] = {
     'a return of undefined after the switch': Program(
@@ -145,7 +145,7 @@ LOOKUPS_BY_KEY: dict[str, Program] = {
 }
 
 
-@unittest.skipIf(node_executable() is None, 'node.js is not available')
+@requires_node
 class TestALookupByKeyBehavesAsItDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
