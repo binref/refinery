@@ -8,7 +8,11 @@ from contextlib import contextmanager
 
 from test import TestBase, a_property_of_the_batch_itself, a_property_of_the_pin_itself, todo
 from test.lib.scripts.js.analysis.jsgen import generate
-from test.lib.scripts.js.deobfuscation import test_cff_statemachine as generator_fixtures
+from test.lib.scripts.js.deobfuscation.cff_programs import (
+    PROTOTYPE_KEPT_IN_A_SLOT_BEFORE_A_SIBLING_READS_IT_CFF,
+    PROTOTYPE_WRITTEN_THROUGH_A_NAME_FROM_OUTSIDE_BEFORE_A_SIBLING_READS_IT_CFF,
+    RECOVERED_FUNCTION_DECLARING_A_NAME_A_SIBLING_DECLARES_CFF,
+)
 from test.lib.scripts.js.run import deobfuscate_source
 
 import refinery.lib.scripts.js.analysis.cache as cache_module
@@ -782,8 +786,7 @@ class TestGeneratorUnflatteningHoldsTheModelsForARun(TestBase):
             self.assertEqual(held, self._released(source)[1])
 
     def test_a_write_through_a_name_from_outside_the_with_does_not_change_the_result(self):
-        fixtures = generator_fixtures.TestGeneratorCFFUnflattening
-        source = fixtures.PROTOTYPE_WRITTEN_THROUGH_A_NAME_FROM_OUTSIDE_BEFORE_A_SIBLING_READS_IT_CFF
+        source = PROTOTYPE_WRITTEN_THROUGH_A_NAME_FROM_OUTSIDE_BEFORE_A_SIBLING_READS_IT_CFF
         self.assertEqual(self._held(source)[1], self._released(source)[1])
 
 
@@ -1076,9 +1079,9 @@ _CORPUS = tuple(generate(seed) for seed in range(16)) + (
     'function f(a) { var x = [a]; x = a.c; return x; } SINK(f);',
     '(function () { function g() { h(); return 0; } g(); })();',
     'var t; function f(a) { t = a.b; SINK(t); } f(SRC);',
-    generator_fixtures.TestGeneratorCFFUnflattening.PROTOTYPE_KEPT_IN_A_SLOT_BEFORE_A_SIBLING_READS_IT_CFF,
-    generator_fixtures.TestGeneratorCFFUnflattening.PROTOTYPE_WRITTEN_THROUGH_A_NAME_FROM_OUTSIDE_BEFORE_A_SIBLING_READS_IT_CFF,
-    generator_fixtures.TestGeneratorCFFUnflattening.RECOVERED_FUNCTION_DECLARING_A_NAME_A_SIBLING_DECLARES_CFF,
+    PROTOTYPE_KEPT_IN_A_SLOT_BEFORE_A_SIBLING_READS_IT_CFF,
+    PROTOTYPE_WRITTEN_THROUGH_A_NAME_FROM_OUTSIDE_BEFORE_A_SIBLING_READS_IT_CFF,
+    RECOVERED_FUNCTION_DECLARING_A_NAME_A_SIBLING_DECLARES_CFF,
     'var B = {f: function (p) { return p + 1; }}; var C = {y: 2}; console.log(B.f(C.y));',
     'var A = {g: globalThis}; var w = A.g; var C = {x: 1}; w.C = {x: 5}; console.log(C.x);',
     'var B = {x: 1}; function f() { var A = {b: B}; return A.b.x; } console.log(f(), B.x);',
