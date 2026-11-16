@@ -2206,6 +2206,8 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
 @requires_node
 class TestNodePrintsTheSameForEachRecoveredFixture(TestJsDeobfuscator):
 
+    reads_the_normal_form = True
+
     def _fixtures(self):
         for name, value in vars(cff_programs).items():
             if isinstance(value, str) and 'function*' in value:

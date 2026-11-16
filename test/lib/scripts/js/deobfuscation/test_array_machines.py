@@ -1127,6 +1127,8 @@ class TestArrayMachines(TestJsDeobfuscator):
 @requires_node
 class TestNodePrintsTheSameForEachArrayMachine(TestJsDeobfuscator):
 
+    reads_the_normal_form = True
+
     def _machines(self):
         yield from RECOVERED
         yield from KEPT

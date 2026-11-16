@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase
+from test import TestBase, todo
 from test.lib.scripts.js.differential import (
     Program,
     Reading,
@@ -403,3 +403,22 @@ class TestDeadStoresJoinedByCommasGoAsSeparateOnesDo(TestBase):
         joined = self._deobfuscated('return a = p.x, b = q.y, p.z;')
         separate = self._deobfuscated('a = p.x; b = q.y; return p.z;')
         self.assertEqual((joined, separate), (self.READS_KEPT, self.READS_KEPT))
+
+
+class TestACallOfAFunctionReturningPartsJoinedByCommasIsInlined(TestBase):
+
+    @todo
+    def test_a_call_of_a_function_returning_parts_joined_by_commas_is_replaced_by_the_parts(self):
+        rows = {
+            'console.log(function (a, b) { return a(), b; }(x, 2));': 'console.log((x(), 2));',
+            inspect.cleandoc(
+                """
+                var o = { abc: function (a, b) { return a(b), b; }, xyz: function (a, b) { return a + b; } };
+                console.log(o.abc(f, 1), o.xyz(2, 3));
+                """
+            ): 'console.log((f(1), 1), 5);',
+        }
+        self.assertEqual(
+            {source: deobfuscate_source(source) for source in rows},
+            rows,
+        )

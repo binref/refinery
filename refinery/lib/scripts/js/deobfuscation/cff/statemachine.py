@@ -4038,7 +4038,8 @@ def _recover_returns(stmts: list[Statement], match: _MachineMatch) -> _RunReturn
             raised.append(store)
     for store in raised:
         _remove_from_parent(store)
-    stmts[:] = [statement for statement in stmts if all(statement is not store for store in raised)]
+    removed = {id(store) for store in raised}
+    stmts[:] = [statement for statement in stmts if id(statement) not in removed]
     return _RunReturns(plain, intercepted)
 
 

@@ -2,10 +2,13 @@
 JavaScript AST deobfuscation transforms.
 
 The passes of the `normalize` group write code in one normal form, and the passes of the groups
-after it read only that form: those groups run only once `normalize` changes nothing more, and any
-change sends the run back to it. In that form, no expression statement, `return` or `throw`
-evaluates a comma sequence: `a, b;`, `return a, b;` and `throw a, b;` are written as `a;` followed
-by `b;`, `return b;` and `throw b;` (`refinery.lib.scripts.js.deobfuscation.sequences`).
+after it are written for that form: those groups run only once `normalize` changes nothing more,
+and the run goes back to it once a group that changed the tree settles. In that form, no expression
+statement, `return` or `throw` evaluates a comma sequence: `a, b;`, `return a, b;` and
+`throw a, b;` are written as `a;` followed by `b;`, `return b;` and `throw b;`
+(`refinery.lib.scripts.js.deobfuscation.sequences`). Until its group settles, a pass may meet code
+in another form that a pass of the same group wrote; it leaves alone what it does not read, and
+meets that code again in the normal form.
 """
 from __future__ import annotations
 
