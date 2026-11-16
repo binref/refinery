@@ -10,10 +10,21 @@ may be fed to this.
 """
 from __future__ import annotations
 
-from test import TestBase
-from test.lib.scripts.js.ledger import Reading, each_program_still_prints
-from test.lib.scripts.js.node.oracle import requires_node
+from test import TestBase, opportunity
+from test.lib.scripts.js.ledger import (
+    EVERY_MODULE_READING,
+    FileProgram,
+    Reading,
+    each_program_still_prints,
+    each_reading_still_prints,
+    node_prints_what_each_row_pins,
+    prints,
+)
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.js.text import a_program
+
+from refinery.lib.scripts.js.options import ExecutionModel
 
 A_CALL_ORDERED_BY_THE_NAME_IT_READS = {
     a_program("""
@@ -1217,3 +1228,131 @@ class TestNodePrintsTheSameAboutAFunctionDeclaredInABlock(TestBase):
 
     def test_a_script_reads_the_variable_through_the_global_object(self):
         each_program_still_prints(self, A_TOP_LEVEL_BLOCK_NAME_READ_THROUGH_THE_GLOBAL_OBJECT, Reading.SCRIPT.read)
+
+
+A_FUNCTION_DECLARED_IN_A_BLOCK = {
+    'a dropped branch holding a block function': FileProgram(
+        a_program("""
+            globalThis.f = 'global';
+            if (false) { function f() {} }
+            console.log(f);
+            """),
+        prints('undefined'),
+        prints('global'),
+    ),
+    'a generator dispatcher holding a block function': FileProgram(
+        a_program("""
+            function outer() {
+              function* gen(a, b, scope = {}, args) {
+                while (a + b !== 100) {
+                  switch (a + b) {
+                    case 10:
+                      scope.peek = function () { { function a() {} } return a; };
+                      a = 40, b = 0;
+                      break;
+                    case 40:
+                      return done = true, scope.peek();
+                      break;
+                  }
+                }
+              }
+              var done;
+              var result = gen(5, 5)["next"]()["value"];
+              if (done) { return result; }
+            }
+            console.log(String(outer()).slice(0, 12));
+            """),
+        prints('function a()'),
+        prints('40'),
+    ),
+    'a call of a block function after its block': FileProgram(
+        a_program("""
+            try { g(); } catch (e) { console.log(e.name); }
+            { function g() { return 1; } }
+            try { console.log(g()); } catch (e) { console.log(e.name); }
+            """),
+        prints('TypeError', '1'),
+        prints('ReferenceError', 'ReferenceError'),
+    ),
+    'a block function of a nested function called after its block': FileProgram(
+        a_program("""
+            function outer() {
+              globalThis.h = 'global';
+              { function h() { return 1; } }
+              return typeof h;
+            }
+            console.log(outer());
+            """),
+        prints('function'),
+        prints('string'),
+    ),
+    'a wrapper named like a block function of the function calling it': FileProgram(
+        a_program("""
+            function wr() { wr = function () {}; }
+            function f() {
+              { function wr(x) { console.log('inner'); } }
+              wr(console.log('arg'));
+            }
+            f();
+            """),
+        prints('arg', 'inner'),
+        prints('arg'),
+    ),
+}
+
+A_DROPPED_BLOCK_FUNCTION_WHOSE_NAME_IS_ONLY_WRITTEN = {
+    'a write landing on the var half or on the variable outside': FileProgram(
+        a_program("""
+            var g = 'outer';
+            function h() {
+              if (false) { function g() {} }
+              g = 'inner';
+            }
+            h();
+            console.log(g);
+            """),
+        prints('outer'),
+        prints('inner'),
+    ),
+}
+
+A_GENERATOR_DISPATCHER_IN_A_FILE_A_LEXICAL_WRAPPER_NAME_MAKES_AN_ES_MODULE = (
+    'const exports = 0;\n'
+    + A_FUNCTION_DECLARED_IN_A_BLOCK['a generator dispatcher holding a block function'].text
+)
+
+
+@requires_node
+class TestAFunctionDeclaredInABlockKeepsItsVarHalfOnlyInSloppyCode(TestBase):
+
+    def test_node_prints_what_each_row_pins(self):
+        node_prints_what_each_row_pins(self, A_FUNCTION_DECLARED_IN_A_BLOCK)
+
+    def test_each_program_still_prints_what_it_prints(self):
+        each_reading_still_prints(self, A_FUNCTION_DECLARED_IN_A_BLOCK, EVERY_MODULE_READING)
+
+    def test_node_prints_what_each_row_writing_the_name_pins(self):
+        node_prints_what_each_row_pins(self, A_DROPPED_BLOCK_FUNCTION_WHOSE_NAME_IS_ONLY_WRITTEN)
+
+    def test_each_program_writing_the_name_still_prints_what_it_prints_as_commonjs(self):
+        each_reading_still_prints(
+            self,
+            A_DROPPED_BLOCK_FUNCTION_WHOSE_NAME_IS_ONLY_WRITTEN,
+            (Reading.COMMONJS, Reading.MODULE),
+        )
+
+    def test_a_dispatcher_in_a_file_a_wrapper_name_makes_an_es_module_still_prints_what_it_prints(self):
+        source = A_GENERATOR_DISPATCHER_IN_A_FILE_A_LEXICAL_WRAPPER_NAME_MAKES_AN_ES_MODULE
+        self.assertEqual(behavior(source, module=True), prints('40'))
+        for execution in (ExecutionModel.commonjs, ExecutionModel.module):
+            with self.subTest(execution.name):
+                self.assertEqual(behavior(deobfuscate_source(source, execution=execution), module=True), prints('40'))
+
+    @opportunity
+    def test_a_dispatcher_in_a_file_a_wrapper_name_makes_an_es_module_is_recovered(self):
+        source = A_GENERATOR_DISPATCHER_IN_A_FILE_A_LEXICAL_WRAPPER_NAME_MAKES_AN_ES_MODULE
+        for execution in (ExecutionModel.commonjs, ExecutionModel.module):
+            with self.subTest(execution.name):
+                deobfuscated = deobfuscate_source(source, execution=execution)
+                self.assertNotIn('function* gen(', deobfuscated)
+                self.assertEqual(behavior(deobfuscated, module=True), prints('40'))

@@ -28,15 +28,18 @@ from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import is_well_formed
 from refinery.lib.scripts.js.model import (
+    JsBlockStatement,
     JsCallExpression,
     JsDoWhileStatement,
     JsErrorNode,
     JsExpressionStatement,
+    JsFunctionDeclaration,
     JsIfStatement,
     JsRegExpLiteral,
     JsScript,
     JsSwitchCase,
     JsSwitchStatement,
+    JsVariableDeclaration,
     file_ended_inside,
 )
 from refinery.lib.scripts.js.parser import JsParser
@@ -1126,3 +1129,39 @@ class TestAFileOneEditAwayFromAProgramComesBackAsItWasWritten(TestBase):
             twice = JsSynthesizer().convert(JsParser(once).parse())
             outcome[mutant] = (spans_written_in_order(once, unread_spans(tree)), twice == once)
         self.assertEqual(outcome, {mutant: (True, True) for mutant in mutants})
+
+
+class TestTextThatReadsAsNoStatementIsKeptAsUnreadText(TestBase):
+
+    def _shapes(self, statements: list) -> list[type | tuple[str, str]]:
+        return [
+            (statement.text, statement.message) if isinstance(statement, JsErrorNode) else type(statement)
+            for statement in statements
+        ]
+
+    def test_garbage_before_a_statement_is_unread_text_up_to_the_semicolon(self):
+        script = JsParser('@@@ var x = 1;').parse()
+        self.assertEqual(self._shapes(script.body), [('@@@ var x = 1;', 'unexpected token')])
+
+    def test_a_statement_before_the_garbage_is_read_and_the_rest_of_the_line_is_not(self):
+        script = JsParser('var a = 1; ### var b = 2;').parse()
+        self.assertEqual(
+            self._shapes(script.body),
+            [JsVariableDeclaration, ('### var b = 2;', 'unexpected token')],
+        )
+
+    def test_garbage_inside_a_block_is_unread_text_of_that_block(self):
+        script = JsParser('function f() { var a = 1; @@@ var b = 2; }').parse()
+        self.assertEqual(self._shapes(script.body), [JsFunctionDeclaration])
+        block = script.body[0].body
+        assert isinstance(block, JsBlockStatement)
+        self.assertEqual(
+            self._shapes(block.body),
+            [JsVariableDeclaration, ('@@@ var b = 2;', 'unexpected token')],
+        )
+
+    def test_error_recovery_all_garbage(self):
+        script = JsParser('@@@').parse()
+        self.assertGreater(len(script.body), 0)
+        for stmt in script.body:
+            self.assertIsInstance(stmt, JsErrorNode)

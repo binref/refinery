@@ -385,48 +385,6 @@ class TestABareGlobalObjectAliasIsNotCertainToResolve(TestBase):
         )
 
 
-A_GLOBAL_PROPERTY_READ_THROUGH_A_SECOND_ALIAS = a_program("""
-    globalThis._V = 1;
-    function f() { return global._V; }
-    f();
-    console.log(1);
-""")
-
-A_GLOBAL_PROPERTY_ESTABLISHED_BY_A_BARE_ASSIGNMENT = a_program("""
-    foo = 1;
-    function f() { return global.foo; }
-    f();
-    console.log(1);
-""")
-
-
-class TestACrossAliasGlobalPropertyCollapseKeepsItsBaseThrow(TestBase):
-
-    def test_a_property_read_through_a_second_alias_keeps_its_base_throw(self):
-        self.assertEqual(
-            folded(A_GLOBAL_PROPERTY_READ_THROUGH_A_SECOND_ALIAS),
-            inspect.cleandoc(
-                """
-                globalThis._V = 1;
-                global._V;
-                console.log(1);
-                """
-            ),
-        )
-
-    def test_a_property_established_by_a_bare_assignment_keeps_its_base_throw(self):
-        self.assertEqual(
-            folded(A_GLOBAL_PROPERTY_ESTABLISHED_BY_A_BARE_ASSIGNMENT),
-            inspect.cleandoc(
-                """
-                foo = 1;
-                global.foo;
-                console.log(1);
-                """
-            ),
-        )
-
-
 A_GLOBAL_PROPERTY_READ_THROUGH_A_RETURNED_THIS = {
     a_program("""
         globalThis.x = 1;

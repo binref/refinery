@@ -347,3 +347,6 @@ def one_expected_failure_per_script(
             setattr(entry, test.__name__, marker(test))
         return entry
     return install
+
+
+EVERY_MODULE_READING = (Reading.COMMONJS, Reading.MODULE, Reading.ES_MODULE)

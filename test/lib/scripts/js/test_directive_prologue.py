@@ -47,9 +47,10 @@ from test.lib.scripts.js.node.oracle import (
 from test.lib.scripts.js.run import deobfuscate_source, folded
 from test.lib.scripts.js.text import a_program
 
-from refinery.lib.scripts import Node
+from refinery.lib.scripts import Node, Statement, set_body
 from refinery.lib.scripts.js.model import (
     JsArrowFunctionExpression,
+    JsBlockStatement,
     JsCallExpression,
     JsExpressionStatement,
     JsFunctionDeclaration,
@@ -69,8 +70,10 @@ from refinery.lib.scripts.js.strict import (
     is_prologue_host,
     is_use_strict_directive,
     joins_directive_prologue,
+    keeping_directives,
     strict_mode_at,
 )
+from refinery.lib.scripts.js.synth import JsSynthesizer
 
 
 A_PROGRAM_THAT_REPORTS_ITS_MODE = (
@@ -1155,3 +1158,121 @@ class TestWhetherAStatementIsADirectiveIsDecidedByHowItIsWritten(NodeDecides):
                     behavior(a_script_whose_directive_stands_below(head)),
                     ('false' + chr(10), None),
                 )
+
+
+class TestKeepingTheDirectiveAcrossAWholeBodyReplacement(TestBase):
+
+    SOURCE = "function f() { 'use strict'; log(1); log(2); }"
+
+    STRICT_AGAIN = inspect.cleandoc(
+        """
+        function f() {
+          'use strict';
+          log(1);
+          log(2);
+        }
+        """
+    )
+
+    def _body(self, ast: JsScript) -> JsBlockStatement:
+        return next(node for node in ast.walk() if isinstance(node, JsBlockStatement))
+
+    def _installed(self, replacement) -> str:
+        ast = JsParser(self.SOURCE).parse()
+        host = self._body(ast)
+        set_body(host, keeping_directives(host, replacement(host)))
+        return JsSynthesizer().convert(ast)
+
+    def _a_copy_of_the_prologue(self):
+        return self._body(JsParser(self.SOURCE).parse()).body[0]
+
+    def test_a_replacement_that_dropped_the_directive_gets_it_back(self):
+        self.assertEqual(self.STRICT_AGAIN, self._installed(lambda host: list(host.body[1:])))
+
+    def test_a_replacement_holding_the_hosts_own_directive_keeps_exactly_one(self):
+        self.assertEqual(self.STRICT_AGAIN, self._installed(lambda host: list(host.body)))
+
+    def test_a_replacement_holding_a_copy_of_the_directive_keeps_exactly_one(self):
+        self.assertEqual(
+            self.STRICT_AGAIN,
+            self._installed(lambda host: [self._a_copy_of_the_prologue(), *host.body[1:]]),
+        )
+
+    def test_a_replacement_that_reordered_the_body_keeps_the_directive_at_its_head(self):
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                function f() {
+                  'use strict';
+                  log(2);
+                  log(1);
+                }
+                """
+            ),
+            self._installed(lambda host: [host.body[0], host.body[2], host.body[1]]),
+        )
+
+
+AN_ORDER_THAT_LEAVES_THE_DIRECTIVE_OFF_THE_HEAD = [
+    (1, 0, 2),
+    (1, 2, 0),
+    (2, 0, 1),
+    (2, 1, 0),
+    (2, 0),
+]
+
+
+class TestAReplacementHoldingTheDirectiveBehindAnotherStatement(TestBase):
+
+    SOURCE = "function f() { 'use strict'; log(1); log(2); }"
+
+    def _replacement_and_result(
+        self,
+        order: tuple[int, ...],
+    ) -> tuple[list[Statement], list[Statement], list[Statement]]:
+        ast = JsParser(self.SOURCE).parse()
+        host = next(node for node in ast.walk() if isinstance(node, JsBlockStatement))
+        written = list(host.body)
+        replacement = [written[index] for index in order]
+        return written, replacement, keeping_directives(host, replacement)
+
+    def _where_the_directive_stands(self, order: tuple[int, ...]) -> list[int]:
+        written, _, kept = self._replacement_and_result(order)
+        return [index for index, member in enumerate(kept) if member is written[0]]
+
+    def _times_each_statement_is_named(self, order: tuple[int, ...]) -> list[int]:
+        _, replacement, kept = self._replacement_and_result(order)
+        return [
+            sum(1 for member in kept if member is statement)
+            for statement in replacement
+        ]
+
+    def _the_statements_beside_the_directive(self, order: tuple[int, ...]) -> list[int]:
+        written, _, kept = self._replacement_and_result(order)
+        return [
+            index
+            for member in kept
+            for index, statement in enumerate(written)
+            if statement is member and index != 0
+        ]
+
+    def test_the_directive_stands_once_and_at_the_head(self):
+        orders = AN_ORDER_THAT_LEAVES_THE_DIRECTIVE_OFF_THE_HEAD
+        self.assertEqual(
+            {order: self._where_the_directive_stands(order) for order in orders},
+            {order: [0] for order in orders},
+        )
+
+    def test_every_statement_the_replacement_named_is_named_exactly_once(self):
+        orders = AN_ORDER_THAT_LEAVES_THE_DIRECTIVE_OFF_THE_HEAD
+        self.assertEqual(
+            {order: self._times_each_statement_is_named(order) for order in orders},
+            {order: [1] * len(order) for order in orders},
+        )
+
+    def test_the_statements_beside_it_keep_the_order_the_replacement_gave_them(self):
+        orders = AN_ORDER_THAT_LEAVES_THE_DIRECTIVE_OFF_THE_HEAD
+        self.assertEqual(
+            {order: self._the_statements_beside_the_directive(order) for order in orders},
+            {order: [index for index in order if index != 0] for order in orders},
+        )

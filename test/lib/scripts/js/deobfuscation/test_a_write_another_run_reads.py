@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from test import TestBase
+import inspect
+from test import TestBase, opportunity
 from test.lib.scripts.js.ledger import (
     Program,
     Reading,
@@ -11,6 +12,7 @@ from test.lib.scripts.js.ledger import (
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.js.text import a_program
+from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 
 ANOTHER_RUN_READS: dict[str, Program] = {
     'a guard running the function once': Program(
@@ -167,3 +169,39 @@ class TestAWriteAHostReadsIsKept(TestBase):
     def test_the_write_stays(self):
         output = deobfuscate_source(A_WRITE_A_HOST_READS, entrypoints=('a',))
         self.assertIn('a = 2', output)
+
+
+class TestCFFArgParamDeclarations(TestJsDeobfuscator):
+
+    _AN_ASSIGNMENT_A_FUNCTION_MAKES_TO_AN_OUTER_VARIABLE = inspect.cleandoc(
+        """
+        function modify() {
+          x = 99;
+        }
+        var x = 1;
+        modify();
+        console.log(x);
+        """
+    )
+
+    def test_an_assignment_a_function_makes_to_an_outer_variable_reaches_its_read(self):
+        self.assertIn(
+            self._deobfuscate_iterative(self._AN_ASSIGNMENT_A_FUNCTION_MAKES_TO_AN_OUTER_VARIABLE),
+            (
+                inspect.cleandoc(
+                    """
+                    var x = 1;
+                    x = 99;
+                    console.log(x);
+                    """
+                ),
+                'console.log(99);',
+            ),
+        )
+
+    @opportunity
+    def test_an_assignment_a_function_makes_to_an_outer_variable_folds_into_its_read(self):
+        self.assertEqual(
+            self._deobfuscate_iterative(self._AN_ASSIGNMENT_A_FUNCTION_MAKES_TO_AN_OUTER_VARIABLE),
+            'console.log(99);',
+        )

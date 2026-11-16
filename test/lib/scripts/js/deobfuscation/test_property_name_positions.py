@@ -9,14 +9,12 @@ import inspect
 from typing import Iterable
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import Reading, each_program_still_prints
 from test.lib.scripts.js.node.oracle import Behavior, behavior, module_graph_behavior, requires_node
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import deobfuscate_source, folded
 
 from refinery.lib.scripts.js.analysis.model import build_semantic_model, is_use_position
-from refinery.lib.scripts.js.deobfuscation.namespaces import JsNamespaceFlattening
 from refinery.lib.scripts.js.model import JsIdentifier
 from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
@@ -1221,59 +1219,4 @@ class TestAnImportAttributeKeyIsNotARead(TestBase):
         self.assertEqual(
             rows,
             {source: occurrences_of('type', source) for source in rows},
-        )
-
-
-A_FLATTENED_NAMESPACE_BESIDE_A_PROPERTY_OF_THE_SAME_NAME = {
-    inspect.cleandoc(
-        """
-        var o = JSON.parse('{"q":9}');
-        var NS = {};
-        NS.q = 1;
-        console.log(NS.q, o['q']);
-        """
-    ): inspect.cleandoc(
-        """
-        var q;
-        var o = JSON.parse('{"q":9}');
-        q = 1;
-        console.log(q, o['q']);
-        """
-    ),
-    inspect.cleandoc(
-        """
-        class C { ['q']() { return 'm'; } }
-        var NS = {};
-        NS.q = 1;
-        console.log(NS.q, new C()['q']());
-        """
-    ): inspect.cleandoc(
-        """
-        var q;
-        class C { ['q']() { return 'm'; } }
-        q = 1;
-        console.log(q, new C()['q']());
-        """
-    ),
-}
-
-
-class TestRenamingAVariableLeavesASameNamedPropertyAlone(TestJsDeobfuscator):
-
-    def _flatten(self, source: str) -> str:
-        return self._run_transformer(source, JsNamespaceFlattening)
-
-    def test_a_property_of_another_receiver_is_not_renamed_with_the_namespace(self):
-        rows = A_FLATTENED_NAMESPACE_BESIDE_A_PROPERTY_OF_THE_SAME_NAME
-        self.assertEqual(
-            spelled_as_expected(rows),
-            {source: self._flatten(source) for source in rows},
-        )
-
-    @requires_node
-    def test_each_flattened_program_prints_what_the_program_printed(self):
-        rows = A_FLATTENED_NAMESPACE_BESIDE_A_PROPERTY_OF_THE_SAME_NAME
-        self.assertEqual(
-            run_by_node(rows),
-            {source: behavior(self._flatten(source)) for source in rows},
         )

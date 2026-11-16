@@ -601,39 +601,6 @@ class TestJsParserStatements(TestBase):
         self.assertIsNone(script.body[0].argument)
         self.assertIsInstance(script.body[1], JsExpressionStatement)
 
-    def _shapes(self, statements: list) -> list[type | tuple[str, str]]:
-        return [
-            (statement.text, statement.message) if isinstance(statement, JsErrorNode) else type(statement)
-            for statement in statements
-        ]
-
-    def test_garbage_before_a_statement_is_unread_text_up_to_the_semicolon(self):
-        script = self._parse_all('@@@ var x = 1;')
-        self.assertEqual(self._shapes(script.body), [('@@@ var x = 1;', 'unexpected token')])
-
-    def test_a_statement_before_the_garbage_is_read_and_the_rest_of_the_line_is_not(self):
-        script = self._parse_all('var a = 1; ### var b = 2;')
-        self.assertEqual(
-            self._shapes(script.body),
-            [JsVariableDeclaration, ('### var b = 2;', 'unexpected token')],
-        )
-
-    def test_garbage_inside_a_block_is_unread_text_of_that_block(self):
-        script = self._parse_all('function f() { var a = 1; @@@ var b = 2; }')
-        self.assertEqual(self._shapes(script.body), [JsFunctionDeclaration])
-        block = script.body[0].body
-        assert isinstance(block, JsBlockStatement)
-        self.assertEqual(
-            self._shapes(block.body),
-            [JsVariableDeclaration, ('@@@ var b = 2;', 'unexpected token')],
-        )
-
-    def test_error_recovery_all_garbage(self):
-        script = self._parse_all('@@@')
-        self.assertGreater(len(script.body), 0)
-        for stmt in script.body:
-            self.assertIsInstance(stmt, JsErrorNode)
-
     def test_for_empty_parts(self):
         stmt = self._parse_stmt('for (;;) { }')
         self.assertIsInstance(stmt, JsForStatement)

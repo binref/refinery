@@ -187,12 +187,3 @@ class TestTheStringsReadAnywhereAreTheOnesTheModelChecks(TestBase):
         self.assertEqual(model.strings_still_unseen(), STRINGS_READ_ANYWHERE)
 
 
-class TestANumberKeyIsReadAsItsText(TestBase):
-
-    def test_an_element_handed_to_a_call_keeps_the_dispatch_of_call_and_apply_trusted(self):
-        model = build_semantic_model(JsParser('var a = [1, 2]; f(a[0]);').parse())
-        self.assertTrue(model.intrinsic_dispatch_trusted())
-
-    def test_an_element_read_under_a_key_not_known_does_not(self):
-        model = build_semantic_model(JsParser('var a = [1, 2]; f(a[g()]);').parse())
-        self.assertFalse(model.intrinsic_dispatch_trusted())

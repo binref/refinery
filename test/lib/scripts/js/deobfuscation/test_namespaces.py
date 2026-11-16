@@ -6,6 +6,7 @@ from test import backlog, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import Reading, before_and_after, prints
 from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.printing import printed
 
 from refinery.lib.scripts.js.deobfuscation.namespaces import JsNamespaceFlattening
 from refinery.lib.scripts.js.options import DeobfuscationOptions
@@ -74,10 +75,13 @@ A_NAMESPACE_MADE_WHERE_NOT_EVERY_ACCESS_REACHES_IT = {
 }
 
 
-class TestNamespaceFlattening(TestJsDeobfuscator):
+class _FlatteningTest(TestJsDeobfuscator):
 
     def _flatten(self, source: str) -> str:
         return self._run_transformer(source, JsNamespaceFlattening)
+
+
+class TestNamespaceFlattening(_FlatteningTest):
 
     def _flatten_one_plan_at_a_time(self, source: str) -> str:
         ast = JsParser(source).parse()
@@ -723,3 +727,55 @@ class TestNamespaceFlattening(TestJsDeobfuscator):
             source,
             self._run_transformer(
                 source, JsNamespaceFlattening, DeobfuscationOptions(entrypoints=('m*',))))
+
+
+A_FLATTENED_NAMESPACE_BESIDE_A_PROPERTY_OF_THE_SAME_NAME = {
+    inspect.cleandoc(
+        """
+        var o = JSON.parse('{"q":9}');
+        var NS = {};
+        NS.q = 1;
+        console.log(NS.q, o['q']);
+        """
+    ): inspect.cleandoc(
+        """
+        var q;
+        var o = JSON.parse('{"q":9}');
+        q = 1;
+        console.log(q, o['q']);
+        """
+    ),
+    inspect.cleandoc(
+        """
+        class C { ['q']() { return 'm'; } }
+        var NS = {};
+        NS.q = 1;
+        console.log(NS.q, new C()['q']());
+        """
+    ): inspect.cleandoc(
+        """
+        var q;
+        class C { ['q']() { return 'm'; } }
+        q = 1;
+        console.log(q, new C()['q']());
+        """
+    ),
+}
+
+
+class TestRenamingAVariableLeavesASameNamedPropertyAlone(_FlatteningTest):
+
+    def test_a_property_of_another_receiver_is_not_renamed_with_the_namespace(self):
+        rows = A_FLATTENED_NAMESPACE_BESIDE_A_PROPERTY_OF_THE_SAME_NAME
+        self.assertEqual(
+            {source: printed(expected) for source, expected in rows.items()},
+            {source: self._flatten(source) for source in rows},
+        )
+
+    @requires_node
+    def test_each_flattened_program_prints_what_the_program_printed(self):
+        rows = A_FLATTENED_NAMESPACE_BESIDE_A_PROPERTY_OF_THE_SAME_NAME
+        self.assertEqual(
+            {source: behavior(source) for source in rows},
+            {source: behavior(self._flatten(source)) for source in rows},
+        )

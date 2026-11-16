@@ -680,3 +680,14 @@ class TestTheScanDecidesEachCalleeOnce(TestBase):
 
     def test_the_work_for_a_value_read_under_a_key_not_known_handed_to_each_call_grows_linearly(self):
         self.assertWorkGrowsLinearly(self._work('a[i]'), 100)
+
+
+class TestANumberKeyIsReadAsItsText(TestBase):
+
+    def test_an_element_handed_to_a_call_keeps_the_dispatch_of_call_and_apply_trusted(self):
+        model = build_semantic_model(JsParser('var a = [1, 2]; f(a[0]);').parse())
+        self.assertTrue(model.intrinsic_dispatch_trusted())
+
+    def test_an_element_read_under_a_key_not_known_does_not(self):
+        model = build_semantic_model(JsParser('var a = [1, 2]; f(a[g()]);').parse())
+        self.assertFalse(model.intrinsic_dispatch_trusted())

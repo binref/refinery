@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import inspect
 
-from test import opportunity
+from test import TestBase, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
+from test.lib.scripts.js.text import a_program
+from test.lib.scripts.js.run import folded
 
 from refinery.lib.scripts.js.deobfuscation import deobfuscate
 from refinery.lib.scripts.js.deobfuscation.cff import JsControlFlowUnflattening
@@ -707,3 +709,45 @@ class TestDeobfuscationStepBound(TestJsDeobfuscator):
         ast = JsParser(self.SOURCE).parse()
         deobfuscate(ast)
         self.assertEqual('SINK(1);', JsSynthesizer().convert(ast))
+
+
+A_GLOBAL_PROPERTY_READ_THROUGH_A_SECOND_ALIAS = a_program("""
+    globalThis._V = 1;
+    function f() { return global._V; }
+    f();
+    console.log(1);
+""")
+
+A_GLOBAL_PROPERTY_ESTABLISHED_BY_A_BARE_ASSIGNMENT = a_program("""
+    foo = 1;
+    function f() { return global.foo; }
+    f();
+    console.log(1);
+""")
+
+
+class TestACrossAliasGlobalPropertyCollapseKeepsItsBaseThrow(TestBase):
+
+    def test_a_property_read_through_a_second_alias_keeps_its_base_throw(self):
+        self.assertEqual(
+            folded(A_GLOBAL_PROPERTY_READ_THROUGH_A_SECOND_ALIAS),
+            inspect.cleandoc(
+                """
+                globalThis._V = 1;
+                global._V;
+                console.log(1);
+                """
+            ),
+        )
+
+    def test_a_property_established_by_a_bare_assignment_keeps_its_base_throw(self):
+        self.assertEqual(
+            folded(A_GLOBAL_PROPERTY_ESTABLISHED_BY_A_BARE_ASSIGNMENT),
+            inspect.cleandoc(
+                """
+                foo = 1;
+                global.foo;
+                console.log(1);
+                """
+            ),
+        )

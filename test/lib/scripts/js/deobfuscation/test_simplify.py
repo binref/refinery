@@ -429,6 +429,18 @@ class TestExtendedOperatorFolding(TestJsDeobfuscator):
     def test_from_char_code_direct(self):
         self.assertEqual("'GET';", self._simplify('String.fromCharCode(71, 69, 84);'))
 
+    def test_nullish_coalescing_undefined(self):
+        self.assertEqual("'default';", self._simplify("undefined ?? 'default';"))
+
+    def test_logical_and_undefined(self):
+        self.assertEqual('undefined;', self._simplify("undefined && 'world';"))
+
+    def test_logical_or_undefined(self):
+        self.assertEqual("'fallback';", self._simplify("undefined || 'fallback';"))
+
+
+class TestImmediatelyInvokedFunctionInlining(TestJsDeobfuscator):
+
     def test_iife_inline_comparison(self):
         self.assertEqual(
             'console.log(false);',
@@ -567,15 +579,6 @@ class TestExtendedOperatorFolding(TestJsDeobfuscator):
             """
         )
         self.assertEqual(source, self._simplify(source))
-
-    def test_nullish_coalescing_undefined(self):
-        self.assertEqual("'default';", self._simplify("undefined ?? 'default';"))
-
-    def test_logical_and_undefined(self):
-        self.assertEqual('undefined;', self._simplify("undefined && 'world';"))
-
-    def test_logical_or_undefined(self):
-        self.assertEqual("'fallback';", self._simplify("undefined || 'fallback';"))
 
 
 class TestDeadCodeLiteralConditions(TestJsDeobfuscator):
