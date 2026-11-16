@@ -16,7 +16,7 @@ from test import (
     processor_time_ratio,
     todo,
 )
-from test.lib.scripts.js.deobfuscation.test_dispatcher import a_dispatcher
+from test.lib.scripts.js.deobfuscation.dispatcher_programs import a_dispatcher
 from test.lib.scripts.js.node.oracle import STRING_TIMERS, behavior, host_behavior, requires_node
 from test.lib.scripts.js.run import folded
 

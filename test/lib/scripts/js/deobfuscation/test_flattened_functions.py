@@ -14,7 +14,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, opportunity, wontfix
-from test.lib.scripts.js.deobfuscation.test_selfchecks import (
+from test.lib.scripts.js.deobfuscation.selfcheck_programs import (
     DOUBLE,
     DOUBLE_42,
     NEW_HELPERS,

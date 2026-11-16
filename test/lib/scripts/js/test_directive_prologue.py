@@ -27,18 +27,18 @@ import inspect
 from typing import Sequence
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.analysis.test_differential import (
-    SPELLINGS_A_FOLD_WRITES_AS_A_PLAIN_STRING,
-    SPELLINGS_A_FOLD_WRITES_AS_THE_DIRECTIVE,
-    a_file_holding_an_octal_literal_opening_with,
-    a_function_body_opening_with,
-    a_script_opening_with,
-    a_script_whose_directive_stands_below,
+from test.lib.scripts.js.grammar_programs import (
+    A_FUNCTION_WRITTEN_AS,
+    A_PARAMETER_LIST,
+    A_PROGRAM_REPORTING_ITS_MODE,
+    REPORTS_THE_MODE_IT_STANDS_IN,
+    THE_MODE_IT_STANDS_IN,
 )
-from test.lib.scripts.js.ledger import each_program_still_prints
+from test.lib.scripts.js.ledger import NodeDecides, each_program_still_prints
 from test.lib.scripts.js.node.oracle import (
     Behavior,
     JsEvaluation,
+    NOT_A_PROGRAM,
     behavior,
     completion_values,
     host_behavior,
@@ -72,7 +72,89 @@ from refinery.lib.scripts.js.strict import (
     strict_mode_at,
 )
 
-NOT_A_PROGRAM = 'throw SyntaxError'
+
+A_PROGRAM_THAT_REPORTS_ITS_MODE = (
+    'function probe() { return this; } console.log(probe() === undefined);'
+)
+
+
+"""
+A program that says which mode it runs in. A plain call passes no receiver, so `this` in the body is
+the global object where the code is sloppy and `undefined` where it is strict: Node prints `false`
+for the one and `true` for the other.
+"""
+
+SPELLINGS_A_FOLD_WRITES_AS_THE_DIRECTIVE = [
+    "('use strict');",
+    "'use ' + 'strict';",
+    "'use' + ' ' + 'strict';",
+    "['use', 'strict'].join(' ');",
+    "'USE STRICT'.toLowerCase();",
+    "'a', 'use strict';",
+]
+
+
+"""
+Statements that denote the same text and are not directives either: a bracket around the literal, an
+operator beside it, or a call that computes it each leaves a statement that merely evaluates to the
+text. The last of them denotes it without computing anything at all, a sequence expression being
+worth its final operand. Node runs every program opening with one of these as sloppy code too, and
+what the tool makes of them is law in the tests of this file.
+"""
+
+SPELLINGS_A_FOLD_WRITES_AS_A_PLAIN_STRING = [
+    "('abc'[0]);",
+    "atob('YQ==');",
+    "'a' + 'b';",
+    "['a', 'b'].join('');",
+    "'A'.toLowerCase();",
+    "'use strict', 'a';",
+]
+
+
+"""
+Statements that are not string literals and that a fold rewrites as one. None of them denotes `use
+strict`, so none becomes a directive itself — not even the last, which spells the text and discards
+it, a sequence expression being worth its final operand. What each does is continue the Directive
+Prologue it should have ended, which hands a `'use strict'` written below it the directive position
+it never had. The first of them is a read a fold already declines in this position, written inside a
+bracket:
+the refusal reads the tree, where the bracket stands between the statement and the read, and the
+printer does not write that bracket back. What the tool makes of them is law in
+the tests of this file.
+"""
+
+_SPELLINGS_THAT_ONLY_DENOTE_THE_TEXT_OF_A_DIRECTIVE = [
+    R"'use\u0020strict';",
+]
+
+
+"""
+Statements that denote the text `use strict` and ask for no strict mode. Such a string literal is
+a directive, but the Use Strict Directive is the literal written plainly, so an escape inside it
+leaves a directive that asks for nothing. Node runs every program opening with one of these as
+sloppy code.
+"""
+
+
+def a_script_opening_with(head: str) -> str:
+    return F'{head} {A_PROGRAM_THAT_REPORTS_ITS_MODE}'
+
+
+def a_function_body_opening_with(head: str) -> str:
+    return (
+        F'function probe() {{ {head} return this; }}'
+        ' console.log(probe() === undefined);'
+    )
+
+
+def a_file_holding_an_octal_literal_opening_with(head: str) -> str:
+    return F'{head} console.log(010);'
+
+
+def a_script_whose_directive_stands_below(head: str) -> str:
+    return F"{head} 'use strict'; {A_PROGRAM_THAT_REPORTS_ITS_MODE}"
+
 
 THE_DIRECTIVE = "'use strict'; "
 
@@ -202,127 +284,6 @@ A_COMPUTED_STRING = "'a' + 'b';"
 
 A_PLAIN_STRING = "'ab';"
 
-A_PARAMETER_LIST = {
-    ''          : True,
-    'a'         : True,
-    'a, b'      : True,
-    'a, b, c'   : True,
-    'a,'        : True,
-    'a = 1'     : False,
-    'a, b = 2'  : False,
-    '...a'      : False,
-    'a, ...b'   : False,
-    '[a]'       : False,
-    '[a, b]'    : False,
-    '{a}'       : False,
-    '{a: b}'    : False,
-    '{a} = {}'  : False,
-    'a, [b]'    : False,
-}
-
-A_FUNCTION_WRITTEN_AS = {
-    'a function declaration' : 'function f({params}) {{ {body} }}',
-    'a function expression'  : 'var f = function ({params}) {{ {body} }};',
-    'an arrow'               : 'var f = ({params}) => {{ {body} }};',
-    'a method'               : 'var o = {{ m({params}) {{ {body} }} }};',
-    'a generator'            : 'function* g({params}) {{ {body} }}',
-    'an async function'      : 'async function h({params}) {{ {body} }}',
-}
-
-_THE_MODE_IT_STANDS_IN = '(function () { return this; })() === undefined'
-
-_REPORTS_THE_MODE_IT_STANDS_IN = F'console.log({_THE_MODE_IT_STANDS_IN});'
-
-A_PROGRAM_REPORTING_ITS_MODE = {
-    inspect.cleandoc(F"""
-        'use strict';
-        {_REPORTS_THE_MODE_IT_STANDS_IN}
-    """):
-        'true\n',
-    inspect.cleandoc(F"""
-        'use strict';
-        function f() {{ {_REPORTS_THE_MODE_IT_STANDS_IN} }}
-        f();
-    """):
-        'true\n',
-    inspect.cleandoc(F"""
-        function f() {{ 'use strict'; {_REPORTS_THE_MODE_IT_STANDS_IN} }}
-        f();
-    """):
-        'true\n',
-    inspect.cleandoc(F"""
-        var o = {{ m() {{ 'use strict'; {_REPORTS_THE_MODE_IT_STANDS_IN} }} }};
-        o.m();
-    """):
-        'true\n',
-    inspect.cleandoc(F"""
-        var f = () => {{ 'use strict'; {_REPORTS_THE_MODE_IT_STANDS_IN} }};
-        f();
-    """):
-        'true\n',
-    inspect.cleandoc(F"""
-        function* g() {{ 'use strict'; {_REPORTS_THE_MODE_IT_STANDS_IN} }}
-        g().next();
-    """):
-        'true\n',
-    inspect.cleandoc(F"""
-        var o = {{ get p() {{ 'use strict'; {_REPORTS_THE_MODE_IT_STANDS_IN} }} }};
-        o.p;
-    """):
-        'true\n',
-    inspect.cleandoc(F"""
-        class C {{ m() {{ {_REPORTS_THE_MODE_IT_STANDS_IN} }} }}
-        new C().m();
-    """):
-        'true\n',
-    F'class C {{ static {{ {_REPORTS_THE_MODE_IT_STANDS_IN} }} }}':
-        'true\n',
-    inspect.cleandoc(F"""
-        class C {{ p = (function () {{ {_REPORTS_THE_MODE_IT_STANDS_IN} }})(); }}
-        new C();
-    """):
-        'true\n',
-    inspect.cleandoc(F"""
-        function f() {{ 'use strict'; {_REPORTS_THE_MODE_IT_STANDS_IN} }}
-        function g() {{ {_REPORTS_THE_MODE_IT_STANDS_IN} }}
-        f();
-        g();
-    """):
-        'true\nfalse\n',
-    inspect.cleandoc(F"""
-        {_REPORTS_THE_MODE_IT_STANDS_IN}
-        (function () {{ 'use strict'; {_REPORTS_THE_MODE_IT_STANDS_IN} }})();
-    """):
-        'false\ntrue\n',
-    F"switch (1) {{ case 1: 'use strict'; {_REPORTS_THE_MODE_IT_STANDS_IN} }}":
-        'false\n',
-    F"try {{ throw 1; }} catch (e) {{ 'use strict'; {_REPORTS_THE_MODE_IT_STANDS_IN} }}":
-        'false\n',
-    F"for (var i = 0; i < 1; i++) {{ 'use strict'; {_REPORTS_THE_MODE_IT_STANDS_IN} }}":
-        'false\n',
-    F"L: {{ 'use strict'; {_REPORTS_THE_MODE_IT_STANDS_IN} }}":
-        'false\n',
-    inspect.cleandoc(F"""
-        console.log('x');
-        'use strict';
-        {_REPORTS_THE_MODE_IT_STANDS_IN}
-    """):
-        'x\nfalse\n',
-    inspect.cleandoc(F"""
-        'note';
-        'use strict';
-        {_REPORTS_THE_MODE_IT_STANDS_IN}
-    """):
-        'true\n',
-    inspect.cleandoc("""
-        function f(a) { 'use strict'; a = 2; return arguments[0]; }
-        console.log(f(1));
-    """):
-        '1\n',
-    "'use strict';\nvar s = ['con', 'sole'];\nconsole.log(s[0] + s[1]);\n"
-    + _REPORTS_THE_MODE_IT_STANDS_IN:
-        'console\ntrue\n',
-}
 
 A_READ_WHERE_NO_PROLOGUE_IS_READ = {
     "{ 'abc'[0]; }": (
@@ -431,14 +392,14 @@ A_FUNCTION_A_MOVE_WOULD_WRITE_A_DIRECTIVE_INTO = {
 
 def _a_strict_body_holding(statements: str, installs: str = '') -> str:
     body = a_program(F"""
-        function f(a) {{ {THE_DIRECTIVE}{statements} return {_THE_MODE_IT_STANDS_IN}; }}
+        function f(a) {{ {THE_DIRECTIVE}{statements} return {THE_MODE_IT_STANDS_IN}; }}
         console.log(f(1));
     """)
     return F'{installs}\n{body}' if installs else body
 
 
 def _a_strict_script_holding(statements: str) -> str:
-    return F"{THE_DIRECTIVE}{statements}\n{_REPORTS_THE_MODE_IT_STANDS_IN}\n"
+    return F"{THE_DIRECTIVE}{statements}\n{REPORTS_THE_MODE_IT_STANDS_IN}\n"
 
 
 A_BODY_WHOSE_DIRECTIVE_STANDS_BESIDE_A_BINDING_NOTHING_READS = {
@@ -468,7 +429,7 @@ def _an_accessor_returning_a_strict_function(body: str, run: str) -> str:
 
 AN_ACCESSOR_WHOSE_RETURNED_BODY_OPENS_WITH_A_DIRECTIVE = {
     _an_accessor_returning_a_strict_function(
-        F"return t[i] + ({_THE_MODE_IT_STANDS_IN} ? 'S' : 'L');",
+        F"return t[i] + ({THE_MODE_IT_STANDS_IN} ? 'S' : 'L');",
         'console.log(acc(1));',
     ): 'bS\n',
     _an_accessor_returning_a_strict_function(
@@ -476,7 +437,7 @@ AN_ACCESSOR_WHOSE_RETURNED_BODY_OPENS_WITH_A_DIRECTIVE = {
         'try { console.log(acc(1)); } catch (e) { console.log(e.constructor.name); }',
     ): 'ReferenceError\n',
     _an_accessor_returning_a_strict_function(
-        F"'note'; return t[i] + ({_THE_MODE_IT_STANDS_IN} ? 'S' : 'L');",
+        F"'note'; return t[i] + ({THE_MODE_IT_STANDS_IN} ? 'S' : 'L');",
         'console.log(acc(1));',
     ): 'bS\n',
 }
@@ -632,7 +593,7 @@ def _before_and_after_as_a_script(
 
 
 def _a_body_opened_by(head: str, template: str) -> str:
-    return template.format(head=head, mode=_THE_MODE_IT_STANDS_IN)
+    return template.format(head=head, mode=THE_MODE_IT_STANDS_IN)
 
 
 def _a_function_body_opening_with_and_calling_g(head: str) -> str:
@@ -1162,3 +1123,35 @@ class TestThePrinterWritesOnlyADirectiveTheSourceWrote(TestBase):
             {source: _the_mode_the_deobfuscation_calls_g_in(source) for source in sources},
             dict.fromkeys(sources, False),
         )
+
+
+@requires_node
+class TestWhetherAStatementIsADirectiveIsDecidedByHowItIsWritten(NodeDecides):
+
+    def test_a_plainly_written_string_is_the_directive_and_stays_one(self):
+        self._prints(a_script_opening_with("'use strict';"), 'true' + chr(10))
+        self._prints(a_function_body_opening_with("'use strict';"), 'true' + chr(10))
+
+    def test_a_statement_that_only_denotes_the_text_leaves_the_script_sloppy(self):
+        for head in _SPELLINGS_THAT_ONLY_DENOTE_THE_TEXT_OF_A_DIRECTIVE:
+            with self.subTest(head=head):
+                self._prints(a_script_opening_with(head), 'false' + chr(10))
+
+    def test_a_statement_that_only_denotes_the_text_leaves_the_function_body_sloppy(self):
+        for head in _SPELLINGS_THAT_ONLY_DENOTE_THE_TEXT_OF_A_DIRECTIVE:
+            with self.subTest(head=head):
+                self._prints(a_function_body_opening_with(head), 'false' + chr(10))
+
+    def test_a_file_that_holds_an_octal_literal_still_parses(self):
+        for head in _SPELLINGS_THAT_ONLY_DENOTE_THE_TEXT_OF_A_DIRECTIVE:
+            with self.subTest(head=head):
+                self._prints(
+                    a_file_holding_an_octal_literal_opening_with(head), '8' + chr(10))
+
+    def test_a_use_strict_below_a_statement_that_is_no_directive_is_none_either(self):
+        for head in SPELLINGS_A_FOLD_WRITES_AS_A_PLAIN_STRING:
+            with self.subTest(head=head):
+                self.assertEqual(
+                    behavior(a_script_whose_directive_stands_below(head)),
+                    ('false' + chr(10), None),
+                )

@@ -11,6 +11,21 @@ import inspect
 import textwrap
 
 from test import TestBase, opportunity
+from test.lib.scripts.js.deobfuscation.selfcheck_programs import (
+    DOUBLE,
+    DOUBLE_42,
+    LINE_BREAK_CHECK,
+    NAME_OF,
+    NAME_OF_5,
+    NEW_HELPERS,
+    OLD_HELPERS,
+    SET_A_LINE_BREAK,
+    checked,
+    checked_by_name,
+    guarded,
+    inserted_at_the_start_of_the_hash_loop,
+    joined,
+)
 from test.lib.scripts.js.ledger import Reading, each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, completion_values, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
@@ -21,11 +36,6 @@ from refinery.lib.scripts.js.deobfuscation.selfchecks import JsSelfCheckFolding
 from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 
-#: One line long, so the check finds no line break in the function that holds it.
-LINE_BREAK_CHECK = (
-    r'var n = function () { const t = function () { const r = new RegExp("\n"); return r["test"](n); }; '
-    r'if (t()) { console.log("tampered"); } }; return n();'
-)
 
 LINE_BREAK_MARKER = 'new RegExp('
 
@@ -36,61 +46,11 @@ INSERTED_LINE_BREAK_CHECK = (
 
 INSERTED_LINE_BREAK_LOCK = F'if ({INSERTED_LINE_BREAK_CHECK}) {{ console.log("tampered"); }}'
 
-NEW_HELPERS = inspect.cleandoc(r'''
-    function MathImulPolyfill(opA, opB) {
-        opB |= 0;
-        var result = (opA & 0x003fffff) * opB;
-        if (opA & 0xffc00000) result += (opA & 0xffc00000) * opB | 0;
-        return result | 0;
-    }
-    var imul = Math["imul"] || MathImulPolyfill;
-    function hashText(str, seed) {
-        var h1 = 0xdeadbeef ^ seed;
-        var h2 = 0x41c6ce57 ^ seed;
-        for (var i = 0, ch; i < str.length; i++) {
-            ch = str.charCodeAt(i);
-            h1 = imul(h1 ^ ch, 2654435761);
-            h2 = imul(h2 ^ ch, 1597334677);
-        }
-        h1 = imul(h1 ^ (h1 >>> 16), 2246822507) ^ imul(h2 ^ (h2 >>> 13), 3266489909);
-        h2 = imul(h2 ^ (h2 >>> 16), 2246822507) ^ imul(h1 ^ (h1 >>> 13), 3266489909);
-        return 4294967296 * (2097151 & h2) + (h1 >>> 0);
-    }
-    function hashOf(fnObject, seed, regex = new RegExp(" |\\n|;|,|\\{|\\}|\\(|\\)|\\.|\\[|\\]", "g")) {
-        var fnStringed = fnObject["toString"]()["replace"](regex, "");
-        return hashText(fnStringed, seed);
-    }
-''')
 
 LOOK_ALIKE_HELPERS = NEW_HELPERS.replace('h1 >>> 16), 2246822507) ^', 'h1 >>> 15), 2246822507) ^')
 
-OLD_HELPERS = inspect.cleandoc(r'''
-    var imul = Math.imul || function (opA, opB) {
-        opB |= 0;
-        var result = (opA & 4194303) * opB;
-        if (opA & 4290772992) result += (opA & 4290772992) * opB | 0;
-        return result | 0;
-    };
-    function hashText(str, seed) {
-        var h1 = 0xdeadbeef ^ seed;
-        var h2 = 0x41c6ce57 ^ seed;
-        for (var i = 0, ch; i < str.length; i++) {
-            ch = str.charCodeAt(i);
-            h1 = imul(h1 ^ ch, 2654435761);
-            h2 = imul(h2 ^ ch, 1597334677);
-        }
-        h1 = imul(h1 ^ (h1 >>> 16), 2246822507) ^ imul(h2 ^ (h2 >>> 13), 3266489909);
-        h2 = imul(h2 ^ (h2 >>> 16), 2246822507) ^ imul(h1 ^ (h1 >>> 13), 3266489909);
-        return 4294967296 * (2097151 & h2) + (h1 >>> 0);
-    }
-    function textOf(x) { return x.toString().replace(/ |\n|;|,|\{|\}|\(|\)|\.|\[|\]/g, ""); }
-''')
 
 _HASH_RETURN = '    return 4294967296 * (2097151 & h2) + (h1 >>> 0);'
-
-
-def joined(*lines: str) -> str:
-    return ''.join(F'{line}\n' for line in lines if line)
 
 
 def run_once(*lines: str) -> str:
@@ -101,11 +61,6 @@ def run_once(*lines: str) -> str:
 def inserted_at_the_start_of_the_hash(statement: str, helpers: str = OLD_HELPERS) -> str:
     start = 'function hashText(str, seed) {\n'
     return helpers.replace(start, F'{start}{textwrap.indent(statement, " " * 4)}\n')
-
-
-def inserted_at_the_start_of_the_hash_loop(statement: str, helpers: str = OLD_HELPERS) -> str:
-    start = 'i < str.length; i++) {\n'
-    return helpers.replace(start, F'{start}{textwrap.indent(statement, " " * 8)}\n')
 
 
 def inserted_before_the_hash_returns(statement: str) -> str:
@@ -125,40 +80,18 @@ DATED_HELPERS = inserted_at_the_start_of_the_hash('if (Date.now() > 400000000000
 
 LOOP_DATED_HELPERS = inserted_at_the_start_of_the_hash_loop('if (Date.now() > 4000000000000) { console.log("late"); }')
 
-DOUBLE = 'function double(x) { return x * 2; }'
 SMILE = 'function smile(x) { return x + "' + chr(0x1F600) + '"; }'
 GREET = 'function greet(x) { return `hi ${x}`; }'
-NAME_OF = 'function nameOf(x) { return x["name"]; }'
 PROGRAM = 'function program() { console.log("ran"); }'
 PROGRAM_READING_A_KEY = 'function program() { console.log({ name: "ran" }["name"]); }'
 PROGRAM_READING_TRIPPED = 'function program() { console.log("ran", typeof tripped); }'
 
-DOUBLE_42 = 8332086338560561
 SMILE_7 = 6376619314661907
 GREET_3 = 4670964258068317
-NAME_OF_5 = 6806156106331032
 LOOK_ALIKE_DOUBLE_42 = 1155131416700091
 PROGRAM_25 = 4345407897497152
 PROGRAM_READING_A_KEY_25 = 4939227658243236
 PROGRAM_READING_TRIPPED_25 = 7786884700990675
-
-
-def guarded(
-    subject: str,
-    name: str,
-    seed: int,
-    constant: int,
-    tail: str,
-    helpers: str = NEW_HELPERS,
-    before: str = '',
-) -> str:
-    guard = inspect.cleandoc(F'''
-        function guarded() {{
-            var h = guarded.memo || (guarded.memo = hashOf({name}, {seed}));
-            if (h === {constant}) {{ return {name}(...arguments); }} else {{ console.log("tampered"); }}
-        }}
-    ''')
-    return joined(before, helpers, subject, guard, tail)
 
 
 def after_the_new_helpers(program: str) -> str:
@@ -172,10 +105,6 @@ def wrapped(constant: int, helpers: str = OLD_HELPERS, program: str = PROGRAM, b
         'var h = hashText(textOf(program), 25);',
         F'if (h == {constant}) {{ return program.apply(this, arguments); }} else {{ console.log("tampered"); }}',
     ))
-
-
-def checked(statement: str = LINE_BREAK_CHECK, tail: str = 'console.log("ran");', before: str = '') -> str:
-    return joined(before, F'(function () {{ {statement} }})();', tail)
 
 
 A_HASH_WHOSE_MATCH_STATICS_ARE_SET_AGAIN_BEFORE_A_READ = (
@@ -297,19 +226,6 @@ A_CHECK_DECIDED_OVER_HELPERS_CARRYING_AN_INSERTED_CHECK = {
     ): ('dated\nran\n', str(PROGRAM_25)),
     wrapped(PROGRAM_25, LOOP_DATED_HELPERS): ('ran\n', str(PROGRAM_25)),
 }
-
-SET_A_LINE_BREAK = r'function () { return "a\nb"; }'
-
-
-def checked_by_name(route: str, prefix: str = '') -> str:
-    return (
-        '(function () { var N = function () { '
-        + prefix
-        + r'const T = function () { const R = new RegExp("\n"); return R["test"](N); }; '
-        'if (T()) { console.log("tampered"); } else { console.log("fine"); } }; '
-        + route
-        + 'return N(); })();\n'
-    )
 
 
 #: The clock reads 4000000000000 on 2096-10-02, a day inside the window the clock may read. Each

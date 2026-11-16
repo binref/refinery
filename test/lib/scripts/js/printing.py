@@ -6,11 +6,19 @@ from __future__ import annotations
 from collections import Counter
 from typing import Iterable, Iterator, NamedTuple
 
-from refinery.lib.scripts import is_well_formed
+from refinery.lib.scripts import (
+    Node,
+    is_well_formed,
+    owning_field,
+    owning_list,
+    set_child,
+    set_child_list,
+)
 from refinery.lib.scripts.js.lexer import JsLexer
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 from refinery.lib.scripts.js.token import JsTokenKind
+from refinery.lib.scripts.js.model import JsErrorNode, JsParenthesizedExpression, Node
 
 
 def well_formed(source: str) -> bool:
@@ -76,3 +84,27 @@ def each_well_formed(programs: Iterable[str]) -> dict[str, bool]:
 
 def printed(source: str) -> str:
     return JsSynthesizer().convert(JsParser(source).parse())
+
+
+def unread_spans(tree: Node) -> list[str]:
+    return [node.text for node in tree.walk_in_order() if isinstance(node, JsErrorNode)]
+
+
+def strip_parentheses(root: Node) -> bool:
+    changed = False
+    for node in list(root.walk()):
+        if not isinstance(node, JsParenthesizedExpression) or node.expression is None:
+            continue
+        inner = node.expression
+        if (field := owning_field(node)) is not None:
+            holder, name = field
+            set_child(holder, name, inner)
+        elif (entry := owning_list(node)) is not None:
+            holder, name = entry
+            set_child_list(holder, name, [
+                inner if item is node else item for item in getattr(holder, name)
+            ])
+        else:
+            continue
+        changed = True
+    return changed

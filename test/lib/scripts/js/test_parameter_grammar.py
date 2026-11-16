@@ -12,16 +12,20 @@ from __future__ import annotations
 
 import inspect
 
-from typing import Iterable, NamedTuple, Sequence
+from typing import Iterable, NamedTuple
 
 from test import TestBase
-from test.lib.scripts.js.node.oracle import JsEvaluation, behavior, completion_values, requires_node
-from test.lib.scripts.js.printing import each_well_formed
-from test.lib.scripts.js.test_directive_prologue import (
+from test.lib.scripts.js.grammar_programs import (
+    A_FUNCTION_EXPRESSION_NAME_ITS_OWN_KIND_LEAVES_ALONE,
+    A_FUNCTION_EXPRESSION_NAME_ONLY_THE_ENCLOSING_KIND_RESERVES,
     A_FUNCTION_WRITTEN_AS,
     A_PARAMETER_LIST,
-    NOT_A_PROGRAM,
+    THE_SAME_BINDING_INSIDE_A_PLAIN_FUNCTION,
+    every_one_of,
+    reported,
 )
+from test.lib.scripts.js.node.oracle import behavior, refused, requires_node
+from test.lib.scripts.js.printing import each_well_formed
 
 from refinery.lib.scripts.js.model import (
     JsArrowFunctionExpression,
@@ -29,11 +33,7 @@ from refinery.lib.scripts.js.model import (
     JsFunctionExpression,
 )
 from refinery.lib.scripts.js.parser import JsParser
-from refinery.lib.scripts.js.strict import (
-    ParameterGrammar,
-    collect_strict_violations,
-    parameter_grammar,
-)
+from refinery.lib.scripts.js.strict import ParameterGrammar, parameter_grammar
 from refinery.lib.scripts.js.synth import JsSynthesizer
 
 _FUNCTION_NODES = (JsFunctionDeclaration, JsFunctionExpression, JsArrowFunctionExpression)
@@ -239,14 +239,6 @@ A_BINDING_THE_KIND_OF_FUNCTION_RESERVES = [
     'async function h() { class await {} }',
 ]
 
-#: `class yield {}` is refused even here, because a class name is strict code and strict code
-#: reserves `yield`, but not `await`.
-THE_SAME_BINDING_INSIDE_A_PLAIN_FUNCTION = {
-    'function g() { function yield() {} }' : False,
-    'function g() { class yield {} }'      : True,
-    'function h() { function await() {} }' : False,
-    'function h() { class await {} }'      : False,
-}
 
 A_FUNCTION_EXPRESSION_NAMED_BY_A_WORD_ITS_OWN_KIND_RESERVES = [
     'var x = function* yield() {};',
@@ -258,12 +250,6 @@ A_FUNCTION_EXPRESSION_NAMED_BY_A_WORD_ITS_OWN_KIND_RESERVES = [
     'function p() { var f = async function await() {}; }',
 ]
 
-A_FUNCTION_EXPRESSION_NAME_ITS_OWN_KIND_LEAVES_ALONE = [
-    'var x = function yield() {};',
-    'var x = function await() {};',
-    'var x = async function yield() {};',
-    'var x = function* await() {};',
-]
 
 A_DECLARATION_WHOSE_NAME_THE_ENCLOSING_CONTEXT_GOVERNS = [
     'function* yield() {}',
@@ -272,14 +258,6 @@ A_DECLARATION_WHOSE_NAME_THE_ENCLOSING_CONTEXT_GOVERNS = [
     'function p() { async function await() {} }',
 ]
 
-A_FUNCTION_EXPRESSION_NAME_ONLY_THE_ENCLOSING_KIND_RESERVES = [
-    'function* g() { var f = function yield() { return 1; }; }',
-    'async function h() { var f = function await() { return 1; }; }',
-    'var o = { *m() { var f = function yield() { return 1; }; } };',
-    'var o = { async m() { var f = function await() { return 1; }; } };',
-    'function* g() { (function yield() { return 1; })(); }',
-    "'use strict'; async function h() { var f = function await() { return 1; }; }",
-]
 
 A_CLASS_EXPRESSION_NAME_THE_ENCLOSING_KIND_RESERVES = [
     'function* g() { var C = class yield {}; }',
@@ -322,30 +300,8 @@ def _under_a_strict_seed(source: str) -> str:
     """)
 
 
-def refused(programs: Sequence[str]) -> dict[str, bool]:
-    """
-    Whether Node refuses to read each of *programs* at all. Each is compiled in a context of its
-    own, so one refusal says nothing about the others.
-    """
-    return {
-        program: value == NOT_A_PROGRAM
-        for program, value in zip(programs, completion_values(programs, JsEvaluation.SCRIPT))
-    }
-
-
-def reported(programs: Iterable[str], *, strict: bool) -> dict[str, bool]:
-    return {
-        program: bool(collect_strict_violations(JsParser(program).parse(), strict=strict))
-        for program in programs
-    }
-
-
 def _refused_under_a_strict_seed(programs: Iterable[str]) -> dict[str, bool]:
     return refused([_under_a_strict_seed(program) for program in programs])
-
-
-def every_one_of(programs: Iterable[str], answer: bool) -> dict[str, bool]:
-    return {program: answer for program in programs}
 
 
 def _the_function_written_as(

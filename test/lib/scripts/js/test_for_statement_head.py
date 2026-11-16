@@ -17,8 +17,8 @@ from typing import NamedTuple
 
 from test import TestBase
 from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.printing import strip_parentheses
 from test.lib.scripts.js.run import deobfuscate_source
-from test.lib.scripts.js.test_fidelity import _strip_parentheses
 
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
@@ -48,7 +48,7 @@ def printed_from_the_parse(source: str) -> str:
 
 def printed_without_the_brackets(source: str) -> str:
     tree = JsParser(source).parse()
-    while _strip_parentheses(tree):
+    while strip_parentheses(tree):
         pass
     return JsSynthesizer().convert(tree)
 

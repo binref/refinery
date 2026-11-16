@@ -15,6 +15,7 @@ from test.lib.scripts.js.ledger import (
 )
 from test.lib.scripts.js.node.oracle import (
     JsEvaluation,
+    NOT_A_PROGRAM,
     behavior,
     completion_values,
     host_behavior,
@@ -22,7 +23,6 @@ from test.lib.scripts.js.node.oracle import (
 )
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import deobfuscate_source, folded
-from test.lib.scripts.js.test_directive_prologue import NOT_A_PROGRAM
 from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import tree_version

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from test import TestBase
-from test.lib.scripts.js.test_parser_recovery import A_CONSTRUCT_NESTED
+from test.lib.scripts.js.grammar_programs import A_CONSTRUCT_NESTED
 
 from refinery.lib.scripts import canonical, is_well_formed
 from refinery.lib.scripts.js.parser import JsParser

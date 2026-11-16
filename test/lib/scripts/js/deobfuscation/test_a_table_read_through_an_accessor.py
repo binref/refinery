@@ -23,7 +23,7 @@ from test.lib.scripts.js.ledger import (
 from test.lib.scripts.js.node.oracle import behavior, host_behavior, requires_node
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import deobfuscate_source, folded
-from test.lib.scripts.js.text import a_program
+from test.lib.scripts.js.text import a_program, with_words
 
 from refinery.lib.scripts.js.options import ExecutionModel
 
@@ -646,11 +646,6 @@ class TestATableReadThroughAnAccessorIsNotYetFolded(TestBase):
             },
             {source: False for source in rows},
         )
-
-
-def with_words(count: int, program: str) -> str:
-    words = '|'.join(F'w{index:04}' for index in range(count))
-    return program.replace('"WORDS"', F'"{words}"')
 
 
 A_TABLE_A_METHOD_CHAIN_BUILDS: dict[str, Program] = {

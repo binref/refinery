@@ -24,12 +24,8 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, backlog, opportunity, todo, wontfix
-from test.lib.scripts.js.deobfuscation import test_the_file_kind as the_file_kind
-from test.lib.scripts.js.deobfuscation.test_a_table_read_through_an_accessor import with_words
-from test.lib.scripts.js.deobfuscation.test_array_length_reads import (
-    A_COUNT_THE_FOLD_DOES_NOT_REACH,
-)
-from test.lib.scripts.js.deobfuscation.test_b91strings import (
+from test.lib.scripts.js.array_programs import A_COUNT_THE_FOLD_DOES_NOT_REACH
+from test.lib.scripts.js.deobfuscation.base91_programs import (
     DEFAULTED_HEAD,
     GLOBAL_BUFFER,
     HEAD,
@@ -45,10 +41,13 @@ from test.lib.scripts.js.deobfuscation.test_b91strings import (
     defaulted,
     slicing,
 )
-from test.lib.scripts.js.deobfuscation.test_call_answers_a_wrapper import (
-    a_string_array_whose_rotation_runs,
+from test.lib.scripts.js.deobfuscation.file_kind_programs import (
+    A_DIRECT_EVAL_IN_A_BODY_DECLARING_A_NAME,
+    A_DIRECT_EVAL_IN_A_DEFAULT_DECLARING_A_NAME,
+    A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES,
+    A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION,
 )
-from test.lib.scripts.js.deobfuscation.test_selfchecks import (
+from test.lib.scripts.js.deobfuscation.selfcheck_programs import (
     DOUBLE,
     DOUBLE_42,
     NAME_OF,
@@ -58,6 +57,12 @@ from test.lib.scripts.js.deobfuscation.test_selfchecks import (
     checked,
     checked_by_name,
     guarded,
+)
+from test.lib.scripts.js.deobfuscation.wrapper_programs import a_string_array_whose_rotation_runs
+from test.lib.scripts.js.grammar_programs import (
+    A_FUNCTION_EXPRESSION_NAME_ONLY_THE_ENCLOSING_KIND_RESERVES,
+    A_POSITION_NAMING_A_BINDING_THE_FILE_CREATES,
+    A_WORD_NO_MODULE_MAY_BIND,
 )
 from test.lib.scripts.js.ledger import (
     Program,
@@ -83,17 +88,9 @@ from test.lib.scripts.js.node.oracle import (
     module_graph_behavior,
     requires_node,
 )
-from test.lib.scripts.js.printing import printed, well_formed
+from test.lib.scripts.js.printing import printed, unread_spans, well_formed
 from test.lib.scripts.js.run import deobfuscate_source, folded
-from test.lib.scripts.js.test_parameter_grammar import (
-    A_FUNCTION_EXPRESSION_NAME_ONLY_THE_ENCLOSING_KIND_RESERVES,
-)
-from test.lib.scripts.js.test_parser_recovery import (
-    A_POSITION_NAMING_A_BINDING_THE_FILE_CREATES,
-    A_WORD_NO_MODULE_MAY_BIND,
-    unread_spans,
-)
-from test.lib.scripts.js.text import a_program, on_separate_lines
+from test.lib.scripts.js.text import a_program, on_separate_lines, with_words
 
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
@@ -2231,13 +2228,13 @@ class TestAnUnreadableKeyMayRebindAWrapperThroughTheGlobalObject(TestBase):
         each_program_still_prints(self, A_WRAPPER_REBOUND_UNDER_AN_UNREADABLE_KEY, Reading.SCRIPT.read)
 
 
-A_DIRECT_EVAL_IN_A_DEFAULT_DECLARING_A_NAME = as_classic_scripts(
-    the_file_kind.A_DIRECT_EVAL_IN_A_DEFAULT_DECLARING_A_NAME
+A_DIRECT_EVAL_IN_A_DEFAULT_DECLARING_A_NAME_IN_A_SCRIPT = as_classic_scripts(
+    A_DIRECT_EVAL_IN_A_DEFAULT_DECLARING_A_NAME
 )
 
 @requires_node
 @one_expected_failure_per_program(
-    A_DIRECT_EVAL_IN_A_DEFAULT_DECLARING_A_NAME,
+    A_DIRECT_EVAL_IN_A_DEFAULT_DECLARING_A_NAME_IN_A_SCRIPT,
     wontfix(
         'no program runs a direct eval in a parameter default that declares a var the function '
         'reads, a name it also declares outside the function'
@@ -2247,25 +2244,25 @@ class TestADirectEvalInADefaultDeclaresWhereItRuns(TestBase):
     pass
 
 
-A_DIRECT_EVAL_IN_A_BODY_DECLARING_A_NAME = as_classic_scripts(
-    the_file_kind.A_DIRECT_EVAL_IN_A_BODY_DECLARING_A_NAME
+A_DIRECT_EVAL_IN_A_BODY_DECLARING_A_NAME_IN_A_SCRIPT = as_classic_scripts(
+    A_DIRECT_EVAL_IN_A_BODY_DECLARING_A_NAME
 )
 
 @requires_node
-@one_expected_failure_per_program(A_DIRECT_EVAL_IN_A_BODY_DECLARING_A_NAME, todo)
+@one_expected_failure_per_program(A_DIRECT_EVAL_IN_A_BODY_DECLARING_A_NAME_IN_A_SCRIPT, todo)
 class TestADirectEvalInABodyDeclaresWhereItRuns(TestBase):
     pass
 
 
-A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION = as_classic_scripts({
+A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION_IN_A_SCRIPT = as_classic_scripts({
     label: row
-    for label, row in the_file_kind.A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION.items()
+    for label, row in A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION.items()
     if label != 'the long string of a slicing accessor'
 })
 
 A_LONG_STRING_AN_UNREADABLE_EVAL_REPLACES = as_classic_scripts({
     label: row
-    for label, row in the_file_kind.A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION.items()
+    for label, row in A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION.items()
     if label == 'the long string of a slicing accessor'
 })
 
@@ -2280,7 +2277,7 @@ class TestALongStringAnUnreadableEvalMayReplaceIsNotWrittenIntoTheAccessor(TestB
 
 
 @requires_node
-@one_expected_failure_per_program(A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION, todo)
+@one_expected_failure_per_program(A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION_IN_A_SCRIPT, todo)
 class TestAVariableAnUnreadableEvalMayAssignIsNotWrittenIntoAFunctionReadingIt(TestBase):
     pass
 
@@ -3293,12 +3290,12 @@ class TestAnInstallerTakenByDestructuringIsSeen(TestBase):
         each_program_still_prints(self, AN_INSTALLER_TAKEN_BY_DESTRUCTURING)
 
 
-A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES = as_classic_scripts(
-    the_file_kind.A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES
+A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES_IN_A_SCRIPT = as_classic_scripts(
+    A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES
 )
 
 @requires_node
-@one_expected_failure_per_program(A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES, todo)
+@one_expected_failure_per_program(A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES_IN_A_SCRIPT, todo)
 class TestANamespaceAnUnreadableEvalReachesStaysWhole(TestBase):
     pass
 

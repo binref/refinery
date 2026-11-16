@@ -325,3 +325,17 @@ WINDOW_ATTRIBUTES = a_program("""
 
 def window_behavior(source: str) -> Behavior:
     return host_behavior(source, handlers=('onload',), prelude=WINDOW_ATTRIBUTES)
+
+
+NOT_A_PROGRAM = 'throw SyntaxError'
+
+
+def refused(programs: Sequence[str]) -> dict[str, bool]:
+    """
+    Whether Node refuses to read each of *programs* at all. Each is compiled in a context of its
+    own, so one refusal says nothing about the others.
+    """
+    return {
+        program: value == NOT_A_PROGRAM
+        for program, value in zip(programs, completion_values(programs, JsEvaluation.SCRIPT))
+    }

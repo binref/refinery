@@ -6,16 +6,24 @@ import random
 from typing import NamedTuple
 
 from test import TestBase
-from test.lib.scripts.js.deobfuscation.test_escaped_identifiers import (
+from test.lib.scripts.js.comment_programs import every_program_holding_a_comment
+from test.lib.scripts.js.grammar_programs import (
     AN_ESCAPED_ACCESSOR_TERMINAL,
     AN_ESCAPED_ASYNC_TERMINAL,
     AN_ESCAPED_KEYWORD_OPERATOR,
     AN_ESCAPED_STATIC_TERMINAL,
+    A_CONSTRUCT_NESTED,
+    A_POSITION_NAMING_A_BINDING_THE_FILE_CREATES,
+    A_WORD_NO_MODULE_MAY_BIND,
 )
 from test.lib.scripts.js.ledger import before_and_after
 from test.lib.scripts.js.node.oracle import requires_node
-from test.lib.scripts.js.printing import dropped_source_characters, printed, well_formed
-from test.lib.scripts.js.test_comment_carriers import every_program_holding_a_comment
+from test.lib.scripts.js.printing import (
+    dropped_source_characters,
+    printed,
+    unread_spans,
+    well_formed,
+)
 from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import is_well_formed
@@ -29,16 +37,11 @@ from refinery.lib.scripts.js.model import (
     JsScript,
     JsSwitchCase,
     JsSwitchStatement,
-    Node,
     file_ended_inside,
 )
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 from refinery.units.sinks.ppjscript import ppjscript
-
-
-def unread_spans(tree: Node) -> list[str]:
-    return [node.text for node in tree.walk_in_order() if isinstance(node, JsErrorNode)]
 
 
 def spans_written_in_order(text: str, spans: list[str]) -> bool:
@@ -614,50 +617,6 @@ A_NAME_A_MODULE_MAY_BIND = (
     'meta',
 )
 
-#: Module code is strict, so besides the reserved words it refuses to bind `await`, the words only
-#: strict code reserves, `eval` and `arguments`.
-A_WORD_NO_MODULE_MAY_BIND = (
-    'default',
-    'class',
-    'new',
-    'function',
-    'var',
-    'if',
-    'in',
-    'this',
-    'typeof',
-    'void',
-    'return',
-    'super',
-    'import',
-    'export',
-    'null',
-    'true',
-    'enum',
-    'await',
-    'yield',
-    'let',
-    'static',
-    'implements',
-    'interface',
-    'package',
-    'private',
-    'protected',
-    'public',
-    'eval',
-    'arguments',
-)
-
-A_POSITION_NAMING_A_BINDING_THE_FILE_CREATES = {
-    'a default import'     : 'import {name} from "m";',
-    'a namespace import'   : 'import * as {name} from "m";',
-    'a renamed import'     : 'import {{ remote as {name} }} from "m";',
-    'a plain import'       : 'import {{ {name} }} from "m";',
-    'an export of a local' : inspect.cleandoc("""
-        var {name};
-        export {{ {name} }};
-    """),
-}
 
 #: In these positions the grammar takes an IdentifierName, which a reserved word is as well, rather
 #: than a name the file binds.
@@ -1091,23 +1050,6 @@ class TestAFileTheParserRefusesIsNotAnsweredWithAProgram(TestBase):
             {source: (False, (refused, refused)) for source in rows},
         )
 
-
-A_CONSTRUCT_NESTED = {
-    'parentheses': lambda n: '(' * n + '1' + ')' * n + ';',
-    'arrays': lambda n: '[' * n + ']' * n + ';',
-    'calls': lambda n: 'f(' * n + 'x' + ')' * n + ';',
-    'blocks': lambda n: '{' * n + '}' * n,
-    'objects': lambda n: 'a = ' + '{b:' * n + '1' + '}' * n + ';',
-    'ifs': lambda n: 'if (a) ' * n + 'x;',
-    'functions': lambda n: 'function f() {' * n + '}' * n,
-    'conditionals': lambda n: 'a ? ' * n + '1' + ' : 2' * n + ';',
-    'array patterns': lambda n: 'var ' + '[' * n + 'a' + ']' * n + ' = 1;',
-    'object patterns': lambda n: 'var ' + '{a:' * n + 'a' + '}' * n + ' = 1;',
-    'parameter patterns': lambda n: 'function f(' + '[' * n + 'a' + ']' * n + ') {}',
-    'prefix operators': lambda n: 'x = ' + '!' * n + 'y;',
-    'new': lambda n: 'z = ' + 'new ' * n + 'y;',
-    'exponentiations': lambda n: 'z = ' + 'a ** ' * n + '1;',
-}
 
 A_CHAIN_NESTED = {
     'binary operators': lambda n: 'a' + ' + a' * n + ';',

@@ -5,9 +5,9 @@ may ever be fed to this module.
 from __future__ import annotations
 
 from test import TestBase
+from test.lib.scripts.js.grammar_programs import A_PROGRAM_REPORTING_ITS_MODE
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
-from test.lib.scripts.js.test_directive_prologue import A_PROGRAM_REPORTING_ITS_MODE
 from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import Node, Transformer, set_body

@@ -9,11 +9,11 @@ SECURITY: every program below is written out by this module and Node runs only t
 from __future__ import annotations
 
 import inspect
-import re
 
 from collections.abc import Iterable
 
 from test import TestBase
+from test.lib.scripts.js.grammar_programs import spelled_with_escapes
 from test.lib.scripts.js.ledger import (
     Reading,
     before_and_after,
@@ -25,26 +25,11 @@ from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import deobfuscate_source, folded
 
 
-_A_SPELLING = re.compile(r'(ESCAPED|LITERAL)\[([0-9A-F]+)\]')
-
 _Behavior = tuple[str, str | None]
 
 
-def _an_escape(code: int) -> str:
-    if code > 0xFFFF:
-        return F'{chr(92)}u{{{code:X}}}'
-    return F'{chr(92)}u{code:04X}'
-
-
-def _spelled_with_escapes(source: str) -> str:
-    def spelling(match: re.Match[str]) -> str:
-        code = int(match.group(2), 16)
-        return _an_escape(code) if match.group(1) == 'ESCAPED' else chr(code)
-    return _A_SPELLING.sub(spelling, source)
-
-
 def _programs(rows: dict[str, str]) -> dict[str, str]:
-    return {_spelled_with_escapes(source): prints for source, prints in rows.items()}
+    return {spelled_with_escapes(source): prints for source, prints in rows.items()}
 
 
 def _refused(sources: Iterable[str]) -> dict[str, tuple[_Behavior, _Behavior]]:
@@ -165,9 +150,9 @@ AN_INTRINSIC_NAME_A_LOCAL_SHADOWS = _programs({
 #: A JavaScript string is a sequence of UTF-16 code units, so this key of one character above the
 #: basic plane has length 2 and reads back as its surrogates 55349 and 56421, however it is spelled.
 AN_ASTRAL_KEY_SPELLED_THREE_WAYS = (
-    _spelled_with_escapes('Object.keys({ LITERAL[1D465]: 1 })[0]'),
-    _spelled_with_escapes("Object.keys({ 'LITERAL[1D465]': 1 })[0]"),
-    _spelled_with_escapes('Object.keys({ ESCAPED[1D465]: 1 })[0]'),
+    spelled_with_escapes('Object.keys({ LITERAL[1D465]: 1 })[0]'),
+    spelled_with_escapes("Object.keys({ 'LITERAL[1D465]': 1 })[0]"),
+    spelled_with_escapes('Object.keys({ ESCAPED[1D465]: 1 })[0]'),
 )
 
 def _reading_back_the_units_of(key: str) -> str:
@@ -194,14 +179,14 @@ A_NAME_WRITTEN_WITH_THE_BRACED_ESCAPE = _programs({
 #: combine into that character in a string literal but not in a name, where neither half is an
 #: identifier character, so Node refuses both files.
 THE_TWO_HALVES_OF_AN_ASTRAL_CHARACTER_WRITTEN_SEPARATELY = tuple(
-    _spelled_with_escapes(source) for source in (
+    spelled_with_escapes(source) for source in (
         'var ESCAPED[D835]ESCAPED[DC65] = [0]; console.log(1);',
         'var LITERAL[1D465] = [0]; console.log(ESCAPED[D835]ESCAPED[DC65][0]);',
     )
 )
 
 AN_ESCAPED_RESERVED_WORD_WHERE_A_VARIABLE_WAS_EXPECTED = tuple(
-    _spelled_with_escapes(source) for source in (
+    spelled_with_escapes(source) for source in (
         'var ESCAPED[0069]f = 1; console.log(2);',
         'var ESCAPED[0074]his = 1; console.log(2);',
         'console.log(ESCAPED[0074]his);',
@@ -210,7 +195,7 @@ AN_ESCAPED_RESERVED_WORD_WHERE_A_VARIABLE_WAS_EXPECTED = tuple(
 )
 
 AN_ESCAPE_NAMING_NO_IDENTIFIER_CHARACTER = tuple(
-    _spelled_with_escapes(source) for source in (
+    spelled_with_escapes(source) for source in (
         'var aESCAPED[0020]b = 1; console.log(1);',
         'var ESCAPED[0031]a = 1; console.log(1);',
         'var aESCAPED[002B]b = 1; console.log(1);',
@@ -218,7 +203,7 @@ AN_ESCAPE_NAMING_NO_IDENTIFIER_CHARACTER = tuple(
 )
 
 AN_ESCAPE_NAMING_NO_CODE_POINT = tuple(
-    _spelled_with_escapes(source) for source in (
+    spelled_with_escapes(source) for source in (
         'var aESCAPED[110000] = 1; console.log(1);',
         F'var a{chr(92)}u00 = 1; console.log(1);',
         F'var a{chr(92)}uZZZZ = 1; console.log(1);',
@@ -226,52 +211,20 @@ AN_ESCAPE_NAMING_NO_CODE_POINT = tuple(
     )
 )
 
-#: A program spelling `get` or `set` with an escape where an accessor's name follows it. A terminal
-#: word of the grammar is matched by the characters typed, never by an escape, so no engine reads
-#: these files.
-AN_ESCAPED_ACCESSOR_TERMINAL = tuple(
-    _spelled_with_escapes(source) for source in (
-        'var o = { ESCAPED[0067]et x(){ return 1; } }; console.log(o.x);',
-        'var o = { ESCAPED[0073]et x(v){ this.q = v; } }; o.x = 1; console.log(o.q);',
-        'class C { ESCAPED[0067]et x(){ return 1; } } console.log(new C().x);',
-    )
-)
-
-AN_ESCAPED_STATIC_TERMINAL = tuple(
-    _spelled_with_escapes(source) for source in (
-        'class C { ESCAPED[0073]tatic m(){ return 1; } } console.log(C.m());',
-        'class C { ESCAPED[0073]tatic { console.log(1); } } console.log(2);',
-    )
-)
-
-AN_ESCAPED_ASYNC_TERMINAL = tuple(
-    _spelled_with_escapes(source) for source in (
-        'ESCAPED[0061]sync function f(){ return 1; } console.log(typeof f);',
-    )
-)
 
 AN_ESCAPED_OF_TERMINAL = tuple(
-    _spelled_with_escapes(source) for source in (
+    spelled_with_escapes(source) for source in (
         'for (var x ESCAPED[006F]f [1]) { console.log(x); }',
         'for (const x ESCAPED[006F]f [1, 2]) { console.log(x); }',
     )
 )
 
 AN_ESCAPED_TARGET_TERMINAL = tuple(
-    _spelled_with_escapes(source) for source in (
+    spelled_with_escapes(source) for source in (
         'function f(){ return new.ESCAPED[0074]arget; } console.log(typeof f());',
     )
 )
 
-AN_ESCAPED_KEYWORD_OPERATOR = tuple(
-    _spelled_with_escapes(source) for source in (
-        'console.log([] ESCAPED[0069]nstanceof Array);',
-        "console.log('a' ESCAPED[0069]n { a: 1 });",
-        'console.log(ESCAPED[0074]ypeof 1);',
-        'var o = { a: 1 }; console.log(ESCAPED[0064]elete o.a);',
-        'console.log(ESCAPED[0076]oid 0);',
-    )
-)
 
 A_NAME_WHOSE_CHARACTERS_SPELL_A_TERMINAL_WORD = _programs({
     'var lESCAPED[0065]t = [0]; lESCAPED[0065]t[0] = 5; console.log(lESCAPED[0065]t[0]);': '5\n',
@@ -287,7 +240,7 @@ A_NAME_WHOSE_CHARACTERS_SPELL_A_TERMINAL_WORD = _programs({
 
 
 THE_NAME_LET_READ_AT_THE_HEAD_OF_A_STATEMENT = tuple(
-    _spelled_with_escapes(source) for source in (
+    spelled_with_escapes(source) for source in (
         'var lESCAPED[0065]t = [0]; let[0] = 5; console.log(let[0]);',
     )
 )
@@ -296,7 +249,7 @@ THE_SAME_FILE_WITH_NO_ESCAPE_AT_ALL = (
     'var let = [0]; let[0] = 5; console.log(let[0]);',
 )
 
-A_PARAMETER_NAMED_EVAL_OR_ARGUMENTS_WITH_AN_ESCAPE = tuple(map(_spelled_with_escapes, (
+A_PARAMETER_NAMED_EVAL_OR_ARGUMENTS_WITH_AN_ESCAPE = tuple(map(spelled_with_escapes, (
     "'use strict'; function f(evESCAPED[0061]l){ return 1; } console.log(typeof f);",
     "'use strict'; function f(argumentESCAPED[0073]){ return 1; } console.log(typeof f);",
     "'use strict'; var q = function (evESCAPED[0061]l){ return 1; }; console.log(typeof q);",
@@ -320,13 +273,13 @@ THE_SAME_PARAMETER_WRITTEN_OUT = (
 )
 
 A_NAME_WRITTEN_WITH_AN_ESCAPE_AND_THE_TEXT_IT_COMES_BACK_AS = {
-    _spelled_with_escapes(source): expected
+    spelled_with_escapes(source): expected
     for source, expected in {
         'var ESCAPED[0061]bc = 1;': 'var abc = 1;',
         'console.log(o.ESCAPED[0061]bc);': 'console.log(o.abc);',
         'class ESCAPED[0043]ls {}': 'class Cls {}',
         "'use strict'; function f(evESCAPED[0061]l){ return 1; }":
-            _spelled_with_escapes(
+            spelled_with_escapes(
                 inspect.cleandoc("""
                     'use strict';
                     function f(evESCAPED[0061]l) {
@@ -334,7 +287,7 @@ A_NAME_WRITTEN_WITH_AN_ESCAPE_AND_THE_TEXT_IT_COMES_BACK_AS = {
                     }
                 """)),
         "'use strict'; function f(argumentESCAPED[0073]){ return 1; }":
-            _spelled_with_escapes(
+            spelled_with_escapes(
                 inspect.cleandoc("""
                     'use strict';
                     function f(argumentESCAPED[0073]) {
@@ -346,8 +299,8 @@ A_NAME_WRITTEN_WITH_AN_ESCAPE_AND_THE_TEXT_IT_COMES_BACK_AS = {
 
 
 A_STORE_TO_LET_AND_THE_TEXTS_IT_MAY_COME_BACK_AS = {
-    _spelled_with_escapes('lESCAPED[0065]t[0] = 5;'): (
-        _spelled_with_escapes('(lESCAPED[0065]t[0] = 5);'),
+    spelled_with_escapes('lESCAPED[0065]t[0] = 5;'): (
+        spelled_with_escapes('(lESCAPED[0065]t[0] = 5);'),
         '(let[0] = 5);',
     ),
 }
@@ -376,7 +329,7 @@ A_PROLOGUE_STRING_WRITTEN_OUT = {
 
 
 A_PROGRAM_THE_TOOL_ONLY_MOVES = tuple(
-    _spelled_with_escapes(source) for source in (
+    spelled_with_escapes(source) for source in (
         'var lESCAPED[0065]t = [0]; lESCAPED[0065]t[0] = 5; console.log(lESCAPED[0065]t[0]);',
         "function f(x){ 'use stricESCAPED[0074]'; if (x) { return this === globalThis; } }"
         ' console.log(f(1));',

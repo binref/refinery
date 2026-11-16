@@ -15,10 +15,12 @@ sample and no stored obfuscator fixture may ever be added here.
 from __future__ import annotations
 
 from test import TestBase
+from test.lib.scripts.js.deobfuscation.wrapper_programs import a_string_array_whose_rotation_runs
 from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.printing import well_formed
 from test.lib.scripts.js.run import deobfuscate_within, folded
+from test.lib.scripts.js.text import NL, a_program_of_lines
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.model import FUNCTION_NODES
@@ -53,15 +55,9 @@ from refinery.lib.scripts.js.model import (
 )
 from refinery.lib.scripts.js.parser import JsParser
 
-NL = chr(10)
-
-
-def _lines(*parts: str) -> str:
-    return NL.join(parts) + NL
-
 
 def a_call_wrapper(kw: str = '', read: str = 'w(7)') -> str:
-    return _lines(
+    return a_program_of_lines(
         'function t(a) { return a; }',
         F'{kw}function w(a) {{ return t(a); }}',
         F'console.log({read});',
@@ -69,13 +65,13 @@ def a_call_wrapper(kw: str = '', read: str = 'w(7)') -> str:
 
 
 def an_iife(read: str = '(function (a) { return a; })(7)') -> str:
-    return _lines(F'console.log({read});')
+    return a_program_of_lines(F'console.log({read});')
 
 
 def a_global_finder(
     kw: str = '', read: str = 'g() === globalThis', closure_head: str = 'function',
 ) -> str:
-    return _lines(
+    return a_program_of_lines(
         F'{kw}function g() {{',
         F'  var a = [{closure_head} () {{ return globalThis; }}];',
         '  var r = a[0]();',
@@ -86,11 +82,11 @@ def a_global_finder(
 
 
 def a_callback(read: str = '[1, 2].filter(function (x) { return x > 1; }).length') -> str:
-    return _lines(F'console.log({read});')
+    return a_program_of_lines(F'console.log({read});')
 
 
 def a_callback_inside_a_body(kw: str = '') -> str:
-    return _lines(
+    return a_program_of_lines(
         'function f() {',
         F'  return [1, 2].filter({kw}function (x) {{ return x > 1; }}).length;',
         '}',
@@ -99,7 +95,7 @@ def a_callback_inside_a_body(kw: str = '') -> str:
 
 
 def a_rotation(kw: str = '', read: str = 'x.join("")') -> str:
-    return _lines(
+    return a_program_of_lines(
         F'{kw}function rot(arr, n) {{',
         '  for (var i = 0; i < n; i++) arr.push(arr.shift());',
         '  return arr;',
@@ -110,7 +106,7 @@ def a_rotation(kw: str = '', read: str = 'x.join("")') -> str:
 
 
 def a_string_array(accessor_kw: str = '', holder_kw: str = '', read: str = 'ACC(0)') -> str:
-    return _lines(
+    return a_program_of_lines(
         F"{holder_kw}function A() {{ var s = ['hello', 'world'];"
         ' A = function () { return s; }; return A(); }',
         F'{accessor_kw}function ACC(i, k) {{ i = i - 0; var a = A();'
@@ -126,35 +122,11 @@ def a_string_array(accessor_kw: str = '', holder_kw: str = '', read: str = 'ACC(
     )
 
 
-def a_string_array_whose_rotation_runs(
-    holder_head: str = 'function',
-    target: int = 3,
-    replacement_head: str = 'function',
-    rotation_head: str = 'function',
-) -> str:
-    return _lines(
-        F"{holder_head} A() {{ var s = ['3', '5'];"
-        F' A = {replacement_head} () {{ return s; }}; return A(); }}',
-        'function ACC(i, k) { i = i - 0; var a = A();'
-        ' var r = a[i]; return r; }',
-        F'({rotation_head} (getArray, target) {{',
-        '  var arr = getArray();',
-        '  while (!![]) {',
-        '    try {',
-        '      var sum = parseInt(ACC(0)) / 1;',
-        "      if (sum === target) break; else arr['push'](arr['shift']());",
-        "    } catch (e) { arr['push'](arr['shift']()); }",
-        '  }',
-        F'}})(A, {target});',
-        'console.log(ACC(0));',
-    )
-
-
 AN_ENCODED_STRING = 'hJQxp9Pvj3X2QId3C4RuMOe1C4EpuSg2b/8JyqzSWjrQm+VgNNg='
 
 
 def a_scramble(kw: str = '', read: str = F"typeof decode('{AN_ENCODED_STRING}').then") -> str:
-    return _lines(
+    return a_program_of_lines(
         "function pb() { return 'K'; }",
         "function decrypt() { return 'X'; }",
         'class Scramble {',
@@ -182,7 +154,7 @@ def a_base91_table(
     accessor_kw: str = '',
     read: str = "typeof accessor(12).then",
 ) -> str:
-    return _lines(
+    return a_program_of_lines(
         'function bufferToString(a) { return String.fromCharCode.apply(null, a); }',
         'var cache = {};',
         'var table = ["aa","bb","cc","dd","ee","ff","gg","hh","ii","jj",'
@@ -219,7 +191,7 @@ def a_base91_table(
 
 
 def a_self_disabling_wrapper(kw: str = '', read: str = 'W(a())') -> str:
-    return _lines(
+    return a_program_of_lines(
         F'{kw}function W() {{ W = function () {{}}; }}',
         'var log = [];',
         "function a() { log.push('a'); return 1; }",
@@ -228,7 +200,7 @@ def a_self_disabling_wrapper(kw: str = '', read: str = 'W(a())') -> str:
 
 
 def a_self_disabling_wrapper_as_a_statement(kw: str = '') -> str:
-    return _lines(
+    return a_program_of_lines(
         F'{kw}function W() {{ W = function () {{}}; }}',
         'var log = [];',
         "function a() { log.push('a'); return 1; }",
@@ -240,7 +212,7 @@ def a_self_disabling_wrapper_as_a_statement(kw: str = '') -> str:
 def a_self_disabling_wrapper_called_twice(
     head: str = 'function', read: str = 'typeof W(b())',
 ) -> str:
-    return _lines(
+    return a_program_of_lines(
         F'{head} W() {{ W = function () {{}}; }}',
         'var log = [];',
         "function a() { log.push('a'); return 1; }",
@@ -253,7 +225,7 @@ def a_self_disabling_wrapper_called_twice(
 def a_self_disabling_wrapper_a_plain_one_shares_a_name_with(
     head: str = 'async function', read: str = 'typeof W(a()).then',
 ) -> str:
-    return _lines(
+    return a_program_of_lines(
         'function W() { W = function () {}; }',
         'W(0);',
         'var log = [];',
@@ -270,7 +242,7 @@ A_DISPATCH = '(params = ["a", "b"], d("f1"))'
 
 
 def a_dispatcher(outer: str = '', entry: str = '', read: str = A_DISPATCH) -> str:
-    return _lines(
+    return a_program_of_lines(
         'var cache = Object["create"](null);',
         'var params;',
         F'{outer}function d(name, flag, rtype, lengths = {{}}) {{',
@@ -325,7 +297,7 @@ THE_SHAPE_EACH_PASS_IS_FOR = {
     'b91strings': (a_base91_table(), "console.log('undefined');"),
     'argwrap in statement position': (
         a_self_disabling_wrapper_as_a_statement(),
-        _lines(
+        a_program_of_lines(
             'var log = [];',
             "log.push('a');",
             'console.log(log.join(","));',
@@ -333,7 +305,7 @@ THE_SHAPE_EACH_PASS_IS_FOR = {
     ),
     'argwrap in expression position': (
         a_self_disabling_wrapper(),
-        _lines(
+        a_program_of_lines(
             'var log = [];',
             'function a() {',
             "  log.push('a');",
@@ -444,7 +416,7 @@ A_WRAPPER_THE_PASS_IS_RIGHT_TO_ANSWER = {
     ),
     a_dispatcher(entry='async ', read=F'typeof {A_DISPATCH}.then'): (
         'function' + NL,
-        _lines(
+        a_program_of_lines(
             'async function f1(a, b) {',
             '  return a + b;',
             '}',

@@ -16,6 +16,7 @@ import inspect
 from collections.abc import Iterable, Mapping
 
 from test import TestBase
+from test.lib.scripts.js.grammar_programs import an_escape
 from test.lib.scripts.js.node.oracle import behavior, module_graph_behavior, requires_node
 from test.lib.scripts.js.printing import printed, well_formed
 from test.lib.scripts.js.run import deobfuscate_source
@@ -30,11 +31,7 @@ from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 
 
-def _an_escape(code: int) -> str:
-    return F'{chr(92)}u{code:04X}'
-
-
-ESCAPED_B = _an_escape(0x62)
+ESCAPED_B = an_escape(0x62)
 ESCAPED_LINE_FEED = F'{chr(92)}n'
 
 
@@ -127,7 +124,7 @@ A_NAME_THE_TWO_SIDES_SPELL_DIFFERENTLY = {
 
 A_SPECIFIER_HALF_NO_NAME_IS_READ_FROM = (
     "import { a as if } from './src.mjs';",
-    'import { a as ' + _an_escape(0x69) + "f } from './src.mjs';",
+    'import { a as ' + an_escape(0x69) + "f } from './src.mjs';",
     'import { a as ' + F'{chr(92)}u{{110000}}' + " } from './src.mjs';",
 )
 
@@ -207,8 +204,8 @@ A_STRING_WHERE_A_LOCAL_BINDING_BELONGS = {
 
 #: A boundary name written as a string holding a lone surrogate, mapped to the same declaration with
 #: the surrogate paired: a string naming the boundary must be well-formed UTF-16.
-A_LONE_SURROGATE = _an_escape(0xD800)
-A_LONE_LOW_SURROGATE = _an_escape(0xDC00)
+A_LONE_SURROGATE = an_escape(0xD800)
+A_LONE_LOW_SURROGATE = an_escape(0xDC00)
 A_SURROGATE_PAIR = A_LONE_SURROGATE + A_LONE_LOW_SURROGATE
 A_BOUNDARY_NAME_HOLDING_A_LONE_SURROGATE = {
     F"export {{ a as '{A_LONE_SURROGATE}' }} from 'm';":

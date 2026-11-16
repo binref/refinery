@@ -10,10 +10,10 @@ may ever be fed to this.
 from __future__ import annotations
 
 from test import TestBase
+from test.lib.scripts.js.grammar_programs import every_one_of
 from test.lib.scripts.js.ledger import prints
-from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.node.oracle import behavior, refused, requires_node
 from test.lib.scripts.js.printing import each_well_formed
-from test.lib.scripts.js.test_parameter_grammar import every_one_of, refused
 
 A_FOR_AWAIT_HEAD_OUTSIDE_ASYNC_CODE = [
     'function f() { for await (const x of []) {} }',

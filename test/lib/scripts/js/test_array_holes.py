@@ -13,36 +13,13 @@ import json
 from typing import NamedTuple
 
 from test import TestBase
+from test.lib.scripts.js.array_programs import SHAPES
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 from refinery.lib.scripts.js.model import JsArrayExpression, JsArrayPattern
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 
-
-class Shape(NamedTuple):
-    literal: str
-    pattern: str
-    length: int
-    holes: tuple[int, ...]
-    printed_literal: str
-    printed_pattern: str
-
-
-SHAPES = (
-    Shape('[]', '[]', 0, (), '[]', '[]'),
-    Shape('[1, 2, 3]', '[a, b, c]', 3, (), '[1, 2, 3]', '[a, b, c]'),
-    Shape('[, 1]', '[, a]', 2, (0,), '[, 1]', '[, a]'),
-    Shape('[, , 1]', '[, , a]', 3, (0, 1), '[, , 1]', '[, , a]'),
-    Shape('[1, , 2]', '[a, , b]', 3, (1,), '[1, , 2]', '[a, , b]'),
-    Shape('[1, , , 2]', '[a, , , b]', 4, (1, 2), '[1, , , 2]', '[a, , , b]'),
-    Shape('[1, 2, ,]', '[a, b, ,]', 3, (2,), '[1, 2, ,]', '[a, b, ,]'),
-    Shape('[1, 2, ]', '[a, b, ]', 2, (), '[1, 2]', '[a, b]'),
-    Shape('[,]', '[,]', 1, (0,), '[,]', '[,]'),
-    Shape('[,,,]', '[,,,]', 3, (0, 1, 2), '[, , ,]', '[, , ,]'),
-    Shape('[1, , ]', '[a, , ]', 2, (1,), '[1, ,]', '[a, ,]'),
-    Shape('[, 1, ,]', '[, a, ,]', 3, (0, 2), '[, 1, ,]', '[, a, ,]'),
-)
 
 class Written(NamedTuple):
     source: str

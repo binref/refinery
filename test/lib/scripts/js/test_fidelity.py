@@ -7,17 +7,9 @@ import os
 
 from test import TestBase
 from test.lib.scripts.js.corpus import SNIPPETS, shapes_the_grammar_forbids
+from test.lib.scripts.js.printing import strip_parentheses
 
-from refinery.lib.scripts import (
-    Node,
-    canonical,
-    child_list_fields,
-    is_well_formed,
-    owning_field,
-    owning_list,
-    set_child,
-    set_child_list,
-)
+from refinery.lib.scripts import Node, canonical, child_list_fields, is_well_formed, set_child_list
 from refinery.lib.scripts.js import model as jsmodel
 from refinery.lib.scripts.js.model import JsBlockStatement, JsParenthesizedExpression
 from refinery.lib.scripts.js.parser import JsParser
@@ -51,14 +43,18 @@ KNOWN_VIOLATIONS: dict[str, str] = {
 @functools.cache
 def _harvested() -> tuple[str, ...]:
     """
-    Every string literal holding one of `HINTS` in the test modules of this package, deduplicated,
-    leaving out docstrings, the literal parts of f-strings, and this module, whose strings are
-    reasons rather than programs.
+    Every string literal holding one of `HINTS` in the test modules and the program tables of this
+    package, deduplicated, leaving out docstrings, the literal parts of f-strings, and this module,
+    whose strings are reasons rather than programs.
     """
     here = os.path.dirname(os.path.abspath(__file__))
     seen: set[str] = set()
     result: list[str] = []
-    for path in sorted(glob.glob(os.path.join(here, '**', 'test_*.py'), recursive=True)):
+    paths = (
+        *glob.glob(os.path.join(here, '**', 'test_*.py'), recursive=True),
+        *glob.glob(os.path.join(here, '**', '*_programs.py'), recursive=True),
+    )
+    for path in sorted(paths):
         if os.path.abspath(path) == os.path.abspath(__file__):
             continue
         with open(path, 'r', encoding='utf-8') as fd:
@@ -120,26 +116,6 @@ def _differences(before: Node, after: Node) -> set[str]:
     return found
 
 
-def _strip_parentheses(root: Node) -> bool:
-    changed = False
-    for node in list(root.walk()):
-        if not isinstance(node, JsParenthesizedExpression) or node.expression is None:
-            continue
-        inner = node.expression
-        if (field := owning_field(node)) is not None:
-            holder, name = field
-            set_child(holder, name, inner)
-        elif (entry := owning_list(node)) is not None:
-            holder, name = entry
-            set_child_list(holder, name, [
-                inner if item is node else item for item in getattr(holder, name)
-            ])
-        else:
-            continue
-        changed = True
-    return changed
-
-
 class TestJsFidelity(TestBase):
 
     @staticmethod
@@ -165,7 +141,7 @@ class TestJsFidelity(TestBase):
         tree = self._parsed(source)
         if tree is None:
             return None
-        while _strip_parentheses(tree):
+        while strip_parentheses(tree):
             pass
         return tree if self._spells_a_program(tree) else None
 

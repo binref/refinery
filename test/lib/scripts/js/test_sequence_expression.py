@@ -8,7 +8,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase
-from test.lib.scripts.js.test_fidelity import _strip_parentheses
+from test.lib.scripts.js.printing import strip_parentheses
 
 from refinery.lib.scripts import Node, canonical
 from refinery.lib.scripts.js.parser import JsParser
@@ -117,7 +117,7 @@ class TestJsSequenceExpressionPrinting(TestBase):
     @staticmethod
     def _unbracketed(source: str) -> Node:
         tree = JsParser(source).parse()
-        while _strip_parentheses(tree):
+        while strip_parentheses(tree):
             pass
         return tree
 
