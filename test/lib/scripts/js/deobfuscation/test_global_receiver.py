@@ -11,7 +11,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase
-from test.lib.scripts.js.ledger import before_and_after_in_a_host
+from test.lib.scripts.js.ledger import Reading, before_and_after
 from test.lib.scripts.js.node.oracle import requires_node
 
 
@@ -71,7 +71,7 @@ class TestABareCallGivesItsBodyTheGlobalObject(TestBase):
     def test_every_program_behaves_the_way_the_host_does(self):
         for label, source in A_BARE_CALL_READS_THE_GLOBAL_OBJECT.items():
             with self.subTest(label):
-                before, after = before_and_after_in_a_host(source)
+                before, after = before_and_after(source, Reading.SCRIPT)
                 self.assertEqual(after, before)
 
 
@@ -81,5 +81,5 @@ class TestAReceiverThatIsNotTheGlobalObjectKeepsItsOwnProperty(TestBase):
     def test_every_program_behaves_the_way_the_host_does(self):
         for label, source in A_RECEIVER_THAT_IS_NOT_THE_GLOBAL_OBJECT.items():
             with self.subTest(label):
-                before, after = before_and_after_in_a_host(source)
+                before, after = before_and_after(source, Reading.SCRIPT)
                 self.assertEqual(after, before)

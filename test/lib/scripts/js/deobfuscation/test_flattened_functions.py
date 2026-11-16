@@ -25,6 +25,7 @@ from test.lib.scripts.js.ledger import (
     Program,
     Reading,
     Unpinned,
+    each_program_still_prints_what_it_pins,
     node_prints_what_each_program_pins,
     prints,
 )
@@ -2576,9 +2577,7 @@ class TestAFlattenedFunctionBehavesAsItDid(TestBase):
         node_prints_what_each_program_pins(self, FLATTENED)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in FLATTENED.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, FLATTENED)
 
 
 class TestAFlattenedFunctionIsPutBackTogether(TestBase):
@@ -2793,14 +2792,10 @@ STORED_DEOBFUSCATED: dict[str, str] = {
 class TestAFunctionAStoreHoldsBehavesAsItDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in STORED.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, STORED)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in STORED.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, STORED)
 
 
 class TestAFunctionAStoreHoldsIsPutBackWhereTheStoreRunsFirst(TestBase):
@@ -3342,14 +3337,10 @@ FORWARDED_PUT_BACK: dict[str, str] = {
 class TestAForwardedFunctionBehavesAsItDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in FORWARDED.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, FORWARDED)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in FORWARDED.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, FORWARDED)
 
 
 class TestAForwardedFunctionIsPutBackTogether(TestBase):
@@ -3517,9 +3508,7 @@ A_SHAPE_MADE_UP_FOR_THE_DEFECT = {
 class TestAShapeMadeUpForTheDefect(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in A_SHAPE_MADE_UP_FOR_THE_DEFECT.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_SHAPE_MADE_UP_FOR_THE_DEFECT)
 
     @wontfix(
         'no program replaces the iterator of every array; the deobfuscation trusts it as the '

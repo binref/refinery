@@ -5,7 +5,7 @@ sample and no stored obfuscator fixture may ever be added here.
 from __future__ import annotations
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.ledger import before_and_after_in_a_host
+from test.lib.scripts.js.ledger import Reading, before_and_after
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import folded
 from test.lib.scripts.js.text import a_program
@@ -90,7 +90,7 @@ class TestANameHoldingTheGlobalObjectReachesTheGlobals(TestBase):
     def test_every_program_behaves_the_way_the_host_does(self):
         for label, source in A_NAME_HOLDS_THE_GLOBAL_OBJECT.items():
             with self.subTest(label):
-                before, after = before_and_after_in_a_host(source)
+                before, after = before_and_after(source, Reading.SCRIPT)
                 self.assertEqual(after, before)
 
 
@@ -125,7 +125,7 @@ class TestANameThatMayHoldTheGlobalObjectIsNotTakenForIt(TestBase):
     def test_every_program_behaves_the_way_the_host_does(self):
         for label, source in A_NAME_THAT_MAY_HOLD_THE_GLOBAL_OBJECT.items():
             with self.subTest(label):
-                before, after = before_and_after_in_a_host(source)
+                before, after = before_and_after(source, Reading.SCRIPT)
                 self.assertEqual(after, before)
 
 
@@ -242,5 +242,5 @@ class TestANameThatIsNotTheGlobalObjectFoldsWithoutChangingBehaviour(TestBase):
             'a name written over after it held the object': _A_NAME_WRITTEN_OVER_AFTER_IT_HELD_THE_OBJECT,
         }.items():
             with self.subTest(label):
-                before, after = before_and_after_in_a_host(source)
+                before, after = before_and_after(source, Reading.SCRIPT)
                 self.assertEqual(after, before)

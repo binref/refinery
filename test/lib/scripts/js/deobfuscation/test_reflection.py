@@ -7,7 +7,12 @@ from typing import NamedTuple
 
 from test import TestBase, backlog, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.ledger import (
+    Program,
+    Reading,
+    each_program_still_prints_what_it_pins,
+    prints,
+)
 from test.lib.scripts.js.node.oracle import (
     JsEvaluation,
     behavior,
@@ -2239,9 +2244,7 @@ A_REFLECTIVE_SPLICE_THE_SITE_WOULD_REBIND = {
 class TestAReflectiveSpliceTheSiteWouldRebindIsDeclined(TestBase):
 
     def test_every_program_behaves_the_way_the_engine_does(self):
-        for label, row in A_REFLECTIVE_SPLICE_THE_SITE_WOULD_REBIND.items():
-            with self.subTest(label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_REFLECTIVE_SPLICE_THE_SITE_WOULD_REBIND)
 
 
 A_LOCAL_A_SPLICED_EVAL_REBINDS = {
@@ -2265,9 +2268,7 @@ A_LOCAL_A_SPLICED_EVAL_REBINDS = {
 class TestALocalASplicedEvalRebindsIsNotReadAtItsFormerValue(TestBase):
 
     def test_every_program_behaves_the_way_the_engine_does(self):
-        for label, row in A_LOCAL_A_SPLICED_EVAL_REBINDS.items():
-            with self.subTest(label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_LOCAL_A_SPLICED_EVAL_REBINDS)
 
 
 A_CONSUMED_TEMPORARY_SOMETHING_STILL_NAMES = {
@@ -2339,9 +2340,7 @@ A_CONSUMED_TEMPORARY_SOMETHING_STILL_NAMES = {
 class TestAConsumedTemporaryStillNamedKeepsItsDeclaration(TestBase):
 
     def test_every_program_behaves_the_way_the_engine_does(self):
-        for label, row in A_CONSUMED_TEMPORARY_SOMETHING_STILL_NAMES.items():
-            with self.subTest(label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_CONSUMED_TEMPORARY_SOMETHING_STILL_NAMES)
 
 
 class TestAStatementSpliceMovesTheTreeVersion(TestBase):

@@ -103,11 +103,7 @@ A_LONG_STRING_READ_ONCE_BESIDE_A_PARAMETER_OF_ITS_NAME = {
 class TestNodePrintsTheSameAboutAConstantReadInRecursiveCode(TestBase):
 
     def test_an_array_defined_first_still_prints_the_same(self):
-        rows = AN_ARRAY_DEFINED_BEFORE_RECURSIVE_CODE_RUNS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, AN_ARRAY_DEFINED_BEFORE_RECURSIVE_CODE_RUNS)
 
     def test_an_array_defined_after_the_first_call_still_throws(self):
         rows = AN_ARRAY_DEFINED_AFTER_RECURSIVE_CODE_RUNS
@@ -121,20 +117,14 @@ class TestNodePrintsTheSameAboutAConstantReadInRecursiveCode(TestBase):
             **A_GLOBAL_VALUE_READ_WHERE_ITS_NAME_MEANS_A_PARAMETER,
             **AN_ELEMENT_NAMING_A_PARAMETER_CALLED_UNDEFINED,
         }
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
     def test_a_long_string_still_prints_the_same(self):
         rows = {
             **A_LONG_STRING_READ_OFTEN_IN_RECURSIVE_CODE,
             **A_LONG_STRING_READ_ONCE_BESIDE_A_PARAMETER_OF_ITS_NAME,
         }
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
 
 class TestAConstantReadInRecursiveCodeIsFolded(TestBase):

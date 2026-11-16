@@ -7,7 +7,7 @@ from __future__ import annotations
 import contextlib
 
 from test import TestBase
-from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.ledger import each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.run import folded
 
@@ -85,8 +85,4 @@ class TestAKeyAFoldSpellsRenewsTheModels(TestBase):
 class TestAConcatenatedKeyIsReadAsTheStringItSpells(TestBase):
 
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = _A_FUNCTION_BUILT_UNDER_A_CONCATENATED_KEY
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, _A_FUNCTION_BUILT_UNDER_A_CONCATENATED_KEY)

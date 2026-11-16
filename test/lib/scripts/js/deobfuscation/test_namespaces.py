@@ -4,7 +4,7 @@ import inspect
 
 from test import backlog, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import before_and_after, before_and_after_in_a_host, prints
+from test.lib.scripts.js.ledger import Reading, before_and_after, prints
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 from refinery.lib.scripts.js.deobfuscation.namespaces import JsNamespaceFlattening
@@ -407,7 +407,7 @@ class TestNamespaceFlattening(TestJsDeobfuscator):
         ]:
             source = F'var NS = {{}}; NS.x = 5; NS.f = function () {{ return this.x; }}; {call}'
             with self.subTest(call):
-                self.assertEqual(before_and_after_in_a_host(source), (prints('undefined'), prints('undefined')))
+                self.assertEqual(before_and_after(source, Reading.SCRIPT), (prints('undefined'), prints('undefined')))
 
     def test_this_free_method_receiver_called_is_flattened(self):
         self.assertEqual(

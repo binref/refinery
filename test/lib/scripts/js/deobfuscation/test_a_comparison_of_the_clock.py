@@ -9,7 +9,7 @@ import inspect
 from datetime import date, datetime, timezone
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.ledger import each_program_still_prints
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 
@@ -313,8 +313,4 @@ A_COMPARISON_OF_THE_CLOCK = {
 class TestNodePrintsTheSameAboutAComparisonOfTheClock(TestBase):
 
     def test_a_comparison_folds_only_where_the_clock_is_the_built_in(self):
-        rows = A_COMPARISON_OF_THE_CLOCK
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_COMPARISON_OF_THE_CLOCK)

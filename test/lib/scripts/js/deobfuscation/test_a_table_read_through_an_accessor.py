@@ -15,9 +15,9 @@ from test import TestBase, opportunity
 from test.lib.scripts.js.ledger import (
     Program,
     Reading,
-    before_and_after,
-    before_and_after_in_a_host,
     each_program_still_prints,
+    each_program_still_prints_what_it_pins,
+    node_prints_what_each_program_pins,
     prints,
 )
 from test.lib.scripts.js.node.oracle import behavior, host_behavior, requires_node
@@ -477,124 +477,65 @@ A_RECURSIVE_CALL_READING_A_LOCAL_BEFORE_ITS_DECLARATION = {
 class TestATableReadThroughAnAccessorStillPrintsTheSame(TestBase):
 
     def test_a_call_the_table_is_in_place_for(self):
-        rows = A_CALL_THE_TABLE_IS_IN_PLACE_FOR
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_THE_TABLE_IS_IN_PLACE_FOR)
 
     def test_a_call_before_the_table_is_in_place(self):
         rows = {
             source: prints
             for source, (prints, _) in A_CALL_BEFORE_THE_TABLE_IS_IN_PLACE.items()
         }
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
     def test_a_call_whose_table_may_change(self):
-        rows = A_CALL_WHOSE_TABLE_MAY_CHANGE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_WHOSE_TABLE_MAY_CHANGE)
 
     def test_a_call_changing_the_array_it_reads(self):
-        rows = A_CALL_CHANGING_THE_ARRAY_IT_READS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_CHANGING_THE_ARRAY_IT_READS)
 
     def test_a_script_table_that_other_code_rewrites(self):
         rows = {
             **A_SCRIPT_TABLE_THAT_CODE_IT_CANNOT_READ_REWRITES,
             **A_SCRIPT_TABLE_REWRITTEN_IN_PLAIN_SIGHT,
         }
-        self.assertEqual(
-            {source: before_and_after_in_a_host(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows, Reading.SCRIPT.read)
 
     def test_a_script_table_rewritten_in_plain_sight_under_the_trusting_model(self):
-        rows = A_SCRIPT_TABLE_REWRITTEN_IN_PLAIN_SIGHT
-        self.assertEqual(
-            {
-                source: (
-                    host_behavior(source),
-                    host_behavior(folded(source, strict=False)),
-                )
-                for source in rows
-            },
-            each_program_still_prints(rows),
+        each_program_still_prints(
+            self,
+            A_SCRIPT_TABLE_REWRITTEN_IN_PLAIN_SIGHT,
+            lambda source: (host_behavior(source), host_behavior(folded(source, strict=False))),
         )
 
     def test_a_call_that_calls_a_method_on_the_table(self):
-        rows = A_CALL_THAT_CALLS_A_METHOD_ON_THE_TABLE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_THAT_CALLS_A_METHOD_ON_THE_TABLE)
 
     def test_a_call_whose_closure_reads_a_table_of_its_function(self):
-        rows = A_CALL_WHOSE_CLOSURE_READS_A_TABLE_OF_ITS_FUNCTION
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_WHOSE_CLOSURE_READS_A_TABLE_OF_ITS_FUNCTION)
 
     def test_a_recursive_call_reading_a_local_before_its_declaration(self):
-        rows = A_RECURSIVE_CALL_READING_A_LOCAL_BEFORE_ITS_DECLARATION
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_RECURSIVE_CALL_READING_A_LOCAL_BEFORE_ITS_DECLARATION)
 
     def test_a_call_into_a_function_a_running_function_declares(self):
         rows = {
             source: prints
             for source, (prints, _) in A_CALL_INTO_A_FUNCTION_A_RUNNING_FUNCTION_DECLARES.items()
         }
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
     def test_a_closure_reading_a_name_its_run_has_not_put_in_place(self):
-        rows = A_CLOSURE_READING_A_NAME_ITS_RUN_HAS_NOT_PUT_IN_PLACE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CLOSURE_READING_A_NAME_ITS_RUN_HAS_NOT_PUT_IN_PLACE)
 
     def test_a_block_declaring_a_name_the_function_also_reads(self):
-        rows = A_BLOCK_DECLARING_A_NAME_THE_FUNCTION_ALSO_READS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_BLOCK_DECLARING_A_NAME_THE_FUNCTION_ALSO_READS)
 
     def test_a_read_written_before_its_name_is_in_place_and_folded_again(self):
-        rows = A_READ_WRITTEN_BEFORE_ITS_NAME_IS_IN_PLACE_AND_FOLDED_AGAIN
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_READ_WRITTEN_BEFORE_ITS_NAME_IS_IN_PLACE_AND_FOLDED_AGAIN)
 
     def test_a_chain_calling_back_into_a_function_not_yet_in_place(self):
-        rows = A_CHAIN_CALLING_BACK_INTO_A_FUNCTION_NOT_YET_IN_PLACE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CHAIN_CALLING_BACK_INTO_A_FUNCTION_NOT_YET_IN_PLACE)
 
     def test_a_call_after_a_write_its_statement_may_skip(self):
-        rows = A_CALL_AFTER_A_WRITE_ITS_STATEMENT_MAY_SKIP
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_AFTER_A_WRITE_ITS_STATEMENT_MAY_SKIP)
 
 
 class TestATableReadThroughAnAccessorIsFolded(TestBase):
@@ -1378,14 +1319,10 @@ FOLDED_FROM_A_TABLE_A_METHOD_CHAIN_BUILDS: dict[str, str] = {
 class TestATableAMethodChainBuildsStillPrintsTheSame(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in {**A_TABLE_A_METHOD_CHAIN_BUILDS, **A_TABLE_READ_AFTER_AN_UNKNOWN_CALL}.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, {**A_TABLE_A_METHOD_CHAIN_BUILDS, **A_TABLE_READ_AFTER_AN_UNKNOWN_CALL})
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in {**A_TABLE_A_METHOD_CHAIN_BUILDS, **A_TABLE_READ_AFTER_AN_UNKNOWN_CALL}.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, {**A_TABLE_A_METHOD_CHAIN_BUILDS, **A_TABLE_READ_AFTER_AN_UNKNOWN_CALL})
 
     def test_each_table_read_after_an_unknown_call_still_prints_it_where_the_unit_trusts_eval(self):
         for label, row in A_TABLE_READ_AFTER_AN_UNKNOWN_CALL.items():

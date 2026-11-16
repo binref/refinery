@@ -1,7 +1,13 @@
 from __future__ import annotations
 
 from test import TestBase
-from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.ledger import (
+    Program,
+    Reading,
+    each_program_still_prints_what_it_pins,
+    node_prints_what_each_program_pins,
+    prints,
+)
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.js.text import a_program
@@ -150,14 +156,10 @@ A_WRITE_A_HOST_READS = a_program("""
 class TestAWriteAnotherRunReadsBehavesAsItDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in EVERY_PROGRAM.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, EVERY_PROGRAM)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in EVERY_PROGRAM.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, EVERY_PROGRAM)
 
 
 class TestAWriteAHostReadsIsKept(TestBase):

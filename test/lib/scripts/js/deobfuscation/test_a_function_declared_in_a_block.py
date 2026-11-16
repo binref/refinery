@@ -11,11 +11,7 @@ may be fed to this.
 from __future__ import annotations
 
 from test import TestBase
-from test.lib.scripts.js.ledger import (
-    before_and_after,
-    before_and_after_in_a_host,
-    each_program_still_prints,
-)
+from test.lib.scripts.js.ledger import Reading, each_program_still_prints
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.text import a_program
 
@@ -1199,57 +1195,25 @@ A_VARIABLE_ONLY_A_BLOCK_FUNCTION_DECLARES = {
 class TestNodePrintsTheSameAboutAFunctionDeclaredInABlock(TestBase):
 
     def test_a_name_is_called_only_once_it_holds_the_function(self):
-        rows = A_CALL_ORDERED_BY_THE_NAME_IT_READS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_ORDERED_BY_THE_NAME_IT_READS)
 
     def test_a_variable_of_the_name_holds_its_own_values_until_the_declaration_runs(self):
-        rows = A_VARIABLE_NAMED_LIKE_A_BLOCK_FUNCTION
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_VARIABLE_NAMED_LIKE_A_BLOCK_FUNCTION)
 
     def test_the_variable_receives_what_the_block_name_holds_when_the_declaration_runs(self):
-        rows = A_BLOCK_NAME_WRITTEN_BEFORE_THE_COPY
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_BLOCK_NAME_WRITTEN_BEFORE_THE_COPY)
 
     def test_both_names_reach_one_function_object(self):
-        rows = ONE_FUNCTION_THROUGH_TWO_NAMES
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, ONE_FUNCTION_THROUGH_TWO_NAMES)
 
     def test_moved_code_reads_the_binding_it_read_where_it_stood(self):
-        rows = CODE_MOVED_ACROSS_A_BLOCK_FUNCTION
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, CODE_MOVED_ACROSS_A_BLOCK_FUNCTION)
 
     def test_the_name_is_bound_where_the_language_binds_it(self):
-        rows = A_BLOCK_FUNCTION_IN_A_SHAPE_OF_ITS_OWN
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_BLOCK_FUNCTION_IN_A_SHAPE_OF_ITS_OWN)
 
     def test_the_variable_a_block_function_declares_shadows_the_outer_name(self):
-        rows = A_VARIABLE_ONLY_A_BLOCK_FUNCTION_DECLARES
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_VARIABLE_ONLY_A_BLOCK_FUNCTION_DECLARES)
 
     def test_a_script_reads_the_variable_through_the_global_object(self):
-        rows = A_TOP_LEVEL_BLOCK_NAME_READ_THROUGH_THE_GLOBAL_OBJECT
-        self.assertEqual(
-            {source: before_and_after_in_a_host(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_TOP_LEVEL_BLOCK_NAME_READ_THROUGH_THE_GLOBAL_OBJECT, Reading.SCRIPT.read)

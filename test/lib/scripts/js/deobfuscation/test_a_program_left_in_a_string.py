@@ -7,7 +7,9 @@ from test.lib.scripts.js.ledger import (
     FileProgram,
     Program,
     Reading,
+    each_program_still_prints_what_it_pins,
     each_reading_still_prints,
+    node_prints_what_each_program_pins,
     node_prints_what_each_row_pins,
     prints,
 )
@@ -312,9 +314,7 @@ A_FILE_SPELLING_EXPORT = a_program("""
 class TestAPayloadAtAStrictSiteStaysInItsStringInACommonJsFile(TestBase):
 
     def testnode_prints_what_each_row_pins(self):
-        for label, row in A_PAYLOAD_AT_A_STRICT_SITE.items():
-            with self.subTest(label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_PAYLOAD_AT_A_STRICT_SITE)
 
     def test_each_payload_stays_as_written(self):
         rows = A_PAYLOAD_AT_A_STRICT_SITE
@@ -327,9 +327,7 @@ class TestAPayloadAtAStrictSiteStaysInItsStringInACommonJsFile(TestBase):
         )
 
     def test_each_program_still_prints_what_it_prints(self):
-        for label, row in A_PAYLOAD_AT_A_STRICT_SITE.items():
-            with self.subTest(label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_PAYLOAD_AT_A_STRICT_SITE)
 
     def test_a_file_spelling_export_keeps_its_payload_as_written(self):
         self.assertEqual(
@@ -1318,11 +1316,7 @@ AN_INDIRECT_EVAL_OF_A_NAME_WHOSE_VALUE_GOES_ON: dict[str, Program] = {
 class TestAnIndirectEvalOfANameWhoseValueGoesOnStillPrintsWhatItPrints(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in AN_INDIRECT_EVAL_OF_A_NAME_WHOSE_VALUE_GOES_ON.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, AN_INDIRECT_EVAL_OF_A_NAME_WHOSE_VALUE_GOES_ON)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in AN_INDIRECT_EVAL_OF_A_NAME_WHOSE_VALUE_GOES_ON.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, AN_INDIRECT_EVAL_OF_A_NAME_WHOSE_VALUE_GOES_ON)

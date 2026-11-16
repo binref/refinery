@@ -7,8 +7,9 @@ from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import (
     Program,
     Reading,
-    before_and_after,
     each_program_still_prints,
+    each_program_still_prints_what_it_pins,
+    node_prints_what_each_program_pins,
     prints,
 )
 from test.lib.scripts.js.node.oracle import behavior, requires_node
@@ -1030,33 +1031,21 @@ A_REST_ARRAY_READ_THROUGH_A_CHAIN_OF_MEMBERS = {
 class TestAStackHangingOffAnObjectIsNotTheArgumentsOfACall(TestBase):
 
     def test_the_elements_the_object_holds_survive_the_unpacking(self):
-        rows = A_STACK_REACHED_THROUGH_A_QUALIFIED_NAME
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_STACK_REACHED_THROUGH_A_QUALIFIED_NAME)
 
 
 @requires_node
 class TestAKeyOfAStackHangingOffAnObjectStaysAKeyOfTheStack(TestBase):
 
     def test_each_program_still_prints_what_it_prints(self):
-        rows = A_QUALIFIED_STACK_KEY_THAT_NAMES_NO_PARAMETER
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_QUALIFIED_STACK_KEY_THAT_NAMES_NO_PARAMETER)
 
 
 @requires_node
 class TestARestArrayIsUnpackedOnlyFromItsOwnName(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in A_REST_ARRAY_READ_THROUGH_A_CHAIN_OF_MEMBERS.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_REST_ARRAY_READ_THROUGH_A_CHAIN_OF_MEMBERS)
 
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        for label, row in A_REST_ARRAY_READ_THROUGH_A_CHAIN_OF_MEMBERS.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_REST_ARRAY_READ_THROUGH_A_CHAIN_OF_MEMBERS)

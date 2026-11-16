@@ -134,108 +134,60 @@ A_SEARCH_FOR_UNDEFINED_IN_A_SLOT_GROWTH_PASSED_OVER = {
 class TestAnIndexTheReceiverDoesNotHoldIsTheChainsToAnswer(TestBase):
 
     def test_a_read_of_an_index_past_the_end_finds_what_the_chain_holds(self):
-        rows = A_READ_OF_AN_INDEX_THE_RECEIVER_DOES_NOT_HOLD
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_READ_OF_AN_INDEX_THE_RECEIVER_DOES_NOT_HOLD)
 
     def test_membership_of_an_index_past_the_end_finds_what_the_chain_holds(self):
-        rows = A_MEMBERSHIP_TEST_OVER_AN_INDEX_THE_ARRAY_DOES_NOT_HOLD
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_MEMBERSHIP_TEST_OVER_AN_INDEX_THE_ARRAY_DOES_NOT_HOLD)
 
 
 @requires_node
 class TestAnUnansweredMembershipTestIsNotAYes(TestBase):
 
     def test_a_key_nobody_installed_is_in_nothing(self):
-        rows = A_MEMBERSHIP_TEST_FOR_A_KEY_NOBODY_INSTALLED
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_MEMBERSHIP_TEST_FOR_A_KEY_NOBODY_INSTALLED)
 
     def test_a_key_nobody_installed_is_in_no_function_class_or_object(self):
-        rows = A_MEMBERSHIP_TEST_OVER_A_RECEIVER_WHOSE_CHAIN_THE_PROGRAM_WROTE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_MEMBERSHIP_TEST_OVER_A_RECEIVER_WHOSE_CHAIN_THE_PROGRAM_WROTE)
 
     def test_the_same_three_receivers_answer_the_same_way_with_no_prototype_written(self):
-        rows = THE_SAME_MEMBERSHIP_TESTS_OVER_A_CHAIN_NOBODY_WROTE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, THE_SAME_MEMBERSHIP_TESTS_OVER_A_CHAIN_NOBODY_WROTE)
 
     def test_the_key_the_program_put_on_the_chain_is_in_all_three_receivers(self):
-        rows = A_MEMBERSHIP_TEST_FOR_THE_KEY_THE_PROGRAM_PUT_ON_THE_CHAIN
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_MEMBERSHIP_TEST_FOR_THE_KEY_THE_PROGRAM_PUT_ON_THE_CHAIN)
 
 
 @requires_node
 class TestAnElisionWritesNoSlot(TestBase):
 
     def test_a_read_of_a_slot_an_elision_left_empty_finds_what_the_chain_holds(self):
-        rows = A_READ_OF_A_SLOT_AN_ELISION_LEFT_EMPTY
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_READ_OF_A_SLOT_AN_ELISION_LEFT_EMPTY)
 
     def test_a_slot_an_elision_left_empty_is_in_no_array(self):
-        rows = A_MEMBERSHIP_TEST_OVER_A_SLOT_AN_ELISION_LEFT_EMPTY
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_MEMBERSHIP_TEST_OVER_A_SLOT_AN_ELISION_LEFT_EMPTY)
 
 
 @requires_node
 class TestAWalkOfAnArrayVisitsOnlyThePositionsItHolds(TestBase):
 
     def test_a_position_no_element_was_written_in_is_visited_by_no_walk(self):
-        rows = A_FOR_IN_WALK_OVER_AN_ARRAY_HOLDING_A_HOLE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FOR_IN_WALK_OVER_AN_ARRAY_HOLDING_A_HOLE)
 
 
 @requires_node
 class TestGrowingAnArrayWritesNoElement(TestBase):
 
     def test_a_position_growth_passed_over_is_in_no_array(self):
-        rows = A_MEMBERSHIP_TEST_OVER_A_SLOT_GROWTH_PASSED_OVER
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_MEMBERSHIP_TEST_OVER_A_SLOT_GROWTH_PASSED_OVER)
 
     def test_a_search_finds_no_undefined_in_a_position_growth_passed_over(self):
-        rows = A_SEARCH_FOR_UNDEFINED_IN_A_SLOT_GROWTH_PASSED_OVER
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_SEARCH_FOR_UNDEFINED_IN_A_SLOT_GROWTH_PASSED_OVER)
 
 
 @requires_node
 class TestAKeyAnObjectLiteralLacksIsTheChainsToAnswer(TestBase):
 
     def test_a_read_of_a_key_the_literal_lacks_finds_what_the_chain_holds(self):
-        rows = A_READ_OF_A_KEY_AN_OBJECT_LITERAL_LACKS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_READ_OF_A_KEY_AN_OBJECT_LITERAL_LACKS)
 
 
 A_READ_OF_AN_ABSENT_KEY_BEHIND_AN_UNRESOLVABLE_EVAL = evaluated_in_a_body(
@@ -375,11 +327,7 @@ A_MEMBERSHIP_TEST_FOR_A_KEY_THE_PROGRAM_DELETED = {
 class TestAKeyTheProgramDeletedIsInNothing(TestBase):
 
     def test_a_key_the_program_deleted_is_in_nothing(self):
-        rows = A_MEMBERSHIP_TEST_FOR_A_KEY_THE_PROGRAM_DELETED
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_MEMBERSHIP_TEST_FOR_A_KEY_THE_PROGRAM_DELETED)
 
 
 A_NAMESPACE_KEY_THE_CHAIN_ANSWERS = {
@@ -403,11 +351,7 @@ A_NAMESPACE_KEY_WRITTEN_BEFORE_IT_IS_READ = 'Object.prototype.z = 9; var o = {};
 class TestANamespaceKeyTheChainAnswersIsNotAVariable(TestBase):
 
     def test_a_key_the_chain_answers_is_not_flattened(self):
-        rows = A_NAMESPACE_KEY_THE_CHAIN_ANSWERS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_NAMESPACE_KEY_THE_CHAIN_ANSWERS)
 
     def test_a_key_the_namespace_holds_still_prints_its_own_value(self):
         self.assertEqual(
@@ -466,11 +410,7 @@ A_MEMBERSHIP_TEST_THE_CHAIN_STILL_ANSWERS = {
 class TestATopLevelKeyTheProgramDeletedIsInNothing(TestBase):
 
     def test_a_key_the_program_deleted_is_in_nothing(self):
-        rows = A_TOP_LEVEL_MEMBERSHIP_TEST_FOR_A_KEY_THE_PROGRAM_DELETED
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_TOP_LEVEL_MEMBERSHIP_TEST_FOR_A_KEY_THE_PROGRAM_DELETED)
 
     def test_a_membership_test_the_chain_answers_is_still_folded(self):
         rows = A_MEMBERSHIP_TEST_THE_CHAIN_STILL_ANSWERS
@@ -528,11 +468,7 @@ A_FOR_IN_WALK_THE_CHAIN_STILL_ANSWERS = {
 class TestAForInWalkReachesTheNamesTheChainWasGiven(TestBase):
 
     def test_a_name_written_onto_the_chain_is_walked(self):
-        rows = A_FOR_IN_WALK_REACHING_A_NAME_THE_CHAIN_WAS_GIVEN
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FOR_IN_WALK_REACHING_A_NAME_THE_CHAIN_WAS_GIVEN)
 
     def test_a_walk_the_chain_answers_is_still_folded(self):
         rows = A_FOR_IN_WALK_THE_CHAIN_STILL_ANSWERS
@@ -569,15 +505,7 @@ A_PROTOTYPE_SPELLING_THAT_NAMES_A_DIFFERENT_OBJECT = {
 class TestAPrototypeWrittenWithoutNamingItsOwnerIsStillWritten(TestBase):
 
     def test_a_prototype_written_through_a_literal_answers_the_read(self):
-        rows = A_PROTOTYPE_WRITTEN_WITHOUT_NAMING_ITS_OWNER
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_PROTOTYPE_WRITTEN_WITHOUT_NAMING_ITS_OWNER)
 
     def test_a_spelling_that_names_a_different_object_is_read_as_that_object(self):
-        rows = A_PROTOTYPE_SPELLING_THAT_NAMES_A_DIFFERENT_OBJECT
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_PROTOTYPE_SPELLING_THAT_NAMES_A_DIFFERENT_OBJECT)

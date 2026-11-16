@@ -11,7 +11,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase
-from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.ledger import each_program_still_prints
 from test.lib.scripts.js.node.oracle import requires_node
 
 
@@ -32,8 +32,4 @@ A_GLOBAL_THIS_LANDING_UNDER_A_BINDING_OF_ITS_NAME = {
 class TestNodePrintsTheSameAboutAGlobalThisLandingUnderABindingOfItsName(TestBase):
 
     def test_the_call_keeps_what_it_read(self):
-        rows = A_GLOBAL_THIS_LANDING_UNDER_A_BINDING_OF_ITS_NAME
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_GLOBAL_THIS_LANDING_UNDER_A_BINDING_OF_ITS_NAME)

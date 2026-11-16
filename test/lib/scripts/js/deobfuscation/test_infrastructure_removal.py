@@ -8,7 +8,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.ledger import each_program_still_prints
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 
@@ -141,22 +141,10 @@ class TestADecoderIsKeptWhileACallToItSurvives(TestBase):
 class TestTheProgramPrintsWhatItPrintedBeforeTheDecoderWasRemoved(TestBase):
 
     def test_a_program_with_a_call_the_pass_cannot_answer(self):
-        rows = A_CALL_LEFT_NAMING_A_DECODER_THAT_WAS_REMOVED
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_LEFT_NAMING_A_DECODER_THAT_WAS_REMOVED)
 
     def test_a_program_naming_the_decoder_from_a_dynamic_scope(self):
-        rows = A_CALL_A_DYNAMIC_SCOPE_RESOLVES_STILL_NAMES_THE_DECODER
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_A_DYNAMIC_SCOPE_RESOLVES_STILL_NAMES_THE_DECODER)
 
     def test_a_program_whose_calls_the_pass_answers_all_of(self):
-        rows = A_DECODER_REMOVED_WITH_NOTHING_LEFT_CALLING_IT
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_DECODER_REMOVED_WITH_NOTHING_LEFT_CALLING_IT)

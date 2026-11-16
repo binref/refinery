@@ -10,7 +10,7 @@ from typing import Iterable
 
 from test import TestBase, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.ledger import Reading, each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, module_graph_behavior, requires_node
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import deobfuscate_source, folded
@@ -377,11 +377,7 @@ class TestTheShorthandProtoIsADifferentProgramFromTheWrittenOutOne(TestBase):
 
     @requires_node
     def test_every_spelling_of_a_proto_key_still_prints_what_it_printed(self):
-        rows = THE_SPELLINGS_OF_A_PROTO_KEY
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, THE_SPELLINGS_OF_A_PROTO_KEY)
 
     def test_a_proto_shorthand_is_left_standing_or_written_out_under_a_computed_key(self):
         written_out = A_PROTO_SHORTHAND_WRITTEN_OUT_UNDER_A_COMPUTED_KEY
@@ -676,11 +672,7 @@ class TestAShorthandKeepsTheDeclarationItReads(TestBase):
 
     @requires_node
     def test_a_program_read_only_by_a_shorthand_still_prints_what_it_printed(self):
-        rows = A_SHORTHAND_IS_THE_ONLY_READ_OF_ITS_BINDING
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_SHORTHAND_IS_THE_ONLY_READ_OF_ITS_BINDING)
 
 
 def _a_module_reporting_it_loaded(module: str) -> str:
@@ -829,11 +821,7 @@ class TestAnExportListReadsTheBindingItNames(TestBase):
 
     @requires_node
     def test_each_module_still_prints_what_it_printed(self):
-        rows = A_MODULE_THAT_EXPORTS_A_BINDING_IT_DECLARES
-        self.assertEqual(
-            {source: before_and_after(source, module=True) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_MODULE_THAT_EXPORTS_A_BINDING_IT_DECLARES, Reading.ES_MODULE.read)
 
     @requires_node
     def test_each_expected_module_runs_the_way_the_module_it_replaces_does(self):
@@ -1030,11 +1018,7 @@ class TestAnExportDeclarationKeepsTheBindingItExports(TestBase):
 
     @requires_node
     def test_each_module_still_prints_what_it_printed(self):
-        rows = A_MODULE_THAT_EXPORTS_THROUGH_ITS_DECLARATION
-        self.assertEqual(
-            {source: before_and_after(source, module=True) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_MODULE_THAT_EXPORTS_THROUGH_ITS_DECLARATION, Reading.ES_MODULE.read)
 
     @requires_node
     def test_each_expected_module_runs_the_way_the_module_it_replaces_does(self):

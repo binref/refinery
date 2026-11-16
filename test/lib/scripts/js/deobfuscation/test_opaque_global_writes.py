@@ -7,11 +7,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, backlog
-from test.lib.scripts.js.ledger import (
-    before_and_after_in_a_host,
-    deobfuscated_host_behavior,
-    prints,
-)
+from test.lib.scripts.js.ledger import Reading, before_and_after, prints
 from test.lib.scripts.js.node.oracle import host_behavior, requires_node
 from test.lib.scripts.js.run import folded
 from test.lib.scripts.js.text import a_program
@@ -138,7 +134,7 @@ class TestAGlobalWrittenUnderARuntimeKeyStillBinds(TestBase):
     def test_every_program_behaves_the_way_the_host_does(self):
         for label, source in _A_GLOBAL_WRITTEN_UNDER_A_RUNTIME_KEY.items():
             with self.subTest(label):
-                before, after = before_and_after_in_a_host(source)
+                before, after = before_and_after(source, Reading.SCRIPT)
                 self.assertEqual(after, before)
 
     def test_a_host_throws_where_a_write_replaced_a_decoder_a_function_declaration_binds(self):
@@ -148,7 +144,7 @@ class TestAGlobalWrittenUnderARuntimeKeyStillBinds(TestBase):
     @backlog
     def test_a_decoder_a_function_declaration_binds_is_not_folded_across_a_write_replacing_it(self):
         source = _A_DECODER_A_FUNCTION_DECLARATION_BINDS_REPLACED_BY_THE_WRITE
-        self.assertEqual(deobfuscated_host_behavior(source), ('', 'TypeError'))
+        self.assertEqual(Reading.SCRIPT.deobfuscated(source), ('', 'TypeError'))
 
 _A_READ_THE_WRITE_HAS_NOT_REACHED = {
     'a read before the write': (
@@ -228,11 +224,11 @@ class TestAReadTheWriteHasReachedStaysStanding(TestBase):
 
     def test_each_program_still_prints_and_throws_what_the_host_does(self):
         self.assertEqual(
-            before_and_after_in_a_host(_A_READ_BEFORE_THE_WRITE),
+            before_and_after(_A_READ_BEFORE_THE_WRITE, Reading.SCRIPT),
             (prints('c'), prints('c')),
         )
         self.assertEqual(
-            before_and_after_in_a_host(_A_READ_THE_WRITE_HAS_REACHED),
+            before_and_after(_A_READ_THE_WRITE_HAS_REACHED, Reading.SCRIPT),
             (('', 'TypeError'), ('', 'TypeError')),
         )
 

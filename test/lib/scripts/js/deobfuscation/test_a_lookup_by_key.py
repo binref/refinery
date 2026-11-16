@@ -7,7 +7,13 @@ import inspect
 
 from test import TestBase
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.ledger import (
+    Program,
+    Reading,
+    each_program_still_prints_what_it_pins,
+    node_prints_what_each_program_pins,
+    prints,
+)
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.text import a_program
 
@@ -149,14 +155,10 @@ LOOKUPS_BY_KEY: dict[str, Program] = {
 class TestALookupByKeyBehavesAsItDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in LOOKUPS_BY_KEY.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, LOOKUPS_BY_KEY)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in LOOKUPS_BY_KEY.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, LOOKUPS_BY_KEY)
 
 
 class TestALookupByKeyIsFoldedWhereTheStatementsAfterItResolve(TestJsDeobfuscator):

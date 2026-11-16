@@ -1742,11 +1742,7 @@ A_MATCH_REPLACED_BY_WHAT_A_FUNCTION_RETURNS = {
 class TestAReplacementFunctionIsCalledRatherThanConverted(TestJsDeobfuscator):
 
     def test_each_program_prints_what_the_function_returns(self):
-        rows = A_MATCH_REPLACED_BY_WHAT_A_FUNCTION_RETURNS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_MATCH_REPLACED_BY_WHAT_A_FUNCTION_RETURNS)
 
 
 def _deobfuscated_by_either_model(source: str) -> dict[bool, str]:

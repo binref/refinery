@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from test import TestBase
-from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.ledger import each_program_still_prints
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.text import a_program
 
@@ -296,29 +296,13 @@ A_VALUE_STORED_IN_A_DEFAULT_OF_A_LOOP_TARGET = {
 class TestNodePrintsTheSameAboutAValueStoredOnSomeRuns(TestBase):
 
     def test_a_function_reading_the_value_still_prints_the_same(self):
-        rows = A_VALUE_STORED_ON_SOME_RUNS_READ_BY_A_FUNCTION
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_VALUE_STORED_ON_SOME_RUNS_READ_BY_A_FUNCTION)
 
     def test_a_test_of_the_value_still_prints_the_same(self):
-        rows = A_VALUE_STORED_ON_SOME_RUNS_DECIDING_A_TEST
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_VALUE_STORED_ON_SOME_RUNS_DECIDING_A_TEST)
 
     def test_a_value_stored_in_a_default_still_prints_the_same(self):
-        rows = A_VALUE_STORED_IN_A_DEFAULT
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_VALUE_STORED_IN_A_DEFAULT)
 
     def test_a_value_stored_in_a_default_of_a_loop_target_still_prints_the_same(self):
-        rows = A_VALUE_STORED_IN_A_DEFAULT_OF_A_LOOP_TARGET
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_VALUE_STORED_IN_A_DEFAULT_OF_A_LOOP_TARGET)

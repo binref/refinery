@@ -15,8 +15,8 @@ from collections.abc import Iterable
 
 from test import TestBase
 from test.lib.scripts.js.ledger import (
+    Reading,
     before_and_after,
-    deobfuscated_behavior,
     each_program_still_prints,
     returned_from_a_body,
 )
@@ -389,10 +389,7 @@ class TestABindingWrittenWithAnEscapeIsTheNameThatEscapeDenotes(TestBase):
     def test_a_binding_and_a_read_spelled_differently_are_one_name(self):
         rows = A_BINDING_AND_A_READ_SPELLED_DIFFERENTLY
         self.assertEqual(_unspelled(rows), [])
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
 
 @requires_node
@@ -401,10 +398,7 @@ class TestAPropertyNameWrittenWithAnEscapeIsTheNameThatEscapeDenotes(TestBase):
     def test_a_key_and_a_read_spelled_differently_are_one_name(self):
         rows = A_PROPERTY_NAME_SPELLED_WITH_AN_ESCAPE
         self.assertEqual(_unspelled(rows), [])
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
 
 @requires_node
@@ -413,10 +407,7 @@ class TestAClassMemberNameWrittenWithAnEscapeIsTheNameThatEscapeDenotes(TestBase
     def test_a_class_member_and_its_use_spelled_differently_are_one_name(self):
         rows = A_CLASS_MEMBER_NAME_SPELLED_WITH_AN_ESCAPE
         self.assertEqual(_unspelled(rows), [])
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
 
 @requires_node
@@ -425,10 +416,7 @@ class TestALabelWrittenWithAnEscapeIsTheNameThatEscapeDenotes(TestBase):
     def test_a_label_and_the_jump_to_it_spelled_differently_are_one_label(self):
         rows = A_LABEL_SPELLED_WITH_AN_ESCAPE
         self.assertEqual(_unspelled(rows), [])
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
 
 @requires_node
@@ -437,17 +425,10 @@ class TestAnEscapedSpellingOfEvalIsStillADirectEval(TestBase):
     def test_an_escaped_eval_sees_the_locals_of_its_caller(self):
         rows = AN_ESCAPED_EVAL_RUNNING_IN_ITS_CALLERS_SCOPE
         self.assertEqual(_unspelled(rows), [])
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
     def test_an_eval_reached_indirectly_sees_no_local_however_it_is_spelled(self):
-        rows = AN_EVAL_REACHED_INDIRECTLY_SEEING_NO_LOCAL
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, AN_EVAL_REACHED_INDIRECTLY_SEEING_NO_LOCAL)
 
 
 @requires_node
@@ -456,18 +437,12 @@ class TestAnEscapedSpellingOfAnIntrinsicIsThatIntrinsic(TestBase):
     def test_an_intrinsic_named_with_an_escape_behaves_as_that_intrinsic(self):
         rows = AN_INTRINSIC_NAMED_WITH_AN_ESCAPE
         self.assertEqual(_unspelled(rows), [])
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
     def test_an_escaped_name_a_local_shadows_reads_the_local(self):
         rows = AN_INTRINSIC_NAME_A_LOCAL_SHADOWS
         self.assertEqual(_unspelled(rows), [])
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
 
 @requires_node
@@ -478,10 +453,7 @@ class TestAKeyReadsBackAsTheCodeUnitsItIsSpelledIn(TestBase):
             _reading_back_the_units_of(key): '2 55349 56421\n'
             for key in AN_ASTRAL_KEY_SPELLED_THREE_WAYS
         }
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
 
 class TestTheThreeSpellingsOfAnAstralKeyFoldToOneText(TestBase):
@@ -497,19 +469,12 @@ class TestTheThreeSpellingsOfAnAstralKeyFoldToOneText(TestBase):
 class TestAnAstralCharacterIsANameOnlyWhereItIsWrittenWhole(TestBase):
 
     def test_a_program_naming_with_an_astral_character_still_prints_what_it_printed(self):
-        rows = A_NAME_WRITTEN_WITH_AN_ASTRAL_CHARACTER
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_NAME_WRITTEN_WITH_AN_ASTRAL_CHARACTER)
 
     def test_a_name_written_with_the_braced_escape_is_the_same_name(self):
         rows = A_NAME_WRITTEN_WITH_THE_BRACED_ESCAPE
         self.assertEqual(_unspelled(rows), [])
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
     def test_two_surrogate_halves_written_separately_name_nothing(self):
         rows = THE_TWO_HALVES_OF_AN_ASTRAL_CHARACTER_WRITTEN_SEPARATELY
@@ -555,10 +520,7 @@ class TestANameSpellingATerminalWordKeepsTheSpellingThatRuns(TestBase):
     def test_a_name_whose_characters_spell_a_terminal_word_still_runs(self):
         rows = A_NAME_WHOSE_CHARACTERS_SPELL_A_TERMINAL_WORD
         self.assertEqual(_unspelled(rows), [])
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
     def test_the_same_name_read_at_the_head_of_a_statement_is_no_program(self):
         """
@@ -583,7 +545,7 @@ class TestAParameterNamedEvalOrArgumentsKeepsTheSpellingThatRuns(TestBase):
         rows = A_PARAMETER_NAMED_EVAL_OR_ARGUMENTS_WITH_AN_ESCAPE
         self.assertEqual(_unspelled(rows), [])
         self.assertEqual(
-            {source: deobfuscated_behavior(source) for source in rows},
+            {source: Reading.MODULE.deobfuscated(source) for source in rows},
             {source: behavior(source) for source in rows},
         )
 
@@ -611,26 +573,15 @@ class TestAnEscapeIsSpentWhereThePlainSpellingIsTheSameProgram(TestBase):
 class TestAProgramWithNothingToRespellIsLeftAlone(TestBase):
 
     def test_an_equivalent_program_with_no_escape_prints_the_same(self):
-        rows = A_PROGRAM_WITH_NO_ESCAPE_ANYWHERE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_PROGRAM_WITH_NO_ESCAPE_ANYWHERE)
 
     def test_a_prologue_string_spelled_with_an_escape_is_a_string_and_not_a_directive(self):
         rows = A_STRING_SPELLED_WITH_AN_ESCAPE
         self.assertEqual(_unspelled(rows), [])
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
     def test_the_same_prologue_string_written_out_is_a_directive(self):
-        rows = A_PROLOGUE_STRING_WRITTEN_OUT
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_PROLOGUE_STRING_WRITTEN_OUT)
 
 
 class TestAProgramTheToolOnlyMovesComesBackAsItWent(TestBase):

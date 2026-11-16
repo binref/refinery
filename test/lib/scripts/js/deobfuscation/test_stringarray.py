@@ -5,7 +5,7 @@ import re
 
 from test import TestBase, opportunity, wontfix
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.ledger import each_program_still_prints
 from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.js.text import a_program
 
@@ -589,10 +589,7 @@ class TestStringArrayShapesNoObfuscationEmits(TestBase):
                 """
             ): 'TypeError\n',
         }
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
     @wontfix('the obfuscation passes a decoder only literals: the index and, for RC4, the key')
     def test_a_decoder_call_passing_an_argument_with_an_effect(self):
@@ -604,10 +601,7 @@ class TestStringArrayShapesNoObfuscationEmits(TestBase):
                 """
             ): 'world 1\n',
         }
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
     @wontfix('the decoder is named by the obfuscation, so no evaluated string assigns to its name')
     def test_a_decoder_rebound_by_an_unreadable_eval(self):
@@ -624,7 +618,4 @@ class TestStringArrayShapesNoObfuscationEmits(TestBase):
                 """
             ): 'evil\n',
         }
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)

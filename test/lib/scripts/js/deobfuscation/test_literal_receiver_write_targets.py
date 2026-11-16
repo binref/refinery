@@ -1,20 +1,11 @@
 from __future__ import annotations
 
-from test import TestBase
-from test.lib.scripts.js.node.oracle import behavior, requires_node
-from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.ledger import NodeDecides
+from test.lib.scripts.js.node.oracle import requires_node
 
 
 @requires_node
-class TestLiteralReceiverWriteTargets(TestBase):
-
-    def _preserves(self, source: str):
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
+class TestLiteralReceiverWriteTargets(NodeDecides):
 
     def test_assignment_targets_preserve_behavior(self):
         for source in [
@@ -26,7 +17,7 @@ class TestLiteralReceiverWriteTargets(TestBase):
             'console.log([1, 2, 3].length += 2);',
         ]:
             with self.subTest(source=source):
-                self._preserves(source)
+                self._check(source)
 
     def test_increment_and_decrement_targets_preserve_behavior(self):
         for source in [
@@ -37,7 +28,7 @@ class TestLiteralReceiverWriteTargets(TestBase):
             'console.log(--"abc"[2]);',
         ]:
             with self.subTest(source=source):
-                self._preserves(source)
+                self._check(source)
 
     def test_delete_targets_preserve_behavior(self):
         for source in [
@@ -46,4 +37,4 @@ class TestLiteralReceiverWriteTargets(TestBase):
             'console.log(delete [1, 2, 3].length);',
         ]:
             with self.subTest(source=source):
-                self._preserves(source)
+                self._check(source)

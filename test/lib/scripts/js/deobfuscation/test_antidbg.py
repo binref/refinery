@@ -4,7 +4,12 @@ import inspect
 
 from test import TestBase, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.ledger import (
+    Program,
+    Reading,
+    each_program_still_prints_what_it_pins,
+    prints,
+)
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.text import a_program
 
@@ -345,9 +350,7 @@ A_BENIGN_RUN_ONCE_WRAPPER = {
 class TestABenignRunOnceWrapperKeepsRunning(TestBase):
 
     def test_every_program_behaves_the_way_the_host_does(self):
-        for label, row in A_BENIGN_RUN_ONCE_WRAPPER.items():
-            with self.subTest(label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_BENIGN_RUN_ONCE_WRAPPER)
 
 
 #: Programs spelling the ReDoS-marked guard, mapped to what an engine prints for them. Each payload
@@ -403,6 +406,4 @@ A_REDOS_GUARD_EMISSION = {
 class TestARedosGuardRemovalLeavesARunningProgram(TestBase):
 
     def test_every_program_behaves_the_way_the_engine_does(self):
-        for label, row in A_REDOS_GUARD_EMISSION.items():
-            with self.subTest(label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_REDOS_GUARD_EMISSION)

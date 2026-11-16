@@ -10,6 +10,7 @@ import unittest
 from enum import Enum, auto
 from typing import Any, Callable, Mapping, NamedTuple
 
+from test import TestBase
 from test.lib.scripts.js.node.oracle import Behavior, behavior, host_behavior, window_behavior
 from test.lib.scripts.js.run import deobfuscate_source, folded
 from test.lib.scripts.js.text import NL, a_program
@@ -50,59 +51,6 @@ def an_accessor_at(prototype: str, key: str) -> str:
     )
 
 
-def before_and_after(
-    source: str,
-    *,
-    module: bool = False,
-    execution: ExecutionModel = ExecutionModel.module,
-    environment: HostEnvironment = HostEnvironment.universal,
-) -> tuple[Behavior, Behavior]:
-    """
-    What Node makes of *source* and of its deobfuscation, each run as a CommonJS file, or as an ES
-    module where *module* is set.
-    """
-    return (
-        behavior(source, module=module),
-        deobfuscated_behavior(source, module=module, execution=execution, environment=environment),
-    )
-
-
-def deobfuscated_behavior(
-    source: str,
-    *,
-    module: bool = False,
-    execution: ExecutionModel = ExecutionModel.module,
-    environment: HostEnvironment = HostEnvironment.universal,
-) -> Behavior:
-    return behavior(deobfuscate_source(source, execution=execution, environment=environment), module=module)
-
-
-def before_and_after_in_a_host(
-    source: str,
-    environment: HostEnvironment = HostEnvironment.universal,
-) -> tuple[Behavior, Behavior]:
-    """
-    What Node makes of *source* and of its deobfuscation, each run as a classic global script.
-    """
-    return (host_behavior(source), deobfuscated_host_behavior(source, environment))
-
-
-def deobfuscated_host_behavior(
-    source: str,
-    environment: HostEnvironment = HostEnvironment.universal,
-) -> Behavior:
-    return host_behavior(folded(source, environment=environment))
-
-
-def each_program_still_prints(
-    programs: dict[str, str],
-) -> dict[str, tuple[Behavior, Behavior]]:
-    return {
-        source: ((prints, None), (prints, None))
-        for source, prints in programs.items()
-    }
-
-
 class Reading(Enum):
     """
     How an engine runs a program and what its deobfuscation is told about it. `MODULE` runs it as a
@@ -136,12 +84,81 @@ class Reading(Enum):
         environment: HostEnvironment = HostEnvironment.universal,
     ) -> Behavior:
         if self is Reading.SCRIPT:
-            return deobfuscated_host_behavior(source, environment)
+            return host_behavior(folded(source, environment=environment))
         if self is Reading.WINDOW:
             return window_behavior(folded(source, environment=environment))
         if self is Reading.COMMONJS:
-            return deobfuscated_behavior(source, execution=ExecutionModel.commonjs, environment=environment)
-        return deobfuscated_behavior(source, module=self is Reading.ES_MODULE, environment=environment)
+            return behavior(deobfuscate_source(source, execution=ExecutionModel.commonjs, environment=environment))
+        deobfuscated = deobfuscate_source(source, execution=ExecutionModel.module, environment=environment)
+        return behavior(deobfuscated, module=self is Reading.ES_MODULE)
+
+
+def before_and_after(
+    source: str,
+    reading: Reading = Reading.MODULE,
+    environment: HostEnvironment = HostEnvironment.universal,
+) -> tuple[Behavior, Behavior]:
+    """
+    What Node makes of *source* and of its deobfuscation, each run as *reading* says.
+    """
+    return reading.read(source, environment)
+
+
+def each_program_still_prints(
+    test: unittest.TestCase,
+    rows: Mapping[str, str],
+    read: Callable[[str], tuple[Behavior, Behavior]] = Reading.MODULE.read,
+):
+    """
+    Assert that each program of *rows* and its deobfuscation both print what the row holds, where
+    *read* gives what Node makes of a program and of its deobfuscation.
+    """
+    test.assertEqual(
+        {source: read(source) for source in rows},
+        {source: ((prints, None), (prints, None)) for source, prints in rows.items()},
+    )
+
+
+class NodeDecides(TestBase):
+    """
+    A test whose programs Node runs as CommonJS files, before and after one call of the
+    deobfuscation, which is told that a program is a classic script unless the options of a check
+    say otherwise.
+    """
+
+    def _check(self, source: str, **options: Any) -> str:
+        deobfuscated = deobfuscate_source(source, **options)
+        self.assertEqual(
+            behavior(source),
+            behavior(deobfuscated),
+            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
+        )
+        return deobfuscated
+
+    def _check_against_a_misfold(self, source: str, misfolded: str):
+        self.assertNotEqual(
+            behavior(source),
+            behavior(misfolded),
+            'the program does not discriminate: it behaves as its misfolded form does',
+        )
+        self._check(source)
+
+    def _prints(self, source: str, output: str):
+        self.assertEqual(behavior(source), (output, None))
+        deobfuscated = deobfuscate_source(source)
+        self.assertEqual(
+            behavior(deobfuscated),
+            (output, None),
+            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
+        )
+
+    def _check_host(self, source: str, *, calls: tuple[str, ...], entrypoints: tuple[str, ...] = ()):
+        deobfuscated = deobfuscate_source(source, entrypoints=entrypoints)
+        self.assertEqual(
+            host_behavior(source, calls=calls),
+            host_behavior(deobfuscated, calls=calls),
+            F'deobfuscation changed what a host observes; result was:\n{deobfuscated}',
+        )
 
 
 class Unpinned(Enum):
@@ -224,6 +241,12 @@ def node_prints_what_each_program_pins(test: unittest.TestCase, rows: Mapping[st
             continue
         with test.subTest(label=label):
             test.assertEqual(row.behaves(), row.prints)
+
+
+def each_program_still_prints_what_it_pins(test: unittest.TestCase, rows: Mapping[str, Program]):
+    for label, row in rows.items():
+        with test.subTest(label=label):
+            test.assertEqual(row.read(), row.required())
 
 
 def each_reading_still_prints(

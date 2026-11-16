@@ -7,7 +7,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase
-from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.ledger import each_program_still_prints
 from test.lib.scripts.js.node.oracle import requires_node
 
 
@@ -44,8 +44,4 @@ A_STORE_WHOSE_STATEMENT_THREW = {
 class TestNodePrintsTheSameAboutAStoreWhoseStatementThrew(TestBase):
 
     def test_a_read_after_the_handler_sees_the_value_from_before_the_store(self):
-        rows = A_STORE_WHOSE_STATEMENT_THREW
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_STORE_WHOSE_STATEMENT_THREW)

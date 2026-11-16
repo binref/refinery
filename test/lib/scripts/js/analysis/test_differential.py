@@ -5,6 +5,7 @@ import json
 import unicodedata
 
 from test import TestBase, backlog, opportunity
+from test.lib.scripts.js.ledger import NodeDecides
 from test.lib.scripts.js.node.oracle import STRING_TIMERS, behavior, host_behavior, requires_node
 from test.lib.scripts.js.run import DeobfuscationFailed, deobfuscate_source, deobfuscate_within
 from test.lib.scripts.js.text import a_program
@@ -21,16 +22,7 @@ from refinery.lib.scripts.js.token import JsTokenKind
 
 
 @requires_node
-class TestDeobfuscationDifferential(TestBase):
-
-    def _check(self, source: str) -> str:
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
-        return deobfuscated
+class TestDeobfuscationDifferential(NodeDecides):
 
     def test_closure_counter(self):
         self._check(
@@ -610,15 +602,7 @@ class TestDeobfuscationDifferential(TestBase):
 
 
 @requires_node
-class TestDeobfuscationWithScope(TestBase):
-
-    def _check(self, source: str):
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
+class TestDeobfuscationWithScope(NodeDecides):
 
     def test_with_scoped_getter_read_in_sequence_not_dropped(self):
         self._check(
@@ -843,36 +827,20 @@ class TestGuaranteedGlobalNamesInWithScope(TestBase):
 
 
 @requires_node
-class TestDeobfuscationModuleScope(TestBase):
-
-    def _check(self, source: str):
-        deobfuscated = deobfuscate_source(source, execution=ExecutionModel.module)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
+class TestDeobfuscationModuleScope(NodeDecides):
 
     def test_indirect_eval_global_declaration_preserved_in_module_scope(self):
         self._check(
             'var SINK = [];'
             ' (0, eval)("var g = 7;");'
             ' SINK.push(globalThis.g);'
-            " console.log(SINK.join('|'));"
+            " console.log(SINK.join('|'));",
+            execution=ExecutionModel.module,
         )
 
 
 @requires_node
-class TestDeobfuscationExpressionRegressions(TestBase):
-
-    def _check(self, source: str, environment: HostEnvironment = HostEnvironment.universal) -> str:
-        deobfuscated = deobfuscate_source(source, environment=environment)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
-        return deobfuscated
+class TestDeobfuscationExpressionRegressions(NodeDecides):
 
     def test_method_value_read_is_not_invoked(self):
         self._check("console.log(typeof 'abc'.charAt, typeof 'abc'.toUpperCase, typeof 'abc'.split);")
@@ -1002,7 +970,7 @@ class TestDeobfuscationExpressionRegressions(TestBase):
     def test_buffer_decoded_to_string_folds_where_the_host_is_node(self):
         deobfuscated = self._check(
             R"console.log((function(){ return Buffer.from('QUJD', 'base64').toString('utf8'); })());",
-            HostEnvironment.node,
+            environment=HostEnvironment.node,
         )
         self.assertEqual(deobfuscated, "console.log('ABC');")
 
@@ -1018,15 +986,7 @@ class TestDeobfuscationExpressionRegressions(TestBase):
 
 
 @requires_node
-class TestDeobfuscationReflectionScope(TestBase):
-
-    def _check(self, source: str):
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
+class TestDeobfuscationReflectionScope(NodeDecides):
 
     def test_indirect_eval_lexical_declaration_is_transient(self):
         self._check(
@@ -1071,15 +1031,7 @@ class TestDeobfuscationReflectionScope(TestBase):
 
 
 @requires_node
-class TestDeobfuscationInlinerScope(TestBase):
-
-    def _check(self, source: str):
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
+class TestDeobfuscationInlinerScope(NodeDecides):
 
     def test_substitution_does_not_recapture_an_outer_binding_shadowed_at_the_call_site(self):
         self._check(
@@ -1096,15 +1048,7 @@ class TestDeobfuscationInlinerScope(TestBase):
 
 
 @requires_node
-class TestDeobfuscationDirectEvalScope(TestBase):
-
-    def _check(self, source: str):
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
+class TestDeobfuscationDirectEvalScope(NodeDecides):
 
     def test_direct_eval_lexical_declaration_is_transient(self):
         self._check(
@@ -1124,16 +1068,7 @@ class TestDeobfuscationDirectEvalScope(TestBase):
 
 
 @requires_node
-class TestModelBlindFoldRegressions(TestBase):
-
-    def _check(self, source: str) -> str:
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
-        return deobfuscated
+class TestModelBlindFoldRegressions(NodeDecides):
 
     def test_shadowed_string_from_char_code_is_not_the_builtin(self):
         self._check(
@@ -1217,23 +1152,10 @@ class TestModelBlindFoldRegressions(TestBase):
 
 
 @requires_node
-class TestBuiltinNameBoundByAnEnclosingParameter(TestBase):
-
-    def _shadowed(self, source: str, misfolded: str):
-        self.assertNotEqual(
-            behavior(source),
-            behavior(misfolded),
-            'the program does not discriminate: the replacement answers as the built-in does',
-        )
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
+class TestBuiltinNameBoundByAnEnclosingParameter(NodeDecides):
 
     def test_a_top_level_binding_shadows_a_called_builtin(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 var parseInt = function (text) { return 'r' + text; };
                 function inner() {
@@ -1251,7 +1173,7 @@ class TestBuiltinNameBoundByAnEnclosingParameter(TestBase):
         )
 
     def test_a_parameter_of_the_reading_function_shadows_a_called_builtin(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function outer(parseInt) {
                   return parseInt('10');
@@ -1267,7 +1189,7 @@ class TestBuiltinNameBoundByAnEnclosingParameter(TestBase):
         )
 
     def test_a_parameter_of_an_enclosing_function_shadows_a_called_builtin(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function outer(parseInt) {
                   function inner() {
@@ -1289,7 +1211,7 @@ class TestBuiltinNameBoundByAnEnclosingParameter(TestBase):
         )
 
     def test_a_parameter_of_an_enclosing_function_shadows_a_called_builtin_constructor(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function outer(String) {
                   function inner() {
@@ -1311,7 +1233,7 @@ class TestBuiltinNameBoundByAnEnclosingParameter(TestBase):
         )
 
     def test_both_reads_of_an_enclosing_parameter_denote_it(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function outer(parseInt) {
                   function inner() {
@@ -1331,23 +1253,10 @@ class TestBuiltinNameBoundByAnEnclosingParameter(TestBase):
 
 
 @requires_node
-class TestBuiltinNameBoundByACatchClause(TestBase):
-
-    def _shadowed(self, source: str, misfolded: str):
-        self.assertNotEqual(
-            behavior(source),
-            behavior(misfolded),
-            'the program does not discriminate: the replacement answers as the built-in does',
-        )
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
+class TestBuiltinNameBoundByACatchClause(NodeDecides):
 
     def test_a_var_in_the_catch_block_shadows_a_called_builtin(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function outer() {
                   try {
@@ -1373,7 +1282,7 @@ class TestBuiltinNameBoundByACatchClause(TestBase):
         )
 
     def test_a_catch_binding_shadows_a_called_builtin_read_in_its_own_block(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function outer() {
                   try {
@@ -1397,7 +1306,7 @@ class TestBuiltinNameBoundByACatchClause(TestBase):
         )
 
     def test_a_catch_binding_shadows_a_called_builtin_read_in_a_nested_function(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function outer() {
                   try {
@@ -1423,7 +1332,7 @@ class TestBuiltinNameBoundByACatchClause(TestBase):
         )
 
     def test_a_destructured_catch_binding_shadows_a_called_builtin(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function outer() {
                   try {
@@ -1448,15 +1357,7 @@ class TestBuiltinNameBoundByACatchClause(TestBase):
 
 
 @requires_node
-class TestMemberCalleeChainFolds(TestBase):
-
-    def _check(self, source: str):
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
+class TestMemberCalleeChainFolds(NodeDecides):
 
     def _folds_to(self, source: str, expected: str):
         deobfuscated = deobfuscate_source(source)
@@ -1541,16 +1442,7 @@ class TestMemberCalleeChainFolds(TestBase):
 
 
 @requires_node
-class TestMemberBaseSafety(TestBase):
-
-    def _check(self, source: str) -> str:
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
-        return deobfuscated
+class TestMemberBaseSafety(NodeDecides):
 
     def test_getter_on_object_literal_base_still_runs(self):
         self._check(
@@ -1667,16 +1559,7 @@ class TestMemberBaseSafety(TestBase):
 
 
 @requires_node
-class TestPrototypeChainTrust(TestBase):
-
-    def _check(self, source: str) -> str:
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
-        return deobfuscated
+class TestPrototypeChainTrust(NodeDecides):
 
     def _getter(self, owner: str) -> str:
         return (
@@ -1806,16 +1689,7 @@ class TestPrototypeChainTrust(TestBase):
 
 
 @requires_node
-class TestAliasedIntrinsicPatches(TestBase):
-
-    def _check(self, source: str) -> str:
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
-        return deobfuscated
+class TestAliasedIntrinsicPatches(NodeDecides):
 
     def test_patch_through_a_plain_alias_is_honored(self):
         self._check(
@@ -1895,16 +1769,7 @@ class TestAliasedIntrinsicPatches(TestBase):
 
 
 @requires_node
-class TestEscapedIntrinsicPatches(TestBase):
-
-    def _check(self, source: str) -> str:
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
-        return deobfuscated
+class TestEscapedIntrinsicPatches(NodeDecides):
 
     def test_patch_through_a_positional_argument_is_honored(self):
         self._check(
@@ -2029,15 +1894,7 @@ class TestEscapedIntrinsicPatches(TestBase):
 
 
 @requires_node
-class TestHostEntrypointPreservation(TestBase):
-
-    def _check_host(self, source: str, *, calls: tuple[str, ...], entrypoints: tuple[str, ...]):
-        deobfuscated = deobfuscate_source(source, entrypoints=entrypoints)
-        self.assertEqual(
-            host_behavior(source, calls=calls),
-            host_behavior(deobfuscated, calls=calls),
-            F'deobfuscation changed what a host observes; result was:\n{deobfuscated}',
-        )
+class TestHostEntrypointPreservation(NodeDecides):
 
     def test_named_entrypoint_is_still_callable_by_the_host(self):
         self._check_host(
@@ -2185,7 +2042,7 @@ class TestTheHostRunsAClassicScript(TestBase):
 
 
 @requires_node
-class TestNumericLiteralsAreDoubles(TestBase):
+class TestNumericLiteralsAreDoubles(NodeDecides):
 
     def _folds_to(self, source: str, expected: str):
         deobfuscated = deobfuscate_source(source)
@@ -2196,10 +2053,6 @@ class TestNumericLiteralsAreDoubles(TestBase):
         deobfuscated = deobfuscate_source(source)
         self.assertIn(deobfuscated, expected)
         self.assertEqual(behavior(deobfuscated), behavior(source))
-
-    def _prints(self, source: str, output: str):
-        self.assertEqual(behavior(source), (output, None))
-        self.assertEqual(behavior(deobfuscate_source(source)), (output, None))
 
     def test_large_integer_a_double_represents_exactly_folds_to_that_integer(self):
         self._folds_to(
@@ -2553,11 +2406,7 @@ class TestNumericLiteralsAreDoubles(TestBase):
 
 
 @requires_node
-class TestParseFloatGrammar(TestBase):
-
-    def _prints(self, source: str, output: str):
-        self.assertEqual(behavior(source), (output, None))
-        self.assertEqual(behavior(deobfuscate_source(source)), (output, None))
+class TestParseFloatGrammar(NodeDecides):
 
     def test_the_grammar_without_an_exponent_or_an_infinity_folds_to_its_numbers(self):
         source = (
@@ -2661,11 +2510,7 @@ class TestParseFloatGrammar(TestBase):
 
 
 @requires_node
-class TestStringTrimReadsTheWhitespaceOfTheLanguage(TestBase):
-
-    def _prints(self, source: str, output: str):
-        self.assertEqual(behavior(source), (output, None))
-        self.assertEqual(behavior(deobfuscate_source(source)), (output, None))
+class TestStringTrimReadsTheWhitespaceOfTheLanguage(NodeDecides):
 
     def test_the_padding_only_python_strips_survives_a_trim(self):
         self._prints(
@@ -2703,7 +2548,7 @@ class TestStringTrimReadsTheWhitespaceOfTheLanguage(TestBase):
 
 
 @requires_node
-class TestParseIntEvaluatesEveryArgumentItIsWrittenWith(TestBase):
+class TestParseIntEvaluatesEveryArgumentItIsWrittenWith(NodeDecides):
 
     def _preserves(self, source: str, expected: tuple[str, str | None]):
         self.assertEqual(expected, behavior(source))
@@ -2728,7 +2573,7 @@ class TestParseIntEvaluatesEveryArgumentItIsWrittenWith(TestBase):
 
 
 @requires_node
-class TestUnaryOperatorFoldCoverage(TestBase):
+class TestUnaryOperatorFoldCoverage(NodeDecides):
 
     def _folds(self, source: str, token: str):
         deobfuscated = deobfuscate_source(source)
@@ -2736,14 +2581,6 @@ class TestUnaryOperatorFoldCoverage(TestBase):
             token in deobfuscated,
             False,
             F'{token!r} was not folded; result was:\n{deobfuscated}',
-        )
-
-    def _preserves(self, source: str):
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
         )
 
     def test_bitwise_not_of_infinity_folds(self):
@@ -2816,7 +2653,7 @@ class TestUnaryOperatorFoldCoverage(TestBase):
             'console.log(String(~1e21));',
         ):
             with self.subTest(source=source):
-                self._preserves(source)
+                self._check(source)
 
 
 @requires_node
@@ -2909,11 +2746,7 @@ class TestFoldedNegativeNumbers(TestBase):
 
 
 @requires_node
-class TestClassMemberNamesArePropertyKeys(TestBase):
-
-    def _prints(self, source: str, output: str):
-        self.assertEqual(behavior(source), (output, None))
-        self.assertEqual(behavior(deobfuscate_source(source)), (output, None))
+class TestClassMemberNamesArePropertyKeys(NodeDecides):
 
     def test_a_computed_class_member_name_is_a_variable_read(self):
         source = (
@@ -3069,24 +2902,16 @@ class TestANamedEntrypointIsKeptInTheEmittedText(TestBase):
 
 
 @requires_node
-class TestUndeclaredHostObservableGlobals(TestBase):
-    def assertSameBehavior(self, source: str, *, calls: tuple[str, ...], entrypoints: tuple[str, ...] = ()):
-        deobfuscated = deobfuscate_source(source, entrypoints=entrypoints)
-        self.assertEqual(
-            host_behavior(source, calls=calls),
-            host_behavior(deobfuscated, calls=calls),
-            F'deobfuscation changed what a host observes; result was:\n{deobfuscated}',
-        )
-
+class TestUndeclaredHostObservableGlobals(NodeDecides):
     def test_handler_held_by_var_01(self):
         source = 'var handler = function () { return 5; };'
         self.assertEqual(deobfuscate_source(source), '')
-        self.assertSameBehavior(source, calls=('handler',), entrypoints=('handler',))
+        self._check_host(source, calls=('handler',), entrypoints=('handler',))
 
     def test_handler_held_by_var_02(self):
         source = 'var handler = () => 5;'
         self.assertEqual(deobfuscate_source(source), '')
-        self.assertSameBehavior(source, calls=('handler',), entrypoints=('handler',))
+        self._check_host(source, calls=('handler',), entrypoints=('handler',))
 
     def test_module_scoped_var_is_removed_even_when_exported(self):
         """
@@ -3118,7 +2943,7 @@ class TestDeobfuscateWithin(TestBase):
 
 
 @requires_node
-class TestDecidedTestsKeepTheirEffects(TestBase):
+class TestDecidedTestsKeepTheirEffects(NodeDecides):
 
     _CALL = inspect.cleandoc("""
         var SINK = [];
@@ -3137,18 +2962,7 @@ class TestDecidedTestsKeepTheirEffects(TestBase):
     """)
 
     def _preserves(self, preamble: str, source: str, misfolded: str):
-        program = F'{preamble}\n{source}'
-        self.assertNotEqual(
-            behavior(program),
-            behavior(F'{preamble}\n{misfolded}'),
-            'the program does not discriminate: it behaves the same with and without the effect',
-        )
-        deobfuscated = deobfuscate_source(program)
-        self.assertEqual(
-            behavior(program),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
+        self._check_against_a_misfold(F'{preamble}\n{source}', F'{preamble}\n{misfolded}')
 
     def test_conditional_keeps_the_call_in_its_decided_test(self):
         self._preserves(
@@ -3319,15 +3133,7 @@ class TestDecidedTestsKeepTheirEffects(TestBase):
 
 
 @requires_node
-class TestFoldsIntoScopesThatRebindAGlobalName(TestBase):
-
-    def _check(self, source: str):
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
+class TestFoldsIntoScopesThatRebindAGlobalName(NodeDecides):
 
     def test_undefined_keeps_its_value_in_a_function_whose_parameter_rebinds_the_name(self):
         self._check(inspect.cleandoc("""
@@ -3484,7 +3290,7 @@ class TestFoldsIntoScopesThatRebindAGlobalName(TestBase):
 
 
 @requires_node
-class TestGuaranteedGlobalNamesAreOrdinaryBindings(TestBase):
+class TestGuaranteedGlobalNamesAreOrdinaryBindings(NodeDecides):
 
     @staticmethod
     def _references(source: str, name: str) -> int:
@@ -3499,19 +3305,6 @@ class TestGuaranteedGlobalNamesAreOrdinaryBindings(TestBase):
             if model.is_reference(node):
                 count += 1
         return count
-
-    def _rebound(self, source: str, misfolded: str):
-        self.assertNotEqual(
-            behavior(source),
-            behavior(misfolded),
-            'the program does not discriminate: it behaves the same folded and unfolded',
-        )
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
 
     def _folds(self, source: str, name: str):
         self.assertEqual(self._references(source, name), 1)
@@ -3528,7 +3321,7 @@ class TestGuaranteedGlobalNamesAreOrdinaryBindings(TestBase):
         )
 
     def test_typeof_undefined_is_not_folded_where_a_parameter_binds_the_name(self):
-        self._rebound(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function f(undefined) {
                   return typeof undefined;
@@ -3544,7 +3337,7 @@ class TestGuaranteedGlobalNamesAreOrdinaryBindings(TestBase):
         )
 
     def test_bitwise_complement_of_nan_is_not_folded_where_an_enclosing_function_binds_it(self):
-        self._rebound(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function outer() {
                   var NaN = 5;
@@ -3568,7 +3361,7 @@ class TestGuaranteedGlobalNamesAreOrdinaryBindings(TestBase):
         )
 
     def test_logical_not_of_infinity_is_not_folded_where_a_block_lets_the_name(self):
-        self._rebound(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 {
                   let Infinity = 0;
@@ -3584,7 +3377,7 @@ class TestGuaranteedGlobalNamesAreOrdinaryBindings(TestBase):
         )
 
     def test_typeof_undefined_is_not_folded_where_a_const_binds_the_name(self):
-        self._rebound(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 const undefined = 1;
                 console.log(typeof undefined);
@@ -3596,7 +3389,7 @@ class TestGuaranteedGlobalNamesAreOrdinaryBindings(TestBase):
         )
 
     def test_bitwise_complement_of_nan_is_not_folded_where_a_catch_clause_binds_the_name(self):
-        self._rebound(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 try {
                   throw 5;
@@ -3614,7 +3407,7 @@ class TestGuaranteedGlobalNamesAreOrdinaryBindings(TestBase):
         )
 
     def test_typeof_infinity_is_not_folded_where_a_function_declaration_binds_the_name(self):
-        self._rebound(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function Infinity() {}
                 console.log(typeof Infinity);
@@ -3631,7 +3424,7 @@ class TestGuaranteedGlobalNamesAreOrdinaryBindings(TestBase):
         the `var` binds the name. At the top level of a classic script it would change nothing,
         because the global `undefined` is neither writable nor configurable.
         """
-        self._rebound(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 var undefined = 1;
                 console.log(typeof undefined);
@@ -3643,7 +3436,7 @@ class TestGuaranteedGlobalNamesAreOrdinaryBindings(TestBase):
         )
 
     def test_typeof_undefined_is_not_folded_where_a_direct_eval_declares_the_name(self):
-        self._rebound(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 eval('var undefined = 1;');
                 console.log(typeof undefined);
@@ -3655,7 +3448,7 @@ class TestGuaranteedGlobalNamesAreOrdinaryBindings(TestBase):
         )
 
     def test_bitwise_complement_of_nan_is_not_folded_where_a_direct_eval_in_it_declares_it(self):
-        self._rebound(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function f() {
                   eval('var NaN = 5;');
@@ -3673,7 +3466,7 @@ class TestGuaranteedGlobalNamesAreOrdinaryBindings(TestBase):
         )
 
     def test_bitwise_complement_of_nan_is_not_folded_in_a_function_below_the_direct_eval(self):
-        self._rebound(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function f() {
                   eval('var NaN = 5;');
@@ -3697,7 +3490,7 @@ class TestGuaranteedGlobalNamesAreOrdinaryBindings(TestBase):
         )
 
     def test_typeof_undefined_is_not_folded_where_the_direct_eval_follows_the_reader(self):
-        self._rebound(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function g() {
                   return typeof undefined;
@@ -3795,7 +3588,7 @@ class TestValueNameClobberedThroughTheGlobalObject(TestBase):
 
 
 @requires_node
-class TestFoldedCalleeKeepsHowTheFunctionIsReached(TestBase):
+class TestFoldedCalleeKeepsHowTheFunctionIsReached(NodeDecides):
 
     def _receiver_program(self, callee: str) -> str:
         return '\n'.join([
@@ -3814,69 +3607,56 @@ class TestFoldedCalleeKeepsHowTheFunctionIsReached(TestBase):
             'console.log(reach());',
         ])
 
-    def _preserves(self, source: str, misfolded: str):
-        self.assertNotEqual(
-            behavior(source),
-            behavior(misfolded),
-            'the program does not discriminate: it behaves the same however its callee is reached',
-        )
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
-
     def test_conditional_taking_its_consequent_calls_without_a_receiver(self):
-        self._preserves(
+        self._check_against_a_misfold(
             self._receiver_program('(1 ? o.m : null)'),
             self._receiver_program('o.m'),
         )
 
     def test_conditional_taking_its_alternate_calls_without_a_receiver(self):
-        self._preserves(
+        self._check_against_a_misfold(
             self._receiver_program('(0 ? null : o.m)'),
             self._receiver_program('o.m'),
         )
 
     def test_logical_and_with_a_truthy_test_calls_its_right_hand_side_without_a_receiver(self):
-        self._preserves(
+        self._check_against_a_misfold(
             self._receiver_program('(1 && o.m)'),
             self._receiver_program('o.m'),
         )
 
     def test_logical_or_with_a_falsy_test_calls_its_right_hand_side_without_a_receiver(self):
-        self._preserves(
+        self._check_against_a_misfold(
             self._receiver_program('(0 || o.m)'),
             self._receiver_program('o.m'),
         )
 
     def test_nullish_with_a_nullish_test_calls_its_right_hand_side_without_a_receiver(self):
-        self._preserves(
+        self._check_against_a_misfold(
             self._receiver_program('(null ?? o.m)'),
             self._receiver_program('o.m'),
         )
 
     def test_conditional_taking_its_consequent_leaves_its_eval_indirect(self):
-        self._preserves(
+        self._check_against_a_misfold(
             self._direct_eval_program('(1 ? eval : null)'),
             self._direct_eval_program('eval'),
         )
 
     def test_logical_and_with_a_truthy_test_leaves_its_eval_indirect(self):
-        self._preserves(
+        self._check_against_a_misfold(
             self._direct_eval_program('(1 && eval)'),
             self._direct_eval_program('eval'),
         )
 
     def test_logical_or_with_a_falsy_test_leaves_its_eval_indirect(self):
-        self._preserves(
+        self._check_against_a_misfold(
             self._direct_eval_program('(0 || eval)'),
             self._direct_eval_program('eval'),
         )
 
     def test_nullish_with_a_nullish_test_leaves_its_eval_indirect(self):
-        self._preserves(
+        self._check_against_a_misfold(
             self._direct_eval_program('(null ?? eval)'),
             self._direct_eval_program('eval'),
         )
@@ -4005,11 +3785,7 @@ class TestTokensAreSeparatedByTheWhitespaceOfTheLanguage(TestBase):
 
 
 @requires_node
-class TestAutomaticSemicolonInsertionIsWhereTheLineEnds(TestBase):
-
-    def _prints(self, source: str, output: str):
-        self.assertEqual(behavior(source), (output, None))
-        self.assertEqual(behavior(deobfuscate_source(source)), (output, None))
+class TestAutomaticSemicolonInsertionIsWhereTheLineEnds(NodeDecides):
 
     def test_a_line_feed_after_return_ends_the_return_statement(self):
         self._prints(inspect.cleandoc("""
@@ -4047,11 +3823,7 @@ class TestAutomaticSemicolonInsertionIsWhereTheLineEnds(TestBase):
 
 
 @requires_node
-class TestTheLineSeparatorsEndALineRatherThanSeparateLikeASpace(TestBase):
-
-    def _prints(self, source: str, output: str):
-        self.assertEqual(behavior(source), (output, None))
-        self.assertEqual(behavior(deobfuscate_source(source)), (output, None))
+class TestTheLineSeparatorsEndALineRatherThanSeparateLikeASpace(NodeDecides):
 
     def test_a_line_separator_ends_a_single_line_comment(self):
         self._prints(F'console.log(1); // done{chr(0x2028)}console.log(2);', '1\n2\n')
@@ -4151,11 +3923,7 @@ class TestAtobRemovesTheWhitespaceOfAForgivingBase64Decode(TestBase):
 
 
 @requires_node
-class TestNumberParseIntAndParseFloatAreTheGlobalFunctions(TestBase):
-
-    def _prints(self, source: str, output: str):
-        self.assertEqual(behavior(source), (output, None))
-        self.assertEqual(behavior(deobfuscate_source(source)), (output, None))
+class TestNumberParseIntAndParseFloatAreTheGlobalFunctions(NodeDecides):
 
     def _parse_int_calls(self, spelling: str) -> str:
         return (
@@ -4193,11 +3961,7 @@ class TestNumberParseIntAndParseFloatAreTheGlobalFunctions(TestBase):
 
 
 @requires_node
-class TestANumberWrittenInABaseOtherThanTenIsReadAtAnyLength(TestBase):
-
-    def _prints(self, source: str, output: str):
-        self.assertEqual(behavior(source), (output, None))
-        self.assertEqual(behavior(deobfuscate_source(source)), (output, None))
+class TestANumberWrittenInABaseOtherThanTenIsReadAtAnyLength(NodeDecides):
 
     def test_a_run_of_digits_a_double_holds_names_the_integer_it_spells(self):
         """
@@ -4658,23 +4422,10 @@ class TestAnEncodeRefusesASurrogateThatNamesNoCharacter(TestBase):
 
 
 @requires_node
-class TestAWellKnownObjectNameThatABindingHasClaimed(TestBase):
-
-    def _shadowed(self, source: str, misfolded: str):
-        self.assertNotEqual(
-            behavior(source),
-            behavior(misfolded),
-            'the program does not discriminate: the replacement answers as the built-in does',
-        )
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(source),
-            behavior(deobfuscated),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
+class TestAWellKnownObjectNameThatABindingHasClaimed(NodeDecides):
 
     def test_a_local_variable_named_math_is_what_a_floor_call_reaches(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function f() {
                   var Math = { floor: function (x) { return 'r' + x; } };
@@ -4692,7 +4443,7 @@ class TestAWellKnownObjectNameThatABindingHasClaimed(TestBase):
         )
 
     def test_a_parameter_named_math_is_what_a_floor_call_reaches(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function f(Math) {
                   return Math.floor(1.5);
@@ -4708,7 +4459,7 @@ class TestAWellKnownObjectNameThatABindingHasClaimed(TestBase):
         )
 
     def test_a_catch_binding_named_math_is_what_a_floor_call_reaches(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function f() {
                   try {
@@ -4732,7 +4483,7 @@ class TestAWellKnownObjectNameThatABindingHasClaimed(TestBase):
         )
 
     def test_a_local_variable_named_number_is_what_a_parse_int_call_reaches(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function f() {
                   var Number = { parseInt: function (text) { return 'r' + text; } };
@@ -4750,7 +4501,7 @@ class TestAWellKnownObjectNameThatABindingHasClaimed(TestBase):
         )
 
     def test_a_local_variable_named_string_is_what_a_from_char_code_call_reaches(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function f() {
                   var String = { fromCharCode: function (code) { return 'r' + code; } };
@@ -4768,7 +4519,7 @@ class TestAWellKnownObjectNameThatABindingHasClaimed(TestBase):
         )
 
     def test_a_local_variable_named_math_is_what_a_call_inside_a_direct_eval_reaches(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function f() {
                   var Math = { floor: function (x) { return 'r' + x; } };
@@ -4786,7 +4537,7 @@ class TestAWellKnownObjectNameThatABindingHasClaimed(TestBase):
         )
 
     def test_a_parameter_named_math_is_what_a_call_inside_a_direct_eval_reaches(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function f(Math) {
                   return eval("Math.floor(1.5)");
@@ -4802,7 +4553,7 @@ class TestAWellKnownObjectNameThatABindingHasClaimed(TestBase):
         )
 
     def test_a_catch_binding_named_number_is_what_a_call_inside_a_direct_eval_reaches(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function f() {
                   try {
@@ -4826,7 +4577,7 @@ class TestAWellKnownObjectNameThatABindingHasClaimed(TestBase):
         )
 
     def test_a_parameter_named_math_is_what_a_call_inside_a_nested_functions_eval_reaches(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function outer(Math) {
                   function inner() {
@@ -4848,7 +4599,7 @@ class TestAWellKnownObjectNameThatABindingHasClaimed(TestBase):
         )
 
     def test_a_parameter_named_string_is_what_a_call_inside_an_eval_of_a_built_string_reaches(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function f(String) {
                   return eval("Stri" + "ng.fromCharCode(65)");
@@ -4864,7 +4615,7 @@ class TestAWellKnownObjectNameThatABindingHasClaimed(TestBase):
         )
 
     def test_a_parameter_named_math_without_that_method_throws_where_the_builtin_answers(self):
-        self._shadowed(
+        self._check_against_a_misfold(
             inspect.cleandoc("""
                 function f(Math) {
                   try {
@@ -4889,16 +4640,7 @@ class TestAWellKnownObjectNameThatABindingHasClaimed(TestBase):
 
 
 @requires_node
-class TestANumberParseCallWrittenWhereNothingReadsItsValue(TestBase):
-
-    def _prints(self, source: str, output: str):
-        self.assertEqual(behavior(source), (output, None))
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(deobfuscated),
-            (output, None),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
+class TestANumberParseCallWrittenWhereNothingReadsItsValue(NodeDecides):
 
     def test_a_discarded_call_prints_what_the_program_around_it_prints(self):
         self._prints("Number.parseInt('42'); console.log('after');", 'after\n')
@@ -4937,16 +4679,7 @@ IdentifierStart, so a name may hold one anywhere but its beginning.
 
 
 @requires_node
-class TestAJoinerInsideANameIsPartOfTheNameItStandsIn(TestBase):
-
-    def _prints(self, source: str, output: str):
-        self.assertEqual(behavior(source), (output, None))
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(deobfuscated),
-            (output, None),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
+class TestAJoinerInsideANameIsPartOfTheNameItStandsIn(NodeDecides):
 
     def test_a_binding_whose_name_holds_a_joiner_is_read_by_that_name(self):
         for joiner in _JOINERS:
@@ -4992,16 +4725,7 @@ one ending and not two, and the line separator and the paragraph separator.
 
 
 @requires_node
-class TestAFileThatOpensWithAHashBangLine(TestBase):
-
-    def _prints(self, source: str, output: str):
-        self.assertEqual(behavior(source), (output, None))
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(deobfuscated),
-            (output, None),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
+class TestAFileThatOpensWithAHashBangLine(NodeDecides):
 
     def test_a_file_is_read_the_same_whichever_terminator_ends_its_hash_bang_line(self):
         for ending in _LINE_ENDINGS:
@@ -5072,16 +4796,7 @@ reports the result equal to every spelling of the character.
 
 
 @requires_node
-class TestHowAStringIsSpelledIsNoPartOfTheStringItDenotes(TestBase):
-
-    def _prints(self, source: str, output: str):
-        self.assertEqual(behavior(source), (output, None))
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(deobfuscated),
-            (output, None),
-            F'deobfuscation changed observable behavior; result was:\n{deobfuscated}',
-        )
+class TestHowAStringIsSpelledIsNoPartOfTheStringItDenotes(NodeDecides):
 
     def _compared(self, spellings: list[str], operator: str) -> str:
         answers = ', '.join(
@@ -5273,16 +4988,7 @@ def a_script_whose_directive_stands_below(head: str) -> str:
 
 
 @requires_node
-class TestWhetherAStatementIsADirectiveIsDecidedByHowItIsWritten(TestBase):
-
-    def _prints(self, source: str, output: str):
-        self.assertEqual(behavior(source), (output, None))
-        deobfuscated = deobfuscate_source(source)
-        self.assertEqual(
-            behavior(deobfuscated),
-            (output, None),
-            F'deobfuscation changed observable behavior; result was:{chr(10)}{deobfuscated}',
-        )
+class TestWhetherAStatementIsADirectiveIsDecidedByHowItIsWritten(NodeDecides):
 
     def test_a_plainly_written_string_is_the_directive_and_stays_one(self):
         self._prints(a_script_opening_with("'use strict';"), 'true' + chr(10))

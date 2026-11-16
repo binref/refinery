@@ -8,7 +8,7 @@ from `samples` may ever be handed to the engine.
 from __future__ import annotations
 
 from test import TestBase
-from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.ledger import each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.run import folded
 from test.lib.scripts.js.text import a_program
@@ -119,11 +119,7 @@ class TestAWriteUnderAKeyTheScanCannotReadIsSeen(TestBase):
 
     @requires_node
     def test_a_key_another_object_reads_after_a_copy_installed_it_is_found(self):
-        rows = _A_KEY_ANOTHER_OBJECT_READS_AFTER_A_COPY_INSTALLED_IT
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, _A_KEY_ANOTHER_OBJECT_READS_AFTER_A_COPY_INSTALLED_IT)
 
 
 class TestACallThatInstallsNothingBlocksNoFold(TestBase):

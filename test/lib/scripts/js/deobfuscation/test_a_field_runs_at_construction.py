@@ -6,7 +6,13 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.ledger import (
+    Program,
+    Reading,
+    each_program_still_prints_what_it_pins,
+    node_prints_what_each_program_pins,
+    prints,
+)
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import folded
 from test.lib.scripts.js.text import a_program
@@ -519,56 +525,40 @@ WHEN_THE_PARTS_OF_A_CLASS_RUN: dict[str, Program] = {
 class TestNodePrintsTheSameAboutADecoderCalledInAField(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in A_DECODER_CALLED_IN_A_FIELD.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_DECODER_CALLED_IN_A_FIELD)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in A_DECODER_CALLED_IN_A_FIELD.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_DECODER_CALLED_IN_A_FIELD)
 
 
 @requires_node
 class TestAFieldReadsAVariableWhenAnInstanceIsConstructed(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in A_VARIABLE_A_FIELD_READS.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_VARIABLE_A_FIELD_READS)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in A_VARIABLE_A_FIELD_READS.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_VARIABLE_A_FIELD_READS)
 
 
 @requires_node
 class TestAConstructionWritesWhatTheCodeAroundItReads(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in A_VARIABLE_A_CONSTRUCTION_WRITES.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_VARIABLE_A_CONSTRUCTION_WRITES)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in A_VARIABLE_A_CONSTRUCTION_WRITES.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_VARIABLE_A_CONSTRUCTION_WRITES)
 
 
 @requires_node
 class TestEachPartOfAClassRunsWhenTheLanguageSays(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in WHEN_THE_PARTS_OF_A_CLASS_RUN.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, WHEN_THE_PARTS_OF_A_CLASS_RUN)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in WHEN_THE_PARTS_OF_A_CLASS_RUN.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, WHEN_THE_PARTS_OF_A_CLASS_RUN)
 
 
 class TestWhatAFieldReadsIsStillFolded(TestBase):

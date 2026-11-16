@@ -4,7 +4,7 @@ import inspect
 
 from test import opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.ledger import each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 from refinery.lib.scripts.js.deobfuscation.paramcopy import JsParameterCopyCoalescing
@@ -141,11 +141,7 @@ class TestParameterCopyCoalescing(TestJsDeobfuscator):
 
     @requires_node
     def test_a_copy_the_local_cannot_replace_still_prints_what_it_printed(self):
-        rows = A_PARAMETER_COPY_THE_LOCAL_CANNOT_REPLACE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_PARAMETER_COPY_THE_LOCAL_CANNOT_REPLACE)
 
     @requires_node
     def test_each_function_prints_what_it_printed(self):

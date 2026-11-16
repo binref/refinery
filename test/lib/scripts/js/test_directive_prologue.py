@@ -35,7 +35,9 @@ from test.lib.scripts.js.analysis.test_differential import (
     a_script_opening_with,
     a_script_whose_directive_stands_below,
 )
+from test.lib.scripts.js.ledger import each_program_still_prints
 from test.lib.scripts.js.node.oracle import (
+    Behavior,
     JsEvaluation,
     behavior,
     completion_values,
@@ -619,23 +621,14 @@ def _a_body_with_the_directive_at(index: int) -> str:
     return F'{" ".join(statements)} 010;'
 
 
-def _before_and_after(source: str) -> tuple[tuple[str, str | None], tuple[str, str | None]]:
+def _before_and_after(source: str) -> tuple[Behavior, Behavior]:
     return behavior(source), behavior(deobfuscate_source(source))
 
 
 def _before_and_after_as_a_script(
     source: str,
-) -> tuple[tuple[str, str | None], tuple[str, str | None]]:
+) -> tuple[Behavior, Behavior]:
     return host_behavior(source), host_behavior(deobfuscate_source(source))
-
-
-def _each_program_still_prints(
-    programs: dict[str, str],
-) -> dict[str, tuple[tuple[str, str | None], tuple[str, str | None]]]:
-    return {
-        source: ((prints, None), (prints, None))
-        for source, prints in programs.items()
-    }
 
 
 def _a_body_opened_by(head: str, template: str) -> str:
@@ -1046,17 +1039,11 @@ class TestAFoldWritesNoDirectiveWhereNoneWasWritten(TestBase):
 
     def test_a_fold_writes_no_prologue_into_a_function_that_can_hold_none(self):
         rows = A_FUNCTION_WHOSE_PARAMETER_LIST_FORBIDS_A_DIRECTIVE
-        self.assertEqual(
-            {source: _before_and_after(source) for source in rows},
-            _each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows, _before_and_after)
 
     def test_a_fold_writes_no_directive_into_a_function_that_can_hold_none(self):
         rows = A_FUNCTION_WHOSE_BODY_OPENS_WITH_A_FOLD_TO_THE_DIRECTIVE
-        self.assertEqual(
-            {source: _before_and_after(source) for source in rows},
-            _each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows, _before_and_after)
 
 
 @requires_node
@@ -1086,17 +1073,11 @@ class TestMovingAStatementDoesNotChangeWhichStatementsAreDirectives(TestBase):
 
     def test_writing_a_declaration_into_a_body_leaves_its_directive_first(self):
         rows = AN_ACCESSOR_WHOSE_RETURNED_BODY_OPENS_WITH_A_DIRECTIVE
-        self.assertEqual(
-            {source: _before_and_after_as_a_script(source) for source in rows},
-            _each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows, _before_and_after_as_a_script)
 
     def test_a_move_writes_no_directive_into_a_function_that_can_hold_none(self):
         rows = A_FUNCTION_A_MOVE_WOULD_WRITE_A_DIRECTIVE_INTO
-        self.assertEqual(
-            {source: _before_and_after(source) for source in rows},
-            _each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows, _before_and_after)
 
 
 @requires_node
@@ -1104,10 +1085,7 @@ class TestADirectiveIsNotAStatementThatCanBeDiscarded(TestBase):
 
     def test_a_directive_survives_the_removal_of_a_binding_beside_it(self):
         rows = A_BODY_WHOSE_DIRECTIVE_STANDS_BESIDE_A_BINDING_NOTHING_READS
-        self.assertEqual(
-            {source: _before_and_after_as_a_script(source) for source in rows},
-            _each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows, _before_and_after_as_a_script)
 
     def test_the_same_bodies_report_sloppy_once_the_directive_is_taken_out(self):
         rows = A_BODY_WHOSE_DIRECTIVE_STANDS_BESIDE_A_BINDING_NOTHING_READS
@@ -1115,10 +1093,7 @@ class TestADirectiveIsNotAStatementThatCanBeDiscarded(TestBase):
             _without_the_directive(source): prints.replace('true', 'false')
             for source, prints in rows.items()
         }
-        self.assertEqual(
-            {source: _before_and_after_as_a_script(source) for source in sloppy},
-            _each_program_still_prints(sloppy),
-        )
+        each_program_still_prints(self, sloppy, _before_and_after_as_a_script)
 
 
 @requires_node

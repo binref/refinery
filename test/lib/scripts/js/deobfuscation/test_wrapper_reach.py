@@ -16,7 +16,7 @@ import inspect
 from typing import NamedTuple
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.ledger import before_and_after
+from test.lib.scripts.js.ledger import Reading, before_and_after
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import folded
@@ -375,7 +375,7 @@ def _the_texts_each_program_may_come_back_as(rows: dict[str, Row]) -> dict[str, 
 
 
 def _what_each_program_prints(rows: dict[str, Row]):
-    return {source: before_and_after(source, module=row.module) for source, row in rows.items()}
+    return {source: before_and_after(source, Reading.ES_MODULE if row.module else Reading.MODULE) for source, row in rows.items()}
 
 
 def _what_each_program_printed(rows: dict[str, Row]):

@@ -4,7 +4,13 @@ SECURITY: Node runs every program here. Each is written by hand; never add one t
 from __future__ import annotations
 
 from test import TestBase
-from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.ledger import (
+    Program,
+    Reading,
+    each_program_still_prints_what_it_pins,
+    node_prints_what_each_program_pins,
+    prints,
+)
 from test.lib.scripts.js.node.oracle import host_behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_source, folded
 from test.lib.scripts.js.text import a_program
@@ -66,14 +72,10 @@ A_LOAD_HANDLER_A_WINDOW_CALLS: dict[str, Program] = {
 class TestALoadHandlerTheWindowCallsIsKept(TestBase):
 
     def test_a_window_prints_what_each_row_pins(self):
-        for label, row in A_LOAD_HANDLER_A_WINDOW_CALLS.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_LOAD_HANDLER_A_WINDOW_CALLS)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in A_LOAD_HANDLER_A_WINDOW_CALLS.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_LOAD_HANDLER_A_WINDOW_CALLS)
 
 
 A_LOAD_HANDLER_LOCAL_TO_A_FUNCTION_BODY: dict[str, Program] = {
@@ -110,14 +112,10 @@ A_LOAD_HANDLER_LOCAL_TO_A_FUNCTION_BODY: dict[str, Program] = {
 class TestALoadHandlerLocalToAFunctionBodyIsNotSplicedOntoTheWindow(TestBase):
 
     def test_a_window_prints_what_each_row_pins(self):
-        for label, row in A_LOAD_HANDLER_LOCAL_TO_A_FUNCTION_BODY.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_LOAD_HANDLER_LOCAL_TO_A_FUNCTION_BODY)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in A_LOAD_HANDLER_LOCAL_TO_A_FUNCTION_BODY.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_LOAD_HANDLER_LOCAL_TO_A_FUNCTION_BODY)
 
 
 @requires_node

@@ -6,7 +6,7 @@ import threading
 
 from test import TestBase, fastest_processor_time, opportunity, processor_time_ratio
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.ledger import each_program_still_prints
 from test.lib.scripts.js.node.oracle import JsEvaluation, behavior, completion_values, requires_node
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import folded
@@ -2564,11 +2564,7 @@ A_BLOCK_FUNCTION_CALLED_FROM_OUTSIDE_ITS_BLOCK = {
 class TestNodePrintsTheSameAboutABlockFunctionCalledFromOutsideItsBlock(TestJsDeobfuscator):
 
     def test_the_call_outside_the_block_still_prints_what_it_printed(self):
-        rows = A_BLOCK_FUNCTION_CALLED_FROM_OUTSIDE_ITS_BLOCK
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_BLOCK_FUNCTION_CALLED_FROM_OUTSIDE_ITS_BLOCK)
 
 
 @requires_node
@@ -3821,11 +3817,7 @@ A_DEBUGGER_STATEMENT = {
 class TestNodePrintsTheSameAboutADebuggerStatement(TestJsDeobfuscator):
 
     def test_a_program_holding_debugger_statements_still_prints_the_same(self):
-        rows = A_DEBUGGER_STATEMENT
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_DEBUGGER_STATEMENT)
 
 
 class TestAFunctionNothingReachesGoesFromAListOfNothingButFunctions(TestJsDeobfuscator):
@@ -4109,11 +4101,7 @@ A_LIST_OF_NOTHING_BUT_FUNCTIONS = {
 class TestNodePrintsTheSameAboutAListOfNothingButFunctions(TestJsDeobfuscator):
 
     def test_a_program_reaching_a_function_from_outside_its_list_still_prints_the_same(self):
-        rows = A_LIST_OF_NOTHING_BUT_FUNCTIONS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_LIST_OF_NOTHING_BUT_FUNCTIONS)
 
 
 class TestAFunctionAnotherFunctionReadsIsKept(TestJsDeobfuscator):
@@ -4273,11 +4261,7 @@ A_FUNCTION_ANOTHER_FUNCTION_READS = {
 class TestNodePrintsTheSameAboutAFunctionAnotherFunctionReads(TestJsDeobfuscator):
 
     def test_the_function_reading_the_property_still_prints_it(self):
-        rows = A_FUNCTION_ANOTHER_FUNCTION_READS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FUNCTION_ANOTHER_FUNCTION_READS)
 
 
 A_FOR_LOOP_TESTING_A_NAME = {
@@ -4304,11 +4288,7 @@ A_FOR_LOOP_TESTING_A_NAME = {
 class TestNodePrintsTheSameAboutAForLoopTestingAName(TestJsDeobfuscator):
 
     def test_a_loop_testing_a_name_still_prints_the_same(self):
-        rows = A_FOR_LOOP_TESTING_A_NAME
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FOR_LOOP_TESTING_A_NAME)
 
 
 class TestAStoreAForLoopTestsByNameIsKept(TestJsDeobfuscator):
@@ -4350,11 +4330,7 @@ A_STORE_IN_THE_SUBJECT_OF_A_LOOP = {
 class TestNodePrintsTheSameAboutAStoreInTheSubjectOfALoop(TestJsDeobfuscator):
 
     def test_the_next_iteration_still_prints_the_store_of_the_body(self):
-        rows = A_STORE_IN_THE_SUBJECT_OF_A_LOOP
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_STORE_IN_THE_SUBJECT_OF_A_LOOP)
 
 
 class TestALoopReadingOnlyItsOwnConstantIsUnused(TestJsDeobfuscator):
@@ -4441,11 +4417,7 @@ A_STORE_A_STATEMENT_MAY_SKIP = {
 class TestNodePrintsTheSameAboutAStoreAStatementMaySkip(TestJsDeobfuscator):
 
     def test_the_earlier_store_still_prints_where_the_later_one_is_skipped(self):
-        rows = A_STORE_A_STATEMENT_MAY_SKIP
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_STORE_A_STATEMENT_MAY_SKIP)
 
 
 class TestDeadDeclarationsInOneBodyLeaveItInOneEdit(TestJsDeobfuscator):

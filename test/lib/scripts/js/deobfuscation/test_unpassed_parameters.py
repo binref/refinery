@@ -11,7 +11,13 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.ledger import (
+    Program,
+    Reading,
+    each_program_still_prints_what_it_pins,
+    node_prints_what_each_program_pins,
+    prints,
+)
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_for_node, deobfuscate_source, folded
 from test.lib.scripts.js.text import a_program
@@ -932,14 +938,10 @@ RESTORED: dict[str, str] = {
 class TestAFunctionWithParametersNoCallPassesBehavesAsItDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in UNPASSED.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, UNPASSED)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in UNPASSED.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, UNPASSED)
 
 
 class TestAParameterNoCallPassesIsADeclarationAgain(TestBase):
@@ -1326,14 +1328,10 @@ THROUGH_A_TABLE: dict[str, Program] = {
 class TestAFunctionCalledThroughATableOrCallBehavesAsItDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in THROUGH_A_TABLE.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, THROUGH_A_TABLE)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in THROUGH_A_TABLE.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, THROUGH_A_TABLE)
 
     def test_each_program_still_prints_it_after_the_unit_trusting_what_eval_runs(self):
         for label, row in THROUGH_A_TABLE.items():

@@ -488,10 +488,7 @@ class TestAMethodCalledThroughItsObject(TestBase):
             **THE_SAME_CALLS_AFTER_THE_CONSTANT,
             **A_METHOD_STORED_AFTER_THE_CONSTANT_ON_AN_OBJECT_HANDED_OVER_BEFORE,
         }
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
 
 class TestAMethodCalledAfterTheConstantReadsItFolded(TestBase):

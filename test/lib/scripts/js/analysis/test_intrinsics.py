@@ -6,8 +6,9 @@ from test import TestBase, lines_executed, opportunity
 from test.lib.scripts.js.ledger import (
     Program,
     Reading,
-    before_and_after,
     each_program_still_prints,
+    each_program_still_prints_what_it_pins,
+    node_prints_what_each_program_pins,
     prints,
 )
 from test.lib.scripts.js.node.oracle import requires_node
@@ -171,11 +172,7 @@ A_METHOD_REPLACED_THROUGH_A_FORM_THAT_FORWARDS_ITS_VALUE = {
 class TestNodePrintsTheSameAboutAMethodReplacedThroughAFormThatForwardsItsValue(TestBase):
 
     def test_each_program_still_prints_what_the_replaced_method_returns(self):
-        rows = A_METHOD_REPLACED_THROUGH_A_FORM_THAT_FORWARDS_ITS_VALUE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_METHOD_REPLACED_THROUGH_A_FORM_THAT_FORWARDS_ITS_VALUE)
 
 
 class TestTheTestOfABranchOrALoopHandsItsValueToNothing(TestBase):
@@ -438,14 +435,10 @@ CLEANED_PAST_A_TEST: dict[str, str] = {
 class TestNodePrintsTheSameAboutAnIntrinsicReadAsATest(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in AN_INTRINSIC_READ_AS_A_TEST.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, AN_INTRINSIC_READ_AS_A_TEST)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in AN_INTRINSIC_READ_AS_A_TEST.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, AN_INTRINSIC_READ_AS_A_TEST)
 
 
 class TestAMethodOfAStringFoldsPastATestOfItsPrototype(TestBase):
@@ -627,14 +620,10 @@ A_BUILT_IN_REACHED_THROUGH_A_PROPERTY_OR_A_RETURN: dict[str, Program] = {
 class TestNodePrintsTheSameAboutABuiltInReachedThroughAPropertyOrAReturn(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in A_BUILT_IN_REACHED_THROUGH_A_PROPERTY_OR_A_RETURN.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_BUILT_IN_REACHED_THROUGH_A_PROPERTY_OR_A_RETURN)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in A_BUILT_IN_REACHED_THROUGH_A_PROPERTY_OR_A_RETURN.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_BUILT_IN_REACHED_THROUGH_A_PROPERTY_OR_A_RETURN)
 
 
 class TestABuiltInReturnedToACallThatReadsFromItStillFolds(TestBase):

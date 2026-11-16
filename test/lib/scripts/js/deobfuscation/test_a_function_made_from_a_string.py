@@ -4,7 +4,7 @@ SECURITY: Node runs every program here. Each is written by hand; never add one t
 from __future__ import annotations
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.ledger import Program, Reading, node_prints_what_each_program_pins, prints
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_source, folded
 from test.lib.scripts.js.text import a_program
@@ -465,9 +465,7 @@ class TestAFunctionMadeFromAStringStillPrintsWhatItPrints(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
         for rows in (DEFAULTED_PARAMETERS, CALLS_RUNNING_THEIR_ARGUMENT, FORWARDERS_THROUGH_AN_ARRAY):
-            for label, row in rows.items():
-                with self.subTest(label=label):
-                    self.assertEqual(row.behaves(), row.prints)
+            node_prints_what_each_program_pins(self, rows)
         self.assertEqual(behavior(ALL_THREE), prints('5'))
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):

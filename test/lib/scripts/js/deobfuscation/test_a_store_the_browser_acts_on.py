@@ -8,7 +8,13 @@ from __future__ import annotations
 
 from test import TestBase
 from test.lib.scripts.js.deobfuscation.test_dispatcher import a_dispatcher
-from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.ledger import (
+    Program,
+    Reading,
+    each_program_still_prints_what_it_pins,
+    node_prints_what_each_program_pins,
+    prints,
+)
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import folded
 from test.lib.scripts.js.text import a_program
@@ -79,14 +85,10 @@ A_NAVIGATION_A_WINDOW_MAKES: dict[str, Program] = {
 class TestANavigationIsKept(TestBase):
 
     def test_a_window_prints_what_each_row_pins(self):
-        for label, row in A_NAVIGATION_A_WINDOW_MAKES.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_NAVIGATION_A_WINDOW_MAKES)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in A_NAVIGATION_A_WINDOW_MAKES.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_NAVIGATION_A_WINDOW_MAKES)
 
 
 A_VALUE_OF_ITS_OWN_NAMED_LIKE_A_PROPERTY_THE_WINDOW_READS: dict[str, Program] = {
@@ -220,14 +222,10 @@ A_VALUE_OF_ITS_OWN_NAMED_LIKE_A_PROPERTY_THE_WINDOW_READS: dict[str, Program] = 
 class TestAValueOfItsOwnNamedLikeAPropertyTheWindowReadsStaysItsOwn(TestBase):
 
     def test_a_window_prints_what_each_row_pins(self):
-        for label, row in A_VALUE_OF_ITS_OWN_NAMED_LIKE_A_PROPERTY_THE_WINDOW_READS.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_VALUE_OF_ITS_OWN_NAMED_LIKE_A_PROPERTY_THE_WINDOW_READS)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in A_VALUE_OF_ITS_OWN_NAMED_LIKE_A_PROPERTY_THE_WINDOW_READS.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_VALUE_OF_ITS_OWN_NAMED_LIKE_A_PROPERTY_THE_WINDOW_READS)
 
 
 class TestAValueOfItsOwnNamedLikeAPropertyTheWindowReadsIsStillFolded(TestBase):
@@ -282,14 +280,10 @@ A_STORE_A_WINDOW_KEEPS_AS_A_STRING: dict[str, Program] = {
 class TestAStoreIntoNameIsReadAsTheWindowKeepsIt(TestBase):
 
     def test_a_window_prints_what_each_row_pins(self):
-        for label, row in A_STORE_A_WINDOW_KEEPS_AS_A_STRING.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_STORE_A_WINDOW_KEEPS_AS_A_STRING)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in A_STORE_A_WINDOW_KEEPS_AS_A_STRING.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_STORE_A_WINDOW_KEEPS_AS_A_STRING)
 
     def test_the_type_of_a_number_stored_into_name_is_not_folded_to_number(self):
         source = 'var name = 1; console.log(typeof name);'

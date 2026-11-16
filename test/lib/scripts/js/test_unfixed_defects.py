@@ -66,9 +66,10 @@ from test.lib.scripts.js.ledger import (
     an_accessor_at,
     as_classic_scripts,
     before_and_after,
-    before_and_after_in_a_host,
     each_program_still_prints,
+    each_program_still_prints_what_it_pins,
     evaluated_in_a_body,
+    node_prints_what_each_program_pins,
     one_expected_failure_per_program,
     one_expected_failure_per_script,
     prints,
@@ -147,7 +148,7 @@ class TestAModulesTopLevelAwaitIsAProgram(TestBase):
     @requires_node
     def test_a_module_awaiting_at_its_top_level_still_behaves_so(self):
         source = 'export {}; await 1; console.log(2);'
-        self.assertEqual(before_and_after(source, module=True), (prints('2'), prints('2')))
+        self.assertEqual(before_and_after(source, Reading.ES_MODULE), (prints('2'), prints('2')))
 
     @backlog
     def test_a_top_level_await_beside_module_syntax_is_a_well_formed_program(self):
@@ -448,11 +449,7 @@ class TestAGlobalObjectReturnedAsAFunctionsThisKeepsTheWritesReadThroughIt(TestB
     @todo
     @requires_node
     def test_a_write_read_back_through_a_returned_this_is_kept(self):
-        rows = A_GLOBAL_PROPERTY_READ_THROUGH_A_RETURNED_THIS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_GLOBAL_PROPERTY_READ_THROUGH_A_RETURNED_THIS)
 
     @todo
     @requires_node
@@ -610,9 +607,7 @@ class TestAFinderWhoseLocalHoldsTheGlobalObjectOnlyForAWhileIsKept(TestBase):
         'store that threw, is tracked by TestAFinderWhoseGlobalReturnACaughtThrowSkipsIsKept'
     )
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        for label, row in A_FINDER_WHOSE_LOCAL_HOLDS_THE_GLOBAL_OBJECT_ONLY_FOR_A_WHILE.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_FINDER_WHOSE_LOCAL_HOLDS_THE_GLOBAL_OBJECT_ONLY_FOR_A_WHILE)
 
 
 A_FINDER_RUNNING_CODE_THAT_WRITES_OUTSIDE_IT: dict[str, Program] = {
@@ -669,9 +664,7 @@ class TestAFinderRunningCodeThatWritesOutsideItIsKept(TestBase):
         'none runs a getter, a call through call or a tagged template that writes outside it'
     )
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        for label, row in A_FINDER_RUNNING_CODE_THAT_WRITES_OUTSIDE_IT.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_FINDER_RUNNING_CODE_THAT_WRITES_OUTSIDE_IT)
 
 
 A_STORE_SKIPPED_BEFORE_A_CATCH_LEAVES_FOR_THE_FINALLY = {
@@ -696,11 +689,7 @@ A_STORE_SKIPPED_BEFORE_A_CATCH_LEAVES_FOR_THE_FINALLY = {
 class TestAStoreSkippedBeforeACatchLeavesIsNotDoneInTheFinally(TestBase):
 
     def test_the_finally_reads_the_value_from_before_the_store(self):
-        rows = A_STORE_SKIPPED_BEFORE_A_CATCH_LEAVES_FOR_THE_FINALLY
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_STORE_SKIPPED_BEFORE_A_CATCH_LEAVES_FOR_THE_FINALLY)
 
 
 AN_INDIRECT_EVAL_THROUGH_A_HOST_CONDITIONAL_ALIAS = "window.eval('console.log(1);');\n"
@@ -1299,11 +1288,7 @@ class TestAFunctionGivenAConversionUnderAKeyKnownOnlyAtRuntimeIsConvertedByIt(Te
         'decodes, all made up for the defect'
     )
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_FUNCTION_GIVEN_A_CONVERSION_UNDER_A_KEY_KNOWN_ONLY_AT_RUNTIME
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FUNCTION_GIVEN_A_CONVERSION_UNDER_A_KEY_KNOWN_ONLY_AT_RUNTIME)
 
 
 A_FUNCTION_GIVEN_A_CONVERSION_THROUGH_A_MADE_UP_INSTALLER = {
@@ -1369,11 +1354,7 @@ class TestAFunctionGivenAConversionThroughAMadeUpInstallerIsConvertedByIt(TestBa
         'name are made up for the defect'
     )
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_FUNCTION_GIVEN_A_CONVERSION_THROUGH_A_MADE_UP_INSTALLER
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FUNCTION_GIVEN_A_CONVERSION_THROUGH_A_MADE_UP_INSTALLER)
 
 
 A_FUNCTION_PROTOTYPE_REACHED_THROUGH_A_FUNCTION_LITERAL = {
@@ -1402,11 +1383,7 @@ class TestAFunctionPrototypeReachedThroughAFunctionLiteralIsSeen(TestBase):
         'function literal, and the other folds decline the same shape for the same reason'
     )
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_FUNCTION_PROTOTYPE_REACHED_THROUGH_A_FUNCTION_LITERAL
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FUNCTION_PROTOTYPE_REACHED_THROUGH_A_FUNCTION_LITERAL)
 
 A_FUNCTION_HANDED_ON_BESIDE_A_CONVERSION_ON_A_VALUE_READ_AS_ANY_FUNCTION = {
     'a prototype replaced by an object literal': Program(
@@ -1511,11 +1488,7 @@ class TestAFunctionHandedOnBesideAnInstallerUsedAsATagConvertsToItsWrittenText(T
 
     @wontfix('no program calls an installer as the tag of a template, which passes it the strings of the template')
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_FUNCTION_HANDED_ON_BESIDE_AN_INSTALLER_USED_AS_A_TAG
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FUNCTION_HANDED_ON_BESIDE_AN_INSTALLER_USED_AS_A_TAG)
 
 
 @requires_node
@@ -1558,11 +1531,7 @@ class TestAPrototypeReachedThroughABindingIsStillWritten(TestBase):
         'or a parameter, or through an alias of getPrototypeOf; the shapes are made up for the defect'
     )
     def test_a_prototype_reached_through_a_binding_answers_the_read(self):
-        rows = A_PROTOTYPE_REACHED_THROUGH_A_BINDING
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_PROTOTYPE_REACHED_THROUGH_A_BINDING)
 
 
 A_PROTOTYPE_HANDED_TO_SOMETHING_THAT_WRITES_IT = {
@@ -1589,11 +1558,7 @@ class TestAPrototypeHandedToAWriterIsStillWritten(TestBase):
 
     @backlog
     def test_a_prototype_handed_to_a_writer_answers_the_read(self):
-        rows = A_PROTOTYPE_HANDED_TO_SOMETHING_THAT_WRITES_IT
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_PROTOTYPE_HANDED_TO_SOMETHING_THAT_WRITES_IT)
 
 
 A_PROTOTYPE_A_METHOD_RETURNS = {
@@ -1608,11 +1573,7 @@ class TestAPrototypeAMethodReturnsIsStillWrittenByItsCaller(TestBase):
 
     @wontfix('no obfuscator and no program writes Object.prototype through the result of a method returning it')
     def test_a_prototype_a_method_returns_answers_the_read(self):
-        rows = A_PROTOTYPE_A_METHOD_RETURNS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_PROTOTYPE_A_METHOD_RETURNS)
 
 
 A_PROTOTYPE_WRITTEN_THROUGH_THE_GLOBAL_OBJECT = {
@@ -1626,11 +1587,7 @@ class TestAPrototypeWrittenThroughTheGlobalObjectIsStillWritten(TestBase):
 
     @backlog
     def test_a_prototype_written_through_the_global_object_answers_the_read(self):
-        rows = A_PROTOTYPE_WRITTEN_THROUGH_THE_GLOBAL_OBJECT
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_PROTOTYPE_WRITTEN_THROUGH_THE_GLOBAL_OBJECT)
 
 
 AN_ACCESSOR_ON_A_BUILT_IN_READ_BARE = {
@@ -1648,11 +1605,7 @@ class TestAnAccessorInstalledOnABuiltInRunsWhereItIsRead(TestBase):
         'none installs a getter on a built-in and reads the method bare for what the getter does'
     )
     def test_a_getter_installed_on_a_built_in_runs_where_it_is_read(self):
-        rows = AN_ACCESSOR_ON_A_BUILT_IN_READ_BARE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, AN_ACCESSOR_ON_A_BUILT_IN_READ_BARE)
 
 
 A_BUILT_IN_REPLACED_WITHOUT_SPELLING_ITS_NAME = {
@@ -1726,11 +1679,7 @@ class TestABuiltInReplacedWithoutSpellingItsNameIsNotFolded(TestBase):
         'of a call'
     )
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_BUILT_IN_REPLACED_WITHOUT_SPELLING_ITS_NAME
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_BUILT_IN_REPLACED_WITHOUT_SPELLING_ITS_NAME)
 
     @wontfix(
         'no obfuscator and no program replaces a built-in this way: a prototype or a constructor '
@@ -1777,33 +1726,21 @@ class TestAPrototypeWrittenThroughAValueTheGuardDoesNotFollowIsNotFolded(TestBas
         'returns'
     )
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_PROTOTYPE_WRITTEN_THROUGH_THE_RESULT_OF_A_CALL
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_PROTOTYPE_WRITTEN_THROUGH_THE_RESULT_OF_A_CALL)
 
     @wontfix(
         'no obfuscator and no program writes a prototype it reaches through a property of the '
         'global object that a top-level var holds'
     )
     def test_the_deobfuscation_of_a_classic_script_prints_what_it_prints(self):
-        rows = A_PROTOTYPE_WRITTEN_THROUGH_A_PROPERTY_OF_THE_GLOBAL_OBJECT
-        self.assertEqual(
-            {source: before_and_after_in_a_host(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_PROTOTYPE_WRITTEN_THROUGH_A_PROPERTY_OF_THE_GLOBAL_OBJECT, Reading.SCRIPT.read)
 
     @wontfix(
         'no obfuscator and no program writes a prototype through a constructor it destructures off '
         'the global object or keeps in a name through a logical assignment'
     )
     def test_the_deobfuscation_of_a_write_through_a_name_holding_a_constructor_prints_what_it_prints(self):
-        rows = A_PROTOTYPE_WRITTEN_THROUGH_A_NAME_HOLDING_A_CONSTRUCTOR
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_PROTOTYPE_WRITTEN_THROUGH_A_NAME_HOLDING_A_CONSTRUCTOR)
 
 
 A_PROTOTYPE_WRITTEN_BY_ITS_OWN_METHOD_AND_READ_IN_A_FUNCTION = {
@@ -1816,11 +1753,7 @@ class TestAPrototypeWrittenByItsOwnMethodIsReadInAFunctionTheEvaluatorRuns(TestB
 
     @wontfix('no obfuscator and no program stores an element on Array.prototype through its own push')
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_PROTOTYPE_WRITTEN_BY_ITS_OWN_METHOD_AND_READ_IN_A_FUNCTION
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_PROTOTYPE_WRITTEN_BY_ITS_OWN_METHOD_AND_READ_IN_A_FUNCTION)
 
 
 class TestAPropertyNamedLikeABuiltInLeavesTheBuiltInTrusted(TestBase):
@@ -1893,9 +1826,7 @@ class TestTheObjectABlockFunctionNamedArgumentsReplacesIsReadBeforeTheCopy(TestB
 
     @wontfix('no program names a function it declares in a block arguments: strict code forbids the name, and no renamer picks it')
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        for label, row in A_BLOCK_FUNCTION_NAMED_ARGUMENTS_AFTER_A_READ_OF_THE_OBJECT.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_BLOCK_FUNCTION_NAMED_ARGUMENTS_AFTER_A_READ_OF_THE_OBJECT)
 
 
 @requires_node
@@ -1948,11 +1879,7 @@ class TestAFrameOrAMethodReachedOnlyAtRuntime(TestBase):
         'method of the object, or decodes the key caller at runtime: each is made up for the defect'
     )
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_FRAME_OR_A_METHOD_REACHED_ONLY_AT_RUNTIME
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FRAME_OR_A_METHOD_REACHED_ONLY_AT_RUNTIME)
 
 
 #: The defaults of a generator and of an async generator run when it is called, not when it is first
@@ -1981,11 +1908,7 @@ class TestADiscardedCallWhoseDefaultThrowsStillThrows(TestBase):
         'the shape is made up for the defect'
     )
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_DISCARDED_CALL_WHOSE_DEFAULT_THROWS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_DISCARDED_CALL_WHOSE_DEFAULT_THROWS)
 
 
 A_FLATTENED_READER_OF_A_BARE_NAME = inspect.cleandoc(
@@ -2055,11 +1978,7 @@ class TestANameAFlattenedWriterPutsOnEveryObjectStaysInheritedInTheReader(TestBa
         'that prints what its input prints'
     )
     def test_a_reader_placed_before_the_writer_reads_the_inherited_name(self):
-        rows = A_NAME_PUT_ON_EVERY_OBJECT_BY_A_LATER_FLATTENED_WRITER
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_NAME_PUT_ON_EVERY_OBJECT_BY_A_LATER_FLATTENED_WRITER)
 
 
 A_MECHANISM_WRITTEN_THROUGH_A_SPELLING_OF_ITS_OWN = {
@@ -2087,11 +2006,7 @@ class TestAMechanismWrittenThroughASpellingIsStillWritten(TestBase):
         'inherits through a prototype it reaches from a literal'
     )
     def test_a_mechanism_written_through_a_spelling_is_still_written(self):
-        rows = A_MECHANISM_WRITTEN_THROUGH_A_SPELLING_OF_ITS_OWN
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_MECHANISM_WRITTEN_THROUGH_A_SPELLING_OF_ITS_OWN)
 
 
 #: Each program mapped to its text with the call of the `async` function answered. The first awaits
@@ -2189,7 +2104,7 @@ class TestAFileRefusedWithNothingFabricatedIsNotAnsweredWithAProgram(TestBase):
         rows = A_FILE_REFUSED_WITH_NOTHING_FABRICATED
         refused = ('', 'SyntaxError')
         self.assertEqual(
-            {source: before_and_after(source, module=module) for source, module in rows.items()},
+            {source: before_and_after(source, Reading.ES_MODULE if module else Reading.MODULE) for source, module in rows.items()},
             {source: (refused, refused) for source in rows},
         )
 
@@ -2222,11 +2137,7 @@ class TestAWithObjectMayCarryTheNameAWrapperAnswersTo(TestBase):
         'the wrapper, which would break its own program'
     )
     def test_a_call_the_scope_object_answers_is_left_standing(self):
-        rows = A_WITH_OBJECT_CARRYING_A_WRAPPER_NAME
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_WITH_OBJECT_CARRYING_A_WRAPPER_NAME)
 
     def test_a_call_the_scope_object_does_not_answer_is_still_expanded(self):
         self.assertEqual(
@@ -2269,11 +2180,7 @@ class TestAnUnreadableEvalMayRebindAWrapper(TestBase):
 
     @wontfix('no program rebinds a self-disabling wrapper of the obfuscator from code it hands to eval')
     def test_a_call_after_the_eval_reaches_what_it_bound(self):
-        rows = A_WRAPPER_REBOUND_BY_AN_UNREADABLE_EVAL
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_WRAPPER_REBOUND_BY_AN_UNREADABLE_EVAL)
 
 
 A_WITH_OBJECT_WATCHING_FOR_A_WRAPPER_NAME = {
@@ -2294,11 +2201,7 @@ class TestAWithObjectMayWatchForTheNameAWrapperAnswersTo(TestBase):
         'a proxy that watches for the names looked up'
     )
     def test_the_question_the_expansion_takes_away_was_answered_by_code(self):
-        rows = A_WITH_OBJECT_WATCHING_FOR_A_WRAPPER_NAME
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_WITH_OBJECT_WATCHING_FOR_A_WRAPPER_NAME)
 
 
 A_WRAPPER_REBOUND_UNDER_AN_UNREADABLE_KEY = {
@@ -2325,11 +2228,7 @@ class TestAnUnreadableKeyMayRebindAWrapperThroughTheGlobalObject(TestBase):
         'a key only its run supplies'
     )
     def test_a_call_after_the_write_reaches_what_it_bound(self):
-        rows = A_WRAPPER_REBOUND_UNDER_AN_UNREADABLE_KEY
-        self.assertEqual(
-            {source: before_and_after_in_a_host(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_WRAPPER_REBOUND_UNDER_AN_UNREADABLE_KEY, Reading.SCRIPT.read)
 
 
 A_DIRECT_EVAL_IN_A_DEFAULT_DECLARING_A_NAME = as_classic_scripts(
@@ -2846,11 +2745,7 @@ class TestCodeRunThroughAConstructorReadInPlaceIsAReflectionSurface(TestBase):
 
     @backlog
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = CODE_RUN_THROUGH_A_CONSTRUCTOR_READ_IN_PLACE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, CODE_RUN_THROUGH_A_CONSTRUCTOR_READ_IN_PLACE)
 
 
 @requires_node
@@ -2973,11 +2868,7 @@ class TestAKeyWrittenThroughAnotherFormIsInTheObject(TestBase):
         'program writing the key another way first is made up for the defect'
     )
     def test_the_key_is_found(self):
-        rows = A_KEY_WRITTEN_WHERE_THE_IN_FOLD_DOES_NOT_LOOK
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_KEY_WRITTEN_WHERE_THE_IN_FOLD_DOES_NOT_LOOK)
 
 
 A_BUILT_IN_KEY_ASKED_OF_AN_OBJECT_WITHOUT_A_PROTOTYPE = {
@@ -3000,11 +2891,7 @@ class TestABuiltInKeyIsMissingFromAnObjectWithoutAPrototype(TestBase):
         'prototype a program cleared for an inherited key is made up for the defect'
     )
     def test_the_key_is_missing(self):
-        rows = A_BUILT_IN_KEY_ASKED_OF_AN_OBJECT_WITHOUT_A_PROTOTYPE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_BUILT_IN_KEY_ASKED_OF_AN_OBJECT_WITHOUT_A_PROTOTYPE)
 
 
 A_FUNCTION_WITHOUT_A_PROTOTYPE_PROPERTY = {
@@ -3027,11 +2914,7 @@ class TestAnArrowOrAsyncFunctionHasNoPrototypeProperty(TestBase):
         'program asking an arrow or async function literal is made up for the defect'
     )
     def test_the_property_is_missing(self):
-        rows = A_FUNCTION_WITHOUT_A_PROTOTYPE_PROPERTY
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FUNCTION_WITHOUT_A_PROTOTYPE_PROPERTY)
 
 
 AN_OBJECT_PROTOTYPE_WRITTEN_INDIRECTLY = {
@@ -3085,11 +2968,7 @@ class TestAnIndirectWriteToObjectPrototypeIsSeen(TestBase):
         'asking a fresh literal for a key it put there by Object.assign is made up for the defect'
     )
     def test_the_key_is_found(self):
-        rows = AN_OBJECT_PROTOTYPE_WRITTEN_INDIRECTLY
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, AN_OBJECT_PROTOTYPE_WRITTEN_INDIRECTLY)
 
     @wontfix(
         'no obfuscated file writes to Object.prototype (none of 2,074 checked), and a getter '
@@ -3137,11 +3016,7 @@ class TestABuiltInMethodCalledOnAnObjectMayChangeIt(TestBase):
         'program changing its own lookup table that way is made up for the defect'
     )
     def test_the_property_is_read_after_the_change(self):
-        rows = AN_OBJECT_A_BUILT_IN_METHOD_MUTATES
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, AN_OBJECT_A_BUILT_IN_METHOD_MUTATES)
 
 
 AN_INTRINSIC_HELD_WHERE_THE_MODELS_DO_NOT_FOLLOW_IT = {
@@ -3166,11 +3041,7 @@ class TestAnIntrinsicWrittenThroughAnElementOrAThrownValueIsSeen(TestBase):
         'element or a thrown value holding the constructor'
     )
     def test_the_key_is_found(self):
-        rows = AN_INTRINSIC_HELD_WHERE_THE_MODELS_DO_NOT_FOLLOW_IT
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, AN_INTRINSIC_HELD_WHERE_THE_MODELS_DO_NOT_FOLLOW_IT)
 
 
 THE_GLOBAL_OBJECT_HELD_WHERE_THE_MODELS_DO_NOT_FOLLOW_IT = {
@@ -3204,11 +3075,7 @@ class TestTheGlobalObjectInAPropertyADefaultOrAPatternIsWrittenThrough(TestBase)
         'an object property, a default parameter or a destructuring'
     )
     def test_the_write_is_seen(self):
-        rows = THE_GLOBAL_OBJECT_HELD_WHERE_THE_MODELS_DO_NOT_FOLLOW_IT
-        self.assertEqual(
-            {source: before_and_after_in_a_host(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, THE_GLOBAL_OBJECT_HELD_WHERE_THE_MODELS_DO_NOT_FOLLOW_IT, Reading.SCRIPT.read)
 
 
 AN_OBJECT_READ_THROUGH_THE_GLOBAL_OBJECT_WITH_ITS_OWN_VALUE = {
@@ -3232,11 +3099,7 @@ class TestAnObjectReadThroughTheGlobalObjectWithItsOwnValueIsKept(TestBase):
         'through, and a program reading it that way is made up for the defect'
     )
     def test_the_object_is_still_read(self):
-        rows = AN_OBJECT_READ_THROUGH_THE_GLOBAL_OBJECT_WITH_ITS_OWN_VALUE
-        self.assertEqual(
-            {source: before_and_after_in_a_host(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, AN_OBJECT_READ_THROUGH_THE_GLOBAL_OBJECT_WITH_ITS_OWN_VALUE, Reading.SCRIPT.read)
 
 
 A_GLOBAL_REWRITTEN_UNDER_A_KEY_OF_THE_OBJECT_HOLDING_ITS_VALUE = a_program("""
@@ -3255,7 +3118,7 @@ class TestAValueAnObjectHoldsIsReadWhereTheLiteralReadIt(TestBase):
     )
     def test_the_value_is_the_one_the_literal_read(self):
         self.assertEqual(
-            before_and_after_in_a_host(A_GLOBAL_REWRITTEN_UNDER_A_KEY_OF_THE_OBJECT_HOLDING_ITS_VALUE),
+            before_and_after(A_GLOBAL_REWRITTEN_UNDER_A_KEY_OF_THE_OBJECT_HOLDING_ITS_VALUE, Reading.SCRIPT),
             (('1\n', None), ('1\n', None)),
         )
 
@@ -3350,7 +3213,7 @@ class TestAnObjectReplacedThroughTheGlobalObjectUnderARuntimeKeyIsRead(TestBase)
     )
     def test_the_replaced_object_is_read(self):
         self.assertEqual(
-            before_and_after_in_a_host(AN_OBJECT_REPLACED_THROUGH_THE_GLOBAL_OBJECT_UNDER_A_RUNTIME_KEY),
+            before_and_after(AN_OBJECT_REPLACED_THROUGH_THE_GLOBAL_OBJECT_UNDER_A_RUNTIME_KEY, Reading.SCRIPT),
             (('5\n', None), ('5\n', None)),
         )
 
@@ -3401,7 +3264,7 @@ class TestAParameterNamedEvalRunsTheCodeInTheScopeOfItsFunction(TestBase):
     )
     def test_the_code_runs_in_the_scope_of_the_function_holding_the_parameter(self):
         self.assertEqual(
-            before_and_after_in_a_host(A_PARAMETER_NAMED_EVAL_CALLED_IN_AN_INLINED_FUNCTION),
+            before_and_after(A_PARAMETER_NAMED_EVAL_CALLED_IN_AN_INLINED_FUNCTION, Reading.SCRIPT),
             (('undefined\n', None), ('undefined\n', None)),
         )
 
@@ -3427,11 +3290,7 @@ class TestAnInstallerTakenByDestructuringIsSeen(TestBase):
 
     @backlog
     def test_the_install_is_seen(self):
-        rows = AN_INSTALLER_TAKEN_BY_DESTRUCTURING
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, AN_INSTALLER_TAKEN_BY_DESTRUCTURING)
 
 
 A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES = as_classic_scripts(
@@ -3658,11 +3517,7 @@ class TestAVarNamedLikeItsCatchParameterKeepsUndefined(TestBase):
         'of 2,074 checked), and such a declaration is made up for the defect'
     )
     def test_the_var_keeps_undefined(self):
-        rows = A_VAR_NAMED_LIKE_ITS_CATCH_PARAMETER
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_VAR_NAMED_LIKE_ITS_CATCH_PARAMETER)
 
 
 A_CLOSURE_A_NESTED_RUN_REPLACED = {
@@ -3688,11 +3543,7 @@ class TestAClosureANestedRunReplacedReadsThatRun(TestBase):
         'nested run is made up for the defect; no obfuscator writes that shape'
     )
     def test_the_closure_reads_its_own_run(self):
-        rows = A_CLOSURE_A_NESTED_RUN_REPLACED
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CLOSURE_A_NESTED_RUN_REPLACED)
 
 
 A_SELF_CHECK_TRIPPED_THROUGH_A_MADE_UP_ROUTE = {
@@ -3766,11 +3617,7 @@ class TestASelfCheckTrippedThroughAMadeUpRouteStillTrips(TestBase):
         'parameter, or reads a variable of a hash helper before it is declared'
     )
     def test_the_check_still_trips(self):
-        rows = A_SELF_CHECK_TRIPPED_THROUGH_A_MADE_UP_ROUTE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_SELF_CHECK_TRIPPED_THROUGH_A_MADE_UP_ROUTE)
 
 
 AN_ASSIGNMENT_TO_A_CONSTANT_INSIDE_A_TRY = {
@@ -3789,11 +3636,7 @@ class TestAnAssignmentToAConstantStillThrows(TestBase):
 
     @backlog
     def test_the_assignment_still_throws(self):
-        rows = AN_ASSIGNMENT_TO_A_CONSTANT_INSIDE_A_TRY
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, AN_ASSIGNMENT_TO_A_CONSTANT_INSIDE_A_TRY)
 
 
 A_CALL_THAT_ASSIGNS_A_CONSTANT = {
@@ -3840,11 +3683,7 @@ class TestAFlattenedNamespaceLeavesTheArgumentsAlone(TestBase):
 
     @backlog
     def test_the_argument_is_read_back(self):
-        rows = A_NAMESPACE_PROPERTY_NAMED_LIKE_A_PARAMETER
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_NAMESPACE_PROPERTY_NAMED_LIKE_A_PARAMETER)
 
 
 A_SCRIPT_THAT_ASSIGNS_EVAL = {
@@ -3863,7 +3702,7 @@ class TestAnEvalTheScriptAssignsIsStillEval(TestBase):
     def test_the_global_the_code_reads_stays(self):
         rows = A_SCRIPT_THAT_ASSIGNS_EVAL
         self.assertEqual(
-            {source: before_and_after_in_a_host(source) for source in rows},
+            {source: before_and_after(source, Reading.SCRIPT) for source in rows},
             {source: (behavior, behavior) for source, behavior in rows.items()},
         )
 
@@ -4001,11 +3840,7 @@ class TestAConcealedStringIsDecodedAsTheProgramChangesIt(TestBase):
         'the defect'
     )
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_CONCEALED_STRING_THE_PROGRAM_CHANGES
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CONCEALED_STRING_THE_PROGRAM_CHANGES)
 
 
 AN_ACCESSOR_NAMED_BY_CODE_EVALUATED_AT_RUNTIME = {
@@ -4024,11 +3859,7 @@ class TestAnAccessorCodeEvaluatedAtRuntimeNamesIsKept(TestBase):
 
     @wontfix('the obfuscator names its machinery with made-up names, which no code evaluated at runtime spells')
     def test_the_host_prints_what_the_script_prints(self):
-        rows = AN_ACCESSOR_NAMED_BY_CODE_EVALUATED_AT_RUNTIME
-        self.assertEqual(
-            {source: before_and_after_in_a_host(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, AN_ACCESSOR_NAMED_BY_CODE_EVALUATED_AT_RUNTIME, Reading.SCRIPT.read)
 
 
 AN_INDEX_A_MASKED_ARRAY_INHERITS = {
@@ -4046,11 +3877,7 @@ class TestAMaskedSlotReadsWhatTheArrayInherits(TestBase):
 
     @wontfix('no program puts an index on the array prototype that a masked function reads unwritten')
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = AN_INDEX_A_MASKED_ARRAY_INHERITS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, AN_INDEX_A_MASKED_ARRAY_INHERITS)
 
 
 @requires_node
@@ -4658,11 +4485,7 @@ class TestAnAnonymousFunctionStoredOnANamespaceKeepsItsEmptyName(TestBase):
 
     @backlog
     def test_the_name_of_the_function_stays_empty(self):
-        rows = AN_ANONYMOUS_FUNCTION_STORED_ON_A_NAMESPACE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, AN_ANONYMOUS_FUNCTION_STORED_ON_A_NAMESPACE)
 
 
 A_VAR_REDECLARING_A_PARAMETER_READ_THROUGH_ARGUMENTS = {
@@ -4697,15 +4520,11 @@ A_VAR_REDECLARING_A_PARAMETER_READ_THROUGH_ARGUMENTS = {
 class TestAVarRedeclaringAParameterWritesTheMappedArguments(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in A_VAR_REDECLARING_A_PARAMETER_READ_THROUGH_ARGUMENTS.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_VAR_REDECLARING_A_PARAMETER_READ_THROUGH_ARGUMENTS)
 
     @backlog
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        for label, row in A_VAR_REDECLARING_A_PARAMETER_READ_THROUGH_ARGUMENTS.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_VAR_REDECLARING_A_PARAMETER_READ_THROUGH_ARGUMENTS)
 
 
 A_STORE_INTO_THE_NAME_OF_A_FUNCTION_DECLARATION = {
@@ -4741,15 +4560,11 @@ A_STORE_INTO_THE_NAME_OF_A_FUNCTION_DECLARATION = {
 class TestAFunctionDeclarationDoesNotStoreWhereItStands(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in A_STORE_INTO_THE_NAME_OF_A_FUNCTION_DECLARATION.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_STORE_INTO_THE_NAME_OF_A_FUNCTION_DECLARATION)
 
     @backlog
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        for label, row in A_STORE_INTO_THE_NAME_OF_A_FUNCTION_DECLARATION.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_STORE_INTO_THE_NAME_OF_A_FUNCTION_DECLARATION)
 
 
 A_CHECK_OF_DEFINE_AFTER_CODE_FUNCTION_BUILDS = {
@@ -4796,9 +4611,7 @@ A_CHECK_OF_DEFINE_AFTER_CODE_FUNCTION_BUILDS = {
 class TestACheckOfDefineIsNotDecidedPastCodeFunctionBuilds(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in A_CHECK_OF_DEFINE_AFTER_CODE_FUNCTION_BUILDS.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_CHECK_OF_DEFINE_AFTER_CODE_FUNCTION_BUILDS)
 
     @backlog
     def test_the_deobfuscation_by_the_unit_prints_what_the_program_prints(self):
@@ -5032,9 +4845,7 @@ A_NAME_NO_DECLARATION_BINDS_OBSERVED_AS_A_PROPERTY_OF_THE_GLOBAL_OBJECT = {
 class TestANameNoDeclarationBindsObservedAsAPropertyOfTheGlobalObjectStays(TestBase):
 
     def test_a_host_prints_what_each_row_pins(self):
-        for label, row in A_NAME_NO_DECLARATION_BINDS_OBSERVED_AS_A_PROPERTY_OF_THE_GLOBAL_OBJECT.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_NAME_NO_DECLARATION_BINDS_OBSERVED_AS_A_PROPERTY_OF_THE_GLOBAL_OBJECT)
 
     @wontfix('no program tests or converts its global object for a name it stores into itself')
     def test_the_deobfuscation_prints_what_the_program_prints(self):
@@ -5119,9 +4930,7 @@ A_GLOBAL_OBJECT_LOCKED_OR_HOOKED_THROUGH_A_VALUE_NOT_SEEN_AS_IT = {
 class TestAGlobalObjectLockedOrHookedThroughAValueNotSeenAsItKeepsTheNamesStoredIntoIt(TestBase):
 
     def test_a_host_prints_what_each_row_pins(self):
-        for label, row in A_GLOBAL_OBJECT_LOCKED_OR_HOOKED_THROUGH_A_VALUE_NOT_SEEN_AS_IT.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_GLOBAL_OBJECT_LOCKED_OR_HOOKED_THROUGH_A_VALUE_NOT_SEEN_AS_IT)
 
     @wontfix('no program locks or hooks its own global object and then stores into a name it never declares')
     def test_the_deobfuscation_prints_what_the_program_prints(self):
@@ -5164,9 +4973,7 @@ A_NAME_A_STORE_INTO_WHICH_FINDS_WHAT_IS_NOT_SEEN_INSTALLED = {
 class TestANameAStoreIntoWhichFindsWhatIsNotSeenInstalledStays(TestBase):
 
     def test_a_host_prints_what_each_row_pins(self):
-        for label, row in A_NAME_A_STORE_INTO_WHICH_FINDS_WHAT_IS_NOT_SEEN_INSTALLED.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_NAME_A_STORE_INTO_WHICH_FINDS_WHAT_IS_NOT_SEEN_INSTALLED)
 
     @wontfix('no program installs under a key only its run computes, or freezes Object.prototype, and then stores into that name')
     def test_the_deobfuscation_prints_what_the_program_prints(self):
@@ -5263,11 +5070,7 @@ class TestAnEntryOfATableHandedBackUnderAKeyKnownOnlyAtRuntimeKeepsWhatItIsHande
         'table it hands back'
     )
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_TABLE_HANDED_BACK_UNDER_A_KEY_KNOWN_ONLY_AT_RUNTIME
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_TABLE_HANDED_BACK_UNDER_A_KEY_KNOWN_ONLY_AT_RUNTIME)
 
 
 A_RECEIVER_A_BARE_CALL_SUPPLIES_READ_UNDER_A_RUNTIME_KEY = {
@@ -5470,11 +5273,7 @@ class TestABuiltInABaseConstructorReturnsIsTheReceiverOfTheDerivedOne(TestBase):
         'the shape is made up for the defect'
     )
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_BUILT_IN_A_BASE_CONSTRUCTOR_RETURNS_WRITTEN_THROUGH_THE_RECEIVER
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_BUILT_IN_A_BASE_CONSTRUCTOR_RETURNS_WRITTEN_THROUGH_THE_RECEIVER)
 
 
 A_FUNCTION_BUILT_UNDER_A_KEY_THE_RUN_READS_LATE = {
@@ -5493,11 +5292,7 @@ class TestAFunctionBuiltUnderAKeyTheRunReadsLateRunsItsCode(TestBase):
 
     @backlog
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_FUNCTION_BUILT_UNDER_A_KEY_THE_RUN_READS_LATE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FUNCTION_BUILT_UNDER_A_KEY_THE_RUN_READS_LATE)
 
 
 A_BUILT_IN_REPLACED_THROUGH_A_CALLBACK_OR_A_SPELLED_KEY = {
@@ -5521,11 +5316,7 @@ class TestABuiltInReplacedThroughACallbackOrASpelledKeyIsNotFolded(TestBase):
         'the call'
     )
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_BUILT_IN_REPLACED_THROUGH_A_CALLBACK_OR_A_SPELLED_KEY
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_BUILT_IN_REPLACED_THROUGH_A_CALLBACK_OR_A_SPELLED_KEY)
 
 
 CODE_HOLDING_AN_INVALID_REGULAR_EXPRESSION = {
@@ -5620,11 +5411,7 @@ class TestAMethodReplacedByACallTheScanDoesNotReadAsAWriteIsSeen(TestBase):
         'a callback or a helper and then calls it; the shapes are made up for the defect'
     )
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_METHOD_REPLACED_BY_A_CALL_THE_SCAN_DOES_NOT_READ_AS_A_WRITE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_METHOD_REPLACED_BY_A_CALL_THE_SCAN_DOES_NOT_READ_AS_A_WRITE)
 
 
 A_STORE_ON_A_FUNCTION_NOTHING_READS_WITH_AN_EFFECT = {

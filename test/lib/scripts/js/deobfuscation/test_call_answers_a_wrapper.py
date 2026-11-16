@@ -724,10 +724,7 @@ class TestAWrapperThePassIsRightToAnswerIsStillAnswered(TestBase):
             source: prints
             for source, (prints, _) in A_WRAPPER_THE_PASS_IS_RIGHT_TO_ANSWER.items()
         }
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
 
 class TestTheDeobfuscationStillCallsAWrappingFunction(TestBase):
@@ -746,82 +743,42 @@ class TestTheDeobfuscationStillCallsAWrappingFunction(TestBase):
 class TestTheProgramPrintsWhatItPrinted(TestBase):
 
     def test_a_call_wrapper(self):
-        rows = A_CALL_ANSWERING_A_WRAPPER['wrappers']
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_ANSWERING_A_WRAPPER['wrappers'])
 
     def test_an_iife(self):
-        rows = A_CALL_ANSWERING_A_WRAPPER['simplify']
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_ANSWERING_A_WRAPPER['simplify'])
 
     def test_a_global_finder(self):
-        rows = A_CALL_ANSWERING_A_WRAPPER['globalfinder']
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_ANSWERING_A_WRAPPER['globalfinder'])
 
     def test_a_callback_an_array_method_runs(self):
         """
         Node prints `2` for each: a promise and a generator object are both truthy, so `filter`
         keeps both elements.
         """
-        rows = A_CALL_ANSWERING_A_WRAPPER['interpreter']
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_ANSWERING_A_WRAPPER['interpreter'])
 
     def test_a_callback_inside_a_function_body(self):
-        rows = A_CALL_ANSWERING_A_WRAPPER['interpreter inside a body']
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_ANSWERING_A_WRAPPER['interpreter inside a body'])
 
     def test_a_rotation(self):
-        rows = A_CALL_ANSWERING_A_WRAPPER['unshuffle']
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_ANSWERING_A_WRAPPER['unshuffle'])
 
     def test_a_string_array(self):
         """
         The generator holder prints `undefined`: calling a generator never runs its body, so the
         holder never replaces itself and the accessor indexes a generator object.
         """
-        rows = A_CALL_ANSWERING_A_WRAPPER['stringarray']
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_ANSWERING_A_WRAPPER['stringarray'])
 
     def test_a_scramble_decoder(self):
-        rows = A_CALL_ANSWERING_A_WRAPPER['scramble']
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_ANSWERING_A_WRAPPER['scramble'])
 
     def test_a_base91_table(self):
-        rows = A_CALL_ANSWERING_A_WRAPPER['b91strings']
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_ANSWERING_A_WRAPPER['b91strings'])
 
     def test_a_self_disabling_wrapper_in_expression_position(self):
-        rows = A_CALL_ANSWERING_A_WRAPPER['argwrap in expression position']
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_ANSWERING_A_WRAPPER['argwrap in expression position'])
 
     def test_a_self_disabling_wrapper_in_statement_position(self):
         """
@@ -830,18 +787,10 @@ class TestTheProgramPrintsWhatItPrinted(TestBase):
         prints `object a,b` because calling a generator never runs its body, so it is never
         replaced.
         """
-        rows = A_CALL_ANSWERING_A_WRAPPER['argwrap in statement position']
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_ANSWERING_A_WRAPPER['argwrap in statement position'])
 
     def test_a_dispatcher(self):
-        rows = A_CALL_ANSWERING_A_WRAPPER['dispatcher']
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALL_ANSWERING_A_WRAPPER['dispatcher'])
 
 
 class TestNeitherEscapeLeavesAProgramNothingCanSpell(TestBase):
@@ -901,22 +850,10 @@ AN_ASYNC_SHAPE_WRITTEN_ANOTHER_WAY = {
 class TestAnAsyncCallAnswersAPromiseInEverySpelling(TestBase):
 
     def test_a_call_to_an_async_function_is_not_folded_to_what_its_body_returned(self):
-        self.assertEqual(
-            {
-                source: before_and_after(source)
-                for source in A_CALL_TO_AN_ASYNC_FUNCTION
-            },
-            each_program_still_prints(A_CALL_TO_AN_ASYNC_FUNCTION),
-        )
+        each_program_still_prints(self, A_CALL_TO_AN_ASYNC_FUNCTION)
 
     def test_an_async_function_written_another_way_prints_what_it_printed(self):
-        self.assertEqual(
-            {
-                source: before_and_after(source)
-                for source in AN_ASYNC_SHAPE_WRITTEN_ANOTHER_WAY
-            },
-            each_program_still_prints(AN_ASYNC_SHAPE_WRITTEN_ANOTHER_WAY),
-        )
+        each_program_still_prints(self, AN_ASYNC_SHAPE_WRITTEN_ANOTHER_WAY)
 
 
 A_CALL_THE_INTERPRETER_MAY_RUN = {
@@ -971,10 +908,7 @@ class TestEveryRouteIntoTheInterpreterPrintsWhatItPrinted(TestBase):
             source: prints
             for source, (prints, _) in A_CALL_THE_INTERPRETER_MAY_RUN.items()
         }
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
 
 @requires_node

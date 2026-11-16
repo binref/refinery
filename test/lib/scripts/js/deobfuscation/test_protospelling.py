@@ -7,7 +7,7 @@ import refinery.lib.scripts.js.deobfuscation.protospelling as protospelling
 
 from test import TestBase, lines_executed
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.ledger import Reading, before_and_after, each_program_still_prints
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.text import a_program
 
@@ -83,11 +83,7 @@ class TestAPrototypeSpellingIsWrittenAsTheNameItReaches(TestJsDeobfuscator):
 class TestASpellingThatReachesSomethingElseIsNotRewritten(TestJsDeobfuscator):
 
     def test_a_spelling_that_reaches_something_else_still_answers_it(self):
-        rows = A_SPELLING_THAT_REACHES_SOMETHING_ELSE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_SPELLING_THAT_REACHES_SOMETHING_ELSE)
 
     def test_a_reassigned_constructor_is_not_the_intrinsic(self):
         source = (
@@ -202,22 +198,14 @@ A_NAME_A_SCOPE_CAN_ANSWER = {
 class TestASpellingIsOnlyRewrittenWhereItIsRead(TestJsDeobfuscator):
 
     def test_a_spelling_standing_where_a_reference_goes_behaves_the_same_in_an_es_module(self):
-        rows = A_SPELLING_STANDING_WHERE_A_REFERENCE_GOES
-        self.assertEqual(
-            {source: before_and_after(source, module=True) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_SPELLING_STANDING_WHERE_A_REFERENCE_GOES, Reading.ES_MODULE.read)
 
 
 @requires_node
 class TestAReceiverTheRewriteDropsIsFirstAskedWhatItRuns(TestJsDeobfuscator):
 
     def test_a_receiver_that_runs_something_is_left_alone(self):
-        rows = A_RECEIVER_THE_REWRITE_MAY_NOT_DROP
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_RECEIVER_THE_REWRITE_MAY_NOT_DROP)
 
 
 A_RECEIVER_WHOSE_ELEMENT_THROWS = {
@@ -252,22 +240,14 @@ class TestAReceiverWhoseElementThrowsIsLeftAlone(TestJsDeobfuscator):
 class TestAMechanismWrittenUnderAnotherNameStillRefusesTheRewrite(TestJsDeobfuscator):
 
     def test_a_mechanism_written_under_another_name_is_still_written(self):
-        rows = A_MECHANISM_WRITTEN_UNDER_ANOTHER_NAME
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_MECHANISM_WRITTEN_UNDER_ANOTHER_NAME)
 
 
 @requires_node
 class TestANameAScopeCanAnswerIsNotTheIntrinsic(TestJsDeobfuscator):
 
     def test_a_name_a_scope_can_answer_is_left_alone(self):
-        rows = A_NAME_A_SCOPE_CAN_ANSWER
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_NAME_A_SCOPE_CAN_ANSWER)
 
 
 A_MECHANISM_THIS_PASS_ITSELF_MAKES_VISIBLE = {
@@ -294,11 +274,7 @@ A_MECHANISM_THIS_PASS_ITSELF_MAKES_VISIBLE = {
 class TestAWriteThisPassSpellsOutIsAskedAboutByTheNextGate(TestJsDeobfuscator):
 
     def test_a_write_this_pass_spells_out_refuses_the_next_rewrite(self):
-        rows = A_MECHANISM_THIS_PASS_ITSELF_MAKES_VISIBLE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_MECHANISM_THIS_PASS_ITSELF_MAKES_VISIBLE)
 
 
 class TestThePassWalksTheTreeOnce(TestBase):

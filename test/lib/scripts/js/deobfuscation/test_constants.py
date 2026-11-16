@@ -7,8 +7,9 @@ from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.ledger import (
     Program,
     Reading,
-    before_and_after,
     each_program_still_prints,
+    each_program_still_prints_what_it_pins,
+    node_prints_what_each_program_pins,
     prints,
 )
 from test.lib.scripts.js.node.oracle import requires_node
@@ -1965,11 +1966,7 @@ class TestACallThroughANameBoundToEvalStaysIndirect(TestJsDeobfuscator):
 class TestNodePrintsTheSameAboutACallThroughANameBoundToEval(TestBase):
 
     def test_the_rewritten_call_sees_no_local_of_its_caller(self):
-        rows = WHAT_A_CALL_THROUGH_A_NAME_BOUND_TO_EVAL_PRINTS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, WHAT_A_CALL_THROUGH_A_NAME_BOUND_TO_EVAL_PRINTS)
 
 
 AN_INLINE_THAT_HAS_TO_SURVIVE_AN_EARLIER_PLAN_OF_ITS_ROUND = {
@@ -2006,11 +2003,7 @@ WHAT_A_DECLARATION_THAT_SHARES_ITS_ROUND_PRINTS = {
 class TestNodePrintsTheSameAboutADeclarationThatSharesItsRound(TestBase):
 
     def test_the_outer_name_still_prints_the_same(self):
-        rows = WHAT_A_DECLARATION_THAT_SHARES_ITS_ROUND_PRINTS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, WHAT_A_DECLARATION_THAT_SHARES_ITS_ROUND_PRINTS)
 
 
 WHAT_AN_INLINE_THAT_HAS_TO_SURVIVE_AN_EARLIER_PLAN_PRINTS = {
@@ -2027,11 +2020,7 @@ WHAT_AN_INLINE_THAT_HAS_TO_SURVIVE_AN_EARLIER_PLAN_PRINTS = {
 class TestNodePrintsTheSameAboutAnInlineThatSurvivesAnEarlierPlan(TestBase):
 
     def test_the_rounds_that_were_held_back_still_print_the_same(self):
-        rows = WHAT_AN_INLINE_THAT_HAS_TO_SURVIVE_AN_EARLIER_PLAN_PRINTS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, WHAT_AN_INLINE_THAT_HAS_TO_SURVIVE_AN_EARLIER_PLAN_PRINTS)
 
 
 A_CHAIN_OF_SINGLE_USE_LOCALS_READ_ACROSS_A_WRITE = {
@@ -2066,11 +2055,7 @@ WHAT_A_CHAIN_OF_SINGLE_USE_LOCALS_READ_ACROSS_A_WRITE_PRINTS = {
 class TestNodePrintsTheSameAboutAChainReadAcrossAWrite(TestBase):
 
     def test_the_chain_still_prints_the_value_read_before_the_write(self):
-        rows = WHAT_A_CHAIN_OF_SINGLE_USE_LOCALS_READ_ACROSS_A_WRITE_PRINTS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, WHAT_A_CHAIN_OF_SINGLE_USE_LOCALS_READ_ACROSS_A_WRITE_PRINTS)
 
 
 A_MEMBER_ARRAY_READ_THROUGH_ANOTHER_RECEIVER = {
@@ -2129,11 +2114,7 @@ A_MEMBER_ARRAY_READ_THROUGH_ANOTHER_RECEIVER = {
 class TestNodePrintsTheSameAboutAMemberArrayReadThroughAnotherReceiver(TestBase):
 
     def test_each_read_prints_the_array_its_receiver_holds(self):
-        rows = A_MEMBER_ARRAY_READ_THROUGH_ANOTHER_RECEIVER
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_MEMBER_ARRAY_READ_THROUGH_ANOTHER_RECEIVER)
 
 
 A_LOCAL_A_LATER_STORE_DEFINES = {
@@ -2187,11 +2168,7 @@ class TestALocalALaterStoreDefines(TestJsDeobfuscator):
 
     @requires_node
     def test_the_store_stays_local(self):
-        rows = A_LOCAL_A_LATER_STORE_DEFINES
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_LOCAL_A_LATER_STORE_DEFINES)
 
 
 A_STORE_ITS_STATEMENT_DOES_NOT_ALWAYS_RUN = {
@@ -2215,18 +2192,10 @@ A_DECLARATION_A_LABEL_HOLDS = {
 class TestNodePrintsTheSameAboutAStoreItsStatementDoesNotAlwaysRun(TestBase):
 
     def test_the_read_after_the_statement_keeps_the_value_from_before(self):
-        rows = A_STORE_ITS_STATEMENT_DOES_NOT_ALWAYS_RUN
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_STORE_ITS_STATEMENT_DOES_NOT_ALWAYS_RUN)
 
     def test_a_declaration_a_label_holds_leaves_a_statement_behind(self):
-        rows = A_DECLARATION_A_LABEL_HOLDS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_DECLARATION_A_LABEL_HOLDS)
 
 
 class TestAnInOrInstanceofIsNotMovedPastAChangeToWhatItReads(TestJsDeobfuscator):
@@ -2392,14 +2361,10 @@ class TestNodePrintsTheSameAboutAReadBeforeAChangeOrASuspension(TestBase):
     rows = {**AN_IN_OR_INSTANCEOF_BEFORE_A_CHANGE, **A_VALUE_READ_BEFORE_A_SUSPENSION}
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in self.rows.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, self.rows)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in self.rows.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, self.rows)
 
 
 def _a_chain_of_local_increments(n: int) -> str:

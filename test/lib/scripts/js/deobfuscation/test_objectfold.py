@@ -9,7 +9,6 @@ from test.lib.scripts.js.ledger import (
     FileProgram,
     Reading,
     before_and_after,
-    before_and_after_in_a_host,
     each_program_still_prints,
     each_reading_still_prints,
     node_prints_what_each_row_pins,
@@ -1323,11 +1322,7 @@ class TestAFoldedFunctionKeepsItsIdentity(TestJsDeobfuscator):
 class TestNodePrintsTheSameAboutArgumentsTheFoldOwes(TestJsDeobfuscator):
 
     def test_each_argument_runs_once_and_in_the_order_it_is_written(self):
-        rows = AN_ARGUMENT_WHOSE_EFFECT_THE_FOLD_OWES
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, AN_ARGUMENT_WHOSE_EFFECT_THE_FOLD_OWES)
 
 
 A_FOLD_THAT_CHANGES_WHAT_ANOTHER_OBJECT_MEANS = {
@@ -1379,15 +1374,11 @@ A_FOLD_NAMING_THE_GLOBAL_OBJECT = inspect.cleandoc(
 class TestNodePrintsTheSameWhereOneFoldChangesAnotherObject(TestJsDeobfuscator):
 
     def test_each_program_prints_what_it_printed(self):
-        rows = A_FOLD_THAT_CHANGES_WHAT_ANOTHER_OBJECT_MEANS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FOLD_THAT_CHANGES_WHAT_ANOTHER_OBJECT_MEANS)
 
     def test_an_object_replaced_through_a_folded_name_of_the_global_object(self):
         self.assertEqual(
-            before_and_after_in_a_host(A_FOLD_NAMING_THE_GLOBAL_OBJECT),
+            before_and_after(A_FOLD_NAMING_THE_GLOBAL_OBJECT, Reading.SCRIPT),
             (('5\n', None), ('5\n', None)),
         )
 
@@ -1549,16 +1540,12 @@ AN_INSTALL_NAMED_BY_WHAT_AN_INLINED_CALL_ANSWERS = {
 class TestNodePrintsTheSameWhereACopyLandsWhereTheModelsReadIt(TestJsDeobfuscator):
 
     def test_each_program_prints_what_it_printed(self):
-        rows = A_COPY_THE_MODELS_READ_WHERE_IT_LANDS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_COPY_THE_MODELS_READ_WHERE_IT_LANDS)
 
     def test_each_program_prints_what_it_printed_in_a_host(self):
         rows = A_COPY_OF_THE_GLOBAL_OBJECT_OR_OF_A_GLOBAL_NAME
         self.assertEqual(
-            {source: before_and_after_in_a_host(source) for source in rows},
+            {source: before_and_after(source, Reading.SCRIPT) for source in rows},
             {source: ((prints, None), (prints, None)) for source, prints in rows.items()},
         )
 
@@ -1570,46 +1557,22 @@ class TestNodePrintsTheSameWhereACopyLandsWhereTheModelsReadIt(TestJsDeobfuscato
         )
 
     def test_a_called_value_evaluates_code_in_the_scope_it_did(self):
-        rows = A_CALLED_VALUE_THAT_EVALUATES_CODE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CALLED_VALUE_THAT_EVALUATES_CODE)
 
     def test_an_object_reads_a_key_its_own_copy_installed(self):
-        rows = A_KEY_AN_OBJECT_READS_AFTER_ITS_OWN_COPY_INSTALLED_IT
-        self.assertEqual(
-            {source: before_and_after_in_a_host(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_KEY_AN_OBJECT_READS_AFTER_ITS_OWN_COPY_INSTALLED_IT, Reading.SCRIPT.read)
 
     def test_a_value_reads_the_global_a_copied_key_created(self):
-        rows = A_VALUE_READING_A_GLOBAL_A_COPIED_KEY_CREATES
-        self.assertEqual(
-            {source: before_and_after_in_a_host(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_VALUE_READING_A_GLOBAL_A_COPIED_KEY_CREATES, Reading.SCRIPT.read)
 
     def test_a_read_of_the_object_handed_to_its_own_inlined_call_still_reads_the_object(self):
-        rows = A_READ_OF_AN_OBJECT_HANDED_TO_ITS_OWN_INLINED_CALL
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_READ_OF_AN_OBJECT_HANDED_TO_ITS_OWN_INLINED_CALL)
 
     def test_a_value_no_access_reads_still_runs_its_conversion(self):
-        rows = A_VALUE_NO_ACCESS_READS_THAT_RUNS_A_CONVERSION
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_VALUE_NO_ACCESS_READS_THAT_RUNS_A_CONVERSION)
 
     def test_an_object_reads_a_key_an_install_named_by_an_inlined_call_installed(self):
-        rows = AN_INSTALL_NAMED_BY_WHAT_AN_INLINED_CALL_ANSWERS
-        self.assertEqual(
-            {source: before_and_after_in_a_host(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, AN_INSTALL_NAMED_BY_WHAT_AN_INLINED_CALL_ANSWERS, Reading.SCRIPT.read)
 
 
 class TestObjectFoldingCostsWhatAConcatenationIsLong(TestJsDeobfuscator):
@@ -1686,11 +1649,7 @@ AN_ACCESSOR_INSTALLED_ON_A_NAMESPACE_OBJECT = {
 class TestAnAccessorInstalledOnANamespaceObjectIsStillRead(TestBase):
 
     def test_the_read_and_write_an_accessor_installed_on_the_namespace_answers(self):
-        rows = AN_ACCESSOR_INSTALLED_ON_A_NAMESPACE_OBJECT
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, AN_ACCESSOR_INSTALLED_ON_A_NAMESPACE_OBJECT)
 
     def test_a_getter_installed_through_define_property_still_answers_the_read(self):
         source = a_program("""

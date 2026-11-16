@@ -5,7 +5,7 @@ and no stored obfuscator fixture may ever be added here.
 from __future__ import annotations
 
 from test import TestBase
-from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.ledger import Program, Reading, node_prints_what_each_program_pins, prints
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import deobfuscate_source, folded
 from test.lib.scripts.js.text import a_program
@@ -247,9 +247,7 @@ A_STORE_A_SETTER_AN_INSTALLER_BOUND_OUT_OF_OBJECT_INSTALLED_RUNS = Program(
 class TestANameOnlyOneFunctionUsesMovesIntoIt(TestBase):
 
     def test_a_host_prints_what_each_row_pins(self):
-        for label, row in A_NAME_ONLY_ONE_FUNCTION_USES.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_NAME_ONLY_ONE_FUNCTION_USES)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
         for label, row in A_NAME_ONLY_ONE_FUNCTION_USES.items():
@@ -281,9 +279,7 @@ class TestTheCallOfAFunctionUsingANameOfItsOwnFolds(TestBase):
 class TestANameAStoreIntoWhichDoesMoreStays(TestBase):
 
     def test_a_host_prints_what_each_row_pins(self):
-        for label, row in A_NAME_A_STORE_INTO_WHICH_DOES_MORE.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_NAME_A_STORE_INTO_WHICH_DOES_MORE)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
         for label, row in A_NAME_A_STORE_INTO_WHICH_DOES_MORE.items():

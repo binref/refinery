@@ -11,7 +11,7 @@ import inspect
 import textwrap
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.ledger import Reading, each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, completion_values, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 
@@ -564,10 +564,7 @@ class TestTheCheckTheInputTextDoesNotDecideStays(TestBase):
 class TestNodePrintsTheSameAboutASelfCheck(TestBase):
 
     def _assert_each_still_prints(self, rows: dict[str, str]):
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
     def test_a_decided_check_prints_what_the_program_prints(self):
         self._assert_each_still_prints({
@@ -610,11 +607,7 @@ class TestNodePrintsTheSameAboutASelfCheck(TestBase):
         self._assert_each_still_prints(A_HASH_COMPARED_WITH_NO_INTEGER)
 
     def test_an_exported_hash_prints_what_the_module_prints(self):
-        rows = A_HASH_THE_MODULE_EXPORTS
-        self.assertEqual(
-            {source: before_and_after(source, module=True) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_HASH_THE_MODULE_EXPORTS, Reading.ES_MODULE.read)
 
     def test_a_script_kept_for_its_value_ends_on_the_value_it_ended_on(self):
         for source in A_SCRIPT_ENDING_WHERE_A_HASH_IS_DECIDED:

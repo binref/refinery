@@ -319,11 +319,7 @@ A_FUNCTION_GIVEN_A_TOSTRING_OF_ITS_OWN = {
 @requires_node
 class TestAFunctionGivenAToStringOfItsOwnIsConvertedByIt(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_FUNCTION_GIVEN_A_TOSTRING_OF_ITS_OWN
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FUNCTION_GIVEN_A_TOSTRING_OF_ITS_OWN)
 
 
 A_FUNCTION_GIVEN_A_CONVERSION_THROUGH_ITS_OWN_REFERENCES = {
@@ -444,11 +440,7 @@ A_FUNCTION_GIVEN_A_CONVERSION_THROUGH_ITS_OWN_REFERENCES = {
 @requires_node
 class TestAFunctionGivenAConversionThroughItsOwnReferencesIsConvertedByIt(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_FUNCTION_GIVEN_A_CONVERSION_THROUGH_ITS_OWN_REFERENCES
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FUNCTION_GIVEN_A_CONVERSION_THROUGH_ITS_OWN_REFERENCES)
 
 
 A_FUNCTION_GIVEN_A_CONVERSION_BY_AN_INSTALL = {
@@ -764,11 +756,7 @@ A_FUNCTION_GIVEN_A_CONVERSION_BY_AN_INSTALL = {
 @requires_node
 class TestAFunctionGivenAConversionByAnInstallIsConvertedByIt(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_FUNCTION_GIVEN_A_CONVERSION_BY_AN_INSTALL
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FUNCTION_GIVEN_A_CONVERSION_BY_AN_INSTALL)
 
     def test_a_setter_installed_under_tostring_leaves_no_conversion_before_and_after(self):
         source = inspect.cleandoc('''
@@ -1130,11 +1118,7 @@ A_FUNCTION_GIVEN_A_CONVERSION_UNDER_A_KEY_THE_RUN_CAN_READ = {
 @requires_node
 class TestAFunctionGivenAConversionUnderAKeyTheRunCanReadIsConvertedByIt(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_FUNCTION_GIVEN_A_CONVERSION_UNDER_A_KEY_THE_RUN_CAN_READ
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FUNCTION_GIVEN_A_CONVERSION_UNDER_A_KEY_THE_RUN_CAN_READ)
 
 
 A_FUNCTION_GIVEN_A_CONVERSION_COPIED_FROM_A_SOURCE = {
@@ -1345,11 +1329,7 @@ A_FUNCTION_GIVEN_A_CONVERSION_COPIED_FROM_A_SOURCE = {
 @requires_node
 class TestAFunctionGivenAConversionCopiedFromASourceIsConvertedByIt(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_FUNCTION_GIVEN_A_CONVERSION_COPIED_FROM_A_SOURCE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FUNCTION_GIVEN_A_CONVERSION_COPIED_FROM_A_SOURCE)
 
 
 A_FUNCTION_GIVEN_A_CONVERSION_THROUGH_A_VALUE_THAT_MAY_HOLD_IT = {
@@ -1667,11 +1647,7 @@ A_FUNCTION_GIVEN_A_CONVERSION_THROUGH_A_VALUE_THAT_MAY_HOLD_IT = {
 @requires_node
 class TestAFunctionGivenAConversionThroughAValueThatMayHoldItIsConvertedByIt(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_FUNCTION_GIVEN_A_CONVERSION_THROUGH_A_VALUE_THAT_MAY_HOLD_IT
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FUNCTION_GIVEN_A_CONVERSION_THROUGH_A_VALUE_THAT_MAY_HOLD_IT)
 
 
 A_FUNCTION_GIVEN_A_CONVERSION_BY_A_CONSTRUCTOR_RUN_ON_IT = {
@@ -1838,11 +1814,7 @@ A_FUNCTION_GIVEN_A_CONVERSION_BY_A_CONSTRUCTOR_RUN_ON_IT = {
 @requires_node
 class TestAFunctionGivenAConversionByAConstructorRunOnItIsConvertedByIt(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_FUNCTION_GIVEN_A_CONVERSION_BY_A_CONSTRUCTOR_RUN_ON_IT
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FUNCTION_GIVEN_A_CONVERSION_BY_A_CONSTRUCTOR_RUN_ON_IT)
 
 
 A_FUNCTION_WHOSE_PROTOTYPES_ARE_GIVEN_A_CONVERSION = {
@@ -1988,11 +1960,7 @@ A_FUNCTION_WHOSE_PROTOTYPES_ARE_GIVEN_A_CONVERSION = {
 @requires_node
 class TestAFunctionWhosePrototypesAreGivenAConversionIsConvertedByIt(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_FUNCTION_WHOSE_PROTOTYPES_ARE_GIVEN_A_CONVERSION
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FUNCTION_WHOSE_PROTOTYPES_ARE_GIVEN_A_CONVERSION)
 
 
 A_FUNCTION_HANDED_ON_AND_CONVERTED_TO_ITS_WRITTEN_TEXT = {
@@ -2385,8 +2353,4 @@ A_FUNCTION_HANDED_ON_AND_CONVERTED_TO_ITS_WRITTEN_TEXT = {
 @requires_node
 class TestAFunctionHandedOnIsConvertedToItsWrittenText(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
-        rows = A_FUNCTION_HANDED_ON_AND_CONVERTED_TO_ITS_WRITTEN_TEXT
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FUNCTION_HANDED_ON_AND_CONVERTED_TO_ITS_WRITTEN_TEXT)

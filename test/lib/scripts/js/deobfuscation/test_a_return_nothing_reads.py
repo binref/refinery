@@ -4,7 +4,12 @@ import inspect
 
 from test import TestBase, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import Program, prints
+from test.lib.scripts.js.ledger import (
+    Program,
+    each_program_still_prints_what_it_pins,
+    node_prints_what_each_program_pins,
+    prints,
+)
 from test.lib.scripts.js.node.oracle import JsEvaluation, completion_values, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.js.text import a_program
@@ -204,14 +209,10 @@ RETURNS_NOTHING_READS: dict[str, Program] = {
 class TestAReturnNothingReadsBehavesAsItDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in RETURNS_NOTHING_READS.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, RETURNS_NOTHING_READS)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in RETURNS_NOTHING_READS.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, RETURNS_NOTHING_READS)
 
 
 class TestAReturnNothingReadsGivesUpItsValue(TestJsDeobfuscator):

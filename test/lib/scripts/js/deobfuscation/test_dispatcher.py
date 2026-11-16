@@ -5,11 +5,7 @@ import time
 
 from test import TestBase, backlog, opportunity, todo, wontfix
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import (
-    before_and_after,
-    before_and_after_in_a_host,
-    each_program_still_prints,
-)
+from test.lib.scripts.js.ledger import Reading, before_and_after, each_program_still_prints
 from test.lib.scripts.js.node.oracle import host_behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 
@@ -284,27 +280,15 @@ class TestOnlyTheRouterIsUnwrapped(TestBase):
 
     @requires_node
     def test_ordinary_code_shaped_like_the_router_still_prints(self):
-        rows = ORDINARY_CODE_SHAPED_LIKE_THE_ROUTER
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, ORDINARY_CODE_SHAPED_LIKE_THE_ROUTER)
 
     @requires_node
     def test_a_router_declared_again_still_prints(self):
-        rows = A_ROUTER_DECLARED_AGAIN
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_ROUTER_DECLARED_AGAIN)
 
     @requires_node
     def test_the_router_with_its_inner_names_reused_still_prints(self):
-        rows = THE_ROUTER_WITH_ITS_INNER_NAMES_REUSED
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, THE_ROUTER_WITH_ITS_INNER_NAMES_REUSED)
 
     def test_the_router_with_its_inner_names_reused_is_unwrapped(self):
         rows = THE_ROUTER_WITH_ITS_INNER_NAMES_REUSED
@@ -412,17 +396,13 @@ class TestARecoveredFunctionNeitherCapturesNorIsCaptured(TestBase):
 
     @requires_node
     def test_keys_that_are_not_free_names_still_print(self):
-        rows = KEYS_THAT_ARE_NOT_FREE_NAMES
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, KEYS_THAT_ARE_NOT_FREE_NAMES)
 
     @requires_node
     def test_keys_that_are_not_free_names_in_a_script_still_print(self):
         rows = KEYS_THAT_ARE_NOT_FREE_NAMES_IN_A_SCRIPT
         self.assertEqual(
-            {source: before_and_after_in_a_host(source) for source in rows},
+            {source: before_and_after(source, Reading.SCRIPT) for source in rows},
             {source: (behavior, behavior) for source, behavior in rows.items()},
         )
 
@@ -450,7 +430,7 @@ class TestARecoveredFunctionNeitherCapturesNorIsCaptured(TestBase):
             a_dispatcher([ADD], ['console.log(typeof globalThis["k" + 1], (p = [1, 2], d("k1")));']): ('undefined 3\n', None),
         }
         self.assertEqual(
-            {source: before_and_after_in_a_host(source) for source in rows},
+            {source: before_and_after(source, Reading.SCRIPT) for source in rows},
             {source: (behavior, behavior) for source, behavior in rows.items()},
         )
 
@@ -636,27 +616,15 @@ class TestEveryDispatchIsRewrittenToWhatItDenotes(TestBase):
 
     @requires_node
     def test_dispatches_inside_the_table_still_print(self):
-        rows = DISPATCHES_INSIDE_THE_TABLE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, DISPATCHES_INSIDE_THE_TABLE)
 
     @requires_node
     def test_every_form_of_a_dispatch_still_prints(self):
-        rows = EVERY_FORM_OF_A_DISPATCH
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, EVERY_FORM_OF_A_DISPATCH)
 
     @requires_node
     def test_dispatches_whose_result_is_called_still_print(self):
-        rows = DISPATCHES_WHOSE_RESULT_IS_CALLED
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, DISPATCHES_WHOSE_RESULT_IS_CALLED)
 
     def test_every_form_of_a_dispatch_is_unwrapped(self):
         rows = {
@@ -692,11 +660,7 @@ class TestADispatchStandingAsAStatementIsRewritten(TestBase):
 
     @requires_node
     def test_each_program_still_prints(self):
-        rows = A_DISPATCH_STANDING_AS_A_STATEMENT
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_DISPATCH_STANDING_AS_A_STATEMENT)
 
     def test_the_router_is_gone_after_the_deobfuscation(self):
         rows = A_DISPATCH_STANDING_AS_A_STATEMENT
@@ -721,11 +685,7 @@ A_DISPATCH_THROUGH_A_COMPUTED_KEY = {
 class TestADispatcherIsKeptWhileACallToItSurvives(TestBase):
 
     def test_a_dispatch_through_a_computed_key_still_prints(self):
-        rows = A_DISPATCH_THROUGH_A_COMPUTED_KEY
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_DISPATCH_THROUGH_A_COMPUTED_KEY)
 
 
 A_DISPATCH_WHOSE_PAYLOAD_HOLDS_A_HOLE = {
@@ -740,11 +700,7 @@ A_DISPATCH_WHOSE_PAYLOAD_HOLDS_A_HOLE = {
 class TestADispatcherPayloadHoleIsTheChainsToAnswer(TestBase):
 
     def test_a_payload_position_no_element_was_written_in_finds_what_the_chain_holds(self):
-        rows = A_DISPATCH_WHOSE_PAYLOAD_HOLDS_A_HOLE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_DISPATCH_WHOSE_PAYLOAD_HOLDS_A_HOLE)
 
 
 A_DISPATCH_WRITTEN_INTO_ANOTHER_DISPATCHS_PAYLOAD = {
@@ -788,18 +744,10 @@ A_DISPATCH_SPELLED_AROUND_THE_CALL = {
 class TestEveryDispatchThroughADispatcherIsAccountedFor(TestBase):
 
     def test_a_dispatch_written_into_another_dispatchs_payload_is_accounted_for(self):
-        rows = A_DISPATCH_WRITTEN_INTO_ANOTHER_DISPATCHS_PAYLOAD
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_DISPATCH_WRITTEN_INTO_ANOTHER_DISPATCHS_PAYLOAD)
 
     def test_a_dispatch_spelled_around_the_call_is_not_read_as_a_bare_one(self):
-        rows = A_DISPATCH_SPELLED_AROUND_THE_CALL
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_DISPATCH_SPELLED_AROUND_THE_CALL)
 
 
 A_DISPATCH_WHOSE_FLAGS_SAY_SOMETHING_ELSE = {
@@ -924,36 +872,20 @@ A_WRAPPED_REFERENCE_THAT_IS_CALLED = {
 class TestAWrappedReferenceIsCallableAfterUnwrapping(TestBase):
 
     def test_a_called_wrapped_reference_still_prints(self):
-        rows = A_WRAPPED_REFERENCE_THAT_IS_CALLED
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_WRAPPED_REFERENCE_THAT_IS_CALLED)
 
 
 @requires_node
 class TestADispatchIsReadPastItsKey(TestBase):
 
     def test_a_dispatch_whose_flags_say_something_else_is_left_alone(self):
-        rows = A_DISPATCH_WHOSE_FLAGS_SAY_SOMETHING_ELSE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_DISPATCH_WHOSE_FLAGS_SAY_SOMETHING_ELSE)
 
     def test_a_bare_dispatch_does_not_claim_the_payload_is_empty(self):
-        rows = A_BARE_DISPATCH_OVER_A_PAYLOAD_SOMETHING_ELSE_FILLED
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_BARE_DISPATCH_OVER_A_PAYLOAD_SOMETHING_ELSE_FILLED)
 
     def test_a_dispatch_argument_the_rewrite_would_drop_is_first_asked_what_it_runs(self):
-        rows = A_DISPATCH_ARGUMENT_THE_REWRITE_WOULD_DROP
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_DISPATCH_ARGUMENT_THE_REWRITE_WOULD_DROP)
 
 
 #: An entry runs inside the router's scope, where the `createF` branch declares `createFunction` in
@@ -1052,11 +984,7 @@ ENTRIES_OF_EVERY_KIND = {
 class TestAnEntryMovesOutOnlyIfItCannotTell(TestBase):
 
     def test_entries_that_see_the_router_still_print(self):
-        rows = ENTRIES_THAT_SEE_THE_ROUTER
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, ENTRIES_THAT_SEE_THE_ROUTER)
 
     def test_a_named_entry_still_throws(self):
         rows = A_NAMED_ENTRY
@@ -1066,11 +994,7 @@ class TestAnEntryMovesOutOnlyIfItCannotTell(TestBase):
         )
 
     def test_entries_of_every_kind_still_print(self):
-        rows = ENTRIES_OF_EVERY_KIND
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, ENTRIES_OF_EVERY_KIND)
 
     def test_entries_of_every_kind_are_unwrapped(self):
         rows = ENTRIES_OF_EVERY_KIND
@@ -1087,10 +1011,7 @@ class TestAnEntryMovesOutOnlyIfItCannotTell(TestBase):
                 ],
             ): 'function\n',
         }
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
 
 UNPACKINGS_A_PARAMETER_LIST_SPELLS = {
@@ -1204,11 +1125,7 @@ UNPACKINGS_READ_AS_PARAMETERS = {
 class TestAnUnpackingBecomesAParameterListOnlyWhereItMeansTheSame(TestBase):
 
     def test_unpackings_read_as_parameters_still_print(self):
-        rows = UNPACKINGS_READ_AS_PARAMETERS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, UNPACKINGS_READ_AS_PARAMETERS)
 
     def test_unpackings_a_parameter_list_spells_are_unwrapped(self):
         rows = UNPACKINGS_A_PARAMETER_LIST_SPELLS
@@ -1246,11 +1163,7 @@ THE_PAYLOAD_AND_THE_CACHE_READ_ELSEWHERE = {
 class TestThePayloadAndTheCacheAreReadOnlyWhereTheUnwrapRemovesThem(TestBase):
 
     def test_the_payload_and_the_cache_read_elsewhere_still_print(self):
-        rows = THE_PAYLOAD_AND_THE_CACHE_READ_ELSEWHERE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, THE_PAYLOAD_AND_THE_CACHE_READ_ELSEWHERE)
 
     @wontfix('no obfuscated program replaces the array iterator or apply, and a polyfill writes both')
     def test_a_built_in_the_router_uses_replaced(self):
@@ -1271,10 +1184,7 @@ class TestThePayloadAndTheCacheAreReadOnlyWhereTheUnwrapRemovesThem(TestBase):
                 ],
             ): 'patched\n',
         }
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
 
 A_LENGTH_HELPER_SOMETHING_ELSE_READS = {
@@ -1315,27 +1225,15 @@ class TestTheUnwrapRemovesOnlyWhatOnlyTheRouterUsed(TestBase):
 
     @requires_node
     def test_a_length_helper_something_else_reads_still_prints(self):
-        rows = A_LENGTH_HELPER_SOMETHING_ELSE_READS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_LENGTH_HELPER_SOMETHING_ELSE_READS)
 
     @requires_node
     def test_a_cache_initializer_that_runs_program_code_still_prints(self):
-        rows = A_CACHE_INITIALIZER_THAT_RUNS_PROGRAM_CODE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CACHE_INITIALIZER_THAT_RUNS_PROGRAM_CODE)
 
     @requires_node
     def test_a_module_exporting_the_payload_and_the_cache_still_prints(self):
-        rows = A_MODULE_EXPORTING_THE_PAYLOAD_AND_THE_CACHE
-        self.assertEqual(
-            {source: before_and_after(source, module=True) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_MODULE_EXPORTING_THE_PAYLOAD_AND_THE_CACHE, Reading.ES_MODULE.read)
 
     @wontfix('the obfuscation declares the cache, the payload and the length helper itself, beside the router')
     def test_template_parts_beside_the_router_written_otherwise(self):
@@ -1366,10 +1264,7 @@ class TestTheUnwrapRemovesOnlyWhatOnlyTheRouterUsed(TestBase):
                 'const p = [];',
             ): 'TypeError\n',
         }
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, rows)
 
     @requires_node
     def test_an_empty_function_a_host_calls_stays(self):
@@ -1471,16 +1366,12 @@ A_PAYLOAD_WRITTEN_INSIDE_A_WITH_BODY = {
 class TestTheRouterIsReachedOnlyThroughWhatThePassReads(TestBase):
 
     def test_other_ways_to_the_router_still_print(self):
-        rows = OTHER_WAYS_TO_THE_ROUTER
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, OTHER_WAYS_TO_THE_ROUTER)
 
     def test_other_ways_to_the_router_in_a_script_still_print(self):
         rows = OTHER_WAYS_TO_THE_ROUTER_IN_A_SCRIPT
         self.assertEqual(
-            {source: before_and_after_in_a_host(source) for source in rows},
+            {source: before_and_after(source, Reading.SCRIPT) for source in rows},
             {source: (behavior, behavior) for source, behavior in rows.items()},
         )
 
@@ -1522,19 +1413,11 @@ WHAT_ONLY_THE_STAND_IN_ANSWERS = {
 class TestAValueFormIsTheFunctionItStandsFor(TestBase):
 
     def test_what_a_value_form_is_asked_still_prints(self):
-        rows = WHAT_A_VALUE_FORM_IS_ASKED
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, WHAT_A_VALUE_FORM_IS_ASKED)
 
     @backlog
     def test_what_only_the_stand_in_answers_still_prints(self):
-        rows = WHAT_ONLY_THE_STAND_IN_ANSWERS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, WHAT_ONLY_THE_STAND_IN_ANSWERS)
 
 
 class TestUnwrappingTakesTimeThatGrowsWithTheProgram(TestBase):

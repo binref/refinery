@@ -8,8 +8,9 @@ from test.lib.scripts.js.ledger import (
     FileProgram,
     Program,
     Reading,
-    deobfuscated_behavior,
+    each_program_still_prints_what_it_pins,
     each_reading_still_prints,
+    node_prints_what_each_program_pins,
     node_prints_what_each_row_pins,
     prints,
 )
@@ -527,14 +528,10 @@ class TestAThisIsTheGlobalObjectOnlyWhereTheCodeIsSloppy(TestBase):
         each_reading_still_prints(self, A_THIS_THAT_MAY_BE_THE_GLOBAL_OBJECT, EVERY_MODULE_READING)
 
     def test_a_host_prints_what_each_script_pins(self):
-        for label, row in A_TOP_LEVEL_THIS_IN_A_SCRIPT.items():
-            with self.subTest(label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_TOP_LEVEL_THIS_IN_A_SCRIPT)
 
     def test_each_script_still_prints_what_it_prints(self):
-        for label, row in A_TOP_LEVEL_THIS_IN_A_SCRIPT.items():
-            with self.subTest(label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_TOP_LEVEL_THIS_IN_A_SCRIPT)
 
 
 @requires_node
@@ -561,7 +558,7 @@ class TestAFunctionDeclaredInABlockKeepsItsVarHalfOnlyInSloppyCode(TestBase):
         self.assertEqual(behavior(source, module=True), prints('40'))
         for execution in (ExecutionModel.commonjs, ExecutionModel.module):
             with self.subTest(execution.name):
-                self.assertEqual(deobfuscated_behavior(source, module=True, execution=execution), prints('40'))
+                self.assertEqual(behavior(deobfuscate_source(source, execution=execution), module=True), prints('40'))
 
     @opportunity
     def test_a_dispatcher_in_a_file_a_wrapper_name_makes_an_es_module_is_recovered(self):

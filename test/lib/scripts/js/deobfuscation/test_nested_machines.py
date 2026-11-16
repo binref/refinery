@@ -8,7 +8,13 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, opportunity
-from test.lib.scripts.js.ledger import Program, Reading, prints
+from test.lib.scripts.js.ledger import (
+    Program,
+    Reading,
+    each_program_still_prints_what_it_pins,
+    node_prints_what_each_program_pins,
+    prints,
+)
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import deobfuscate_for_node
 from test.lib.scripts.js.text import a_program
@@ -881,14 +887,10 @@ NESTED_KEPT = [
 class TestANestedMachineBehavesAsItDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in NESTED.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, NESTED)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in NESTED.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, NESTED)
 
 
 class TestANestedMachineIsTakenApartOnlyWhereItsScaffoldingIsPrivate(TestBase):
@@ -1359,14 +1361,10 @@ HANDED_ON_KEPT = [
 class TestAHandedOnScopeObjectBehavesAsItDid(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
-        for label, row in HANDED_ON.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, HANDED_ON)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in HANDED_ON.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, HANDED_ON)
 
 
 class TestAHandedOnScopeObjectIsSharedOnlyWhereItsStoresComeFirst(TestBase):

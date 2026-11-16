@@ -8,11 +8,7 @@ import lzma
 
 from test import fastest_processor_time, opportunity, processor_time_ratio, wontfix
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import (
-    before_and_after,
-    before_and_after_in_a_host,
-    each_program_still_prints,
-)
+from test.lib.scripts.js.ledger import Reading, each_program_still_prints
 from test.lib.scripts.js.node.oracle import completion_values, module_graph_behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.js.text import a_program
@@ -1657,32 +1653,16 @@ class TestTheDecoysOfADefaultedAccessor(TestJsDeobfuscator):
 class TestNodePrintsTheSameAboutConcealedStrings(TestJsDeobfuscator):
 
     def test_each_program_holding_a_decoyed_accessor_prints_what_it_printed(self):
-        rows = A_PROGRAM_HOLDING_A_DECOYED_ACCESSOR
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_PROGRAM_HOLDING_A_DECOYED_ACCESSOR)
 
     def test_a_script_calling_its_decoyed_accessor_through_the_global_object_prints_the_same(self):
-        rows = A_SCRIPT_CALLING_A_DECOYED_ACCESSOR_THROUGH_THE_GLOBAL_OBJECT
-        self.assertEqual(
-            {source: before_and_after_in_a_host(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_SCRIPT_CALLING_A_DECOYED_ACCESSOR_THROUGH_THE_GLOBAL_OBJECT, Reading.SCRIPT.read)
 
     def test_each_program_prints_what_it_printed(self):
-        rows = A_PROGRAM_HOLDING_CONCEALED_STRINGS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_PROGRAM_HOLDING_CONCEALED_STRINGS)
 
     def test_each_program_slicing_its_strings_prints_what_it_printed(self):
-        rows = A_PROGRAM_SLICING_CONCEALED_STRINGS
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_PROGRAM_SLICING_CONCEALED_STRINGS)
 
     def test_a_script_kept_for_its_value_keeps_the_accessor_it_assigns_last(self):
         source = a_program(F"""

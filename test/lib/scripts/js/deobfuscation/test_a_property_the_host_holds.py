@@ -8,7 +8,14 @@ Node runs every program here: each must be written by hand, never taken from a s
 from __future__ import annotations
 
 from test import TestBase
-from test.lib.scripts.js.ledger import Program, Reading, before_and_after, prints
+from test.lib.scripts.js.ledger import (
+    Program,
+    Reading,
+    before_and_after,
+    each_program_still_prints_what_it_pins,
+    node_prints_what_each_program_pins,
+    prints,
+)
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import folded
 from test.lib.scripts.js.text import a_program
@@ -56,14 +63,10 @@ A_VALUE_OF_ITS_OWN_NAMED_LIKE_A_PROPERTY_THE_HOST_HOLDS: dict[str, Program] = {
 class TestAValueOfItsOwnNamedLikeAPropertyTheHostHoldsStaysItsOwn(TestBase):
 
     def test_a_host_prints_what_each_row_pins(self):
-        for label, row in A_VALUE_OF_ITS_OWN_NAMED_LIKE_A_PROPERTY_THE_HOST_HOLDS.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_VALUE_OF_ITS_OWN_NAMED_LIKE_A_PROPERTY_THE_HOST_HOLDS)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in A_VALUE_OF_ITS_OWN_NAMED_LIKE_A_PROPERTY_THE_HOST_HOLDS.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_VALUE_OF_ITS_OWN_NAMED_LIKE_A_PROPERTY_THE_HOST_HOLDS)
 
 
 #: A store into a property the host keeps its own value in is ignored, or keeps the value converted
@@ -140,14 +143,10 @@ A_NAME_OF_A_PROPERTY_THE_HOST_KEEPS_ITS_OWN_VALUE_IN: dict[str, Program] = {
 class TestANameOfAPropertyTheHostKeepsItsOwnValueInIsNoVariable(TestBase):
 
     def test_a_host_prints_what_each_row_pins(self):
-        for label, row in A_NAME_OF_A_PROPERTY_THE_HOST_KEEPS_ITS_OWN_VALUE_IN.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.behaves(), row.prints)
+        node_prints_what_each_program_pins(self, A_NAME_OF_A_PROPERTY_THE_HOST_KEEPS_ITS_OWN_VALUE_IN)
 
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
-        for label, row in A_NAME_OF_A_PROPERTY_THE_HOST_KEEPS_ITS_OWN_VALUE_IN.items():
-            with self.subTest(label=label):
-                self.assertEqual(row.read(), row.required())
+        each_program_still_prints_what_it_pins(self, A_NAME_OF_A_PROPERTY_THE_HOST_KEEPS_ITS_OWN_VALUE_IN)
 
 
 A_STRICT_REGION_ASSIGNING_TO_A_NON_WRITABLE_GLOBAL = {

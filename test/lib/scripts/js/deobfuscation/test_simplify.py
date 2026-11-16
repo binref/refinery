@@ -6,7 +6,7 @@ import refinery.lib.scripts as scripts
 
 from test import TestBase, lines_executed, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.ledger import before_and_after, each_program_still_prints
+from test.lib.scripts.js.ledger import each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
 from test.lib.scripts.js.run import folded_expression
 from test.lib.scripts.js.text import a_program
@@ -1634,11 +1634,7 @@ class TestMembershipOverAnObjectGainingAKeyOtherwiseIsLeftStanding(TestJsDeobfus
 
     @requires_node
     def test_node_prints_the_same_about_each_key_gained_otherwise(self):
-        rows = A_KEY_AN_OBJECT_GAINS_OTHERWISE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_KEY_AN_OBJECT_GAINS_OTHERWISE)
 
     def test_an_absent_key_folds_over_reads_and_other_tests(self):
         source = inspect.cleandoc(
@@ -1696,11 +1692,7 @@ class TestMembershipOverAReplacedOrHandedOutPrototypeIsLeftStanding(TestJsDeobfu
 
     @requires_node
     def test_node_prints_the_same_about_each_prototype_replaced_or_handed_out(self):
-        rows = A_PROTOTYPE_AN_OBJECT_REPLACES_OR_HANDS_OUT
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_PROTOTYPE_AN_OBJECT_REPLACES_OR_HANDS_OUT)
 
     def test_an_inherited_key_after_a_null_prototype_left_alone_or_folded_to_false(self):
         source = inspect.cleandoc(

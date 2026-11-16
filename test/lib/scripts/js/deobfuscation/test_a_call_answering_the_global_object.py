@@ -9,11 +9,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase
-from test.lib.scripts.js.ledger import (
-    before_and_after,
-    before_and_after_in_a_host,
-    each_program_still_prints,
-)
+from test.lib.scripts.js.ledger import Reading, each_program_still_prints
 from test.lib.scripts.js.node.oracle import requires_node
 
 A_FINDER_ANSWERING_SOMETHING_ELSE = {
@@ -57,15 +53,7 @@ A_CONSTRUCTED_BODY_UNDER_A_REBOUND_GLOBAL_THIS = {
 class TestNodePrintsTheSameAboutACallAnsweringTheGlobalObject(TestBase):
 
     def test_a_finder_answering_something_else_still_answers_it(self):
-        rows = A_FINDER_ANSWERING_SOMETHING_ELSE
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_FINDER_ANSWERING_SOMETHING_ELSE)
 
     def test_a_constructed_body_keeps_its_receiver_under_a_rebound_global_this(self):
-        rows = A_CONSTRUCTED_BODY_UNDER_A_REBOUND_GLOBAL_THIS
-        self.assertEqual(
-            {source: before_and_after_in_a_host(source) for source in rows},
-            each_program_still_prints(rows),
-        )
+        each_program_still_prints(self, A_CONSTRUCTED_BODY_UNDER_A_REBOUND_GLOBAL_THIS, Reading.SCRIPT.read)
