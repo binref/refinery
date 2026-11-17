@@ -66,6 +66,8 @@ def _detect_wrapper(node: JsFunctionDeclaration) -> _WrapperInfo | None:
     2. **Constant functions** (zero parameters): the body is a single return of an expression that
        is closed (no free variables — only literal constants).
 
+    A body that evaluates anything ahead of its return is neither.
+
     Neither is recognized where a call to the function answers a wrapper around the return
     expression rather than the expression itself, which
     `refinery.lib.scripts.js.deobfuscation.helpers.expression_a_call_answers` decides, nor where
@@ -75,9 +77,9 @@ def _detect_wrapper(node: JsFunctionDeclaration) -> _WrapperInfo | None:
     if node.id is None:
         return None
     answered = expression_a_call_answers(node)
-    if answered is None:
+    if answered is None or answered.evaluated:
         return None
-    expr, param_names = answered
+    expr, param_names = answered.return_expression, answered.param_names
     if is_direct_eval_call(expr):
         return None
     if param_names:

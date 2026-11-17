@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, todo
+from test import TestBase
 from test.lib.scripts.js.differential import (
     Program,
     Reading,
@@ -203,6 +203,32 @@ STATEMENTS_JOINED_BY_COMMAS: dict[str, Program] = {
             console.log(f(), typeof u);
             """),
         prints('number number'),
+        Reading.COMMONJS,
+    ),
+    'a return of parts in a function called where it is written': Program(
+        a_program("""
+            var log = [];
+            console.log(function (a, b) { return a.push(1), b; }(log, 2), log.join());
+            """),
+        prints('2 1'),
+        Reading.COMMONJS,
+    ),
+    'a return of parts in a method called through its object': Program(
+        a_program("""
+            var log = [];
+            var o = { m: function (a, b) { return a.push(b), b; } };
+            console.log(o.m(log, 3), log.join());
+            """),
+        prints('3 3'),
+        Reading.COMMONJS,
+    ),
+    'a store under strict mode in a function called where it is written': Program(
+        a_program("""
+            var p = Object.freeze([]);
+            try { console.log(function (o) { 'use strict'; return o[0] = 1; }(p)); }
+            catch (e) { console.log(e.name); }
+            """),
+        prints('TypeError'),
         Reading.COMMONJS,
     ),
 }
@@ -407,7 +433,6 @@ class TestDeadStoresJoinedByCommasGoAsSeparateOnesDo(TestBase):
 
 class TestACallOfAFunctionReturningPartsJoinedByCommasIsInlined(TestBase):
 
-    @todo
     def test_a_call_of_a_function_returning_parts_joined_by_commas_is_replaced_by_the_parts(self):
         rows = {
             'console.log(function (a, b) { return a(), b; }(x, 2));': 'console.log((x(), 2));',

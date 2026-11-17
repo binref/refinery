@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import inspect
 
-from test import backlog, opportunity
+from test import TestBase, backlog, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
+from test.lib.scripts.js.differential import before_and_after
+from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
@@ -2305,6 +2307,18 @@ class TestAHofCallbackReadingADeadZoneBindingKeepsItsThrow(TestJsDeobfuscator):
             ),
             self._deobfuscate(source),
         )
+
+
+class TestACallWritingALetInItsDeadZoneKeepsItsThrow(TestBase):
+
+    @backlog
+    @requires_node
+    def test_a_function_writing_a_let_ahead_of_its_declaration_still_throws(self):
+        source = a_program("""
+            function f() { t = 1; return t; let t; }
+            try { console.log(f()); } catch (e) { console.log(e.name); }
+        """)
+        self.assertEqual(before_and_after(source), (('ReferenceError\n', None), ('ReferenceError\n', None)))
 
 
 class TestHostEntrypointDefinitions(TestJsDeobfuscator):

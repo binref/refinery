@@ -214,32 +214,36 @@ def _copy_is_inert(value: Node, landing: Landing | None, *, handed: bool) -> boo
 def _an_inlined_call_is_inert(func: JsFunctionExpression, call: JsCallExpression) -> bool:
     """
     Whether inlining *call* of *func* leaves the held models as true as they were
-    (`_copy_is_inert`). Each argument lands where the expression the call answers reads its
-    parameter: inside the expression, or where the call stands where the expression evaluates to it.
-    A name the expression reads other than a parameter lands there as a copy of itself, and so does
-    a constant string the expression evaluates to (`refinery.lib.scripts.js.model.static_string`),
-    which names a property where the call stands in a key.
+    (`_copy_is_inert`). Each argument lands where an expression the call evaluates reads its
+    parameter: inside that expression, where the call stands where the expression it answers
+    evaluates to it, and nowhere where an expression ahead of that one does, whose value is
+    discarded. A name an expression reads other than a parameter lands there as a copy of itself,
+    and so does a constant string the answer evaluates to
+    (`refinery.lib.scripts.js.model.static_string`), which names a property where the call stands in
+    a key.
     """
     answered = expression_a_call_answers(func)
     assert answered is not None, 'a call is inlined only where it answers an expression'
-    expression, names = answered
-    passed = dict(zip(names, call.arguments))
+    passed = dict(zip(answered.param_names, call.arguments))
     where_the_call_lands = value_landing(call)
-    for node in expression.walk():
-        landing = value_landing(node, expression)
-        if landing is None:
-            landing = where_the_call_lands
-            if landing is Landing.KEY and static_string(node) is not None:
+    for part in answered.parts:
+        for node in part.walk():
+            landing = value_landing(node, part)
+            if landing is None and part is not answered.return_expression:
+                landing = Landing.ELSEWHERE
+            elif landing is None:
+                landing = where_the_call_lands
+                if landing is Landing.KEY and static_string(node) is not None:
+                    return False
+            if not isinstance(node, JsIdentifier) or not is_use_position(node):
+                continue
+            argument = passed.get(node.name)
+            if argument is None:
+                inert = _copy_is_inert(node, landing, handed=False)
+            else:
+                inert = _copy_is_inert(argument, landing, handed=True)
+            if not inert:
                 return False
-        if not isinstance(node, JsIdentifier) or not is_use_position(node):
-            continue
-        argument = passed.get(node.name)
-        if argument is None:
-            inert = _copy_is_inert(node, landing, handed=False)
-        else:
-            inert = _copy_is_inert(argument, landing, handed=True)
-        if not inert:
-            return False
     return True
 
 

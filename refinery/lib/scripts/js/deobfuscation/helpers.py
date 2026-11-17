@@ -140,6 +140,7 @@ from refinery.lib.scripts.js.numbers import (
     to_js_number,
 )
 from refinery.lib.scripts.js.strict import (
+    declares_use_strict,
     directive_prologue,
     is_prologue_host,
     keeping_directives,
@@ -1921,10 +1922,19 @@ def _param_written(expr: Node, param_names: set[str]) -> bool:
 
 class ReturnedExpression(NamedTuple):
     """
-    The one expression a call to a function answers, and the names its parameters bind.
+    What a call to a function evaluates: the expressions of the statements ahead of its `return`, in
+    the order they run, the one expression the call answers, and the names its parameters bind.
     """
+    evaluated: tuple[Expression, ...]
     return_expression: Expression
     param_names: list[str]
+
+    @property
+    def parts(self) -> tuple[Expression, ...]:
+        """
+        Every expression the call evaluates, in the order it does: the answer comes last.
+        """
+        return (*self.evaluated, self.return_expression)
 
 
 def arguments_substitutable(arguments: Sequence[Node], param_names: Sequence[str]) -> bool:
@@ -1949,9 +1959,13 @@ def arguments_substitutable(arguments: Sequence[Node], param_names: Sequence[str
 
 def expression_a_call_answers(func: JsFunctionNode) -> ReturnedExpression | None:
     """
-    The expression a call to *func* answers, where a call answers an expression at all: a body that
-    is one `return` of something, parameters that are all plain names, none of them written by that
-    expression, and a call that answers the value rather than a wrapper around it.
+    What a call to *func* evaluates and the expression it answers, where a call answers an
+    expression at all: a body that is a `return` of something with nothing but expression statements
+    ahead of it, which is how the normal form writes `return a, b;`
+    (`refinery.lib.scripts.js.deobfuscation.sequences.statement_parts`), parameters that are all
+    plain names, none of them written by those expressions, and a call that answers the value rather
+    than a wrapper around it. A body that declares strict mode is refused: its code would run in the
+    mode of each call site.
 
     Whether that expression may be lifted to any particular call site is a different question and the
     caller's: which names it is allowed to be closed over, and which arguments may be substituted for
@@ -1960,17 +1974,23 @@ def expression_a_call_answers(func: JsFunctionNode) -> ReturnedExpression | None
     if wraps_return(func):
         return None
     body = func.body
-    if not isinstance(body, JsBlockStatement) or len(body.body) != 1:
+    if not isinstance(body, JsBlockStatement) or not body.body or declares_use_strict(body):
         return None
-    stmt = body.body[0]
+    *ahead, stmt = body.body
     if not isinstance(stmt, JsReturnStatement) or stmt.argument is None:
         return None
+    evaluated: list[Expression] = []
+    for statement in ahead:
+        if not isinstance(statement, JsExpressionStatement) or statement.expression is None:
+            return None
+        evaluated.append(statement.expression)
     param_names = extract_identifier_params(func.params)
     if param_names is None:
         return None
-    if _param_written(stmt.argument, set(param_names)):
+    answered = ReturnedExpression(tuple(evaluated), stmt.argument, param_names)
+    if any(_param_written(part, set(param_names)) for part in answered.parts):
         return None
-    return ReturnedExpression(stmt.argument, param_names)
+    return answered
 
 
 def names_used_under_a_nested_scope(expr: Node) -> frozenset[str]:
@@ -2016,7 +2036,7 @@ def _param_read_tolerates_unresolvable(expr: Node, name: str) -> bool:
 
 
 def is_safe_iife_inline(
-    expr: Node,
+    parts: Sequence[Node],
     param_names: Sequence[str],
     call_args: Sequence[Node],
     call_pure: Callable[..., bool] | None = None,
@@ -2025,7 +2045,8 @@ def is_safe_iife_inline(
     arg_may_throw: Callable[[Node], bool] | None = None,
 ) -> bool:
     """
-    Verify that substituting IIFE arguments into the body expression preserves evaluation semantics.
+    Verify that substituting IIFE arguments into the expressions the body evaluates, *parts* in the
+    order it does (`ReturnedExpression.parts`), preserves evaluation semantics.
     An argument used more than once must be a simple, identity-stable expression — a literal or a bare
     identifier: duplicating a fresh array/object/function literal (or a call) would split one value into
     distinct copies and break an identity comparison such as `x === x`. An effectful argument must
@@ -2075,16 +2096,16 @@ def is_safe_iife_inline(
     duplicate and the thing that predicate admits. The two agree on the syntax and disagree on the verdict,
     which is exactly why sharing one predicate between them would be wrong.
     """
-    if _param_written(expr, set(param_names)):
+    if any(_param_written(part, set(param_names)) for part in parts):
         return False
     use_counts = Counter(
-        n.name for n in expr.walk()
+        n.name for part in parts for n in part.walk()
         if isinstance(n, JsIdentifier) and is_use_position(n)
     )
     for i, arg in enumerate(call_args):
         if use_counts[param_names[i]] > 1 and not is_simple_expression(arg):
             return False
-    deferred = names_used_under_a_nested_scope(expr)
+    deferred = {name for part in parts for name in names_used_under_a_nested_scope(part)}
     for i, arg in enumerate(call_args):
         if param_names[i] in deferred and not is_literal(arg):
             return False
@@ -2096,7 +2117,7 @@ def is_safe_iife_inline(
             if (
                 isinstance(stripped, JsIdentifier)
                 and arg_may_throw(stripped)
-                and _param_read_tolerates_unresolvable(expr, param_names[i])
+                and any(_param_read_tolerates_unresolvable(part, param_names[i]) for part in parts)
             ):
                 return False
     effectful_indices = [
@@ -2115,7 +2136,7 @@ def is_safe_iife_inline(
     for i in effectful_indices:
         if use_counts[param_names[i]] != 1:
             return False
-    events = _collect_unconditional_evaluation(expr)
+    events = [event for part in parts for event in _collect_unconditional_evaluation(part)]
     param_order = {name: i for i, name in enumerate(param_names)}
     exposed = {i for i, arg in enumerate(call_args) if not is_literal(arg)}
     order: list[int] = []
@@ -2516,10 +2537,11 @@ def try_inline_trivial_function(
     transformer: Transformer,
 ) -> Node | None:
     """
-    If *func* is a trivial wrapper (single return whose expression uses only the function's
-    parameters), substitute call-site arguments into a clone of the return expression. Returns the
-    inlined expression, or `None` when the function is not such a wrapper or when substituting the
-    arguments would change what they do.
+    If *func* is a trivial wrapper (a return, with nothing but expression statements ahead of it,
+    whose expressions use only the function's parameters), substitute call-site arguments into a
+    clone of each expression the body evaluates. Returns the inlined expression, the sequence of
+    those clones where there is more than one, or `None` when the function is not such a wrapper or
+    when substituting the arguments would change what they do.
 
     Admission is `is_safe_iife_inline`, which is where the rule against dropping, duplicating,
     conditionalizing, or reordering an argument's evaluation lives; the effect oracles sharpening
@@ -2535,17 +2557,23 @@ def try_inline_trivial_function(
     answered = expression_a_call_answers(func)
     if answered is None:
         return None
-    expr, param_names = answered
+    parts, param_names = answered.parts, answered.param_names
     if not arguments_substitutable(call_args, param_names):
         return None
-    if not is_closed_expression(expr, set(param_names)):
+    if not all(is_closed_expression(part, set(param_names)) for part in parts):
         return None
     call_pure, read_effect, call_established, arg_may_throw = _effect_oracles(transformer, func)
     if not is_safe_iife_inline(
-        expr, param_names, call_args, call_pure, read_effect, call_established, arg_may_throw,
+        parts, param_names, call_args, call_pure, read_effect, call_established, arg_may_throw,
     ):
         return None
-    return substitute_params(expr, func.params, call_args, transformer=transformer)
+    inlined: list[Expression] = []
+    for part in parts:
+        substituted = substitute_params(part, func.params, call_args, transformer=transformer)
+        if not isinstance(substituted, Expression):
+            return None
+        inlined.append(substituted)
+    return inlined[0] if len(inlined) == 1 else JsSequenceExpression(expressions=inlined)
 
 
 def walk_scope(root: Node, *, include_root_body: bool = False) -> Iterator[Node]:
