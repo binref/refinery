@@ -5,11 +5,12 @@ import inspect
 
 from dataclasses import replace
 
-from test import TestBase, backlog, fastest_processor_time, opportunity, processor_time_ratio
+from test import TestBase, backlog, fastest_processor_time, lines_executed, opportunity, processor_time_ratio
 from test.lib.scripts.js.analysis.jsgen import generate
 from test.lib.scripts.js.printing import function_named
 
 from refinery.lib.scripts import set_child, tree_version
+from refinery.lib.scripts.js.analysis import effects as effect_analysis
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
 from refinery.lib.scripts.js.analysis.effects import (
     GLOBAL_OBJECT,
@@ -2951,3 +2952,37 @@ class TestTheEffectModelBuildsForAProgramWithManyNames(TestBase):
         # with its square takes about 49 times as long, which the bound of three times the size
         # ratio refuses.
         self.assertLess(processor_time_ratio(large_time, small_time), 3 * large_size / small_size)
+
+
+class TestTheFunctionsWritingANameAreThoseWhoseCallWritesIt(TestBase):
+
+    def test_whether_some_function_writes_the_name_and_whether_one_that_does_escapes(self):
+        for source, (written, escapes) in {
+            'var x = 0; x = 1; f(x);'                                              : (False, False),
+            'var x = 0; function f() { x = 1; } f(); g(x);'                        : (True, False),
+            'var x = 0; function f() { x = 1; } g(f); h(x);'                       : (True, True),
+            'var x = 0; function f() { x = 1; } function h() { f(); } h(); k(x);'  : (True, False),
+            'var x = 0; function f() { x = 1; } function h() { f(); } g(h); k(x);' : (True, True),
+        }.items():
+            with self.subTest(source):
+                effects = build_effects(build_semantic_model(JsParser(source).parse()))
+                model = effects.model
+                binding = model.lookup('x', model.root_scope)
+                assert binding is not None
+                self.assertEqual(effects.some_function_can_mutate(binding), written)
+                self.assertEqual(effects.mutators_escape(binding), escapes)
+
+    def test_the_work_of_asking_it_for_every_name_grows_linearly(self):
+        def work(count: int) -> int:
+            source = '\n'.join(F'var v{k} = 0; function f{k}() {{ v{k} = 1; }} f{k}();' for k in range(count))
+            effects = build_effects(build_semantic_model(JsParser(source).parse()))
+            model = effects.model
+            bindings = [model.lookup(F'v{k}', model.root_scope) for k in range(count)]
+
+            def ask():
+                for binding in bindings:
+                    assert binding is not None
+                    effects.mutators_escape(binding)
+                    effects.some_function_can_mutate(binding)
+            return lines_executed(ask, effect_analysis)
+        self.assertWorkGrowsLinearly(work, 100)

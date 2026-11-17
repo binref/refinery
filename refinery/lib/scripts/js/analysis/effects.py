@@ -1108,7 +1108,7 @@ class EffectModel:
         self._mutators_escape_cache: dict[int, bool] = {}
         self._escape_cache: dict[Node, bool] = {}
         self._keeps_closures_cache: dict[Node, bool] = {}
-        self._some_mutator_cache: dict[int, bool] = {}
+        self._writers: dict[Binding, list[Node]] | None = None
         self._settlement = settlement
         self._refusals = refusals
         self._function_use_cache: dict[tuple[Node, frozenset[Node]], FunctionUse] = {}
@@ -1201,12 +1201,7 @@ class EffectModel:
         """
         cached = self._mutators_escape_cache.get(id(binding))
         if cached is None:
-            cached = any(
-                func is not self.model.root
-                and binding in self.summary_of(func).written_bindings
-                and self.function_escapes(func)
-                for func in self._functions
-            )
+            cached = any(self.function_escapes(func) for func in self._functions_writing(binding))
             self._mutators_escape_cache[id(binding)] = cached
         return cached
 
@@ -1214,16 +1209,28 @@ class EffectModel:
         """
         Whether any function this file writes may write *binding*, itself or through a transitive
         callee. The answer a caller needs where a call runs a function it cannot name: not knowing
-        which one runs, it has to reckon with every one that could. Memoized per binding.
+        which one runs, it has to reckon with every one that could.
         """
-        cached = self._some_mutator_cache.get(id(binding))
-        if cached is None:
-            cached = any(
-                func is not self.model.root and self.function_can_mutate(func, binding)
-                for func in self._functions
-            )
-            self._some_mutator_cache[id(binding)] = cached
-        return cached
+        return bool(self._functions_writing(binding))
+
+    def _functions_writing(self, binding: Binding) -> list[Node]:
+        """
+        The functions other than the script whose call may write *binding*, itself or through a
+        transitive callee, in the order of `_functions`. The answer for every binding is read off
+        the summaries in one pass on first use, which comes after `_compute` has settled them; asked
+        per binding over every function instead, a file with as many written names as functions
+        costs the square of its size.
+        """
+        writers = self._writers
+        if writers is None:
+            writers = self._writers = {}
+            root = self.model.root
+            for func in self._functions:
+                if func is root:
+                    continue
+                for written in self.summary_of(func).written_bindings:
+                    writers.setdefault(written, []).append(func)
+        return writers.get(binding, [])
 
     def is_pure_call(self, call: JsCallExpression | JsNewExpression) -> bool:
         """
