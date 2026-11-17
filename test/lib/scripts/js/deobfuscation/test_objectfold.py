@@ -6,6 +6,7 @@ import inspect
 from test import TestBase, a_property_of_the_pin_itself, backlog, fastest_processor_time
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
+    EVERY_MODULE_READING,
     FileProgram,
     Reading,
     before_and_after,
@@ -1659,3 +1660,52 @@ class TestAnAccessorInstalledOnANamespaceObjectIsStillRead(TestBase):
             console.log(p.y);
         """)
         self.assertEqual(before_and_after(source), (prints('7'), prints('7')))
+
+
+A_FUNCTION_CALLED_FROM_CODE_OF_ANOTHER_MODE = {
+    'a sloppy method storing ahead of its return, called from strict code': FileProgram(
+        a_program("""
+            var p = Object.freeze([]);
+            var o = { m: function (a) { a[0] = 1; return 5; } };
+            (function () { 'use strict'; try { console.log(o.m(p)); } catch (e) { console.log(e.name); } })();
+            """),
+        prints('5'),
+        prints('TypeError'),
+    ),
+    'a sloppy method that is no wrapper, called from strict code': FileProgram(
+        a_program("""
+            var p = Object.freeze([]);
+            var o = { m: function (a) { var z = 5; a[0] = 1; return z; } };
+            (function () { 'use strict'; try { console.log(o.m(p)); } catch (e) { console.log(e.name); } })();
+            """),
+        prints('5'),
+        prints('TypeError'),
+    ),
+    'a sloppy method returning a store, called from strict code': FileProgram(
+        a_program("""
+            var p = Object.freeze([]);
+            var o = { m: function (a) { return a[0] = 1; } };
+            (function () { 'use strict'; try { console.log(o.m(p)); } catch (e) { console.log(e.name); } })();
+            """),
+        prints('1'),
+        prints('TypeError'),
+    ),
+    'a strict function called where it is written, in sloppy code': FileProgram(
+        a_program("""
+            var p = Object.freeze([]);
+            try { console.log(function (o) { 'use strict'; return o[0] = 1; }(p)); } catch (e) { console.log(e.name); }
+            """),
+        prints('TypeError'),
+        prints('TypeError'),
+    ),
+}
+
+
+@requires_node
+class TestAFunctionRunsInItsOwnModeWhereverItIsMoved(TestBase):
+
+    def test_node_prints_what_each_row_pins(self):
+        node_prints_what_each_row_pins(self, A_FUNCTION_CALLED_FROM_CODE_OF_ANOTHER_MODE)
+
+    def test_each_program_still_prints_what_it_prints(self):
+        each_reading_still_prints(self, A_FUNCTION_CALLED_FROM_CODE_OF_ANOTHER_MODE, EVERY_MODULE_READING)

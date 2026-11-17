@@ -222,15 +222,6 @@ STATEMENTS_JOINED_BY_COMMAS: dict[str, Program] = {
         prints('3 3'),
         Reading.COMMONJS,
     ),
-    'a store under strict mode in a function called where it is written': Program(
-        a_program("""
-            var p = Object.freeze([]);
-            try { console.log(function (o) { 'use strict'; return o[0] = 1; }(p)); }
-            catch (e) { console.log(e.name); }
-            """),
-        prints('TypeError'),
-        Reading.COMMONJS,
-    ),
 }
 
 

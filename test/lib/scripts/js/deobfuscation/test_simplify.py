@@ -4,7 +4,7 @@ import inspect
 
 import refinery.lib.scripts as scripts
 
-from test import TestBase, lines_executed, opportunity
+from test import TestBase, lines_executed, opportunity, todo
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
@@ -481,6 +481,27 @@ class TestImmediatelyInvokedFunctionInlining(TestJsDeobfuscator):
     def test_iife_inlines_bare_parameter_return(self):
         source = 'var r = (function(a) { return a; })(7);'
         self.assertEqual('var r = 7;', self._simplify(source))
+
+    def test_iife_declaring_strict_mode_in_strict_code_is_inlined(self):
+        source = "'use strict'; var r = function (a, b) { 'use strict'; return a + b; }(1, 2); console.log(r);"
+        self.assertEqual("'use strict';\nconsole.log(3);", self._deobfuscate(source))
+
+    @todo
+    @requires_node
+    def test_iife_argument_a_body_operation_writes_is_read_where_the_call_read_it(self):
+        rows = {
+            a_program("""
+                var x = 1;
+                var o = [function () { x = 2; return 0; }];
+                console.log(function (a, b) { return b[0]() + a; }(x, o));
+                """): '1\n',
+            a_program("""
+                var x = 1;
+                var o = [function () { x = 2; }];
+                console.log(function (a, b) { b[0](); return a; }(x, o));
+                """): '1\n',
+        }
+        each_program_still_prints(self, rows)
 
     def test_iife_inline_member_arg_landing_as_callee_is_neutralized(self):
         source = (

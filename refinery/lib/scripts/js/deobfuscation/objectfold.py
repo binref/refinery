@@ -47,6 +47,7 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
 )
 from refinery.lib.scripts.js.keys import UNHELD
 from refinery.lib.scripts.js.model import (
+    FUNCTION_NODES,
     JsArrayExpression,
     JsArrowFunctionExpression,
     JsBinaryExpression,
@@ -69,6 +70,7 @@ from refinery.lib.scripts.js.model import (
     static_string,
     strip_parens,
 )
+from refinery.lib.scripts.js.strict import strict_mode_at
 
 
 def _build_property_map(
@@ -226,10 +228,11 @@ def _an_inlined_call_is_inert(func: JsFunctionExpression, call: JsCallExpression
     assert answered is not None, 'a call is inlined only where it answers an expression'
     passed = dict(zip(answered.param_names, call.arguments))
     where_the_call_lands = value_landing(call)
+    answer = answered.parts[-1]
     for part in answered.parts:
         for node in part.walk():
             landing = value_landing(node, part)
-            if landing is None and part is not answered.return_expression:
+            if landing is None and part is not answer:
                 landing = Landing.ELSEWHERE
             elif landing is None:
                 landing = where_the_call_lands
@@ -825,7 +828,7 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
         """
         call = _call_of(member)
         assert call is not None
-        replacement = try_inline_trivial_function(value, call.arguments, transformer=self)
+        replacement = try_inline_trivial_function(value, call, transformer=self)
         if replacement is not None:
             inert = _an_inlined_call_is_inert(value, call)
             replacement = spelled_for_the_callee_position(call, replacement)
@@ -839,10 +842,16 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
         """
         Copy *value* where *member* reads it, and tell whether the copy leaves the held models as
         true as they were (`_copy_is_inert`); `None` where the reference has to stay as it is. The
-        decision reads only scopes, from the model of *answers*.
+        decision reads only scopes, from the model of *answers*, and the mode of the code at both
+        places: a function copied into code of the other mode runs in that mode, where a store to a
+        frozen object throws in strict code and does nothing elsewhere.
         """
         is_function = isinstance(value, (JsFunctionExpression, JsArrowFunctionExpression))
         if is_function and _call_of(member) is None:
+            return None
+        if strict_mode_at(value) != strict_mode_at(member) and any(
+            isinstance(node, FUNCTION_NODES) for node in value.walk()
+        ):
             return None
         model = answers.model
         if _runs_code_in_its_scope(model, value):

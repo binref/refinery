@@ -2318,7 +2318,8 @@ class TestACallWritingALetInItsDeadZoneKeepsItsThrow(TestBase):
             function f() { t = 1; return t; let t; }
             try { console.log(f()); } catch (e) { console.log(e.name); }
         """)
-        self.assertEqual(before_and_after(source), (('ReferenceError\n', None), ('ReferenceError\n', None)))
+        throws = ('ReferenceError\n', None)
+        self.assertEqual(before_and_after(source), (throws, throws))
 
 
 class TestHostEntrypointDefinitions(TestJsDeobfuscator):

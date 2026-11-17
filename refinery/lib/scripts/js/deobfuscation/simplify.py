@@ -733,7 +733,7 @@ class JsSimplifications(PinnedTransformer):
         fn = strip_parens(node.callee)
         if isinstance(fn, JsFunctionExpression):
             self._facts()
-            replacement = try_inline_trivial_function(fn, node.arguments, transformer=self)
+            replacement = try_inline_trivial_function(fn, node, transformer=self)
             if replacement is None:
                 return None
             return spelled_for_the_callee_position(node, replacement)

@@ -788,9 +788,9 @@ def _direct_eval_of_its_parameter(
     parameter and the call's `arguments`.
     """
     answered = expression_a_call_answers(function) if isinstance(function, FUNCTION_NODES) else None
-    if answered is None or answered.evaluated or not answered.param_names:
+    if answered is None or (answer := answered.sole_expression) is None or not answered.param_names:
         return None
-    evaluated = strip_parens(answered.return_expression)
+    evaluated = strip_parens(answer)
     if not isinstance(evaluated, JsCallExpression) or not is_direct_eval_call(evaluated):
         return None
     if free_global_name(evaluated.callee) != 'eval' or len(evaluated.arguments) != 1:

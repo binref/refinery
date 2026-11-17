@@ -77,9 +77,9 @@ def _detect_wrapper(node: JsFunctionDeclaration) -> _WrapperInfo | None:
     if node.id is None:
         return None
     answered = expression_a_call_answers(node)
-    if answered is None or answered.evaluated:
+    if answered is None or (expr := answered.sole_expression) is None:
         return None
-    expr, param_names = answered.return_expression, answered.param_names
+    param_names = answered.param_names
     if is_direct_eval_call(expr):
         return None
     if param_names:

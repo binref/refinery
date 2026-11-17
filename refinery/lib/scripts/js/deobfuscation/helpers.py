@@ -140,11 +140,11 @@ from refinery.lib.scripts.js.numbers import (
     to_js_number,
 )
 from refinery.lib.scripts.js.strict import (
-    declares_use_strict,
     directive_prologue,
     is_prologue_host,
     keeping_directives,
     statement_list,
+    strict_mode_at,
 )
 from refinery.lib.scripts.js.synth import escape_js_string
 from refinery.lib.scripts.js.token import FUTURE_RESERVED, KEYWORDS
@@ -1922,19 +1922,20 @@ def _param_written(expr: Node, param_names: set[str]) -> bool:
 
 class ReturnedExpression(NamedTuple):
     """
-    What a call to a function evaluates: the expressions of the statements ahead of its `return`, in
-    the order they run, the one expression the call answers, and the names its parameters bind.
+    What a call to a function evaluates: the expressions of its body in the order they run, the last
+    of them the one the call answers, and the names its parameters bind.
     """
-    evaluated: tuple[Expression, ...]
-    return_expression: Expression
+    parts: tuple[Expression, ...]
     param_names: list[str]
 
     @property
-    def parts(self) -> tuple[Expression, ...]:
+    def sole_expression(self) -> Expression | None:
         """
-        Every expression the call evaluates, in the order it does: the answer comes last.
+        The expression the call answers where the body evaluates nothing ahead of it, or `None`. A
+        caller that lifts nothing but the answer to a call site asks here, so that it cannot drop
+        what runs ahead of it.
         """
-        return (*self.evaluated, self.return_expression)
+        return self.parts[0] if len(self.parts) == 1 else None
 
 
 def arguments_substitutable(arguments: Sequence[Node], param_names: Sequence[str]) -> bool:
@@ -1964,33 +1965,33 @@ def expression_a_call_answers(func: JsFunctionNode) -> ReturnedExpression | None
     ahead of it, which is how the normal form writes `return a, b;`
     (`refinery.lib.scripts.js.deobfuscation.sequences.statement_parts`), parameters that are all
     plain names, none of them written by those expressions, and a call that answers the value rather
-    than a wrapper around it. A body that declares strict mode is refused: its code would run in the
-    mode of each call site.
+    than a wrapper around it. A directive ahead of the `return` is one of those expressions.
 
-    Whether that expression may be lifted to any particular call site is a different question and the
-    caller's: which names it is allowed to be closed over, and which arguments may be substituted for
-    which parameter, differ per site and are not decided here.
+    Whether those expressions may be lifted to any particular call site is a different question and
+    the caller's: which names they are allowed to be closed over, which arguments may be substituted
+    for which parameter, and whether the site runs in the mode of the body differ per site and are
+    not decided here.
     """
     if wraps_return(func):
         return None
     body = func.body
-    if not isinstance(body, JsBlockStatement) or not body.body or declares_use_strict(body):
+    if not isinstance(body, JsBlockStatement) or not body.body:
         return None
     *ahead, stmt = body.body
     if not isinstance(stmt, JsReturnStatement) or stmt.argument is None:
         return None
-    evaluated: list[Expression] = []
+    parts: list[Expression] = []
     for statement in ahead:
         if not isinstance(statement, JsExpressionStatement) or statement.expression is None:
             return None
-        evaluated.append(statement.expression)
+        parts.append(statement.expression)
+    parts.append(stmt.argument)
     param_names = extract_identifier_params(func.params)
     if param_names is None:
         return None
-    answered = ReturnedExpression(tuple(evaluated), stmt.argument, param_names)
-    if any(_param_written(part, set(param_names)) for part in answered.parts):
+    if any(_param_written(part, set(param_names)) for part in parts):
         return None
-    return answered
+    return ReturnedExpression(tuple(parts), param_names)
 
 
 def names_used_under_a_nested_scope(expr: Node) -> frozenset[str]:
@@ -2532,16 +2533,18 @@ def _effect_oracles(
 
 def try_inline_trivial_function(
     func: JsFunctionExpression,
-    call_args: Sequence[Node],
+    call: JsCallExpression,
     *,
     transformer: Transformer,
 ) -> Node | None:
     """
     If *func* is a trivial wrapper (a return, with nothing but expression statements ahead of it,
-    whose expressions use only the function's parameters), substitute call-site arguments into a
-    clone of each expression the body evaluates. Returns the inlined expression, the sequence of
+    whose expressions use only the function's parameters), substitute the arguments of *call* into
+    a clone of each expression the body evaluates. Returns the inlined expression, the sequence of
     those clones where there is more than one, or `None` when the function is not such a wrapper or
-    when substituting the arguments would change what they do.
+    when substituting the arguments would change what they do. The body is inlined only where
+    *call* runs in the mode the body runs in: a store to a frozen object throws in strict code and
+    does nothing elsewhere.
 
     Admission is `is_safe_iife_inline`, which is where the rule against dropping, duplicating,
     conditionalizing, or reordering an argument's evaluation lives; the effect oracles sharpening
@@ -2557,6 +2560,9 @@ def try_inline_trivial_function(
     answered = expression_a_call_answers(func)
     if answered is None:
         return None
+    if strict_mode_at(func) != strict_mode_at(call):
+        return None
+    call_args = call.arguments
     parts, param_names = answered.parts, answered.param_names
     if not arguments_substitutable(call_args, param_names):
         return None
