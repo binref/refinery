@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from test import TestBase, opportunity
+from test import TestBase, backlog, lines_executed, opportunity
 
 from refinery.lib.scripts import Node
+from refinery.lib.scripts.js.analysis import reaching as reaching_analysis
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.model import Binding
 from refinery.lib.scripts.js.model import (
@@ -418,3 +419,30 @@ class TestReaching(TestBase):
         binding = cache.model.resolve(store.left)
         assert binding is not None
         self.assertFalse(cache.reaching.value_preserved(binding, store.right, read))
+
+
+class TestTheReachingQueryForEveryReadOfAFlatScript(TestBase):
+
+    @backlog
+    def test_the_work_grows_linearly_with_the_number_of_functions(self):
+        def work(count: int) -> int:
+            source = '\n'.join(F'var v{k} = 0; function f{k}() {{ v{k} = 1; }} f{k}(); g(v{k});' for k in range(count))
+            cache = ModelCache(JsParser(source).parse())
+            queries = []
+            for node in cache.root.walk():
+                if not isinstance(node, JsCallExpression) or not isinstance(node.callee, JsIdentifier):
+                    continue
+                if node.callee.name != 'g' or not isinstance(read := node.arguments[0], JsIdentifier):
+                    continue
+                binding = cache.model.resolve(read)
+                assert binding is not None
+                declarator = binding.declarations[0].parent
+                assert isinstance(declarator, JsVariableDeclarator) and declarator.init is not None
+                queries.append((binding, declarator.init, read))
+            reaching = cache.reaching
+
+            def ask():
+                for binding, value, read in queries:
+                    reaching.value_preserved(binding, value, read)
+            return lines_executed(ask, reaching_analysis)
+        self.assertWorkGrowsLinearly(work, 50)

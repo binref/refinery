@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, a_property_of_the_batch_itself, opportunity
+from test import TestBase, a_property_of_the_batch_itself, backlog, lines_executed, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
     Program,
@@ -17,6 +17,8 @@ from test.lib.scripts.js.run import deobfuscate_source, folded
 from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import TREE_RECURSION_DEPTH
+from refinery.lib.scripts.js.analysis import effects as effect_analysis
+from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.deobfuscation.constants import JsConstantInlining
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
@@ -2400,3 +2402,18 @@ class TestADeepChainOfLocalsFoldsToItsPrint(TestBase):
         with RecursionDepth(TREE_RECURSION_DEPTH):
             output = deobfuscate_source(_a_chain_of_local_increments(400))
         self.assertEqual('console.log(1);', output)
+
+
+class TestAFlatScriptOfFunctionsEachWritingAName(TestBase):
+
+    @backlog
+    def test_the_effect_queries_of_one_run_grow_linearly_with_the_number_of_functions(self):
+        def work(count: int) -> int:
+            source = '\n'.join(F'var v{k} = 0; function f{k}() {{ v{k} = 1; }} f{k}(); g(v{k});' for k in range(count))
+            root = JsParser(source).parse()
+            cache = ModelCache(root)
+            cache.warm()
+            inlining = JsConstantInlining()
+            inlining.models = cache
+            return lines_executed(lambda: inlining.visit(root), effect_analysis)
+        self.assertWorkGrowsLinearly(work, 50)

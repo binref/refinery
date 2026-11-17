@@ -2958,11 +2958,13 @@ class TestTheFunctionsWritingANameAreThoseWhoseCallWritesIt(TestBase):
 
     def test_whether_some_function_writes_the_name_and_whether_one_that_does_escapes(self):
         for source, (written, escapes) in {
-            'var x = 0; x = 1; f(x);'                                              : (False, False),
-            'var x = 0; function f() { x = 1; } f(); g(x);'                        : (True, False),
-            'var x = 0; function f() { x = 1; } g(f); h(x);'                       : (True, True),
-            'var x = 0; function f() { x = 1; } function h() { f(); } h(); k(x);'  : (True, False),
-            'var x = 0; function f() { x = 1; } function h() { f(); } g(h); k(x);' : (True, True),
+            'var x = 0; x = 1; f(x);'                                                   : (False, False),
+            'var x = 0; function f() { x = 1; } f(); g(x);'                             : (True, False),
+            'var x = 0; function f() { x = 1; } g(f); h(x);'                            : (True, True),
+            'var x = 0; function f() { x = 1; } function h() { f(); } h(); k(x);'       : (True, False),
+            'var x = 0; function f() { x = 1; } function h() { f(); } g(h); k(x);'      : (True, True),
+            'var x = 0; function f() { x = 1; } function h() { f(); } g(f); h(); k(x);' : (True, True),
+            'var x = 0; function f() { x = 1; } function h() { f(); } f(); g(h); k(x);' : (True, True),
         }.items():
             with self.subTest(source):
                 effects = build_effects(build_semantic_model(JsParser(source).parse()))
