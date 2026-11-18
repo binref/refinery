@@ -266,7 +266,8 @@ class ContainerRole(enum.Enum):
 #: What a binding's reference lists hold. A reference is ordinarily the identifier naming the
 #: binding; where an object aliases it there is no such identifier, and the node the program reached
 #: the object through stands in — a member access for `globalThis.g` and for `arguments[0]`, and the
-#: `this` of a script's top level where the object itself is handed to a call. The copy Annex B
+#: node holding the global object where the object itself is handed to a call or read for the names
+#: it carries (`for-in`, `in`, a listing of its keys). The copy Annex B
 #: makes of a function declared in a block reads the block's binding where the declaration runs and
 #: hands the value to another name, and the declaration stands in for that read (`AnnexBCopy`).
 ReferenceNode = JsIdentifier | JsMemberExpression | JsThisExpression | JsFunctionDeclaration
@@ -310,8 +311,14 @@ class Binding:
     #: and this says the one thing they cannot: that a walk which finds a name only where the text
     #: spells it is looking at less than the whole program. Only a global is ever carried this way.
     reachable_through_a_handed_object: bool = False
+    #: Whether a reference recorded against the binding reaches it through an object that aliases
+    #: it — the global object, a mapped `arguments`, or the copy Annex B makes of a block binding —
+    #: rather than through an identifier spelling its name (`ReferenceNode`), so a pass counting the
+    #: names a text spells misses that reference.
+    referenced_through_an_alias: bool = False
     #: Whether the binding is exported, so an importer observes its value across the module boundary
-    #: after the module runs. Like the two flags above, it names an observer no reading of the text
+    #: after the module runs. Like `written_at_entry` and `reachable_through_a_handed_object`, it
+    #: names an observer no reading of the text
     #: reaches: its declaration must be kept and never relocated out of module scope, and a write to
     #: it is never a dead store, because the final value is read from outside. `export var a`,
     #: `export function`/`class`, and the local half of a sourceless `export { a }` all set it; a
@@ -333,6 +340,10 @@ class Binding:
     #: also be an ES module, which binds none of them, unless a declaration of the file joins it,
     #: and a `var` only conditional copies declare (`AnnexBCopy.conditional`).
     may_be_absent: bool = False
+    #: The declarations of this `var` whose store lands in another binding of the name: where the
+    #: declarator stands, the name reaches a catch parameter or a `with` object instead
+    #: (`SemanticModel.declarator_store_binding`).
+    stored_elsewhere: set[JsIdentifier] = field(default_factory=set)
 
     def note_reference_from(self, scope: Scope | None) -> None:
         """
@@ -364,6 +375,22 @@ class Binding:
         Whether the binding's value is ever read.
         """
         return bool(self.reads)
+
+    @property
+    def seen_without_a_spelling(self) -> bool:
+        """
+        Whether code the identifier references do not show sees the binding, by what the model
+        recorded of the binding itself: an importer (`exported`), a body handed the object
+        carrying it (`reachable_through_a_handed_object`), or a reference through an object
+        aliasing it (`referenced_through_an_alias`), which a `for-in` over the global object, an
+        `in` test of it and a listing of its keys record as reads. Reflection, a question of the
+        whole program, is asked beside this (`SemanticModel.seen_without_its_name`).
+        """
+        return (
+            self.exported
+            or self.reachable_through_a_handed_object
+            or self.referenced_through_an_alias
+        )
 
     @property
     def is_hoisted(self) -> bool:
@@ -934,6 +961,8 @@ def container_reference_role(node: ReferenceNode) -> ContainerRole:
             return ContainerRole.MEMBER_CALL
         return ContainerRole.MEMBER_WRITE if is_member_write_target(member) else ContainerRole.MEMBER_READ
     if isinstance(parent, JsAssignmentExpression) and strip_parens(parent.left) is node and parent.operator == '=':
+        return ContainerRole.REBIND
+    if isinstance(parent, JsVariableDeclarator) and parent.id is node:
         return ContainerRole.REBIND
     if _read_forwards_no_alias(node):
         return ContainerRole.VERDICT_READ
@@ -1521,7 +1550,8 @@ class _DeclarationStore(enum.Enum):
     """
     #: Where the declaration runs.
     WHERE_IT_RUNS = enum.auto()
-    #: Nowhere: a `var` declarator with no value outside the head of a loop.
+    #: Nowhere: a `var` declarator with no value outside the head of a loop, and one whose store
+    #: lands in another binding of the name.
     NOWHERE = enum.auto()
     #: Before any statement of the binding's scope runs: a parameter, a catch parameter, an import,
     #: the own name of a function expression, and a function declaration no copy is made of.
@@ -1535,6 +1565,8 @@ def _where_it_stores(binding: Binding, declaration: JsIdentifier) -> _Declaratio
     if binding.is_lexical:
         return _DeclarationStore.WHERE_IT_RUNS
     parent = declaration.parent
+    if declaration in binding.stored_elsewhere:
+        return _DeclarationStore.NOWHERE
     if isinstance(parent, JsFunctionDeclaration) and parent.id is declaration:
         if _copy_received_by(binding, parent) is None:
             return _DeclarationStore.ON_ENTRY
@@ -1545,6 +1577,34 @@ def _where_it_stores(binding: Binding, declaration: JsIdentifier) -> _Declaratio
             return _DeclarationStore.WHERE_IT_RUNS
         return _DeclarationStore.NOWHERE
     return _DeclarationStore.ON_ENTRY
+
+
+def stored_value(write: Node) -> Node | None:
+    """
+    The value the store *write* makes, or `None` where it spells none: the right side of the plain
+    `=` assignment it is the target of, or the value of the `var` declarator it is the whole target
+    of. The head of a `for-in` or `for-of` loop stores what the loop iterates over, whatever its
+    declarator spells, so it is no such value.
+    """
+    if not isinstance(write, JsIdentifier):
+        return None
+    parent = write.parent
+    if isinstance(parent, JsAssignmentExpression):
+        if (
+            parent.operator == '='
+            and parent.right is not None
+            and strip_parens(parent.left) is write
+        ):
+            return strip_parens(parent.right)
+        return None
+    if (
+        isinstance(parent, JsVariableDeclarator)
+        and parent.id is write
+        and parent.init is not None
+        and not _loop_head_assigns(parent)
+    ):
+        return parent.init
+    return None
 
 
 def _loop_head_assigns(declarator: JsVariableDeclarator) -> bool:
@@ -2375,6 +2435,62 @@ def _enclosing_call(node: Node) -> JsCallExpression | JsNewExpression | None:
     return None
 
 
+def _call_whose_argument_may_be(node: Node) -> JsCallExpression | JsNewExpression | None:
+    """
+    The call or `new` an argument of which may evaluate to *node*, or `None`. The walk climbs from
+    *node* through the value-preserving forms a fold collapses — parentheses, the last expression
+    of a sequence, either branch of a conditional, either operand of a logical operator, and the
+    right side of an assignment — and answers the call whose argument the climb ends in. This is
+    `_is_call_argument` widened by those forms, asked where a callee the object reaches wrapped in
+    one still receives it: `f((t(), globalThis))` hands `f` the object as surely as
+    `f(globalThis)` does, which the direct reading refuses.
+    """
+    cursor: Node = node
+    parent = cursor.parent
+    while parent is not None:
+        if isinstance(parent, (JsCallExpression, JsNewExpression)):
+            if any(argument is cursor for argument in parent.arguments):
+                return parent
+            return None
+        if isinstance(parent, JsParenthesizedExpression):
+            pass
+        elif isinstance(parent, JsSequenceExpression):
+            if not parent.expressions or parent.expressions[-1] is not cursor:
+                return None
+        elif isinstance(parent, JsConditionalExpression):
+            if cursor is not parent.consequent and cursor is not parent.alternate:
+                return None
+        elif isinstance(parent, JsLogicalExpression):
+            if cursor is not parent.left and cursor is not parent.right:
+                return None
+        elif isinstance(parent, JsAssignmentExpression):
+            if parent.right is not cursor:
+                return None
+        else:
+            return None
+        cursor = parent
+        parent = cursor.parent
+    return None
+
+
+_KEY_LISTINGS = frozenset({
+    'getOwnPropertyNames',
+    'getOwnPropertySymbols',
+    'keys',
+})
+"""
+The functions of `Object` that answer which keys an object owns and nothing else: no body of the
+program runs, no value of a property is read, and the object is not kept.
+"""
+
+_STRING_KEY_LISTINGS = _KEY_LISTINGS - frozenset({'getOwnPropertySymbols'})
+"""
+The listings of `_KEY_LISTINGS` whose result names the string-keyed properties of the object, which
+a `var`, a function declaration and an implicit global of the top scope are. A symbol-keyed
+listing names no binding of the model, so it records nothing.
+"""
+
+
 def _sole_returned_function(function: Node) -> JsFunctionNode | None:
     """
     The single function literal *function* returns to its caller, or `None` when it returns none or
@@ -2673,6 +2789,7 @@ class SemanticModel:
         self._table_ways: dict[JsObjectExpression, _Way | None] = {}
         self._module_may_be_reentered = False
         self._annex_b_copies: list[AnnexBCopy] = []
+        self._misdirected: dict[JsIdentifier, Binding | None] = {}
         self.root_scope: Scope = _ScopeBuilder(self).build(root)
         self._build_def_use()
         self._deleted_host_globals: frozenset[str] = self._scan_deleted_host_globals()
@@ -2734,6 +2851,45 @@ class SemanticModel:
         declarations as well (`AnnexBCopy`).
         """
         return self._binding_of.get(decl_id)
+
+    def declarator_store_binding(self, decl_id: JsIdentifier) -> Binding | None:
+        """
+        The binding the store of the `var` declarator binding *decl_id* lands in. A declarator
+        stores through its name as resolved where it stands (§14.3.2.1), which is the `var` it
+        declares unless a catch parameter of the name stands between (B.3.5), and that parameter is
+        the answer then; where a `with` object may take the store no binding is, and the answer is
+        `None`. For any other identifier, the binding it declares, as `binding_of` answers.
+        """
+        if decl_id in self._misdirected:
+            return self._misdirected[decl_id]
+        return self._binding_of.get(decl_id)
+
+    def stores_elsewhere(self, decl_id: JsIdentifier) -> bool:
+        """
+        Whether the store of the `var` declarator binding *decl_id* lands outside the `var` it
+        declares (`declarator_store_binding`).
+        """
+        return decl_id in self._misdirected
+
+    def declared_value(self, binding: Binding | None) -> Node | None:
+        """
+        The value of the one declaration *binding* has, where that declaration is a `var`
+        declarator with a value whose store lands in the binding. A `var` whose one declaration
+        stores elsewhere holds nothing of what it spells, and neither does one in the head of a
+        `for-in` or `for-of` loop, which stores what the loop iterates over.
+        """
+        if binding is None or len(binding.declarations) != 1:
+            return None
+        declaration = binding.declarations[0]
+        parent = declaration.parent
+        if (
+            not isinstance(parent, JsVariableDeclarator)
+            or parent.id is not declaration
+            or declaration in binding.stored_elsewhere
+            or _loop_head_assigns(parent)
+        ):
+            return None
+        return parent.init
 
     def lookup(
         self,
@@ -2798,6 +2954,14 @@ class SemanticModel:
         if exclude is None:
             return nodes
         return [n for n in nodes if n is not exclude and not n.is_descendant_of(exclude)]
+
+    def dynamic_reference_may_store(self, ref: JsIdentifier) -> bool:
+        """
+        Whether the reference *ref* a `with` body resolves at runtime may store into the binding it
+        is recorded against: its role is not a plain read, or it is the name of a `var` declarator
+        whose store lands where the name resolves (`declarator_store_binding`).
+        """
+        return ref in self._misdirected or reference_role(ref) is not Role.READ
 
     def dynamic_references(
         self, binding: Binding, *, exclude: Node | None = None,
@@ -3111,7 +3275,7 @@ class SemanticModel:
             and parent.init is function
             and isinstance(parent.id, JsIdentifier)
         ):
-            return self.binding_of(parent.id)
+            return self.declarator_store_binding(parent.id)
         return None
 
     def function_names(self, function: Node) -> FunctionNames | None:
@@ -3167,7 +3331,7 @@ class SemanticModel:
         if isinstance(store, JsVariableDeclarator):
             if strip_parens(store.init) is not read or not isinstance(store.id, JsIdentifier):
                 return None
-            return self.binding_of(store.id)
+            return self.declarator_store_binding(store.id)
         if not isinstance(store, JsAssignmentExpression):
             return None
         if store.operator != '=' or strip_parens(store.right) is not read:
@@ -3667,6 +3831,8 @@ class SemanticModel:
                 else:
                     complete = False
             elif isinstance(parent, JsVariableDeclarator) and parent.id is declaration:
+                if declaration in binding.stored_elsewhere:
+                    continue
                 if _loop_head_assigns(parent):
                     complete = False
                 if parent.init is not None:
@@ -3687,15 +3853,7 @@ class SemanticModel:
             else:
                 complete = False
         for write in binding.writes:
-            assignment = write.parent
-            stored = None
-            if (
-                isinstance(write, JsIdentifier)
-                and isinstance(assignment, JsAssignmentExpression)
-                and assignment.operator == '='
-                and strip_parens(assignment.left) is write
-            ):
-                stored = strip_parens(assignment.right)
+            stored = stored_value(write)
             if stored is None:
                 complete = False
             else:
@@ -4136,6 +4294,21 @@ class SemanticModel:
             or self.reflection_can_reach(binding)
             or self.reached_from_outside(binding)
         )
+
+    def seen_without_its_name(self, binding: Binding) -> bool:
+        """
+        Whether code of the program may see *binding* in a way no identifier spelling its name
+        shows: by what the model recorded of the binding (`Binding.seen_without_a_spelling`) or by
+        reflection (`reflection_can_reach`). A pass that deletes, moves or renames a declaration
+        because no spelling of its name is left asks here.
+
+        Code outside the file is not among the answers: what such code does with a name differs by
+        what the pass changes, so a pass removing a function asks `called_from_outside` and one
+        removing a store `reached_from_outside` beside this. A listing is not among the answers of
+        `reached_without_a_read` either, which a fold asks: a listing yields the name and never the
+        value, so it reads nothing a fold could carry past it.
+        """
+        return binding.seen_without_a_spelling or self.reflection_can_reach(binding)
 
     def importer_may_run_first(self, binding: Binding) -> bool:
         """
@@ -4611,7 +4784,7 @@ class SemanticModel:
             sites.extend(self._unread_source_sites(owner.node))
         sites.extend(
             ref for ref in self.dynamic_references(binding)
-            if reference_role(ref) is not Role.READ
+            if self.dynamic_reference_may_store(ref)
         )
         return sites
 
@@ -5244,6 +5417,9 @@ class SemanticModel:
             if id(node) in seen:
                 continue
             seen.add(id(node))
+            if node in self._misdirected:
+                self._file_declarator_store(node)
+                continue
             if not self.is_reference(node):
                 continue
             ref_scope = self._node_scope.get(node)
@@ -5260,6 +5436,20 @@ class SemanticModel:
             if binding.may_be_absent:
                 self._lend_to_the_binding_outside(node, binding)
         return accesses
+
+    def _file_declarator_store(self, node: JsIdentifier):
+        """
+        Record the store a `var` declarator makes into another binding of its name as the plain
+        store `name = value` in the same place is recorded: a write of the catch parameter it
+        reaches, or a dynamic reference of the binding past a `with` object.
+        """
+        scope = self._node_scope.get(node)
+        reached = self._misdirected[node]
+        if reached is None:
+            self._attribute_dynamic_reference(node, scope)
+            return
+        reached.writes.append(node)
+        reached.note_reference_from(scope)
 
     def _lend_to_the_binding_outside(self, node: JsIdentifier, binding: Binding):
         """
@@ -5394,9 +5584,14 @@ class SemanticModel:
         Whether *node* is the global object: spelled as one, or a name the file gives it to. A
         program meant to run in a browser and in something else names it once — `var w = window ||
         {}` — and every read through that name afterwards reads a global property, which
-        `_base_is_the_global_object` cannot see, because the name it is asked about is `w`.
+        `_base_is_the_global_object` cannot see, because the name it is asked about is `w`. A
+        spelling the file stores on the object is still one (`_spelled_and_only_stored`).
         """
-        return self._base_is_the_global_object(node) or self.names_the_global_object(node)
+        return (
+            self._base_is_the_global_object(node)
+            or self._spelled_and_only_stored(node)
+            or self.names_the_global_object(node)
+        )
 
     def _base_may_be_the_global_object(self, base: Node | None) -> bool:
         """
@@ -5406,8 +5601,26 @@ class SemanticModel:
         out to be another object is written there.
         """
         return (
-            may_be_global_object_base(base) and not self._is_bound_here(base)
-        ) or self.names_the_global_object(base)
+            (may_be_global_object_base(base) and not self._is_bound_here(base))
+            or self._spelled_and_only_stored(base)
+            or self.names_the_global_object(base)
+        )
+
+    def _spelled_and_only_stored(self, node: Node | None) -> bool:
+        """
+        Whether *node* is a spelling of the global object (`GLOBAL_OBJECT_ALIASES`) whose binding
+        is an implicit global: a name no declaration of the file binds and the file only stores
+        into, as `window.globalThis = window` does, which mints the binding. The store may give the
+        name another object, and only the readers recording a reference ask this, where taking the
+        name for the global object records a reference too many and keeps a declaration, while
+        refusing it deletes one the program still reads through it. The rewriting reading,
+        `_base_is_the_global_object`, keeps refusing every bound name.
+        """
+        node = strip_parens(node)
+        if not isinstance(node, JsIdentifier) or node.name not in GLOBAL_OBJECT_ALIASES:
+            return False
+        binding = self.lookup(node.name, self._node_scope.get(node))
+        return binding is not None and binding.kind is BindingKind.IMPLICIT_GLOBAL
 
     def may_be_the_global_object(self, node: Node | None) -> bool:
         """
@@ -5533,12 +5746,7 @@ class SemanticModel:
         binding = self._global_alias_member_binding(member)
         if binding is None:
             return
-        role = reference_role(member)
-        if role is not Role.WRITE:
-            binding.reads.append(member)
-        if role is not Role.READ:
-            binding.writes.append(member)
-        binding.note_reference_from(self._node_scope.get(member))
+        self._record_alias_reference(binding, member, reference_role(member), definite_write=True)
 
     def _record_arguments_alias_references(self):
         """
@@ -5707,16 +5915,52 @@ class SemanticModel:
         shows, and taking that for an escape refuses `refinery.lib.scripts.js.deobfuscation
         .globalfinder` the very function whose removal makes the object nameable, leaving the two
         obfuscated samples that use a finder at their original size.
+
+        The same walk collects the uses that see which names the object carries
+        (`_record_names_seen`), because one of them is a hand-over: a listing of the object's keys
+        is a call handed the object, and judging it a trusted builtin needs the answer about the
+        other hand-overs first. A hand-over and a use that sees names are both recognized wherever
+        the object stands wrapped in a value-preserving form (`_call_whose_argument_may_be`,
+        `_global_object_subject`): `f((t(), globalThis))` hands `f` the object as surely as
+        `f(globalThis)` does, and a `for-in` over `(t(), globalThis)` enumerates its names as
+        surely as one over `globalThis` does. A hand-over wrapped that way is admitted without
+        the precise judgment `global_object_argument_is_observed` gives a direct one, which reads
+        the argument itself and not what it may evaluate to; the safe answer is the observed one.
         """
         bindings = list(self.root_scope.bindings.values())
         observed: list[ReferenceNode] = []
+        listings: list[tuple[JsIdentifier | JsThisExpression, JsIdentifier, str]] = []
+        seen: list[JsIdentifier | JsThisExpression] = []
+        spelled: list[tuple[Binding, JsIdentifier | JsThisExpression]] = []
         for node in self.root.walk():
-            if not isinstance(node, (JsIdentifier, JsThisExpression)):
-                continue
-            if not _is_call_argument(node) or not self._holds_the_global_object(node):
-                continue
-            if self.global_object_argument_is_observed(node):
-                observed.append(node)
+            if isinstance(node, (JsIdentifier, JsThisExpression)):
+                call = _call_whose_argument_may_be(node)
+                if call is None or not self._holds_the_global_object(node):
+                    continue
+                if (listing := self._listing_of_keys(node, call)) is not None:
+                    listings.append((node, *listing))
+                elif _is_call_argument(node):
+                    if self.global_object_argument_is_observed(node):
+                        observed.append(node)
+                else:
+                    observed.append(node)
+            elif isinstance(node, JsForInStatement):
+                subject = self._global_object_subject(node.right)
+                if subject is not None:
+                    seen.append(subject)
+            elif isinstance(node, JsBinaryExpression) and node.operator == 'in':
+                subject = self._global_object_subject(node.right)
+                if subject is None:
+                    continue
+                key = expression_key(strip_parens(node.left))
+                if key is None:
+                    seen.append(subject)
+                    continue
+                binding = self.root_scope.bindings.get(key)
+                if binding is not None and self.reaches_global_object(binding):
+                    spelled.append((binding, subject))
+        trusted, declined = self._trusted_listings(listings, observed)
+        observed.extend(declined)
         if observed:
             # A callee that could read a property of the object it was handed could write one under
             # a key no text spells, which is the opaque global write's own question, so an observed
@@ -5728,6 +5972,153 @@ class SemanticModel:
             for binding in bindings:
                 binding.reachable_through_a_handed_object = True
                 self._record_alias_reference(binding, node, Role.READWRITE)
+        self._record_names_seen(trusted, seen, spelled)
+
+    def _listing_of_keys(
+        self,
+        node: Node,
+        call: JsCallExpression | JsNewExpression,
+    ) -> tuple[JsIdentifier, str] | None:
+        """
+        The name `Object` and the key of the listing (`_KEY_LISTINGS`) whose first argument may
+        evaluate to *node*, as in `Object.keys(node)`, or `None` where it is no such argument.
+        Only the spelling is read; whether the name denotes the builtin is `_trusted_listings`'
+        question.
+        """
+        from refinery.lib.scripts.js.analysis.intrinsics import denoting_leaves
+        if not isinstance(call, JsCallExpression) or not call.arguments:
+            return None
+        if not any(leaf is node for leaf in denoting_leaves(call.arguments[0])):
+            return None
+        callee = strip_parens(call.callee)
+        if not isinstance(callee, JsMemberExpression):
+            return None
+        builtin = strip_parens(callee.object)
+        if not isinstance(builtin, JsIdentifier) or builtin.name != 'Object':
+            return None
+        if not key_is(callee, _KEY_LISTINGS, self.assumed_keys):
+            return None
+        key = key_text(callee)
+        assert key is not None
+        return builtin, key
+
+    def _global_object_subject(self, node: Node | None) -> JsIdentifier | JsThisExpression | None:
+        """
+        The identifier or `this` holding the global object among the nodes *node* may evaluate to
+        through the value-preserving forms a fold collapses (`denoting_leaves`), or `None`. A
+        member access holds none of them: its value is a property read, which the model reads no
+        further than `may_name_a_global` does, so a use of what it holds is a question about
+        another object.
+        """
+        from refinery.lib.scripts.js.analysis.intrinsics import _is_member_object, denoting_leaves
+        for leaf in denoting_leaves(node):
+            if not isinstance(leaf, (JsIdentifier, JsThisExpression)) or _is_member_object(leaf):
+                continue
+            if self._holds_the_global_object(leaf):
+                return leaf
+        return None
+
+    def _trusted_listings(
+        self,
+        listings: list[tuple[JsIdentifier | JsThisExpression, JsIdentifier, str]],
+        observed: list[ReferenceNode],
+    ) -> tuple[
+        list[tuple[JsIdentifier | JsThisExpression, JsIdentifier, str]],
+        list[JsIdentifier | JsThisExpression],
+    ]:
+        """
+        The arguments of *listings* split into those whose call runs the builtin listing it spells,
+        so the call yields the names of the global object and nothing else, and those it does not:
+        nothing binds the builtin's name where the call stands (`bare_name_reaches_the_host`), the
+        program writes no property of the builtin under the listing's key
+        (`IntrinsicWrites.key_written`), and neither a reflective surface, a write to the global
+        object under a runtime key, nor a hand-over the program observes elsewhere may replace the
+        builtin unseen. A listing failing any of these is a hand-over like every other, and an
+        observed hand-over anywhere in the program refuses them all: it is about to make
+        `has_opaque_global_write` hold, which the model does not answer yet while this recording
+        still runs.
+
+        The write scan is built over the model as it stands, every other reference recorded, and
+        not taken from `refinery.lib.scripts.js.analysis.cache.ModelCache`, which builds it over
+        the finished model. Answers the scan stores on the way that depend on the references this
+        step is about to record are dropped again (`_forget_answers_about_calls`).
+        """
+        if not listings:
+            return [], []
+        reachable = (
+            not observed
+            and not self.has_reflection_surface()
+            and not self.has_opaque_global_write()
+        )
+        candidates = [
+            (node, builtin, key) for node, builtin, key in listings
+            if reachable and self.bare_name_reaches_the_host(builtin.name, builtin)
+        ]
+        trusted: list[tuple[JsIdentifier | JsThisExpression, JsIdentifier, str]] = []
+        if candidates:
+            from refinery.lib.scripts.js.analysis.intrinsics import build_intrinsic_writes
+            writes = build_intrinsic_writes(self)
+            trusted = [
+                (node, builtin, key) for node, builtin, key in candidates
+                if not writes.key_written(builtin.name, key)
+            ]
+        self._forget_answers_about_calls()
+        held = {node for node, _, _ in trusted}
+        return (
+            trusted,
+            [node for node, _, _ in listings if node not in held],
+        )
+
+    def _forget_answers_about_calls(self):
+        """
+        Drop the stored answers about which calls reach a function and what its parameters receive,
+        each of which reads whether a binding is reached where no read of it stands. Taken while
+        `_record_global_object_alias_references` still records, such an answer would hold for the
+        references recorded so far rather than for the program.
+        """
+        self._shown_calls.clear()
+
+    def _record_names_seen(
+        self,
+        listings: list[tuple[JsIdentifier | JsThisExpression, JsIdentifier, str]],
+        seen: list[JsIdentifier | JsThisExpression],
+        spelled: list[tuple[Binding, JsIdentifier | JsThisExpression]],
+    ) -> None:
+        """
+        Record the uses that see which names the global object carries without reading what any
+        of them holds: each of the trusted *listings* (`Object.keys(globalThis)`) naming the
+        string-keyed properties (`_STRING_KEY_LISTINGS`), each subject of a `for-in` and each
+        right side of an `in` holding the object or evaluating to it through a value-preserving
+        form (*seen*), and each spelled-key `in` naming one of the names it carries (*spelled*),
+        all collected by `_record_global_object_alias_references`. Each of the first two kinds
+        records a read of every binding the object carries (`reaches_global_object`), and the
+        last reads the one binding it names and no other. The node holding the object stands in
+        for the reference.
+
+        A read and no write, because none of them can run a body or reach a value: a listing yields
+        strings, `in` a boolean, `for-in` the keys, and the value under a key is reached through a
+        member access that `has_reflection_surface` already answers for. A top-level `let`,
+        `const` or `class` of a script is no property of the object, and none of them sees it.
+        """
+        carried = [
+            binding for binding in self.root_scope.bindings.values()
+            if self.reaches_global_object(binding)
+        ]
+        for node, _, key in listings:
+            if key in _STRING_KEY_LISTINGS:
+                self._record_every_name_seen(carried, node)
+        for node in seen:
+            self._record_every_name_seen(carried, node)
+        for binding, node in spelled:
+            self._record_alias_reference(binding, node, Role.READ)
+
+    def _record_every_name_seen(
+        self,
+        carried: list[Binding],
+        node: JsIdentifier | JsThisExpression,
+    ) -> None:
+        for binding in carried:
+            self._record_alias_reference(binding, node, Role.READ)
 
     def global_object_argument_is_observed(self, node: Node) -> bool:
         """
@@ -6061,6 +6452,7 @@ class SemanticModel:
         binding: Binding | None,
         node: ReferenceNode,
         role: Role,
+        definite_write: bool = False,
     ) -> None:
         """
         Record against a binding one reference made through an object that aliases it — a mapped
@@ -6069,14 +6461,19 @@ class SemanticModel:
         definite read — the access observes whatever the binding holds — while the write half never
         is: what an object handed to a call writes through is decided by code the walk does not
         read, so it lands in `indefinite_writes` as a kill that names no value rather than in
-        `writes` as a definition.
+        `writes` as a definition. A member access on a global-object alias is the one writer whose
+        target the text spells, and its write half lands in `writes` (`definite_write`).
         """
         if binding is None:
             return
         if role is not Role.WRITE:
             binding.reads.append(node)
         if role is not Role.READ:
-            binding.indefinite_writes.append(node)
+            if definite_write:
+                binding.writes.append(node)
+            else:
+                binding.indefinite_writes.append(node)
+        binding.referenced_through_an_alias = True
         binding.note_reference_from(self._node_scope.get(node))
 
 
@@ -6295,8 +6692,40 @@ class _ScopeBuilder:
             cursor = cursor.parent
         return None
 
+    def _file_misdirected_stores(self, declaration: JsVariableDeclaration, scope: Scope):
+        """
+        Find the identifiers of a `var` declaration under a `catch` or `with` whose store lands in
+        another binding than the `var` they declare, and note each one for the binding it declares
+        and for the def-use pass, which files it where it lands.
+        """
+        cursor: Scope | None = scope
+        between = False
+        while cursor is not None and not cursor.is_var_scope:
+            if cursor.kind in (ScopeKind.CATCH, ScopeKind.WITH):
+                between = True
+                break
+            cursor = cursor.parent
+        if not between:
+            return
+        for declarator in declaration.declarations:
+            if not isinstance(declarator, JsVariableDeclarator):
+                continue
+            if declarator.init is None and not _loop_head_assigns(declarator):
+                continue
+            for ident in pattern_identifiers(declarator.id):
+                declared = self.model._binding_of.get(ident)
+                if declared is None or declared.kind is not BindingKind.VAR:
+                    continue
+                reached = self.model.lookup(ident.name, scope)
+                if reached is declared:
+                    continue
+                declared.stored_elsewhere.add(ident)
+                self.model._misdirected[ident] = reached
+
     def _visit(self, node: Node, scope: Scope):
         self.model._node_scope[node] = scope
+        if isinstance(node, JsVariableDeclaration) and node.kind is JsVarKind.VAR:
+            self._file_misdirected_stores(node, scope)
         if isinstance(node, JsFunctionDeclaration) and isinstance(node.parent, JsIfStatement):
             self._visit_clause_function(node, scope)
         elif isinstance(node, (

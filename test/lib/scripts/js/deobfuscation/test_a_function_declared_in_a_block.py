@@ -11,6 +11,7 @@ may be fed to this.
 from __future__ import annotations
 
 from test import TestBase, opportunity
+from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import (
     EVERY_MODULE_READING,
     FileProgram,
@@ -22,7 +23,6 @@ from test.lib.scripts.js.differential import (
 )
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.options import ExecutionModel
 

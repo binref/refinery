@@ -7,10 +7,10 @@ from __future__ import annotations
 from inspect import cleandoc
 
 from test import TestBase, opportunity
+from test.lib.scripts import on_separate_lines
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import deobfuscate_source
-from test.lib.scripts.js.text import on_separate_lines
 
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
 from refinery.lib.scripts.js.options import DeobfuscationOptions

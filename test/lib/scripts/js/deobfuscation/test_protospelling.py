@@ -6,10 +6,10 @@ import refinery.lib.scripts as scripts
 import refinery.lib.scripts.js.deobfuscation.protospelling as protospelling
 
 from test import TestBase, lines_executed
+from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import Reading, before_and_after, each_program_still_prints
 from test.lib.scripts.js.node.oracle import requires_node
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.cache import model_cache
 from refinery.lib.scripts.js.deobfuscation.protospelling import JsPrototypeSpellingNormalization

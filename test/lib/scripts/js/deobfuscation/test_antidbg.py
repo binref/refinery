@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, opportunity
+from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
     Program,
@@ -11,7 +12,6 @@ from test.lib.scripts.js.differential import (
     prints,
 )
 from test.lib.scripts.js.node.oracle import behavior, requires_node
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.deobfuscation.antidbg import JsRemoveSelfDefending
 
@@ -86,6 +86,35 @@ class TestAntiDebug(TestJsDeobfuscator):
                 """
             ),
             self._run_transformer(self._REFERENCED_FACTORY, JsRemoveSelfDefending),
+        )
+
+    def test_a_guard_declared_under_a_catch_parameter_of_its_name_stays(self):
+        source = inspect.cleandoc(
+            """
+            function f() {
+              try { throw 0; } catch (b) { var b = g('x(((.+)+)+)+$x'); }
+              b();
+            }
+            f();
+            console.log('survived');
+            """
+        )
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                function f() {
+                  try {
+                    throw 0;
+                  } catch (b) {
+                    var b = g('x(((.+)+)+)+$x');
+                  }
+                  b();
+                }
+                f();
+                console.log('survived');
+                """
+            ),
+            self._run_transformer(source, JsRemoveSelfDefending),
         )
 
     @requires_node

@@ -240,21 +240,23 @@ class JsSpreadElement(Expression):
 
 
 @dataclass(repr=False, eq=False)
-class JsFunctionExpression(Expression, spelling='source_text'):
+class JsFunctionExpression(Expression, spelling=('source_text', 'source_name')):
     id: JsIdentifier | None = None
     params: list[Expression] = field(default_factory=list)
     body: JsBlockStatement | None = None
     generator: bool = False
     is_async: bool = False
     source_text: str | None = None
+    source_name: str | None = None
 
 
 @dataclass(repr=False, eq=False)
-class JsArrowFunctionExpression(Expression, spelling='source_text'):
+class JsArrowFunctionExpression(Expression, spelling=('source_text', 'source_name')):
     params: list[Expression] = field(default_factory=list)
     body: Expression | JsBlockStatement | None = None
     is_async: bool = False
     source_text: str | None = None
+    source_name: str | None = None
 
 
 @dataclass(repr=False, eq=False)
@@ -570,13 +572,14 @@ class JsDebuggerStatement(Statement):
 
 
 @dataclass(repr=False, eq=False)
-class JsFunctionDeclaration(Statement, spelling='source_text'):
+class JsFunctionDeclaration(Statement, spelling=('source_text', 'source_name')):
     id: JsIdentifier | None = None
     params: list[Expression] = field(default_factory=list)
     body: JsBlockStatement | None = None
     generator: bool = False
     is_async: bool = False
     source_text: str | None = None
+    source_name: str | None = None
 
 
 @dataclass(repr=False, eq=False)
@@ -890,6 +893,17 @@ def evaluated_expression(statement: Node) -> Expression | None:
     if isinstance(statement, (JsReturnStatement, JsThrowStatement)):
         return statement.argument
     return None
+
+
+def sole_statement(node: Node | None) -> Node | None:
+    """
+    The one statement a body *node* holds, a block around a single statement opened to that
+    statement and any other node kept as it is, so a reader of a body finds the shape it holds
+    however the file spelled it. A block of no statement or of many is a statement of its own.
+    """
+    if isinstance(node, JsBlockStatement) and len(node.body) == 1:
+        return node.body[0]
+    return node
 
 
 def _stands_in_a_with_body(node: Node) -> bool:

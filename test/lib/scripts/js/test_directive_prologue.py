@@ -27,6 +27,7 @@ import inspect
 from typing import Sequence
 
 from test import TestBase, opportunity
+from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import NodeDecides, each_program_still_prints
 from test.lib.scripts.js.grammar_programs import (
     A_FUNCTION_WRITTEN_AS,
@@ -45,7 +46,6 @@ from test.lib.scripts.js.node.oracle import (
     requires_node,
 )
 from test.lib.scripts.js.run import deobfuscate_source, folded
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import Node, Statement, set_body
 from refinery.lib.scripts.js.model import (

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from test.lib.scripts.js.text import a_program
+from test.lib.scripts import a_program
 
 ALPHABET = '0,Fz)`Q(lH=j5gK[i8~mJt_b&qr/fW^Y2]?#|@.!$cLZ9BN>A1o7ye+D%IM}O6;pV:P*E3CRnxXSh{wvaTUuk4G"s<d'
 

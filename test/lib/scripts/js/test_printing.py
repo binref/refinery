@@ -7,8 +7,8 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase
+from test.lib.scripts import a_program
 from test.lib.scripts.js.printing import dropped_source_characters
-from test.lib.scripts.js.text import a_program
 
 
 class TestTheDroppedCharacterOracleReadsCodeInOrder(TestBase):

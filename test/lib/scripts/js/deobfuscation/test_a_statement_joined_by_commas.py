@@ -7,6 +7,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase
+from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import (
     Program,
     Reading,
@@ -16,7 +17,6 @@ from test.lib.scripts.js.differential import (
 )
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import deobfuscate_source
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.deobfuscation.sequences import JsSequenceStatementSplitting
 from refinery.lib.scripts.js.options import ExecutionModel

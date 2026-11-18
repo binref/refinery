@@ -14,6 +14,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, opportunity, wontfix
+from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation.selfcheck_programs import (
     DOUBLE,
     DOUBLE_42,
@@ -31,7 +32,6 @@ from test.lib.scripts.js.differential import (
 )
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import deobfuscate_for_node, deobfuscate_source
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.flatfunctions import JsFunctionUnflattening

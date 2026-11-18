@@ -6,6 +6,7 @@ import random
 from typing import NamedTuple
 
 from test import TestBase
+from test.lib.scripts import a_program
 from test.lib.scripts.js.comment_programs import every_program_holding_a_comment
 from test.lib.scripts.js.differential import before_and_after
 from test.lib.scripts.js.grammar_programs import (
@@ -24,7 +25,6 @@ from test.lib.scripts.js.printing import (
     unread_spans,
     well_formed,
 )
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import is_well_formed
 from refinery.lib.scripts.js.model import (

@@ -5,6 +5,7 @@ so a store into the exports of a CommonJS file that never reads them back may go
 from __future__ import annotations
 
 from test import TestBase, opportunity, wontfix
+from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import (
     FileProgram,
     Reading,
@@ -15,7 +16,7 @@ from test.lib.scripts.js.differential import (
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import deobfuscate_source
-from test.lib.scripts.js.text import NL, a_program
+from test.lib.scripts.js.text import NL
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.options import ExecutionModel

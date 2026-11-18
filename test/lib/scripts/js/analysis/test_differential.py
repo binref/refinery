@@ -5,10 +5,10 @@ import json
 import unicodedata
 
 from test import TestBase, backlog, opportunity
+from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import NodeDecides
 from test.lib.scripts.js.node.oracle import Behavior, behavior, host_behavior, requires_node
 from test.lib.scripts.js.run import DeobfuscationFailed, deobfuscate_source, deobfuscate_within
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import canonical
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment

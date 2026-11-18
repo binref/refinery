@@ -3,9 +3,9 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase
+from test.lib.scripts import a_program
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.printing import well_formed
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.strict import StrictViolation, collect_strict_violations

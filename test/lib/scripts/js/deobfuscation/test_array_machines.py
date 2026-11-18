@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, opportunity, wontfix
+from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
     Program,
@@ -13,7 +14,6 @@ from test.lib.scripts.js.differential import (
 )
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_within
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.deobfuscation.cff import JsStateMachineUnflattening
 from refinery.lib.scripts.js.deobfuscation.evaluator import JsFunctionEvaluator

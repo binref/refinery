@@ -790,6 +790,18 @@ def _element_read(value: Value) -> Value:
     return None if value is JS_HOLE else value
 
 
+def _element_at(arr: list, index: int) -> Value:
+    """
+    The element *arr* holds at *index*, or a hole where it holds none there: a higher-order
+    method fixes the range of indices it visits before its first call, and a callback that has
+    deleted positions since leaves the method a range of positions the array no longer answers,
+    which it visits no more than a hole the text spells.
+    """
+    if 0 <= index < len(arr):
+        return arr[index]
+    return JS_HOLE
+
+
 def _same_value_zero(a: Value, b: Value) -> bool:
     """
     Compare two interpreter values with SameValueZero, the equality `includes` uses: strict
@@ -1049,26 +1061,36 @@ def _global_string(args: list[Value]) -> Value:
 
 @_register((None, 'atob'), reads_strings=True)
 def _global_atob(args: list[Value]) -> Value:
-    """
-    Apply the WHATWG forgiving-base64 decode, which is what `atob` answers with. Padding is read
-    rather than supplied: the decode takes off one or two `=` only from an argument whose length is
-    already a multiple of four, and every `=` that survives that is a character outside the alphabet
-    and refuses the whole argument. Completing the group instead is how `atob('QQ=')` answered `'A'`
-    where the engine throws, so a call the program never returns from folded to a value.
-    """
     if not args:
         raise InterpreterError
-    s = to_string(args[0])
     try:
-        cleaned = _RE_ASCII_WHITESPACE.sub('', s)
+        decoded = forgiving_base64_decode(to_string(args[0]))
+    except Exception:
+        raise InterpreterError
+    if decoded is None:
+        raise InterpreterError
+    return decoded
+
+
+def forgiving_base64_decode(text: str) -> str | None:
+    """
+    The string `atob` answers for *text*, by the WHATWG forgiving-base64 decode, or `None` where
+    `atob` throws on it. Padding is read rather than supplied: the decode takes off one or two `=`
+    only from an argument whose length is already a multiple of four, and every `=` that survives
+    that is a character outside the alphabet and refuses the whole argument. Completing the group
+    instead is how `atob('QQ=')` answered `'A'` where the engine throws, so a call the program
+    never returns from folded to a value.
+    """
+    try:
+        cleaned = _RE_ASCII_WHITESPACE.sub('', text)
         if len(cleaned) % 4 == 0:
             cleaned = cleaned[:-2] if cleaned.endswith('==') else cleaned.removesuffix('=')
         if len(cleaned) % 4 == 1 or '=' in cleaned:
-            raise InterpreterError
+            return None
         padded = cleaned + '=' * (-len(cleaned) % 4)
         return base64.b64decode(padded, validate=True).decode('latin-1')
     except Exception:
-        raise InterpreterError
+        return None
 
 
 @_register((None, 'btoa'), reads_strings=True)
@@ -1226,10 +1248,36 @@ def _object_entries(args: list[Value]) -> Value:
     raise InterpreterError
 
 
+@_register((None, 'Array'))
+def _global_array(args: list[Value]) -> Value:
+    """
+    The array `Array` builds when it is called: its arguments in order, except that one argument
+    which is a number is the length of an array of holes, and a `RangeError` where that number is
+    no length an array can have (`_to_array_length`). A boolean is not a number, so `Array(false)`
+    is `[false]`. An array of more than `MAX_ARRAY_LEN` holes is refused.
+    """
+    if len(args) != 1:
+        return list(args)
+    length = args[0]
+    if isinstance(length, bool) or not isinstance(length, (int, float)):
+        return [length]
+    count = _to_array_length(length)
+    if count > MAX_ARRAY_LEN:
+        raise InterpreterError
+    return [JS_HOLE] * count
+
+
 @_register(('Array', 'from'))
 def _array_from(args: list[Value]) -> Value:
+    """
+    The array `Array.from` copies out of a string or an array. A second argument other than
+    `undefined` is a function the copy calls on each element, or a `TypeError` where it is not
+    one, and a function of the registry cannot call one: such a call is refused.
+    """
     if not args:
         return []
+    if len(args) > 1 and args[1] is not None:
+        raise InterpreterError
     src = args[0]
     if isinstance(src, str):
         return code_points(src)
@@ -1487,6 +1535,9 @@ class JsInterpreter:
         program answers `undefined`. For the same reason a body ends it where one of its blocks
         declares a name the body also uses for another binding (`_shadows_a_name_in_a_block`).
 
+        A `break` or `continue` no statement around it answers ends it as well: the language
+        refuses such a body before it runs, and this reads it only because the parser does.
+
         The function joins the ones this fold has entered (`_bound_in_an_entered_function`) before
         any statement of its body runs.
         """
@@ -1532,6 +1583,8 @@ class JsInterpreter:
                 if self._depth == 0:
                     raise InterpreterError
                 raise
+            except (_BreakSignal, _ContinueSignal):
+                raise InterpreterError
             return None
         if body is not None:
             try:
@@ -2531,15 +2584,15 @@ class JsInterpreter:
         has an effect the resulting literal cannot carry: `[1,2].map(function (x) { n += x; return x; })`
         yields the right array while leaving `n` unchanged.
 
-        It asks `is_effect_free_when_discarded` rather than `is_pure`, which is stricter than this
-        position needs: a mutation the callback confines to a fresh local it returns is tolerated, while
-        a throw the summary records in `throws` is not.
+        The method's value becomes a literal, so this asks `is_literal_replaceable`. A throw or a call
+        of something the model cannot name is no loss, because the run performs it: a throw ends the
+        fold, and a function it calls is refused there if it writes (`_callee_writes`).
         """
         effects = self._effects
         if effects is None:
             return True
         summary = effects.summary_of(callback)
-        return summary.is_effect_free_when_discarded
+        return summary.is_literal_replaceable
 
     def _eval_array_hof(self, arr: list, method: str, args: list[Value]) -> Value:
         if not args:
@@ -2552,12 +2605,15 @@ class JsInterpreter:
             raise InterpreterError
         if not self._callback_is_contained(callback):
             raise InterpreterError
-        # Every higher-order method asks the array whether it has a property at each index
-        # before it calls, so a hole is a position no callback runs at and no filter keeps.
-        # `find` and `findIndex` are the exception: they read the element directly and visit a
-        # hole as the `undefined` the read yields.
+        # Every higher-order method fixes the range of indices it visits before its first call and
+        # asks the array whether it has a property at each index before it calls, so a hole is a
+        # position no callback runs at and no filter keeps, and so is a position the callback has
+        # deleted since (`_element_at`). `find` and `findIndex` are the exception: they read the
+        # element directly and visit a hole as the `undefined` the read yields.
+        length = len(arr)
         if method == 'every':
-            for i, item in enumerate(arr):
+            for i in range(length):
+                item = _element_at(arr, i)
                 if item is JS_HOLE:
                     continue
                 self._tick()
@@ -2565,7 +2621,8 @@ class JsInterpreter:
                     return False
             return True
         if method == 'some':
-            for i, item in enumerate(arr):
+            for i in range(length):
+                item = _element_at(arr, i)
                 if item is JS_HOLE:
                     continue
                 self._tick()
@@ -2574,7 +2631,8 @@ class JsInterpreter:
             return False
         if method == 'map':
             mapped: list[Value] = []
-            for i, item in enumerate(arr):
+            for i in range(length):
+                item = _element_at(arr, i)
                 if item is JS_HOLE:
                     mapped.append(JS_HOLE)
                     continue
@@ -2583,7 +2641,8 @@ class JsInterpreter:
             return mapped
         if method == 'filter':
             filtered: list[Value] = []
-            for i, item in enumerate(arr):
+            for i in range(length):
+                item = _element_at(arr, i)
                 if item is JS_HOLE:
                     continue
                 self._tick()
@@ -2591,19 +2650,22 @@ class JsInterpreter:
                     filtered.append(item)
             return filtered
         if method == 'find':
-            for i, item in enumerate(arr):
+            for i in range(length):
                 self._tick()
-                if to_boolean(self._call_function(callback, [_element_read(item), i, arr])):
-                    return _element_read(item)
+                element = _element_read(_element_at(arr, i))
+                if to_boolean(self._call_function(callback, [element, i, arr])):
+                    return element
             return None
         if method == 'findIndex':
-            for i, item in enumerate(arr):
+            for i in range(length):
                 self._tick()
-                if to_boolean(self._call_function(callback, [_element_read(item), i, arr])):
+                element = _element_read(_element_at(arr, i))
+                if to_boolean(self._call_function(callback, [element, i, arr])):
                     return i
             return -1
         if method == 'forEach':
-            for i, item in enumerate(arr):
+            for i in range(length):
+                item = _element_at(arr, i)
                 if item is JS_HOLE:
                     continue
                 self._tick()
@@ -2621,11 +2683,12 @@ class JsInterpreter:
                     _js_throw('TypeError', 'Reduce of empty array with no initial value')
                 acc = arr[start]
                 start += 1
-            for i in range(start, len(arr)):
-                if arr[i] is JS_HOLE:
+            for i in range(start, length):
+                item = _element_at(arr, i)
+                if item is JS_HOLE:
                     continue
                 self._tick()
-                acc = self._call_function(callback, [acc, arr[i], i, arr])
+                acc = self._call_function(callback, [acc, item, i, arr])
             return acc
         raise InterpreterError
 
@@ -2678,15 +2741,38 @@ class JsInterpreter:
                 return True
         return False
 
+    def _callee_writes(self, func: JsFunctionNode) -> bool:
+        """
+        Whether a call to *func* may write a binding that outlives it — a global or one an enclosing
+        function owns — or is one the effect model has no summary for. A fold keeps only the value
+        the run computes, so such a write would be lost. The gates in front of a fold vouch for the
+        functions the model sees called; this interpreter also calls functions the model cannot
+        name, such as one a conditional chose (`var h = V ? A : B; h()`) or one read off an object
+        (`obj.f()`), and only the summary of the function actually reached can answer for those.
+        Without an effect model the assumption is the caller's.
+        """
+        effects = self._effects
+        if effects is None:
+            return False
+        if not effects.summarizes(func):
+            return True
+        summary = effects.summary_of(func)
+        return summary.writes_global or summary.writes_captured
+
     def _call_function(self, func: JsFunctionNode, args: list[Value]) -> Value:
         """
         The value a call to *func* answers, computed by a child interpreter. What a call answers at
         all is `execute`'s question and is refused there, so that the refusal covers the entry a
         caller outside this class reaches as well.
+
+        Every function this interpreter calls goes through here, so this is where a call that would
+        write is refused (`_callee_writes`).
         """
         if self._depth >= self.max_recursion:
             raise InterpreterError
         if self._mutates_captured_binding(func):
+            raise InterpreterError
+        if self._callee_writes(func):
             raise InterpreterError
         child = JsInterpreter(
             max_iterations=max(1, self.max_iterations - self._iterations),

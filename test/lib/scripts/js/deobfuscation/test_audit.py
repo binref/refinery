@@ -5,10 +5,10 @@ may ever be fed to this module.
 from __future__ import annotations
 
 from test import TestBase
+from test.lib.scripts import a_program
 from test.lib.scripts.js.grammar_programs import A_PROGRAM_REPORTING_ITS_MODE
 from test.lib.scripts.js.node.oracle import Behavior, behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import Node, Transformer, set_body
 from refinery.lib.scripts.js.deobfuscation import deobfuscate

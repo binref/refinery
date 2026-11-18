@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase
+from test.lib.scripts import a_program, on_separate_lines
 from test.lib.scripts.js.differential import (
     Program,
     Reading,
@@ -12,7 +13,6 @@ from test.lib.scripts.js.differential import (
 )
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import folded
-from test.lib.scripts.js.text import a_program, on_separate_lines
 
 from refinery.lib.scripts.js.values import function_source
 from refinery.lib.scripts.js.model import JsFunctionExpression, JsMethodDefinition

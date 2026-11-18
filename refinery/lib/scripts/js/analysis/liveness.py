@@ -222,10 +222,14 @@ class LivenessModel:
         if node.element is None:
             return use, kill
         for ident in self._shallow_idents(graph, node.element):
-            declared = self.model.binding_of(ident)
-            if declared is not None:
-                if self._trackable(declared, owner_scope) and self._declarator_has_init(ident):
-                    kill.add(declared)
+            if self.model.binding_of(ident) is not None:
+                target = self.model.declarator_store_binding(ident)
+                if (
+                    target is not None
+                    and self._trackable(target, owner_scope)
+                    and self._declarator_has_init(ident)
+                ):
+                    kill.add(target)
                 continue
             if not is_use_position(ident):
                 continue
@@ -290,11 +294,10 @@ class LivenessModel:
         `(None, None)` if *write* is not an unconditional value store: a `var`/`let`/`const` declarator
         with an initializer, or the target of a plain `=` assignment.
         """
-        declared = self.model.binding_of(write)
-        if declared is not None:
+        if self.model.binding_of(write) is not None:
             if not self._declarator_has_init(write):
                 return None, None
-            return declared, self._enclosing_declarator(write)
+            return self.model.declarator_store_binding(write), self._enclosing_declarator(write)
         if not is_use_position(write):
             return None, None
         binding = self.model.resolve(write)
@@ -324,9 +327,8 @@ class LivenessModel:
         return reference_role(ident) is not Role.WRITE
 
     def _reference_binding(self, ident: JsIdentifier) -> Binding | None:
-        declared = self.model.binding_of(ident)
-        if declared is not None:
-            return declared
+        if self.model.binding_of(ident) is not None:
+            return self.model.declarator_store_binding(ident)
         if not is_use_position(ident):
             return None
         return self.model.resolve(ident)

@@ -24,6 +24,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, backlog, opportunity, todo, wontfix
+from test.lib.scripts import a_program, on_separate_lines
 from test.lib.scripts.js.array_programs import A_COUNT_THE_FOLD_DOES_NOT_REACH
 from test.lib.scripts.js.deobfuscation.base91_programs import (
     DEFAULTED_HEAD,
@@ -90,7 +91,7 @@ from test.lib.scripts.js.node.oracle import (
 )
 from test.lib.scripts.js.printing import printed, unread_spans, well_formed
 from test.lib.scripts.js.run import deobfuscate_source, folded
-from test.lib.scripts.js.text import a_program, on_separate_lines, with_words
+from test.lib.scripts.js.text import with_words
 
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
@@ -2251,15 +2252,6 @@ class TestAVariableAnUnreadableEvalMayAssignIsNotWrittenIntoAFunctionReadingIt(T
 
 
 A_NAME_THE_FILE_INSTALLS_ON_THE_GLOBAL_OBJECT = {
-    'read through the installed name': Program(
-        a_program("""
-            globalThis.window = globalThis;
-            var q = 1;
-            console.log(window.q);
-            """),
-        prints('1'),
-        Reading.SCRIPT,
-    ),
     'a guard reads the installed name': Program(
         a_program("""
             globalThis.window = globalThis;
@@ -2268,16 +2260,6 @@ A_NAME_THE_FILE_INSTALLS_ON_THE_GLOBAL_OBJECT = {
             w.q(1);
             """),
         prints('q 1'),
-        Reading.SCRIPT,
-    ),
-    'a write through the installed name': Program(
-        a_program("""
-            globalThis.window = globalThis;
-            var q = 1;
-            window.q = 2;
-            console.log(q);
-            """),
-        prints('2'),
         Reading.SCRIPT,
     ),
     'a name installed by assigning it undeclared': Program(
@@ -2331,25 +2313,6 @@ class TestAGlobalReachedInsideACallThroughANameHoldingTheGlobalObjectIsReachedTh
 
 
 A_DECLARATION_ALSO_READ_THROUGH_THE_GLOBAL_OBJECT = {
-    'a constant read through the object': Program(
-        a_program("""
-            var q = 1;
-            console.log(globalThis.q);
-            console.log(q);
-            """),
-        prints('1', '1'),
-        Reading.SCRIPT,
-    ),
-    'a constant read through a name holding the object': Program(
-        a_program("""
-            var q = 1;
-            var w = globalThis;
-            console.log(w.q);
-            console.log(q);
-            """),
-        prints('1', '1'),
-        Reading.SCRIPT,
-    ),
     'a namespace read through the object': Program(
         a_program("""
             var App = {};
@@ -2413,15 +2376,6 @@ A_NAME_GIVEN_THE_GLOBAL_OBJECT_BY_A_HOST_TEST = {
             var q = 1;
             var w = typeof globalThis === 'object' && globalThis || {};
             w.q = 2;
-            console.log(q);
-            """),
-        prints('2'),
-        Reading.SCRIPT,
-    ),
-    'a wrapper is handed the spelling a conditional chooses': Program(
-        a_program("""
-            var q = 1;
-            (function (root) { root.q = 2; })(typeof self !== 'undefined' ? self : this);
             console.log(q);
             """),
         prints('2'),
@@ -3410,36 +3364,6 @@ class TestAConstantDefinedBeforeTheHostGetsControlIsFoldedIntoAnEntryPoint(TestB
         )
 
 
-#: The initializer of a `var` inside a `with` body assigns the property of the same name on the
-#: object, so the `var` keeps `undefined`.
-A_VAR_INITIALIZED_INSIDE_A_WITH_BODY = {
-    'a scalar read by a function': Program(
-        a_program("""
-            var obj = { T: 1 };
-            with (obj) { var T = 'x'; }
-            function A() { return T + '!'; }
-            console.log(A());
-            """),
-        prints('undefined!'),
-    ),
-    'a string read in its own scope and by a function': Program(
-        a_program("""
-            var o = { x: "from o" };
-            with (o) { var x = "declared"; }
-            function f() { return x; }
-            console.log(typeof x, f());
-            """),
-        prints('undefined undefined'),
-    ),
-}
-
-
-@requires_node
-@one_expected_failure_per_program(A_VAR_INITIALIZED_INSIDE_A_WITH_BODY, todo)
-class TestAVarInitializedInsideAWithBodyMayWriteTheObject(TestBase):
-    pass
-
-
 A_GLOBAL_WRITTEN_THROUGH_A_FOUND_GLOBAL_OBJECT = {
     'a scalar read by a function': Program(
         a_program("""
@@ -3459,31 +3383,6 @@ A_GLOBAL_WRITTEN_THROUGH_A_FOUND_GLOBAL_OBJECT = {
 @one_expected_failure_per_program(A_GLOBAL_WRITTEN_THROUGH_A_FOUND_GLOBAL_OBJECT, todo)
 class TestAGlobalWrittenThroughAFoundGlobalObjectChangesTheVariable(TestBase):
     pass
-
-
-#: Under Annex B a `var` inside a `catch` clause may share the name of the clause's parameter; its
-#: initializer then writes the parameter, and the `var` keeps `undefined`.
-A_VAR_NAMED_LIKE_ITS_CATCH_PARAMETER = {
-    a_program("""
-        try { throw 0; } catch (T) { var T = 'x'; }
-        console.log(T);
-        """): 'undefined\n',
-    a_program("""
-        function A(i) { return T[i]; }
-        try { throw 0; } catch (T) { var T = ['x', 'y']; }
-        try { console.log(A(0)); } catch (e) { console.log(e.name); }
-        """): 'TypeError\n',
-}
-
-
-class TestAVarNamedLikeItsCatchParameterKeepsUndefined(TestBase):
-
-    @wontfix(
-        'no obfuscated file declares a var under the name of the catch parameter around it (none '
-        'of 2,074 checked), and such a declaration is made up for the defect'
-    )
-    def test_the_var_keeps_undefined(self):
-        each_program_still_prints(self, A_VAR_NAMED_LIKE_ITS_CATCH_PARAMETER)
 
 
 A_CLOSURE_A_NESTED_RUN_REPLACED = {
@@ -5658,9 +5557,6 @@ class TestAGlobalObjectAHostObjectHandsBackKeepsTheWritesReadThroughIt(TestBase)
 
 
 A_TEXT_WRITTEN_INTO_A_NAME_BESIDE_ITS_DECLARED_TEXT = {
-    'a stage storing the next stage in a name the file declares empty': (
-        "var k = 5; var next = ''; eval(atob('bmV4dCA9ICJjb25zb2xlLmxvZyhrKSI=')); eval(next);"
-    ),
     'a loader the stage calls storing the next stage in a name the stage declares': (
         "var k = 5; function load() { next = 'console.log(k)'; } eval(\"var next = ''; load(); eval(next);\");"
     ),

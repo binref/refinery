@@ -7,11 +7,11 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, backlog, opportunity
+from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import Program, Reading, prints
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import folded
-from test.lib.scripts.js.text import a_program
 
 
 def _still_answered(rows: dict[str, Program]) -> dict[str, tuple]:

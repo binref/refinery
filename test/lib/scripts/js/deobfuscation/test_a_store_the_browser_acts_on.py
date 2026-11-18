@@ -7,6 +7,7 @@ Every program here is written by hand, and Node runs each of them.
 from __future__ import annotations
 
 from test import TestBase
+from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation.dispatcher_programs import a_dispatcher
 from test.lib.scripts.js.differential import (
     Program,
@@ -17,7 +18,6 @@ from test.lib.scripts.js.differential import (
 )
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import folded
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 

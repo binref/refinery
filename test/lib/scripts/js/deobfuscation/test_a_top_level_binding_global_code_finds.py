@@ -6,11 +6,10 @@ from refinery.lib.scripts.js.deobfuscation.evaluator import JsFunctionEvaluator
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 from test import TestBase
+from test.lib.scripts.js.differential import BOTH_MODELS
 from test.lib.scripts.js.node.oracle import STRING_TIMERS, behavior, host_behavior, requires_node
 from test.lib.scripts.js.run import folded
 
-
-BOTH_MODELS = (False, True)
 
 A_TOP_LEVEL_LET_READ_BY_CODE_RUN_FROM_A_STRING = {
     'a Function body': inspect.cleandoc(

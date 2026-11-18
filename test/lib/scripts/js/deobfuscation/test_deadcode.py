@@ -5,6 +5,7 @@ import inspect
 from typing import Iterable
 
 from test import TestBase, opportunity
+from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
     Program,
@@ -15,7 +16,6 @@ from test.lib.scripts.js.differential import (
 )
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import deobfuscate_for_node, deobfuscate_source
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.deadcode import JsDeadCodeElimination
@@ -1234,8 +1234,8 @@ NEVER_RUNS_DEOBFUSCATED: dict[str, str] = {
             function f(n) {
               var out = [];
               outer: for (var i = 0; i < 2; i++) {
-                for (var j = 0; j < n; j++) {
-                  out.push(i + ':' + j);
+                for (var j; 0 < n; j++) {
+                  out.push(i + ':0');
                   continue outer;
                 }
                 out.push('inner ran no iteration ' + i);

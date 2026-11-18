@@ -4,10 +4,10 @@ import inspect
 import re
 
 from test import TestBase, opportunity, wontfix
+from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import each_program_still_prints
 from test.lib.scripts.js.run import deobfuscate_source
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.model import build_semantic_model
 from refinery.lib.scripts.js.deobfuscation.stringarray import (

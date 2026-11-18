@@ -1012,14 +1012,14 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
     def _reflection_reachable(self, binding: Binding | None) -> bool:
         """
         Whether code this pass cannot read could name *binding*, so its declaration and assignments
-        must be kept even when no static reference remains. A function-local is at risk only from a
-        `with` or direct `eval` inside its own function; a global, from any surface, from code
-        outside the file reading or calling it
-        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reached_from_outside`), and from a
-        body the file hands the global object to; a name no declaration binds, also from an
-        accessor the program installs under it, which a store into the name runs
-        (`refinery.lib.scripts.js.analysis.effects.EffectModel.installed_under`); and an exported
-        binding, from an importer that reads its value once the module has run.
+        must be kept even when no static reference remains: code that sees it without its name
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.seen_without_its_name`), which is
+        a `with` or direct `eval` inside its own function for a function-local and also any
+        reflective surface, a read through the global object and a listing of its names for a
+        global; code outside the file reading or calling a global
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reached_from_outside`); and for a
+        name no declaration binds, an accessor the program installs under it, which a store into the
+        name runs (`refinery.lib.scripts.js.analysis.effects.EffectModel.installed_under`).
 
         Those last cases have references the model does record where the text spells them, and they
         keep everything reached through such a name. The model decides them all; a `None` binding (a
@@ -1036,12 +1036,10 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
 
     def _reached_without_a_reference(self, binding: Binding) -> bool:
         """
-        Whether code reaches *binding* where the file spells no reference to it: a body the file
-        hands the global object to, an importer reading an export, or reflection.
+        Whether code reaches *binding* where the file spells no reference to it
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.seen_without_its_name`).
         """
-        if binding.reachable_through_a_handed_object or binding.exported:
-            return True
-        return self.model.reflection_can_reach(binding)
+        return self.model.seen_without_its_name(binding)
 
     @staticmethod
     def _owns(scope: Scope, binding: Binding | None) -> bool:
@@ -1090,14 +1088,9 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
             return set()
         roots = self._host_entrypoints(functions)
         roots |= self._referenced_outside(body, functions)
+        roots |= self._seen_without_their_names(functions)
         reachable, write_only_stmts = _reachable_functions(body, functions, roots, self._is_removable)
-        kept_by_reflection = {
-            name for name, func in functions.items()
-            if isinstance(func.id, JsIdentifier)
-            and (binding := self.model.binding_of(func.id)) is not None
-            and self._reached_without_a_reference(binding)
-        }
-        unreachable = (set(functions.keys()) - reachable) - kept_by_reflection
+        unreachable = set(functions.keys()) - reachable
         if not unreachable:
             return set()
         if isinstance(parent, JsBlockStatement) and self._may_give_the_script_its_value(parent):
@@ -1183,6 +1176,22 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
                 names.add(name)
         return frozenset(names)
 
+    def _seen_without_their_names(self, functions: dict[str, JsFunctionDeclaration]) -> frozenset[str]:
+        """
+        Which of *functions* code sees in a way no spelling of their name shows
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.seen_without_its_name`): reflection,
+        a read through the global object, a listing of its names, an importer. Such code may call
+        the function, so each is a reachability root and what it calls is kept with it.
+        """
+        names: set[str] = set()
+        for name, func in functions.items():
+            if not isinstance(func.id, JsIdentifier):
+                continue
+            binding = self.model.binding_of(func.id)
+            if binding is not None and self._reached_without_a_reference(binding):
+                names.add(name)
+        return frozenset(names)
+
     def _remove_dead_variables(
         self, parent: Node, body: list[Statement], defunct: set[str],
     ) -> tuple[set[str], set[JsExpressionStatement]]:
@@ -1227,19 +1236,23 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         if not dead:
             return set(), set()
         preserved: set[JsExpressionStatement] = set()
-        eliminated: set[str] = set()
+        eliminated: set[Binding] = set()
         for binding in dead:
             fully = True
+            removed: set[int] = set()
             for stmt in stores[binding]:
                 expr = stmt.expression
                 assert isinstance(expr, JsAssignmentExpression)
                 if expr.right is None or removable[id(stmt)]:
-                    if not lists.remove(stmt):
+                    if lists.remove(stmt):
+                        removed.add(id(expr.left))
+                    else:
                         fully = False
                 else:
                     preserved.add(stmt)
-            if fully:
-                eliminated.add(binding.name)
+                    removed.add(id(expr.left))
+            if fully and self._every_store_goes(binding, removed):
+                eliminated.add(binding)
         if lists.apply():
             self.mark_changed()
         for stmt in preserved:
@@ -1248,7 +1261,21 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
             set_child(stmt, 'expression', expr.right)
             self.mark_changed()
         self._remove_empty_declarators(parent, body, eliminated)
-        return eliminated, preserved
+        return {binding.name for binding in eliminated}, preserved
+
+    def _every_store_goes(self, binding: Binding, removed: set[int]) -> bool:
+        """
+        Whether every store into *binding* is one the sweep takes away, whose targets' ids are
+        *removed*, so that its declaration may go as well. A store the walk of the variable scope
+        does not meet — one in the initializer of a class field or in a static block, which runs
+        at a time of its own, or in a nested function — writes the name all the same, and without
+        its declaration it creates a global, or throws in strict code.
+        """
+        return all(
+            id(write) in removed
+            for write in binding.writes
+            if isinstance(write, JsIdentifier)
+        ) and not any(self.model.dynamic_reference_may_store(ref) for ref in binding.dynamic_refs)
 
     def _dead_store_bindings(
         self,
@@ -1366,7 +1393,7 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
             return set()
         scope = self.model.scope_of(parent)
         assert scope is not None
-        candidates: list[tuple[JsExpressionStatement, list[str], bool]] = []
+        candidates: list[tuple[JsExpressionStatement, list[Binding], bool]] = []
         for node in walk_scope(parent):
             if not isinstance(node, JsExpressionStatement):
                 continue
@@ -1385,37 +1412,36 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
                 continue
             if not _destructuring_target_safe(expr.left, expr.right):
                 continue
-            writes_a_global = any(
-                binding is not None and binding.kind is BindingKind.IMPLICIT_GLOBAL
-                for binding in bindings
-            )
-            candidates.append((node, [t.name for t in targets], writes_a_global))
+            owned = [binding for binding in bindings if binding is not None]
+            writes_a_global = any(binding.kind is BindingKind.IMPLICIT_GLOBAL for binding in owned)
+            candidates.append((node, owned, writes_a_global))
         if not candidates:
             return set()
         read_in_scope = self._names_read_in(parent)
         lists = ListRemoval()
-        removed: set[str] = set()
+        removed: set[Binding] = set()
         for stmt, targets, writes_a_global in candidates:
             read_names = self._names_read_in_script(parent) if writes_a_global else read_in_scope
-            if any(t in read_names for t in targets):
+            if any(t.name in read_names for t in targets):
                 continue
             if not lists.remove(stmt):
                 continue
             removed.update(targets)
         if not lists.apply():
             return set()
+        removed_names = {binding.name for binding in removed}
         still_written = {
             node.name
             for node in parent.walk()
             if isinstance(node, JsIdentifier)
-            and node.name in removed
+            and node.name in removed_names
             and is_simple_assignment_target(node)
         }
-        dead = removed - still_written
+        dead = {binding for binding in removed if binding.name not in still_written}
         if dead:
             self._remove_empty_declarators(parent, body, dead)
         self.mark_changed()
-        return dead
+        return {binding.name for binding in dead}
 
     def _names_read_in_script(self, node: Node) -> set[str]:
         """
@@ -1701,17 +1727,19 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         return True
 
     def _remove_empty_declarators(
-        self, parent: Node, body: list[Statement], dead_names: set[str],
+        self, parent: Node, body: list[Statement], dead: set[Binding],
     ):
         """
         Remove `var X;` declarators whose binding is wholly unreferenced. A bare declarator (no
-        initializer) is dropped when its name is in *dead_names* — a binding found dead while removing
-        its assignments, whose references the pass-start model may still record because they sat in
-        now-removed statements — or when its binding has no reads and no writes at all. An initialized
-        declarator is dropped only when its binding is wholly unreferenced and the initializer is
-        side-effect-free. A binding still written by a surviving statement keeps its declaration, so it
-        does not silently become an implicit global; a binding read across a function boundary or
-        captured by a closure likewise keeps its declaration.
+        initializer) is dropped when the binding it declares is in *dead* — a binding found dead
+        while removing its assignments, whose references the pass-start model may still record
+        because they sat in now-removed statements — or when its binding has no reads and no writes
+        at all. Another binding of the same name, a catch parameter or a block `let`, being dead
+        says nothing of this one. An initialized declarator is dropped only when its binding is
+        wholly unreferenced and the initializer is side-effect-free. A binding still written by a
+        surviving statement keeps its declaration, so it does not silently become an implicit
+        global; a binding read across a function boundary or captured by a closure likewise keeps
+        its declaration.
 
         A declaration whose every declarator goes is taken out of *body* whole. The removals from
         *body* and from the declarator lists are taken through one
@@ -1729,7 +1757,7 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
             )
             dropped = [
                 decl for decl in stmt.declarations
-                if self._empty_declarator_may_go(decl, load_bearing, dead_names)
+                if self._empty_declarator_may_go(decl, load_bearing, dead)
             ]
             if not dropped:
                 continue
@@ -1742,7 +1770,7 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
             self.mark_changed()
 
     def _empty_declarator_may_go(
-        self, decl: Node, load_bearing: frozenset[str], dead_names: set[str],
+        self, decl: Node, load_bearing: frozenset[str], dead: set[Binding],
     ) -> bool:
         """
         Whether `_remove_empty_declarators` drops *decl*, a declarator of a declaration whose names
@@ -1755,7 +1783,9 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         binding = self.model.binding_of(decl.id)
         if self._reflection_reachable(binding):
             return False
+        if self.model.stores_elsewhere(decl.id):
+            return False
         unreferenced = binding is not None and not binding.reads and not binding.writes
         if decl.init is None:
-            return decl.id.name in dead_names or unreferenced
+            return binding in dead or unreferenced
         return unreferenced and self._is_removable(decl.init)

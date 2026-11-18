@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from test import TestBase
+from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import each_program_still_prints
 from test.lib.scripts.js.node.oracle import requires_node
-from test.lib.scripts.js.text import a_program
 
 A_VALUE_STORED_ON_SOME_RUNS_READ_BY_A_FUNCTION = {
     a_program("""

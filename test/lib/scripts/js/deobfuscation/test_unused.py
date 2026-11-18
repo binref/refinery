@@ -5,12 +5,19 @@ import inspect
 import threading
 
 from test import TestBase, fastest_processor_time, opportunity, processor_time_ratio
+from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.differential import each_program_still_prints
+from test.lib.scripts.js.differential import (
+    each_program_still_prints,
+    prints,
+    what_each_deobfuscated_script_pins,
+    what_each_deobfuscated_script_prints,
+    what_each_script_pins,
+    what_each_script_prints,
+)
 from test.lib.scripts.js.node.oracle import JsEvaluation, behavior, completion_values, requires_node
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import folded
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import tree_version
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
@@ -405,6 +412,19 @@ class TestUnusedCodeRemoval(TestJsDeobfuscator):
         )
         self.assertEqual(source, self._remove_unused(source))
 
+    def test_script_scope_var_seen_through_an_in_test_not_localized(self):
+        source = inspect.cleandoc(
+            """
+            var q;
+            function f() {
+              q = 2;
+              return 'q' in globalThis;
+            }
+            console.log(f());
+            """
+        )
+        self.assertEqual(source, self._remove_unused(source))
+
     def test_dead_initializer_stripped_when_overwritten_before_read(self):
         source = 'function f() { var x = 1; x = 2; return x; }'
         self.assertEqual(
@@ -415,6 +435,21 @@ class TestUnusedCodeRemoval(TestJsDeobfuscator):
                   x = 2;
                   return x;
                 }
+                """
+            ),
+            self._remove_unused(source),
+        )
+
+    def test_a_dead_store_to_a_var_repeating_a_parameter_with_a_default_goes(self):
+        source = 'function g(f = 1, x) { var f; f = 5; return x; } var t = [g]; console.log(t[0](1, 2));'
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                function g(f = 1, x) {
+                  return x;
+                }
+                var t = [g];
+                console.log(t[0](1, 2));
                 """
             ),
             self._remove_unused(source),
@@ -4230,13 +4265,13 @@ class TestAWriteToAFunctionNothingReadsKeepsItsEffect(TestJsDeobfuscator):
 class TestNodePrintsTheSameAboutAWriteToAFunctionNothingReads(TestJsDeobfuscator):
 
     def test_each_deobfuscation_prints_what_the_program_prints(self):
-        for source, prints in A_WRITE_TO_A_FUNCTION_NOTHING_READS_WITH_AN_EFFECT.items():
+        for source, output in A_WRITE_TO_A_FUNCTION_NOTHING_READS_WITH_AN_EFFECT.items():
             for strict in (False, True):
                 with self.subTest(source=source, strict=strict):
                     deobfuscated = folded(source, strict=strict)
                     self.assertEqual(
                         (behavior(source), behavior(deobfuscated)),
-                        ((prints, None), (prints, None)),
+                        ((output, None), (output, None)),
                     )
 
 
@@ -4418,6 +4453,148 @@ class TestNodePrintsTheSameAboutAStoreAStatementMaySkip(TestJsDeobfuscator):
 
     def test_the_earlier_store_still_prints_where_the_later_one_is_skipped(self):
         each_program_still_prints(self, A_STORE_A_STATEMENT_MAY_SKIP)
+
+
+A_LIVE_VAR_BESIDE_A_DEAD_BINDING_OF_ITS_NAME = {
+    'a catch parameter stored an object, the var read': (
+        a_program("""
+            function f() {
+              var b;
+              try { throw 0; } catch (b) { b = {}; }
+              console.log(b);
+            }
+            f();
+        """),
+        prints('undefined'),
+    ),
+    'a block let stored an object, the var read': (
+        a_program("""
+            function f() {
+              var b;
+              { let b; b = {}; }
+              console.log(b);
+            }
+            f();
+        """),
+        prints('undefined'),
+    ),
+    'a catch parameter stored a call, the type of the var read': (
+        a_program("""
+            function g() { return 1; }
+            function f() {
+              var b;
+              try { throw 0; } catch (b) { b = g(); }
+              console.log(typeof b);
+            }
+            f();
+        """),
+        prints('undefined'),
+    ),
+    'a catch parameter stored an object, the type of the var read': (
+        a_program("""
+            function f() {
+              var b;
+              try { throw 0; } catch (b) { b = {}; }
+              console.log(typeof b);
+            }
+            f();
+        """),
+        prints('undefined'),
+    ),
+    'a catch parameter at the top stored an object, the type of the var read': (
+        a_program("""
+            var b;
+            try { throw 0; } catch (b) { b = {}; }
+            console.log(typeof b);
+        """),
+        prints('undefined'),
+    ),
+    'a block let stored an object, the type of the var read': (
+        a_program("""
+            function f() {
+              var b;
+              { let b; b = {}; }
+              console.log(typeof b);
+            }
+            f();
+        """),
+        prints('undefined'),
+    ),
+    'the var of a nested function stored an object, the type of the outer var read': (
+        a_program("""
+            function f() {
+              var b;
+              function h() { var b; b = {}; }
+              h();
+              console.log(typeof b);
+            }
+            f();
+        """),
+        prints('undefined'),
+    ),
+}
+
+
+@requires_node
+class TestALiveVarKeepsItsDeclarationBesideADeadBindingOfItsName(TestBase):
+
+    def test_node_prints_what_each_program_pins(self):
+        rows = A_LIVE_VAR_BESIDE_A_DEAD_BINDING_OF_ITS_NAME
+        self.assertEqual(what_each_script_prints(rows), what_each_script_pins(rows))
+
+    def test_the_deobfuscation_prints_what_the_program_does(self):
+        rows = A_LIVE_VAR_BESIDE_A_DEAD_BINDING_OF_ITS_NAME
+        self.assertEqual(what_each_deobfuscated_script_prints(rows), what_each_deobfuscated_script_pins(rows))
+
+
+A_VAR_READ_NOWHERE_STORED_WHERE_ITS_SCOPE_DOES_NOT_RUN = {
+    'a static field': (
+        a_program("""
+            function f() {
+              var x;
+              class C { static y = (x = 5); }
+              x = undefined;
+              return [void 0, C.y];
+            }
+            console.log(f());
+        """),
+        prints('[ undefined, 5 ]'),
+    ),
+    'a static block': (
+        a_program("""
+            function f() {
+              var x;
+              class C { static { x = 5; } }
+              return C;
+            }
+            console.log(typeof f());
+        """),
+        prints('function'),
+    ),
+    'an instance field': (
+        a_program("""
+            function f() {
+              var x;
+              class C { y = (x = 5); }
+              return new C().y;
+            }
+            console.log(f());
+        """),
+        prints('5'),
+    ),
+}
+
+
+@requires_node
+class TestAVarReadNowhereKeepsItsDeclarationWhileAStoreOfItStands(TestBase):
+
+    def test_node_prints_what_each_program_pins(self):
+        rows = A_VAR_READ_NOWHERE_STORED_WHERE_ITS_SCOPE_DOES_NOT_RUN
+        self.assertEqual(what_each_script_prints(rows), what_each_script_pins(rows))
+
+    def test_the_deobfuscation_prints_what_the_program_does(self):
+        rows = A_VAR_READ_NOWHERE_STORED_WHERE_ITS_SCOPE_DOES_NOT_RUN
+        self.assertEqual(what_each_deobfuscated_script_prints(rows), what_each_deobfuscated_script_pins(rows))
 
 
 class TestDeadDeclarationsInOneBodyLeaveItInOneEdit(TestJsDeobfuscator):

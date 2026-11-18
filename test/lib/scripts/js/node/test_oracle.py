@@ -6,6 +6,7 @@ import unittest
 import unittest.mock
 
 from test import TestBase
+from test.lib.scripts import a_program
 from test.lib.scripts.js.node.oracle import (
     STRING_TIMERS,
     behavior,
@@ -14,7 +15,6 @@ from test.lib.scripts.js.node.oracle import (
     node_reads_as_a_program,
     requires_node,
 )
-from test.lib.scripts.js.text import a_program
 
 
 @requires_node

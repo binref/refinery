@@ -7,10 +7,10 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, backlog
+from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import Reading, before_and_after, prints
 from test.lib.scripts.js.node.oracle import host_behavior, requires_node
 from test.lib.scripts.js.run import folded
-from test.lib.scripts.js.text import a_program
 
 _A_WRITE_NO_LONGER_BLOCKS_A_METHOD_CALL = {
     'a string method on a literal receiver': (

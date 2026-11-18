@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, lines_executed, opportunity
+from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import (
     Program,
     Reading,
@@ -13,7 +14,6 @@ from test.lib.scripts.js.differential import (
 )
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import deobfuscate_source
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis import intrinsics
 from refinery.lib.scripts.js.analysis.cache import ModelCache
@@ -83,13 +83,17 @@ class TestValuesAWriteThroughIsRecordedOnlyOnceABindingHoldsThem(TestBase):
         self.assertTrue(cache.intrinsic_writes.follows_only_through_bindings(JsIdentifier(name='local')))
 
 
-class TestBindingsWhoseValuesDenoteARootTheScanWatches(TestBase):
+def _denotes(source: str) -> bool:
+    cache = ModelCache(JsParser(source).parse())
+    binding = cache.model.root_scope.bindings['P']
+    return cache.intrinsic_writes.denotes_a_watched_root(binding)
 
-    @staticmethod
-    def _denotes(source: str) -> bool:
-        cache = ModelCache(JsParser(source).parse())
-        binding = cache.model.root_scope.bindings['P']
-        return cache.intrinsic_writes.denotes_a_watched_root(binding)
+
+def _written(source: str) -> frozenset[str]:
+    return ModelCache(JsParser(source).parse()).intrinsic_writes.names
+
+
+class TestBindingsWhoseValuesDenoteARootTheScanWatches(TestBase):
 
     def test_a_binding_holding_an_intrinsic_directly_or_through_another_name(self):
         for source in (
@@ -99,7 +103,7 @@ class TestBindingsWhoseValuesDenoteARootTheScanWatches(TestBase):
             'var P = local || Array;',
         ):
             with self.subTest(source=source):
-                self.assertTrue(self._denotes(source))
+                self.assertTrue(_denotes(source))
 
     def test_a_binding_holding_something_else(self):
         for source in (
@@ -109,11 +113,23 @@ class TestBindingsWhoseValuesDenoteARootTheScanWatches(TestBase):
             'var P = window;',
         ):
             with self.subTest(source=source):
-                self.assertFalse(self._denotes(source))
+                self.assertFalse(_denotes(source))
 
 
-def _written(source: str) -> frozenset[str]:
-    return ModelCache(JsParser(source).parse()).intrinsic_writes.names
+class TestAVarWhoseDeclaratorStoresIntoAnotherBindingDenotesNoWatchedRoot(TestBase):
+
+    def test_a_var_whose_only_declarator_stores_into_a_catch_parameter(self):
+        self.assertFalse(_denotes('try { throw 0; } catch (P) { var P = Object; }'))
+
+    def test_a_var_whose_only_declarator_stores_into_the_object_of_a_with(self):
+        self.assertFalse(_denotes('with ({}) { var P = Object; }'))
+
+    def test_a_var_the_program_stores_itself(self):
+        self.assertTrue(_denotes('var P = Object;'))
+
+    def test_a_write_through_the_parameter_the_declarator_stores_into_writes_the_root(self):
+        written = _written('try { throw 0; } catch (P) { var P = Object; P.keys = f; }')
+        self.assertEqual(frozenset({'Object', 'P'}), written)
 
 
 class TestAWriteThroughAFormThatForwardsItsValueWritesTheRoot(TestBase):

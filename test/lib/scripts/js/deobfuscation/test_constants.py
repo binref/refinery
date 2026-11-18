@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, a_property_of_the_batch_itself, backlog, lines_executed, opportunity
+from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
     Program,
@@ -11,10 +12,13 @@ from test.lib.scripts.js.differential import (
     each_program_still_prints_what_it_pins,
     node_prints_what_each_program_pins,
     prints,
+    what_each_deobfuscated_script_pins,
+    what_each_deobfuscated_script_prints,
+    what_each_script_pins,
+    what_each_script_prints,
 )
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import deobfuscate_source, folded
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import TREE_RECURSION_DEPTH
 from refinery.lib.scripts.js.analysis import effects as effect_analysis
@@ -52,13 +56,13 @@ class TestConstantInlining(TestJsDeobfuscator):
             'f((1 + 1) * 2);',
             self._inline('var q = 1; var t = (q + 1) * 2; f(t);'))
 
-    def test_reassigned_variable_not_inlined(self):
+    def test_a_read_of_a_reassigned_variable_takes_the_store_that_reaches_it(self):
         self.assertEqual(
             inspect.cleandoc(
                 """
                 var x = 'a';
                 x = 'b';
-                console.log(x);
+                console.log('b');
                 """
             ),
             self._inline("var x = 'a'; x = 'b'; console.log(x);"),
@@ -2171,6 +2175,522 @@ class TestALocalALaterStoreDefines(TestJsDeobfuscator):
     @requires_node
     def test_the_store_stays_local(self):
         each_program_still_prints(self, A_LOCAL_A_LATER_STORE_DEFINES)
+
+
+A_STORE_INTO_ANOTHER_BINDING_OF_THE_NAME_A_BARE_VAR_DECLARES = {
+    'a catch parameter in a function': (
+        a_program("""
+            function f() {
+              var b;
+              try { throw 0; } catch (b) { b = 'c'; }
+              console.log(b);
+            }
+            f();
+        """),
+        prints('undefined'),
+    ),
+    'a catch parameter at the top of the script': (
+        a_program("""
+            var b;
+            try { throw 0; } catch (b) { b = 'c'; }
+            console.log(b);
+        """),
+        prints('undefined'),
+    ),
+    'a block let': (
+        a_program("""
+            function f() {
+              var b;
+              { let b; b = 'c'; console.log(b); }
+              console.log(b);
+            }
+            f();
+        """),
+        prints('c', 'undefined'),
+    ),
+    'a block let the var is declared after': (
+        a_program("""
+            function f() {
+              { let b = 'x'; console.log(b); }
+              var b;
+              b = 'c';
+              console.log(b);
+            }
+            f();
+        """),
+        prints('x', 'c'),
+    ),
+    'a store in a with body': (
+        a_program("""
+            function f(o) {
+              var b;
+              with (o) { b = 'c'; }
+              console.log(b);
+            }
+            f({}); f({ b: 0 });
+        """),
+        prints('c', 'undefined'),
+    ),
+    'a catch parameter of another name stored and copied': (
+        a_program("""
+            function f() {
+              var b;
+              try { throw 0; } catch (e) { e = 'c'; b = e; }
+              console.log(b);
+            }
+            f();
+        """),
+        prints('c'),
+    ),
+}
+
+A_READ_OF_ANOTHER_BINDING_OF_THE_NAME_OF_A_CONSTANT = {
+    'an element of an array read through a catch parameter of its name': (
+        a_program("""
+            function f() {
+              const t = [1, 2];
+              try { throw [5, 6]; } catch (t) { console.log(t[0]); }
+              return t;
+            }
+            f();
+        """),
+        prints('5'),
+    ),
+    'a constant beside a catch parameter of its name': (
+        a_program("""
+            function f() {
+              var t = 1;
+              try { throw 5; } catch (t) { console.log(t); }
+            }
+            f();
+        """),
+        prints('5'),
+    ),
+    'an expression beside a catch parameter of its name': (
+        a_program("""
+            function f(a) {
+              var t = a + 1;
+              try { throw 5; } catch (t) { console.log(t); }
+              console.log(t);
+            }
+            f(1);
+        """),
+        prints('5', '2'),
+    ),
+}
+
+
+@requires_node
+class TestAStoreIntoAnotherBindingOfItsNameIsNoValueOfABareVar(TestBase):
+
+    def test_node_prints_what_each_program_pins(self):
+        rows = A_STORE_INTO_ANOTHER_BINDING_OF_THE_NAME_A_BARE_VAR_DECLARES
+        self.assertEqual(what_each_script_prints(rows), what_each_script_pins(rows))
+
+    def test_the_deobfuscation_prints_what_the_program_does(self):
+        rows = A_STORE_INTO_ANOTHER_BINDING_OF_THE_NAME_A_BARE_VAR_DECLARES
+        self.assertEqual(what_each_deobfuscated_script_prints(rows), what_each_deobfuscated_script_pins(rows))
+
+
+@requires_node
+class TestAReadOfAnotherBindingOfItsNameIsNoReadOfAConstant(TestBase):
+
+    def test_node_prints_what_each_program_pins(self):
+        rows = A_READ_OF_ANOTHER_BINDING_OF_THE_NAME_OF_A_CONSTANT
+        self.assertEqual(what_each_script_prints(rows), what_each_script_pins(rows))
+
+    def test_the_deobfuscation_prints_what_the_program_does(self):
+        rows = A_READ_OF_ANOTHER_BINDING_OF_THE_NAME_OF_A_CONSTANT
+        self.assertEqual(what_each_deobfuscated_script_prints(rows), what_each_deobfuscated_script_pins(rows))
+
+
+class TestAConstantIsInlinedBesideABlockConstantOfItsName(TestJsDeobfuscator):
+
+    def test_in_its_own_function(self):
+        self.assertEqual(
+            self._inline(inspect.cleandoc("""
+                function f(M) {
+                  const T = 'length';
+                  if (M[T] > 1) { const T = M[0]; g(T); }
+                  return M[T];
+                }
+                h(f);
+            """)),
+            inspect.cleandoc("""
+                function f(M) {
+                  if (M['length'] > 1) {
+                    const T = M[0];
+                    g(T);
+                  }
+                  return M['length'];
+                }
+                h(f);
+            """),
+        )
+
+    def test_in_a_nested_function(self):
+        self.assertEqual(
+            self._inline(inspect.cleandoc("""
+                function f(M) {
+                  const T = 'length';
+                  if (M[T] > 1) { const T = M[0]; g(T); }
+                  return function () { return M[T]; };
+                }
+                h(f);
+            """)),
+            inspect.cleandoc("""
+                function f(M) {
+                  if (M['length'] > 1) {
+                    const T = M[0];
+                    g(T);
+                  }
+                  return function() {
+                    return M['length'];
+                  };
+                }
+                h(f);
+            """),
+        )
+
+
+class TestABranchItsBodyStoresIntoTheNameItsTestReads(TestJsDeobfuscator):
+
+    def test_the_branch_goes_when_its_test_reads_the_store_before_the_branch(self):
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                function f(q) {
+                  console.log(1);
+                }
+                f(2);
+                """
+            ),
+            self._deobfuscate(inspect.cleandoc(
+                """
+                function f(q) {
+                  var b = '';
+                  if ("" !== b) {
+                    b = new XMLHttpRequest();
+                    g(b);
+                  }
+                  console.log(1);
+                }
+                f(2);
+                """
+            )),
+        )
+
+
+A_READ_OF_A_BINDING_STORED_AGAIN = {
+    'a read between two constant stores': (
+        a_program("""
+            function f() { var b = 'a'; console.log(b); b = 'c'; console.log(b); }
+            f();
+        """),
+        prints('a', 'c'),
+    ),
+    'a store under a condition': (
+        a_program("""
+            function f(k) { var b = 'a'; if (k) { b = 'c'; } console.log(b); }
+            f(0); f(1);
+        """),
+        prints('a', 'c'),
+    ),
+    'stores in both branches': (
+        a_program("""
+            function f(k) { var b = 'a'; if (k) { b = 'c'; } else { b = 'd'; } console.log(b); }
+            f(0); f(1);
+        """),
+        prints('d', 'c'),
+    ),
+    'a loop storing at its end': (
+        a_program("""
+            function f() {
+              var b = 'a';
+              for (var i = 0; i < 2; i++) { console.log(b); b = 'c'; }
+              console.log(b);
+            }
+            f();
+        """),
+        prints('a', 'c', 'c'),
+    ),
+    'a loop storing at its head': (
+        a_program("""
+            function f() {
+              var b = 'a';
+              for (var i = 0; i < 2; i++) { b = 'c'; console.log(b); }
+              console.log(b);
+            }
+            f();
+        """),
+        prints('c', 'c', 'c'),
+    ),
+    'a read before a compound store': (
+        a_program("""
+            function f() { var b = 'a'; console.log(b); b += 'c'; console.log(b); }
+            f();
+        """),
+        prints('a', 'ac'),
+    ),
+    'a read before an update': (
+        a_program("""
+            function f() { var b = 1; console.log(b); b++; console.log(b); }
+            f();
+        """),
+        prints('1', '2'),
+    ),
+    'a read before a for-in target': (
+        a_program("""
+            function f() { var b = 'a'; console.log(b); for (b in { k: 0 }); console.log(b); }
+            f();
+        """),
+        prints('a', 'k'),
+    ),
+    'a read after a call that writes the binding': (
+        a_program("""
+            function f() { var b = 'a'; function w() { b = 'c'; } console.log(b); w(); console.log(b); }
+            f();
+        """),
+        prints('a', 'c'),
+    ),
+    'a call after the store': (
+        a_program("""
+            var b = 'a'; function r() { return b; } b = 'c'; console.log(r());
+        """),
+        prints('c'),
+    ),
+    'a timer callback': (
+        a_program("""
+            var b = 'a'; setTimeout(function () { console.log(b); }, 0); b = 'c';
+        """),
+        prints('c'),
+    ),
+    'a closure': (
+        a_program("""
+            function f() { var b = 'a'; var g = function () { return b; }; b = 'c'; return g(); }
+            console.log(f());
+        """),
+        prints('c'),
+    ),
+    'typeof the binding': (
+        a_program("""
+            function f() { var b = 'a'; console.log(typeof b); b = 1; console.log(typeof b); }
+            f();
+        """),
+        prints('string', 'number'),
+    ),
+    'a generator across yield': (
+        a_program("""
+            function* g() { var b = 'a'; yield b; b = 'c'; yield b; }
+            for (var v of g()) console.log(v);
+        """),
+        prints('a', 'c'),
+    ),
+    'a labeled break': (
+        a_program("""
+            function f() { var b = 'a'; out: { b = 'c'; break out; } console.log(b); }
+            f();
+        """),
+        prints('c'),
+    ),
+    'a switch fallthrough': (
+        a_program("""
+            function f(k) { var b = 'a'; switch (k) { case 0: b = 'c'; case 1: console.log(b); } }
+            f(0); f(1);
+        """),
+        prints('c', 'a'),
+    ),
+    'a with body': (
+        a_program("""
+            function f(o) { var b = 'a'; with (o) { b = 'c'; } console.log(b); }
+            f({}); f({ b: 0 });
+        """),
+        prints('c', 'a'),
+    ),
+    'a literal eval': (
+        a_program("""
+            function f() { var b = 'a'; eval("b = 'c'"); console.log(b); }
+            f();
+        """),
+        prints('c'),
+    ),
+    'a store through arguments': (
+        a_program("""
+            function f(b) { b = 'a'; arguments[0] = 'c'; console.log(b); }
+            f(0);
+        """),
+        prints('c'),
+    ),
+    'a read and a store in one statement': (
+        a_program("""
+            function f() { var b = 'a'; console.log(b, b = 'c', b); console.log(b); }
+            f();
+        """),
+        prints('a c c', 'c'),
+    ),
+    'a do-while': (
+        a_program("""
+            function f() { var b = 'a'; var i = 0; do { console.log(b); b = 'c'; } while (++i < 2); }
+            f();
+        """),
+        prints('a', 'c'),
+    ),
+    'a labeled continue': (
+        a_program("""
+            function f() {
+              var b = 'a';
+              outer: for (var i = 0; i < 2; i++) { console.log(b); b = 'c'; continue outer; }
+            }
+            f();
+        """),
+        prints('a', 'c'),
+    ),
+    'a finally': (
+        a_program("""
+            function f() { var b = 'a'; try { b = 'c'; } finally { console.log(b); } }
+            f();
+        """),
+        prints('c'),
+    ),
+    'a let stored again': (
+        a_program("""
+            function f() { let b = 'a'; console.log(b); b = 'c'; console.log(b); }
+            f();
+        """),
+        prints('a', 'c'),
+    ),
+    'a for-in head with an initializer': (
+        a_program("""
+            function f() { for (var b = 'a' in { k: 0 }) console.log(b); console.log(b); }
+            f();
+        """),
+        prints('k', 'k'),
+    ),
+    'a for-in head with an initializer over nothing': (
+        a_program("""
+            function f() { for (var b = 'a' in {}) console.log(b); console.log(b); }
+            f();
+        """),
+        prints('a'),
+    ),
+    'a dead initial value': (
+        a_program("""
+            function f() { var b = 'a'; b = 'c'; console.log(b); }
+            f();
+        """),
+        prints('c'),
+    ),
+    'a stage storing the next stage in a name the file declares empty': (
+        a_program("""
+            var k = 5; var next = ''; eval(atob('bmV4dCA9ICJjb25zb2xlLmxvZyhrKSI=')); eval(next);
+        """),
+        prints('5'),
+    ),
+}
+
+
+@requires_node
+class TestAReadOfABindingStoredAgainTakesTheStoreThatReachesIt(TestBase):
+
+    def test_node_prints_what_each_program_pins(self):
+        rows = A_READ_OF_A_BINDING_STORED_AGAIN
+        self.assertEqual(what_each_script_prints(rows), what_each_script_pins(rows))
+
+    def test_the_deobfuscation_prints_what_the_program_does(self):
+        rows = A_READ_OF_A_BINDING_STORED_AGAIN
+        self.assertEqual(what_each_deobfuscated_script_prints(rows), what_each_deobfuscated_script_pins(rows))
+
+
+class TestAReadOfABindingStoredAgainFolds(TestJsDeobfuscator):
+
+    def test_a_read_between_two_constant_stores_takes_the_first_and_one_after_the_second_takes_it(self):
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                console.log('a');
+                console.log('c');
+                """
+            ),
+            self._deobfuscate(inspect.cleandoc(
+                """
+                function f() {
+                  var b = 'a';
+                  console.log(b);
+                  b = 'c';
+                  console.log(b);
+                }
+                f();
+                """
+            )),
+        )
+
+    def test_a_value_no_read_observes_after_its_reads_fold_is_cleared_in_the_same_run(self):
+        inliner = JsConstantInlining()
+        ast = JsParser(inspect.cleandoc(
+            """
+            function f(k) {
+              var b = 'a';
+              g(b);
+              b = k;
+              g(b);
+            }
+            """
+        )).parse()
+        inliner.visit(ast)
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                function f(k) {
+                  var b;
+                  g('a');
+                  b = k;
+                  g(k);
+                }
+                """
+            ),
+            JsSynthesizer().convert(ast),
+        )
+
+    def test_a_read_after_a_store_under_a_condition_stays(self):
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                function f(k) {
+                  var b = 'a';
+                  if (k) {
+                    b = 'c';
+                  }
+                  console.log(b);
+                }
+                f(0);
+                f(1);
+                """
+            ),
+            self._deobfuscate(inspect.cleandoc(
+                """
+                function f(k) {
+                  var b = 'a';
+                  if (k) {
+                    b = 'c';
+                  }
+                  console.log(b);
+                }
+                f(0);
+                f(1);
+                """
+            )),
+        )
+
+    def test_a_const_binding_the_program_assigns_again_is_never_stored_again(self):
+        source = inspect.cleandoc(
+            """
+            const b = "a";
+            console.log(b);
+            b = "c";
+            console.log(b);
+            """
+        )
+        self.assertEqual(source, self._deobfuscate(source))
 
 
 A_STORE_ITS_STATEMENT_DOES_NOT_ALWAYS_RUN = {

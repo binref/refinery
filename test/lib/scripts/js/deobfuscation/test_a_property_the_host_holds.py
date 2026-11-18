@@ -8,6 +8,7 @@ Node runs every program here: each must be written by hand, never taken from a s
 from __future__ import annotations
 
 from test import TestBase
+from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import (
     Program,
     Reading,
@@ -18,7 +19,6 @@ from test.lib.scripts.js.differential import (
 )
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import folded
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 

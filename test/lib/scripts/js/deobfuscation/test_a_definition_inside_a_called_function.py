@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from test import TestBase
+from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import (
     FileProgram,
     Reading,
@@ -9,7 +10,7 @@ from test.lib.scripts.js.differential import (
     prints,
 )
 from test.lib.scripts.js.node.oracle import requires_node
-from test.lib.scripts.js.text import NL, a_program
+from test.lib.scripts.js.text import NL
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 

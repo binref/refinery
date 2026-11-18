@@ -20,13 +20,13 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 from samples import refuse_script_host_near_a_sample
+from test.lib.scripts import a_program
 from test.lib.scripts.js.node.answers import ask
 from test.lib.scripts.js.node.process import (
     NODE_TIMEOUT,
     node_environment,
     node_executable,
 )
-from test.lib.scripts.js.text import a_program
 
 
 Behavior = tuple[str, str | None]

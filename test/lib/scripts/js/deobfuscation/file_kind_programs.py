@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation.base91_programs import SLICED, decoder, slicing
 from test.lib.scripts.js.differential import FileProgram, prints
-from test.lib.scripts.js.text import a_program
 
 A_DIRECT_EVAL_IN_A_DEFAULT_DECLARING_A_NAME = {
     'a var the eval declares, read by the body': FileProgram(

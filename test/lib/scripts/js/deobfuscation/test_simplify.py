@@ -5,11 +5,11 @@ import inspect
 import refinery.lib.scripts as scripts
 
 from test import TestBase, lines_executed, opportunity, todo
+from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
 from test.lib.scripts.js.run import folded_expression
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts import Expression, tree_version
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment

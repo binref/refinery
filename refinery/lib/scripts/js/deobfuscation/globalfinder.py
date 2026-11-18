@@ -241,7 +241,7 @@ def _global_taint(func: Node, model: SemanticModel, this_is_global: bool) -> set
             and node.init is not None
             and isinstance(node.id, JsIdentifier)
         ):
-            defs.append((model.binding_of(node.id), node.init))
+            defs.append((model.declarator_store_binding(node.id), node.init))
         elif (
             isinstance(node, JsAssignmentExpression)
             and node.operator == '='
@@ -320,12 +320,23 @@ def _closure_returns_global(
 
 
 def _sole_value(binding: Binding | None, func: Node, model: SemanticModel) -> Node | None:
+    """
+    The one value *binding* holds, or `None` where no single one does: it has no spelled value,
+    more than one, or a store that lands in it from a `var` declarator of the same name, which
+    arrives only after the binding already held a value this function cannot spell — the object a
+    `catch` threw, a `let` still in its dead zone — and nothing here orders the reads before that
+    store against it.
+    """
     if binding is None:
         return None
     values: list[Node] = []
     for decl in binding.declarations:
         parent = decl.parent
-        if isinstance(parent, JsVariableDeclarator) and parent.init is not None:
+        if (
+            isinstance(parent, JsVariableDeclarator)
+            and parent.init is not None
+            and not model.stores_elsewhere(decl)
+        ):
             values.append(parent.init)
     for node in walk_run(func):
         if (
@@ -336,6 +347,9 @@ def _sole_value(binding: Binding | None, func: Node, model: SemanticModel) -> No
             and model.resolve(node.left) is binding
         ):
             values.append(node.right)
+    for write in binding.writes:
+        if isinstance(write, JsIdentifier) and model.stores_elsewhere(write):
+            return None
     return values[0] if len(values) == 1 else None
 
 

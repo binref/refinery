@@ -4,6 +4,7 @@ import functools
 import inspect
 
 from test import TestBase, a_property_of_the_pin_itself, backlog, fastest_processor_time
+from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
     EVERY_MODULE_READING,
@@ -16,7 +17,6 @@ from test.lib.scripts.js.differential import (
     prints,
 )
 from test.lib.scripts.js.node.oracle import requires_node
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 

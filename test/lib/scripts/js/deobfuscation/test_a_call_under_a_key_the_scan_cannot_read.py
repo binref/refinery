@@ -8,10 +8,10 @@ from `samples` may ever be handed to the engine.
 from __future__ import annotations
 
 from test import TestBase
+from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.run import folded
-from test.lib.scripts.js.text import a_program
 
 
 _GETTER_OF_SEVEN = 'function () { return function () { return 7; }; }'

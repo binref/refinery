@@ -3,8 +3,8 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, opportunity
+from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.text import a_program
 from test.lib.scripts.js.run import folded
 
 from refinery.lib.scripts.js.deobfuscation import deobfuscate
@@ -354,7 +354,6 @@ class TestRegressionBugs(TestJsDeobfuscator):
             ),
         )
 
-    @opportunity
     def test_a_global_a_call_overwrites_is_read_as_the_value_the_call_stored(self):
         source = A_FREE_VARIABLE_A_CALL_MODIFIES
         self.assertEqual('console.log(9);', self._deobfuscate_iterative(source))
@@ -396,7 +395,6 @@ class TestRegressionBugs(TestJsDeobfuscator):
             ),
         )
 
-    @opportunity
     def test_a_copied_global_a_call_overwrites_is_read_as_the_value_the_call_stored(self):
         source = A_LOCAL_COPY_OF_A_GLOBAL_A_CALL_MODIFIES
         self.assertEqual('console.log(9);', self._deobfuscate(source))

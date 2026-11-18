@@ -22,7 +22,7 @@ from refinery.lib.scripts import (
     _replace_in_parent,
 )
 from refinery.lib.scripts.js.analysis.cache import model_cache
-from refinery.lib.scripts.js.analysis.model import Binding, Role, SemanticModel, reference_role
+from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     ScopeProcessingTransformer,
     make_string_literal,
@@ -54,6 +54,7 @@ from refinery.lib.scripts.js.model import (
     JsWhileStatement,
     Statement,
     is_generator_function,
+    sole_statement,
     strip_parens,
     wraps_return,
 )
@@ -442,19 +443,20 @@ def _extract_checksum_expression(
                     break
         if checksum_node is None and target_param is not None:
             for ws in s.walk():
-                if (
+                if not (
                     isinstance(ws, JsIfStatement)
                     and isinstance(ws.test, JsBinaryExpression)
                     and ws.test.operator == '==='
-                    and isinstance(ws.consequent, JsBreakStatement)
+                    and isinstance(sole_statement(ws.consequent), JsBreakStatement)
                 ):
-                    left, right = ws.test.left, ws.test.right
-                    if isinstance(right, JsIdentifier) and right.name == target_param:
-                        checksum_node = left
-                    elif isinstance(left, JsIdentifier) and left.name == target_param:
-                        checksum_node = right
-                    if checksum_node is not None:
-                        break
+                    continue
+                left, right = ws.test.left, ws.test.right
+                if isinstance(right, JsIdentifier) and right.name == target_param:
+                    checksum_node = left
+                elif isinstance(left, JsIdentifier) and left.name == target_param:
+                    checksum_node = right
+                if checksum_node is not None:
+                    break
         break
     return checksum_node
 
@@ -696,7 +698,7 @@ def _is_written_only_by_itself(
     writes = [
         *binding.writes,
         *binding.indefinite_writes,
-        *(ref for ref in model.dynamic_references(binding) if reference_role(ref) is not Role.READ),
+        *(ref for ref in model.dynamic_references(binding) if model.dynamic_reference_may_store(ref)),
     ]
     return all(write.is_descendant_of(function) for write in writes)
 

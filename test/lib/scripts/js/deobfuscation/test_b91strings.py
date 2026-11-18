@@ -7,6 +7,7 @@ import itertools
 import lzma
 
 from test import fastest_processor_time, opportunity, processor_time_ratio, wontfix
+from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.deobfuscation.base91_programs import (
     ALPHABET,
@@ -29,7 +30,6 @@ from test.lib.scripts.js.deobfuscation.base91_programs import (
 from test.lib.scripts.js.differential import Reading, each_program_still_prints
 from test.lib.scripts.js.node.oracle import completion_values, module_graph_behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
-from test.lib.scripts.js.text import a_program
 
 from refinery.lib.scripts.js.deobfuscation.b91strings import JsBase91StringDecoder, _decode_base91
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel

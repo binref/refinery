@@ -6,6 +6,7 @@ from __future__ import annotations
 import inspect
 
 from test import TestBase, wontfix
+from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
     Program,
@@ -15,7 +16,6 @@ from test.lib.scripts.js.differential import (
     prints,
 )
 from test.lib.scripts.js.node.oracle import requires_node
-from test.lib.scripts.js.text import a_program
 
 LOOKUPS_BY_KEY: dict[str, Program] = {
     'a return of undefined after the switch': Program(
