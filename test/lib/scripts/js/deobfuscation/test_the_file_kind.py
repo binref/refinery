@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, opportunity
+from test import TestBase, backlog, opportunity
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation.file_kind_programs import (
     A_DIRECT_EVAL_IN_A_BODY_DECLARING_A_NAME,
@@ -373,6 +373,19 @@ class TestTheTopOfACommonJsFileIsTheBodyOfTheWrapper(TestBase):
                 self.assertEqual(
                     {
                         source: read in deobfuscate_source(source, execution=execution)
+                        for source, read in rows.items()
+                    },
+                    {source: True for source in rows},
+                )
+
+    @backlog
+    def test_the_unit_keeps_the_read_of_a_wrapper_name_in_such_a_file(self):
+        rows = A_READ_IN_A_FILE_A_LEXICAL_WRAPPER_NAME_MAKES_AN_ES_MODULE
+        for commonjs, module in ((True, False), (False, True)):
+            with self.subTest(commonjs=commonjs, module=module):
+                self.assertEqual(
+                    {
+                        source: read in folded(source, commonjs=commonjs, module=module)
                         for source, read in rows.items()
                     },
                     {source: True for source in rows},

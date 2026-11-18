@@ -62,6 +62,26 @@ _A_HAND_OFF_NO_EXECUTION_REACHES: dict[str, tuple[str, str]] = {
     ),
 }
 
+A_SPLICE_THE_KEPT_RUN_DECODES_THAT_HANDS_A_BUILT_IN_ON: dict[str, tuple[str, str]] = {
+    inspect.cleandoc("""
+        console.log([][(false + [])[0] + 'oo']);
+        var p = ['console.log([][(true + [])[0] + "oo"]);', 'x'];
+        eval(p[[][(false + [])[0] + 'oo'] === void 0 ? 0 : 1]);
+    """): (
+        'undefined\nundefined\n',
+        'console.log(void 0);\nconsole.log(void 0);',
+    ),
+    inspect.cleandoc("""
+        var p = ['var q = ["console.log(\\'PAYLOAD\\')", "x"]; eval(q[+([][(true + [])[0] + "oo"] !== void 0)]);', 'console.log(2);'];
+        var k = (false + [])[0] === 'f' ? 0 : 1;
+        console.log([][(false + [])[0] + 'oo']);
+        eval(p[k]);
+    """): (
+        'undefined\nPAYLOAD\n',
+        "console.log(void 0);\nconsole.log('PAYLOAD');",
+    ),
+}
+
 _EVERY_MODE = [
     (True, 'universal'),
     (False, 'universal'),
@@ -115,6 +135,23 @@ class TestTheSecondRunKeepsNoFoldTheWriteDisproves(TestBase):
             for strict, environment in _EVERY_MODE:
                 with self.subTest(source=source, strict=strict, environment=environment):
                     self.assertEqual(behavior(folded(source, strict=strict, environment=environment)), (prints, None))
+
+
+class TestASpliceTheKeptRunDecodesIsReadUnderTheAssumptionAgain(TestBase):
+
+    def test_the_trusting_deobfuscation_writes_the_folded_text(self):
+        rows = A_SPLICE_THE_KEPT_RUN_DECODES_THAT_HANDS_A_BUILT_IN_ON
+        for source, (_, folded_text) in rows.items():
+            for environment in ('universal', 'node'):
+                with self.subTest(source=source, environment=environment):
+                    self.assertEqual(folded(source, strict=False, environment=environment), folded_text)
+
+    @requires_node
+    def test_node_prints_the_same_for_the_program_and_for_the_folded_text(self):
+        rows = A_SPLICE_THE_KEPT_RUN_DECODES_THAT_HANDS_A_BUILT_IN_ON
+        for source, (prints, folded_text) in rows.items():
+            with self.subTest(source=source):
+                self.assertEqual((behavior(source), behavior(folded_text)), ((prints, None), (prints, None)))
 
 
 class _PassCounter(PipelineObserver):

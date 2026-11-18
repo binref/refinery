@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, a_property_of_the_batch_itself, backlog, lines_executed, opportunity
+from test import TestBase, a_property_of_the_batch_itself, backlog, lines_executed, opportunity, todo
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
@@ -17,7 +17,7 @@ from test.lib.scripts.js.differential import (
     what_each_script_pins,
     what_each_script_prints,
 )
-from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_source, folded
 
 from refinery.lib.scripts import TREE_RECURSION_DEPTH
@@ -2937,3 +2937,24 @@ class TestAFlatScriptOfFunctionsEachWritingAName(TestBase):
             inlining.models = cache
             return lines_executed(lambda: inlining.visit(root), effect_analysis)
         self.assertWorkGrowsLinearly(work, 50)
+
+
+A_CHAIN_OF_SUMS_OVER_AN_OBJECT_THAT_COUNTS_ITS_CONVERSIONS = inspect.cleandoc("""
+    var n = 0;
+    var p = { valueOf: function () { n++; return 1; } };
+    function f(q) { var a0 = q; var a1 = a0 + 1; var a2 = a1 + 1; var a3 = a2 + 1; var a4 = a3 + 1; console.log(a4); }
+    f(p);
+    console.log(n);
+""")
+
+
+@requires_node
+class TestAChainOfSumsConvertsItsOperandOnce(TestBase):
+
+    def test_node_converts_the_object_once(self):
+        self.assertEqual(behavior(A_CHAIN_OF_SUMS_OVER_AN_OBJECT_THAT_COUNTS_ITS_CONVERSIONS), ('5\n1\n', None))
+
+    @todo
+    def test_the_deobfuscation_converts_it_once_as_well(self):
+        source = A_CHAIN_OF_SUMS_OVER_AN_OBJECT_THAT_COUNTS_ITS_CONVERSIONS
+        self.assertEqual(behavior(folded(source, strict=False)), behavior(source))

@@ -5,7 +5,7 @@ import json
 
 from typing import NamedTuple
 
-from test import TestBase, backlog, opportunity, todo
+from test import TestBase, backlog, blocker, opportunity, todo
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
@@ -3798,3 +3798,36 @@ class TestAConstructionWhoseTextClosesTheFunctionStillThrows(TestBase):
             },
             {(source, strict): host_behavior(source) for source in rows for strict in (False, True)},
         )
+
+
+A_PAYLOAD_SPELLED_BY_A_JOIN_THE_PROGRAM_REPLACED = inspect.cleandoc("""
+    [][('constr' + ([] + []) + 'uctor')].prototype.join = function () { return 'console.log(2)'; };
+    eval([] + ';console.log(1)');
+""")
+
+
+@requires_node
+class TestAPayloadSpelledByAConversionTheProgramReplaced(TestBase):
+
+    def test_node_prints_what_the_replaced_join_spells_first(self):
+        self.assertEqual(host_behavior(A_PAYLOAD_SPELLED_BY_A_JOIN_THE_PROGRAM_REPLACED), ('2\n1\n', None))
+
+    @todo
+    def test_either_model_prints_what_the_program_prints(self):
+        source = A_PAYLOAD_SPELLED_BY_A_JOIN_THE_PROGRAM_REPLACED
+        self.assertEqual(
+            {strict: host_behavior(folded(source, strict=strict)) for strict in (False, True)},
+            {strict: host_behavior(source) for strict in (False, True)},
+        )
+
+
+A_CHARACTER_OUTSIDE_THE_BASIC_PLANE = chr(0x1F36A)
+
+
+class TestATemplateUnpackedFromAStringKeepsACharacterOutsideTheBasicPlane(TestBase):
+
+    @blocker
+    def test_the_unpacked_template_prints_the_character_whole(self):
+        cookie = A_CHARACTER_OUTSIDE_THE_BASIC_PLANE
+        source = F'eval("console.log(`{cookie}`)");'
+        self.assertEqual(deobfuscate_source(source, trust_eval=True), F'console.log(`{cookie}`);')
