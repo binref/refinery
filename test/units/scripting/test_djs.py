@@ -282,7 +282,8 @@ class TestJsDeobfuscator(TestUnitBase):
                     const r = void 0 !== document.body ? document.body : document.firstChild;
                     r.appendChild(n);
                     const o = 'rgb(0, 0, 255)' === globalThis.getComputedStyle(n.firstChild.firstChild, null).color;
-                    return r.removeChild(document.getElementById('ldm_mml_t')), o;
+                    r.removeChild(document.getElementById('ldm_mml_t'));
+                    return o;
                   }());
                 }));
                 """, 3
