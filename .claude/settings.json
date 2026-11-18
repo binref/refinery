@@ -8,6 +8,7 @@
       "Edit(temp/**)",
       "Bash(mkdir *)",
       "Bash(fnm *)",
+      "Bash(py-spy *)",
       "Bash(rm temp/*)",
       "Bash(rm -f temp/*)",
       "Bash(rm -r temp/*)",
