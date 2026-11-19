@@ -414,7 +414,7 @@ class Node:
         for node in nodes:
             if node is not None:
                 if journal is not None:
-                    journal._adoption(node)
+                    journal._adoption(node, self)
                 node.parent = self
 
     def __repr__(self):
@@ -715,8 +715,10 @@ class EditJournal:
 
     The undo plays the record back latest first. Every field and list it writes back is an edit like
     any other: it advances the epoch and marks its site, so a reader that kept results across the
-    journal finds, through `edited_since`, where the tree changed back. Only one journal is open at a
-    time.
+    journal finds, through `edited_since`, where the tree changed back. The marks are made only once
+    the whole record is played back, along the parents the tree has again: midway, a node built
+    while the journal was open can still name as its parent a node that is being given back to it,
+    and a climb between the two would never end. Only one journal is open at a time.
     """
 
     def __init__(self):
@@ -741,8 +743,12 @@ class EditJournal:
         if _journal is self:
             raise RuntimeError('an open edit journal cannot be undone')
         entries, self._entries = self._entries, []
+        written: dict[int, Node] = {}
         for restore_entry, *arguments in reversed(entries):
-            restore_entry(*arguments)
+            if (site := restore_entry(*arguments)) is not None:
+                written[id(site)] = site
+        for site in written.values():
+            _mark_edited(site)
 
     def _field(self, parent: Node, attr: str) -> None:
         self._entries.append((_restore_field, parent, attr, vars(parent).get(attr, _ABSENT)))
@@ -756,9 +762,9 @@ class EditJournal:
     def _contents(self, parent: Node, items: list) -> None:
         self._entries.append((_restore_contents, parent, items, list(items)))
 
-    def _adoption(self, node: Node) -> None:
-        if (parent := node.parent) is not None:
-            self._entries.append((_restore_parent, node, parent))
+    def _adoption(self, node: Node, parent: Node) -> None:
+        if (previous := node.parent) is not None and previous is not parent:
+            self._entries.append((_restore_parent, node, previous))
 
     def _stash(self, node: Node, name: str) -> None:
         self._entries.append((_restore_stash, node, name, vars(node).get(name, _ABSENT)))
@@ -767,32 +773,31 @@ class EditJournal:
 _journal: EditJournal | None = None
 
 
-def _restore_field(parent: Node, attr: str, value: object) -> None:
+def _restore_field(parent: Node, attr: str, value: object) -> Node:
     if value is _ABSENT:
         delattr(parent, attr)
     else:
         setattr(parent, attr, value)
-    _mark_edited(parent)
+    return parent
 
 
-def _restore_slot(parent: Node, items: list, index: int, value: object) -> None:
+def _restore_slot(parent: Node, items: list, index: int, value: object) -> Node:
     items[index] = value
-    _mark_edited(parent)
+    return parent
 
 
-def _restore_removal(parent: Node, items: list, index: int, value: object) -> None:
+def _restore_removal(parent: Node, items: list, index: int, value: object) -> Node:
     items.insert(index, value)
-    _mark_edited(parent)
+    return parent
 
 
-def _restore_contents(parent: Node, items: list, contents: list) -> None:
+def _restore_contents(parent: Node, items: list, contents: list) -> Node:
     items[:] = contents
-    _mark_edited(parent)
+    return parent
 
 
 def _restore_parent(node: Node, parent: Node) -> None:
     node.parent = parent
-    _carry_marks(parent, node._edited_below)
 
 
 def _restore_stash(node: Node, name: str, value: object) -> None:
@@ -806,8 +811,8 @@ def set_stash(node: Node, name: str, value: object) -> None:
     """
     Keep *value* on *node* under *name*, one of the names in `_STASHES`: what a pass keeps about a
     node beside the tree, for a later run of the pass. Keeping it is no edit of the program and
-    marks nothing, but an open `EditJournal` records what it replaced, so that an undo gives the node
-    back what it held.
+    marks nothing, but an open `EditJournal` records what it replaced, so that an undo gives the
+    node back what it held.
     """
     if name not in _STASHES:
         raise ValueError(F'{name} is not a registered stash')
@@ -859,7 +864,7 @@ def _replace_in_parent(old: Node, new: Node) -> bool:
         value = getattr(parent, attr_name)
         if value is old:
             if journal is not None:
-                journal._adoption(new)
+                journal._adoption(new, parent)
                 journal._field(parent, attr_name)
             new.parent = parent
             setattr(parent, attr_name, new)
@@ -869,7 +874,7 @@ def _replace_in_parent(old: Node, new: Node) -> bool:
             for i, item in enumerate(value):
                 if item is old:
                     if journal is not None:
-                        journal._adoption(new)
+                        journal._adoption(new, parent)
                         journal._slot(parent, value, i)
                     new.parent = parent
                     value[i] = new
@@ -880,7 +885,7 @@ def _replace_in_parent(old: Node, new: Node) -> bool:
                     for j, elem in enumerate(lst):
                         if elem is old:
                             if journal is not None:
-                                journal._adoption(new)
+                                journal._adoption(new, parent)
                                 journal._slot(parent, value, i)
                             new.parent = parent
                             lst[j] = new
@@ -931,12 +936,15 @@ def reattach(node: Node) -> None:
     """
     journal = _journal
     for parent in node.walk():
+        carried = 0
         for child in _compute_children(parent):
             if child.parent is not parent:
                 if journal is not None:
-                    journal._adoption(child)
+                    journal._adoption(child, parent)
                 child.parent = parent
-                _carry_marks(parent, child._edited_below)
+                carried = max(carried, child._edited_below)
+        if carried:
+            _carry_marks(parent, carried)
 
 
 def is_attached(node: Node) -> bool:
@@ -1011,13 +1019,13 @@ def set_child_list(parent: Node, attr: str, items: list) -> None:
     for item in items:
         if isinstance(item, Node):
             if journal is not None:
-                journal._adoption(item)
+                journal._adoption(item, parent)
             item.parent = parent
         elif isinstance(item, tuple):
             for elem in item:
                 if isinstance(elem, Node):
                     if journal is not None:
-                        journal._adoption(elem)
+                        journal._adoption(elem, parent)
                     elem.parent = parent
     existing = getattr(parent, attr, None)
     if isinstance(existing, list):
@@ -1049,7 +1057,7 @@ def set_child(parent: Node, attr: str, child: Node | None) -> None:
     """
     if (journal := _journal) is not None:
         if child is not None:
-            journal._adoption(child)
+            journal._adoption(child, parent)
         journal._field(parent, attr)
     if child is not None:
         child.parent = parent

@@ -883,8 +883,9 @@ class ElementLocator:
     ) -> ElementLocator:
         """
         The locator of a graph set that differs from this one's by the graphs *dropped* and *added*.
-        It is made from a copy of this one, which stays as it is for a reader that still holds it,
-        and costs the dropped and added graphs rather than all of them.
+        It is made from a copy of the map of this one, which stays as it is for a reader that still
+        holds it: the copy costs one entry per located element, and the change costs the dropped
+        and added graphs.
         """
         located = dict(self._element_graph)
         for graph in dropped:

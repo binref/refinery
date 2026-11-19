@@ -6,12 +6,13 @@ once per edit.
 from __future__ import annotations
 
 import gc
+import threading
 import unittest
 import weakref
 
 from dataclasses import dataclass, field
 
-from test import TestBase, lines_executed
+from test import TestBase, backlog, lines_executed
 from test.lib.scripts import tree_state
 
 from refinery.lib import scripts
@@ -498,6 +499,22 @@ class TestEditMarks(unittest.TestCase):
         self.assertIs(tree.clauses.parent, tree.sibling)
         self.assertEqual(tree_version(tree.root), before)
 
+    def test_reattach_climbs_once_for_a_parent_however_many_edited_children_it_gives_back(self):
+        def given_back(depth: int, count: int) -> int:
+            holder = _Holder(items=[_Leaf(name=F'a{k}') for k in range(count)])
+            top = holder
+            for _ in range(depth):
+                top = _Holder(child=top)
+            _Holder(items=list(holder.items))
+            for leaf in holder.items:
+                set_value(leaf, 'name', 'x')
+            return lines_executed(lambda: reattach(holder), scripts)
+
+        self.assertEqual(
+            given_back(40, 200) - given_back(40, 100),
+            given_back(1, 200) - given_back(1, 100),
+        )
+
 
 class TestEditJournal(unittest.TestCase):
 
@@ -569,6 +586,30 @@ class TestEditJournal(unittest.TestCase):
         self.assertEqual(tree.leaf.name, 'a')
         self.assertEqual(tree.listed.name, 'y')
 
+    def test_an_undo_gives_back_a_node_that_a_node_built_meanwhile_ended_up_below(self):
+        tree = _MarkedTree()
+        before = tree_state(tree.root)
+        with EditJournal() as journal:
+            wrapper = _Holder(child=tree.inner)
+            set_child_list(tree.root, 'items', [tree.sibling])
+            set_child(tree.sibling, 'child', tree.inner)
+            set_child(wrapper, 'child', _Leaf(name='y'))
+            set_child(tree.inner, 'child', wrapper)
+        undoing = threading.Thread(target=journal.undo, daemon=True)
+        undoing.start()
+        undoing.join(10)
+        self.assertFalse(undoing.is_alive())
+        self.assertEqual(tree_state(tree.root), before)
+
+    def test_undoing_a_splice_costs_the_same_however_many_items_it_leaves_in_place(self):
+        def undone(count: int) -> int:
+            script = _script(*(F'a{k}' for k in range(count)))
+            with EditJournal() as journal:
+                set_child_list(script, 'body', script.body[1:])
+            return lines_executed(journal.undo, scripts)
+
+        self.assertEqual(undone(100), undone(400))
+
     def test_what_a_pass_stashed_on_a_node_is_put_back(self):
         tree = _MarkedTree()
         set_stash(tree.inner, '_stringarray_cache', 'before')
@@ -589,6 +630,30 @@ class TestEditJournal(unittest.TestCase):
         with EditJournal() as journal:
             with self.assertRaises(RuntimeError):
                 journal.undo()
+
+    @backlog
+    def test_an_undo_leaves_alone_what_another_thread_edited_meanwhile(self):
+        opened = threading.Event()
+        edited = threading.Event()
+        other = _MarkedTree()
+
+        def speculate():
+            with EditJournal() as journal:
+                opened.set()
+                edited.wait(10)
+            journal.undo()
+
+        def edit():
+            opened.wait(10)
+            set_value(other.leaf, 'name', 'x')
+            edited.set()
+
+        threads = [threading.Thread(target=speculate), threading.Thread(target=edit)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(other.leaf.name, 'x')
 
 
 class TestReplaceInParent(unittest.TestCase):

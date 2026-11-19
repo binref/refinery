@@ -6,12 +6,13 @@ import weakref
 from typing import Callable
 from unittest import mock
 
-from test import TestBase, lines_executed
+from test import TestBase, lines_executed, todo
 
 from refinery.lib.scripts import (
     Node,
     Transformer,
     _remove_from_parent,
+    reattach,
     set_child,
     set_child_list,
     set_value,
@@ -37,6 +38,7 @@ from refinery.lib.scripts.js.analysis.cfg import (
     control_flow_models_agree,
 )
 from refinery.lib.scripts.js.analysis.evaluation import owns_a_run
+from refinery.lib.scripts.js.deobfuscation.unused import JsUnusedCodeRemoval
 from refinery.lib.scripts.js.model import (
     JsArrowFunctionExpression,
     JsBlockStatement,
@@ -51,6 +53,7 @@ from refinery.lib.scripts.js.model import (
     JsScript,
 )
 from refinery.lib.scripts.js.parser import JsParser
+from refinery.lib.scripts.js.synth import JsSynthesizer
 from refinery.lib.scripts.modelcache import ModelCacheBase
 
 
@@ -253,20 +256,77 @@ class TestMovedCode(TestBase):
                 self.assertTrue(control_flow_models_agree(after, build_control_flow_model(ast)))
 
 
+class TestEditsUnderANodeTheTreeDoesNotHoldYet(TestBase):
+
+    def setUp(self):
+        patch = mock.patch.object(ModelCacheBase, 'check_reuse', False)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    @todo
+    def test_an_edit_read_past_before_the_tree_holds_the_code_again_still_counts_once_it_does(self):
+        def a_new_cache(cache: ModelCache, ast: JsScript) -> ModelCache:
+            cache = ModelCache(ast)
+            cache.control_flow
+            return cache
+
+        def an_edit_in_another_function(cache: ModelCache, ast: JsScript) -> ModelCache:
+            _rename_call(ast, 'b', 'z')
+            cache.control_flow
+            return cache
+
+        def install(ast: JsScript, holder: Node, call: JsCallExpression) -> None:
+            set_child(holder, 'init', call)
+
+        def give_back(ast: JsScript, holder: Node, call: JsCallExpression) -> None:
+            reattach(ast)
+
+        for read in (a_new_cache, an_edit_in_another_function):
+            for finish in (install, give_back):
+                with self.subTest(read=read.__name__, finish=finish.__name__):
+                    ast = _parse('var x = function y() { a(); }; var g = function f() { b(); };')
+                    cache = ModelCache(ast)
+                    cache.control_flow
+                    function = _function(ast, 'y')
+                    assert isinstance(function, JsFunctionExpression)
+                    holder = function.parent
+                    assert holder is not None
+                    call = JsCallExpression(callee=function, arguments=[])
+                    _prepend(function, 'c();')
+                    cache = read(cache, ast)
+                    finish(ast, holder, call)
+                    self.assertTrue(control_flow_models_agree(cache.control_flow, build_control_flow_model(ast)))
+
+    @todo
+    def test_an_edit_in_code_a_new_node_took_is_charged_to_the_function_the_tree_holds_it_in(self):
+        ast = _parse('function f() { a(); } g();')
+        cache = ModelCache(ast)
+        cache.control_flow
+        function = _function(ast, 'f')
+        _prepend(function, 'c();')
+        JsFunctionExpression(params=[], body=function.body)
+        self.assertTrue(control_flow_models_agree(cache.control_flow, build_control_flow_model(ast)))
+
+
 class TestOwnersMadeAtTheEditedNode(TestBase):
 
     def test_the_owners_are_those_of_a_build_from_scratch(self):
         cases = {
             'a static field made an instance field': (
-                'class C { static x = () => 1; }', lambda field: set_value(field, 'is_static', False)),
+                'class C { static x = () => 1; }', lambda field: set_value(field, 'is_static', False)
+            ),
             'an initializer given to a field': (
-                'class C { x; }', lambda field: set_child(field, 'value', _arrow())),
+                'class C { x; }', lambda field: set_child(field, 'value', _arrow())
+            ),
             'an instance field made static': (
-                'class C { x = () => 1; }', lambda field: set_value(field, 'is_static', True)),
+                'class C { x = () => 1; }', lambda field: set_value(field, 'is_static', True)
+            ),
             'an initializer removed': (
-                'class C { x = () => 1; }', lambda field: set_child(field, 'value', None)),
+                'class C { x = () => 1; }', lambda field: set_child(field, 'value', None)
+            ),
             'an initializer given inside a function': (
-                'function f() { class C { x; } }', lambda field: set_child(field, 'value', _arrow())),
+                'function f() { class C { x; } }', lambda field: set_child(field, 'value', _arrow())
+            ),
         }
         for name, (source, edit) in cases.items():
             with self.subTest(name):
@@ -290,6 +350,17 @@ class TestDrops(TestBase):
         after = cache.control_flow
         for graph in after.graphs.values():
             self.assertFalse(any(graph is old for old in before.graphs.values()))
+
+    @todo
+    def test_removing_a_dead_destructuring_assignment_keeps_the_graph_of_a_function_it_did_not_edit(self):
+        ast = _parse('function h() { var x, y; [x, y] = [1, 2]; } function g() { a(); } h(); g();')
+        cache = ModelCache(ast)
+        before = cache.control_flow.graph_of(_function(ast, 'g'))
+        removal = JsUnusedCodeRemoval()
+        removal.models = cache
+        removal.visit(ast)
+        self.assertNotIn('x', JsSynthesizer().convert(ast))
+        self.assertIs(cache.control_flow.graph_of(_function(ast, 'g')), before)
 
     def test_entering_and_leaving_the_speculation_keeps_every_graph(self):
         ast = _parse('function f() { a(); } b();')
@@ -370,19 +441,22 @@ class TestFactsKeptWithTheirGraph(TestBase):
     def test_the_dominance_tree_of_a_kept_graph_is_built_once(self):
         with mock.patch.object(dominance, 'DominanceTree', wraps=DominanceTree) as built:
             self._ask_twice_across_an_edit(
-                lambda flow, graph, node: DominatorModel(flow).tree_of(graph, Projection.MAY))
+                lambda flow, graph, node: DominatorModel(flow).tree_of(graph, Projection.MAY)
+            )
         self.assertEqual(built.call_count, 1)
 
     def test_the_nodes_the_entry_of_a_kept_graph_reaches_are_found_once(self):
         with mock.patch.object(dominance, 'flood', wraps=flood) as flooded:
             self._ask_twice_across_an_edit(
-                lambda flow, graph, node: DominatorModel(flow).reached_from_entry(graph, Projection.MAY))
+                lambda flow, graph, node: DominatorModel(flow).reached_from_entry(graph, Projection.MAY)
+            )
         self.assertEqual(flooded.call_count, 1)
 
     def test_the_nodes_on_a_cycle_of_a_kept_graph_are_found_once(self):
         with mock.patch.object(cycles, 'nodes_on_a_cycle', wraps=nodes_on_a_cycle) as found:
             self._ask_twice_across_an_edit(
-                lambda flow, graph, node: self.assertTrue(CycleModel(flow).on_a_cycle(graph, node)))
+                lambda flow, graph, node: self.assertTrue(CycleModel(flow).on_a_cycle(graph, node))
+            )
         self.assertEqual(found.call_count, 1)
 
 

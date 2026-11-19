@@ -234,8 +234,9 @@ def _dominance_of(graph: ControlFlowGraph) -> _GraphDominance:
 class DominatorModel:
     """
     Dominator relations for the per-body control-flow graphs of one script. A graph's dominance tree
-    is computed once, on the first ordering question asked about that graph, and kept with the graph:
-    a model built after an edit over a graph the edit did not touch reads the tree already there.
+    is computed once, on the first ordering question asked about that graph, and kept with the
+    graph: a model built after an edit over a graph the edit did not touch reads the tree already
+    there.
 
     Computing them all on construction instead would charge every caller for the whole script when
     most callers ask about one body. This is the same laziness

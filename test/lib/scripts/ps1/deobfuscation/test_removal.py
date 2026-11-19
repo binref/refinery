@@ -53,9 +53,11 @@ class TestPs1RemovalPlan(TestPs1):
             'b'
             'c'
         """)
+        version = tree_version(script)
         plan = Ps1RemovalPlan(script, **_models(script))
         for stmt in list(script.body)[:2]:
             plan.propose(stmt)
+        self.assertEqual(tree_version(script), version)
         before = mutation_epoch()
         self.assertTrue(plan.commit())
         self.assertEqual(len(script.body), 1)

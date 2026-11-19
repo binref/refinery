@@ -74,11 +74,11 @@ class CycleModel:
     """
     Which points of one script can be reached more than once. A graph's cycle set is computed once,
     on the first question asked about that graph, and kept with the graph
-    (`refinery.lib.scripts.analysis.cfg.ControlFlowGraph.derived`): a caller that asks about one node
-    almost always asks about many, the set is fixed for as long as the graph is, and a model built
-    after an edit over a graph the edit did not touch reads the set already there. Computing them
-    all on construction instead would charge every caller for the whole script — the graph of one
-    obfuscated body can carry hundreds of thousands of edges — including the caller that ends up
+    (`refinery.lib.scripts.analysis.cfg.ControlFlowGraph.derived`): a caller that asks about one
+    node almost always asks about many, the set is fixed for as long as the graph is, and a model
+    built after an edit over a graph the edit did not touch reads the set already there. Computing
+    them all on construction instead would charge every caller for the whole script — the graph of
+    one obfuscated body can carry hundreds of thousands of edges — including the caller that ends up
     asking nothing.
     """
 

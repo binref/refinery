@@ -8,7 +8,7 @@ one edit, one wrapper per pass invocation, so the pipeline re-runs it while any 
 """
 from __future__ import annotations
 
-from refinery.lib.scripts import set_body
+from refinery.lib.scripts import set_body, set_value
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
@@ -235,6 +235,7 @@ class JsSingleUseFunctionInliner(ScriptLevelTransformer):
         if trailing:
             follower = body_lands_at + len(statements)
             if follower < len(root.body):
-                root.body[follower].leading_comments[:0] = trailing
+                landing = root.body[follower]
+                set_value(landing, 'leading_comments', [*trailing, *landing.leading_comments])
             else:
-                root.trailing_comments[:0] = trailing
+                set_value(root, 'trailing_comments', [*trailing, *root.trailing_comments])

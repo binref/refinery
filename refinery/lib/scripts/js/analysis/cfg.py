@@ -299,7 +299,8 @@ def build_control_flow(root: JsScript) -> dict[int, ControlFlowGraph]:
 def build_control_flow_model(root: JsScript) -> JsControlFlowModel:
     """
     Build the `JsControlFlowModel` for a script root — the shared control-flow layer the
-    `DominanceModel` and `LivenessModel` consume.
+    `refinery.lib.scripts.js.analysis.dominance.DominanceModel` and
+    `refinery.lib.scripts.js.analysis.liveness.LivenessModel` consume.
     """
     graphs: dict[int, ControlFlowGraph] = {}
     nested: dict[int, tuple[Node, ...]] = {}
@@ -385,8 +386,9 @@ def update_control_flow_model(model: JsControlFlowModel, changes: ChangeSet) -> 
 def control_flow_models_agree(a: JsControlFlowModel, b: JsControlFlowModel) -> bool:
     """
     Whether two control-flow models of one tree are the same: the same owners in the same order and
-    nested alike, every graph the same (`refinery.lib.scripts.analysis.cfg.ControlFlowGraph.same_as`),
-    and every element placed in the graph of the same owner.
+    nested alike, every graph the same
+    (`refinery.lib.scripts.analysis.cfg.ControlFlowGraph.same_as`), and every element placed in the
+    graph of the same owner.
     """
     if list(a.graphs) != list(b.graphs) or list(a.nested) != list(b.nested):
         return False

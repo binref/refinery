@@ -5,8 +5,11 @@ import inspect
 from test import opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 
+from refinery.lib.scripts import EditJournal
 from refinery.lib.scripts.js.deobfuscation.singleuse import JsSingleUseFunctionInliner
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
+from refinery.lib.scripts.js.parser import JsParser
+from refinery.lib.scripts.js.synth import JsSynthesizer
 
 
 class TestSingleUseFunctionInliner(TestJsDeobfuscator):
@@ -495,3 +498,32 @@ class TestSingleUseFunctionInliner(TestJsDeobfuscator):
             }
             name();
         """)))
+
+    def test_an_undone_journal_gives_back_the_comments_the_unwrapping_moved(self):
+        sources = {
+            'onto the statement that follows': inspect.cleandoc("""
+                function w() {
+                  a();
+                  /* tail */
+                }
+                w();
+                b();
+            """),
+            'onto the end of the file': inspect.cleandoc("""
+                function w() {
+                  a();
+                  /* tail */
+                }
+                w();
+            """),
+        }
+        for name, source in sources.items():
+            with self.subTest(name):
+                ast = JsParser(source).parse()
+                printed = JsSynthesizer().convert(ast)
+                unwrapping = JsSingleUseFunctionInliner()
+                with EditJournal() as journal:
+                    unwrapping.visit(ast)
+                self.assertTrue(unwrapping.changed)
+                journal.undo()
+                self.assertEqual(JsSynthesizer().convert(ast), printed)

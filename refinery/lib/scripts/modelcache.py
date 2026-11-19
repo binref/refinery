@@ -22,7 +22,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Callable, ClassVar, Generator, NamedTuple, TypeVar
 
-from refinery.lib.scripts import Node, Transformer, kept_results, mutation_epoch, tree_root, tree_version
+from refinery.lib.scripts import (
+    Node,
+    Transformer,
+    kept_results,
+    mutation_epoch,
+    tree_root,
+    tree_version,
+)
 
 _T = TypeVar('_T')
 _C = TypeVar('_C', bound='ModelCacheBase')
@@ -118,25 +125,22 @@ class ModelCacheBase:
     # silently layering it over the moved tree. `None` falls back to the full `_ROOT_SLOTS`.
     _WARM_SLOTS: tuple[str, ...] | None = None
 
-    # A class attribute rather than an assignment in `__init__`, because `__init__` calls
-    # `invalidate`, which reads this: an instance attribute would not exist yet at that point.
-    _pins = 0
-    _pin_entry: int | None = None
-    _fill_slot: str | None = None
-    _invalidation_requested = False
-
     root: Node
     options: object | None
 
     def __init__(self, root: Node, options: object | None = None):
-        # Normalized here and not only in `for_transformer`, because the version counter a mutation
-        # advances is the one keyed on the tree: a cache holding a nested node as its root would
-        # read a counter nothing ever bumps and never invalidate.
+        # Normalized here and not only in `for_transformer`, because an edit moves the version of
+        # the nodes above its site alone: a cache holding a nested node as its root would read a
+        # version that an edit anywhere else in the tree never moves, and never invalidate.
         root = tree_root(root)
         self.root = root
         self.options = options
         self._version = tree_version(root)
         self._announced = self._version
+        self._pins = 0
+        self._pin_entry: int | None = None
+        self._fill_slot: str | None = None
+        self._invalidation_requested = False
         self._clear_slots()
 
     def invalidate(self) -> None:

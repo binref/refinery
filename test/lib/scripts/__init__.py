@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import inspect
 
-from refinery.lib.scripts import Node
+from refinery.lib.scripts import _INSTANCE_EXTRAS, _STASHES, Node
 
-_BOOKKEEPING = frozenset(('_child_cache', '_edited_here', '_edited_below'))
+_BOOKKEEPING = _INSTANCE_EXTRAS - _STASHES
 
 
 def _held(value) -> object:
