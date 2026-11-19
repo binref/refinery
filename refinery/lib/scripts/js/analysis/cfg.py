@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from refinery.lib.scripts import Node
+from refinery.lib.scripts import Node, edited_since, tree_version
 from refinery.lib.scripts.analysis.cfg import (
     ArmFlow,
     CfgBuilder,
@@ -23,8 +23,7 @@ from refinery.lib.scripts.analysis.cfg import (
     ControlFlowModel,
     ElementLocator,
 )
-from refinery.lib.scripts.analysis.cfg import build_control_flow as _build_control_flow
-from refinery.lib.scripts.js.analysis.evaluation import evaluated_later, owns_a_run
+from refinery.lib.scripts.js.analysis.evaluation import enclosing_run, evaluated_later, owns_a_run
 from refinery.lib.scripts.js.model import (
     LOOP_NODES,
     JsArrayPattern,
@@ -50,16 +49,20 @@ from refinery.lib.scripts.js.model import (
     JsWhileStatement,
     JsWithStatement,
 )
+from refinery.lib.scripts.modelcache import ChangeSet
 
 __all__ = [
     'CfgNode',
     'ControlFlowGraph',
     'ControlFlowModel',
     'ElementLocator',
+    'JsControlFlowModel',
     'build_cfg',
     'build_control_flow',
     'build_control_flow_model',
+    'control_flow_models_agree',
     'evaluated_part',
+    'update_control_flow_model',
 ]
 
 
@@ -238,18 +241,159 @@ def build_cfg(owner: Node) -> ControlFlowGraph:
     return _Builder(owner).build()
 
 
+def _nested_owners(owner: Node) -> tuple[Node, ...]:
+    """
+    The run owners (`refinery.lib.scripts.js.analysis.evaluation.owns_a_run`) below *owner* that no
+    other owner between them and *owner* holds, in the order `refinery.lib.scripts.Node.walk` meets
+    them.
+    """
+    found: list[Node] = []
+    stack = list(owner.children())
+    while stack:
+        node = stack.pop()
+        if owns_a_run(node):
+            found.append(node)
+        else:
+            stack.extend(node.children())
+    return tuple(found)
+
+
+def _owner_above(site: Node, root: Node) -> Node:
+    """
+    The nearest run owner strictly above *site*, or the script.
+    """
+    node = site.parent
+    while node is not None and not owns_a_run(node):
+        node = node.parent
+    return root if node is None else node
+
+
+class JsControlFlowModel(ControlFlowModel):
+    """
+    The `refinery.lib.scripts.analysis.cfg.ControlFlowModel` of a script, with the tree of its run
+    owners: `nested` holds, for the script and for every owner, the owners below it that no other
+    owner between them holds. The graphs come in the order of this tree, every owner before the
+    owners nested in it, which is the order in which `refinery.lib.scripts.Node.walk` meets them.
+    `update_control_flow_model` reads the tree to tell which owners an edit can have moved.
+    """
+
+    def __init__(
+        self,
+        graphs: dict[int, ControlFlowGraph],
+        nested: dict[int, tuple[Node, ...]],
+        locator: ElementLocator | None = None,
+    ):
+        super().__init__(graphs, evaluated_later, locator)
+        self.nested = nested
+
+
 def build_control_flow(root: JsScript) -> dict[int, ControlFlowGraph]:
     """
     Build one control-flow graph for the script and one for each run owner, a function or a field
     with an initializer (`refinery.lib.scripts.js.analysis.evaluation.owns_a_run`), keyed by the
     owner node's identity.
     """
-    return _build_control_flow(root, _Builder, owns_a_run)
+    return build_control_flow_model(root).graphs
 
 
-def build_control_flow_model(root: JsScript) -> ControlFlowModel:
+def build_control_flow_model(root: JsScript) -> JsControlFlowModel:
     """
-    Build the `refinery.lib.scripts.analysis.cfg.ControlFlowModel` for a script root — the shared
-    control-flow layer the `DominanceModel` and `LivenessModel` consume.
+    Build the `JsControlFlowModel` for a script root — the shared control-flow layer the
+    `DominanceModel` and `LivenessModel` consume.
     """
-    return ControlFlowModel(build_control_flow(root), evaluated_later)
+    graphs: dict[int, ControlFlowGraph] = {}
+    nested: dict[int, tuple[Node, ...]] = {}
+    stack: list[Node] = [root]
+    while stack:
+        owner = stack.pop()
+        graphs[id(owner)] = build_cfg(owner)
+        inner = nested[id(owner)] = _nested_owners(owner)
+        stack.extend(reversed(inner))
+    return JsControlFlowModel(graphs, nested)
+
+
+def update_control_flow_model(model: JsControlFlowModel, changes: ChangeSet) -> JsControlFlowModel:
+    """
+    The `JsControlFlowModel` of the script as it stands, made from *model*, the one built at the
+    epoch *changes* names, which stays as it is. A graph depends on its owner's run alone, so a
+    graph is built again only for an owner an edit since then can have changed; every other graph
+    is the one *model* holds.
+
+    The edits are found through their marks (`refinery.lib.scripts.edited_since`). An edit at a
+    site changes the graph of the run that evaluates the site
+    (`refinery.lib.scripts.js.analysis.evaluation.enclosing_run`, or the script's), and the graph of
+    the site itself when it owns a run. It can change which owners are nested in the nearest owner
+    strictly above the site, and in the site when it owns a run: the nested owners of these, and of
+    every owner *model* does not know, are found again by walking the tree down to the next owners.
+    Building a node is no edit, so a node built around edited code carries no mark of the edit, and
+    the search from the script does not reach the edit through it; an owner met in such a walk that
+    *model* knows and that is marked as edited below since then is searched in turn. The owners no
+    walk reaches any more are left out.
+    """
+    root = changes.root
+    since = changes.since
+    old_graphs = model.graphs
+    rebuilt: set[int] = set()
+    rewalked: set[int] = set()
+    sites: set[int] = set()
+
+    def known(owner: Node) -> bool:
+        graph = old_graphs.get(id(owner))
+        return graph is not None and graph.owner is owner
+
+    def note(start: Node) -> None:
+        for site in edited_since(start, since):
+            if id(site) in sites:
+                continue
+            sites.add(id(site))
+            run = enclosing_run(site)
+            rebuilt.add(id(root if run is None else run))
+            if owns_a_run(site):
+                rebuilt.add(id(site))
+                rewalked.add(id(site))
+            rewalked.add(id(_owner_above(site, root)))
+
+    note(root)
+    nested: dict[int, tuple[Node, ...]] = {}
+    order: list[Node] = []
+    stack: list[Node] = [root]
+    while stack:
+        owner = stack.pop()
+        order.append(owner)
+        if id(owner) in rewalked or not known(owner):
+            inner = _nested_owners(owner)
+            for node in inner:
+                if known(node) and tree_version(node) > since:
+                    note(node)
+        else:
+            inner = model.nested[id(owner)]
+        nested[id(owner)] = inner
+        stack.extend(reversed(inner))
+    graphs: dict[int, ControlFlowGraph] = {}
+    added: list[ControlFlowGraph] = []
+    for owner in order:
+        if id(owner) in rebuilt or not known(owner):
+            graph = build_cfg(owner)
+            added.append(graph)
+        else:
+            graph = old_graphs[id(owner)]
+        graphs[id(owner)] = graph
+    dropped = [graph for key, graph in old_graphs.items() if graphs.get(key) is not graph]
+    return JsControlFlowModel(graphs, nested, model.locator.updated(dropped, added))
+
+
+def control_flow_models_agree(a: JsControlFlowModel, b: JsControlFlowModel) -> bool:
+    """
+    Whether two control-flow models of one tree are the same: the same owners in the same order and
+    nested alike, every graph the same (`refinery.lib.scripts.analysis.cfg.ControlFlowGraph.same_as`),
+    and every element placed in the graph of the same owner.
+    """
+    if list(a.graphs) != list(b.graphs) or list(a.nested) != list(b.nested):
+        return False
+    if not all(x.same_as(y) for x, y in zip(a.graphs.values(), b.graphs.values())):
+        return False
+    for key, inner in a.nested.items():
+        other = b.nested[key]
+        if len(inner) != len(other) or any(x is not y for x, y in zip(inner, other)):
+            return False
+    return a.locator.same_as(b.locator)

@@ -2,9 +2,9 @@
 Shared machinery for the per-run analysis model caches. A language builds one cache over the script
 being transformed and shares it across every transform in a run, rebuilding its models only after
 that script's tree changes — whether a transform announces the change through
-`refinery.lib.scripts.Transformer.changed` or an in-pass mutation advances the script's
-`refinery.lib.scripts.tree_version` counter — instead of each transform rebuilding from scratch on
-every pass.
+`refinery.lib.scripts.Transformer.changed` or an in-pass mutation moves the script's
+`refinery.lib.scripts.tree_version` — instead of each transform rebuilding from scratch on every
+pass. A model that declares itself kept (`KeptSlot`) is updated from the edits instead of rebuilt.
 
 `refinery.lib.scripts.js.analysis.cache.ModelCache` and
 `refinery.lib.scripts.ps1.analysis.cache.Ps1ModelCache` are the concrete caches: each subclass
@@ -16,13 +16,56 @@ establishes.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
-from typing import Callable, Generator, TypeVar
+import enum
 
-from refinery.lib.scripts import Node, Transformer, tree_root, tree_version
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Any, Callable, ClassVar, Generator, NamedTuple, TypeVar
+
+from refinery.lib.scripts import Node, Transformer, kept_results, mutation_epoch, tree_root, tree_version
 
 _T = TypeVar('_T')
 _C = TypeVar('_C', bound='ModelCacheBase')
+
+
+class Input(enum.Enum):
+    """
+    What a kept model is built from, besides the base models it reads: the tree, whose edits the
+    marks show (`refinery.lib.scripts.edited_since`), and the speculation a run may be under.
+    """
+    TREE = 'tree'
+    SPECULATION = 'speculation'
+
+
+class ChangeSet(NamedTuple):
+    """
+    What changed since a kept model was built: every edit of the tree at *root* after the epoch
+    *since*, found through `refinery.lib.scripts.edited_since` and
+    `refinery.lib.scripts.tree_version`.
+    """
+    root: Node
+    since: int
+
+
+class KeptResultDisagrees(RuntimeError):
+    """
+    Raised under `ModelCacheBase.check_reuse` where a kept model differs from the one a build from
+    scratch makes of the same tree.
+    """
+
+
+@dataclass(frozen=True, eq=False)
+class KeptSlot:
+    """
+    The declaration a model slot makes to be kept across edits instead of being dropped with the
+    others. *inputs* names what the model is built from; *update* makes the model of the current
+    tree from the one built at an earlier epoch and the `ChangeSet` since then, as a new value,
+    never by changing the old one, which a cache may still hold; *agree* is the equality under
+    which `ModelCacheBase.check_reuse` compares an updated model with one built from scratch.
+    """
+    inputs: frozenset[Input]
+    update: Callable[[Any, ChangeSet], Any]
+    agree: Callable[[Any, Any], bool]
 
 
 class ModelCacheBase:
@@ -30,14 +73,18 @@ class ModelCacheBase:
     The version-tracking, invalidation, and reuse mechanism shared by every language's model cache.
     A subclass lists its lazily-built model attributes in `_SLOTS`, reads each through `_lazy`, and
     re-declares `root` at the node type it builds its models from. The base nulls the slots on
-    construction, drops them together whenever this root's AST-mutation counter
-    (`refinery.lib.scripts.tree_version`) advances past the value they were built at, and rebuilds
+    construction, drops them together whenever this root's version
+    (`refinery.lib.scripts.tree_version`) moves past the value they were built at, and rebuilds
     on next access. Dropping the models together keeps a derived model consistent with the base
-    model it was layered on. Because the base owns the whole mechanism, `invalidate` — the one
-    method the `refinery.lib.scripts.AnalysisCache` protocol requires — is defined once, not per
-    language. `pinned` suspends that mechanism for the length of a block, and lives here for the
-    same reason: it is the one thing that can hold a model across a mutation, so a language cache
-    cannot be allowed to grow its own version of it.
+    model it was layered on. A slot declared in `_KEPT` is dropped with the others but not lost:
+    the tree keeps it (`refinery.lib.scripts.kept_results`), and its next read, in this cache or in
+    one built later over the same tree, updates it from the edits made since it was built.
+
+    Because the base owns the whole mechanism, `invalidate` — the one method the
+    `refinery.lib.scripts.AnalysisCache` protocol requires — is defined once, not per language.
+    `pinned` suspends that mechanism for the length of a block, and lives here for the same reason:
+    it is the one thing that can hold a model across a mutation, so a language cache cannot be
+    allowed to grow its own version of it.
 
     The run's caller-supplied `options` are held here rather than per language, because a model
     built differently under them is built once per cache and `for_transformer` is the one place a
@@ -47,6 +94,14 @@ class ModelCacheBase:
     """
 
     _SLOTS: tuple[str, ...] = ()
+
+    # The slots kept across edits rather than dropped with the others, each under the declaration
+    # that says what it is built from and how it is updated; see `KeptSlot`.
+    _KEPT: ClassVar[dict[str, KeptSlot]] = {}
+
+    #: When set, every kept model a cache serves is compared with one built from scratch, and a
+    #: difference raises `KeptResultDisagrees`. The test suite and the benchmark set it.
+    check_reuse: ClassVar[bool] = False
 
     # The slots whose build reads the live tree (`root`), not only already-built base models — the
     # guard's refusal set. A model derived from held bases is safe to build late: it reads those
@@ -81,18 +136,48 @@ class ModelCacheBase:
         self.root = root
         self.options = options
         self._version = tree_version(root)
-        self.invalidate()
+        self._announced = self._version
+        self._clear_slots()
 
     def invalidate(self) -> None:
         """
-        Drop every model. Under a pin the drop is deferred to the outermost exit rather than
+        Drop every model, at the announcement `refinery.lib.scripts.Transformer.changed` makes that
+        the tree changed. Under a pin the drop is deferred to the outermost exit rather than
         refused: the request is the one change channel a raw write has — announced through
         `refinery.lib.scripts.Transformer.changed`, never through the tree version — and an exit
         that read the unmoved version alone would keep the models past a tree the block did change.
+
+        An announcement after which the tree's version has not moved since the one before it, or
+        since the cache was made, can only stand for such a raw write, which the edit marks do not
+        show: the kept models are then discarded as well, and built from scratch on their next read.
         """
+        version = tree_version(self.root)
+        if version == self._announced:
+            self._discard(Input.TREE)
+        self._announced = version
+        self._drop()
+
+    def _drop(self, *changed: Input) -> None:
+        """
+        Drop every model, at the outermost exit when a pin holds them. A kept model is not lost: it
+        stays with the tree, and its next read updates it from the edits since it was built, unless
+        it is built from one of the inputs *changed* names, which discards it.
+        """
+        self._discard(*changed)
         if self._pins:
             self._invalidation_requested = True
             return
+        self._clear_slots()
+
+    def _discard(self, *changed: Input) -> None:
+        if not changed or not self._KEPT:
+            return
+        store = kept_results(self.root)
+        for kept in self._KEPT.values():
+            if not kept.inputs.isdisjoint(changed):
+                store.pop(kept, None)
+
+    def _clear_slots(self) -> None:
         for slot in self._SLOTS:
             setattr(self, slot, None)
 
@@ -149,7 +234,7 @@ class ModelCacheBase:
                 self._fill_slot = None
                 self._invalidation_requested = False
                 if changed:
-                    self.invalidate()
+                    self._drop()
                 if not block_raised and offender is not None:
                     raise RuntimeError(
                         F'the root-reading model in slot {offender!r} was built at a tree version'
@@ -161,7 +246,7 @@ class ModelCacheBase:
         version = tree_version(self.root)
         if version != self._version:
             self._version = version
-            self.invalidate()
+            self._drop()
 
     def _root_slots(self) -> tuple[str, ...]:
         return self._SLOTS if self._ROOT_SLOTS is None else self._ROOT_SLOTS
@@ -209,8 +294,7 @@ class ModelCacheBase:
             raise RuntimeError('a nested pin cannot renew the models an outer pin holds')
         version = tree_version(self.root)
         if self._invalidation_requested or version != self._pin_entry:
-            for slot in self._SLOTS:
-                setattr(self, slot, None)
+            self._clear_slots()
             self._version = version
             self._pin_entry = version
             self._invalidation_requested = False
@@ -229,7 +313,8 @@ class ModelCacheBase:
         self._ensure_fresh()
         value = getattr(self, slot)
         if value is None:
-            value = build()
+            kept = self._KEPT.get(slot)
+            value = build() if kept is None else self._kept_value(slot, kept, build)
             if (
                 self._pins
                 and self._fill_slot is None
@@ -239,6 +324,26 @@ class ModelCacheBase:
             ):
                 self._fill_slot = slot
             setattr(self, slot, value)
+        return value
+
+    def _kept_value(self, slot: str, kept: KeptSlot, build: Callable[[], _T]) -> _T:
+        """
+        The model of the current tree for the kept *slot*: the one the tree keeps, updated from the
+        edits since it was built where there were any, or one built from scratch where the tree
+        keeps none. Kept again with the epoch it describes.
+        """
+        store = kept_results(self.root)
+        epoch = mutation_epoch()
+        held = store.get(kept)
+        if held is None:
+            value = build()
+        else:
+            value, since = held
+            if tree_version(self.root) > since:
+                value = kept.update(value, ChangeSet(self.root, since))
+            if self.check_reuse and not kept.agree(value, build()):
+                raise KeptResultDisagrees(F'the kept model in slot {slot!r} differs from one built from scratch')
+        store[kept] = value, epoch
         return value
 
     @classmethod

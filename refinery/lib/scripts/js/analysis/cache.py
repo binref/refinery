@@ -20,7 +20,12 @@ from refinery.lib.scripts.js.analysis.assignment import (
     DefiniteAssignmentModel,
     build_definite_assignment,
 )
-from refinery.lib.scripts.js.analysis.cfg import ControlFlowModel, build_control_flow_model
+from refinery.lib.scripts.js.analysis.cfg import (
+    JsControlFlowModel,
+    build_control_flow_model,
+    control_flow_models_agree,
+    update_control_flow_model,
+)
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel, build_dominance
 from refinery.lib.scripts.js.analysis.effects import AnchoredTrust, EffectModel, build_effects
@@ -43,7 +48,7 @@ from refinery.lib.scripts.js.options import (
     host_environment,
     is_host_entrypoint,
 )
-from refinery.lib.scripts.modelcache import ModelCacheBase
+from refinery.lib.scripts.modelcache import Input, KeptSlot, ModelCacheBase
 
 
 class ModelCache(ModelCacheBase):
@@ -51,7 +56,7 @@ class ModelCache(ModelCacheBase):
     Lazily builds and memoizes the `refinery.lib.scripts.js.analysis.model.SemanticModel`, the
     `refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites` scan the effect and dominance
     models both read, the `refinery.lib.scripts.js.analysis.effects.EffectModel`, the
-    `refinery.lib.scripts.js.analysis.cfg.ControlFlowModel` shared by the
+    `refinery.lib.scripts.js.analysis.cfg.JsControlFlowModel` shared by the
     `refinery.lib.scripts.js.analysis.liveness.LivenessModel` and
     `refinery.lib.scripts.js.analysis.dominance.DominanceModel`, the
     `refinery.lib.scripts.js.analysis.reaching.ReachingModel` layered on them, and the
@@ -98,6 +103,16 @@ class ModelCache(ModelCacheBase):
         '_tampering',
     )
 
+    # The control-flow graphs read the tree alone, and one function's graph its own run alone, so an
+    # edit costs the graphs of the runs it touched (`update_control_flow_model`).
+    _KEPT = {
+        '_control_flow': KeptSlot(
+            frozenset({Input.TREE}),
+            update_control_flow_model,
+            control_flow_models_agree,
+        ),
+    }
+
     # The slots whose build walks the live tree — the guard refuses any of these built late over a
     # moved tree: `model`/`control_flow` from `root`, `intrinsic_writes`/`effects`/`assignment`
     # which re-walk `model.root` at build, and `liveness` which walks each graph's element subtrees
@@ -130,7 +145,7 @@ class ModelCache(ModelCacheBase):
     file_kind: FileKind
     _model: SemanticModel | None
     _intrinsic_writes: IntrinsicWrites | None
-    _control_flow: ControlFlowModel | None
+    _control_flow: JsControlFlowModel | None
     _cycles: CycleModel | None
     _effects: EffectModel | None
     _liveness: LivenessModel | None
@@ -164,14 +179,14 @@ class ModelCache(ModelCacheBase):
         well, since they read a scan presented as following writes it does not follow.
         """
         speculation = self._speculation = WriteSpeculation()
-        self.invalidate()
+        self._drop(Input.SPECULATION)
         try:
             yield speculation
             self._held_intrinsic_writes()
         finally:
             self._speculation = None
             if not speculation.discharged:
-                self.invalidate()
+                self._drop(Input.SPECULATION)
 
     @property
     def model(self) -> SemanticModel:
@@ -214,7 +229,7 @@ class ModelCache(ModelCacheBase):
         ))
 
     @property
-    def control_flow(self) -> ControlFlowModel:
+    def control_flow(self) -> JsControlFlowModel:
         return self._lazy('_control_flow', lambda: build_control_flow_model(self.root))
 
     @property

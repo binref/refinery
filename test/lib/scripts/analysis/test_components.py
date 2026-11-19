@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import itertools
 
-from typing import Callable
+from typing import Callable, Sequence
 
 from test import TestBase
 from test.lib.scripts.analysis import graph_from_edges as _graph
@@ -21,15 +21,15 @@ _SHAPES: dict[str, dict[str, list[str]]] = {
 }
 
 
-def _successors(node: CfgNode) -> list[CfgNode]:
+def _successors(node: CfgNode) -> Sequence[CfgNode]:
     return node.successors
 
 
-def _predecessors(node: CfgNode) -> list[CfgNode]:
+def _predecessors(node: CfgNode) -> Sequence[CfgNode]:
     return node.predecessors
 
 
-def _closure(start: CfgNode, step: Callable[[CfgNode], list[CfgNode]]) -> set[int]:
+def _closure(start: CfgNode, step: Callable[[CfgNode], Sequence[CfgNode]]) -> set[int]:
     seen: set[int] = set()
     stack = list(step(start))
     while stack:

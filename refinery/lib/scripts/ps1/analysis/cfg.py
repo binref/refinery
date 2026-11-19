@@ -628,7 +628,7 @@ class _Builder(CfgBuilder):
         )
         return [block.body for block in blocks] + [owner.body]
 
-    def build(self) -> ControlFlowGraph:
+    def draw(self) -> None:
         """
         The blocks of the owner in the order they run, where the one that runs once per object the
         pipeline hands the owner, a `process` block or the body of a `filter`, may run any number of
@@ -647,7 +647,6 @@ class _Builder(CfgBuilder):
             else:
                 frontier = self.block(statements, frontier)
         self.link(frontier, self.cfg.exit)
-        return self.cfg
 
     def statement(self, statement: Node, frontier: list[CfgNode]) -> list[CfgNode]:
         if isinstance(statement, Block):

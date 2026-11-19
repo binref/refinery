@@ -299,8 +299,8 @@ class TestPs1ControlFlowGraph(_Ps1ControlFlowGraphs):
         for source in _CORPUS:
             with self.subTest(source):
                 for graph in self._graphs(source).values():
-                    self.assertEqual(graph.entry.predecessors, [])
-                    self.assertEqual(graph.exit.successors, [])
+                    self.assertSequenceEqual(graph.entry.predecessors, [])
+                    self.assertSequenceEqual(graph.exit.successors, [])
 
     def test_every_statement_node_is_reachable_from_entry_unless_written_after_a_terminator(self):
         for source in _CORPUS:
@@ -363,7 +363,7 @@ class TestPs1ControlFlowGraph(_Ps1ControlFlowGraphs):
     def test_continue_returns_to_the_loop_head(self):
         tree, graph = self._tree_and_graph("while ($x) { continue }")
         jump = self._node_for(graph, Ps1ContinueStatement)
-        self.assertEqual(jump.successors, [graph.node_of(tree.body[0])])
+        self.assertSequenceEqual(jump.successors, [graph.node_of(tree.body[0])])
 
     def test_a_labelled_break_leaves_the_named_loop(self):
         tree, graph = self._tree_and_graph(
@@ -378,7 +378,7 @@ class TestPs1ControlFlowGraph(_Ps1ControlFlowGraphs):
     def test_a_labelled_continue_returns_to_the_named_loop_head(self):
         tree, graph = self._tree_and_graph(":outer while ($x) { while ($y) { continue outer } }")
         jump = self._node_for(graph, Ps1ContinueStatement)
-        self.assertEqual(jump.successors, [graph.node_of(tree.body[0])])
+        self.assertSequenceEqual(jump.successors, [graph.node_of(tree.body[0])])
 
     def test_a_labelled_break_leaves_the_named_switch(self):
         tree, graph = self._tree_and_graph(cleandoc("""
@@ -404,7 +404,7 @@ class TestPs1ControlFlowGraph(_Ps1ControlFlowGraphs):
         """))
         jump = self._node_for(graph, Ps1ContinueStatement)
         body = tree.body[0].body.body[0]
-        self.assertEqual(jump.successors, [graph.node_of(body)])
+        self.assertSequenceEqual(jump.successors, [graph.node_of(body)])
 
     def test_code_after_exit_is_unreachable(self):
         tree = Ps1Parser(cleandoc("""
@@ -761,7 +761,7 @@ class TestPs1ControlFlowGraph(_Ps1ControlFlowGraphs):
         tree, graph = self._tree_and_graph("while ($x) { switch ($y) { 1 { continue } } }")
         jump = self._node_for(graph, Ps1ContinueStatement)
         switch = tree.body[0].body.body[0]
-        self.assertEqual(jump.successors, [graph.node_of(switch)])
+        self.assertSequenceEqual(jump.successors, [graph.node_of(switch)])
 
     def test_a_switch_with_a_default_clause_may_still_be_left_without_entering_an_arm(self):
         """
@@ -1081,7 +1081,7 @@ class TestPs1ATrapSetIsWiredInTheOrder51TriesItsMembers(_Ps1ControlFlowGraphs):
             """))
         first, typed, second, guarded = tree.body
         self.assertEqual(self._reached_by_an_error_at(graph, guarded), self._handlers(graph, typed, first))
-        self.assertEqual(self._required_node(graph, second).predecessors, [])
+        self.assertSequenceEqual(self._required_node(graph, second).predecessors, [])
 
     def test_a_member_never_selected_does_not_make_its_block_resume(self):
         tree, graph = self._tree_and_graph(cleandoc("""
@@ -1353,7 +1353,7 @@ class TestPs1TrapResumptionIsCarriedForwardAsWellAsThroughTheHub(_Ps1ControlFlow
             if graph.edge_kind(one, target) is CfgEdge.RESUMPTION_FORWARD
         ]
         self.assertEqual(len(slots), 1)
-        self.assertEqual(slots[0].successors, [two])
+        self.assertSequenceEqual(slots[0].successors, [two])
 
     def test_every_statement_a_resumption_lands_on_leaves_by_a_forward_edge(self):
         for source in _CORPUS:

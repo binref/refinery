@@ -19,7 +19,7 @@ from test.lib.scripts.js.node.oracle import JsEvaluation, behavior, completion_v
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import folded
 
-from refinery.lib.scripts import tree_version
+from refinery.lib.scripts import mutation_epoch
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
 from refinery.lib.scripts.js.deobfuscation.unused import (
@@ -4605,9 +4605,9 @@ class TestDeadDeclarationsInOneBodyLeaveItInOneEdit(TestJsDeobfuscator):
         lines.extend(F'var t{i}; SINK({i});' for i in range(count))
         lines.append('})();')
         ast = JsParser('\n'.join(lines)).parse()
-        before = tree_version(ast)
+        before = mutation_epoch()
         JsUnusedCodeRemoval().visit(ast)
-        return tree_version(ast) - before, JsSynthesizer().convert(ast)
+        return mutation_epoch() - before, JsSynthesizer().convert(ast)
 
     def test_sixteen_dead_declarations_cost_as_many_edits_as_two(self):
         few_edits, few_output = self._edits_and_output(2)

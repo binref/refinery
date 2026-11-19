@@ -20,6 +20,7 @@ from refinery.lib.scripts import (
     Node,
     _remove_from_parent,
     _replace_in_parent,
+    set_stash,
 )
 from refinery.lib.scripts.js.analysis.cache import model_cache
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
@@ -971,7 +972,7 @@ class JsStringArrayResolver(ScopeProcessingTransformer):
         resolved = _simulate_rotation(array.strings, checksum, decoder_calls, rotation.target)
         if resolved is None:
             return None
-        setattr(scope, _CACHE_ATTR, _CachedResolution(resolved, signature))
+        set_stash(scope, _CACHE_ATTR, _CachedResolution(resolved, signature))
         return resolved
 
     def _process_scope_body(self, scope: Node, body: list[Statement]) -> None:

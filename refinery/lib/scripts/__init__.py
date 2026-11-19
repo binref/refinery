@@ -13,7 +13,6 @@ import typing
 
 from dataclasses import dataclass, field
 from typing import Callable, Generator, NamedTuple, Protocol, TypeVar
-from weakref import WeakKeyDictionary
 
 from refinery.lib.tools import RecursionDepth
 
@@ -34,13 +33,17 @@ class Kind(enum.IntEnum):
 
 _SKIP_FIELDS = frozenset(('offset', 'parent', 'leading_comments', 'trailing_comments', 'errors'))
 
+#: The names under which `set_stash` keeps what a pass knows about a node beside the tree: the
+#: resolution `refinery.lib.scripts.js.deobfuscation.stringarray` keeps on scope nodes.
+_STASHES = frozenset(('_stringarray_cache',))
+
 #: Names that may appear in a node's instance `__dict__` although no dataclass field declares them:
-#: the `Node.children` memo, and the resolution stash `refinery.lib.scripts.js.deobfuscation.stringarray`
-#: keeps on scope nodes. Whatever else joins them must hold no list:
+#: the `Node.children` memo, the two edit marks `tree_version` and `edited_since` read, the
+#: `kept_results` of a root, and the `_STASHES`. Whatever else joins them must hold no list:
 #: `_replace_in_parent`, `_remove_from_parent`, `owning_list` and `owning_field` read every
 #: list-valued attribute of a parent as a child container, and would mistake a list-valued extra
 #: for one.
-_INSTANCE_EXTRAS = frozenset(('_child_cache', '_stringarray_cache'))
+_INSTANCE_EXTRAS = frozenset(('_child_cache', '_edited_here', '_edited_below', '_kept_results')) | _STASHES
 
 _VARS_SKIP = _SKIP_FIELDS | _INSTANCE_EXTRAS
 
@@ -295,6 +298,8 @@ class Node:
             cls.unparsed = True
 
     def __post_init__(self):
+        self._edited_here = 0
+        self._edited_below = 0
         for c in _compute_children(self):
             self._adopt(c)
 
@@ -405,8 +410,11 @@ class Node:
         return False
 
     def _adopt(self, *nodes: Node | None):
+        journal = _journal
         for node in nodes:
             if node is not None:
+                if journal is not None:
+                    journal._adoption(node)
                 node.parent = self
 
     def __repr__(self):
@@ -565,31 +573,67 @@ class Transformer(Visitor):
         return None
 
 
-_tree_versions: WeakKeyDictionary[Node, int] = WeakKeyDictionary()
+def tree_version(node: Node) -> int:
+    """
+    The `mutation_epoch` of the latest edit made at or below *node*, or zero when no edit reached
+    it since it was built. For the root of a tree, this is the version of the tree. Every edit made
+    through `_replace_in_parent`, `_remove_from_parent`, `set_child`, `set_child_list`,
+    `set_value` or `BodyEdit` — and so through `Transformer.generic_visit`, which installs every
+    `visit_X` replacement through `set_child` and `set_child_list` — advances the epoch and marks
+    the node whose field it wrote and every node above it, up to the topmost ancestor, with the new
+    epoch, which is later than any mark made before. Every other tree keeps its marks.
+
+    `refinery.lib.scripts.modelcache.ModelCacheBase` records the version its own root stood at when
+    its models were built and rebuilds once it moves, so a transform observes models consistent
+    with the current tree even when an earlier mutation in the same pass has not yet been announced
+    through `Transformer.changed`. Mutations to unrelated trees — parsed snippets or clones probed
+    during analysis — never move this root's version and so never force a needless rebuild.
+    """
+    return node._edited_below
 
 
-def tree_version(root: Node) -> int:
+def edited_since(node: Node, epoch: int) -> list[Node]:
     """
-    The AST-mutation counter for the tree rooted at *root*. Every mutation made through
-    `_replace_in_parent`, `_remove_from_parent`, `set_child`, `set_child_list`, `set_value` or
-    `BodyEdit` — and so through `Transformer.generic_visit`, which installs every `visit_X`
-    replacement through `set_child` and `set_child_list` — advances the counter of the one tree it
-    mutates, found by walking from the mutation site up to its topmost ancestor, and leaves every
-    other tree untouched.
-    `refinery.lib.scripts.modelcache.ModelCacheBase` records the value
-    its own root stood at when its models were built and rebuilds once that root's counter moves,
-    so a transform observes models consistent with the current tree even when an earlier mutation
-    in the same pass has not yet been announced through `Transformer.changed`. Mutations to
-    unrelated trees — parsed snippets or clones probed during analysis — never advance this root's
-    counter and so never force a needless rebuild.
+    The nodes at or below *node* whose fields an edit wrote after *epoch*. The search enters only
+    the children whose `tree_version` is later than *epoch*, so it costs the paths to the edits
+    rather than the tree. Building a node is no edit, so a node built around code after that code
+    was edited carries no mark of the edit, and the search does not see the edit through it: a
+    reader keeping results per part of the tree searches a part it has not seen before on its own.
     """
-    return _tree_versions.get(root, 0)
+    found: list[Node] = []
+    if node._edited_below <= epoch:
+        return found
+    seen: set[int] = set()
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if current._edited_here > epoch:
+            found.append(current)
+        stack.extend(child for child in current.children() if child._edited_below > epoch)
+    return found
+
+
+def kept_results(root: Node) -> dict[object, tuple[typing.Any, int]]:
+    """
+    The models kept for the tree at *root* across its edits, each with the `mutation_epoch` it was
+    built at, keyed by the declaration it was kept under
+    (`refinery.lib.scripts.modelcache.KeptSlot`). They live on the root rather than in a cache, so
+    that a cache built later over the same tree starts from them. A copy of the tree made with
+    `_clone_node` starts with none.
+    """
+    extras = vars(root)
+    if (store := extras.get('_kept_results')) is None:
+        store = extras['_kept_results'] = {}
+    return store
 
 
 def tree_root(node: Node) -> Node:
     """
-    The topmost ancestor of *node*, which is the tree it belongs to. Both the mutation counter and
-    the analysis caches are keyed on this rather than on whatever node a caller happens to hold: a
+    The topmost ancestor of *node*, which is the tree it belongs to. Both the version and the
+    analysis caches are read off this rather than off whatever node a caller happens to hold: a
     model built over a subtree answers questions about that subtree alone, and a whole-script fact
     derived from it — whether any statement anywhere runs opaque code — would come back wrong in
     the permissive direction for every node outside it.
@@ -637,10 +681,139 @@ def bump_mutation_epoch() -> None:
     _mutation_epoch += 1
 
 
-def _bump_tree_version(site: Node) -> None:
+def _mark_edited(site: Node) -> None:
     bump_mutation_epoch()
-    root = tree_root(site)
-    _tree_versions[root] = _tree_versions.get(root, 0) + 1
+    epoch = _mutation_epoch
+    site._edited_here = epoch
+    node: Node | None = site
+    while node is not None:
+        node._edited_below = epoch
+        node = node.parent
+
+
+def _carry_marks(holder: Node, epoch: int) -> None:
+    node: Node | None = holder
+    while node is not None:
+        if node._edited_below < epoch:
+            node._edited_below = epoch
+        node = node.parent
+
+
+_ABSENT = object()
+
+
+class EditJournal:
+    """
+    The record of what every edit made while the journal is open overwrote, so that `undo` can give
+    the tree back as it stood when the journal opened: every node the same object, at the same
+    place, holding what it held, with the parent it had. Every edit primitive records the field, the
+    list slot or the list contents it writes; every node that a construction, an edit or `reattach`
+    gives a new parent records the parent it had, so that a node a construction took from the tree
+    goes back to its holder; and `set_stash` records what a pass kept on a node. A node that had no
+    parent, which is a root or a node built while the journal was open, keeps the parent it was
+    given, the way a whole-tree copy put back with `restore` would keep it.
+
+    The undo plays the record back latest first. Every field and list it writes back is an edit like
+    any other: it advances the epoch and marks its site, so a reader that kept results across the
+    journal finds, through `edited_since`, where the tree changed back. Only one journal is open at a
+    time.
+    """
+
+    def __init__(self):
+        self._entries: list[tuple] = []
+
+    def __enter__(self) -> EditJournal:
+        global _journal
+        if _journal is not None:
+            raise RuntimeError('an edit journal is already open')
+        _journal = self
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        global _journal
+        _journal = None
+
+    def undo(self) -> None:
+        """
+        Put back everything the edits made while the journal was open overwrote, the latest first.
+        The journal holds nothing afterwards.
+        """
+        if _journal is self:
+            raise RuntimeError('an open edit journal cannot be undone')
+        entries, self._entries = self._entries, []
+        for restore_entry, *arguments in reversed(entries):
+            restore_entry(*arguments)
+
+    def _field(self, parent: Node, attr: str) -> None:
+        self._entries.append((_restore_field, parent, attr, vars(parent).get(attr, _ABSENT)))
+
+    def _slot(self, parent: Node, items: list, index: int) -> None:
+        self._entries.append((_restore_slot, parent, items, index, items[index]))
+
+    def _removal(self, parent: Node, items: list, index: int) -> None:
+        self._entries.append((_restore_removal, parent, items, index, items[index]))
+
+    def _contents(self, parent: Node, items: list) -> None:
+        self._entries.append((_restore_contents, parent, items, list(items)))
+
+    def _adoption(self, node: Node) -> None:
+        if (parent := node.parent) is not None:
+            self._entries.append((_restore_parent, node, parent))
+
+    def _stash(self, node: Node, name: str) -> None:
+        self._entries.append((_restore_stash, node, name, vars(node).get(name, _ABSENT)))
+
+
+_journal: EditJournal | None = None
+
+
+def _restore_field(parent: Node, attr: str, value: object) -> None:
+    if value is _ABSENT:
+        delattr(parent, attr)
+    else:
+        setattr(parent, attr, value)
+    _mark_edited(parent)
+
+
+def _restore_slot(parent: Node, items: list, index: int, value: object) -> None:
+    items[index] = value
+    _mark_edited(parent)
+
+
+def _restore_removal(parent: Node, items: list, index: int, value: object) -> None:
+    items.insert(index, value)
+    _mark_edited(parent)
+
+
+def _restore_contents(parent: Node, items: list, contents: list) -> None:
+    items[:] = contents
+    _mark_edited(parent)
+
+
+def _restore_parent(node: Node, parent: Node) -> None:
+    node.parent = parent
+    _carry_marks(parent, node._edited_below)
+
+
+def _restore_stash(node: Node, name: str, value: object) -> None:
+    if value is _ABSENT:
+        delattr(node, name)
+    else:
+        setattr(node, name, value)
+
+
+def set_stash(node: Node, name: str, value: object) -> None:
+    """
+    Keep *value* on *node* under *name*, one of the names in `_STASHES`: what a pass keeps about a
+    node beside the tree, for a later run of the pass. Keeping it is no edit of the program and
+    marks nothing, but an open `EditJournal` records what it replaced, so that an undo gives the node
+    back what it held.
+    """
+    if name not in _STASHES:
+        raise ValueError(F'{name} is not a registered stash')
+    if (journal := _journal) is not None:
+        journal._stash(node, name)
+    setattr(node, name, value)
 
 
 def _replace_in_parent(old: Node, new: Node) -> bool:
@@ -649,7 +822,7 @@ def _replace_in_parent(old: Node, new: Node) -> bool:
     list items, and tuple-in-list items. Returns whether `old` was found and replaced, the same way
     `_remove_from_parent` reports whether it removed anything — a caller that turns tree edits into
     a `Transformer.changed` flag needs the answer, and reading `None` as "nothing moved" leaves the
-    pipeline calling a pass stable while its edit has already advanced the mutation counter.
+    pipeline calling a pass stable while its edit has already advanced the version.
 
     `new.parent` is set only once a slot has been found, so that a failed replacement leaves `new`
     naming no holder rather than naming one that does not hold it — a caller that abandons the
@@ -679,30 +852,40 @@ def _replace_in_parent(old: Node, new: Node) -> bool:
                     held += sum(1 for elem in item if elem is old)
     if held > 1:
         return False
+    journal = _journal
     for attr_name in vars(parent):
         if attr_name in _VARS_SKIP:
             continue
         value = getattr(parent, attr_name)
         if value is old:
+            if journal is not None:
+                journal._adoption(new)
+                journal._field(parent, attr_name)
             new.parent = parent
             setattr(parent, attr_name, new)
-            _bump_tree_version(parent)
+            _mark_edited(parent)
             return True
         if isinstance(value, list):
             for i, item in enumerate(value):
                 if item is old:
+                    if journal is not None:
+                        journal._adoption(new)
+                        journal._slot(parent, value, i)
                     new.parent = parent
                     value[i] = new
-                    _bump_tree_version(parent)
+                    _mark_edited(parent)
                     return True
                 if isinstance(item, tuple):
                     lst = list(item)
                     for j, elem in enumerate(lst):
                         if elem is old:
+                            if journal is not None:
+                                journal._adoption(new)
+                                journal._slot(parent, value, i)
                             new.parent = parent
                             lst[j] = new
                             value[i] = tuple(lst)
-                            _bump_tree_version(parent)
+                            _mark_edited(parent)
                             return True
     return False
 
@@ -722,8 +905,10 @@ def _remove_from_parent(node: Node) -> bool:
         if isinstance(value, list):
             for i, item in enumerate(value):
                 if item is node:
+                    if (journal := _journal) is not None:
+                        journal._removal(parent, value, i)
                     del value[i]
-                    _bump_tree_version(parent)
+                    _mark_edited(parent)
                     return True
     return False
 
@@ -738,9 +923,20 @@ def reattach(node: Node) -> None:
     pointers aimed at a node that is not. Anything reading upward from inside such a subtree, and
     that includes every guard that asks what encloses a statement, then walks out of the tree. A
     pass that may abandon a replacement it has already built calls this on what it kept.
+
+    An edit made under such a part while it pointed at the abandoned node marked that node and not
+    the tree, so a part given back to its holder carries its marks up to the topmost ancestor:
+    `tree_version` and `edited_since` then count the edit for the tree. Giving back a part under
+    which nothing was edited changes nothing in the tree and moves no version.
     """
+    journal = _journal
     for parent in node.walk():
-        parent._adopt(*_compute_children(parent))
+        for child in _compute_children(parent):
+            if child.parent is not parent:
+                if journal is not None:
+                    journal._adoption(child)
+                child.parent = parent
+                _carry_marks(parent, child._edited_below)
 
 
 def is_attached(node: Node) -> bool:
@@ -797,13 +993,13 @@ def set_child_list(parent: Node, attr: str, items: list) -> None:
     Replace the contents of the child list at `parent.<attr>` with `items`, adopt every `Node` among
     them (including nodes nested one level inside tuple items, as in a
     `refinery.lib.scripts.ps1.model.Ps1IfStatement` `(condition, block)` clause), and advance the
-    mutation counter of the tree `parent` belongs to.
+    version of the tree `parent` belongs to.
 
     This is the in-place body/clause counterpart to `_replace_in_parent` and `_remove_from_parent`:
     a transform that rewrites a whole statement list splices it through here rather than mutating
     the list object directly, so an `AnalysisCache` over the tree rebuilds on next access instead of
     serving a model built before the edit. A raw `body[:] = ...` or `body.clear(); body.extend(...)`
-    leaves the counter untouched and silently opts the tree out of that consistency check.
+    leaves the version untouched and silently opts the tree out of that consistency check.
 
     The existing list object is spliced rather than replaced, so a caller iterating the list it was
     handed — as `refinery.lib.scripts.js.deobfuscation.helpers.BodyProcessingTransformer` hands one
@@ -811,19 +1007,28 @@ def set_child_list(parent: Node, attr: str, items: list) -> None:
     yet, a copy of `items` is installed rather than the caller's own object: a caller retaining
     that list has no handle on the tree.
     """
+    journal = _journal
     for item in items:
         if isinstance(item, Node):
+            if journal is not None:
+                journal._adoption(item)
             item.parent = parent
         elif isinstance(item, tuple):
             for elem in item:
                 if isinstance(elem, Node):
+                    if journal is not None:
+                        journal._adoption(elem)
                     elem.parent = parent
     existing = getattr(parent, attr, None)
     if isinstance(existing, list):
+        if journal is not None:
+            journal._contents(parent, existing)
         existing[:] = items
     else:
+        if journal is not None:
+            journal._field(parent, attr)
         setattr(parent, attr, list(items))
-    _bump_tree_version(parent)
+    _mark_edited(parent)
 
 
 def set_body(parent: Node, statements: list) -> None:
@@ -837,33 +1042,39 @@ def set_body(parent: Node, statements: list) -> None:
 
 def set_child(parent: Node, attr: str, child: Node | None) -> None:
     """
-    Replace the single child node at `parent.<attr>`, adopt it, and advance the mutation counter of
+    Replace the single child node at `parent.<attr>`, adopt it, and advance the version of
     the tree `parent` belongs to. This is the direct-field counterpart to `set_child_list`; passing
     `None` clears the field, which is how a transform drops an optional sub-node such as a loop's
     condition or a `finally` block.
     """
+    if (journal := _journal) is not None:
+        if child is not None:
+            journal._adoption(child)
+        journal._field(parent, attr)
     if child is not None:
         child.parent = parent
     setattr(parent, attr, child)
-    _bump_tree_version(parent)
+    _mark_edited(parent)
 
 
 def set_value(parent: Node, attr: str, value: object) -> None:
     """
     Replace the value field at `parent.<attr>` — one holding a scalar rather than a child node, such
-    as an operator string, a name, or a flag — and advance the mutation counter of the tree `parent`
+    as an operator string, a name, or a flag — and advance the version of the tree `parent`
     belongs to.
 
     A value field is as much part of the program a node spells as its children are: `canonical`
     compares them, the synthesizer prints them, and the analysis models read them — the block model
     reads a `refinery.lib.scripts.ps1.model.Ps1CommandInvocation`'s invocation operator to say what
     scope a body runs in, and the world model reads it as evidence that another script file runs. A
-    pass that assigns such a field directly therefore changes the program without moving the counter
+    pass that assigns such a field directly therefore changes the program without moving the version
     every `AnalysisCache` over that tree watches, which is the same silent opt-out a raw
     `body[:] = ...` makes and is why `set_child_list` exists.
     """
+    if (journal := _journal) is not None:
+        journal._field(parent, attr)
     setattr(parent, attr, value)
-    _bump_tree_version(parent)
+    _mark_edited(parent)
 
 
 class BodyEdit:
@@ -872,9 +1083,9 @@ class BodyEdit:
 
     A transform that rewrites several entries of the same statement list registers each rewrite with
     `splice` and then calls `apply` once. The alternative — one `set_child_list` per entry, or worse
-    a direct `list.remove` — advances the mutation counter once per entry, so every analysis cache
+    a direct `list.remove` — advances the version once per entry, so every analysis cache
     over the tree rebuilds mid-pass and each rebuild observes a body that is half rewritten. Here
-    the list the tree holds is untouched until `apply`, and the counter moves exactly once.
+    the list the tree holds is untouched until `apply`, and the version moves exactly once.
 
     Splices are keyed by node identity, so an entry that appears twice by equality is still
     rewritten only where it actually sits. An empty replacement list deletes the entry, which is the
@@ -918,8 +1129,8 @@ class BodyEdit:
 
     def apply(self) -> bool:
         """
-        Install the spliced list and advance the mutation counter, returning whether anything moved.
-        A batch whose splices all turn out to be no-ops leaves the tree and the counter alone.
+        Install the spliced list and advance the version, returning whether anything moved.
+        A batch whose splices all turn out to be no-ops leaves the tree and the version alone.
         """
         if not self._splices:
             return False
@@ -1040,7 +1251,7 @@ class ListRemoval:
 
     `_remove_from_parent` finds the list holding a node by searching every list of the parent, and
     removes the node on the spot. A pass that removes many statements from one long list therefore
-    scans that list once per removal and advances the mutation counter once per removal. Here the
+    scans that list once per removal and advances the version once per removal. Here the
     list holding a node is found through a `ListIndex`, and each list that lost an entry is
     installed through one `BodyEdit` when `apply` runs. Until then the tree is untouched, so a
     pass keeps asking its questions about the tree it decides on.
@@ -1116,13 +1327,18 @@ def _clone_node(node: _N) -> _N:
     """
     Deep-clone a node tree downward without following parent pointers. The copy carries the
     original's instance `__dict__`, whose children memo names the original's children rather than
-    the clones, so it is dropped before the cloned child fields are installed.
+    the clones, so it is dropped before the cloned child fields are installed; whose edit marks
+    record edits made to the original, which a copy has not had; and whose `kept_results` describe
+    the original's tree.
     """
     clone = copy.copy(node)
     clone.parent = None
     clone.leading_comments = list(node.leading_comments)
     clone.trailing_comments = list(node.trailing_comments)
     clone._child_cache = None
+    clone._edited_here = 0
+    clone._edited_below = 0
+    vars(clone).pop('_kept_results', None)
     for field_name, kind in _classify_fields(type(node)):
         if kind == Kind.ChildNode:
             value = getattr(node, field_name)
@@ -1162,7 +1378,7 @@ def restore(node: Node, snapshot: Node) -> None:
     """
     Give *node* every field and comment of *snapshot*, a `_clone_node` copy of it taken earlier,
     and adopt the snapshot's children. Every field goes through the setter that advances the
-    mutation counter, so no cache over the tree keeps a model of what *node* held in between. The
+    version, so no cache over the tree keeps a model of what *node* held in between. The
     snapshot hands its children over and is of no further use.
     """
     if type(snapshot) is not type(node):

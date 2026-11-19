@@ -215,22 +215,35 @@ class DominanceTree:
         return opened, self._left[id(node)]
 
 
+class _GraphDominance:
+    """
+    What the dominance of one graph is made of, per reading: its dominance tree, and the nodes its
+    entry reaches where no tree was needed. Both are computed from the graph alone, so they are kept
+    with it (`refinery.lib.scripts.analysis.cfg.ControlFlowGraph.derived`).
+    """
+
+    def __init__(self):
+        self.trees: dict[Projection, DominanceTree] = {}
+        self.reached: dict[Projection, frozenset[int]] = {}
+
+
+def _dominance_of(graph: ControlFlowGraph) -> _GraphDominance:
+    return graph.derived(_GraphDominance, _GraphDominance)
+
+
 class DominatorModel:
     """
     Dominator relations for the per-body control-flow graphs of one script. A graph's dominance tree
-    is computed once, on the first ordering question asked about that graph, and kept for as long as
-    this model lives.
+    is computed once, on the first ordering question asked about that graph, and kept with the graph:
+    a model built after an edit over a graph the edit did not touch reads the tree already there.
 
     Computing them all on construction instead would charge every caller for the whole script when
-    most callers ask about one body, and the model is rebuilt from scratch whenever the tree version
-    advances. This is the same laziness `refinery.lib.scripts.analysis.cycles.CycleModel` has, for the
-    same reason.
+    most callers ask about one body. This is the same laziness
+    `refinery.lib.scripts.analysis.cycles.CycleModel` has, for the same reason.
     """
 
     def __init__(self, flow: ControlFlowModel):
         self._flow = flow
-        self._trees: dict[tuple[int, Projection], DominanceTree] = {}
-        self._reached: dict[tuple[int, Projection], frozenset[int]] = {}
 
     def locate(self, element: Node) -> tuple[ControlFlowGraph, CfgNode] | None:
         """
@@ -334,24 +347,16 @@ class DominatorModel:
         nearly every script, and it is what keeps a second consumer asking the forward reading from
         doubling the dominance work of the whole run.
 
-        A flood `reached_from_entry` kept for the same key before the tree existed is dropped once
-        the tree is built, since the tree holds the same set and is what is read from then on.
+        A flood `reached_from_entry` kept for the same reading before the tree existed is dropped
+        once the tree is built, since the tree holds the same set and is what is read from then on.
         """
-        key = self._key(graph, projection)
-        found = self._trees.get(key)
+        reading = graph.reading(projection)
+        kept = _dominance_of(graph)
+        found = kept.trees.get(reading)
         if found is None:
-            found = self._trees[key] = DominanceTree(graph, key[1])
-            self._reached.pop(key, None)
+            found = kept.trees[reading] = DominanceTree(graph, reading)
+            kept.reached.pop(reading, None)
         return found
-
-    @staticmethod
-    def _key(graph: ControlFlowGraph, projection: Projection) -> tuple[int, Projection]:
-        """
-        The key the answers about *graph* under *projection* are memoized under: its
-        `refinery.lib.scripts.analysis.cfg.ControlFlowGraph.reading`, since a graph that
-        `carries_resumption` reports nothing of draws the same edges under both projections.
-        """
-        return id(graph), graph.reading(projection)
 
     def reached_from_entry(self, graph: ControlFlowGraph, projection: Projection) -> Set[int]:
         """
@@ -364,12 +369,12 @@ class DominatorModel:
         flood answers it, which costs a fraction of building the tree: a pass asking this of every
         body of a script would otherwise build a tree for every one of them.
         """
-        key = self._key(graph, projection)
-        if (tree := self._trees.get(key)) is not None:
+        reading = graph.reading(projection)
+        kept = _dominance_of(graph)
+        if (tree := kept.trees.get(reading)) is not None:
             return tree.reached
-        if (reached := self._reached.get(key)) is None:
-            reached = frozenset(flood([graph.entry], forward=True, projection=key[1]))
-            self._reached[key] = reached
+        if (reached := kept.reached.get(reading)) is None:
+            reached = kept.reached[reading] = frozenset(flood([graph.entry], forward=True, projection=reading))
         return reached
 
     def never_runs(self, statement: Node) -> bool:

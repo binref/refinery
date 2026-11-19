@@ -6,7 +6,7 @@ from test import lines_executed, wontfix, opportunity, backlog
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib import scripts
-from refinery.lib.scripts import set_child_list, tree_root, tree_version
+from refinery.lib.scripts import mutation_epoch, set_child_list, tree_root, tree_version
 from refinery.lib.scripts.analysis import cfg as generic_cfg
 from refinery.lib.scripts.ps1.analysis import cfg as ps1_cfg
 from refinery.lib.scripts.ps1.analysis.cache import Ps1ModelCache
@@ -53,13 +53,14 @@ class TestPs1RemovalPlan(TestPs1):
             'b'
             'c'
         """)
-        before = tree_version(script)
         plan = Ps1RemovalPlan(script, **_models(script))
         for stmt in list(script.body)[:2]:
             plan.propose(stmt)
+        before = mutation_epoch()
         self.assertTrue(plan.commit())
         self.assertEqual(len(script.body), 1)
-        self.assertEqual(tree_version(script), before + 1)
+        self.assertEqual(mutation_epoch(), before + 1)
+        self.assertEqual(tree_version(script), mutation_epoch())
 
     def test_survivors_ignores_the_veto(self):
         script = self._script("""

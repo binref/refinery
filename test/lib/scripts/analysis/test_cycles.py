@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Sequence
+
 from test import TestBase
 from test.lib.scripts.analysis import graph_from_edges as _graph
 
@@ -8,7 +10,7 @@ from refinery.lib.scripts.analysis.components import strongly_connected_componen
 from refinery.lib.scripts.analysis.cycles import nodes_on_a_cycle
 
 
-def _successors(node: CfgNode) -> list[CfgNode]:
+def _successors(node: CfgNode) -> Sequence[CfgNode]:
     return node.successors
 
 

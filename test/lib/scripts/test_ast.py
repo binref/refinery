@@ -12,10 +12,12 @@ import weakref
 from dataclasses import dataclass, field
 
 from test import TestBase, lines_executed
+from test.lib.scripts import tree_state
 
 from refinery.lib import scripts
 from refinery.lib.scripts import (
     BodyEdit,
+    EditJournal,
     ListIndex,
     ListRemoval,
     Node,
@@ -26,11 +28,14 @@ from refinery.lib.scripts import (
     _remove_from_parent,
     _replace_in_parent,
     canonical,
+    edited_since,
     mutation_epoch,
     owning_list,
+    reattach,
     set_body,
     set_child,
     set_child_list,
+    set_stash,
     set_value,
     tree_version,
 )
@@ -81,6 +86,18 @@ def _names(script: Script) -> list[str]:
 
 def _walked(nodes) -> list[str]:
     return [node.name for node in nodes if isinstance(node, _Leaf)]
+
+
+class _MarkedTree:
+
+    def __init__(self):
+        self.leaf = _Leaf(name='a')
+        self.listed = _Leaf(name='b')
+        self.paired = _Leaf(name='p')
+        self.clauses = _Clauses(clauses=[(self.paired, _Leaf(name='q'))])
+        self.inner = _Holder(child=self.leaf, items=[self.listed])
+        self.sibling = _Holder(child=_Leaf(name='c'), items=[self.clauses])
+        self.root = _Holder(items=[self.inner, self.sibling])
 
 
 class TestTreeVersionContract(unittest.TestCase):
@@ -301,6 +318,277 @@ class TestMutationEpochContract(unittest.TestCase):
         self.assertIs(holder.child, leaf)
         self.assertIsInstance(Script(), Script)
         self.assertEqual(mutation_epoch(), before)
+
+
+class _ReplaceLeafNamedA(Transformer):
+
+    def visit__Leaf(self, node: _Leaf):
+        if node.name == 'a':
+            return _Leaf(name='x')
+
+
+class _AnnounceAtEveryLeaf(Transformer):
+
+    def visit__Leaf(self, node: _Leaf):
+        self.mark_changed()
+
+
+def _remove_in_a_batch(node: Node) -> None:
+    removal = ListRemoval()
+    removal.remove(node)
+    removal.apply()
+
+
+def _splice_in_a_batch(parent: Node, attr: str, node: Node) -> None:
+    edit = BodyEdit(parent, attr)
+    edit.splice(node, [_Leaf(name='x'), _Leaf(name='y')])
+    edit.apply()
+
+
+class TestEditMarks(unittest.TestCase):
+
+    def _assert_marked(self, tree: _MarkedTree, site: Node, before: int):
+        self.assertEqual(edited_since(tree.root, before), [site])
+        above: list[Node] = []
+        node: Node | None = site
+        while node is not None:
+            above.append(node)
+            self.assertGreater(tree_version(node), before)
+            node = node.parent
+        self.assertIs(above[-1], tree.root)
+        for node in tree.root.walk():
+            if not any(node is mark for mark in above):
+                self.assertLessEqual(tree_version(node), before)
+
+    def test_an_edit_through_each_primitive_marks_its_site_and_every_node_above_it(self):
+        edits = {
+            'set_child'           : lambda t: (set_child(t.inner, 'child', _Leaf(name='x')), t.inner),
+            'set_child to None'   : lambda t: (set_child(t.inner, 'child', None), t.inner),
+            'set_child_list'      : lambda t: (set_child_list(t.inner, 'items', [_Leaf(name='x')]), t.inner),
+            'set_value'           : lambda t: (set_value(t.leaf, 'name', 'x'), t.leaf),
+            'replace a field'     : lambda t: (_replace_in_parent(t.leaf, _Leaf(name='x')), t.inner),
+            'replace a list item' : lambda t: (_replace_in_parent(t.listed, _Leaf(name='x')), t.inner),
+            'replace in a tuple'  : lambda t: (_replace_in_parent(t.paired, _Leaf(name='x')), t.clauses),
+            'remove'              : lambda t: (_remove_from_parent(t.listed), t.inner),
+            'batch removal'       : lambda t: (_remove_in_a_batch(t.listed), t.inner),
+            'batch splice'        : lambda t: (_splice_in_a_batch(t.inner, 'items', t.listed), t.inner),
+            'transformer'         : lambda t: (_ReplaceLeafNamedA().visit(t.root), t.inner),
+        }
+        for name, edit in edits.items():
+            with self.subTest(name):
+                tree = _MarkedTree()
+                set_value(tree.sibling, 'offset', 1)
+                before = mutation_epoch()
+                _, site = edit(tree)
+                self._assert_marked(tree, site, before)
+
+    def test_every_edit_moves_the_version_of_its_tree_past_every_version_before(self):
+        tree = _MarkedTree()
+        versions = [tree_version(tree.root)]
+        set_value(tree.leaf, 'name', 'x')
+        versions.append(tree_version(tree.root))
+        set_child(tree.sibling, 'child', None)
+        versions.append(tree_version(tree.root))
+        _remove_from_parent(tree.listed)
+        versions.append(tree_version(tree.root))
+        set_value(tree.leaf, 'name', 'y')
+        versions.append(tree_version(tree.root))
+        self.assertTrue(all(a < b for a, b in zip(versions, versions[1:])), versions)
+
+    def test_the_version_of_a_tree_stays_through_an_edit_of_another_tree(self):
+        tree = _MarkedTree()
+        other = _MarkedTree()
+        before = tree_version(tree.root)
+        set_value(other.leaf, 'name', 'x')
+        set_child_list(other.inner, 'items', [])
+        self.assertEqual(tree_version(tree.root), before)
+        self.assertEqual(edited_since(tree.root, 0), [])
+
+    def test_the_version_of_a_tree_stays_through_an_announcement(self):
+        tree = _MarkedTree()
+        before = tree_version(tree.root)
+        epoch = mutation_epoch()
+        _AnnounceAtEveryLeaf().visit(tree.root)
+        self.assertGreater(mutation_epoch(), epoch)
+        self.assertEqual(tree_version(tree.root), before)
+        self.assertEqual(edited_since(tree.root, 0), [])
+
+    def test_the_search_finds_exactly_the_sites_edited_since_an_epoch(self):
+        tree = _MarkedTree()
+        start = mutation_epoch()
+        set_value(tree.leaf, 'name', 'x')
+        after_leaf = mutation_epoch()
+        set_child(tree.sibling, 'child', None)
+        after_sibling = mutation_epoch()
+        set_child_list(tree.inner, 'items', [])
+        set_value(tree.leaf, 'name', 'y')
+        after_inner = mutation_epoch()
+        expected = {
+            start         : {tree.leaf, tree.sibling, tree.inner},
+            after_leaf    : {tree.leaf, tree.sibling, tree.inner},
+            after_sibling : {tree.leaf, tree.inner},
+            after_inner   : set(),
+        }
+        for epoch, sites in expected.items():
+            with self.subTest(epoch=epoch - start):
+                found = edited_since(tree.root, epoch)
+                self.assertEqual(len(found), len(set(found)))
+                self.assertEqual(set(found), sites)
+
+    def test_the_search_from_a_node_finds_the_sites_at_or_below_it(self):
+        tree = _MarkedTree()
+        before = mutation_epoch()
+        set_value(tree.inner, 'offset', 1)
+        set_value(tree.leaf, 'name', 'x')
+        set_value(tree.paired, 'name', 'x')
+        self.assertEqual(set(edited_since(tree.inner, before)), {tree.inner, tree.leaf})
+        self.assertEqual(edited_since(tree.clauses, before), [tree.paired])
+
+    def test_a_site_taken_out_of_the_tree_is_not_found_and_its_holder_is(self):
+        tree = _MarkedTree()
+        before = mutation_epoch()
+        set_value(tree.leaf, 'name', 'x')
+        set_child(tree.inner, 'child', None)
+        self.assertEqual(edited_since(tree.root, before), [tree.inner])
+
+    def test_a_site_moved_to_another_holder_is_found_there(self):
+        tree = _MarkedTree()
+        before = mutation_epoch()
+        set_value(tree.leaf, 'name', 'x')
+        set_child(tree.inner, 'child', None)
+        set_child(tree.sibling, 'child', tree.leaf)
+        self.assertEqual(set(edited_since(tree.root, before)), {tree.leaf, tree.inner, tree.sibling})
+
+    def test_a_clone_carries_no_mark(self):
+        tree = _MarkedTree()
+        set_value(tree.leaf, 'name', 'x')
+        set_child_list(tree.inner, 'items', [])
+        clone = _clone_node(tree.root)
+        self.assertTrue(all(tree_version(node) == 0 for node in clone.walk()))
+        self.assertEqual(edited_since(clone, 0), [])
+
+    def test_an_edit_to_a_clone_leaves_the_original_alone(self):
+        tree = _MarkedTree()
+        clone = _clone_node(tree.root)
+        before = tree_version(tree.root)
+        epoch = mutation_epoch()
+        for node in clone.walk():
+            if isinstance(node, _Leaf):
+                set_value(node, 'name', 'x')
+        self.assertEqual(tree_version(tree.root), before)
+        self.assertEqual(edited_since(tree.root, epoch), [])
+
+    def test_an_edit_under_a_discarded_construction_counts_for_the_tree_once_reattach_gives_the_node_back(self):
+        tree = _MarkedTree()
+        before = tree_version(tree.root)
+        epoch = mutation_epoch()
+        _Holder(child=tree.leaf)
+        set_value(tree.leaf, 'name', 'x')
+        reattach(tree.root)
+        self.assertIs(tree.leaf.parent, tree.inner)
+        self.assertGreater(tree_version(tree.root), before)
+        self.assertEqual(edited_since(tree.root, epoch), [tree.leaf])
+
+    def test_reattach_after_a_discarded_construction_with_no_edit_leaves_the_version_alone(self):
+        tree = _MarkedTree()
+        before = tree_version(tree.root)
+        _Holder(child=tree.leaf, items=[tree.clauses])
+        reattach(tree.root)
+        self.assertIs(tree.leaf.parent, tree.inner)
+        self.assertIs(tree.clauses.parent, tree.sibling)
+        self.assertEqual(tree_version(tree.root), before)
+
+
+class TestEditJournal(unittest.TestCase):
+
+    def _edit_everything(self, tree: _MarkedTree) -> None:
+        set_value(tree.leaf, 'name', 'x')
+        wrapper = _Holder(child=tree.leaf, items=[tree.listed])
+        set_child(tree.inner, 'child', wrapper)
+        set_value(tree.leaf, 'name', 'y')
+        set_child_list(tree.inner, 'items', [tree.paired, _Leaf(name='new')])
+        _replace_in_parent(tree.paired, _Leaf(name='x'))
+        set_child(tree.sibling, 'child', None)
+        _remove_from_parent(tree.clauses)
+        set_child_list(tree.root, 'items', [tree.sibling, tree.inner, tree.clauses])
+        _replace_in_parent(tree.clauses.clauses[0][1], _Leaf(name='x'))
+        _splice_in_a_batch(tree.root, 'items', tree.clauses)
+        _remove_in_a_batch(tree.sibling)
+        set_value(tree.listed, 'name', 'a')
+        _ReplaceLeafNamedA().visit(tree.root)
+        set_value(tree.root, 'offset', 7)
+        _Holder(child=tree.inner)
+        reattach(tree.root)
+
+    def test_an_undone_journal_leaves_every_node_as_it_was(self):
+        tree = _MarkedTree()
+        before = tree_state(tree.root)
+        with EditJournal() as journal:
+            self._edit_everything(tree)
+        self.assertNotEqual(tree_state(tree.root), before)
+        journal.undo()
+        self.assertEqual(tree_state(tree.root), before)
+        for node in tree.root.walk():
+            for child in node.children():
+                self.assertIs(child.parent, node)
+
+    def test_an_undone_journal_puts_back_a_node_a_construction_took_without_installing_it(self):
+        tree = _MarkedTree()
+        before = tree_state(tree.root)
+        with EditJournal() as journal:
+            _Holder(child=tree.leaf, items=[tree.clauses])
+        journal.undo()
+        self.assertEqual(tree_state(tree.root), before)
+
+    def test_every_place_an_undo_writes_is_an_edit(self):
+        tree = _MarkedTree()
+        with EditJournal() as journal:
+            set_value(tree.leaf, 'name', 'x')
+            set_child_list(tree.sibling, 'items', [])
+            _replace_in_parent(tree.listed, _Leaf(name='x'))
+        built = mutation_epoch()
+        journal.undo()
+        self.assertEqual(set(edited_since(tree.root, built)), {tree.leaf, tree.sibling, tree.inner})
+
+    def test_an_edit_made_under_a_construction_the_undo_takes_back_is_an_edit_of_the_tree(self):
+        tree = _MarkedTree()
+        with EditJournal() as journal:
+            _Holder(child=tree.leaf)
+            set_value(tree.leaf, 'name', 'x')
+        built = mutation_epoch()
+        journal.undo()
+        self.assertEqual(tree.leaf.name, 'a')
+        self.assertEqual(edited_since(tree.root, built), [tree.leaf])
+
+    def test_an_edit_after_the_journal_closed_is_not_undone(self):
+        tree = _MarkedTree()
+        with EditJournal() as journal:
+            set_value(tree.leaf, 'name', 'x')
+        set_value(tree.listed, 'name', 'y')
+        journal.undo()
+        self.assertEqual(tree.leaf.name, 'a')
+        self.assertEqual(tree.listed.name, 'y')
+
+    def test_what_a_pass_stashed_on_a_node_is_put_back(self):
+        tree = _MarkedTree()
+        set_stash(tree.inner, '_stringarray_cache', 'before')
+        with EditJournal() as journal:
+            set_stash(tree.inner, '_stringarray_cache', 'during')
+            set_stash(tree.sibling, '_stringarray_cache', 'during')
+        journal.undo()
+        self.assertEqual(getattr(tree.inner, '_stringarray_cache'), 'before')
+        self.assertFalse(hasattr(tree.sibling, '_stringarray_cache'))
+
+    def test_a_journal_cannot_be_opened_while_another_is_open(self):
+        with EditJournal():
+            with self.assertRaises(RuntimeError):
+                with EditJournal():
+                    pass
+
+    def test_an_open_journal_cannot_be_undone(self):
+        with EditJournal() as journal:
+            with self.assertRaises(RuntimeError):
+                journal.undo()
 
 
 class TestReplaceInParent(unittest.TestCase):

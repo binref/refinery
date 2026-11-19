@@ -116,8 +116,8 @@ class TestControlFlowGraph(TestBase):
     def test_entry_has_no_predecessors_and_exit_no_successors(self):
         for source in _CORPUS:
             _, cfg = self._cfg(source)
-            self.assertEqual(cfg.entry.predecessors, [])
-            self.assertEqual(cfg.exit.successors, [])
+            self.assertSequenceEqual(cfg.entry.predecessors, [])
+            self.assertSequenceEqual(cfg.exit.successors, [])
 
     def test_sequential_statements_form_a_chain(self):
         ast, cfg = self._cfg('a; b;')
@@ -161,7 +161,7 @@ class TestControlFlowGraph(TestBase):
         loop = self._first(ast, JsForOfStatement)
         subject, head, target = cfg.node_of(loop.right), cfg.node_of(loop), cfg.node_of(loop.left)
         assert subject is not None and head is not None and target is not None
-        self.assertEqual(subject.successors, [head])
+        self.assertSequenceEqual(subject.successors, [head])
         self.assertNotIn(id(subject), self._forward_from(head))
 
     def test_a_for_in_target_lies_between_the_head_and_the_body(self):
@@ -171,8 +171,8 @@ class TestControlFlowGraph(TestBase):
         head, target = cfg.node_of(loop), cfg.node_of(loop.left)
         body, after = cfg.node_of(a), cfg.node_of(b)
         assert head is not None and target is not None and body is not None and after is not None
-        self.assertEqual(target.predecessors, [head])
-        self.assertEqual(target.successors, [body])
+        self.assertSequenceEqual(target.predecessors, [head])
+        self.assertSequenceEqual(target.successors, [body])
         self.assertIn(after, head.successors)
         self.assertNotIn(after, target.successors)
         self.assertIn(head, body.successors)
@@ -182,7 +182,7 @@ class TestControlFlowGraph(TestBase):
         head = cfg.node_of(self._first(ast, JsForOfStatement))
         cont = cfg.node_of(self._first(ast, JsContinueStatement))
         assert head is not None and cont is not None
-        self.assertEqual(cont.successors, [head])
+        self.assertSequenceEqual(cont.successors, [head])
 
     def test_break_leaves_the_loop(self):
         ast, cfg = self._cfg('while (x) { break; } a;')
@@ -198,7 +198,7 @@ class TestControlFlowGraph(TestBase):
         head = cfg.node_of(self._first(ast, JsWhileStatement))
         cont = cfg.node_of(self._first(ast, JsContinueStatement))
         assert head is not None and cont is not None
-        self.assertEqual(cont.successors, [head])
+        self.assertSequenceEqual(cont.successors, [head])
 
     def test_code_after_return_is_unreachable(self):
         ast, cfg = self._cfg('return; dead;')
@@ -206,7 +206,7 @@ class TestControlFlowGraph(TestBase):
         dead = cfg.node_of(self._first(ast, JsExpressionStatement))
         assert ret is not None and dead is not None
         self.assertIn(cfg.exit, ret.successors)
-        self.assertEqual(dead.predecessors, [])
+        self.assertSequenceEqual(dead.predecessors, [])
         self.assertNotIn(id(dead), self._reachable(cfg))
 
     def test_try_block_has_exceptional_edge_to_handler(self):

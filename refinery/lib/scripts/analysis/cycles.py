@@ -73,27 +73,25 @@ def nodes_on_a_cycle(graph: ControlFlowGraph) -> frozenset[int]:
 class CycleModel:
     """
     Which points of one script can be reached more than once. A graph's cycle set is computed once,
-    on the first question asked about that graph, and kept for as long as this model lives: a caller
-    that asks about one node almost always asks about many and the sets are fixed for as long as the
-    tree is. Computing them all on construction instead would charge every caller for the whole
-    script — the graph of one obfuscated body can carry hundreds of thousands of edges — including
-    the caller that ends up asking nothing.
+    on the first question asked about that graph, and kept with the graph
+    (`refinery.lib.scripts.analysis.cfg.ControlFlowGraph.derived`): a caller that asks about one node
+    almost always asks about many, the set is fixed for as long as the graph is, and a model built
+    after an edit over a graph the edit did not touch reads the set already there. Computing them
+    all on construction instead would charge every caller for the whole script — the graph of one
+    obfuscated body can carry hundreds of thousands of edges — including the caller that ends up
+    asking nothing.
     """
 
     def __init__(self, flow: ControlFlowModel, body_site: BodySite | None = None):
         self._flow = flow
         self._body_site = body_site
-        self._on_a_cycle: dict[int, frozenset[int]] = {}
 
     def on_a_cycle(self, graph: ControlFlowGraph, node: CfgNode) -> bool:
         """
         Whether control can return to *node* within one invocation of the body *graph* is the graph
         of. The node-level counterpart of `repeats`, for a caller that has already located it.
         """
-        found = self._on_a_cycle.get(id(graph))
-        if found is None:
-            found = self._on_a_cycle[id(graph)] = nodes_on_a_cycle(graph)
-        return id(node) in found
+        return id(node) in graph.derived(CycleModel, lambda: nodes_on_a_cycle(graph))
 
     def repeats(self, element: Node) -> bool:
         """

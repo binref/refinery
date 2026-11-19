@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from refinery.lib.scripts import _clone_node, restore, tree_version
+from refinery.lib.scripts import EditJournal, tree_version
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
 from refinery.lib.scripts.js.analysis.environment import ASSUMED_CLOCK, ClockWindow, HostEnvironment
@@ -239,30 +239,27 @@ class _Run(NamedTuple):
         """
         Run to settlement again, assuming that every write the scan does not follow writes nothing,
         and keep the result only where the run discharged that assumption; see
-        `refinery.lib.scripts.js.analysis.intrinsics.WriteSpeculation`. Otherwise the tree is
-        restored to what it was and *steps* returned. An exception restores it as well and is
-        raised again, except at the recursion limit, where the run before this one is the result.
-        *observer* sees the run through a fork, merged where the result is kept.
+        `refinery.lib.scripts.js.analysis.intrinsics.WriteSpeculation`. Otherwise the run's edits
+        are undone (`refinery.lib.scripts.EditJournal`), which leaves every node of the tree the one
+        it was, and *steps* returned. An exception undoes them as well and is raised again, except
+        at the recursion limit, where the run before this one is the result. *observer* sees the
+        run through a fork, merged where the result is kept.
         """
-        ast = self.ast
-        try:
-            snapshot = _clone_node(ast)
-        except RecursionError:
-            return steps
         fork = None if observer is None else observer.fork()
         self.settlement.reopen()
+        journal = EditJournal()
         try:
-            with self.models.speculating() as speculation:
+            with journal, self.models.speculating() as speculation:
                 speculated_steps = self.to_settlement(steps, fork)
         except (SpeculationRefuted, RecursionError):
             pass
         except BaseException:
-            restore(ast, snapshot)
+            journal.undo()
             raise
         else:
             if speculation.discharged:
                 if observer is not None and fork is not None:
                     observer.merge(fork)
                 return speculated_steps
-        restore(ast, snapshot)
+        journal.undo()
         return steps

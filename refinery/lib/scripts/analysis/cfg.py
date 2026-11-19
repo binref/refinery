@@ -35,12 +35,13 @@ from bisect import bisect_right
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import AbstractSet as Set
-from typing import Callable, Generic, Hashable, Iterable, Iterator, Mapping, Sequence, TypeVar
+from typing import Any, Callable, Generic, Hashable, Iterable, Iterator, Mapping, Sequence, TypeVar
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.components import Condensation
 
 _Label = TypeVar('_Label', bound=Hashable)
+_T = TypeVar('_T')
 
 
 class CfgEdge(enum.Flag):
@@ -140,7 +141,7 @@ class Projection(enum.Enum):
     MAY = enum.auto()
     FORWARD = enum.auto()
 
-    def successors(self, node: CfgNode) -> list[CfgNode]:
+    def successors(self, node: CfgNode) -> Sequence[CfgNode]:
         """
         The nodes control may pass to from *node* under this reading.
         """
@@ -150,7 +151,7 @@ class Projection(enum.Enum):
             return []
         return [target for target in node.successors if not target.is_resumption_hub]
 
-    def predecessors(self, node: CfgNode) -> list[CfgNode]:
+    def predecessors(self, node: CfgNode) -> Sequence[CfgNode]:
         """
         The nodes control may arrive at *node* from under this reading.
         """
@@ -198,8 +199,9 @@ class CfgNode:
     One vertex of a control-flow graph. `element` is the AST node it stands for — a statement, a
     loop-head expression whose reads and writes occur at this point, or a step a language gives a
     node of its own inside a statement — or `None` for the synthetic entry and exit. `successors`
-    lists the nodes control may pass to next. `graph` is the body this vertex belongs to, which is
-    what makes the questions below answerable of a node alone.
+    lists the nodes control may pass to next. Both edge lists are tuples once the graph is built
+    (`ControlFlowGraph.freeze`). `graph` is the body this vertex belongs to, which is what makes the
+    questions below answerable of a node alone.
 
     `is_resumption_hub` marks the synthetic fan-out standing for the over-approximate half of a
     resuming handler — see `CfgEdge`. A walk that wants only the paths going forward declines to
@@ -238,8 +240,8 @@ class CfgNode:
     """
     graph: ControlFlowGraph
     element: Node | None
-    successors: list[CfgNode] = field(default_factory=list)
-    predecessors: list[CfgNode] = field(default_factory=list)
+    successors: Sequence[CfgNode] = field(default_factory=list)
+    predecessors: Sequence[CfgNode] = field(default_factory=list)
     is_resumption_hub: bool = False
     is_hub_bound: bool = False
 
@@ -448,7 +450,7 @@ class LabelledReach(Generic[_Label]):
 
 def _label_walk(
     seeds: dict[int, tuple[CfgNode, int]],
-    adjacent: Callable[[CfgNode], list[CfgNode]],
+    adjacent: Callable[[CfgNode], Sequence[CfgNode]],
 ) -> tuple[Condensation[CfgNode], list[int]]:
     """
     Push the labels *seeds* carry along *adjacent*: the part of the graph the seeds reach is
@@ -518,9 +520,63 @@ class ControlFlowGraph:
         self._spans: dict[int, tuple[Node, range]] = {}
         self._positions: dict[int, int] | None = None
         self._condensations: dict[Projection, Condensation[CfgNode]] = {}
+        self._derived: dict[Hashable, Any] = {}
         self.entry = CfgNode(self, None)
         self.exit = CfgNode(self, None)
         self.nodes: list[CfgNode] = [self.entry, self.exit]
+
+    def freeze(self) -> None:
+        """
+        Make the edges of every node immutable, which `CfgBuilder.build` does once the graph is
+        drawn: a graph does not change after its build, which is what lets the memos below stay
+        with it, and what lets a model kept across edits hand one graph to every reader.
+        """
+        for node in self.nodes:
+            node.successors = tuple(node.successors)
+            node.predecessors = tuple(node.predecessors)
+
+    def same_as(self, other: ControlFlowGraph) -> bool:
+        """
+        Whether *other* is this graph built again: the same owner, nodes for the same elements in
+        the same order, and between them the same edges of the same kinds, the same completions and
+        spans, and the same marks of resumption.
+        """
+        if (
+            other.owner is not self.owner
+            or len(other.nodes) != len(self.nodes)
+            or other._resuming != self._resuming
+        ):
+            return False
+        mine = {id(node): position for position, node in enumerate(self.nodes)}
+        theirs = {id(node): position for position, node in enumerate(other.nodes)}
+        for a, b in zip(self.nodes, other.nodes):
+            if (
+                a.element is not b.element
+                or a.is_resumption_hub != b.is_resumption_hub
+                or a.is_hub_bound != b.is_hub_bound
+                or [mine[id(n)] for n in a.successors] != [theirs[id(n)] for n in b.successors]
+                or [mine[id(n)] for n in a.predecessors] != [theirs[id(n)] for n in b.predecessors]
+            ):
+                return False
+        if (
+            {(mine[s], mine[t]): kind for (s, t), kind in self._edge_kinds.items()}
+            != {(theirs[s], theirs[t]): kind for (s, t), kind in other._edge_kinds.items()}
+            or {mine[n] for n in self._hub_bound} != {theirs[n] for n in other._hub_bound}
+            or {key: mine[id(node)] for key, node in self._node_of.items()}
+            != {key: theirs[id(node)] for key, node in other._node_of.items()}
+            or self._spans.keys() != other._spans.keys()
+            or self._completions.keys() != other._completions.keys()
+        ):
+            return False
+        for key, (statement, span) in self._spans.items():
+            found, other_span = other._spans[key]
+            if found is not statement or other_span != span:
+                return False
+        for key, (statement, ends) in self._completions.items():
+            found, other_ends = other._completions[key]
+            if found is not statement or [mine[id(n)] for n in ends] != [theirs[id(n)] for n in other_ends]:
+                return False
+        return True
 
     def node_of(self, element: Node) -> CfgNode | None:
         """
@@ -721,6 +777,19 @@ class ControlFlowGraph:
             self._condensations[reading] = found
         return found
 
+    def derived(self, key: Hashable, derive: Callable[[], _T]) -> _T:
+        """
+        What *derive* computes from this graph alone, computed on first use and kept with the graph
+        under *key*, as its condensations are: what is computed from a graph alone does not change
+        while the graph does not, and it goes with the graph wherever a model keeps it across edits.
+        A layer above names what it keeps by a *key* of its own.
+        """
+        kept = self._derived
+        if key in kept:
+            return kept[key]
+        value = kept[key] = derive()
+        return value
+
 
 def reachable_forward_from_any(
     graph: ControlFlowGraph,
@@ -806,6 +875,38 @@ class ElementLocator:
             for node in graph.nodes:
                 if node.element is not None:
                     self._element_graph[id(node.element)] = graph
+
+    def updated(
+        self,
+        dropped: Iterable[ControlFlowGraph],
+        added: Iterable[ControlFlowGraph],
+    ) -> ElementLocator:
+        """
+        The locator of a graph set that differs from this one's by the graphs *dropped* and *added*.
+        It is made from a copy of this one, which stays as it is for a reader that still holds it,
+        and costs the dropped and added graphs rather than all of them.
+        """
+        located = dict(self._element_graph)
+        for graph in dropped:
+            for node in graph.nodes:
+                if (element := node.element) is not None and located.get(id(element)) is graph:
+                    del located[id(element)]
+        for graph in added:
+            for node in graph.nodes:
+                if node.element is not None:
+                    located[id(node.element)] = graph
+        locator = ElementLocator({}, self._apart)
+        locator._element_graph = located
+        return locator
+
+    def same_as(self, other: ElementLocator) -> bool:
+        """
+        Whether *other* places every element in a graph of the same owner as this one does.
+        """
+        theirs = other._element_graph
+        return theirs.keys() == self._element_graph.keys() and all(
+            graph.owner is theirs[key].owner for key, graph in self._element_graph.items()
+        )
 
     def node_of(self, element: Node) -> CfgNode | None:
         """
@@ -918,6 +1019,10 @@ def _draw(source: CfgNode, target: CfgNode, kind: CfgEdge) -> None:
     constructor and costs an order of magnitude more than the dict write around it, and every edge
     of a script wrapped in resuming traps passes here.
     """
+    successors = source.successors
+    predecessors = target.predecessors
+    if not isinstance(successors, list) or not isinstance(predecessors, list):
+        raise RuntimeError('an edge was drawn into a graph after its build')
     kinds = source.graph._edge_kinds
     if kinds or kind is not CfgEdge.NORMAL:
         key = (id(source), id(target))
@@ -927,8 +1032,8 @@ def _draw(source: CfgNode, target: CfgNode, kind: CfgEdge) -> None:
                 kinds[key] = CfgEdge.NORMAL | kind if _joined(source, target) else kind
         elif carried.value & kind.value != kind.value:
             kinds[key] = carried | kind
-    source.successors.append(target)
-    target.predecessors.append(source)
+    successors.append(target)
+    predecessors.append(source)
 
 
 def _joined(source: CfgNode, target: CfgNode) -> bool:
@@ -1045,11 +1150,21 @@ class CfgBuilder:
         return node
 
     def build(self) -> ControlFlowGraph:
+        """
+        The graph of the owner: drawn by `draw`, then frozen (`ControlFlowGraph.freeze`).
+        """
+        self.draw()
+        self.cfg.freeze()
+        return self.cfg
+
+    def draw(self) -> None:
+        """
+        Draw the body of the owner, from the entry to the exit, block by block.
+        """
         frontier = [self.cfg.entry]
         for statements in self.body_blocks(self.cfg.owner):
             frontier = self.block(statements, frontier)
         self.link(frontier, self.cfg.exit)
-        return self.cfg
 
     def body_blocks(self, owner: Node) -> Sequence[Sequence[Node]]:
         """
@@ -1784,9 +1899,22 @@ class ControlFlowModel:
     otherwise each rebuild the whole set. *apart* is the `ElementLocator` argument of that name.
     """
 
-    def __init__(self, graphs: dict[int, ControlFlowGraph], apart: Callable[[Node, Node], bool]):
+    def __init__(
+        self,
+        graphs: dict[int, ControlFlowGraph],
+        apart: Callable[[Node, Node], bool],
+        locator: ElementLocator | None = None,
+    ):
         self.graphs = graphs
-        self._locator = ElementLocator(graphs, apart)
+        self._locator = ElementLocator(graphs, apart) if locator is None else locator
+
+    @property
+    def locator(self) -> ElementLocator:
+        """
+        The `ElementLocator` over the graphs, which a model made from this one by an update derives
+        its own from (`ElementLocator.updated`).
+        """
+        return self._locator
 
     def graph_of(self, owner: Node) -> ControlFlowGraph | None:
         """
