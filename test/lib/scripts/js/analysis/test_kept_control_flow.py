@@ -136,11 +136,14 @@ class TestKeptControlFlow(TestBase):
     def test_an_edit_inside_one_function_keeps_the_graph_of_every_other_one(self):
         ast = _parse('function f() { a(); } function g() { b(); } c();')
         before = _control_flow(ast)
+        f = before.graph_of(_function(ast, 'f'))
+        script = before.graph_of(ast)
+        g = before.graph_of(_function(ast, 'g'))
         _rename_call(ast, 'b', 'z')
         after = _control_flow(ast)
-        self.assertIs(after.graph_of(_function(ast, 'f')), before.graph_of(_function(ast, 'f')))
-        self.assertIs(after.graph_of(ast), before.graph_of(ast))
-        self.assertIsNot(after.graph_of(_function(ast, 'g')), before.graph_of(_function(ast, 'g')))
+        self.assertIs(after.graph_of(_function(ast, 'f')), f)
+        self.assertIs(after.graph_of(ast), script)
+        self.assertIsNot(after.graph_of(_function(ast, 'g')), g)
 
     def test_a_removed_function_loses_its_graph_and_its_statements_their_place(self):
         ast = _parse('function f() { a(); } function g() { b(); }')
@@ -195,13 +198,12 @@ class TestKeptControlFlow(TestBase):
         before = _control_flow(ast)
         statement = _call_named(ast, 'a').parent
         assert statement is not None
+        self.assertIsNotNone(before.node_of(statement))
         alive = weakref.ref(statement)
         _remove_from_parent(statement)
         del statement
         gc.collect()
-        statement = alive()
-        assert statement is not None
-        self.assertIsNotNone(before.node_of(statement))
+        self.assertIsNotNone(alive())
 
 
 class TestMovedCode(TestBase):

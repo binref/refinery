@@ -26,6 +26,7 @@ class HeldModelRead(AssertionError):
 _STAMP = '_guard_described'
 _OWNER = '_guard_model'
 _EXEMPT = [0]
+_INSTALLED = [False]
 
 
 def _served_types() -> tuple[type, ...]:
@@ -89,8 +90,12 @@ def guarding() -> Generator[None, None, None]:
 
 def install() -> typing.Callable[[], None]:
     """
-    Check every read of what a JavaScript cache serves from now on, and return what undoes it.
+    Check every read of what a JavaScript cache serves from now on, and return what undoes it. Where
+    the reads are checked already, nothing changes and nothing is undone.
     """
+    if _INSTALLED[0]:
+        return lambda: None
+    _INSTALLED[0] = True
     served = ModelCacheBase._served
     kept_value = ModelCacheBase._kept_value
     reads = {kind: kind.__dict__.get('__getattribute__') for kind in _served_types()}
@@ -122,6 +127,7 @@ def install() -> typing.Callable[[], None]:
         setattr(kind, '__getattribute__', guarded(kind))
 
     def restore() -> None:
+        _INSTALLED[0] = False
         ModelCacheBase._served = served
         ModelCacheBase._kept_value = kept_value
         for kind, read in reads.items():

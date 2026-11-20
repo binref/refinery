@@ -536,6 +536,7 @@ class TestSimplificationDoesNotRebuildPerFold(TestBase):
     def test_gated_folds_build_each_model_once(self):
         self.assertEqual((1, 1), self._builds(self._gated(40))[:2])
 
+    @a_property_of_the_pin_itself
     def test_ungated_folds_do_not_multiply_model_builds(self):
         self.assertEqual(self._builds(self._concat(10))[:2], self._builds(self._concat(80))[:2])
 

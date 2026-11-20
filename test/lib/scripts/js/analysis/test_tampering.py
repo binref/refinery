@@ -729,7 +729,7 @@ class TestSingularValueAt(TestBase):
                 and isinstance(n.callee, JsIdentifier) and n.callee.name == 'eval'
             ).parent)
             self.assertIsNone(cache.tampering.singular_value_at(binding, read))
-        self.assertEqual(cache.tampering.singular_value_at(binding, read).value, 1)
+        self.assertEqual(cache.tampering.singular_value_at(cache.model.resolve(read), read).value, 1)
 
 
 class TestThePositionedAliasHop(TestBase):
