@@ -92,20 +92,22 @@ class _Substitution(NamedTuple):
 
 class _DeclaratorRemoval(NamedTuple):
     declarator: JsVariableDeclarator
-    binding: Binding
+    name: str
 
 
 class _ScopePlan(NamedTuple):
     """
-    The edits one scope decided in a round, with the *model* they were decided against, which is
-    the one that tells the bindings of the identifiers the round leaves standing apart when the plan
-    counts the references a removal waits on.
+    The edits one scope decided in a round. *reached* maps every identifier standing in the scope
+    when the round decided, and spelling the name of a proposed removal, to the index of the removal
+    whose binding it reaches on the round's model, or to `None` where it reaches another binding:
+    the answer the round's model gives about the identifiers the round leaves standing, taken as
+    nodes before the edits.
     """
     scope: Node
     substitutions: list[_Substitution]
     declarator_removals: list[_DeclaratorRemoval]
     decl_ids: set[int]
-    model: SemanticModel
+    reached: dict[JsIdentifier, int | None]
 
 
 class _Candidates(NamedTuple):
@@ -219,33 +221,51 @@ def _counts_as_a_reference(node: JsIdentifier) -> bool:
     return True
 
 
-def _still_referenced(
+def _reached_by_standing_identifiers(
     scope: Node,
-    bindings: set[Binding],
+    removals: list[_DeclaratorRemoval],
+    bindings: list[Binding],
     decl_ids: set[int],
     model: SemanticModel,
-) -> set[Binding]:
+) -> dict[JsIdentifier, int | None]:
     """
-    The *bindings* that an identifier anywhere in the subtree of *scope* still references, nested
-    functions included, excluding declaration sites in *decl_ids*. The count is taken on a tree the
-    round's substitutions edited, against the *model* the round decided on: an identifier it knows
-    counts for the binding it reaches (`_binding_reached`), and one it does not, which a
-    substitution wrote, counts for every binding of its name, since no model of the round can say
-    which one it reaches.
+    Every identifier in the subtree of *scope* spelling the name of one of *removals*, outside the
+    declaration sites in *decl_ids*, mapped to the index of the removal whose binding of *bindings*
+    it reaches on *model* (`_binding_reached`), or to `None` where it reaches none of them.
     """
-    by_name: dict[str, list[Binding]] = {}
-    for binding in bindings:
-        by_name.setdefault(binding.name, []).append(binding)
-    referenced: set[Binding] = set()
+    names = {removal.name for removal in removals}
+    index = {binding: position for position, binding in enumerate(bindings)}
+    reached: dict[JsIdentifier, int | None] = {}
     for node in scope.walk():
-        if not isinstance(node, JsIdentifier) or id(node) in decl_ids:
+        if not isinstance(node, JsIdentifier) or id(node) in decl_ids or node.name not in names:
+            continue
+        binding = _binding_reached(model, node)
+        reached[node] = None if binding is None else index.get(binding)
+    return reached
+
+
+def _still_referenced(plan: _ScopePlan) -> set[int]:
+    """
+    The indices of the removals of *plan* whose binding an identifier anywhere in the subtree of
+    its scope still references, nested functions included, excluding declaration sites. The count
+    is taken on a tree the round's substitutions edited: an identifier that stood when the round
+    decided counts for the binding it reached then, and one that did not, which a substitution
+    wrote, counts for every removal of its name, since no model of the round can say which binding
+    it reaches.
+    """
+    by_name: dict[str, list[int]] = {}
+    for position, removal in enumerate(plan.declarator_removals):
+        by_name.setdefault(removal.name, []).append(position)
+    referenced: set[int] = set()
+    for node in plan.scope.walk():
+        if not isinstance(node, JsIdentifier) or id(node) in plan.decl_ids:
             continue
         if (named := by_name.get(node.name)) is None or not _counts_as_a_reference(node):
             continue
-        if not model.knows(node):
+        if node not in plan.reached:
             referenced.update(named)
-        elif (reached := _binding_reached(model, node)) in bindings:
-            referenced.add(reached)
+        elif (position := plan.reached[node]) is not None:
+            referenced.add(position)
     return referenced
 
 
@@ -491,12 +511,16 @@ class JsConstantInlining(BatchedScopeTransformer[_ScopePlan]):
             substitutions = self._decide_expressions(scope, candidates, mutated, decl_ids, cache)
         if not substitutions:
             return
+        removals, bindings = self._decide_dead_declarators(candidates, substitutions, cache)
+        reached = {}
+        if removals:
+            reached = _reached_by_standing_identifiers(scope, removals, bindings, decl_ids, cache.model)
         self._submit(_ScopePlan(
             scope,
             [sub._replace(value=_clone_node(sub.value)) for sub in substitutions],
-            self._decide_dead_declarators(candidates, substitutions, cache),
+            removals,
             decl_ids,
-            cache.model,
+            reached,
         ))
 
     def _collect_candidates(self, scope: Node, effects: EffectModel) -> _Candidates:
@@ -1028,7 +1052,7 @@ class JsConstantInlining(BatchedScopeTransformer[_ScopePlan]):
         candidates: dict[Binding, _CandidateEntry],
         substitutions: list[_Substitution],
         cache: ModelCache,
-    ) -> list[_DeclaratorRemoval]:
+    ) -> tuple[list[_DeclaratorRemoval], list[Binding]]:
         """
         Decide which declarators of the round-inlined bindings are up for removal. No reference
         count is read here — one taken before the round's plans apply cannot see the reads another
@@ -1052,6 +1076,7 @@ class JsConstantInlining(BatchedScopeTransformer[_ScopePlan]):
         """
         model = cache.model
         removals: list[_DeclaratorRemoval] = []
+        bindings: list[Binding] = []
         for binding in dict.fromkeys(sub.binding for sub in substitutions):
             entry = candidates.get(binding)
             if entry is None or entry.declarator.init is None:
@@ -1062,8 +1087,9 @@ class JsConstantInlining(BatchedScopeTransformer[_ScopePlan]):
                 or bool(binding.dynamic_refs)
             ):
                 continue
-            removals.append(_DeclaratorRemoval(entry.declarator, binding))
-        return removals
+            removals.append(_DeclaratorRemoval(entry.declarator, binding.name))
+            bindings.append(binding)
+        return removals, bindings
 
     def _apply_plan(self, plan: _ScopePlan) -> None:
         for sub in plan.substitutions:
@@ -1078,14 +1104,9 @@ class JsConstantInlining(BatchedScopeTransformer[_ScopePlan]):
             self.mark_changed()
             self._edits_applied += 1
         if plan.declarator_removals:
-            referenced = _still_referenced(
-                plan.scope,
-                {removal.binding for removal in plan.declarator_removals},
-                plan.decl_ids,
-                plan.model,
-            )
-            for removal in plan.declarator_removals:
-                if removal.binding in referenced:
+            referenced = _still_referenced(plan)
+            for position, removal in enumerate(plan.declarator_removals):
+                if position in referenced:
                     continue
                 if not is_attached(removal.declarator):
                     continue

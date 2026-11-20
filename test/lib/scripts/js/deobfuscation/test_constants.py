@@ -4,6 +4,7 @@ import inspect
 
 from test import TestBase, a_property_of_the_batch_itself, backlog, lines_executed, opportunity, todo
 from test.lib.scripts import a_program
+from test.lib.scripts.guard import guarding
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
     Program,
@@ -781,6 +782,10 @@ class TestConstantInlining(TestJsDeobfuscator):
 
     def test_single_use_expression_inlined(self):
         self.assertEqual('return a + b;', self._inline('var x = a + b; return x;'))
+
+    def test_a_single_use_expression_is_inlined_and_its_declaration_removed_reading_each_model_for_its_own_tree(self):
+        with guarding():
+            self.assertEqual('return a + b;', self._inline('var x = a + b; return x;'))
 
     def test_multi_use_expression_not_inlined(self):
         self.assertEqual(
