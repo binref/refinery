@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from test import TestBase
 
-from refinery.lib.scripts import Block, Node
+from refinery.lib.scripts import Block, Node, set_body, set_child_list
 from refinery.lib.scripts.ps1.ast import (
     binding_fails,
     binding_key,
@@ -168,23 +168,39 @@ class TestPs1StandaloneCommandStatement(TestBase):
         self.assertIs(standalone_command_statement(cmd), inner.body[0])
 
     @classmethod
-    def _one_stage(cls, redirections: list) -> tuple[Ps1ExpressionStatement, Ps1CommandInvocation]:
+    def _one_stage(cls, source: str) -> tuple[Ps1ExpressionStatement, Ps1CommandInvocation]:
         """
-        A command wrapped in a pipeline of one stage carrying *redirections*. No parser builds this
+        The command of *source* wrapped in a pipeline of one stage that carries the command's
+        redirections, standing in place of the only statement of the script. No parser builds this
         shape — a stage holding a command never takes a redirection of its own, and a pipeline of
-        one is never assembled — so it reaches the accessor only from a transform that built it.
+        one is never assembled — so it is built the way a transform builds it, through the edit
+        functions.
         """
-        cmd = cls._parse('target')[1]
+        script, cmd = cls._parse(source)
+        redirections = list(cmd.redirections)
+        set_child_list(cmd, 'redirections', [])
         element = Ps1PipelineElement(expression=cmd, redirections=redirections)
-        return Ps1ExpressionStatement(expression=Ps1Pipeline(elements=[element])), cmd
+        statement = Ps1ExpressionStatement(expression=Ps1Pipeline(elements=[element]))
+        set_body(script, [statement])
+        return statement, cmd
 
     def test_a_pipeline_of_one_stage_is_climbed_through_to_the_statement_around_it(self):
-        statement, cmd = self._one_stage([])
+        statement, cmd = self._one_stage('target')
         self.assertIs(standalone_command_statement(cmd), statement)
 
     def test_a_stage_that_redirects_is_not_climbed_through(self):
-        written = self._parse('target > C:\\o.txt')[1]
-        self.assertIsNone(standalone_command_statement(self._one_stage(written.redirections)[1]))
+        self.assertIsNone(standalone_command_statement(self._one_stage('target > C:\\o.txt')[1]))
+
+
+class TestPs1CodeANewNodeIsBuiltAround(TestBase):
+
+    def test_a_command_wrapped_in_a_stage_a_pipeline_and_a_statement_belongs_to_the_stage_once_installed(self):
+        script = Ps1Parser('target').parse()
+        cmd = next(node for node in script.walk() if isinstance(node, Ps1CommandInvocation))
+        element = Ps1PipelineElement(expression=cmd)
+        statement = Ps1ExpressionStatement(expression=Ps1Pipeline(elements=[element]))
+        set_body(script, [statement])
+        self.assertIs(cmd.parent, element)
 
 
 class TestPs1ReferenceCast(TestBase):

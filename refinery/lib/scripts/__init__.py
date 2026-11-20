@@ -39,11 +39,12 @@ _STASHES = frozenset(('_stringarray_cache',))
 
 #: Names that may appear in a node's instance `__dict__` although no dataclass field declares them:
 #: the `Node.children` memo, the two edit marks `tree_version` and `edited_since` read, the
-#: `kept_results` of a root, and the `_STASHES`. Whatever else joins them must hold no list:
+#: `kept_results` of a root, the flag of a node waiting to take code a program holds
+#: (`Node.__post_init__`), and the `_STASHES`. Whatever else joins them must hold no list:
 #: `_replace_in_parent`, `_remove_from_parent`, `owning_list` and `owning_field` read every
 #: list-valued attribute of a parent as a child container, and would mistake a list-valued extra
 #: for one.
-_INSTANCE_EXTRAS = frozenset(('_child_cache', '_edited_here', '_edited_below', '_kept_results')) | _STASHES
+_INSTANCE_EXTRAS = frozenset(('_child_cache', '_edited_here', '_edited_below', '_kept_results', '_unadopted')) | _STASHES
 
 _VARS_SKIP = _SKIP_FIELDS | _INSTANCE_EXTRAS
 
@@ -260,6 +261,9 @@ class Node:
       value. The two must carry the same value fields, since `canonical` then compares them
       field by field. Where an identification instead needs to look at the instance, because it
       holds only for some values, override `canonical_form` instead.
+    - `program` marks the root of a whole program, the node a parser returns for a file. A node
+      built around code a program holds does not take that code until it is installed in a tree
+      (`Node.__post_init__`), so building a node a caller then discards changes no program.
 
     Three further facts are per-instance rather than per-class and so are methods: `has_spelling`
     reports whether this node can be printed at all, `is_recovered` reports whether the parser had
@@ -275,6 +279,7 @@ class Node:
 
     spelling_fields: typing.ClassVar[frozenset[str]] = frozenset()
     unparsed: typing.ClassVar[bool] = False
+    is_program: typing.ClassVar[bool] = False
     canonical_type: typing.ClassVar[str] = 'Node'
     _child_cache: typing.ClassVar[tuple[int, tuple[Node, ...]] | None] = None
 
@@ -284,6 +289,7 @@ class Node:
         spelling: str | typing.Iterable[str] = (),
         unparsed: bool = False,
         identity: type[Node] | None = None,
+        program: bool = False,
         **kwargs,
     ):
         super().__init_subclass__(**kwargs)
@@ -296,12 +302,28 @@ class Node:
         cls.canonical_type = cls.__name__ if identity is None else identity.canonical_type
         if unparsed:
             cls.unparsed = True
+        if program:
+            cls.is_program = True
 
     def __post_init__(self):
+        """
+        Adopt the children the node was built with. A child a program holds stays where it is, and
+        the node waits to take it until it is installed in a tree (`_settle_adoptions`); so does a
+        node built around such a node, which then waits as well.
+        """
         self._edited_here = 0
         self._edited_below = 0
+        self._unadopted = False
         for c in _compute_children(self):
+            holder = c.parent
+            if holder is self:
+                continue
+            if holder is not None and _held_by_a_program(holder):
+                self._unadopted = True
+                continue
             self._adopt(c)
+            if c._unadopted:
+                self._unadopted = True
 
     def has_spelling(self) -> bool:
         """
@@ -445,7 +467,7 @@ class Block(Node):
 
 
 @dataclass(repr=False, eq=False)
-class Script(Node):
+class Script(Node, program=True):
     """
     Top-level node representing an entire script.
     """
@@ -867,6 +889,7 @@ def _replace_in_parent(old: Node, new: Node) -> bool:
                 journal._adoption(new, parent)
                 journal._field(parent, attr_name)
             new.parent = parent
+            _settle_adoptions(parent, new)
             setattr(parent, attr_name, new)
             _mark_edited(parent)
             return True
@@ -877,6 +900,7 @@ def _replace_in_parent(old: Node, new: Node) -> bool:
                         journal._adoption(new, parent)
                         journal._slot(parent, value, i)
                     new.parent = parent
+                    _settle_adoptions(parent, new)
                     value[i] = new
                     _mark_edited(parent)
                     return True
@@ -888,6 +912,7 @@ def _replace_in_parent(old: Node, new: Node) -> bool:
                                 journal._adoption(new, parent)
                                 journal._slot(parent, value, i)
                             new.parent = parent
+                            _settle_adoptions(parent, new)
                             lst[j] = new
                             value[i] = tuple(lst)
                             _mark_edited(parent)
@@ -922,12 +947,11 @@ def reattach(node: Node) -> None:
     """
     Restore every parent pointer inside the subtree at `node` to name its actual holder.
 
-    Building a replacement node adopts the children handed to it — `Node.__post_init__` does this,
-    and it is what keeps a freshly built subtree consistent — so a replacement built over parts of a
-    statement that is then *not* installed leaves those parts still in the tree with their parent
-    pointers aimed at a node that is not. Anything reading upward from inside such a subtree, and
-    that includes every guard that asks what encloses a statement, then walks out of the tree. A
-    pass that may abandon a replacement it has already built calls this on what it kept.
+    Building a node adopts the children handed to it that no program holds (`Node.__post_init__`),
+    so a node built over parts of a tree that is no program, and then *not* installed, leaves those
+    parts in their tree with their parent pointers aimed at a node that does not hold them.
+    Anything reading upward from inside such a subtree then walks out of the tree. A program is
+    never left this way: a node built around code it holds takes that code only once installed.
 
     An edit made under such a part while it pointed at the abandoned node marked that node and not
     the tree, so a part given back to its holder carries its marks up to the topmost ancestor:
@@ -1021,12 +1045,14 @@ def set_child_list(parent: Node, attr: str, items: list) -> None:
             if journal is not None:
                 journal._adoption(item, parent)
             item.parent = parent
+            _settle_adoptions(parent, item)
         elif isinstance(item, tuple):
             for elem in item:
                 if isinstance(elem, Node):
                     if journal is not None:
                         journal._adoption(elem, parent)
                     elem.parent = parent
+                    _settle_adoptions(parent, elem)
     existing = getattr(parent, attr, None)
     if isinstance(existing, list):
         if journal is not None:
@@ -1061,8 +1087,49 @@ def set_child(parent: Node, attr: str, child: Node | None) -> None:
         journal._field(parent, attr)
     if child is not None:
         child.parent = parent
+        _settle_adoptions(parent, child)
     setattr(parent, attr, child)
     _mark_edited(parent)
+
+
+def _held_by_a_program(node: Node) -> bool:
+    """
+    Whether the tree *node* stands in is a program (`Node.is_program`).
+    """
+    while (parent := node.parent) is not None:
+        node = parent
+    return node.is_program
+
+
+def _settle_adoptions(holder: Node, node: Node) -> None:
+    """
+    Let *node*, just installed under *holder*, take the code a program holds that it was built
+    around (`Node.__post_init__`), and so every node below it that waits as well. Under a holder no
+    program holds, *node* goes on waiting, and the holder and every node above it wait with it, so
+    the code moves when that tree is installed in a program.
+    """
+    if not node._unadopted:
+        return
+    if not _held_by_a_program(holder):
+        cursor: Node | None = holder
+        while cursor is not None and not cursor._unadopted:
+            cursor._unadopted = True
+            cursor = cursor.parent
+        return
+    journal = _journal
+    pending = [node]
+    while pending:
+        waiting = pending.pop()
+        if not waiting._unadopted:
+            continue
+        waiting._unadopted = False
+        for child in _compute_children(waiting):
+            if child.parent is not waiting:
+                if journal is not None:
+                    journal._adoption(child, waiting)
+                child.parent = waiting
+            if child._unadopted:
+                pending.append(child)
 
 
 def set_value(parent: Node, attr: str, value: object) -> None:
@@ -1346,6 +1413,7 @@ def _clone_node(node: _N) -> _N:
     clone._child_cache = None
     clone._edited_here = 0
     clone._edited_below = 0
+    clone._unadopted = False
     vars(clone).pop('_kept_results', None)
     for field_name, kind in _classify_fields(type(node)):
         if kind == Kind.ChildNode:

@@ -663,7 +663,7 @@ class JsExportAllDeclaration(Statement):
 
 
 @dataclass(repr=False, eq=False)
-class JsScript(Statement, spelling=('module', 'recovered', 'html_comment')):
+class JsScript(Statement, spelling=('module', 'recovered', 'html_comment'), program=True):
     body: list[Statement] = field(default_factory=list)
     #: Whether the source is module code, which the host decides (§16.1) and the syntax only reports:
     #: an `import` or `export` declaration, or `import.meta`, can appear in nothing else. It is a

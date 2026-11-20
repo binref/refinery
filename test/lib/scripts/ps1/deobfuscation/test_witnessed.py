@@ -72,7 +72,6 @@ def _witness(witness: type) -> str:
 _ARRAY_EFFECT = _witness(
     test_folding.TestPs1AnArrayACallWritesThroughIsComputedWhereverItsEffectIsDetermined)
 _CALL_GRAPH = _witness(test_callgraph.TestPs1CallGraphReadability)
-_DEAD_CODE = _witness(test_deadcode.TestPs1DeadCodeElimination)
 _DEAD_CODE_EXTRA = _witness(test_deadcode.TestPs1DeadCodeExtra)
 _DEAD_CODE_TREE = _witness(test_deadcode.TestPs1DeadCodeLeavesTheTreeConsistent)
 _DIRECT_GUARD = _witness(
@@ -126,7 +125,6 @@ _SITE_POSITION = _witness(
     test_worldflow.TestPs1AReadInsideABlockTheStatementRunsHasTheStatementsPosition)
 _SWALLOWING_TRAP = _witness(
     test_fault_escalation.TestPs1ATrapThatTakesTheErrorAndSwallowsLeavesTheRaiseRemovable)
-_TREE = _witness(test_unused.TestPs1RemovalLeavesTheTreeConsistent)
 _TRUST_BY_POSITION = _witness(
     test_unused.TestPs1CommandNameTrustIsReadWhereTheBarewordStands)
 _UNREACHED_TRAP = _witness(
@@ -149,33 +147,16 @@ def _plans_accepted_before_the_vetoes(plans: removal.Ps1RemovalPlans) -> list:
     return accepted
 
 
-def _propose_repairing_only_a_replacement(
-    self: removal.Ps1RemovalPlan,
-    statement,
-    replacement=None,
-) -> None:
-    self._proposals[id(statement)] = proposal = removal._Proposal(
-        statement, list(replacement or ()))
-    if proposal.replacement:
-        removal.reattach(statement)
-
-
 def _commit_interleaving_verdicts_and_edits(self: removal.Ps1RemovalPlans) -> bool:
     decision = self._decide()
-    landed = []
     moved = False
     for plan in self._plans.values():
         if id(plan) in decision.held_back:
             continue
-        was_moved, installed = plan._apply(plan._allowed())
-        moved = moved or was_moved
-        landed.extend(installed)
+        moved = plan._apply(plan._allowed()) or moved
     for proposal, replacement in decision.rewrites:
-        if not removal._replace_in_parent(proposal.statement, replacement):
-            continue
-        landed.append(replacement)
-        moved = True
-    removal._restore(landed)
+        if removal._replace_in_parent(proposal.statement, replacement):
+            moved = True
     return moved
 
 
@@ -186,14 +167,6 @@ def _withdraw_rediscovering_the_owning_list(self: removal.Ps1RemovalPlans, state
     owner = owning_list(statement)
     if owner is not None:
         self._plan_for(*owner).withdraw(statement)
-
-
-def _apply_repairing_every_allowed_replacement(original: Callable) -> Callable:
-    def mutated(self, allowed):
-        moved, _ = original(self, allowed)
-        landed = [statement for proposal in allowed for statement in proposal.replacement]
-        return moved, landed if moved else []
-    return mutated
 
 
 def _dead_bindings_over_every_candidate(original: Callable) -> Callable:
@@ -375,25 +348,6 @@ class TestPs1RemovalGuardsAreWitnessed(TestBase):
             [_HANDLER],
             patch.object(removal, '_removes_a_handler', lambda statement: False),
             notices='test_a_trap_inside_a_protected_try_body_is_kept')
-
-    def test_regranting_what_a_replacement_adopted_is_witnessed(self):
-        self._assertWitnessed(
-            [_DEAD_CODE, _PLAN, _TREE],
-            patch.object(removal, '_restore', lambda landed: None),
-            notices='test_a_live_store_holding_a_dead_one')
-
-    def test_releasing_what_a_registration_adopted_is_witnessed(self):
-        self._assertWitnessed(
-            [_DEAD_CODE_TREE, _PLAN],
-            patch.object(removal.Ps1RemovalPlan, 'propose', _propose_repairing_only_a_replacement),
-            notices='test_a_replacement_the_caller_discarded_is_given_back_too')
-
-    def test_repairing_only_what_an_edit_landed_is_witnessed(self):
-        mutated = _apply_repairing_every_allowed_replacement(removal.Ps1RemovalPlan._apply)
-        self._assertWitnessed(
-            [_PLAN],
-            patch.object(removal.Ps1RemovalPlan, '_apply', mutated),
-            notices='test_the_edit_that_landed_decides_alone_what_is_repaired')
 
     def test_reaching_every_verdict_before_the_first_edit_is_witnessed(self):
         self._assertWitnessed(

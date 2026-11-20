@@ -8,7 +8,7 @@ import re
 
 from typing import Iterator, NamedTuple, TypeGuard
 
-from refinery.lib.scripts import Node, Transformer, canonical, reattach
+from refinery.lib.scripts import Node, Transformer, canonical
 from refinery.lib.scripts.ps1.analysis.cache import model_cache
 from refinery.lib.scripts.ps1.analysis.effects import is_fault_free, may_be_dropped
 from refinery.lib.scripts.ps1.analysis.environment import stores_the_environment_name
@@ -806,15 +806,10 @@ class Ps1ConstantFolding(Transformer):
         The world is the one this pass captured at entry (see the class docstring). This pass only
         folds, so a verdict taken before its own edits is the more open, and so the more
         conservative, of the two.
-
-        A refused selection has to release the elements it adopted: a multi-index read has already
-        built the array literal that carries the result, and building it adopted elements that are
-        still standing under `node`.
         """
         if selection is None:
             return None
         if not all(may_be_dropped(part, self._world) for part in selection.dropped):
-            reattach(node)
             return None
         return selection.carried
 

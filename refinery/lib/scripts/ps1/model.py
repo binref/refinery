@@ -613,5 +613,5 @@ class Ps1ErrorNode(Expression, unparsed=True):
 
 
 @dataclass(repr=False, eq=False)
-class Ps1Script(Ps1Code, Statement):
+class Ps1Script(Ps1Code, Statement, program=True):
     pass

@@ -14,7 +14,7 @@ class Au3ScopeKind(enum.Enum):
 
 
 @dataclass(repr=False, eq=False)
-class Au3Script(Node):
+class Au3Script(Node, program=True):
     body: list[Statement] = field(default_factory=list)
     #: Every diagnostic the parser recorded: the error nodes it recovered whole and the repairs it
     #: synthesized. No pass reads the list: its texts also live in the tree — an error node is its

@@ -145,12 +145,12 @@ class TestPs1RemovalPlan(TestPs1):
         self.assertIs(script.body[0], replacement)
         self.assertIs(adopted.parent, replacement.expression)
 
-    def test_a_replacement_the_caller_discarded_is_given_back_too(self):
+    def test_a_replacement_the_caller_discarded_takes_nothing_from_the_program(self):
         script = self._script("'a'")
         statement = script.body[0]
         adopted = statement.expression
-        discarded = Ps1ExpressionStatement(expression=Ps1ParenExpression(expression=adopted))
-        self.assertIs(adopted.parent, discarded.expression)
+        Ps1ExpressionStatement(expression=Ps1ParenExpression(expression=adopted))
+        self.assertIs(adopted.parent, statement)
         plan = Ps1RemovalPlan(script, **_models(script))
         plan.propose(statement, [])
         self.assertIs(adopted.parent, statement)
@@ -263,12 +263,12 @@ class TestPs1RemovalPlan(TestPs1):
         self.assertEqual(len(script.body), 1)
         self.assertIs(script.body[0], keep)
 
-    def test_an_abandoned_batch_puts_back_what_its_replacements_adopted(self):
+    def test_an_abandoned_batch_leaves_the_program_as_it_was(self):
         script = self._script("'a'")
         original = script.body[0]
         adopted = original.expression
         replacement = Ps1ExpressionStatement(expression=Ps1ParenExpression(expression=adopted))
-        self.assertIsNot(adopted.parent, original)
+        self.assertIs(adopted.parent, original)
         plan = Ps1RemovalPlan(script, **_models(script))
         plan.propose(original, [replacement])
         plan.abandon()

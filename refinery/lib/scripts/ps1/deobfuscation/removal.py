@@ -14,7 +14,6 @@ from refinery.lib.scripts import (
     _replace_in_parent,
     mutation_epoch,
     owning_field,
-    reattach,
 )
 from refinery.lib.scripts.ps1.analysis.cfg import list_may_carry_on
 from refinery.lib.scripts.ps1.analysis.effects import (
@@ -90,72 +89,28 @@ def raisers_a_splice_moves(statements: Sequence[Node], replacement: Sequence[Sta
     return []
 
 
-def _install(parent: Node, attr: str, edits: Sequence[_Proposal]) -> tuple[bool, list[Node]]:
+def _install(parent: Node, attr: str, edits: Sequence[_Proposal]) -> bool:
     """
-    Apply *edits* to the list `parent.<attr>` as one edit, reporting whether the list moved and
-    which nodes it now holds because of it, without repairing them: see `_restore` for why a batch
-    repairs once every edit of it has landed.
-
-    What landed is decided per splice rather than taken from *edits*, because the two are not the
-    same set. `BodyEdit` ignores a splice for a node its list does not hold — the class describes
-    an edit to one list and nothing else — so a replacement can be allowed and still never be
-    installed. Repairing that one would hand it the children it is still not holding, which is the
-    corruption `Ps1RemovalPlan.propose` undoes at registration, reintroduced by the repair.
-
-    The question a splice was honoured is asked of the statement it names and not of the resulting
-    list, and only the first is the same question: a replacement that already stands in the list is
-    carried over by an edit that ignored its splice, so reading the result back reports it installed
-    by an edit that installed nothing.
+    Apply *edits* to the list `parent.<attr>` as one edit, reporting whether the list moved. A
+    replacement takes the parts of the original it was built around as it is installed
+    (`refinery.lib.scripts.Node`), and one whose splice the list ignores takes nothing.
     """
     if not edits:
-        return False, []
-    held = {id(item) for item in getattr(parent, attr, None) or []}
+        return False
     edit = BodyEdit(parent, attr)
     for proposal in edits:
         edit.splice(proposal.statement, proposal.replacement)
-    if not edit.apply():
-        return False, []
-    return True, [
-        statement
-        for proposal in edits
-        if id(proposal.statement) in held
-        for statement in proposal.replacement
-    ]
+    return edit.apply()
 
 
 def land(parent: Node, attr: str, statement: Statement, replacement: Sequence[Statement]) -> bool:
     """
     Put *replacement* where *statement* stands in the list `parent.<attr>`, or remove it where
-    *replacement* is empty, and report whether the list moved; the parts of *statement* the
-    replacement does not take are put back in order where it does not land. The route every edit of
-    a statement list takes: a `Ps1RemovalPlan` lands its batch the same way, and
+    *replacement* is empty, and report whether the list moved. The route every edit of a statement
+    list takes: a `Ps1RemovalPlan` lands its batch the same way, and
     `refinery.lib.scripts.ps1.deobfuscation.substitution.substitute_statement` lands through this.
     """
-    reattach(statement)
-    moved, landed = _install(parent, attr, [_Proposal(statement, list(replacement))])
-    _restore(landed)
-    return moved
-
-
-def _restore(landed: list[Node]) -> None:
-    """
-    Put the parent pointers inside everything the batch has just left standing back in agreement
-    with the tree.
-
-    Building a replacement adopts the parts of the original it reuses, and `Ps1RemovalPlan.propose`
-    undoes that at once, so the batch decides against a tree whose pointers are true. Installing one
-    names its new holder and nothing below it, so what the build claimed has to be claimed again
-    here.
-
-    This runs **after** the whole batch is in place, never between two of its edits. `reattach`
-    walks a subtree, and until the last edit has landed a replacement's subtree can still contain a
-    statement another replacement is about to take: repairing then asserts a structure that is not
-    the final one, and which of the two claims survives is decided by the order the batch happened
-    to visit them in. Once nothing is left to install, every walk asserts the same structure, and
-    the order stops mattering.
-    """
-    for node in landed:
-        reattach(node)
+    return _install(parent, attr, [_Proposal(statement, list(replacement))])
 
 
 def _fits_a_field(proposal: _Proposal) -> Node | None:
@@ -361,19 +316,12 @@ class Ps1RemovalPlan:
         the value is still computed. A pass that could only delete could express neither.
 
         **A registered replacement holds no claim on the tree until `commit` grants it one.**
-        Building one adopts the parts of the original it reuses, so it leaves nodes naming a holder
-        that is not theirs; the statement is put back in order here, before this call returns, so
-        everything between a proposal and the verdict reads a tree whose pointers are true. The
-        repair is owed by every registration, not only one that carries a replacement — a pass
-        routinely builds a replacement and then decides against installing it — so a pass may build a
-        whole batch up front and withdraw or abandon it without owing anything.
+        Building one takes nothing from the tree it is built around until it is installed
+        (`refinery.lib.scripts.Node`), so a pass may build a whole batch up front and withdraw or
+        abandon it without owing anything.
         """
-        proposal = _Proposal(statement, list(replacement or ()))
-        try:
-            self._proposals[id(statement)] = proposal
-            self._verdict = None
-        finally:
-            reattach(statement)
+        self._proposals[id(statement)] = _Proposal(statement, list(replacement or ()))
+        self._verdict = None
 
     def propose_together(self, edits: Sequence[tuple[Statement, list[Statement] | None]]) -> bool:
         """
@@ -383,8 +331,6 @@ class Ps1RemovalPlan:
         another; reports whether the group was registered.
         """
         if any(id(statement) in self._proposals for statement, _ in edits):
-            for statement, _ in edits:
-                reattach(statement)
             return False
         for statement, replacement in edits:
             self.propose(statement, replacement)
@@ -395,9 +341,8 @@ class Ps1RemovalPlan:
         """
         Drop a registered proposal, leaving `statement` where it stands. A pass that shrinks its own
         batch after reading `Ps1RemovalPlans.accepted` uses this. Nothing needs putting back, because
-        `propose` never let the replacement take anything in the first place. A group filed with
-        `propose_together` that holds `statement` keeps every other member standing as well, as a
-        veto on it would.
+        a replacement takes nothing before it is installed. A group filed with `propose_together`
+        that holds `statement` keeps every other member standing as well, as a veto on it would.
         """
         self._proposals.pop(id(statement), None)
         self._verdict = None
@@ -523,16 +468,12 @@ class Ps1RemovalPlan:
         """
         Apply every proposal no veto blocks, as one edit, and report whether the tree moved.
         """
-        moved, landed = self._apply(self._allowed())
-        _restore(landed)
-        return moved
+        return self._apply(self._allowed())
 
-    def _apply(self, allowed: list[_Proposal]) -> tuple[bool, list[Node]]:
+    def _apply(self, allowed: list[_Proposal]) -> bool:
         """
-        Land one already-reached verdict through `_install`, reporting whether the tree moved and
-        which nodes the list now holds because of it. Split out for `Ps1RemovalPlans`, which has to
-        reach every verdict before it lands any of them, and land every edit before it repairs any
-        of them.
+        Land one already-reached verdict through `_install`, reporting whether the tree moved. Split
+        out for `Ps1RemovalPlans`, which has to reach every verdict before it lands any of them.
         """
         return _install(self.parent, self.attr, allowed)
 
@@ -660,21 +601,14 @@ class Ps1RemovalPlans:
         """
         Register an edit with the plan for the list holding `statement`, opening one if this is the
         first edit against that list, or as a direct-field rewrite when `statement` sits in no list.
-        Reports whether the statement can be edited at all.
-
-        A refusal releases the proposal rather than handing it back: the caller has already built
-        its replacement, and building one adopts parts of the statement, so a refusal the caller has
-        to remember to undo is a refusal that gets forgotten. See `Ps1RemovalPlan.propose` for why
-        no registered replacement holds a claim before `commit` either, and for why the release is
-        owed whatever the `replacement` argument turns out to hold.
+        Reports whether the statement can be edited at all. A refused replacement has taken nothing
+        from the tree, for the reason `Ps1RemovalPlan.propose` gives, so the caller owes nothing.
         """
         owner = self._lists.owning_list(statement)
         if owner is None:
             if owning_field(statement) is None:
-                reattach(statement)
                 return False
             self._rewrites[id(statement)] = _Proposal(statement, list(replacement or ()))
-            reattach(statement)
             return True
         parent, attr = owner
         self.propose_in(parent, statement, replacement, attr)
@@ -848,31 +782,19 @@ class Ps1RemovalPlans:
         """
         Commit every plan and report whether any of them moved the tree.
 
-        Every verdict is reached before the first edit lands, and every edit lands before the first
-        repair. A veto is a question about the tree —
+        Every verdict is reached before the first edit lands. A veto is a question about the tree —
         `refinery.lib.scripts.ps1.analysis.effects.deletion_is_observable` reads it through the
         control-flow graphs, which are built from the tree as it stands and are dropped the moment
         it moves — so a plan that emptied a `catch` body would change the answer for the `try`
         body's plan, and which plan that is would be decided by nothing better than the order the
         batch happened to open them in. That is also what makes `accepted` exact: what it
-        reported is what commits. `_restore` says why the repairs come last.
-
-        Nothing that did not land is repaired. A rewrite the field refused is a replacement that was
-        released when it was registered and has taken nothing since, so its original owes nothing
-        either — and asserting an uninstalled statement's structure here is the one walk that could
-        assert it over a node the tree holds somewhere else.
+        reported is what commits.
         """
         decision = self._decide()
-        landed: list[Node] = []
         moved = False
         for plan, allowed in decision.landing:
-            was_moved, installed = plan._apply(allowed)
-            moved = moved or was_moved
-            landed.extend(installed)
+            moved = plan._apply(allowed) or moved
         for proposal, replacement in decision.rewrites:
-            if not _replace_in_parent(proposal.statement, replacement):
-                continue
-            landed.append(replacement)
-            moved = True
-        _restore(landed)
+            if _replace_in_parent(proposal.statement, replacement):
+                moved = True
         return moved

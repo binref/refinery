@@ -18,7 +18,6 @@ from refinery.lib.scripts import (
     _remove_from_parent,
     _replace_in_parent,
     owning_list,
-    reattach,
     set_child_list,
 )
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
@@ -115,8 +114,7 @@ class JsAssignmentsAsFunctionArgs(ScriptLevelTransformer):
         reaches stays with it. Which list holds it is `refinery.lib.scripts.owning_list`'s answer,
         the same one `refinery.lib.scripts._remove_from_parent` would reach, so a statement position
         this pass can splice is exactly one a removal could take the statement from. A replacement
-        that finds no slot is the same answer: the sequence it built has adopted the arguments by
-        then, so the call takes them back before the refusal.
+        that finds no slot is the same answer.
         """
         if any(isinstance(arg, JsSpreadElement) for arg in call.arguments):
             return False
@@ -128,10 +126,7 @@ class JsAssignmentsAsFunctionArgs(ScriptLevelTransformer):
             statements = [JsExpressionStatement(expression=arg) for arg in call.arguments]
             set_child_list(block, attribute, [*body[:index], *statements, *body[index + 1:]])
             return True
-        if _replace_in_parent(call, self._sequence_lowering(call.arguments)):
-            return True
-        reattach(call)
-        return False
+        return _replace_in_parent(call, self._sequence_lowering(call.arguments))
 
     def _process_script(self, node: JsScript):
         wrappers = _admitted_wrappers(model_cache(self, node), node)

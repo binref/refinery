@@ -34,7 +34,6 @@ from refinery.lib.scripts import (
     Node,
     Statement,
     _replace_in_parent,
-    reattach,
     set_child,
     set_child_list,
 )
@@ -137,21 +136,6 @@ def carried_binding_failures(*parts: Part) -> list:
     ]
 
 
-def _release(part: Part) -> bool:
-    """
-    Put everything `part` holds back in order and report the refusal.
-
-    Building a replacement adopts the parts of the original it reuses, so a rejected one leaves
-    those parts standing in the tree while naming a holder that does not hold them, and everything
-    that reads upward from inside one then walks out of the tree.
-    `refinery.lib.scripts.ps1.deobfuscation.removal.Ps1RemovalPlan.propose` makes the same repair
-    for the same reason.
-    """
-    for node in _nodes(part):
-        reattach(node)
-    return False
-
-
 def substituted(
     old: Node,
     new: Node | None,
@@ -168,9 +152,6 @@ def substituted(
     early return. Asking here is the same rule the other entry points hold, answered one step
     earlier.
 
-    A refused replacement is released for the reason `_release` gives: building it adopted the parts
-    of `old` it reuses, and those parts are still standing in the tree.
-
     A replacement may not take a read of an `$env:` name the script stores with it under the
     preserving model, which is `takes_a_read_the_environment_owns`'s question asked over the whole
     of `old`: what replaces the node answers something computed off it, and a read inside it is one
@@ -184,7 +165,6 @@ def substituted(
         not may_substitute(old, new, moved)
         or takes_a_read_the_environment_owns(old, flow, options)
     ):
-        _release(old)
         return None
     return new
 
@@ -196,17 +176,9 @@ def substitute(old: Node, new: Node, moved: Part = ()) -> bool:
 
     `old` may sit in a direct field, in a child list, or in a tuple inside one, and the search is
     the same one a removal makes, so a pass that found its node by walking the tree does not have to
-    know which of the three it is looking at.
-
-    A slot that is not found is a refusal like any other, and it is released the same way: the
-    caller has built `new` over parts of `old` either way, and reporting the two the same while
-    repairing only one leaves the caller no way to tell which it got.
+    know which of the three it is looking at. A slot that is not found is a refusal like any other.
     """
-    if not may_substitute(old, new, moved):
-        return _release(old)
-    if not _replace_in_parent(old, new):
-        return _release(old)
-    return True
+    return may_substitute(old, new, moved) and _replace_in_parent(old, new)
 
 
 def substitute_field(parent: Node, attr: str, new: Node | None) -> bool:
@@ -220,7 +192,7 @@ def substitute_field(parent: Node, attr: str, new: Node | None) -> bool:
     """
     old = getattr(parent, attr, None)
     if not may_substitute(old, new):
-        return _release(old)
+        return False
     set_child(parent, attr, new)
     return True
 
@@ -236,7 +208,7 @@ def substitute_list(parent: Node, attr: str, items: list) -> bool:
     """
     old = list(getattr(parent, attr, None) or [])
     if not may_substitute(old, items):
-        return _release(old)
+        return False
     set_child_list(parent, attr, items)
     return True
 
@@ -271,7 +243,7 @@ def substitute_statement(
     if not replacement:
         raise ValueError('an empty replacement is a removal; open a Ps1RemovalPlan for it')
     if not may_substitute(statement, replacement, moved):
-        return _release(statement)
+        return False
     if rescopes_a_handler(replacement) or raisers_a_splice_moves(getattr(container, 'body', None) or (), replacement):
-        return _release(statement)
+        return False
     return land(container, 'body', statement, replacement)

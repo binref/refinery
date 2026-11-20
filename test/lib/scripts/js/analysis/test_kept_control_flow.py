@@ -263,7 +263,6 @@ class TestEditsUnderANodeTheTreeDoesNotHoldYet(TestBase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    @todo
     def test_an_edit_read_past_before_the_tree_holds_the_code_again_still_counts_once_it_does(self):
         def a_new_cache(cache: ModelCache, ast: JsScript) -> ModelCache:
             cache = ModelCache(ast)
@@ -297,7 +296,6 @@ class TestEditsUnderANodeTheTreeDoesNotHoldYet(TestBase):
                     finish(ast, holder, call)
                     self.assertTrue(control_flow_models_agree(cache.control_flow, build_control_flow_model(ast)))
 
-    @todo
     def test_an_edit_in_code_a_new_node_took_is_charged_to_the_function_the_tree_holds_it_in(self):
         ast = _parse('function f() { a(); } g();')
         cache = ModelCache(ast)

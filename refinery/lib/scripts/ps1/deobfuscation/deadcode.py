@@ -9,7 +9,6 @@ from refinery.lib.scripts import (
     Node,
     Statement,
     Transformer,
-    reattach,
 )
 from refinery.lib.scripts.analysis.dominance import DominatorModel
 from refinery.lib.scripts.ps1.analysis.blocks import binds_the_pipeline_variable, reads_one_of
@@ -638,7 +637,6 @@ class Ps1DeadCodeElimination(Transformer):
                     continue
                 replacement = pruned
             if _drops_a_type_definition(stmt, replacement):
-                reattach(stmt)
                 continue
             plans.propose_in(parent, stmt, replacement)
 

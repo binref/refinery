@@ -34,7 +34,7 @@ class PhpClassKind(enum.Enum):
 
 
 @dataclass(repr=False, eq=False)
-class PhpScript(Node):
+class PhpScript(Node, program=True):
     body: list[Statement] = field(default_factory=list)
     errors: list[PhpErrorNode] = field(default_factory=list)
 
