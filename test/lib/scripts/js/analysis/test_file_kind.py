@@ -180,7 +180,7 @@ class TestTheTopOfACommonJsFileBindsTheWrapper(TestBase):
         bindings = _model('', FileKind.commonjs).root_scope.bindings
         self.assertEqual(
             {
-                name: (binding.supplied_by_host, binding.declarations, binding.may_be_absent)
+                name: (binding.supplied_by_host, list(binding.declarations), binding.may_be_absent)
                 for name, binding in bindings.items()
             },
             {
@@ -261,7 +261,7 @@ class TestTheTopOfACommonJsFileBindsTheWrapper(TestBase):
         for name in ('exports', 'require', 'module', '__filename', '__dirname'):
             with self.subTest(name):
                 model = _model(F'{{ function {name}() {{}} }}', FileKind.commonjs)
-                self.assertEqual(model.root_scope.bindings[name].declarations, [])
+                self.assertEqual(list(model.root_scope.bindings[name].declarations), [])
 
     def test_a_block_function_at_the_top_named_arguments_is_copied_into_the_wrapper_arguments(self):
         model = _model('{ function arguments() {} }', FileKind.commonjs)
@@ -271,7 +271,7 @@ class TestTheTopOfACommonJsFileBindsTheWrapper(TestBase):
         block = model.binding_of(function.id)
         assert block is not None
         self.assertEqual(arguments.kind, BindingKind.ARGUMENTS)
-        self.assertEqual(arguments.declarations, [function.id])
+        self.assertEqual(list(arguments.declarations), [function.id])
         self.assertEqual([copy.var for copy in block.copies_made], [arguments])
 
     def test_a_lexical_declaration_of_arguments_at_the_top_binds_that_name_alone(self):

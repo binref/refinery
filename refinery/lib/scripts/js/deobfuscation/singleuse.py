@@ -99,7 +99,7 @@ class JsSingleUseFunctionInliner(ScriptLevelTransformer):
         if (
             binding is None
             or binding.exported
-            or binding.declarations != [declaration.id]
+            or binding.declarations != (declaration.id,)
             or binding.scope is not model.root_scope
         ):
             return False

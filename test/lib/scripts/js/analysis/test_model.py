@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import inspect
 
+from collections.abc import MutableMapping, MutableSequence, MutableSet
+
 from test import TestBase, backlog, opportunity
 from test.lib.scripts.js.analysis.write_positions import WRITE_POSITIONS
 
@@ -427,7 +429,7 @@ class TestSemanticModel(TestBase):
     def test_local_read_only_through_with_is_not_dead(self):
         ast, model = _model('function f(o){ var x = 1; with (o) { x; } }')
         binding = self._binding(ast, model, 'x')
-        self.assertEqual(binding.reads, [])
+        self.assertEqual(list(binding.reads), [])
         self.assertFalse(binding.is_dead)
 
     def test_simple_assignment_is_write_only(self):
@@ -734,11 +736,11 @@ class TestSemanticModel(TestBase):
 
     def test_shadowed_alias_member_read_attributes_nothing(self):
         ast, model = _model('var g = 1; function f(){ var globalThis = {}; return globalThis.g; }')
-        self.assertEqual(self._binding(ast, model, 'g').reads, [])
+        self.assertEqual(list(self._binding(ast, model, 'g').reads), [])
 
     def test_alias_member_read_inside_with_attributes_nothing(self):
         ast, model = _model('var g = 1; with (o) { sink(globalThis.g); }')
-        self.assertEqual(self._binding(ast, model, 'g').reads, [])
+        self.assertEqual(list(self._binding(ast, model, 'g').reads), [])
 
     def _role(self, source: str, name: str = 'a') -> ContainerRole:
         ast, model = _model(source)
@@ -2185,7 +2187,7 @@ class TestAFunctionDeclaredInABlockHasTwoNames(TestBase):
         block = self._block_binding(ast, model)
         var = model.resolve(self._names(ast)[-1])
         copy, = block.copies_made
-        self.assertEqual(var.copies_received, [copy])
+        self.assertEqual(list(var.copies_received), [copy])
         self.assertIs(copy.declaration, declaration)
         self.assertIs(copy.block, block)
         self.assertIs(copy.var, var)
@@ -2198,7 +2200,7 @@ class TestAFunctionDeclaredInABlockHasTwoNames(TestBase):
         }.items():
             with self.subTest(label):
                 ast, model = _model(source)
-                self.assertEqual(self._block_binding(ast, model).copies_made, [])
+                self.assertEqual(list(self._block_binding(ast, model).copies_made), [])
 
     def test_the_copy_reads_the_block_binding_where_something_observes_the_variable(self):
         for source, observed in {
@@ -2284,7 +2286,7 @@ class TestAFunctionDeclaredInABlockHasTwoNames(TestBase):
         names = model.function_names(declaration)
         assert names is not None
         self.assertEqual(names.bindings, (block, model.resolve(after)))
-        self.assertEqual(names.reads_of(block), [inside])
+        self.assertEqual(list(names.reads_of(block)), [inside])
         ast, model = _model('{ function f() {} f(); }')
         names = model.function_names(self._declaration(ast))
         assert names is not None
@@ -2333,8 +2335,8 @@ class TestAFunctionDeclaredInABlockHasTwoNames(TestBase):
                     assert isinstance(declaration.id, JsIdentifier)
                     binding = model.binding_of(declaration.id)
                     assert binding is not None
-                    self.assertEqual(binding.declarations, [declaration.id])
-                    self.assertEqual(binding.copies_made + binding.copies_received, [])
+                    self.assertEqual(list(binding.declarations), [declaration.id])
+                    self.assertEqual([*binding.copies_made, *binding.copies_received], [])
                     self.assertFalse(binding.may_be_absent)
 
 
@@ -2508,3 +2510,28 @@ class TestTheValueOfTheOneDeclarationABindingHas(TestBase):
             {source: _the_one_declaration_holds_a_value(source) for source in rows},
             rows,
         )
+
+
+class TestNoReaderCanChangeTheRecordsOfAModel(TestBase):
+
+    def test_no_container_a_scope_or_a_binding_holds_can_be_changed(self):
+        _, model = _model(inspect.cleandoc("""
+            var a = 1, o = globalThis;
+            function f(p) {
+                { function g() { return arguments[0]; } }
+                try { throw 0; } catch (e) { var e = 2; }
+                with (o) { a = p; }
+                return g(a) + o.q;
+            }
+            f(a);
+        """))
+        changeable = []
+        pending = [model.root_scope]
+        while pending:
+            scope = pending.pop()
+            pending.extend(scope.children)
+            for record in (scope, *scope.bindings.values()):
+                for name, value in vars(record).items():
+                    if isinstance(value, (MutableSequence, MutableMapping, MutableSet)):
+                        changeable.append(F'{type(record).__name__}.{name}')
+        self.assertEqual(sorted(set(changeable)), [])

@@ -673,7 +673,7 @@ class JsSelfCheckFolding(ScriptLevelTransformer):
         binding = model.resolve(name)
         if (
             binding is None
-            or binding.reads != [name]
+            or binding.reads != (name,)
             or binding.writes
             or binding.dynamic_refs
             or binding.exported

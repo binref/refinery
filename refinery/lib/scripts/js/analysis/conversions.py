@@ -725,7 +725,7 @@ class ConversionInstalls:
         return self._only_constructed(self._model.name_holding(owner))
 
     def _only_constructed(
-        self, binding: Binding | None, reads: list[ReferenceNode] | None = None,
+        self, binding: Binding | None, reads: Sequence[ReferenceNode] | None = None,
     ) -> bool:
         """
         Whether every read of the name *binding*, which holds a function, constructs with it, reads

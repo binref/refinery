@@ -174,7 +174,7 @@ def _function_store(statement: Statement, binding: Binding, cache: ModelCache) -
         or not isinstance(target := store.left, JsIdentifier)
         or not isinstance(function := store.right, JsFunctionExpression)
         or function.id is not None
-        or binding.writes != [target]
+        or binding.writes != (target,)
     ):
         return None
     return _Store(statement, read, function)

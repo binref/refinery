@@ -364,7 +364,7 @@ class JsNamespaceFlattening(BatchedScopeTransformer):
         binding = cache.model.binding_of(declarator.id)
         if (
             binding is None
-            or binding.declarations != [declarator.id]
+            or binding.declarations != (declarator.id,)
             or binding.has_indefinite_write
             or len(binding.writes) != 1
         ):

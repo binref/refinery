@@ -343,7 +343,7 @@ def _stored_function(binding: Binding, cache: ModelCache) -> _Held | None:
         or store.operator != '='
         or strip_parens(store.right) is not function
         or not isinstance(target := strip_parens(store.left), JsIdentifier)
-        or binding.writes != [target]
+        or binding.writes != (target,)
         or not isinstance(holder := store.parent, JsExpressionStatement)
     ):
         return None
@@ -393,7 +393,7 @@ def _moving_function(
     ):
         return None
     if (
-        binding.reads != [callee]
+        binding.reads != (callee,)
         or binding.dynamic_refs
         or binding.exported
         or model.reflection_can_reach(binding)
@@ -507,8 +507,8 @@ def _read(
     if (
         model.references(rest_binding) != [passed_rest]
         or model.references(object_binding) != [passed_object]
-        or rest_binding.declarations != [rest_name]
-        or object_binding.declarations != [object_name]
+        or rest_binding.declarations != (rest_name,)
+        or object_binding.declarations != (object_name,)
     ):
         return None
     held = _moving_function(model.resolve(callee), callee, wrapper, root, cache)
@@ -663,7 +663,7 @@ def _plan(
     if not _wrapper_scope_holds(wrapper, reading.wrapper_scope, model, reframed):
         return None
     parameter = model.binding_of(reading.parameter)
-    if parameter is None or parameter.declarations != [reading.parameter]:
+    if parameter is None or parameter.declarations != (reading.parameter,):
         return None
     if not _names_land(
         flat,

@@ -30,8 +30,9 @@ from __future__ import annotations
 
 import enum
 
-from dataclasses import dataclass, field
-from typing import Callable, Collection, Iterator, NamedTuple, Sequence
+from dataclasses import dataclass, field, replace
+from types import MappingProxyType
+from typing import Callable, Collection, Iterator, Mapping, NamedTuple, Sequence
 
 from refinery.lib.scripts import Node, Statement
 from refinery.lib.scripts.js.analysis.environment import (
@@ -294,11 +295,11 @@ class Binding:
     name: str
     kind: BindingKind
     scope: Scope
-    declarations: list[JsIdentifier] = field(default_factory=list)
-    reads: list[ReferenceNode] = field(default_factory=list)
-    writes: list[ReferenceNode] = field(default_factory=list)
-    dynamic_refs: list[JsIdentifier] = field(default_factory=list)
-    indefinite_writes: list[ReferenceNode] = field(default_factory=list)
+    declarations: tuple[JsIdentifier, ...] = ()
+    reads: tuple[ReferenceNode, ...] = ()
+    writes: tuple[ReferenceNode, ...] = ()
+    dynamic_refs: tuple[JsIdentifier, ...] = ()
+    indefinite_writes: tuple[ReferenceNode, ...] = ()
     captured: bool = False
     #: Whether the call writes this binding before any statement of its scope runs. A `var` of a
     #: parameter's name is the one shape that does: the body's name starts out holding the argument,
@@ -326,10 +327,10 @@ class Binding:
     exported: bool = False
     #: The copies Annex B makes of this block binding of a function declared in a block, one for
     #: each declaration of it B.3.3.1 does not stop, each into the same `var` outside the block.
-    copies_made: list[AnnexBCopy] = field(default_factory=list)
+    copies_made: tuple[AnnexBCopy, ...] = ()
     #: The copies Annex B makes into this `var` from the block bindings of functions declared in
     #: blocks of its function, script or static block.
-    copies_received: list[AnnexBCopy] = field(default_factory=list)
+    copies_received: tuple[AnnexBCopy, ...] = ()
     #: Whether the host supplies this binding: a parameter or the `arguments` of the function a
     #: CommonJS host wraps around the text of the file, which holds what the host passed from the
     #: moment the file starts to run. A `var` or function declaration of the file joins it, as one
@@ -343,7 +344,7 @@ class Binding:
     #: The declarations of this `var` whose store lands in another binding of the name: where the
     #: declarator stands, the name reaches a catch parameter or a `with` object instead
     #: (`SemanticModel.declarator_store_binding`).
-    stored_elsewhere: set[JsIdentifier] = field(default_factory=set)
+    stored_elsewhere: frozenset[JsIdentifier] = frozenset()
 
     def note_reference_from(self, scope: Scope | None) -> None:
         """
@@ -555,17 +556,17 @@ class FunctionNames:
             return (self.own,)
         return (self.own, self.copy.var)
 
-    def reads_of(self, binding: Binding) -> list[ReferenceNode]:
+    def reads_of(self, binding: Binding) -> tuple[ReferenceNode, ...]:
         """
         The reads through which *binding*, one of these names, reaches the function. The read the
         copy makes of the block binding is not one of them: what the copy reads is what the reads of
         the `var` see.
         """
         if self.copy is not None and binding is self.copy.block:
-            return [read for read in binding.reads if read is not self.copy.declaration]
+            return tuple(read for read in binding.reads if read is not self.copy.declaration)
         return binding.reads
 
-    def references_of(self, binding: Binding) -> list[ReferenceNode]:
+    def references_of(self, binding: Binding) -> tuple[ReferenceNode, ...]:
         """
         The references through which *binding*, one of these names, reaches the function: its reads
         as `reads_of` gives them, and its writes.
@@ -599,8 +600,8 @@ class Scope:
     kind: ScopeKind
     node: Node
     parent: Scope | None = None
-    children: list[Scope] = field(default_factory=list)
-    bindings: dict[str, Binding] = field(default_factory=dict)
+    children: tuple[Scope, ...] = ()
+    bindings: Mapping[str, Binding] = field(default_factory=lambda: MappingProxyType({}))
     is_dynamic: bool = False
     #: For one of the two scopes a function introduces around its body - the one holding its own
     #: name and the one holding its parameters - the scope holding that body. It is what says the
@@ -668,6 +669,82 @@ class Scope:
                 return True
             cursor = cursor.parent
         return False
+
+
+@dataclass(eq=False)
+class _GrowingBinding:
+    """
+    The containers of one binding while a build fills them.
+    """
+    declarations: list[JsIdentifier] = field(default_factory=list)
+    reads: list[ReferenceNode] = field(default_factory=list)
+    writes: list[ReferenceNode] = field(default_factory=list)
+    dynamic_refs: list[JsIdentifier] = field(default_factory=list)
+    indefinite_writes: list[ReferenceNode] = field(default_factory=list)
+    copies_made: list[AnnexBCopy] = field(default_factory=list)
+    copies_received: list[AnnexBCopy] = field(default_factory=list)
+    stored_elsewhere: set[JsIdentifier] = field(default_factory=set)
+
+
+class _Growth:
+    """
+    The containers of the scopes and bindings of a model while its build fills them, which only the
+    build holds. `publish` hands every scope and binding what they hold as the read-only containers
+    a reader gets, and the build publishes before each of its steps that reads what an earlier step
+    recorded. The bindings of a scope are a read-only view of the map the build declares them in,
+    so the build sees every binding as soon as it is declared.
+    """
+
+    def __init__(self):
+        self._bindings: dict[Binding, _GrowingBinding] = {}
+        self._children: dict[Scope, list[Scope]] = {}
+        self._declared: dict[Scope, dict[str, Binding]] = {}
+        self.copies: list[AnnexBCopy] = []
+
+    def scope(self, kind: ScopeKind, node: Node, parent: Scope | None) -> Scope:
+        """
+        A new scope of *kind* for *node*, the last child of *parent*.
+        """
+        declared: dict[str, Binding] = {}
+        scope = Scope(kind=kind, node=node, parent=parent, bindings=MappingProxyType(declared))
+        self._declared[scope] = declared
+        self._children[scope] = []
+        if parent is not None:
+            self._children[parent].append(scope)
+        return scope
+
+    def binding(self, scope: Scope, name: str, kind: BindingKind) -> Binding:
+        """
+        The binding *scope* has of *name*, declared as one of *kind* where it has none yet.
+        """
+        declared = self._declared[scope]
+        binding = declared.get(name)
+        if binding is None:
+            binding = declared[name] = Binding(name=name, kind=kind, scope=scope)
+            self._bindings[binding] = _GrowingBinding()
+        return binding
+
+    def of(self, binding: Binding) -> _GrowingBinding:
+        """
+        The containers *binding* has while the build fills them.
+        """
+        return self._bindings[binding]
+
+    def publish(self) -> None:
+        """
+        Hand every scope and binding what the build has recorded for it so far.
+        """
+        for scope, children in self._children.items():
+            scope.children = tuple(children)
+        for binding, grown in self._bindings.items():
+            binding.declarations = tuple(grown.declarations)
+            binding.reads = tuple(grown.reads)
+            binding.writes = tuple(grown.writes)
+            binding.dynamic_refs = tuple(grown.dynamic_refs)
+            binding.indefinite_writes = tuple(grown.indefinite_writes)
+            binding.copies_made = tuple(grown.copies_made)
+            binding.copies_received = tuple(grown.copies_received)
+            binding.stored_elsewhere = frozenset(grown.stored_elsewhere)
 
 
 def crosses_dynamic_scope(scope: Scope | None) -> bool:
@@ -2741,6 +2818,42 @@ def _is_string_timer(call: JsCallExpression, assumptions: KeyAssumptions) -> boo
     return not isinstance(call.arguments[0], (JsFunctionExpression, JsArrowFunctionExpression))
 
 
+def _filed(sites: dict[Node, list[Node]]) -> Mapping[Node, tuple[Node, ...]]:
+    """
+    The sites the build filed under each node, as the read-only map a reader gets.
+    """
+    return MappingProxyType({node: tuple(filed) for node, filed in sites.items()})
+
+
+@dataclass(frozen=True)
+class ModelOptions:
+    """
+    What a semantic model is built under besides its tree, as `build_semantic_model` takes it.
+    """
+    environment: HostEnvironment = HostEnvironment.universal
+    trust_eval: bool = False
+    file_kind: FileKind = FileKind.script
+    exports_read_outside: bool = True
+    host_entrypoint: Callable[[str], bool] | None = None
+
+
+@dataclass(frozen=True)
+class ProgramLayers:
+    """
+    The facts of a semantic model that read the whole program rather than one part of it, each the
+    result of one step of the build. A step replaces the record with one that holds its result.
+    *direct_eval_sites* and *unread_source_sites* hold, for the node of every scope that owns
+    variables, the direct `eval` calls and the unread spans of source text below it.
+    """
+    annex_b_copies: tuple[AnnexBCopy, ...] = ()
+    global_object_holders: frozenset[Binding] = frozenset()
+    observed_hand_over: bool = False
+    deleted_host_globals: frozenset[str] = frozenset()
+    direct_eval_sites: Mapping[Node, tuple[Node, ...]] = field(default_factory=lambda: _filed({}))
+    unread_source_sites: Mapping[Node, tuple[Node, ...]] = field(default_factory=lambda: _filed({}))
+    module_may_be_reentered: bool = False
+
+
 @dataclass(eq=False)
 class StoredAnswers:
     """
@@ -2786,28 +2899,58 @@ class SemanticModel:
         host_entrypoint: Callable[[str], bool] | None = None,
     ):
         self.root = root
+        self.options = ModelOptions(
+            environment,
+            trust_eval,
+            file_kind,
+            exports_read_outside,
+            host_entrypoint,
+        )
         self.assumed_keys = KeyAssumptions()
-        self.environment = environment
-        self.trust_eval = trust_eval
-        self.file_kind = file_kind
-        self.exports_read_outside = exports_read_outside
-        self._host_entrypoint = host_entrypoint
         self._answers = StoredAnswers()
+        self._layers = ProgramLayers()
         self._node_scope: dict[Node, Scope] = {}
         self._binding_of: dict[Node, Binding] = {}
-        self._observed_hand_over = False
-        self._recording_def_use = False
-        self._function_direct_eval_sites: dict[Node, list[Node]] = {}
-        self._function_unread_source_sites: dict[Node, list[Node]] = {}
-        self._built = False
-        self._module_may_be_reentered = False
-        self._annex_b_copies: list[AnnexBCopy] = []
         self._misdirected: dict[JsIdentifier, Binding | None] = {}
-        self.root_scope: Scope = _ScopeBuilder(self).build(root)
+        self._recording_def_use = False
+        self._built = False
+        self._growth = growth = _Growth()
+        self.root_scope: Scope = _ScopeBuilder(self, growth).build(root)
+        self._layers = replace(self._layers, annex_b_copies=tuple(growth.copies))
+        growth.publish()
         self._build_def_use()
-        self._deleted_host_globals: frozenset[str] = self._scan_deleted_host_globals()
+        self._layers = replace(self._layers, deleted_host_globals=self._scan_deleted_host_globals())
+        del self._growth
         self._drop_stored_answers()
         self._built = True
+
+    @property
+    def environment(self) -> HostEnvironment:
+        """
+        The host the model resolves bare global reads against (`ModelOptions`).
+        """
+        return self.options.environment
+
+    @property
+    def trust_eval(self) -> bool:
+        """
+        Whether the model assumes that code supplied as data is inert (`ModelOptions`).
+        """
+        return self.options.trust_eval
+
+    @property
+    def file_kind(self) -> FileKind:
+        """
+        What the file the model reads is (`ModelOptions`).
+        """
+        return self.options.file_kind
+
+    @property
+    def exports_read_outside(self) -> bool:
+        """
+        Whether code that loads the file may read what it exports (`ModelOptions`).
+        """
+        return self.options.exports_read_outside
 
     def scope_of(self, node: Node) -> Scope | None:
         """
@@ -2964,7 +3107,7 @@ class SemanticModel:
         the subtree of *exclude*. Each is a referencing identifier except where an object aliasing the
         binding stands in for one (see `Binding`).
         """
-        nodes = binding.reads + binding.writes
+        nodes = [*binding.reads, *binding.writes]
         if exclude is None:
             return nodes
         return [n for n in nodes if n is not exclude and not n.is_descendant_of(exclude)]
@@ -3069,7 +3212,7 @@ class SemanticModel:
         if not self.environment.provides(name):
             return False
         return not (
-            name in self._deleted_host_globals
+            name in self._layers.deleted_host_globals
             and self.environment.withholds_on_delete(name)
         )
 
@@ -4157,7 +4300,8 @@ class SemanticModel:
         """
         Whether the analyst declared *name* one a host calls by name (*host_entrypoint*).
         """
-        return self._host_entrypoint is not None and self._host_entrypoint(name)
+        entrypoint = self.options.host_entrypoint
+        return entrypoint is not None and entrypoint(name)
 
     def lands_on_the_host(self, name: str, scope: Scope) -> bool:
         """
@@ -4471,7 +4615,7 @@ class SemanticModel:
         """
         if self._recording_def_use:
             return True
-        return self._observed_hand_over or bool(self._located_opaque_global_writes())
+        return self._layers.observed_hand_over or bool(self._located_opaque_global_writes())
 
     def _located_opaque_global_writes(self) -> list[JsMemberExpression]:
         answers = self._answers
@@ -4496,7 +4640,7 @@ class SemanticModel:
         if self._recording_def_use:
             return None
         sites = self._located_opaque_global_writes()
-        if sites or not self._observed_hand_over:
+        if sites or not self._layers.observed_hand_over:
             return sites
         return None
 
@@ -4640,7 +4784,7 @@ class SemanticModel:
         owner = binding.scope.var_scope
         if owner is None or self._global_code_may_name(binding):
             return self.opaque_reflection_sites()
-        return self._direct_eval_sites(owner.node) + self._unread_source_sites(owner.node)
+        return [*self._direct_eval_sites(owner.node), *self._unread_source_sites(owner.node)]
 
     def local_reachable_by_direct_eval(self, binding: Binding) -> bool:
         """
@@ -4789,7 +4933,7 @@ class SemanticModel:
         if binding.written_at_entry:
             return None
         owner = binding.scope.var_scope
-        sites = list(binding.indefinite_writes)
+        sites: list[Node] = list(binding.indefinite_writes)
         if owner is not None and self._named_by_code_of_its_function(binding):
             sites.extend(self._direct_eval_sites(owner.node))
         if owner is None or self._global_code_may_name(binding):
@@ -4960,9 +5104,9 @@ class SemanticModel:
         that imports nothing is in no cycle and runs its whole body before any importer does, so
         every importer calls into it after its last statement.
         """
-        return self._module_may_be_reentered
+        return self._layers.module_may_be_reentered
 
-    def _direct_eval_sites(self, function: Node) -> list[Node]:
+    def _direct_eval_sites(self, function: Node) -> Sequence[Node]:
         """
         The direct `eval` call sites within *function* — every call whose callee, once parentheses are
         stripped, is the bare identifier `eval` (see `is_direct_eval_call`), the one reflective surface
@@ -4981,7 +5125,7 @@ class SemanticModel:
         """
         if self.trust_eval:
             return []
-        filed = self._function_direct_eval_sites.get(function)
+        filed = self._layers.direct_eval_sites.get(function)
         if filed is not None:
             return filed
         stored = self._answers.direct_eval_sites
@@ -4993,7 +5137,7 @@ class SemanticModel:
     def _function_has_direct_eval(self, function: Node) -> bool:
         return bool(self._direct_eval_sites(function))
 
-    def _unread_source_sites(self, function: Node) -> list[Node]:
+    def _unread_source_sites(self, function: Node) -> Sequence[Node]:
         """
         The spans within *function* that this model never read — text the parser could not read, and
         a construct the file ended inside (see `is_unread_source`). Each stands where the function's
@@ -5002,7 +5146,7 @@ class SemanticModel:
         are included, since a span inside one names the enclosing locals too. Filed and memoized the
         way `_direct_eval_sites` is.
         """
-        filed = self._function_unread_source_sites.get(function)
+        filed = self._layers.unread_source_sites.get(function)
         if filed is not None:
             return filed
         stored = self._answers.unread_source_sites
@@ -5335,16 +5479,23 @@ class SemanticModel:
         write, and only then is each member access classified: whether `w.g = 2` writes the global
         `g` depends on whether `w` holds the object, wherever in the program `w` is given it.
         """
+        growth = self._growth
         self._recording_def_use = True
         self._create_implicit_globals()
         accesses = self._record_def_use_references()
-        self._global_object_holders = self._bindings_holding_the_global_object()
+        growth.publish()
+        holders = self._bindings_holding_the_global_object()
+        self._layers = replace(self._layers, global_object_holders=holders)
         for access in accesses:
             self._record_global_alias_member_reference(access)
         self._recording_def_use = False
+        growth.publish()
         self._record_arguments_alias_references()
+        growth.publish()
         self._record_global_object_alias_references()
+        growth.publish()
         self._record_copy_reads()
+        growth.publish()
 
     def _record_copy_reads(self):
         """
@@ -5353,7 +5504,7 @@ class SemanticModel:
         declaration stands in for the read (`ReferenceNode`). It is recorded last because whether
         the copy is observed is read off every other reference the `var` has.
         """
-        for copy in self._annex_b_copies:
+        for copy in self._layers.annex_b_copies:
             if copy.observed:
                 self._record_alias_reference(copy.block, copy.declaration, Role.READ)
 
@@ -5414,12 +5565,15 @@ class SemanticModel:
         would otherwise read them off the edited tree, where an `eval` it spliced away no longer
         stands while the writes the splice made are missing from the model.
         """
+        eval_sites: dict[Node, list[Node]] = {}
+        unread_sites: dict[Node, list[Node]] = {}
+        reentered = False
         pending = [self.root_scope]
         while pending:
             scope = pending.pop()
             if scope.is_var_scope:
-                self._function_direct_eval_sites[scope.node] = []
-                self._function_unread_source_sites[scope.node] = []
+                eval_sites[scope.node] = []
+                unread_sites[scope.node] = []
             pending.extend(scope.children)
         seen: set[int] = set()
         accesses: list[JsMemberExpression] = []
@@ -5427,11 +5581,11 @@ class SemanticModel:
             if isinstance(node, (JsExportNamedDeclaration, JsExportDefaultDeclaration)):
                 self._mark_export_declaration(node)
             if _lets_another_module_run(node):
-                self._module_may_be_reentered = True
+                reentered = True
             if is_direct_eval_call(node):
-                self._file_reflective_site(node, self._function_direct_eval_sites)
+                self._file_reflective_site(node, eval_sites)
             elif is_unread_source(node):
-                self._file_reflective_site(node, self._function_unread_source_sites)
+                self._file_reflective_site(node, unread_sites)
             if isinstance(node, JsMemberExpression):
                 accesses.append(node)
                 continue
@@ -5451,13 +5605,20 @@ class SemanticModel:
                 self._attribute_dynamic_reference(node, ref_scope)
                 continue
             role = reference_role(node)
+            grown = self._growth.of(binding)
             if role is not Role.WRITE:
-                binding.reads.append(node)
+                grown.reads.append(node)
             if role is not Role.READ:
-                binding.writes.append(node)
+                grown.writes.append(node)
             binding.note_reference_from(ref_scope)
             if binding.may_be_absent:
                 self._lend_to_the_binding_outside(node, binding)
+        self._layers = replace(
+            self._layers,
+            direct_eval_sites=_filed(eval_sites),
+            unread_source_sites=_filed(unread_sites),
+            module_may_be_reentered=reentered,
+        )
         return accesses
 
     def _file_declarator_store(self, node: JsIdentifier):
@@ -5471,7 +5632,7 @@ class SemanticModel:
         if reached is None:
             self._attribute_dynamic_reference(node, scope)
             return
-        reached.writes.append(node)
+        self._growth.of(reached).writes.append(node)
         reached.note_reference_from(scope)
 
     def _lend_to_the_binding_outside(self, node: JsIdentifier, binding: Binding):
@@ -5484,7 +5645,7 @@ class SemanticModel:
             return
         outside = self.lookup(node.name, binding.scope.parent, cross_dynamic=True)
         if outside is not None:
-            outside.dynamic_refs.append(node)
+            self._growth.of(outside).dynamic_refs.append(node)
 
     @staticmethod
     def _file_reflective_site(site: Node, sites_of: dict[Node, list[Node]]):
@@ -5513,7 +5674,7 @@ class SemanticModel:
             return
         binding = self.lookup(node.name, scope, cross_dynamic=True)
         if binding is not None:
-            binding.dynamic_refs.append(node)
+            self._growth.of(binding).dynamic_refs.append(node)
 
     def _create_implicit_globals(self):
         """
@@ -5543,8 +5704,7 @@ class SemanticModel:
                 continue
             if self.lookup(node.name, scope) is not None or crosses_dynamic_scope(scope):
                 continue
-            self.root_scope.bindings.setdefault(
-                node.name, Binding(node.name, BindingKind.IMPLICIT_GLOBAL, self.root_scope))
+            self._growth.binding(self.root_scope, node.name, BindingKind.IMPLICIT_GLOBAL)
         for member in members:
             self._ensure_implicit_global_from_alias_write(member)
 
@@ -5689,10 +5849,10 @@ class SemanticModel:
         an establishing definition before the read. A caller driving a rewrite has to — and needs the
         complete-singleton reading `singular_value` gives, not this one.
         """
-        if not self._global_object_holders:
+        if not self._layers.global_object_holders:
             return False
         node = strip_parens(node)
-        return isinstance(node, JsIdentifier) and self.resolve(node) in self._global_object_holders
+        return isinstance(node, JsIdentifier) and self.resolve(node) in self._layers.global_object_holders
 
     def _bindings_holding_the_global_object(self) -> frozenset[Binding]:
         """
@@ -5743,8 +5903,7 @@ class SemanticModel:
         name = self.global_alias_member_name(member)
         if name is None:
             return
-        self.root_scope.bindings.setdefault(
-            name, Binding(name, BindingKind.IMPLICIT_GLOBAL, self.root_scope))
+        self._growth.binding(self.root_scope, name, BindingKind.IMPLICIT_GLOBAL)
 
     def _global_alias_member_binding(self, member: JsMemberExpression) -> Binding | None:
         """
@@ -5996,7 +6155,7 @@ class SemanticModel:
             # hand-over makes that fact hold: `t(globalThis)` and `Reflect.set(globalThis, …)` are
             # otherwise invisible to every consumer of `has_opaque_global_write`. The walk runs
             # even where no binding exists to record against, because the fact is not a binding's.
-            self._observed_hand_over = True
+            self._layers = replace(self._layers, observed_hand_over=True)
         for node in observed:
             for binding in bindings:
                 binding.reachable_through_a_handed_object = True
@@ -6496,13 +6655,14 @@ class SemanticModel:
         """
         if binding is None:
             return
+        grown = self._growth.of(binding)
         if role is not Role.WRITE:
-            binding.reads.append(node)
+            grown.reads.append(node)
         if role is not Role.READ:
             if definite_write:
-                binding.writes.append(node)
+                grown.writes.append(node)
             else:
-                binding.indefinite_writes.append(node)
+                grown.indefinite_writes.append(node)
         binding.referenced_through_an_alias = True
         binding.note_reference_from(self._node_scope.get(node))
 
@@ -6514,12 +6674,13 @@ class _ScopeBuilder:
     for block scopes); the recursive walk only records which scope each node belongs to.
     """
 
-    def __init__(self, model: SemanticModel):
+    def __init__(self, model: SemanticModel, growth: _Growth):
         self.model = model
+        self.growth = growth
         self._lexical_names = LexicalNameCache()
 
     def build(self, root: JsScript) -> Scope:
-        scope = Scope(kind=ScopeKind.SCRIPT, node=root)
+        scope = self.growth.scope(ScopeKind.SCRIPT, root, None)
         self.model._node_scope[root] = scope
         self._declare_host_parameters(scope)
         self._hoist(root.body, scope)
@@ -6555,15 +6716,14 @@ class _ScopeBuilder:
             binding.supplied_by_host = True
             binding.may_be_absent = kind is not FileKind.commonjs
 
-    @staticmethod
-    def _settle_absence(scope: Scope):
+    def _settle_absence(self, scope: Scope):
         """
         Clear `Binding.may_be_absent` for every binding the host supplies that a declaration of the
         file joins: the ES-module reading binds that declaration where the CommonJS reading binds
         the parameter, so the name is bound however the file runs.
         """
         for binding in scope.bindings.values():
-            if binding.supplied_by_host and binding.declarations:
+            if binding.supplied_by_host and self.growth.of(binding).declarations:
                 binding.may_be_absent = False
 
     def _settle_conditional_copies(self):
@@ -6572,28 +6732,24 @@ class _ScopeBuilder:
         (`AnnexBCopy.conditional`) that nothing but such copies declares: the ES-module reading
         makes no copy, so there the name means what it means outside the scope of the `var`.
         """
-        for copy in self.model._annex_b_copies:
+        for copy in self.growth.copies:
             var = copy.var
             if not copy.conditional or var.may_be_absent:
                 continue
-            copied = {id(received.declaration.id) for received in var.copies_received}
-            if all(id(site) in copied for site in var.declarations):
+            grown = self.growth.of(var)
+            copied = {id(received.declaration.id) for received in grown.copies_received}
+            if all(id(site) in copied for site in grown.declarations):
                 var.may_be_absent = True
 
     def _new_scope(self, kind: ScopeKind, node: Node, parent: Scope) -> Scope:
-        scope = Scope(kind=kind, node=node, parent=parent)
-        parent.children.append(scope)
-        return scope
+        return self.growth.scope(kind, node, parent)
 
     def _declare(
         self, scope: Scope, name: str, kind: BindingKind, decl_id: JsIdentifier | None,
     ) -> Binding:
-        binding = scope.bindings.get(name)
-        if binding is None:
-            binding = Binding(name=name, kind=kind, scope=scope)
-            scope.bindings[name] = binding
+        binding = self.growth.binding(scope, name, kind)
         if decl_id is not None:
-            binding.declarations.append(decl_id)
+            self.growth.of(binding).declarations.append(decl_id)
             self.model._binding_of[decl_id] = binding
         return binding
 
@@ -6683,9 +6839,9 @@ class _ScopeBuilder:
                     continue
                 conditional = self.model.file_kind is FileKind.commonjs_or_es_module
                 copy = AnnexBCopy(stmt, binding, var, conditional)
-                binding.copies_made.append(copy)
-                var.copies_received.append(copy)
-                self.model._annex_b_copies.append(copy)
+                self.growth.of(binding).copies_made.append(copy)
+                self.growth.of(var).copies_received.append(copy)
+                self.growth.copies.append(copy)
 
     @staticmethod
     def _own_arguments(scope: Scope, home: Node) -> Binding | None:
@@ -6749,7 +6905,7 @@ class _ScopeBuilder:
                 reached = self.model.lookup(ident.name, scope)
                 if reached is declared:
                     continue
-                declared.stored_elsewhere.add(ident)
+                self.growth.of(declared).stored_elsewhere.add(ident)
                 self.model._misdirected[ident] = reached
 
     def _visit(self, node: Node, scope: Scope):
