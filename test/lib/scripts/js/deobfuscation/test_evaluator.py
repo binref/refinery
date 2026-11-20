@@ -4,6 +4,7 @@ import inspect
 
 from test import TestBase, backlog, opportunity
 from test.lib.scripts import a_program
+from test.lib.scripts.guard import guarding
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import before_and_after
 from test.lib.scripts.js.node.oracle import behavior, requires_node
@@ -177,6 +178,11 @@ class TestFunctionEvaluator(TestJsDeobfuscator):
             """
         )
         self.assertEqual('SINK(1);', self._evaluate(source))
+
+    def test_two_functions_whose_calls_fold_are_both_removed_reading_each_model_for_its_own_tree(self):
+        with guarding():
+            output = self._evaluate('function f() { return 1; } function g() { return 2; } SINK(f(), g());')
+        self.assertEqual('SINK(1, 2);', output)
 
     def test_let_initialized_function_call_folded(self):
         source = inspect.cleandoc(

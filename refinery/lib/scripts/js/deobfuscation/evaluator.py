@@ -90,7 +90,9 @@ class JsFunctionEvaluator(ScriptLevelTransformer):
         with cache.pinned():
             admission = CallAdmission(cache, node)
             self._evaluate_calls(node, admission)
-        self._remove_resolved_definitions(node, admission)
+            functions = admission.functions
+            pure = {id(func) for func in functions if admission.is_pure(func)}
+        self._remove_resolved_definitions(node, functions, pure)
 
     def _evaluate_calls(self, script: JsScript, admission: CallAdmission) -> None:
         for node in list(script.walk_in_order()):
@@ -242,12 +244,24 @@ class JsFunctionEvaluator(ScriptLevelTransformer):
             return model.called_from_outside(binding)
         return model.reached_from_outside(binding)
 
-    def _remove_resolved_definitions(self, script: JsScript, admission: CallAdmission) -> None:
+    def _remove_resolved_definitions(
+        self,
+        script: JsScript,
+        functions: list[_FuncNode],
+        pure: set[int],
+    ) -> None:
+        """
+        Remove, round by round, the *functions* whose every call was evaluated, and those admitted
+        as run in place (*pure*) with a call evaluated, that nothing names any longer. Each round
+        decides every removal against the model of the tree it starts on and then removes them: a
+        removal only takes references away, so a function the round found unnamed stays unnamed,
+        and one a removal of the round left unnamed is found by the next round.
+        """
         removed: set[int] = set()
         while True:
             model = model_cache(self, script).model
-            before = len(removed)
-            for func in admission.functions:
+            doomed: list[_FuncNode] = []
+            for func in functions:
                 func_id = id(func)
                 if func_id in removed:
                     continue
@@ -256,33 +270,18 @@ class JsFunctionEvaluator(ScriptLevelTransformer):
                     continue
                 resolved = self._resolved_counts.get(func_id, 0)
                 failed = self._failed_counts.get(func_id, 0)
-                if (resolved + failed) < call_count:
+                if (resolved + failed) < call_count and func_id not in pure:
                     continue
-                name = self._function_name(func)
-                if name is None:
-                    continue
-                if self._function_is_removable(model, func):
-                    self._remove_function(func)
-                    removed.add(func_id)
-                    self.mark_changed()
-            for func in admission.functions:
-                func_id = id(func)
-                if func_id in removed:
-                    continue
-                if not admission.is_pure(func):
-                    continue
-                name = self._function_name(func)
-                if name is None:
-                    continue
-                call_count = self._call_counts.get(func_id, 0)
-                if call_count == 0:
+                if self._function_name(func) is None:
                     continue
                 if self._function_is_removable(model, func):
-                    self._remove_function(func)
+                    doomed.append(func)
                     removed.add(func_id)
-                    self.mark_changed()
-            if len(removed) == before:
+            if not doomed:
                 break
+            for func in doomed:
+                self._remove_function(func)
+                self.mark_changed()
 
     @staticmethod
     def _function_name(func: _FuncNode) -> str | None:
