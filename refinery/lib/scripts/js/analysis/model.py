@@ -45,6 +45,7 @@ from typing import (
 )
 
 from refinery.lib.scripts import Node, Statement
+from refinery.lib.scripts.analysis.units import UnitTree
 from refinery.lib.scripts.js.analysis.environment import (
     COMMONJS_WRAPPER_PARAMETERS,
     FileKind,
@@ -2834,6 +2835,7 @@ class SemanticModel:
         self.assumed_keys = KeyAssumptions()
         self.root_scope: Scope
         self._pieces: Mapping[Node, Piece] = MappingProxyType({})
+        self._units: UnitTree
         self._layers = ProgramLayers()
         self._answers = StoredAnswers()
         self._node_scope: dict[Node, Scope] = {}
