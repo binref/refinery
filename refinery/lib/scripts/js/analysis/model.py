@@ -2797,8 +2797,8 @@ class SemanticModel:
         self._binding_of: dict[Node, Binding] = {}
         self._observed_hand_over = False
         self._recording_def_use = False
-        self._function_direct_eval_sites: dict[int, list[Node]] = {}
-        self._function_unread_source_sites: dict[int, list[Node]] = {}
+        self._function_direct_eval_sites: dict[Node, list[Node]] = {}
+        self._function_unread_source_sites: dict[Node, list[Node]] = {}
         self._built = False
         self._module_may_be_reentered = False
         self._annex_b_copies: list[AnnexBCopy] = []
@@ -3090,7 +3090,7 @@ class SemanticModel:
         if self.environment is HostEnvironment.universal:
             return frozenset()
         deleted: set[str] = set()
-        for node in self.root.walk():
+        for node in self.root.walk_in_order():
             if not (isinstance(node, JsUnaryExpression) and node.operator == 'delete'):
                 continue
             target = strip_parens(node.operand)
@@ -4981,7 +4981,7 @@ class SemanticModel:
         """
         if self.trust_eval:
             return []
-        filed = self._function_direct_eval_sites.get(id(function))
+        filed = self._function_direct_eval_sites.get(function)
         if filed is not None:
             return filed
         stored = self._answers.direct_eval_sites
@@ -5002,7 +5002,7 @@ class SemanticModel:
         are included, since a span inside one names the enclosing locals too. Filed and memoized the
         way `_direct_eval_sites` is.
         """
-        filed = self._function_unread_source_sites.get(id(function))
+        filed = self._function_unread_source_sites.get(function)
         if filed is not None:
             return filed
         stored = self._answers.unread_source_sites
@@ -5418,12 +5418,12 @@ class SemanticModel:
         while pending:
             scope = pending.pop()
             if scope.is_var_scope:
-                self._function_direct_eval_sites[id(scope.node)] = []
-                self._function_unread_source_sites[id(scope.node)] = []
+                self._function_direct_eval_sites[scope.node] = []
+                self._function_unread_source_sites[scope.node] = []
             pending.extend(scope.children)
         seen: set[int] = set()
         accesses: list[JsMemberExpression] = []
-        for node in self.root.walk():
+        for node in self.root.walk_in_order():
             if isinstance(node, (JsExportNamedDeclaration, JsExportDefaultDeclaration)):
                 self._mark_export_declaration(node)
             if _lets_another_module_run(node):
@@ -5487,14 +5487,14 @@ class SemanticModel:
             outside.dynamic_refs.append(node)
 
     @staticmethod
-    def _file_reflective_site(site: Node, sites_of: dict[int, list[Node]]):
+    def _file_reflective_site(site: Node, sites_of: dict[Node, list[Node]]):
         """
         Add *site* to the list *sites_of* keeps for every scope node enclosing it, which is the list
         of each scope owning variables that the site can name a variable of.
         """
         cursor: Node | None = site
         while cursor is not None:
-            sites = sites_of.get(id(cursor))
+            sites = sites_of.get(cursor)
             if sites is not None:
                 sites.append(site)
             cursor = cursor.parent
@@ -5527,10 +5527,14 @@ class SemanticModel:
         existence only. A write that resolves through a dynamic scope is skipped: inside a `with` body
         the target may be a property of the `with` object rather than a global, so the model cannot
         claim a global binding.
+
+        The writes through an alias are judged once every name the program writes has its binding,
+        so whether a spelling is bound to something else does not depend on which write comes first.
         """
-        for node in self.root.walk():
+        members: list[JsMemberExpression] = []
+        for node in self.root.walk_in_order():
             if isinstance(node, JsMemberExpression):
-                self._ensure_implicit_global_from_alias_write(node)
+                members.append(node)
                 continue
             if not isinstance(node, JsIdentifier) or not self.is_reference(node):
                 continue
@@ -5541,6 +5545,8 @@ class SemanticModel:
                 continue
             self.root_scope.bindings.setdefault(
                 node.name, Binding(node.name, BindingKind.IMPLICIT_GLOBAL, self.root_scope))
+        for member in members:
+            self._ensure_implicit_global_from_alias_write(member)
 
     def global_alias_member_name(self, member: JsMemberExpression) -> str | None:
         """
@@ -5829,7 +5835,7 @@ class SemanticModel:
         (`refinery.lib.scripts.js.analysis.environment.COMMONJS_WRAPPER_PARAMETERS`), and its
         references are recorded the same way (`_record_wrapper_arguments`).
         """
-        for fn in self.root.walk():
+        for fn in self.root.walk_in_order():
             if not isinstance(fn, (JsFunctionExpression, JsFunctionDeclaration)):
                 continue
             if not has_mapped_arguments(fn, strict=False) or strict_mode_at(fn):
@@ -5955,7 +5961,7 @@ class SemanticModel:
         listings: list[tuple[JsIdentifier | JsThisExpression, JsIdentifier, str]] = []
         seen: list[JsIdentifier | JsThisExpression] = []
         spelled: list[tuple[Binding, JsIdentifier | JsThisExpression]] = []
-        for node in self.root.walk():
+        for node in self.root.walk_in_order():
             if isinstance(node, (JsIdentifier, JsThisExpression)):
                 call = _call_whose_argument_may_be(node)
                 if call is None or not self._holds_the_global_object(node):

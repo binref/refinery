@@ -6,7 +6,7 @@ from test import TestBase, backlog, opportunity
 from test.lib.scripts.js.analysis.write_positions import WRITE_POSITIONS
 
 from refinery.lib.scripts import Node
-from refinery.lib.scripts.js.analysis.environment import FileKind
+from refinery.lib.scripts.js.analysis.environment import FileKind, HostEnvironment
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
     BindingKind,
@@ -55,6 +55,13 @@ exempt.
 """
 
 _GLOBAL_LOOP_HEAD_POSITIONS = ('for-in head', 'for-of head')
+
+_WINDOW_WRITTEN_BESIDE_A_WRITE_THROUGH_IT = (
+    'window = {}; window.g = 1;',
+    'window.g = 1; window = {};',
+    'function a() { window = {}; } function b() { window.g = 1; }',
+    'function b() { window.g = 1; } function a() { window = {}; }',
+)
 
 
 def _model(source: str):
@@ -628,6 +635,18 @@ class TestSemanticModel(TestBase):
     def test_shadowed_alias_member_write_does_not_create_global(self):
         ast, model = _model('function f(){ var window = {}; window.g = 99; }')
         self.assertNotIn('g', model.root_scope.bindings)
+
+    def test_a_write_through_window_creates_no_global_where_the_program_writes_window(self):
+        for source in _WINDOW_WRITTEN_BESIDE_A_WRITE_THROUGH_IT:
+            with self.subTest(source):
+                self.assertNotIn('g', _model(source)[1].root_scope.bindings)
+
+    @backlog
+    def test_a_write_through_window_creates_the_global_in_a_browser_where_the_program_writes_window(self):
+        for source in _WINDOW_WRITTEN_BESIDE_A_WRITE_THROUGH_IT:
+            with self.subTest(source):
+                model = build_semantic_model(JsParser(source).parse(), HostEnvironment.browser)
+                self.assertIn('g', model.root_scope.bindings)
 
     def test_alias_member_read_does_not_create_global(self):
         ast, model = _model('var x = globalThis.g;')
