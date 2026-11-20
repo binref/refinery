@@ -73,10 +73,12 @@ def processor_time_ratio(numerator: float, denominator: float) -> float:
 
 def lines_executed(operation: Callable[[], object], *modules: ModuleType) -> int:
     """
-    How many lines of the given modules run while the operation runs, a line inside a loop counted
-    once per pass: a measure of work that no processor, load or cache can move.
+    How many lines of the given modules run while the operation runs, of every module of refinery
+    where none is given, a line inside a loop counted once per pass: a measure of work that no
+    processor, load or cache can move.
     """
     files = {module.__file__ for module in modules}
+    package = os.path.join(os.path.dirname(os.path.abspath(refinery.__file__)), '')
     counted = 0
 
     def within(frame, event, argument):
@@ -86,7 +88,8 @@ def lines_executed(operation: Callable[[], object], *modules: ModuleType) -> int
         return within
 
     def entering(frame, event, argument):
-        return within if frame.f_code.co_filename in files else None
+        filename = frame.f_code.co_filename
+        return within if (filename in files if files else filename.startswith(package)) else None
 
     previous = sys.gettrace()
     sys.settrace(entering)

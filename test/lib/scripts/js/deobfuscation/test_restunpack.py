@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase
+from unittest import mock
+
+from test import TestBase, lines_executed
 from test.lib.scripts import a_program
+from test.lib.scripts.guard import guarding
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
     Program,
@@ -18,12 +21,42 @@ from test.lib.scripts.js.run import deobfuscate_source
 
 from refinery.lib.scripts.js.deobfuscation.restunpack import JsRestArrayUnpacking
 from refinery.lib.scripts.js.options import ExecutionModel
+from refinery.lib.scripts.js.parser import JsParser
+from refinery.lib.scripts.js.synth import JsSynthesizer
+from refinery.lib.scripts.modelcache import ModelCacheBase
 
 
 class _UnpackingTest(TestJsDeobfuscator):
 
     def _demask(self, source: str) -> str:
         return self._run_transformer(source, JsRestArrayUnpacking)
+
+
+def _masked_functions(count: int) -> str:
+    return '\n'.join(
+        F'var C{k} = function (...m{k}) {{ m{k}.length = 1; this.capacity = m{k}[0]; this.length = 0; }};'
+        F' SINK(new C{k}({k}));'
+        for k in range(count)
+    )
+
+
+class TestUnpackingEveryMaskedFunction(TestBase):
+
+    def test_every_masked_function_is_unpacked_reading_each_model_for_its_own_tree(self):
+        root = JsParser(_masked_functions(2)).parse()
+        with guarding():
+            JsRestArrayUnpacking().visit(root)
+        self.assertNotIn('...', JsSynthesizer().convert(root))
+
+    def test_the_work_grows_linearly_with_the_masked_functions_and_leaves_no_rest_parameter(self):
+        def work(count: int) -> int:
+            root = JsParser(_masked_functions(count)).parse()
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False):
+                done = lines_executed(lambda: JsRestArrayUnpacking().visit(root))
+            self.assertNotIn('...', JsSynthesizer().convert(root))
+            return done
+
+        self.assertWorkGrowsLinearly(work, 5)
 
 
 class TestVariableDemasking(_UnpackingTest):

@@ -324,39 +324,59 @@ def _remove_truncation(body: JsBlockStatement, length_access: JsMemberExpression
             return
 
 
+class _Unpacking(NamedTuple):
+    """
+    What the decision on one masked function found: the function, the parameter count its
+    truncation names, the truncating member, and every access of the rest array by key. Nodes and
+    plain values only, so the decision outlives the edits that the unpackings before it make.
+    """
+    fn: JsFunctionExpression | JsFunctionDeclaration
+    param_count: int
+    length_access: JsMemberExpression
+    accesses: dict[str, list[JsMemberExpression]]
+
+
 class JsRestArrayUnpacking(ScriptLevelTransformer):
     """
     Unpack rest-param arrays back into named identifiers. Detects functions where all parameters
     and locals are packed into a single rest parameter accessed by index, and replaces indexed
     accesses with fresh named variables.
+
+    Every function is decided on the models of the tree the pass starts on, and the unpackings are
+    made after all decisions. One unpacking edits only its own function: its parameters, the
+    accesses of its own rest array, its truncation and the locals it declares. No decision on
+    another function reads any of these, so deciding all of them first decides each as it would
+    be decided after the unpackings before it. The fresh names are chosen when a function is
+    unpacked, against the tree as it is then, since an unpacking of the function around it writes
+    names into its body.
     """
 
     def _process_script(self, node: JsScript) -> None:
-        count = 0
         cache = model_cache(self, node)
         model = cache.model
         dominance = cache.dominance
-        for fn_node in node.walk():
-            if not isinstance(fn_node, (JsFunctionExpression, JsFunctionDeclaration)):
-                continue
-            if self._demask_function(fn_node, model, dominance):
-                count += 1
+        decided = [
+            unpacking for fn_node in node.walk()
+            if isinstance(fn_node, (JsFunctionExpression, JsFunctionDeclaration))
+            and (unpacking := self._decide(fn_node, model, dominance)) is not None
+        ]
+        count = sum(self._unpack(unpacking) for unpacking in decided)
         if count > 0:
             self.mark_changed()
 
-    def _demask_function(
+    def _decide(
         self,
         fn: JsFunctionExpression | JsFunctionDeclaration,
         model: SemanticModel,
         dominance: DominanceModel,
-    ) -> bool:
+    ) -> _Unpacking | None:
         if len(fn.params) != 1:
-            return False
+            return None
         param = fn.params[0]
         if not isinstance(param, JsRestElement):
-            return False
+            return None
         if not isinstance(param.argument, JsIdentifier):
-            return False
+            return None
         binding = model.binding_of(param.argument)
         if (
             binding is None
@@ -364,24 +384,29 @@ class JsRestArrayUnpacking(ScriptLevelTransformer):
             or binding.dynamic_refs
             or model.reflection_can_reach(binding)
         ):
-            return False
+            return None
         rest_name = param.argument.name
         if fn.body is None or not isinstance(fn.body, JsBlockStatement):
-            return False
+            return None
         if not fn.body.body:
-            return False
+            return None
         result = _extract_truncation(fn.body.body, rest_name)
         if result is None:
-            return False
+            return None
         param_count, length_access = result
         stack = length_access.object
         if not isinstance(stack, JsIdentifier) or model.resolve(stack) is not binding:
-            return False
+            return None
         accesses = _collect_accesses_simple(model, binding, length_access, param_count)
         if accesses is None or not _truncated_before_every_access(dominance, length_access, accesses):
-            return False
+            return None
         if param_count > 0 and not any(str(i) in accesses for i in range(param_count)):
-            return False
+            return None
+        return _Unpacking(fn, param_count, length_access, accesses)
+
+    def _unpack(self, unpacking: _Unpacking) -> bool:
+        fn, param_count, length_access, accesses = unpacking
+        assert isinstance(fn.body, JsBlockStatement)
         if not accesses:
             _remove_truncation(fn.body, length_access)
             set_child_list(fn, 'params', [])
