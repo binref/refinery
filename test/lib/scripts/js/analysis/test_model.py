@@ -998,6 +998,15 @@ class TestSemanticModel(TestBase):
         _, model = _model('with (o) { z; }')
         self.assertTrue(model.has_reflection_surface())
 
+    def test_a_wrapper_name_read_as_global_code_is_a_surface_once_the_global_object_is_handed_on(self):
+        for label, source in {
+            'handed on directly': "f.call(globalThis); (0, eval)('module');",
+            'handed on through a parameter': "function a(o) { f.call(o); } a(globalThis); (0, eval)('module');",
+        }.items():
+            with self.subTest(label):
+                model = build_semantic_model(JsParser(source).parse(), file_kind=FileKind.commonjs)
+                self.assertTrue(model.has_reflection_surface())
+
     def test_plain_program_has_no_reflection_surface(self):
         _, model = _model('var a = 1; console.log(a);')
         self.assertFalse(model.has_reflection_surface())
@@ -2089,6 +2098,22 @@ class TestTheValuesAParameterReceivesThroughTheCallsShown(TestBase):
                 self.assertFalse(complete)
                 self.assertIn('1', values)
 
+    def test_a_function_the_listed_global_object_holds_may_receive_values_no_call_shows(self):
+        program = inspect.cleandoc("""
+            var t = { k: function () { return RETURNED; } };
+            function h(p) { return t[p](); }
+            h('k');
+            Object.keys(globalThis);
+        """)
+        for label, returned in {
+            'a table entry returning a number': '1',
+            'a table entry returning the Object intrinsic': 'Object',
+        }.items():
+            with self.subTest(label):
+                values, complete = self._received(program.replace('RETURNED', returned))
+                self.assertFalse(complete)
+                self.assertIn("'k'", values)
+
     def test_a_function_a_host_calls_by_name_leaves_the_list_incomplete(self):
         values, complete = self._received('function install(p) { return p; } install(1);', ('install',))
         self.assertFalse(complete)
@@ -2201,6 +2226,16 @@ class TestAFunctionDeclaredInABlockHasTwoNames(TestBase):
         self.assertIs(block.scope.kind, ScopeKind.BLOCK)
         self.assertIs(block.scope.node, declaration)
         self.assertIs(model.resolve(self._names(ast)[-1]), copy.var)
+
+    def test_a_block_function_whose_own_body_is_strict_is_copied_where_the_code_around_it_is_not(self):
+        for source in (
+            "{ function f() { 'use strict'; return 1; } } f();",
+            "function g() { { function f() { 'use strict'; return 1; } } return f(); }",
+        ):
+            with self.subTest(source):
+                ast, model = _model(source)
+                copy, = self._block_binding(ast, model).copies_made
+                self.assertIs(model.resolve(self._names(ast)[-1]), copy.var)
 
     def test_a_function_written_as_the_clause_of_an_if_stands_in_its_block(self):
         ast, model = _model('function g(c) { if (c) function f() {} return f; }')

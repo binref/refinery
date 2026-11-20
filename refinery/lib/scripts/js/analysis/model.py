@@ -1337,7 +1337,7 @@ def _annex_b_copy_home(
         declaration.generator
         or declaration.is_async
         or file_kind is FileKind.es_module
-        or strict_mode_at(declaration)
+        or (declaration.parent is not None and strict_mode_at(declaration.parent))
     ):
         return None
     name = declaration.id.name if declaration.id is not None else None
@@ -2741,6 +2741,34 @@ def _is_string_timer(call: JsCallExpression, assumptions: KeyAssumptions) -> boo
     return not isinstance(call.arguments[0], (JsFunctionExpression, JsArrowFunctionExpression))
 
 
+@dataclass(eq=False)
+class StoredAnswers:
+    """
+    Every answer `SemanticModel` keeps for a question once it was asked, and nothing its build
+    records. An answer holds for the references the model had recorded when the question was asked,
+    so the model replaces the whole record where it records more: once in the build, before the
+    hand-overs of the global object are judged, and when the build ends. A field left at `None`, or
+    a key missing from a mapping, is a question not asked yet.
+    """
+    reflection_surface: bool | None = None
+    opaque_surface_sites: list[Node] | None = None
+    opaque_global_write_sites: list[JsMemberExpression] | None = None
+    dispatch_surface_reached: bool | None = None
+    spells_caller: bool | None = None
+    reached_unnamed: dict[Node, bool] = field(default_factory=dict)
+    constructors_escape: bool | None = None
+    constructions_hidden: bool | None = None
+    declares_only_functions: bool | None = None
+    module_exports_unread: bool | None = None
+    code_load_sites: list[Node] | None = None
+    dynamic_rebind_sites: dict[Binding, list[Node] | None] = field(default_factory=dict)
+    values_through_calls: dict[Binding, tuple[list[Node], bool]] = field(default_factory=dict)
+    shown_calls: dict[tuple[Node, bool], tuple[list[ShownCall], bool]] = field(default_factory=dict)
+    table_ways: dict[JsObjectExpression, _Way | None] = field(default_factory=dict)
+    direct_eval_sites: dict[Node, list[Node]] = field(default_factory=dict)
+    unread_source_sites: dict[Node, list[Node]] = field(default_factory=dict)
+
+
 class SemanticModel:
     """
     The resolved scope/binding/def-use model for one script. Build it with `build_semantic_model` and
@@ -2764,35 +2792,21 @@ class SemanticModel:
         self.file_kind = file_kind
         self.exports_read_outside = exports_read_outside
         self._host_entrypoint = host_entrypoint
-        self._module_exports_unread: bool | None = None
-        self._code_load_sites: list[Node] | None = None
+        self._answers = StoredAnswers()
         self._node_scope: dict[Node, Scope] = {}
         self._binding_of: dict[Node, Binding] = {}
-        self._reflection_surface: bool | None = None
-        self._opaque_surface_sites: list[Node] | None = None
-        self._opaque_global_write: bool | None = None
-        self._opaque_global_write_sites: list[JsMemberExpression] | None = None
-        self._opaque_global_write_sites_known = False
+        self._observed_hand_over = False
         self._recording_def_use = False
-        self._dispatch_surface_reached: bool | None = None
         self._function_direct_eval_sites: dict[int, list[Node]] = {}
         self._function_unread_source_sites: dict[int, list[Node]] = {}
-        self._dynamic_rebind_sites: dict[Binding, list[Node] | None] = {}
         self._built = False
-        self._spells_caller: bool | None = None
-        self._reached_unnamed: dict[Node, bool] = {}
-        self._constructors_escape: bool | None = None
-        self._constructions_hidden: bool | None = None
-        self._declares_only_functions: bool | None = None
-        self._values_through_calls: dict[Binding, tuple[list[Node], bool]] = {}
-        self._shown_calls: dict[tuple[Node, bool], tuple[list[ShownCall], bool]] = {}
-        self._table_ways: dict[JsObjectExpression, _Way | None] = {}
         self._module_may_be_reentered = False
         self._annex_b_copies: list[AnnexBCopy] = []
         self._misdirected: dict[JsIdentifier, Binding | None] = {}
         self.root_scope: Scope = _ScopeBuilder(self).build(root)
         self._build_def_use()
         self._deleted_host_globals: frozenset[str] = self._scan_deleted_host_globals()
+        self._drop_stored_answers()
         self._built = True
 
     def scope_of(self, node: Node) -> Scope | None:
@@ -3478,7 +3492,7 @@ class SemanticModel:
         declared = _declared_parameter(binding.declarations[0])
         if declared is None:
             return self.binding_values(binding)
-        cached = self._values_through_calls.get(binding)
+        cached = self._answers.values_through_calls.get(binding)
         if cached is not None:
             return cached
         function, position, default = declared
@@ -3502,7 +3516,7 @@ class SemanticModel:
                 list_value(value)
         if default is not None:
             list_value(default)
-        cached = self._values_through_calls[binding] = values, complete
+        cached = self._answers.values_through_calls[binding] = values, complete
         return cached
 
     def arguments_through_calls(self, function: JsFunctionNode, position: int | None) -> tuple[list[Node], bool]:
@@ -3596,10 +3610,11 @@ class SemanticModel:
         table = entry.parent
         if not isinstance(table, JsObjectExpression):
             return None
-        if table not in self._table_ways:
-            self._table_ways[table] = None
-            self._table_ways[table] = self._table_way(table)
-        return self._table_ways[table]
+        ways = self._answers.table_ways
+        if table not in ways:
+            ways[table] = None
+            ways[table] = self._table_way(table)
+        return ways[table]
 
     def _table_way(self, table: JsObjectExpression) -> _Way | None:
         """
@@ -3731,7 +3746,7 @@ class SemanticModel:
         literal's own: an assumption only a caller that has argued it may make. Memoized per
         function and assumption.
         """
-        cached = self._shown_calls.get((function, own_keys))
+        cached = self._answers.shown_calls.get((function, own_keys))
         if cached is not None:
             return cached
         calls: list[ShownCall] = []
@@ -3782,7 +3797,7 @@ class SemanticModel:
             and self.constructions_may_be_hidden()
         ):
             complete = False
-        cached = self._shown_calls[function, own_keys] = calls, complete
+        cached = self._answers.shown_calls[function, own_keys] = calls, complete
         return cached
 
     def _binding_value_channels(
@@ -4073,8 +4088,8 @@ class SemanticModel:
         (`has_opaque_global_write` owns that question) and is not counted here.
         """
         self._ensure_reflection_detected()
-        assert self._reflection_surface is not None
-        return self._reflection_surface
+        assert self._answers.reflection_surface is not None
+        return self._answers.reflection_surface
 
     def reached_without_its_name(self, function: Node) -> bool:
         """
@@ -4086,9 +4101,9 @@ class SemanticModel:
         answer every reader asking how a function may be invoked or obtained shares, memoized per
         function.
         """
-        cached = self._reached_unnamed.get(function)
+        cached = self._answers.reached_unnamed.get(function)
         if cached is None:
-            cached = self._reached_unnamed[function] = (
+            cached = self._answers.reached_unnamed[function] = (
                 self.spells_caller()
                 or arguments_name_their_function(function)
                 or references_new_target(function)
@@ -4104,9 +4119,10 @@ class SemanticModel:
         without naming it. A variable named `caller` and a key of that name in an object literal or
         a class read no such property. Memoized.
         """
-        if self._spells_caller is None:
-            self._spells_caller = any(self._may_read_caller_at(node) for node in self.root.walk())
-        return self._spells_caller
+        answers = self._answers
+        if answers.spells_caller is None:
+            answers.spells_caller = any(self._may_read_caller_at(node) for node in self.root.walk())
+        return answers.spells_caller
 
     def _may_read_caller_at(self, node: Node) -> bool:
         """
@@ -4341,12 +4357,13 @@ class SemanticModel:
         """
         Whether the top level of the file holds function declarations and nothing else. Memoized.
         """
-        if self._declares_only_functions is None:
+        answers = self._answers
+        if answers.declares_only_functions is None:
             body = self.root.body
-            self._declares_only_functions = bool(body) and all(
+            answers.declares_only_functions = bool(body) and all(
                 isinstance(statement, JsFunctionDeclaration) for statement in body
             )
-        return self._declares_only_functions
+        return answers.declares_only_functions
 
     def constructions_may_be_hidden(self) -> bool:
         """
@@ -4355,11 +4372,12 @@ class SemanticModel:
         constructs one without naming it (`_constructs_unseen`), through a `constructor` property or
         through `new.target`. Memoized.
         """
-        if self._constructions_hidden is None:
-            self._constructions_hidden = self.constructors_may_escape() or any(
+        answers = self._answers
+        if answers.constructions_hidden is None:
+            answers.constructions_hidden = self.constructors_may_escape() or any(
                 _constructs_unseen(node, self.assumed_keys) for node in self.root.walk()
             )
-        return self._constructions_hidden
+        return answers.constructions_hidden
 
     def _extends_beyond_the_program(self, cls: JsClassDeclaration | JsClassExpression) -> bool:
         """
@@ -4396,7 +4414,8 @@ class SemanticModel:
         it, or destructures one. An instance reaches the function that built it through that
         property, and so does its prototype. Memoized.
         """
-        if self._constructors_escape is None:
+        answers = self._answers
+        if answers.constructors_escape is None:
             concatenations: list[JsBinaryExpression] = []
             escapes = False
             for node in self.root.walk():
@@ -4406,8 +4425,8 @@ class SemanticModel:
                 elif _lets_a_constructor_escape(node):
                     escapes = True
                     break
-            self._constructors_escape = escapes or concatenation_spells(concatenations, 'constructor')
-        return self._constructors_escape
+            answers.constructors_escape = escapes or concatenation_spells(concatenations, 'constructor')
+        return answers.constructors_escape
 
     def strings_still_unseen(self) -> frozenset[str]:
         """
@@ -4452,20 +4471,17 @@ class SemanticModel:
         """
         if self._recording_def_use:
             return True
-        if not self._opaque_global_write_sites_known:
-            self._compute_opaque_global_write_sites()
-        return self._opaque_global_write is True
+        return self._observed_hand_over or bool(self._located_opaque_global_writes())
 
-    def _compute_opaque_global_write_sites(self) -> None:
-        sites = [
-            member for member in self.root.walk()
-            if isinstance(member, JsMemberExpression)
-            and opaque_global_write(member, self.may_be_the_global_object)
-        ]
-        self._opaque_global_write_sites = sites
-        self._opaque_global_write_sites_known = True
-        if sites and self._opaque_global_write is None:
-            self._opaque_global_write = True
+    def _located_opaque_global_writes(self) -> list[JsMemberExpression]:
+        answers = self._answers
+        if answers.opaque_global_write_sites is None:
+            answers.opaque_global_write_sites = [
+                member for member in self.root.walk()
+                if isinstance(member, JsMemberExpression)
+                and opaque_global_write(member, self.may_be_the_global_object)
+            ]
+        return answers.opaque_global_write_sites
 
     def opaque_global_write_sites(self) -> list[JsMemberExpression] | None:
         """
@@ -4479,11 +4495,8 @@ class SemanticModel:
         """
         if self._recording_def_use:
             return None
-        if not self._opaque_global_write_sites_known:
-            self._compute_opaque_global_write_sites()
-        sites = self._opaque_global_write_sites
-        assert sites is not None
-        if sites or self._opaque_global_write is not True:
+        sites = self._located_opaque_global_writes()
+        if sites or not self._observed_hand_over:
             return sites
         return None
 
@@ -4764,11 +4777,12 @@ class SemanticModel:
         built: while it is, the references made through objects aliasing a binding are still being
         recorded, and an answer taken then would depend on how far that had got.
         """
-        if binding in self._dynamic_rebind_sites:
-            return self._dynamic_rebind_sites[binding]
+        stored = self._answers.dynamic_rebind_sites
+        if binding in stored:
+            return stored[binding]
         sites = self._dynamic_rebind_sites_of(binding)
         if self._built:
-            self._dynamic_rebind_sites[binding] = sites
+            stored[binding] = sites
         return sites
 
     def _dynamic_rebind_sites_of(self, binding: Binding) -> list[Node] | None:
@@ -4863,9 +4877,10 @@ class SemanticModel:
         and through the `arguments` of the function the host wraps around the file, which the file
         does not name, nor reaches through a function's `caller`. Memoized.
         """
-        if self._module_exports_unread is None:
-            self._module_exports_unread = self._compute_module_exports_unread()
-        return self._module_exports_unread
+        answers = self._answers
+        if answers.module_exports_unread is None:
+            answers.module_exports_unread = self._compute_module_exports_unread()
+        return answers.module_exports_unread
 
     def _compute_module_exports_unread(self) -> bool:
         if self.exports_read_outside or not self.file_kind.may_be_commonjs:
@@ -4966,10 +4981,13 @@ class SemanticModel:
         """
         if self.trust_eval:
             return []
-        cached = self._function_direct_eval_sites.get(id(function))
+        filed = self._function_direct_eval_sites.get(id(function))
+        if filed is not None:
+            return filed
+        stored = self._answers.direct_eval_sites
+        cached = stored.get(function)
         if cached is None:
-            cached = [node for node in function.walk() if is_direct_eval_call(node)]
-            self._function_direct_eval_sites[id(function)] = cached
+            cached = stored[function] = [node for node in function.walk() if is_direct_eval_call(node)]
         return cached
 
     def _function_has_direct_eval(self, function: Node) -> bool:
@@ -4984,10 +5002,13 @@ class SemanticModel:
         are included, since a span inside one names the enclosing locals too. Filed and memoized the
         way `_direct_eval_sites` is.
         """
-        cached = self._function_unread_source_sites.get(id(function))
+        filed = self._function_unread_source_sites.get(id(function))
+        if filed is not None:
+            return filed
+        stored = self._answers.unread_source_sites
+        cached = stored.get(function)
         if cached is None:
-            cached = [node for node in function.walk() if is_unread_source(node)]
-            self._function_unread_source_sites[id(function)] = cached
+            cached = stored[function] = [node for node in function.walk() if is_unread_source(node)]
         return cached
 
     def _reads_reflective_intrinsic(self, node: JsIdentifier) -> bool:
@@ -5063,13 +5084,14 @@ class SemanticModel:
         are no reflection surface: that would withdraw every trust the whole program is asked for
         from a file that holds one in a function it never calls. Memoized.
         """
-        if self._code_load_sites is None:
-            self._code_load_sites = [
+        answers = self._answers
+        if answers.code_load_sites is None:
+            answers.code_load_sites = [
                 site for node in self.root.walk()
                 if isinstance(node, (JsIdentifier, JsMemberExpression))
                 and (site := self._loads_code_from_outside(node)) is not None
             ]
-        return self._code_load_sites
+        return answers.code_load_sites
 
     def imports_code(self) -> bool:
         """
@@ -5171,7 +5193,8 @@ class SemanticModel:
         inert — the question `_surface_is_trusted` answers per node — so the whole-program surface
         and the site list lose exactly those and keep the rest.
         """
-        if self._reflection_surface is not None:
+        answers = self._answers
+        if answers.reflection_surface is not None:
             return
         sites: list[Node] = []
         saw_with = False
@@ -5205,8 +5228,8 @@ class SemanticModel:
                     and not self._surface_is_trusted(node)
                 ):
                     sites.append(node)
-        self._opaque_surface_sites = sites
-        self._reflection_surface = saw_with or bool(sites)
+        answers.opaque_surface_sites = sites
+        answers.reflection_surface = saw_with or bool(sites)
 
     def _trusted_surface_keys(self) -> frozenset[str]:
         """
@@ -5299,8 +5322,8 @@ class SemanticModel:
         `_has_opaque_reflection_surface` reports as its non-emptiness.
         """
         self._ensure_reflection_detected()
-        assert self._opaque_surface_sites is not None
-        return self._opaque_surface_sites
+        assert self._answers.opaque_surface_sites is not None
+        return self._answers.opaque_surface_sites
 
     def _has_opaque_reflection_surface(self) -> bool:
         return bool(self.opaque_reflection_sites())
@@ -5967,7 +5990,7 @@ class SemanticModel:
             # hand-over makes that fact hold: `t(globalThis)` and `Reflect.set(globalThis, …)` are
             # otherwise invisible to every consumer of `has_opaque_global_write`. The walk runs
             # even where no binding exists to record against, because the fact is not a binding's.
-            self._opaque_global_write = True
+            self._observed_hand_over = True
         for node in observed:
             for binding in bindings:
                 binding.reachable_through_a_handed_object = True
@@ -6040,8 +6063,8 @@ class SemanticModel:
 
         The write scan is built over the model as it stands, every other reference recorded, and
         not taken from `refinery.lib.scripts.js.analysis.cache.ModelCache`, which builds it over
-        the finished model. Answers the scan stores on the way that depend on the references this
-        step is about to record are dropped again (`_forget_answers_about_calls`).
+        the finished model. Answers the scan stores on the way may depend on the references this
+        step is about to record, and are dropped again (`_drop_stored_answers`).
         """
         if not listings:
             return [], []
@@ -6062,21 +6085,21 @@ class SemanticModel:
                 (node, builtin, key) for node, builtin, key in candidates
                 if not writes.key_written(builtin.name, key)
             ]
-        self._forget_answers_about_calls()
+        self._drop_stored_answers()
         held = {node for node, _, _ in trusted}
         return (
             trusted,
             [node for node, _, _ in listings if node not in held],
         )
 
-    def _forget_answers_about_calls(self):
+    def _drop_stored_answers(self):
         """
-        Drop the stored answers about which calls reach a function and what its parameters receive,
-        each of which reads whether a binding is reached where no read of it stands. Taken while
-        `_record_global_object_alias_references` still records, such an answer would hold for the
-        references recorded so far rather than for the program.
+        Replace every stored answer (`StoredAnswers`) with none. An answer taken while the build
+        still records references holds for the references recorded so far rather than for the
+        program, so the build drops them before it records the hand-overs of the global object and
+        again when it ends.
         """
-        self._shown_calls.clear()
+        self._answers = StoredAnswers()
 
     def _record_names_seen(
         self,
@@ -6397,11 +6420,12 @@ class SemanticModel:
         but a write through its prototype is no code it runs. A key is read by
         `refinery.lib.scripts.js.keys.key_is`, which records one it cannot read.
         """
-        if self._dispatch_surface_reached is None:
-            self._dispatch_surface_reached = any(
+        answers = self._answers
+        if answers.dispatch_surface_reached is None:
+            answers.dispatch_surface_reached = any(
                 self._reaches_dispatch_surface(node) for node in self.root.walk()
             )
-        return self._dispatch_surface_reached
+        return answers.dispatch_surface_reached
 
     def _reaches_dispatch_surface(self, node: Node) -> bool:
         """

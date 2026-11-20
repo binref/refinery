@@ -1298,6 +1298,14 @@ A_FUNCTION_DECLARED_IN_A_BLOCK = {
         prints('arg', 'inner'),
         prints('arg'),
     ),
+    'a block function whose own body is strict': FileProgram(
+        a_program("""
+            { function f() { 'use strict'; return 1; } }
+            try { console.log(f()); } catch (e) { console.log(e.name); }
+            """),
+        prints('1'),
+        prints('ReferenceError'),
+    ),
 }
 
 A_DROPPED_BLOCK_FUNCTION_WHOSE_NAME_IS_ONLY_WRITTEN = {
