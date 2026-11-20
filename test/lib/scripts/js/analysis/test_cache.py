@@ -864,6 +864,14 @@ class TestObjectFoldingHoldsTheModelsForARun(TestBase):
         calls = ', '.join(F'O.get(e, "m{i}"), O.add(e, {i})' for i in range(8))
         return cls._reading_a_parameter(count, F'var O = {literal};', F'[{calls}]')
 
+    def test_a_fold_of_an_object_holding_a_parameter_reads_each_model_for_its_own_tree_with_nothing_held(self):
+        source = self._holding_the_parameter(2)
+        held = _transform_root_builds(JsObjectFold, source)[1]
+        with guarding(), _without_the_pin():
+            released = _transform_root_builds(JsObjectFold, source)[1]
+        self.assertNotIn('var O', released)
+        self.assertEqual(held, released)
+
     _FOLDS_THE_MODELS_READ = (
         'var A = {g: globalThis}; var C = {x: 1}; console.log(A.g.C.x); console.log(C.x);',
         'var A = {g: globalThis}; var C = {x: 1};'

@@ -419,10 +419,16 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
         Replace *old* with *new*, recording the statement *old* stood in, the names it spelled
         (`_detach`), and what each name *new* spells reaches there: the binding *model*, the one the
         reference was decided on, resolves it to from the scope of *old*, or the name itself where
-        the model resolves it to none.
+        the model resolves it to none. Every name is looked up before the replacement, on the tree
+        *model* describes.
         """
         scope = model.scope_of(old)
         statement = _statement_holding(old)
+        reached = {
+            node.name: model.lookup(node.name, scope)
+            for node in new.walk()
+            if isinstance(node, JsIdentifier)
+        }
         if not _replace_in_parent(old, new):
             return
         if statement is not None:
@@ -431,7 +437,7 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
         for node in new.walk():
             if not isinstance(node, JsIdentifier) or not is_use_position(node):
                 continue
-            binding = model.lookup(node.name, scope)
+            binding = reached[node.name]
             if binding is None:
                 self._inserted_names.add(node.name)
             else:
