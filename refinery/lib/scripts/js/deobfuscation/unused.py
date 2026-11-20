@@ -1253,6 +1253,8 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
                     removed.add(id(expr.left))
             if fully and self._every_store_goes(binding, removed):
                 eliminated.add(binding)
+        names = {binding.name for binding in eliminated}
+        declared = {decl for binding in eliminated for decl in binding.declarations}
         if lists.apply():
             self.mark_changed()
         for stmt in preserved:
@@ -1260,8 +1262,8 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
             assert isinstance(expr, JsAssignmentExpression)
             set_child(stmt, 'expression', expr.right)
             self.mark_changed()
-        self._remove_empty_declarators(parent, body, eliminated)
-        return {binding.name for binding in eliminated}, preserved
+        self._remove_empty_declarators(parent, body, declared)
+        return names, preserved
 
     def _every_store_goes(self, binding: Binding, removed: set[int]) -> bool:
         """
@@ -1427,9 +1429,10 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
             if not lists.remove(stmt):
                 continue
             removed.update(targets)
+        declared = [(binding.name, binding.declarations) for binding in removed]
         if not lists.apply():
             return set()
-        removed_names = {binding.name for binding in removed}
+        removed_names = {name for name, _ in declared}
         still_written = {
             node.name
             for node in parent.walk()
@@ -1437,11 +1440,12 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
             and node.name in removed_names
             and is_simple_assignment_target(node)
         }
-        dead = {binding for binding in removed if binding.name not in still_written}
+        dead = [(name, decls) for name, decls in declared if name not in still_written]
         if dead:
-            self._remove_empty_declarators(parent, body, dead)
+            dead_declarations = {decl for _, decls in dead for decl in decls}
+            self._remove_empty_declarators(parent, body, dead_declarations)
         self.mark_changed()
-        return {binding.name for binding in dead}
+        return {name for name, _ in dead}
 
     def _names_read_in_script(self, node: Node) -> set[str]:
         """
@@ -1727,19 +1731,20 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         return True
 
     def _remove_empty_declarators(
-        self, parent: Node, body: list[Statement], dead: set[Binding],
+        self, parent: Node, body: list[Statement], dead: set[JsIdentifier],
     ):
         """
         Remove `var X;` declarators whose binding is wholly unreferenced. A bare declarator (no
-        initializer) is dropped when the binding it declares is in *dead* — a binding found dead
-        while removing its assignments, whose references the pass-start model may still record
-        because they sat in now-removed statements — or when its binding has no reads and no writes
-        at all. Another binding of the same name, a catch parameter or a block `let`, being dead
-        says nothing of this one. An initialized declarator is dropped only when its binding is
-        wholly unreferenced and the initializer is side-effect-free. A binding still written by a
-        surviving statement keeps its declaration, so it does not silently become an implicit
-        global; a binding read across a function boundary or captured by a closure likewise keeps
-        its declaration.
+        initializer) is dropped when the identifier it declares is in *dead*, the declarations of
+        the bindings found dead while removing their assignments, taken before that removal: the
+        pass-start model may still record references of such a binding because they sat in
+        now-removed statements. It is also dropped when its binding has no reads and no writes at
+        all. Another binding of the same name, a catch parameter or a block `let`, being dead says
+        nothing of this one. An initialized declarator is dropped only when its binding is wholly
+        unreferenced and the initializer is side-effect-free. A binding still written by a surviving
+        statement keeps its declaration, so it does not silently become an implicit global; a
+        binding read across a function boundary or captured by a closure likewise keeps its
+        declaration.
 
         A declaration whose every declarator goes is taken out of *body* whole. The removals from
         *body* and from the declarator lists are taken through one
@@ -1770,7 +1775,7 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
             self.mark_changed()
 
     def _empty_declarator_may_go(
-        self, decl: Node, load_bearing: frozenset[str], dead: set[Binding],
+        self, decl: Node, load_bearing: frozenset[str], dead: set[JsIdentifier],
     ) -> bool:
         """
         Whether `_remove_empty_declarators` drops *decl*, a declarator of a declaration whose names
@@ -1787,5 +1792,5 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
             return False
         unreferenced = binding is not None and not binding.reads and not binding.writes
         if decl.init is None:
-            return binding in dead or unreferenced
+            return decl.id in dead or unreferenced
         return unreferenced and self._is_removable(decl.init)

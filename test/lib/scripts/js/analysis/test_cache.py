@@ -7,6 +7,7 @@ import unittest.mock
 from contextlib import contextmanager
 
 from test import TestBase, a_property_of_the_batch_itself, a_property_of_the_pin_itself, todo
+from test.lib.scripts.guard import guarding
 from test.lib.scripts.js.analysis.jsgen import generate
 from test.lib.scripts.js.deobfuscation.cff_programs import (
     PROTOTYPE_KEPT_IN_A_SLOT_BEFORE_A_SIBLING_READS_IT_CFF,
@@ -689,6 +690,11 @@ class TestUnusedCodeRemovalHoldsTheModelsForASweep(TestBase):
     @a_property_of_the_pin_itself
     def test_released_models_are_built_more_often_for_sixteen_bodies_than_for_two(self):
         self.assertLess(self._released(self._bodies(2))[0], self._released(self._bodies(16))[0])
+
+    def test_every_body_loses_its_dead_local_reading_each_model_for_its_own_tree_with_nothing_held(self):
+        with guarding(), _without_the_pin():
+            output = _transform_root_builds(JsUnusedCodeRemoval, self._bodies(2))[1]
+        self.assertNotIn('var t', output)
 
     def test_holding_the_models_does_not_change_the_result(self):
         source = self._bodies(8)
