@@ -1,8 +1,8 @@
 """
 Three differentials, each an option that runs a whole test selection under a cost device turned off:
 
-- `--no-pin` neutralizes every model-cache pin, so each model read observes the current tree. A pin
-  is a cost device, never a semantic one — the obligation
+- `--no-pin` makes every model-cache pin hold nothing (`ModelCacheBase.holding`), so each model
+  read observes the current tree. A pin is a cost device, never a semantic one — the obligation
   `refinery.lib.scripts.modelcache.ModelCacheBase.pinned` states — so any test that fails only under
   this option has found a pass acting on a stale answer. Build-count pins measure the cost the pin
   itself buys and skip themselves through the `REFINERY_TEST_NO_PIN` environment variable this
@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import os
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from pathlib import Path
 
 _NODE_ANSWERS = ExitStack()
@@ -88,12 +88,7 @@ def pytest_configure(config):
     writecheck.install()
     if config.getoption('--no-pin'):
         os.environ['REFINERY_TEST_NO_PIN'] = '1'
-
-        @contextmanager
-        def unpinned(self):
-            yield self
-
-        ModelCacheBase.pinned = unpinned
+        ModelCacheBase.holding = False
     if config.getoption('--no-batch'):
         os.environ['REFINERY_TEST_NO_BATCH'] = '1'
         from refinery.lib.scripts.js.deobfuscation.helpers import BatchedTransformer

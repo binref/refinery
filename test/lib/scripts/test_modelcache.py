@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import gc
 import operator
 import unittest
+import weakref
 
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -19,7 +21,14 @@ from refinery.lib.scripts import (
     set_child_list,
     set_value,
 )
-from refinery.lib.scripts.modelcache import ChangeSet, Input, KeptResultDisagrees, KeptSlot, ModelCacheBase
+from refinery.lib.scripts.modelcache import (
+    ChangeSet,
+    ForeignPin,
+    Input,
+    KeptResultDisagrees,
+    KeptSlot,
+    ModelCacheBase,
+)
 
 
 @dataclass(repr=False, eq=False)
@@ -81,6 +90,63 @@ class _StaleCache(_NamesCache):
     _KEPT = {
         '_names': KeptSlot(frozenset({Input.TREE}), _update_nothing, operator.eq),
     }
+
+
+class _UpdateFailed(Exception):
+    pass
+
+
+_FAILING = [False]
+
+
+def _update_or_fail(old: tuple[str, ...], changes: ChangeSet) -> tuple[str, ...]:
+    if _FAILING[0]:
+        raise _UpdateFailed
+    return _update(old, changes)
+
+
+class _FailingCache(_NamesCache):
+
+    _KEPT = {
+        '_names': KeptSlot(frozenset({Input.TREE}), _update_or_fail, operator.eq),
+    }
+
+
+def _build_under(options: object, root: Node) -> tuple[str, ...]:
+    _LOG.append(('build', None))
+    return (str(options), *_names_of(root))
+
+
+def _update_under(old: tuple[str, ...], changes: ChangeSet) -> tuple[str, ...]:
+    _LOG.append(('update', changes))
+    return (old[0], *_names_of(changes.root))
+
+
+class _OptionsCache(ModelCacheBase):
+
+    _SLOTS = ('_names',)
+    _KEPT = {
+        '_names': KeptSlot(frozenset({Input.TREE, Input.OPTIONS}), _update_under, operator.eq),
+    }
+    _names: tuple[str, ...] | None
+
+    @property
+    def model_options(self) -> object:
+        return self.options
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return self._lazy('_names', lambda: _build_under(self.options, self.root))
+
+
+class _UnkeptNamesCache(ModelCacheBase):
+
+    _SLOTS = ('_names',)
+    _names: tuple[str, ...] | None
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return self._lazy('_names', lambda: _build(self.root))
 
 
 class _RawWrite(Transformer):
@@ -217,6 +283,143 @@ class TestKeptResults(unittest.TestCase):
         _LOG.clear()
         self.assertEqual(cache.names, ('a',))
         self.assertEqual(_kinds(), ['update'])
+
+
+class TestOneKeptValuePerTreeAndOptions(unittest.TestCase):
+
+    def setUp(self):
+        _LOG.clear()
+        _FAILING[0] = False
+        for name, value in (('check_reuse', False), ('holding', True)):
+            patch = mock.patch.object(ModelCacheBase, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_a_cache_reading_a_kept_value_another_cache_holds_under_its_pin_is_refused(self):
+        script = _script('a')
+        holder = _NamesCache(script)
+        with holder.pinned():
+            holder.names
+            set_value(script.body[0], 'name', 'x')
+            with self.assertRaises(ForeignPin):
+                _NamesCache(script).names
+
+    def test_a_cache_reading_a_kept_value_after_the_pin_that_held_it_ended_is_served(self):
+        script = _script('a')
+        holder = _NamesCache(script)
+        with holder.pinned():
+            holder.names
+            set_value(script.body[0], 'name', 'x')
+        self.assertEqual(_NamesCache(script).names, ('x',))
+
+    def test_a_kept_value_does_not_keep_the_cache_that_served_it_alive(self):
+        script = _script('a')
+        cache = _NamesCache(script)
+        cache.names
+        served = weakref.ref(cache)
+        del cache
+        gc.collect()
+        self.assertIsNone(served())
+
+    def test_after_an_update_that_raised_the_next_read_builds_from_scratch(self):
+        script = _script('a')
+        _FailingCache(script).names
+        set_value(script.body[0], 'name', 'x')
+        _FAILING[0] = True
+        with self.assertRaises(_UpdateFailed):
+            _FailingCache(script).names
+        _FAILING[0] = False
+        _LOG.clear()
+        self.assertEqual(_FailingCache(script).names, ('x',))
+        self.assertEqual(_kinds(), ['build'])
+
+    def test_a_cache_under_other_options_never_serves_the_value_kept_for_another(self):
+        script = _script('a')
+        self.assertEqual(_OptionsCache(script, 'first').names, ('first', 'a'))
+        self.assertEqual(_OptionsCache(script, 'second').names, ('second', 'a'))
+        _LOG.clear()
+        self.assertEqual(_OptionsCache(script, 'first').names, ('first', 'a'))
+        self.assertEqual(_kinds(), [])
+
+
+class TestPinsThatHoldNothing(unittest.TestCase):
+
+    def setUp(self):
+        _LOG.clear()
+        for name, value in (('check_reuse', False), ('holding', False)):
+            patch = mock.patch.object(ModelCacheBase, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_a_read_after_an_edit_inside_a_pinned_block_answers_for_the_tree_as_it_stands(self):
+        script = _script('a')
+        cache = _UnkeptNamesCache(script)
+        with cache.pinned():
+            self.assertEqual(cache.names, ('a',))
+            set_value(script.body[0], 'name', 'x')
+            self.assertEqual(cache.names, ('x',))
+
+    def test_a_model_first_read_after_an_edit_inside_a_pinned_block_is_not_refused(self):
+        script = _script('a')
+        cache = _UnkeptNamesCache(script)
+        with cache.pinned():
+            set_value(script.body[0], 'name', 'x')
+            self.assertEqual(cache.names, ('x',))
+
+    def test_a_kept_value_read_past_the_pins_tree_is_left_to_the_edits_since_it_was_kept(self):
+        script = _script('a')
+        cache = _NamesCache(script)
+        cache.names
+        with cache.pinned():
+            set_value(script.body[0], 'name', 'x')
+            self.assertEqual(cache.names, ('x',))
+            set_value(script.body[0], 'name', 'y')
+        _LOG.clear()
+        self.assertEqual(_NamesCache(script).names, ('y',))
+        _, changes = _LOG[0]
+        assert changes is not None
+        self.assertEqual(edited_since(changes.root, changes.since), [script.body[0]])
+
+
+class TestWhatIsKeptBesideAModel(unittest.TestCase):
+
+    def setUp(self):
+        for name, value in (('check_reuse', False), ('holding', True)):
+            patch = mock.patch.object(ModelCacheBase, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    @staticmethod
+    def _counting(cache: _NamesCache):
+        made: list[tuple[str, ...]] = []
+
+        def make() -> int:
+            made.append(cache.names)
+            return len(made)
+        return lambda: cache.beside('_names', 'key', make)
+
+    def test_it_is_made_once_while_the_model_stands(self):
+        cache = _NamesCache(_script('a'))
+        beside = self._counting(cache)
+        self.assertEqual((beside(), beside()), (1, 1))
+
+    def test_it_is_made_again_after_an_edit(self):
+        script = _script('a')
+        beside = self._counting(_NamesCache(script))
+        beside()
+        set_value(script.body[0], 'name', 'x')
+        self.assertEqual(beside(), 2)
+
+    def test_it_is_made_again_after_a_renewal_past_an_edit(self):
+        script = _script('a')
+        cache = _NamesCache(script)
+        beside = self._counting(cache)
+        with cache.pinned():
+            beside()
+            set_value(script.body[0], 'name', 'x')
+            self.assertEqual(beside(), 1)
+            cache.renew('_names')
+            self.assertEqual(beside(), 2)
 
 
 class TestReuseCheck(unittest.TestCase):

@@ -148,11 +148,11 @@ class TestKeptControlFlow(TestBase):
         removed = _function(ast, 'g')
         statement = _call_named(ast, 'b').parent
         assert statement is not None
+        self.assertIsNotNone(before.node_of(statement))
         _remove_from_parent(removed)
         after = _control_flow(ast)
         self.assertIsNone(after.graph_of(removed))
         self.assertIsNone(after.node_of(statement))
-        self.assertIsNotNone(before.node_of(statement))
 
     def test_an_inserted_function_gets_a_graph(self):
         ast = _parse('function f() { a(); }')

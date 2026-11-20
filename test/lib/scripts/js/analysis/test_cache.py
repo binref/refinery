@@ -40,13 +40,8 @@ from refinery.lib.scripts.js.synth import JsSynthesizer
 from refinery.lib.scripts.pipeline import PipelineObserver
 
 
-@contextmanager
-def _no_pin(self):
-    yield self
-
-
 def _without_the_pin():
-    return unittest.mock.patch.object(ModelCache, 'pinned', _no_pin)
+    return unittest.mock.patch.object(ModelCache, 'holding', False)
 
 
 def _transform_root_builds(

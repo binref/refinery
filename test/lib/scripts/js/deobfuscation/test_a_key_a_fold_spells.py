@@ -4,7 +4,7 @@ from `samples` may ever be handed to the engine.
 """
 from __future__ import annotations
 
-import contextlib
+import unittest.mock
 
 from test import TestBase
 from test.lib.scripts.js.differential import each_program_still_prints
@@ -42,18 +42,9 @@ _A_FUNCTION_BUILT_UNDER_A_CONCATENATED_KEY = {
 _EVERY_MODEL = [False, True]
 
 
-@contextlib.contextmanager
-def _holding_nothing(self):
-    yield self
-
-
 def _deobfuscated_rebuilding_the_models(source: str, strict: bool) -> str:
-    pinned = ModelCacheBase.pinned
-    ModelCacheBase.pinned = _holding_nothing  # type: ignore
-    try:
+    with unittest.mock.patch.object(ModelCacheBase, 'holding', False):
         return folded(source, strict=strict)
-    finally:
-        ModelCacheBase.pinned = pinned  # type: ignore
 
 
 class TestAKeyAFoldSpellsRenewsTheModels(TestBase):

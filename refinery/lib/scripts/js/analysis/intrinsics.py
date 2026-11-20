@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import enum
 
+from dataclasses import dataclass, replace
 from typing import Iterator, NamedTuple, Sequence
 
 from refinery.lib.scripts import Node
@@ -485,7 +486,8 @@ def _constructs_through_an_unread_key(model: SemanticModel, node: Node) -> bool:
     return isinstance(callee, JsMemberExpression) and key_may_be(callee, _CONSTRUCTOR_KEY)
 
 
-class IntrinsicWrites(NamedTuple):
+@dataclass(frozen=True, eq=False)
+class IntrinsicWrites:
     """
     What one scan of a program says about the globals it writes: *names*, the set a caller asks
     about a whole name with, and *keys*, the properties each of the watched names was written at —
@@ -588,10 +590,10 @@ class IntrinsicWrites(NamedTuple):
             return False
         return self.roots_unwritten(owner, INHERITED_CHAIN_ROOTS)
 
-    def records_more_than(self, other: IntrinsicWrites) -> bool:
+    def records_more_than(self, other: WrittenRecord) -> bool:
         """
         Whether this scan records a written name, a key written on a name, or a name whose written
-        keys it cannot bound, that the scan *other* does not record.
+        keys it cannot bound, that the record *other* of another scan does not record.
         """
         if self.names - other.names:
             return True
@@ -602,6 +604,15 @@ class IntrinsicWrites(NamedTuple):
             if keys is None or keys - known:
                 return True
         return False
+
+
+class WrittenRecord(NamedTuple):
+    """
+    What `IntrinsicWrites.records_more_than` compares of a scan: its written names and keys, plain
+    values that outlive the tree the scan read.
+    """
+    names: frozenset[str]
+    keys: dict[str, frozenset[str] | None]
 
 
 class SpeculationState(enum.Enum):
@@ -640,7 +651,7 @@ class WriteSpeculation:
 
     def __init__(self):
         self.state = SpeculationState.ASSUMING
-        self._record: IntrinsicWrites | None = None
+        self._record: WrittenRecord | None = None
 
     @property
     def assuming(self) -> bool:
@@ -664,11 +675,11 @@ class WriteSpeculation:
         ):
             self.state = SpeculationState.REFUTED
             raise SpeculationRefuted
-        self._record = writes
+        self._record = WrittenRecord(writes.names, writes.keys)
         if writes.followable:
             self.state = SpeculationState.DISCHARGED
             return writes
-        return writes._replace(followable=True)
+        return replace(writes, followable=True)
 
 
 class UnfollowedWriteRefusals:

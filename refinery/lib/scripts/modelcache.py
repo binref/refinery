@@ -17,10 +17,11 @@ establishes.
 from __future__ import annotations
 
 import enum
+import weakref
 
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable, ClassVar, Generator, NamedTuple, TypeVar
+from typing import Any, Callable, ClassVar, Generator, Hashable, NamedTuple, TypeVar
 
 from refinery.lib.scripts import (
     Node,
@@ -38,10 +39,12 @@ _C = TypeVar('_C', bound='ModelCacheBase')
 class Input(enum.Enum):
     """
     What a kept model is built from, besides the base models it reads: the tree, whose edits the
-    marks show (`refinery.lib.scripts.edited_since`), and the speculation a run may be under.
+    marks show (`refinery.lib.scripts.edited_since`), the speculation a run may be under, and the
+    options the cache's models read (`ModelCacheBase.model_options`).
     """
     TREE = 'tree'
     SPECULATION = 'speculation'
+    OPTIONS = 'options'
 
 
 class ChangeSet(NamedTuple):
@@ -52,6 +55,13 @@ class ChangeSet(NamedTuple):
     """
     root: Node
     since: int
+
+
+class ForeignPin(RuntimeError):
+    """
+    Raised where a cache reads a kept model that another live cache over the same tree holds under
+    its pin: an update would change the model under the block that holds it.
+    """
 
 
 class KeptResultDisagrees(RuntimeError):
@@ -66,9 +76,13 @@ class KeptSlot:
     """
     The declaration a model slot makes to be kept across edits instead of being dropped with the
     others. *inputs* names what the model is built from; *update* makes the model of the current
-    tree from the one built at an earlier epoch and the `ChangeSet` since then, as a new value,
-    never by changing the old one, which a cache may still hold; *agree* is the equality under
-    which `ModelCacheBase.check_reuse` compares an updated model with one built from scratch.
+    tree from the one built at an earlier epoch and the `ChangeSet` since then, by changing that
+    model or as a new value; *agree* is the equality under which `ModelCacheBase.check_reuse`
+    compares an updated model with one built from scratch.
+
+    Either way the model before the update is dead outside the pin that holds it: no reader outside
+    that pin reads it again. An update that raises leaves nothing for a later read; the cache drops
+    the kept model before the error leaves it, and the next read builds one from scratch.
     """
     inputs: frozenset[Input]
     update: Callable[[Any, ChangeSet], Any]
@@ -86,6 +100,11 @@ class ModelCacheBase:
     model it was layered on. A slot declared in `_KEPT` is dropped with the others but not lost:
     the tree keeps it (`refinery.lib.scripts.kept_results`), and its next read, in this cache or in
     one built later over the same tree, updates it from the edits made since it was built.
+
+    The tree keeps one model per kept slot, and per the options it was built under where the slot
+    reads them (`Input.OPTIONS`), together with the epoch it describes and the cache that served it
+    last, held weakly. A cache reading a kept model that another live cache holds under its pin is
+    refused (`ForeignPin`).
 
     Because the base owns the whole mechanism, `invalidate` — the one method the
     `refinery.lib.scripts.AnalysisCache` protocol requires — is defined once, not per language.
@@ -109,6 +128,13 @@ class ModelCacheBase:
     #: When set, every kept model a cache serves is compared with one built from scratch, and a
     #: difference raises `KeptResultDisagrees`. The test suite and the benchmark set it.
     check_reuse: ClassVar[bool] = False
+
+    #: When cleared, a pin is counted and has a version but holds nothing: every read inside a
+    #: pinned block is answered by models of the tree as it stands, and a model the block took
+    #: before an edit keeps its answers. A kept model read while the tree stands past the version
+    #: of the pin is built from scratch and kept by nobody. The test suite clears it for its run
+    #: with every pin neutralized.
+    holding: ClassVar[bool] = True
 
     # The slots whose build reads the live tree (`root`), not only already-built base models — the
     # guard's refusal set. A model derived from held bases is safe to build late: it reads those
@@ -135,12 +161,22 @@ class ModelCacheBase:
         root = tree_root(root)
         self.root = root
         self.options = options
-        self._version = tree_version(root)
+        self._described = tree_version(root)
         self._pins = 0
-        self._pin_entry: int | None = None
-        self._fill_slot: str | None = None
+        self._pin_version: int | None = None
+        self._late_fill: str | None = None
         self._invalidation_requested = False
+        self._beside: dict[str, dict[Hashable, Any]] = {}
         self._clear_slots()
+
+    @property
+    def model_options(self) -> Hashable:
+        """
+        The options this cache's models read, under which the tree keeps a kept model whose slot
+        names `Input.OPTIONS`: a cache under other options is served another model. A cache whose
+        kept slots read no options names none.
+        """
+        return None
 
     def invalidate(self) -> None:
         """
@@ -160,22 +196,50 @@ class ModelCacheBase:
         it is built from one of the inputs *changed* names, which discards it.
         """
         self._discard(*changed)
-        if self._pins:
+        if self._holds():
             self._invalidation_requested = True
             return
         self._clear_slots()
+
+    def _holds(self) -> bool:
+        return self._pins > 0 and self.holding
 
     def _discard(self, *changed: Input) -> None:
         if not changed or not self._KEPT:
             return
         store = kept_results(self.root)
-        for kept in self._KEPT.values():
-            if not kept.inputs.isdisjoint(changed):
-                store.pop(kept, None)
+        discarded = {kept for kept in self._KEPT.values() if not kept.inputs.isdisjoint(changed)}
+        for key in [key for key in store if isinstance(key, tuple) and key[0] in discarded]:
+            del store[key]
+
+    def _kept_key(self, kept: KeptSlot) -> tuple[KeptSlot, Hashable]:
+        return kept, (self.model_options if Input.OPTIONS in kept.inputs else None)
 
     def _clear_slots(self) -> None:
         for slot in self._SLOTS:
             setattr(self, slot, None)
+        self._beside = {}
+
+    def beside(self, slot: str, key: Hashable, make: Callable[[], _T]) -> _T:
+        """
+        The value a pass keeps beside the model in *slot* under *key*, made by *make* where none is
+        kept: what a pass derives from a model is dropped with that model, and made again from the
+        one that replaces it. Nothing is kept beside a model in a block that holds nothing.
+        """
+        self._ensure_fresh()
+        if self._pins and not self.holding:
+            return make()
+        kept = self._beside.setdefault(slot, {})
+        if key not in kept:
+            kept[key] = make()
+        return kept[key]
+
+    def _served(self, slot: str, value: object) -> None:
+        """
+        Called where *slot* is filled with *value*, built, updated or taken from the tree. Nothing
+        happens here; the test suite checks every read of what a cache served against the tree
+        version it describes, and learns that version here.
+        """
 
     @contextmanager
     def pinned(self: _C) -> Generator[_C, None, None]:
@@ -211,7 +275,7 @@ class ModelCacheBase:
         """
         self._ensure_fresh()
         if not self._pins:
-            self._pin_entry = self._version
+            self._pin_version = tree_version(self.root)
         self._pins += 1
         block_raised = False
         try:
@@ -223,11 +287,11 @@ class ModelCacheBase:
             self._pins -= 1
             if not self._pins:
                 version = tree_version(self.root)
-                changed = self._invalidation_requested or version != self._pin_entry
-                offender = self._fill_slot
-                self._version = version
-                self._pin_entry = None
-                self._fill_slot = None
+                changed = self._invalidation_requested or version != self._described
+                offender = self._late_fill
+                self._described = version
+                self._pin_version = None
+                self._late_fill = None
                 self._invalidation_requested = False
                 if changed:
                     self._drop()
@@ -239,9 +303,11 @@ class ModelCacheBase:
                     )
 
     def _ensure_fresh(self) -> None:
+        if self._holds():
+            return
         version = tree_version(self.root)
-        if version != self._version:
-            self._version = version
+        if version != self._described:
+            self._described = version
             self._drop()
 
     def _root_slots(self) -> tuple[str, ...]:
@@ -289,10 +355,10 @@ class ModelCacheBase:
         if self._pins > 1:
             raise RuntimeError('a nested pin cannot renew the models an outer pin holds')
         version = tree_version(self.root)
-        if self._invalidation_requested or version != self._pin_entry:
+        self._pin_version = version
+        if self._invalidation_requested or version != self._described:
             self._clear_slots()
-            self._version = version
-            self._pin_entry = version
+            self._described = version
             self._invalidation_requested = False
         for slot in slots or self._warm_slots():
             getattr(self, slot[1:])
@@ -312,34 +378,47 @@ class ModelCacheBase:
             kept = self._KEPT.get(slot)
             value = build() if kept is None else self._kept_value(slot, kept, build)
             if (
-                self._pins
-                and self._fill_slot is None
-                and self._pin_entry is not None
-                and self._version > self._pin_entry
+                self._holds()
+                and self._late_fill is None
+                and tree_version(self.root) != self._described
                 and slot in self._root_slots()
             ):
-                self._fill_slot = slot
+                self._late_fill = slot
             setattr(self, slot, value)
+            self._served(slot, value)
         return value
 
     def _kept_value(self, slot: str, kept: KeptSlot, build: Callable[[], _T]) -> _T:
         """
         The model of the current tree for the kept *slot*: the one the tree keeps, updated from the
         edits since it was built where there were any, or one built from scratch where the tree
-        keeps none. Kept again with the epoch it describes.
+        keeps none. Kept again with the epoch it describes. Inside a pin that holds nothing, read
+        while the tree stands past the version of the pin, it is built from scratch and not kept: a
+        model the block took at its version keeps its answers.
         """
+        if self._pins and not self.holding and tree_version(self.root) != self._pin_version:
+            return build()
         store = kept_results(self.root)
+        key = self._kept_key(kept)
         epoch = mutation_epoch()
-        held = store.get(kept)
+        held = store.get(key)
         if held is None:
             value = build()
         else:
-            value, since = held
+            value, since, served = held
+            server = served()
+            if server is not None and server is not self and server._holds():
+                raise ForeignPin(F'the kept model in slot {slot!r} is held by the pin of another cache')
             if tree_version(self.root) > since:
-                value = kept.update(value, ChangeSet(self.root, since))
+                try:
+                    value = kept.update(value, ChangeSet(self.root, since))
+                except BaseException:
+                    del store[key]
+                    raise
             if self.check_reuse and not kept.agree(value, build()):
+                del store[key]
                 raise KeptResultDisagrees(F'the kept model in slot {slot!r} differs from one built from scratch')
-        store[kept] = value, epoch
+        store[key] = value, epoch, weakref.ref(self)
         return value
 
     @classmethod

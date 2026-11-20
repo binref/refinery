@@ -876,18 +876,18 @@ class ElementLocator:
                 if node.element is not None:
                     self._element_graph[id(node.element)] = graph
 
-    def updated(
+    def update(
         self,
         dropped: Iterable[ControlFlowGraph],
         added: Iterable[ControlFlowGraph],
-    ) -> ElementLocator:
+    ) -> None:
         """
-        The locator of a graph set that differs from this one's by the graphs *dropped* and *added*.
-        It is made from a copy of the map of this one, which stays as it is for a reader that still
-        holds it: the copy costs one entry per located element, and the change costs the dropped
-        and added graphs.
+        Make this the locator of a graph set that differs from the one it locates in by the graphs
+        *dropped* and *added*, at the cost of those graphs alone. What it located before is gone
+        for every reader, as the model of a kept slot is once it is updated
+        (`refinery.lib.scripts.modelcache.KeptSlot`).
         """
-        located = dict(self._element_graph)
+        located = self._element_graph
         for graph in dropped:
             for node in graph.nodes:
                 if (element := node.element) is not None and located.get(id(element)) is graph:
@@ -896,9 +896,6 @@ class ElementLocator:
             for node in graph.nodes:
                 if node.element is not None:
                     located[id(node.element)] = graph
-        locator = ElementLocator({}, self._apart)
-        locator._element_graph = located
-        return locator
 
     def same_as(self, other: ElementLocator) -> bool:
         """

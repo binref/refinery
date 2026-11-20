@@ -638,10 +638,10 @@ def edited_since(node: Node, epoch: int) -> list[Node]:
     return found
 
 
-def kept_results(root: Node) -> dict[object, tuple[typing.Any, int]]:
+def kept_results(root: Node) -> dict[object, tuple[typing.Any, ...]]:
     """
     The models kept for the tree at *root* across its edits, each with the `mutation_epoch` it was
-    built at, keyed by the declaration it was kept under
+    built at and what else the cache keeping it records, keyed by the declaration it was kept under
     (`refinery.lib.scripts.modelcache.KeptSlot`). They live on the root rather than in a cache, so
     that a cache built later over the same tree starts from them. A copy of the tree made with
     `_clone_node` starts with none.

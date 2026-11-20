@@ -1,0 +1,73 @@
+from __future__ import annotations
+
+from test import TestBase
+from test.lib.scripts.guard import HeldModelRead, guarding
+
+from refinery.lib.scripts import set_value
+from refinery.lib.scripts.js.analysis.cache import ModelCache
+from refinery.lib.scripts.js.analysis.model import build_semantic_model
+from refinery.lib.scripts.js.model import JsIdentifier, JsScript
+from refinery.lib.scripts.js.parser import JsParser
+
+
+def _parse() -> JsScript:
+    return JsParser('var a = 1; function f() { return a; } f();').parse()
+
+
+def _rename_the_call(ast: JsScript) -> None:
+    callee = [node for node in ast.walk_in_order() if isinstance(node, JsIdentifier) and node.name == 'f'][-1]
+    set_value(callee, 'name', 'g')
+
+
+class TestAModelIsReadOnlyForTheTreeItDescribes(TestBase):
+
+    def test_a_model_read_after_an_edit_outside_a_pin_is_refused(self):
+        with guarding():
+            ast = _parse()
+            model = ModelCache(ast).model
+            _rename_the_call(ast)
+            with self.assertRaises(HeldModelRead):
+                model.root_scope
+
+    def test_a_scope_read_after_an_edit_outside_a_pin_is_refused(self):
+        with guarding():
+            ast = _parse()
+            scope = ModelCache(ast).model.root_scope
+            _rename_the_call(ast)
+            with self.assertRaises(HeldModelRead):
+                scope.bindings
+
+    def test_a_model_read_inside_the_pin_it_was_built_in_is_answered(self):
+        with guarding():
+            ast = _parse()
+            cache = ModelCache(ast)
+            with cache.pinned():
+                model = cache.model
+                _rename_the_call(ast)
+                self.assertIn('f', model.root_scope.bindings)
+
+    def test_a_derived_model_built_before_a_renewal_is_refused_after_it(self):
+        with guarding():
+            ast = _parse()
+            cache = ModelCache(ast)
+            with cache.pinned():
+                flow = cache.control_flow
+                _rename_the_call(ast)
+                cache.renew()
+                with self.assertRaises(HeldModelRead):
+                    flow.graphs
+
+    def test_a_model_the_cache_serves_after_an_edit_is_answered(self):
+        with guarding():
+            ast = _parse()
+            cache = ModelCache(ast)
+            cache.model
+            _rename_the_call(ast)
+            self.assertIn('f', cache.model.root_scope.bindings)
+
+    def test_a_model_built_outside_a_cache_is_answered_after_an_edit(self):
+        with guarding():
+            ast = _parse()
+            model = build_semantic_model(ast)
+            _rename_the_call(ast)
+            self.assertIn('f', model.root_scope.bindings)

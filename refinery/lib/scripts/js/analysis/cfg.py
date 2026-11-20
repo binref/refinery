@@ -316,7 +316,8 @@ def build_control_flow_model(root: JsScript) -> JsControlFlowModel:
 def update_control_flow_model(model: JsControlFlowModel, changes: ChangeSet) -> JsControlFlowModel:
     """
     The `JsControlFlowModel` of the script as it stands, made from *model*, the one built at the
-    epoch *changes* names, which stays as it is. A graph depends on its owner's run alone, so a
+    epoch *changes* names, whose element locator it takes over: *model* is not read again
+    (`refinery.lib.scripts.modelcache.KeptSlot`). A graph depends on its owner's run alone, so a
     graph is built again only for an owner an edit since then can have changed; every other graph
     is the one *model* holds.
 
@@ -380,7 +381,9 @@ def update_control_flow_model(model: JsControlFlowModel, changes: ChangeSet) -> 
             graph = old_graphs[id(owner)]
         graphs[id(owner)] = graph
     dropped = [graph for key, graph in old_graphs.items() if graphs.get(key) is not graph]
-    return JsControlFlowModel(graphs, nested, model.locator.updated(dropped, added))
+    locator = model.locator
+    locator.update(dropped, added)
+    return JsControlFlowModel(graphs, nested, locator)
 
 
 def control_flow_models_agree(a: JsControlFlowModel, b: JsControlFlowModel) -> bool:
