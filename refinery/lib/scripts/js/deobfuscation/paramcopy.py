@@ -230,8 +230,11 @@ def _coalescible(function: JsFunctionNode, model: SemanticModel) -> list[_Copy]:
         ):
             continue
         spelled.add(local.name)
-        declarators = [declaration.parent for declaration in local.declarations]
-        assert all(isinstance(declarator, JsVariableDeclarator) for declarator in declarators)
+        declarators = [
+            declarator
+            for declaration in local.declarations
+            if isinstance(declarator := declaration.parent, JsVariableDeclarator)
+        ]
         copies.append(_Copy(assignment, params[id(source.declarations[0])], local.name, declarators))
     return copies
 
