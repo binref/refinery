@@ -32,7 +32,16 @@ import enum
 
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Callable, Collection, Iterator, Mapping, NamedTuple, Sequence
+from typing import (
+    TYPE_CHECKING,
+    Callable,
+    Collection,
+    Iterator,
+    Mapping,
+    NamedTuple,
+    Sequence,
+    TypeVar,
+)
 
 from refinery.lib.scripts import Node, Statement
 from refinery.lib.scripts.js.analysis.environment import (
@@ -154,6 +163,8 @@ HOIST_BOUNDARY = FUNCTION_NODES + (JsStaticBlock,)
 SAME_REALM_GLOBAL_OBJECT_ALIASES = frozenset({'globalThis', 'global', 'window', 'self'})
 
 GLOBAL_OBJECT_ALIASES = SAME_REALM_GLOBAL_OBJECT_ALIASES | frozenset({'top', 'frames'})
+
+_Listed = TypeVar('_Listed', bound=Node)
 
 TIMER_NAMES = frozenset({'setTimeout', 'setInterval', 'setImmediate'})
 
@@ -5389,11 +5400,11 @@ class SemanticModel:
         growth = self._growth
         self._recording_def_use = True
         self._create_implicit_globals()
-        accesses = self._record_def_use_references()
+        self._record_def_use_references()
         growth.publish()
         holders = self._bindings_holding_the_global_object()
         self._layers = replace(self._layers, global_object_holders=holders)
-        for access in accesses:
+        for access in self._member_sites():
             self._record_global_alias_member_reference(access)
         self._recording_def_use = False
         growth.publish()
@@ -5461,10 +5472,27 @@ class SemanticModel:
         Every node of the tree the model reads, in source order, as the pieces of its units list
         them (`refinery.lib.scripts.js.analysis.pieces.Piece.walk`).
         """
-        pieces = self._pieces
         yield self.root
-        stack: list[Iterator[Node | Region]] = [
-            iter(pieces[statement].walk) for statement in reversed(self.root.body)
+        yield from self._in_source_order(lambda piece: piece.walk)
+
+    def _member_sites(self) -> Iterator[JsMemberExpression]:
+        """
+        Every member access that may name a global, in source order
+        (`refinery.lib.scripts.js.analysis.pieces.member_site`).
+        """
+        return self._in_source_order(lambda piece: piece.members)
+
+    def _in_source_order(
+        self,
+        part: Callable[[Piece], Sequence[_Listed | Region]],
+    ) -> Iterator[_Listed]:
+        """
+        What *part* lists of each piece, in source order: the lists of the top-level statements in
+        their order, the list of a nested unit expanded where its `Region` stands.
+        """
+        pieces = self._pieces
+        stack: list[Iterator[_Listed | Region]] = [
+            iter(part(pieces[statement])) for statement in reversed(self.root.body)
         ]
         while stack:
             item = next(stack[-1], None)
@@ -5473,15 +5501,15 @@ class SemanticModel:
             elif isinstance(item, Node):
                 yield item
             else:
-                stack.append(iter(pieces[item.unit].walk))
+                stack.append(iter(part(pieces[item.unit])))
 
-    def _record_def_use_references(self) -> list[JsMemberExpression]:
+    def _record_def_use_references(self):
         """
-        Record every identifier reference, and return the member accesses the walk passes in the
-        order it meets them, for `_build_def_use` to classify once the names holding the global
-        object are known. One record per reference node: the walk reaches a node once per slot
-        holding it, and the one identifier of `{ a }` or of `export { a };` fills two, so without
-        the dedup a read's multiplicity would follow its spelling rather than the program. The
+        Record every identifier reference; the member accesses are classified by `_build_def_use`
+        once the names holding the global object are known. One record per reference node: the
+        walk reaches a node once per slot holding it, and the one identifier of `{ a }` or of
+        `export { a };` fills two, so without the dedup a read's multiplicity would follow its
+        spelling rather than the program. The
         export-marking rider shares the walk: it consults only scope-builder state, so riding along
         changes nothing the remaining construction walks observe. So does the rider answering
         `module_may_be_reentered`, which consults nothing but the node, and the one filing the
@@ -5502,7 +5530,6 @@ class SemanticModel:
                 unread_sites[scope.node] = []
             pending.extend(scope.children)
         seen: set[int] = set()
-        accesses: list[JsMemberExpression] = []
         for node in self._nodes_in_source_order():
             if isinstance(node, (JsExportNamedDeclaration, JsExportDefaultDeclaration)):
                 self._mark_export_declaration(node)
@@ -5512,9 +5539,6 @@ class SemanticModel:
                 self._file_reflective_site(node, eval_sites)
             elif is_unread_source(node):
                 self._file_reflective_site(node, unread_sites)
-            if isinstance(node, JsMemberExpression):
-                accesses.append(node)
-                continue
             if not isinstance(node, JsIdentifier):
                 continue
             if id(node) in seen:
@@ -5545,7 +5569,6 @@ class SemanticModel:
             unread_source_sites=_filed(unread_sites),
             module_may_be_reentered=reentered,
         )
-        return accesses
 
     def _file_declarator_store(self, node: JsIdentifier):
         """
@@ -5618,11 +5641,7 @@ class SemanticModel:
         The writes through an alias are judged once every name the program writes has its binding,
         so whether a spelling is bound to something else does not depend on which write comes first.
         """
-        members: list[JsMemberExpression] = []
         for node in self._nodes_in_source_order():
-            if isinstance(node, JsMemberExpression):
-                members.append(node)
-                continue
             if not isinstance(node, JsIdentifier) or not self.is_reference(node):
                 continue
             scope = self._node_scope.get(node)
@@ -5631,7 +5650,7 @@ class SemanticModel:
             if self.lookup(node.name, scope) is not None or crosses_dynamic_scope(scope):
                 continue
             self._growth.binding(self.root_scope, node.name, BindingKind.IMPLICIT_GLOBAL)
-        for member in members:
+        for member in self._member_sites():
             self._ensure_implicit_global_from_alias_write(member)
 
     def global_alias_member_name(self, member: JsMemberExpression) -> str | None:
@@ -5783,14 +5802,22 @@ class SemanticModel:
     def _bindings_holding_the_global_object(self) -> frozenset[Binding]:
         """
         Every binding the text gives the global object, directly or through any number of other
-        names, read once per build from `binding_values`. A value is the object when it is spelled
+        names, read once per build from `binding_values` for each declared name that a value which
+        may be the object is stored into (`refinery.lib.scripts.js.analysis.pieces.holder_store`);
+        no other value is the object or a name passing it on. A value is the object when it is spelled
         as one, and `A || B` is it whenever `A` is: every spelling of the object is truthy, so the
         guard a program writes to survive a host lacking the name it prefers evaluates to the object
         wherever that name exists. A value that is a name passes on whatever that name holds.
         """
         holders: set[Binding] = set()
         copies: dict[Binding, list[Binding]] = {}
-        for binding in dict.fromkeys(self._binding_of.values()):
+        candidates: dict[Binding, None] = {}
+        for piece in self._pieces.values():
+            for target in piece.holder_stores:
+                for binding in (self.declarator_store_binding(target), self.resolve(target)):
+                    if binding is not None and binding.declarations:
+                        candidates[binding] = None
+        for binding in candidates:
             values, _ = self.binding_values(binding, ignore_dynamic_rebinds=True)
             for value in values:
                 value = strip_parens(value)

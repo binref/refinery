@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Iterator, NamedTuple, Sequence
+from typing import Iterator, NamedTuple, Sequence, TypeGuard
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.environment import COMMONJS_WRAPPER_PARAMETERS, FileKind
@@ -39,6 +39,7 @@ from refinery.lib.scripts.js.analysis.model import (
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.model import (
     JsArrowFunctionExpression,
+    JsAssignmentExpression,
     JsBlockStatement,
     JsCatchClause,
     JsClassDeclaration,
@@ -54,14 +55,18 @@ from refinery.lib.scripts.js.model import (
     JsIfStatement,
     JsImportDeclaration,
     JsLabeledStatement,
+    JsLogicalExpression,
+    JsMemberExpression,
     JsPropertyDefinition,
     JsStaticBlock,
     JsSwitchCase,
     JsSwitchStatement,
+    JsThisExpression,
     JsVariableDeclaration,
     JsVariableDeclarator,
     JsVarKind,
     JsWithStatement,
+    strip_parens,
 )
 from refinery.lib.scripts.js.strict import has_parameter_expressions
 
@@ -191,14 +196,18 @@ class Piece:
     What the semantic model reads off the code of one unit (`MODEL_UNITS`): *standing* is the scope
     the unit stands in; *scopes* the scopes it opens, in the order they are opened; *walk* the
     nodes it covers in source order, with a `Region` where the code of a unit nested in it lies;
-    *declarations* the declaring identifiers it binds; *misdirected* the declarators whose store
-    lands in another binding than the `var` they declare; *copies* the copies Annex B makes in it;
-    *top* what a top-level statement declares at the top of the file.
+    *members* the member accesses among them that may name a global (`member_site`), listed the
+    same way; *holder_stores* the names it stores what may be the global object into
+    (`holder_store`); *declarations* the declaring identifiers it binds; *misdirected* the
+    declarators whose store lands in another binding than the `var` they declare; *copies* the
+    copies Annex B makes in it; *top* what a top-level statement declares at the top of the file.
     """
     unit: Node
     standing: Scope
     scopes: tuple[Scope, ...]
     walk: tuple[Node | Region, ...]
+    members: tuple[JsMemberExpression | Region, ...]
+    holder_stores: tuple[JsIdentifier, ...]
     declarations: tuple[JsIdentifier, ...]
     misdirected: tuple[JsIdentifier, ...]
     copies: tuple[AnnexBCopy, ...]
@@ -220,16 +229,54 @@ class _OpenPiece:
         self.copies: list[AnnexBCopy] = []
 
     def finished(self) -> Piece:
+        walk = _source_order(self.unit)
         return Piece(
             self.unit,
             self.standing,
             tuple(self.scopes),
-            _source_order(self.unit),
+            walk,
+            tuple(item for item in walk if isinstance(item, Region) or member_site(item)),
+            tuple(store for item in walk if (store := holder_store(item)) is not None),
             tuple(self.declarations),
             tuple(self.misdirected),
             tuple(self.copies),
             self.top,
         )
+
+
+def member_site(node: Node | Region) -> TypeGuard[JsMemberExpression]:
+    """
+    Whether *node* is a member access that may name a global: its base, parentheses stripped, is a
+    `this` or a name, which every reading of a global through a member asks first
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.may_name_a_global`).
+    """
+    return (
+        isinstance(node, JsMemberExpression)
+        and isinstance(strip_parens(node.object), (JsIdentifier, JsThisExpression))
+    )
+
+
+def holder_store(node: Node | Region) -> JsIdentifier | None:
+    """
+    The name *node* stores what may be the global object into: a declarator of a name or a plain
+    `=` to a name whose value, parentheses and the left side of `||` stripped, is a name or a
+    `this`. Only such a value is the global object or passes on what another name holds
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.names_the_global_object`).
+    """
+    if isinstance(node, JsVariableDeclarator) and isinstance(node.id, JsIdentifier):
+        target: Node | None = node.id
+        value = node.init
+    elif isinstance(node, JsAssignmentExpression) and node.operator == '=':
+        target = strip_parens(node.left)
+        value = node.right
+    else:
+        return None
+    if not isinstance(target, JsIdentifier) or value is None:
+        return None
+    value = strip_parens(value)
+    while isinstance(value, JsLogicalExpression) and value.operator == '||':
+        value = strip_parens(value.left)
+    return target if isinstance(value, (JsIdentifier, JsThisExpression)) else None
 
 
 def _source_order(unit: Node) -> tuple[Node | Region, ...]:
