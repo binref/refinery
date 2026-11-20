@@ -576,6 +576,14 @@ class TestReflectiveInliningDoesNotRebuildPerSite(TestBase):
         self.assertEqual(2, self._root_builds(self._temporaries(2))[0])
         self.assertEqual(2, self._root_builds(self._temporaries(16))[0])
 
+    def test_every_temporary_is_retired_reading_each_model_for_its_own_tree_with_nothing_held(self):
+        source = self._temporaries(2)
+        held = self._root_builds(source)[1]
+        with guarding(), _without_the_pin():
+            released = self._root_builds(source)[1]
+        self.assertNotIn('Function', released)
+        self.assertEqual(held, released)
+
     def test_sites_sharing_free_reads_all_inline_in_one_pass(self):
         body = '\n'.join(F"eval('SINK({i}, shared);');" for i in range(64))
         output = self._root_builds(body)[1]

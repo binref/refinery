@@ -1016,7 +1016,7 @@ class JsReflectionInlining(ScriptLevelTransformer):
     _free_global: Callable[[Expression | None], str | None]
     _eval_string: Callable[[Expression | None], str | None]
     _intrinsic_callee: Callable[[Expression | None], bool]
-    _pending_retire: dict[int, Binding]
+    _pending_retire: dict[int, JsIdentifier]
     _retire_candidates: dict[int, JsIdentifier]
     _pending_atomic: dict[int, list[JsVariableDeclarator]]
     _spliced_names: set[str]
@@ -1081,10 +1081,12 @@ class JsReflectionInlining(ScriptLevelTransformer):
         *binding* — the local whose sole value is the `Function` construction the call invokes. The note
         is provisional: it is keyed by the site and only acted on once `_confirm_retirement` sees the
         inlining committed, so a resolution the caller declines (a body that could not be reduced to an
-        expression, a statement `_sanitize_inlined_body` rejects) retires nothing.
+        expression, a statement `_sanitize_inlined_body` rejects) retires nothing. The note keeps the
+        one declaration of the temporary, taken before the inlining edits the tree; a temporary
+        declared more than once is not noted.
         """
-        if binding is not None:
-            self._pending_retire[id(site)] = binding
+        if binding is not None and len(binding.declarations) == 1:
+            self._pending_retire[id(site)] = binding.declarations[0]
 
     def _confirm_retirement(self, site: Node) -> None:
         """
@@ -1092,11 +1094,9 @@ class JsReflectionInlining(ScriptLevelTransformer):
         candidate. Whether the candidate may actually go is decided by `_retire_consumed_temporaries`
         against the model rebuilt after the pin, where every read the splices added is visible.
         """
-        binding = self._pending_retire.pop(id(site), None)
-        if binding is None or len(binding.declarations) != 1:
-            return
-        declaration = binding.declarations[0]
-        self._retire_candidates[id(declaration)] = declaration
+        declaration = self._pending_retire.pop(id(site), None)
+        if declaration is not None:
+            self._retire_candidates[id(declaration)] = declaration
 
     def _retire_consumed_temporaries(self, root: JsScript) -> None:
         """
@@ -1985,9 +1985,9 @@ class JsReflectionInlining(ScriptLevelTransformer):
             result = interpreter.execute(function, argument_values)
         except (InterpreterError, IrreducibleExpression, _ThrowSignal, RecursionError, ValueError, OverflowError):
             return
+        self._note_retirement(site, retire)
         if not replace_with_value(node, result):
             return
-        self._note_retirement(site, retire)
         self._confirm_retirement(site)
         self.mark_changed()
 
