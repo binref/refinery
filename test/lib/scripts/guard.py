@@ -96,7 +96,8 @@ def install() -> typing.Callable[[], None]:
     reads = {kind: kind.__dict__.get('__getattribute__') for kind in _served_types()}
 
     def stamping(self, slot, value):
-        _stamp(self, slot, value)
+        if isinstance(self, ModelCache):
+            _stamp(self, slot, value)
         served(self, slot, value)
 
     def exempt(self, slot, kept, build):

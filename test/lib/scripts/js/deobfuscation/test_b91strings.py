@@ -27,6 +27,7 @@ from test.lib.scripts.js.deobfuscation.base91_programs import (
     defaulted,
     slicing,
 )
+from test.lib.scripts.guard import guarding
 from test.lib.scripts.js.differential import Reading, each_program_still_prints
 from test.lib.scripts.js.node.oracle import completion_values, module_graph_behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
@@ -34,6 +35,7 @@ from test.lib.scripts.js.run import deobfuscate_source
 from refinery.lib.scripts.js.deobfuscation.b91strings import JsBase91StringDecoder, _decode_base91
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
+from refinery.lib.scripts.js.synth import JsSynthesizer
 
 
 #: 'eww6zXGM(' encodes a byte order mark followed by 'Fizz'.
@@ -951,6 +953,16 @@ class TestStringConcealing(TestJsDeobfuscator):
             ),
             result,
         )
+
+    def test_the_decoder_resolves_the_calls_and_removes_its_machinery_reading_each_model_for_its_own_tree(self):
+        root = JsParser(self._minimal_sample()).parse()
+        with guarding():
+            JsBase91StringDecoder().visit(root)
+        output = JsSynthesizer().convert(root)
+        self.assertIn("results['push'](\"hello\");", output)
+        self.assertIn("console['log'](results);", output)
+        for machinery in ('function accessor', 'function decode', 'var table', 'var cache'):
+            self.assertNotIn(machinery, output)
 
     def test_accessor_kept_until_inlined_argument_resolves(self):
         source = '\n'.join([

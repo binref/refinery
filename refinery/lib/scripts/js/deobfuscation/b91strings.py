@@ -746,21 +746,22 @@ def _stands_in_a_list(definition: Node) -> bool:
     return holder is not None and any(item is statement for item in statement_list_of(holder) or ())
 
 
-def _remove_machinery(
+def _machinery_to_remove(
     model: SemanticModel,
     accessors: list[_Accessor],
     replaced: list[Node],
     root: JsScript,
     keeps_the_end_value: bool,
-) -> None:
+) -> list[Node]:
     """
-    Remove the accessors, then the decoders, then the tables and caches whose every reference, a
-    `with` body's included, lies in a replaced call or in a definition removed with them, when
+    The accessors, then the decoders, then the tables and caches whose every reference, a `with`
+    body's included, lies in a call about to be replaced or in a definition removed with them, when
     `refinery.lib.scripts.js.deobfuscation.helpers.nothing_still_names` agrees for all of them. A
     name an importer reads stays, and so does a definition that does not stand in a statement list
     (`_stands_in_a_list`) or, where *keeps_the_end_value* asks for the value the script ends on, a
     statement assigning one that may set that value. Each decoder, table and cache is asked about
-    once, however many accessors share it.
+    once, however many accessors share it. Decided on the tree and the models before the
+    replacements, which neither move a definition nor change the references the model records.
     """
     inside: set[int] = {id(node) for call in replaced for node in call.walk()}
     removed: dict[int, Node] = {}
@@ -795,12 +796,8 @@ def _remove_machinery(
         if isinstance(declarator, JsVariableDeclarator):
             remove(declarator, store)
     if not removed or not nothing_still_names(model, [*removed.values(), *replaced]):
-        return
-    for node in removed.values():
-        if isinstance(node, JsVariableDeclarator):
-            remove_declarator(node)
-        else:
-            _remove_from_parent(node)
+        return []
+    return list(removed.values())
 
 
 class JsBase91StringDecoder(ScriptLevelTransformer):
@@ -837,10 +834,15 @@ class JsBase91StringDecoder(ScriptLevelTransformer):
             replacements.extend(_decoded_calls(cache.dominance, accessor))
         if not replacements:
             return
+        replaced: list[Node] = [call for call, _ in replacements]
+        doomed = _machinery_to_remove(model, accessors, replaced, node, preserves_script_return(self.options))
         for call, decoded in replacements:
             _replace_in_parent(call, make_string_literal(decoded))
-        replaced: list[Node] = [call for call, _ in replacements]
-        _remove_machinery(model, accessors, replaced, node, preserves_script_return(self.options))
+        for definition in doomed:
+            if isinstance(definition, JsVariableDeclarator):
+                remove_declarator(definition)
+            else:
+                _remove_from_parent(definition)
         self.mark_changed()
 
 
