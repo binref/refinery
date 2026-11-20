@@ -100,8 +100,8 @@ def _owners(model: JsControlFlowModel) -> list[int]:
     return [id(graph.owner) for graph in model.graphs.values()]
 
 
-def _owners_as_walked(root: JsScript) -> list[int]:
-    return [id(root), *(id(node) for node in root.walk() if owns_a_run(node))]
+def _owners_in_source_order(root: JsScript) -> list[int]:
+    return [id(root), *(id(node) for node in root.walk_in_order() if owns_a_run(node))]
 
 
 def _field(root: Node) -> JsPropertyDefinition:
@@ -184,7 +184,7 @@ class TestKeptControlFlow(TestBase):
                 ast = _parse(source)
                 _control_flow(ast)
                 edit(ast)
-                self.assertEqual(_owners(_control_flow(ast)), _owners_as_walked(ast))
+                self.assertEqual(_owners(_control_flow(ast)), _owners_in_source_order(ast))
 
     def test_a_new_cache_over_the_same_tree_starts_from_the_kept_graphs(self):
         ast = _parse('function f() { a(); } b();')
@@ -342,7 +342,7 @@ class TestOwnersMadeAtTheEditedNode(TestBase):
                 _control_flow(ast)
                 edit(_field(ast))
                 after = _control_flow(ast)
-                self.assertEqual(_owners(after), _owners_as_walked(ast))
+                self.assertEqual(_owners(after), _owners_in_source_order(ast))
                 self.assertTrue(control_flow_models_agree(after, build_control_flow_model(ast)))
 
 
