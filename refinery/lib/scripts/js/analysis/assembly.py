@@ -11,7 +11,7 @@ from typing import Callable
 
 from refinery.lib.scripts.js.analysis.environment import FileKind, HostEnvironment
 from refinery.lib.scripts.js.analysis.model import ModelOptions, SemanticModel
-from refinery.lib.scripts.js.analysis.pieces import Growth, PieceWalk
+from refinery.lib.scripts.js.analysis.pieces import Growth, PieceWalk, settle_children
 from refinery.lib.scripts.js.model import JsScript
 
 __all__ = [
@@ -38,6 +38,7 @@ class ModelAssembler:
         tops = [walk.top_declarations(statement) for statement in self.root.body]
         model.root_scope = walk.script_scope(tops)
         model._pieces = MappingProxyType(walk.walk(model.root_scope, tops))
+        settle_children(model._pieces, model.root_scope, self.root.body)
         model._layers = replace(model._layers, annex_b_copies=tuple(growth.copies))
         growth.publish()
         model._growth = growth

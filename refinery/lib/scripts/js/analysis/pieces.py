@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Iterator, NamedTuple, Sequence, TypeGuard
+from typing import Iterable, Iterator, Mapping, NamedTuple, Sequence, TypeGuard
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.environment import COMMONJS_WRAPPER_PARAMETERS, FileKind
@@ -83,6 +83,7 @@ __all__ = [
     'Piece',
     'PieceWalk',
     'Region',
+    'settle_children',
     'TopDeclaration',
     'TopDeclarations',
 ]
@@ -105,29 +106,25 @@ class GrowingBinding:
 
 class Growth:
     """
-    The containers of the scopes and bindings of a model while its build fills them, which only the
-    build holds. `publish` hands every scope and binding what they hold as the read-only containers
-    a reader gets, and the build publishes before each of its steps that reads what an earlier step
-    recorded. The bindings of a scope are a read-only view of the map the build declares them in,
-    so the build sees every binding as soon as it is declared.
+    The containers of the bindings of a model while its build fills them, which only the build
+    holds. `publish` hands every binding what it holds as the read-only containers a reader gets,
+    and the build publishes before each of its steps that reads what an earlier step recorded. The
+    bindings of a scope are a read-only view of the map the build declares them in, so the build
+    sees every binding as soon as it is declared.
     """
 
     def __init__(self):
         self._bindings: dict[Binding, GrowingBinding] = {}
-        self._children: dict[Scope, list[Scope]] = {}
         self._declared: dict[Scope, dict[str, Binding]] = {}
         self.copies: list[AnnexBCopy] = []
 
     def scope(self, kind: ScopeKind, node: Node, parent: Scope | None) -> Scope:
         """
-        A new scope of *kind* for *node*, the last child of *parent*.
+        A new scope of *kind* for *node* inside *parent*.
         """
         declared: dict[str, Binding] = {}
         scope = Scope(kind=kind, node=node, parent=parent, bindings=MappingProxyType(declared))
         self._declared[scope] = declared
-        self._children[scope] = []
-        if parent is not None:
-            self._children[parent].append(scope)
         return scope
 
     def binding(self, scope: Scope, name: str, kind: BindingKind) -> Binding:
@@ -149,10 +146,8 @@ class Growth:
 
     def publish(self) -> None:
         """
-        Hand every scope and binding what the build has recorded for it so far.
+        Hand every binding what the build has recorded for it so far.
         """
-        for scope, children in self._children.items():
-            scope.children = tuple(children)
         for binding, grown in self._bindings.items():
             binding.declarations = tuple(grown.declarations)
             binding.reads = tuple(grown.reads)
@@ -206,6 +201,8 @@ class Piece:
 
     - *standing*: the scope the unit stands in;
     - *scopes*: the scopes it opens, in the order they are opened;
+    - *entries*: for each scope it opens a scope in, those scopes in the order they are opened,
+      with a `Region` where a unit nested in it opens its own (`settle_children`);
     - *walk*: the nodes it covers;
     - *members*: the member accesses among them that may name a global (`member_site`);
     - *holder_stores*: the names it stores what may be the global object into (`holder_store`);
@@ -229,6 +226,7 @@ class Piece:
     unit: Node
     standing: Scope
     scopes: tuple[Scope, ...]
+    entries: Mapping[Scope, tuple[Scope | Region, ...]]
     walk: tuple[Node | Region, ...]
     members: tuple[JsMemberExpression | Region, ...]
     holder_stores: tuple[JsIdentifier, ...]
@@ -256,6 +254,7 @@ class _OpenPiece:
         self.standing = standing
         self.top = top
         self.scopes: list[Scope] = []
+        self.entries: dict[Scope, list[Scope | Region]] = {}
         self.declarations: list[JsIdentifier] = []
         self.misdirected: list[JsIdentifier] = []
         self.copies: list[AnnexBCopy] = []
@@ -267,6 +266,7 @@ class _OpenPiece:
             unit=self.unit,
             standing=self.standing,
             scopes=tuple(self.scopes),
+            entries=MappingProxyType({scope: tuple(items) for scope, items in self.entries.items()}),
             walk=walk,
             members=tuple(item for item in walk if isinstance(item, Region) or member_site(item)),
             holder_stores=tuple(store for item in walk if (store := holder_store(item)) is not None),
@@ -390,6 +390,32 @@ def _source_order(unit: Node) -> tuple[Node | Region, ...]:
     return tuple(found)
 
 
+def settle_children(pieces: Mapping[Node, Piece], script: Scope, statements: Iterable[Node]) -> None:
+    """
+    Give every scope of *pieces* its children: the scopes opened in it, in the order a walk of the
+    program opens them. The piece opening a scope lists them, and where a unit nested in it opens
+    its own, the piece of that unit lists those; the scope of the script, *script*, has the scopes
+    the top-level *statements* open.
+    """
+    def opened_in(scope: Scope, entries: Iterable[Scope | Region]) -> tuple[Scope, ...]:
+        found: list[Scope] = []
+        stack: list[Iterator[Scope | Region]] = [iter(entries)]
+        while stack:
+            item = next(stack[-1], None)
+            if item is None:
+                stack.pop()
+            elif isinstance(item, Scope):
+                found.append(item)
+            else:
+                stack.append(iter(pieces[item.unit].entries.get(scope, ())))
+        return tuple(found)
+
+    script.children = opened_in(script, [Region(statement) for statement in statements])
+    for piece in pieces.values():
+        for scope in piece.scopes:
+            scope.children = opened_in(scope, piece.entries.get(scope, ()))
+
+
 class _Enter(NamedTuple):
     """
     What a visit yields where the code of *unit* begins, which stands in *standing*.
@@ -491,6 +517,7 @@ class PieceWalk:
                 if request.unit is pieces[-1].unit:
                     pieces.append(pieces[-1])
                 else:
+                    pieces[-1].entries.setdefault(request.standing, []).append(Region(request.unit))
                     entered = _OpenPiece(request.unit, request.standing, None)
                     self._pieces.append(entered)
                     pieces.append(entered)
@@ -557,6 +584,7 @@ class PieceWalk:
         scope = self.growth.scope(kind, node, parent)
         if (piece := self._piece) is not None:
             piece.scopes.append(scope)
+            piece.entries.setdefault(parent, []).append(scope)
         return scope
 
     def _declare(
