@@ -5724,38 +5724,44 @@ def _recovery_reveals(
     )
 
 
+class _Admitted(NamedTuple):
+    """
+    The admission of `_Calls` over one effect model, with the callee it found for each call and the
+    value it answered for each call and arguments.
+    """
+    admission: CallAdmission
+    callees: dict[Node, JsFunctionNode | None]
+    values: dict[tuple[object, ...], _Value | None]
+
+
 class _Calls:
     """
     The calls of the program's own functions a run of the machine makes, run by the shared
     admission (`refinery.lib.scripts.js.deobfuscation.admission.CallAdmission`) on the values the
     run computes. It is asked only about a call of the machine being decided, a node of the tree
     it holds, and answers each call once for each value of its arguments (`_value_key`). The
-    admission is built on the first question, over the models the cache holds then, and again
-    wherever the cache holds another effect model: what it derived from one tree is no answer about
-    another.
+    admission is kept beside the effect model it reads
+    (`refinery.lib.scripts.modelcache.ModelCacheBase.beside`), and built again with the effect
+    model that replaces it: what it derived from one tree is no answer about another.
     """
 
     def __init__(self, models: ModelCache, script: JsScript):
         self._models = models
         self._script = script
-        self._admission: CallAdmission | None = None
-        self._admitted: dict[Node, JsFunctionNode | None] = {}
-        self._memo: dict[tuple[object, ...], _Value | None] = {}
 
-    def _current(self) -> CallAdmission:
-        admission = self._admission
-        if admission is None or admission.effects is not self._models.effects:
-            self._admission = admission = CallAdmission(self._models, self._script)
-            self._admitted.clear()
-            self._memo.clear()
-        return admission
+    def _current(self) -> _Admitted:
+        return self._models.beside(
+            '_effects',
+            _Calls,
+            lambda: _Admitted(CallAdmission(self._models, self._script), {}, {}),
+        )
 
     def iterates_arrays(self, node: Node) -> bool:
         """
         Whether a spread of an array at *node* yields its elements: the prototype chain of an array
         is intact there, the question a `for-of` walk of the interpreter asks.
         """
-        trust = self._current().trust_at(node)
+        trust = self._current().admission.trust_at(node)
         return trust is not None and trust.chain(list)
 
     def __call__(self, node: JsCallExpression, arguments: list[_Value]) -> _Value | None:
@@ -5768,7 +5774,8 @@ class _Calls:
         not, so such a call is not run, and a helper that changes the array it is handed changes
         the state, which the run does not follow (`_left_as_handed`), so its value is not taken.
         """
-        admission = self._current()
+        admitted = self._current()
+        admission = admitted.admission
         if not admission.holds(node):
             return None
         if sum(isinstance(argument, tuple) for argument in arguments) > 1:
@@ -5778,13 +5785,13 @@ class _Calls:
             if isinstance(argument, _Undefined):
                 return None
             values.append(list(argument) if isinstance(argument, tuple) else argument)
-        if node not in self._admitted:
-            self._admitted[node] = admission.callee(node)
-        if (function := self._admitted[node]) is None:
+        if node not in admitted.callees:
+            admitted.callees[node] = admission.callee(node)
+        if (function := admitted.callees[node]) is None:
             return None
         key = (node, *map(_value_key, arguments))
-        if key in self._memo:
-            return self._memo[key]
+        if key in admitted.values:
+            return admitted.values[key]
         try:
             result = admission.interpreter_at(node).execute(function, values)
         except (InterpreterError, IrreducibleExpression, _ThrowSignal):
@@ -5803,7 +5810,7 @@ class _Calls:
             value = tuple(float(x) for x in result)
         else:
             value = None
-        self._memo[key] = value
+        admitted.values[key] = value
         return value
 
 
