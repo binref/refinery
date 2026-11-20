@@ -396,16 +396,15 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
             self.renew_models()
         return self.held_models()
 
-    def _answers(self, answers: _Answers | None) -> _Answers:
+    def _answers(self) -> _Answers:
         """
-        The scope answers of the held semantic model: *answers* where they are its own. Every
-        decision takes them at its reference, so that with the models released each reference is
-        decided on the tree as it stands.
+        The scope answers of the held semantic model, kept beside it
+        (`refinery.lib.scripts.modelcache.ModelCacheBase.beside`) and made again with the model
+        that replaces it. Every decision takes them at its reference, so that with the models
+        released each reference is decided on the tree as it stands.
         """
-        model = self.held_models().model
-        if answers is None or answers.model is not model:
-            answers = _Answers(model)
-        return answers
+        models = self.held_models()
+        return models.beside('_model', _Answers, lambda: _Answers(models.model))
 
     def _detach(self, removed: Node) -> None:
         """
@@ -770,9 +769,8 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
             else:
                 accessed_keys.add(key)
                 copies.append((member, value))
-        answers: _Answers | None = None
         for member, value in copies:
-            answers = self._answers(answers)
+            answers = self._answers()
             inert = self._copy(answers, member, value)
             if inert is None:
                 can_remove = False
@@ -787,7 +785,7 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
                 can_remove = False
                 continue
             accessed_keys.add(key)
-            answers = self._answers(answers)
+            answers = self._answers()
             inert = self._inline_call(answers, member, value)
             if inert is None:
                 can_remove = False

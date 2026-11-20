@@ -224,11 +224,9 @@ class ModelCacheBase:
         """
         The value a pass keeps beside the model in *slot* under *key*, made by *make* where none is
         kept: what a pass derives from a model is dropped with that model, and made again from the
-        one that replaces it. Nothing is kept beside a model in a block that holds nothing.
+        one that replaces it.
         """
         self._ensure_fresh()
-        if self._pins and not self.holding:
-            return make()
         kept = self._beside.setdefault(slot, {})
         if key not in kept:
             kept[key] = make()
