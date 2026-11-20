@@ -36,6 +36,7 @@ from refinery.lib.scripts.js.analysis.model import (
     pattern_identifiers,
     walk_skipping_functions,
 )
+from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.model import (
     JsArrowFunctionExpression,
     JsBlockStatement,
@@ -68,6 +69,7 @@ __all__ = [
     'Growth',
     'Piece',
     'PieceWalk',
+    'Region',
     'TopDeclaration',
     'TopDeclarations',
 ]
@@ -175,19 +177,28 @@ class TopDeclarations:
     lexical: tuple[TopDeclaration, ...]
 
 
+class Region(NamedTuple):
+    """
+    Where, among the nodes of a piece, the nodes *unit* covers lie: the unit is nested in the
+    piece's unit, and its own piece lists them.
+    """
+    unit: Node
+
+
 @dataclass(frozen=True, eq=False)
 class Piece:
     """
     What the semantic model reads off the code of one unit (`MODEL_UNITS`): *standing* is the scope
-    the unit stands in; *scopes* the scopes it opens, in the order they are opened; *nodes* the
-    nodes it gives a scope; *declarations* the declaring identifiers it binds; *misdirected* the
-    declarators whose store lands in another binding than the `var` they declare; *copies* the
-    copies Annex B makes in it; *top* what a top-level statement declares at the top of the file.
+    the unit stands in; *scopes* the scopes it opens, in the order they are opened; *walk* the
+    nodes it covers in source order, with a `Region` where the code of a unit nested in it lies;
+    *declarations* the declaring identifiers it binds; *misdirected* the declarators whose store
+    lands in another binding than the `var` they declare; *copies* the copies Annex B makes in it;
+    *top* what a top-level statement declares at the top of the file.
     """
     unit: Node
     standing: Scope
     scopes: tuple[Scope, ...]
-    nodes: tuple[Node, ...]
+    walk: tuple[Node | Region, ...]
     declarations: tuple[JsIdentifier, ...]
     misdirected: tuple[JsIdentifier, ...]
     copies: tuple[AnnexBCopy, ...]
@@ -204,7 +215,6 @@ class _OpenPiece:
         self.standing = standing
         self.top = top
         self.scopes: list[Scope] = []
-        self.nodes: dict[Node, None] = {}
         self.declarations: list[JsIdentifier] = []
         self.misdirected: list[JsIdentifier] = []
         self.copies: list[AnnexBCopy] = []
@@ -214,12 +224,47 @@ class _OpenPiece:
             self.unit,
             self.standing,
             tuple(self.scopes),
-            tuple(self.nodes),
+            _source_order(self.unit),
             tuple(self.declarations),
             tuple(self.misdirected),
             tuple(self.copies),
             self.top,
         )
+
+
+def _source_order(unit: Node) -> tuple[Node | Region, ...]:
+    """
+    The nodes *unit* covers in source order (`refinery.lib.scripts.Node.walk_in_order`), with a
+    `Region` at the first part of a unit nested in it that the nested unit covers. The parts of a
+    nested unit root that it does not cover, such as the name of a function declaration, are the
+    code around it and are listed here.
+    """
+    rule = MODEL_UNITS
+    parent = unit.parent
+    if parent is not None and parent.is_program:
+        start: list[Node] = [unit]
+    else:
+        start = [child for child in unit.children() if rule.covers(unit, child)]
+    found: list[Node | Region] = []
+    stack: list[Node | Region] = list(reversed(start))
+    while stack:
+        node = stack.pop()
+        found.append(node)
+        if isinstance(node, Region):
+            continue
+        children = node.children()
+        if node is unit or not rule.is_unit(node):
+            stack.extend(reversed(children))
+            continue
+        around: list[Node | Region] = []
+        region = Region(node)
+        for child in children:
+            if not rule.covers(node, child):
+                around.append(child)
+            elif region not in around:
+                around.append(region)
+        stack.extend(reversed(around))
+    return tuple(found)
 
 
 class _Enter(NamedTuple):
@@ -384,8 +429,6 @@ class PieceWalk:
 
     def _map(self, node: Node, scope: Scope):
         self.model._node_scope[node] = scope
-        if (piece := self._piece) is not None:
-            piece.nodes[node] = None
 
     def _new_scope(self, kind: ScopeKind, node: Node, parent: Scope) -> Scope:
         scope = self.growth.scope(kind, node, parent)

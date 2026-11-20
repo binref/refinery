@@ -137,7 +137,7 @@ from refinery.lib.scripts.js.strict import strict_mode_at
 from refinery.lib.scripts.js.token import RESERVED_WORD_NAMES
 
 if TYPE_CHECKING:
-    from refinery.lib.scripts.js.analysis.pieces import Growth, Piece
+    from refinery.lib.scripts.js.analysis.pieces import Growth, Piece, Region
 
 # A class static block hoists its own `var`/function declarations, so it bounds the hoist walk like a
 # function body. It is deliberately absent from FUNCTION_NODES so the effect model stays transparent to
@@ -3140,7 +3140,7 @@ class SemanticModel:
         if self.environment is HostEnvironment.universal:
             return frozenset()
         deleted: set[str] = set()
-        for node in self.root.walk_in_order():
+        for node in self._nodes_in_source_order():
             if not (isinstance(node, JsUnaryExpression) and node.operator == 'delete'):
                 continue
             target = strip_parens(node.operand)
@@ -5456,6 +5456,25 @@ class SemanticModel:
         if binding is not None:
             binding.exported = True
 
+    def _nodes_in_source_order(self) -> Iterator[Node]:
+        """
+        Every node of the tree the model reads, in source order, as the pieces of its units list
+        them (`refinery.lib.scripts.js.analysis.pieces.Piece.walk`).
+        """
+        pieces = self._pieces
+        yield self.root
+        stack: list[Iterator[Node | Region]] = [
+            iter(pieces[statement].walk) for statement in reversed(self.root.body)
+        ]
+        while stack:
+            item = next(stack[-1], None)
+            if item is None:
+                stack.pop()
+            elif isinstance(item, Node):
+                yield item
+            else:
+                stack.append(iter(pieces[item.unit].walk))
+
     def _record_def_use_references(self) -> list[JsMemberExpression]:
         """
         Record every identifier reference, and return the member accesses the walk passes in the
@@ -5484,7 +5503,7 @@ class SemanticModel:
             pending.extend(scope.children)
         seen: set[int] = set()
         accesses: list[JsMemberExpression] = []
-        for node in self.root.walk_in_order():
+        for node in self._nodes_in_source_order():
             if isinstance(node, (JsExportNamedDeclaration, JsExportDefaultDeclaration)):
                 self._mark_export_declaration(node)
             if _lets_another_module_run(node):
@@ -5600,7 +5619,7 @@ class SemanticModel:
         so whether a spelling is bound to something else does not depend on which write comes first.
         """
         members: list[JsMemberExpression] = []
-        for node in self.root.walk_in_order():
+        for node in self._nodes_in_source_order():
             if isinstance(node, JsMemberExpression):
                 members.append(node)
                 continue
@@ -5901,7 +5920,7 @@ class SemanticModel:
         (`refinery.lib.scripts.js.analysis.environment.COMMONJS_WRAPPER_PARAMETERS`), and its
         references are recorded the same way (`_record_wrapper_arguments`).
         """
-        for fn in self.root.walk_in_order():
+        for fn in self._nodes_in_source_order():
             if not isinstance(fn, (JsFunctionExpression, JsFunctionDeclaration)):
                 continue
             if not has_mapped_arguments(fn, strict=False) or strict_mode_at(fn):
@@ -6027,7 +6046,7 @@ class SemanticModel:
         listings: list[tuple[JsIdentifier | JsThisExpression, JsIdentifier, str]] = []
         seen: list[JsIdentifier | JsThisExpression] = []
         spelled: list[tuple[Binding, JsIdentifier | JsThisExpression]] = []
-        for node in self.root.walk_in_order():
+        for node in self._nodes_in_source_order():
             if isinstance(node, (JsIdentifier, JsThisExpression)):
                 call = _call_whose_argument_may_be(node)
                 if call is None or not self._holds_the_global_object(node):
