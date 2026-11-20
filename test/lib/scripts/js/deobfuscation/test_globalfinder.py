@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 
 from test import backlog, opportunity
+from test.lib.scripts.guard import guarding
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import before_and_after
 from test.lib.scripts.js.node.oracle import requires_node
@@ -27,6 +28,19 @@ class TestGlobalFinderInlining(TestJsDeobfuscator):
             function g() {
               return globalThis;
             }
+            globalThis;
+            '''
+        ))
+
+    def test_every_finder_call_becomes_globalthis_reading_each_model_for_its_own_tree(self):
+        with guarding():
+            output = self._find('function g() { return globalThis; } g(); g();')
+        self.assertEqual(output, inspect.cleandoc(
+            '''
+            function g() {
+              return globalThis;
+            }
+            globalThis;
             globalThis;
             '''
         ))

@@ -95,19 +95,24 @@ class JsGlobalFinderInlining(ScriptLevelTransformer):
         if not finders:
             return
         finder_ids = {id(f) for f in finders}
-        for call in list(node.walk()):
+        effects = cache.effects
+        dominance = cache.dominance
+        found: list[JsCallExpression] = []
+        for call in node.walk():
             if not isinstance(call, JsCallExpression) or call.arguments:
                 continue
             callee = strip_parens(call.callee)
             if not isinstance(callee, JsIdentifier):
                 continue
-            target = cache.effects.function_of(model.resolve(callee))
+            target = effects.function_of(model.resolve(callee))
             if target is None or id(target) not in finder_ids or _within(call, target):
                 continue
-            if not cache.dominance.callee_established_before(call):
+            if not dominance.callee_established_before(call):
                 continue
             if not model.bare_name_reaches_the_host('globalThis', call):
                 continue
+            found.append(call)
+        for call in found:
             _replace_in_parent(call, JsIdentifier(name='globalThis'))
             self.mark_changed()
 
