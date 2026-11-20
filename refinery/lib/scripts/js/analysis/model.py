@@ -2448,7 +2448,7 @@ def _enclosing_call(node: Node) -> JsCallExpression | JsNewExpression | None:
     return None
 
 
-def _call_whose_argument_may_be(node: Node) -> JsCallExpression | JsNewExpression | None:
+def call_whose_argument_may_be(node: Node) -> JsCallExpression | JsNewExpression | None:
     """
     The call or `new` an argument of which may evaluate to *node*, or `None`. The walk climbs from
     *node* through the value-preserving forms a fold collapses — parentheses, the last expression
@@ -3152,9 +3152,7 @@ class SemanticModel:
         if self.environment is HostEnvironment.universal:
             return frozenset()
         deleted: set[str] = set()
-        for node in self._nodes_in_source_order():
-            if not (isinstance(node, JsUnaryExpression) and node.operator == 'delete'):
-                continue
+        for node in (site for piece in self._pieces.values() for site in piece.deletes):
             target = strip_parens(node.operand)
             if not isinstance(target, JsMemberExpression):
                 continue
@@ -6081,7 +6079,7 @@ class SemanticModel:
         (`_record_names_seen`), because one of them is a hand-over: a listing of the object's keys
         is a call handed the object, and judging it a trusted builtin needs the answer about the
         other hand-overs first. A hand-over and a use that sees names are both recognized wherever
-        the object stands wrapped in a value-preserving form (`_call_whose_argument_may_be`,
+        the object stands wrapped in a value-preserving form (`call_whose_argument_may_be`,
         `_global_object_subject`): `f((t(), globalThis))` hands `f` the object as surely as
         `f(globalThis)` does, and a `for-in` over `(t(), globalThis)` enumerates its names as
         surely as one over `globalThis` does. A hand-over wrapped that way is admitted without
@@ -6093,9 +6091,9 @@ class SemanticModel:
         listings: list[tuple[JsIdentifier | JsThisExpression, JsIdentifier, str]] = []
         seen: list[JsIdentifier | JsThisExpression] = []
         spelled: list[tuple[Binding, JsIdentifier | JsThisExpression]] = []
-        for node in self._nodes_in_source_order():
+        for node in self._in_source_order(lambda piece: piece.hand_overs):
             if isinstance(node, (JsIdentifier, JsThisExpression)):
-                call = _call_whose_argument_may_be(node)
+                call = call_whose_argument_may_be(node)
                 if call is None or not self._holds_the_global_object(node):
                     continue
                 if (listing := self._listing_of_keys(node, call)) is not None:

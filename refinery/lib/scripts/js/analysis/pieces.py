@@ -30,6 +30,7 @@ from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
     annex_b_target,
     declaration_under_export,
+    call_whose_argument_may_be,
     lexically_declared_names,
     loop_head_assigns,
     pattern_binds_unread_names,
@@ -40,6 +41,7 @@ from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.model import (
     JsArrowFunctionExpression,
     JsAssignmentExpression,
+    JsBinaryExpression,
     JsBlockStatement,
     JsCatchClause,
     JsClassDeclaration,
@@ -62,6 +64,7 @@ from refinery.lib.scripts.js.model import (
     JsSwitchCase,
     JsSwitchStatement,
     JsThisExpression,
+    JsUnaryExpression,
     JsVariableDeclaration,
     JsVariableDeclarator,
     JsVarKind,
@@ -200,7 +203,9 @@ class Piece:
     same way; *holder_stores* the names it stores what may be the global object into
     (`holder_store`); *names_arguments* whether a name among them is spelled `arguments`;
     *arrows* the arrow functions nested directly in its code, which read the `arguments` of the
-    code around them; *declarations* the declaring identifiers it binds; *misdirected* the
+    code around them; *hand_overs* the places the global object may be handed to a call or have its
+    names seen (`hand_over_site`), listed as *walk* lists them; *deletes* the deletions of a member
+    (`delete_site`); *declarations* the declaring identifiers it binds; *misdirected* the
     declarators whose store lands in another binding than the `var` they declare; *copies* the
     copies Annex B makes in it; *top* what a top-level statement declares at the top of the file.
     """
@@ -212,6 +217,8 @@ class Piece:
     holder_stores: tuple[JsIdentifier, ...]
     names_arguments: bool
     arrows: tuple[JsArrowFunctionExpression, ...]
+    hand_overs: tuple[Node | Region, ...]
+    deletes: tuple[JsUnaryExpression, ...]
     declarations: tuple[JsIdentifier, ...]
     misdirected: tuple[JsIdentifier, ...]
     copies: tuple[AnnexBCopy, ...]
@@ -246,6 +253,8 @@ class _OpenPiece:
                 item.unit for item in walk
                 if isinstance(item, Region) and isinstance(item.unit, JsArrowFunctionExpression)
             ),
+            tuple(item for item in walk if isinstance(item, Region) or hand_over_site(item)),
+            tuple(item for item in walk if delete_site(item)),
             tuple(self.declarations),
             tuple(self.misdirected),
             tuple(self.copies),
@@ -286,6 +295,31 @@ def holder_store(node: Node | Region) -> JsIdentifier | None:
     while isinstance(value, JsLogicalExpression) and value.operator == '||':
         value = strip_parens(value.left)
     return target if isinstance(value, (JsIdentifier, JsThisExpression)) else None
+
+
+def hand_over_site(node: Node) -> bool:
+    """
+    Whether *node* is a place where a call may be handed the global object or a use may see which
+    names it carries: a name or a `this` an argument of a call may evaluate to
+    (`refinery.lib.scripts.js.analysis.model.call_whose_argument_may_be`), a `for-in` statement, or
+    an `in` test.
+    """
+    if isinstance(node, (JsIdentifier, JsThisExpression)):
+        return call_whose_argument_may_be(node) is not None
+    if isinstance(node, JsBinaryExpression):
+        return node.operator == 'in'
+    return isinstance(node, JsForInStatement)
+
+
+def delete_site(node: Node | Region) -> TypeGuard[JsUnaryExpression]:
+    """
+    Whether *node* deletes a member: `delete o.p` or `delete o[k]`, parentheses looked through.
+    """
+    return (
+        isinstance(node, JsUnaryExpression)
+        and node.operator == 'delete'
+        and isinstance(strip_parens(node.operand), JsMemberExpression)
+    )
 
 
 def _source_order(unit: Node) -> tuple[Node | Region, ...]:
