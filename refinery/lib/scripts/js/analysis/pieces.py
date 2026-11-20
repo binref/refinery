@@ -198,7 +198,9 @@ class Piece:
     nodes it covers in source order, with a `Region` where the code of a unit nested in it lies;
     *members* the member accesses among them that may name a global (`member_site`), listed the
     same way; *holder_stores* the names it stores what may be the global object into
-    (`holder_store`); *declarations* the declaring identifiers it binds; *misdirected* the
+    (`holder_store`); *names_arguments* whether a name among them is spelled `arguments`;
+    *arrows* the arrow functions nested directly in its code, which read the `arguments` of the
+    code around them; *declarations* the declaring identifiers it binds; *misdirected* the
     declarators whose store lands in another binding than the `var` they declare; *copies* the
     copies Annex B makes in it; *top* what a top-level statement declares at the top of the file.
     """
@@ -208,6 +210,8 @@ class Piece:
     walk: tuple[Node | Region, ...]
     members: tuple[JsMemberExpression | Region, ...]
     holder_stores: tuple[JsIdentifier, ...]
+    names_arguments: bool
+    arrows: tuple[JsArrowFunctionExpression, ...]
     declarations: tuple[JsIdentifier, ...]
     misdirected: tuple[JsIdentifier, ...]
     copies: tuple[AnnexBCopy, ...]
@@ -237,6 +241,11 @@ class _OpenPiece:
             walk,
             tuple(item for item in walk if isinstance(item, Region) or member_site(item)),
             tuple(store for item in walk if (store := holder_store(item)) is not None),
+            any(isinstance(item, JsIdentifier) and item.name == 'arguments' for item in walk),
+            tuple(
+                item.unit for item in walk
+                if isinstance(item, Region) and isinstance(item.unit, JsArrowFunctionExpression)
+            ),
             tuple(self.declarations),
             tuple(self.misdirected),
             tuple(self.copies),

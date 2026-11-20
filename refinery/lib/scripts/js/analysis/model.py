@@ -36,6 +36,7 @@ from typing import (
     TYPE_CHECKING,
     Callable,
     Collection,
+    Iterable,
     Iterator,
     Mapping,
     NamedTuple,
@@ -5947,8 +5948,10 @@ class SemanticModel:
         (`refinery.lib.scripts.js.analysis.environment.COMMONJS_WRAPPER_PARAMETERS`), and its
         references are recorded the same way (`_record_wrapper_arguments`).
         """
-        for fn in self._nodes_in_source_order():
+        for fn in self._pieces:
             if not isinstance(fn, (JsFunctionExpression, JsFunctionDeclaration)):
+                continue
+            if not self._receiver_names_arguments((fn,)):
                 continue
             if not has_mapped_arguments(fn, strict=False) or strict_mode_at(fn):
                 continue
@@ -5964,6 +5967,21 @@ class SemanticModel:
             self._record_mapped_arguments(fn, own, params)
         self._record_wrapper_arguments()
 
+    def _receiver_names_arguments(self, units: Iterable[Node]) -> bool:
+        """
+        Whether the code of *units*, or of an arrow function nested in it through any number of
+        arrows, spells the name `arguments`. The code sharing the `arguments` of a function
+        (`walk_receiver_scope`) lies there, so an `arguments` a function reads is spelled there: a
+        function whose code spells none has no reference to record.
+        """
+        pending = [self._pieces[unit] for unit in units]
+        while pending:
+            piece = pending.pop()
+            if piece.names_arguments:
+                return True
+            pending.extend(self._pieces[arrow] for arrow in piece.arrows)
+        return False
+
     def _record_wrapper_arguments(self):
         """
         Record the references the `arguments` of the function a CommonJS host wraps around the file
@@ -5974,6 +5992,8 @@ class SemanticModel:
             return
         own = self.root_scope.bindings.get('arguments')
         if own is None or not own.supplied_by_host:
+            return
+        if not self._receiver_names_arguments(self.root.body):
             return
         if not references_own_arguments(self.root) or _displaces_arguments(own, self.root):
             return
