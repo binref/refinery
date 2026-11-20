@@ -4,7 +4,7 @@ from test import TestBase, opportunity
 from test.lib.scripts.js.printing import function_named
 
 from refinery.lib.scripts.js.analysis.liveness import build_liveness
-from refinery.lib.scripts.js.analysis.model import build_semantic_model
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,
     JsCallExpression,

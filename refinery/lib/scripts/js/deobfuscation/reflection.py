@@ -19,6 +19,7 @@ from refinery.lib.scripts import (
     set_body,
     spells_its_source,
 )
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.effects import EffectModel, side_effect_free
 from refinery.lib.scripts.js.analysis.model import (
@@ -30,7 +31,6 @@ from refinery.lib.scripts.js.analysis.model import (
     Role,
     Scope,
     SemanticModel,
-    build_semantic_model,
     crosses_dynamic_scope,
     enclosing_function,
     enclosing_operator,

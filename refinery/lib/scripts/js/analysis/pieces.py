@@ -1,0 +1,846 @@
+"""
+The pieces of a JavaScript semantic model. The model is read off the units of the program
+(`refinery.lib.scripts.js.analysis.units.MODEL_UNITS`), and a `Piece` holds what one unit's own
+code gives it: the scopes the unit opens and what each of them declares, the scope of each node the
+unit covers, the stores of its `var` declarators that land in another binding, and the copies Annex
+B makes in it; a top-level statement also holds what it declares at the top of the file
+(`TopDeclarations`). What a unit nested in another covers is that unit's piece.
+
+`PieceWalk` builds the scope of the script from the declarations of the top-level statements, and
+then the pieces of every unit in one walk over the tree.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Iterator, NamedTuple, Sequence
+
+from refinery.lib.scripts import Node
+from refinery.lib.scripts.js.analysis.environment import COMMONJS_WRAPPER_PARAMETERS, FileKind
+from refinery.lib.scripts.js.analysis.evaluation import evaluated_later
+from refinery.lib.scripts.js.analysis.model import (
+    AnnexBCopy,
+    AnnexBTarget,
+    Binding,
+    BindingKind,
+    LexicalNameCache,
+    ReferenceNode,
+    Scope,
+    ScopeKind,
+    SemanticModel,
+    annex_b_target,
+    declaration_under_export,
+    lexically_declared_names,
+    loop_head_assigns,
+    pattern_binds_unread_names,
+    pattern_identifiers,
+    walk_skipping_functions,
+)
+from refinery.lib.scripts.js.model import (
+    JsArrowFunctionExpression,
+    JsBlockStatement,
+    JsCatchClause,
+    JsClassDeclaration,
+    JsClassExpression,
+    JsErrorNode,
+    JsForInStatement,
+    JsForOfStatement,
+    JsForStatement,
+    JsFunctionDeclaration,
+    JsFunctionExpression,
+    JsFunctionNode,
+    JsIdentifier,
+    JsIfStatement,
+    JsImportDeclaration,
+    JsLabeledStatement,
+    JsPropertyDefinition,
+    JsStaticBlock,
+    JsSwitchCase,
+    JsSwitchStatement,
+    JsVariableDeclaration,
+    JsVariableDeclarator,
+    JsVarKind,
+    JsWithStatement,
+)
+from refinery.lib.scripts.js.strict import has_parameter_expressions
+
+__all__ = [
+    'Growth',
+    'Piece',
+    'PieceWalk',
+    'TopDeclaration',
+    'TopDeclarations',
+]
+
+
+@dataclass(eq=False)
+class GrowingBinding:
+    """
+    The containers of one binding while a build fills them.
+    """
+    declarations: list[JsIdentifier] = field(default_factory=list)
+    reads: list[ReferenceNode] = field(default_factory=list)
+    writes: list[ReferenceNode] = field(default_factory=list)
+    dynamic_refs: list[JsIdentifier] = field(default_factory=list)
+    indefinite_writes: list[ReferenceNode] = field(default_factory=list)
+    copies_made: list[AnnexBCopy] = field(default_factory=list)
+    copies_received: list[AnnexBCopy] = field(default_factory=list)
+    stored_elsewhere: set[JsIdentifier] = field(default_factory=set)
+
+
+class Growth:
+    """
+    The containers of the scopes and bindings of a model while its build fills them, which only the
+    build holds. `publish` hands every scope and binding what they hold as the read-only containers
+    a reader gets, and the build publishes before each of its steps that reads what an earlier step
+    recorded. The bindings of a scope are a read-only view of the map the build declares them in,
+    so the build sees every binding as soon as it is declared.
+    """
+
+    def __init__(self):
+        self._bindings: dict[Binding, GrowingBinding] = {}
+        self._children: dict[Scope, list[Scope]] = {}
+        self._declared: dict[Scope, dict[str, Binding]] = {}
+        self.copies: list[AnnexBCopy] = []
+
+    def scope(self, kind: ScopeKind, node: Node, parent: Scope | None) -> Scope:
+        """
+        A new scope of *kind* for *node*, the last child of *parent*.
+        """
+        declared: dict[str, Binding] = {}
+        scope = Scope(kind=kind, node=node, parent=parent, bindings=MappingProxyType(declared))
+        self._declared[scope] = declared
+        self._children[scope] = []
+        if parent is not None:
+            self._children[parent].append(scope)
+        return scope
+
+    def binding(self, scope: Scope, name: str, kind: BindingKind) -> Binding:
+        """
+        The binding *scope* has of *name*, declared as one of *kind* where it has none yet.
+        """
+        declared = self._declared[scope]
+        binding = declared.get(name)
+        if binding is None:
+            binding = declared[name] = Binding(name=name, kind=kind, scope=scope)
+            self._bindings[binding] = GrowingBinding()
+        return binding
+
+    def of(self, binding: Binding) -> GrowingBinding:
+        """
+        The containers *binding* has while the build fills them.
+        """
+        return self._bindings[binding]
+
+    def publish(self) -> None:
+        """
+        Hand every scope and binding what the build has recorded for it so far.
+        """
+        for scope, children in self._children.items():
+            scope.children = tuple(children)
+        for binding, grown in self._bindings.items():
+            binding.declarations = tuple(grown.declarations)
+            binding.reads = tuple(grown.reads)
+            binding.writes = tuple(grown.writes)
+            binding.dynamic_refs = tuple(grown.dynamic_refs)
+            binding.indefinite_writes = tuple(grown.indefinite_writes)
+            binding.copies_made = tuple(grown.copies_made)
+            binding.copies_received = tuple(grown.copies_received)
+            binding.stored_elsewhere = frozenset(grown.stored_elsewhere)
+
+
+class TopDeclaration(NamedTuple):
+    """
+    One name a top-level statement declares at the top of the file. *declaration* is the function
+    declaration of a lexical function name, and *target* where the copy Annex B makes of it lands.
+    """
+    name: str
+    kind: BindingKind
+    identifier: JsIdentifier
+    declaration: JsFunctionDeclaration | None = None
+    target: AnnexBTarget | None = None
+
+
+@dataclass(frozen=True)
+class TopDeclarations:
+    """
+    What a top-level statement declares at the top of the file: the names it hoists, with a `var`
+    or a function declaration, in the order its code holds them; the declarations of functions
+    whose Annex B copy writes the `arguments` the file has of its own; the names it imports; and
+    the names it binds lexically.
+    """
+    hoisted: tuple[TopDeclaration, ...]
+    into_arguments: tuple[JsIdentifier, ...]
+    imported: tuple[TopDeclaration, ...]
+    lexical: tuple[TopDeclaration, ...]
+
+
+@dataclass(frozen=True, eq=False)
+class Piece:
+    """
+    What the semantic model reads off the code of one unit (`MODEL_UNITS`): *standing* is the scope
+    the unit stands in; *scopes* the scopes it opens, in the order they are opened; *nodes* the
+    nodes it gives a scope; *declarations* the declaring identifiers it binds; *misdirected* the
+    declarators whose store lands in another binding than the `var` they declare; *copies* the
+    copies Annex B makes in it; *top* what a top-level statement declares at the top of the file.
+    """
+    unit: Node
+    standing: Scope
+    scopes: tuple[Scope, ...]
+    nodes: tuple[Node, ...]
+    declarations: tuple[JsIdentifier, ...]
+    misdirected: tuple[JsIdentifier, ...]
+    copies: tuple[AnnexBCopy, ...]
+    top: TopDeclarations | None = None
+
+
+class _OpenPiece:
+    """
+    The piece of a unit while the walk builds it.
+    """
+
+    def __init__(self, unit: Node, standing: Scope, top: TopDeclarations | None):
+        self.unit = unit
+        self.standing = standing
+        self.top = top
+        self.scopes: list[Scope] = []
+        self.nodes: dict[Node, None] = {}
+        self.declarations: list[JsIdentifier] = []
+        self.misdirected: list[JsIdentifier] = []
+        self.copies: list[AnnexBCopy] = []
+
+    def finished(self) -> Piece:
+        return Piece(
+            self.unit,
+            self.standing,
+            tuple(self.scopes),
+            tuple(self.nodes),
+            tuple(self.declarations),
+            tuple(self.misdirected),
+            tuple(self.copies),
+            self.top,
+        )
+
+
+class _Enter(NamedTuple):
+    """
+    What a visit yields where the code of *unit* begins, which stands in *standing*.
+    """
+    unit: Node
+    standing: Scope
+
+
+class _Leave:
+    """
+    What a visit yields where the code of the unit it entered ends and the code around it resumes.
+    """
+
+
+_LEAVE = _Leave()
+
+_Request = tuple[Node, Scope] | _Enter | _Leave
+
+
+class PieceWalk:
+    """
+    Builds the scopes and declarations of a semantic model. Bindings are collected when a scope is
+    created (parameters and hoisted `var` and function names for function scopes, lexical `let`,
+    `const` and `class` names for block scopes); the walk records which scope each node belongs to
+    and credits everything it records to the piece of the unit whose code it is in.
+
+    Each visit is a generator yielding the visits of the parts it hands on, in the order a
+    recursive walk would make them, and `_run` makes them from one stack, so that the depth of the
+    tree is not bounded by the depth of the call stack. A visit yields `_Enter` where the code of a
+    unit begins and, for the initializer of a field, `_LEAVE` where it ends.
+    """
+
+    def __init__(self, model: SemanticModel, growth: Growth):
+        self.model = model
+        self.growth = growth
+        self._lexical_names = LexicalNameCache()
+        self._piece: _OpenPiece | None = None
+        self._pieces: list[_OpenPiece] = []
+
+    def top_declarations(self, statement: Node) -> TopDeclarations:
+        """
+        What *statement*, a statement at the top of the file, declares there.
+        """
+        root = self.model.root
+        hoisted, into_arguments = self._hoisted([statement], root)
+        return TopDeclarations(
+            tuple(hoisted),
+            tuple(into_arguments),
+            tuple(self._imported([statement])),
+            tuple(self._lexical([statement], True)),
+        )
+
+    def script_scope(self, tops: Sequence[TopDeclarations]) -> Scope:
+        """
+        The scope of the script, declaring what the host binds there and what the top-level
+        statements declare (*tops*, in the order of the statements): every hoisted name first, then
+        the copies into the file's own `arguments`, the imports and the lexical names.
+        """
+        root = self.model.root
+        scope = self.growth.scope(ScopeKind.SCRIPT, root, None)
+        self.model._node_scope[root] = scope
+        self._declare_host_parameters(scope)
+        self._declare_hoisted(
+            [item for top in tops for item in top.hoisted],
+            [identifier for top in tops for identifier in top.into_arguments],
+            scope,
+        )
+        for top in tops:
+            for item in top.imported:
+                self._declare(scope, item.name, item.kind, item.identifier)
+        self._declare_lexical([item for top in tops for item in top.lexical], scope)
+        self._settle_absence(scope)
+        return scope
+
+    def walk(self, script: Scope, tops: Sequence[TopDeclarations]) -> dict[Node, Piece]:
+        """
+        The pieces of every unit of the program, whose scope is *script* and whose top-level
+        statements declare *tops*, in the order the units begin.
+        """
+        for statement, top in zip(self.model.root.body, tops):
+            self._run(statement, script, _OpenPiece(statement, script, top))
+        self._settle_conditional_copies()
+        return {piece.unit: piece.finished() for piece in self._pieces}
+
+    def _run(self, statement: Node, script: Scope, piece: _OpenPiece) -> None:
+        self._pieces.append(piece)
+        stack: list[tuple[Iterator[_Request], list[_OpenPiece]]] = [
+            (self._visit(statement, script), [piece])
+        ]
+        while stack:
+            visit, pieces = stack[-1]
+            self._piece = pieces[-1]
+            try:
+                request = next(visit)
+            except StopIteration:
+                stack.pop()
+                continue
+            if isinstance(request, _Enter):
+                if request.unit is pieces[-1].unit:
+                    pieces.append(pieces[-1])
+                else:
+                    entered = _OpenPiece(request.unit, request.standing, None)
+                    self._pieces.append(entered)
+                    pieces.append(entered)
+            elif isinstance(request, _Leave):
+                pieces.pop()
+            else:
+                child, scope = request
+                stack.append((self._visit(child, scope), [pieces[-1]]))
+        self._piece = None
+
+    def _declare_host_parameters(self, scope: Scope):
+        """
+        Declare in the top scope of a file that may be CommonJS what the function the host wraps
+        around its text binds there: its parameters, in their order, and its `arguments`. No
+        statement declares them, and they hold what the host passed. Where the file may be an ES
+        module as well, which binds none of them, each may be absent.
+
+        A `let`, `const` or class named `arguments` at the top of the file means the function gets
+        no `arguments` object (§10.2.11), and the name is that declaration's alone, with its dead
+        zone.
+        """
+        kind = self.model.file_kind
+        if not kind.may_be_commonjs:
+            return
+        supplied = [
+            self._declare(scope, name, BindingKind.PARAM, None)
+            for name in COMMONJS_WRAPPER_PARAMETERS
+        ]
+        if 'arguments' not in lexically_declared_names(self.model.root.body):
+            supplied.append(self._declare(scope, 'arguments', BindingKind.ARGUMENTS, None))
+        for binding in supplied:
+            binding.supplied_by_host = True
+            binding.may_be_absent = kind is not FileKind.commonjs
+
+    def _settle_absence(self, scope: Scope):
+        """
+        Clear `Binding.may_be_absent` for every binding the host supplies that a declaration of the
+        file joins: the ES-module reading binds that declaration where the CommonJS reading binds
+        the parameter, so the name is bound however the file runs.
+        """
+        for binding in scope.bindings.values():
+            if binding.supplied_by_host and self.growth.of(binding).declarations:
+                binding.may_be_absent = False
+
+    def _settle_conditional_copies(self):
+        """
+        Mark as `Binding.may_be_absent` the `var` of every conditional copy
+        (`AnnexBCopy.conditional`) that nothing but such copies declares: the ES-module reading
+        makes no copy, so there the name means what it means outside the scope of the `var`.
+        """
+        for copy in self.growth.copies:
+            var = copy.var
+            if not copy.conditional or var.may_be_absent:
+                continue
+            grown = self.growth.of(var)
+            copied = {id(received.declaration.id) for received in grown.copies_received}
+            if all(id(site) in copied for site in grown.declarations):
+                var.may_be_absent = True
+
+    def _map(self, node: Node, scope: Scope):
+        self.model._node_scope[node] = scope
+        if (piece := self._piece) is not None:
+            piece.nodes[node] = None
+
+    def _new_scope(self, kind: ScopeKind, node: Node, parent: Scope) -> Scope:
+        scope = self.growth.scope(kind, node, parent)
+        if (piece := self._piece) is not None:
+            piece.scopes.append(scope)
+        return scope
+
+    def _declare(
+        self, scope: Scope, name: str, kind: BindingKind, decl_id: JsIdentifier | None,
+    ) -> Binding:
+        binding = self.growth.binding(scope, name, kind)
+        if decl_id is not None:
+            self.growth.of(binding).declarations.append(decl_id)
+            self.model._binding_of[decl_id] = binding
+            if (piece := self._piece) is not None:
+                piece.declarations.append(decl_id)
+        return binding
+
+    def _hoisted(self, stmts: list, home: Node) -> tuple[list[TopDeclaration], list[JsIdentifier]]:
+        """
+        The names the statements of *stmts* bind in the scope *home* introduces with a `var` or
+        with a function declaration, which is what runs before any of them does, and the function
+        declarations whose Annex B copy writes the `arguments` *home* has of its own.
+
+        A function declared inside a block and given a `var` outside it by Annex B is hoisted too,
+        and declared in its block as well (`_lexical`). The `var` holds the function only from the
+        point the copy runs, which is `binding_establishment_sites`' answer rather than this one's.
+        """
+        hoisted: list[TopDeclaration] = []
+        into_arguments: list[JsIdentifier] = []
+        for node in walk_skipping_functions(stmts):
+            if isinstance(node, JsVariableDeclaration) and node.kind is JsVarKind.VAR:
+                for decl in node.declarations:
+                    if isinstance(decl, JsVariableDeclarator):
+                        for ident in pattern_identifiers(decl.id):
+                            hoisted.append(TopDeclaration(ident.name, BindingKind.VAR, ident))
+            elif isinstance(node, JsFunctionDeclaration) and node.id is not None:
+                target = annex_b_target(node, self.model.file_kind, self._lexical_names)
+                if target is None or target.home is not home:
+                    continue
+                if target.own_arguments:
+                    into_arguments.append(node.id)
+                else:
+                    hoisted.append(TopDeclaration(node.id.name, BindingKind.FUNCTION, node.id))
+        return hoisted, into_arguments
+
+    def _declare_hoisted(
+        self,
+        hoisted: list[TopDeclaration],
+        into_arguments: list[JsIdentifier],
+        func_scope: Scope,
+    ):
+        """
+        Declare in *func_scope* the names *hoisted* (`_hoisted`). A copy into the `arguments` the
+        function or the file has of its own is declared where it lands once every `var` of the
+        body is in place (`_own_arguments`), so the order of the statements decides nothing.
+        """
+        for item in hoisted:
+            self._declare(func_scope, item.name, item.kind, item.identifier)
+        if not into_arguments:
+            return
+        if (own := self._own_arguments(func_scope, func_scope.node)) is not None:
+            for name in into_arguments:
+                self._declare(own.scope, 'arguments', BindingKind.ARGUMENTS, name)
+
+    def _hoist(self, stmts: list, func_scope: Scope):
+        hoisted, into_arguments = self._hoisted(stmts, func_scope.node)
+        self._declare_hoisted(hoisted, into_arguments, func_scope)
+
+    @staticmethod
+    def _imported(stmts: list) -> list[TopDeclaration]:
+        imported: list[TopDeclaration] = []
+        for stmt in stmts:
+            if not isinstance(stmt, JsImportDeclaration):
+                continue
+            for spec in stmt.specifiers:
+                if isinstance(spec, JsErrorNode):
+                    continue
+                if isinstance(spec.local, JsIdentifier):
+                    imported.append(TopDeclaration(spec.local.name, BindingKind.IMPORT, spec.local))
+        return imported
+
+    def _lexical(self, stmts: list, in_var_scope: bool) -> list[TopDeclaration]:
+        """
+        What the statements of *stmts* bind lexically: a `let`, a `const`, a class, and a function
+        declared in a block, which *in_var_scope* says the statements are not in.
+
+        A function declared in a block is bound in the block in every mode, holding the function
+        from the moment the block is entered. Outside strict code Annex B also gives the enclosing
+        function, script or static block a `var` of the name, which `_hoisted` lists, and copies
+        the block's binding into it where the declaration runs (`AnnexBCopy`), unless §B.3.3.1
+        stops the copy. A label is looked through, as `lexically_declared_names` reads it.
+
+        A declaration written under an `export` is read through it: the export names what the
+        declaration binds and binds nothing of its own.
+        """
+        lexical: list[TopDeclaration] = []
+        for stmt in stmts:
+            stmt = declaration_under_export(stmt)
+            while isinstance(stmt, JsLabeledStatement):
+                stmt = declaration_under_export(stmt.body)
+            if isinstance(stmt, JsVariableDeclaration) and stmt.kind in (
+                JsVarKind.LET, JsVarKind.CONST,
+            ):
+                kind = BindingKind.LET if stmt.kind is JsVarKind.LET else BindingKind.CONST
+                for decl in stmt.declarations:
+                    if isinstance(decl, JsVariableDeclarator):
+                        for ident in pattern_identifiers(decl.id):
+                            lexical.append(TopDeclaration(ident.name, kind, ident))
+            elif isinstance(stmt, JsClassDeclaration) and stmt.id is not None:
+                lexical.append(TopDeclaration(stmt.id.name, BindingKind.CLASS, stmt.id))
+            elif isinstance(stmt, JsFunctionDeclaration) and stmt.id is not None:
+                target = annex_b_target(stmt, self.model.file_kind, self._lexical_names)
+                if target is not None and not target.own_arguments and in_var_scope:
+                    continue
+                name = stmt.id.name
+                lexical.append(TopDeclaration(name, BindingKind.FUNCTION, stmt.id, stmt, target))
+        return lexical
+
+    def _declare_lexical(self, lexical: list[TopDeclaration], scope: Scope):
+        """
+        Declare in *scope* the names *lexical* (`_lexical`), and make the copy Annex B makes of
+        each function among them.
+        """
+        for item in lexical:
+            binding = self._declare(scope, item.name, item.kind, item.identifier)
+            declaration = item.declaration
+            target = item.target
+            if declaration is None or target is None:
+                continue
+            if target.own_arguments:
+                var = self._own_arguments(scope, target.home)
+            else:
+                var = self._copy_target(scope, target.home, item.name)
+            if var is None:
+                continue
+            conditional = self.model.file_kind is FileKind.commonjs_or_es_module
+            copy = AnnexBCopy(declaration, binding, var, conditional)
+            self.growth.of(binding).copies_made.append(copy)
+            self.growth.of(var).copies_received.append(copy)
+            self.growth.copies.append(copy)
+            if (piece := self._piece) is not None:
+                piece.copies.append(copy)
+
+    def _collect_lexical(self, stmts: list, scope: Scope):
+        self._declare_lexical(self._lexical(stmts, scope.is_var_scope), scope)
+
+    @staticmethod
+    def _own_arguments(scope: Scope, home: Node) -> Binding | None:
+        """
+        The `arguments` of the function or the file *home* that the copy of a block function of
+        that name writes, found from *scope* inside it. The copy writes the variables of the body
+        (§B.3.2.1), so it is the binding of the name in the scope of the body where there is one
+        (`_copy_target`): the object itself where parameters and body share a scope, a function
+        expression's own name too, which the model holds as one binding with the object, or the
+        `var arguments` of a body whose parameters hold an expression and live apart from it.
+        Otherwise it is the object of kind `ARGUMENTS` in the scope of the parameters.
+        """
+        if (var := PieceWalk._copy_target(scope, home, 'arguments')) is not None:
+            return var
+        cursor: Scope | None = scope
+        while cursor is not None:
+            if cursor.node is home:
+                own = cursor.bindings.get('arguments')
+                if own is not None and own.kind is BindingKind.ARGUMENTS:
+                    return own
+            cursor = cursor.parent
+        return None
+
+    @staticmethod
+    def _copy_target(scope: Scope, home: Node, name: str) -> Binding | None:
+        """
+        The binding *name* has in the scope *home* introduces, found from *scope* inside it: the
+        `var` Annex B copies a function declared in a block of *scope* into.
+        """
+        cursor: Scope | None = scope
+        while cursor is not None:
+            if cursor.node is home and cursor.is_var_scope and cursor.kind is not ScopeKind.PARAMS:
+                return cursor.bindings.get(name)
+            cursor = cursor.parent
+        return None
+
+    def _file_misdirected_stores(self, declaration: JsVariableDeclaration, scope: Scope):
+        """
+        Find the identifiers of a `var` declaration under a `catch` or `with` whose store lands in
+        another binding than the `var` they declare, and note each one for the binding it declares
+        and for the def-use pass, which files it where it lands.
+        """
+        cursor: Scope | None = scope
+        between = False
+        while cursor is not None and not cursor.is_var_scope:
+            if cursor.kind in (ScopeKind.CATCH, ScopeKind.WITH):
+                between = True
+                break
+            cursor = cursor.parent
+        if not between:
+            return
+        for declarator in declaration.declarations:
+            if not isinstance(declarator, JsVariableDeclarator):
+                continue
+            if declarator.init is None and not loop_head_assigns(declarator):
+                continue
+            for ident in pattern_identifiers(declarator.id):
+                declared = self.model._binding_of.get(ident)
+                if declared is None or declared.kind is not BindingKind.VAR:
+                    continue
+                reached = self.model.lookup(ident.name, scope)
+                if reached is declared:
+                    continue
+                self.growth.of(declared).stored_elsewhere.add(ident)
+                self.model._misdirected[ident] = reached
+                if (piece := self._piece) is not None:
+                    piece.misdirected.append(ident)
+
+    def _visit(self, node: Node, scope: Scope) -> Iterator[_Request]:
+        self._map(node, scope)
+        if isinstance(node, JsVariableDeclaration) and node.kind is JsVarKind.VAR:
+            self._file_misdirected_stores(node, scope)
+        if isinstance(node, JsFunctionDeclaration) and isinstance(node.parent, JsIfStatement):
+            yield from self._visit_clause_function(node, scope)
+        elif isinstance(node, (
+            JsFunctionDeclaration, JsFunctionExpression, JsArrowFunctionExpression,
+        )):
+            yield from self._visit_function(node, scope)
+        elif isinstance(node, JsBlockStatement):
+            yield from self._visit_block(node, scope)
+        elif isinstance(node, JsForStatement):
+            yield from self._visit_for(node, scope)
+        elif isinstance(node, (JsForInStatement, JsForOfStatement)):
+            yield from self._visit_for_in_of(node, scope)
+        elif isinstance(node, JsSwitchStatement):
+            yield from self._visit_switch(node, scope)
+        elif isinstance(node, JsCatchClause):
+            yield from self._visit_catch(node, scope)
+        elif isinstance(node, JsWithStatement):
+            yield from self._visit_with(node, scope)
+        elif isinstance(node, (JsClassDeclaration, JsClassExpression)):
+            yield from self._visit_class(node, scope)
+        elif isinstance(node, JsStaticBlock):
+            yield from self._visit_static_block(node, scope)
+        elif isinstance(node, JsPropertyDefinition):
+            yield from self._visit_field(node, scope)
+        else:
+            for child in node.children():
+                yield child, scope
+
+    def _visit_function(self, node: JsFunctionNode, enclosing: Scope) -> Iterator[_Request]:
+        """
+        Build the scopes of *node*. A function whose parameter list holds no expression gets one
+        scope for its name, its parameters and its body together, which nothing in such a function
+        can tell from the three the specification gives it: no parameter runs, so none of them can
+        read a name, and no reference is made before the body's declarations exist.
+
+        A function whose parameter list does hold an expression gets all three, nested the way §10.2
+        nests them - the name outside the parameters, so a parameter spelling it wins, and the
+        parameters outside the body, so a default reads what encloses the function rather than what
+        the body declares. A `var` of a parameter's name is then a second binding, which is what the
+        entry copy is: the body's name starts out holding the argument, and only the declarator that
+        follows says anything about what it holds after that.
+
+        The name of a function declaration is declared and evaluated where the function stands, and
+        belongs to the code around it; everything else is the function's own.
+        """
+        if isinstance(node, JsFunctionDeclaration) and node.id is not None:
+            self._map(node.id, enclosing)
+        yield _Enter(node, enclosing)
+        split = has_parameter_expressions(node)
+        outer = enclosing
+        if split and isinstance(node, JsFunctionExpression) and node.id is not None:
+            outer = self._new_scope(ScopeKind.NAME, node, outer)
+            self._declare(outer, node.id.name, BindingKind.FUNC_NAME, node.id)
+            self._map(node.id, outer)
+        pscope = self._new_scope(ScopeKind.PARAMS, node, outer) if split else None
+        fscope = self._new_scope(ScopeKind.FUNCTION, node, pscope or outer)
+        params = pscope or fscope
+        if pscope is not None:
+            pscope.function_body = fscope
+            if outer is not enclosing:
+                outer.function_body = fscope
+        is_arrow = isinstance(node, JsArrowFunctionExpression)
+        if not split and isinstance(node, JsFunctionExpression) and node.id is not None:
+            self._declare(fscope, node.id.name, BindingKind.FUNC_NAME, node.id)
+            self._map(node.id, fscope)
+        for param in node.params:
+            for ident in pattern_identifiers(param):
+                self._declare(params, ident.name, BindingKind.PARAM, ident)
+            if pattern_binds_unread_names(param):
+                params.is_dynamic = True
+        if not is_arrow:
+            self._declare(params, 'arguments', BindingKind.ARGUMENTS, None)
+        body = node.body
+        if isinstance(body, JsBlockStatement):
+            self._hoist(body.body, fscope)
+            self._collect_lexical(body.body, fscope)
+            self._note_entry_copies(fscope, params)
+        for param in node.params:
+            yield param, params
+        if isinstance(body, JsBlockStatement):
+            self._map(body, fscope)
+            for stmt in body.body:
+                yield stmt, fscope
+        elif body is not None:
+            yield body, fscope
+
+    @staticmethod
+    def _note_entry_copies(fscope: Scope, params: Scope):
+        """
+        Record, on every body binding repeating a parameter's name, that the call writes it before
+        any statement runs and says nothing about what it wrote.
+
+        The name starts the body holding the argument. A `var` declarator for it is a write that
+        happens later, so neither the value it installs nor its own position is what the name holds
+        throughout - and a `var` with no declarator at all installs nothing, leaving the argument
+        standing. Entering the declarators as writes that name no value is what says both.
+        """
+        if params is fscope:
+            return
+        for name, binding in fscope.bindings.items():
+            if binding.kind is BindingKind.VAR and name in params.bindings:
+                binding.written_at_entry = True
+
+    def _visit_clause_function(
+        self,
+        node: JsFunctionDeclaration,
+        enclosing: Scope,
+    ) -> Iterator[_Request]:
+        """
+        Build the scopes of a function declaration written as the whole clause of an `if`, which
+        binds its name as though it were the one statement of a block in that position (§B.3.4).
+        The scope of that block is introduced by the declaration, since nothing else stands there,
+        and the declaration stands in it, as a function declared in a block statement stands in the
+        block.
+        """
+        bscope = self._new_scope(ScopeKind.BLOCK, node, enclosing)
+        self._map(node, bscope)
+        self._collect_lexical([node], bscope)
+        yield from self._visit_function(node, bscope)
+
+    def _visit_block(self, node: JsBlockStatement, enclosing: Scope) -> Iterator[_Request]:
+        bscope = self._new_scope(ScopeKind.BLOCK, node, enclosing)
+        self._collect_lexical(node.body, bscope)
+        for stmt in node.body:
+            yield stmt, bscope
+
+    def _visit_for(self, node: JsForStatement, enclosing: Scope) -> Iterator[_Request]:
+        init = node.init
+        if isinstance(init, JsVariableDeclaration) and init.kind in (JsVarKind.LET, JsVarKind.CONST):
+            scope = self._new_scope(ScopeKind.BLOCK, node, enclosing)
+            self._collect_lexical([init], scope)
+        else:
+            scope = enclosing
+        for part in (node.init, node.test, node.update, node.body):
+            if part is not None:
+                yield part, scope
+
+    def _visit_for_in_of(
+        self,
+        node: JsForInStatement | JsForOfStatement,
+        enclosing: Scope,
+    ) -> Iterator[_Request]:
+        """
+        The loop's own `let` or `const` names are bound before its head is evaluated and hold no
+        value yet (ForIn/OfHeadEvaluation), so the object or iterable is read in the scope of the
+        loop: a name the declaration binds is read there in its dead zone, not from outside.
+        """
+        left = node.left
+        if isinstance(left, JsVariableDeclaration) and left.kind in (JsVarKind.LET, JsVarKind.CONST):
+            scope = self._new_scope(ScopeKind.BLOCK, node, enclosing)
+            self._collect_lexical([left], scope)
+        else:
+            scope = enclosing
+        if node.right is not None:
+            yield node.right, scope
+        if left is not None:
+            yield left, scope
+        if node.body is not None:
+            yield node.body, scope
+
+    def _visit_switch(self, node: JsSwitchStatement, enclosing: Scope) -> Iterator[_Request]:
+        if node.discriminant is not None:
+            yield node.discriminant, enclosing
+        sscope = self._new_scope(ScopeKind.BLOCK, node, enclosing)
+        cases = [case for case in node.cases if isinstance(case, JsSwitchCase)]
+        for case in cases:
+            self._collect_lexical(case.body, sscope)
+        for case in cases:
+            self._map(case, sscope)
+            if case.test is not None:
+                yield case.test, sscope
+            for stmt in case.body:
+                yield stmt, sscope
+
+    def _visit_catch(self, node: JsCatchClause, enclosing: Scope) -> Iterator[_Request]:
+        cscope = self._new_scope(ScopeKind.CATCH, node, enclosing)
+        if node.param is not None:
+            for ident in pattern_identifiers(node.param):
+                self._declare(cscope, ident.name, BindingKind.CATCH, ident)
+            if pattern_binds_unread_names(node.param):
+                cscope.is_dynamic = True
+            yield node.param, cscope
+        if node.body is not None:
+            yield node.body, cscope
+
+    def _visit_with(self, node: JsWithStatement, enclosing: Scope) -> Iterator[_Request]:
+        if node.object is not None:
+            yield node.object, enclosing
+        wscope = self._new_scope(ScopeKind.WITH, node, enclosing)
+        wscope.is_dynamic = True
+        if node.body is not None:
+            yield node.body, wscope
+
+    def _visit_class(
+        self,
+        node: JsClassDeclaration | JsClassExpression,
+        enclosing: Scope,
+    ) -> Iterator[_Request]:
+        """
+        The `extends` clause is evaluated in the scope of the class, where the own name of a class
+        expression is bound and holds no value yet (ClassDefinitionEvaluation), so a read of that
+        name there is one in its dead zone.
+        """
+        for decorator in node.decorators:
+            yield decorator, enclosing
+        cscope = self._new_scope(ScopeKind.CLASS, node, enclosing)
+        if isinstance(node, JsClassExpression) and node.id is not None:
+            self._declare(cscope, node.id.name, BindingKind.CLASS, node.id)
+            self._map(node.id, cscope)
+        if node.super_class is not None:
+            yield node.super_class, cscope
+        if isinstance(node, JsClassDeclaration) and node.id is not None:
+            self._map(node.id, enclosing)
+        body = node.body
+        if body is not None:
+            self._map(body, cscope)
+            for member in body.body:
+                yield member, cscope
+
+    def _visit_field(self, node: JsPropertyDefinition, enclosing: Scope) -> Iterator[_Request]:
+        """
+        The key and the decorators of a field are evaluated with its class. An initializer that runs
+        at each construction (`refinery.lib.scripts.js.analysis.evaluation.evaluated_later`) is
+        evaluated by a run of its own, in a scope of its own, and is the field's own code.
+        """
+        for child in node.children():
+            if evaluated_later(node, child):
+                yield _Enter(node, enclosing)
+                yield child, self._new_scope(ScopeKind.FIELD, node, enclosing)
+                yield _LEAVE
+            else:
+                yield child, enclosing
+
+    def _visit_static_block(self, node: JsStaticBlock, enclosing: Scope) -> Iterator[_Request]:
+        yield _Enter(node, enclosing)
+        sscope = self._new_scope(ScopeKind.STATIC_BLOCK, node, enclosing)
+        self._hoist(node.body, sscope)
+        self._collect_lexical(node.body, sscope)
+        for stmt in node.body:
+            yield stmt, sscope

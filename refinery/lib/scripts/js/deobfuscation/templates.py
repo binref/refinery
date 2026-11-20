@@ -22,9 +22,9 @@ from refinery.lib.scripts import (
     set_child_list,
     set_value,
 )
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
-    build_semantic_model,
     statement_list_of,
 )
 from refinery.lib.scripts.js.deobfuscation.helpers import (

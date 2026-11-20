@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass
 
 from refinery.lib.scripts.js.analysis.effects import build_effects
-from refinery.lib.scripts.js.analysis.model import build_semantic_model
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.model import JsFunctionDeclaration
 from refinery.lib.scripts.js.parser import JsParser
 

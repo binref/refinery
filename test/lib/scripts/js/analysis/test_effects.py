@@ -20,7 +20,8 @@ from refinery.lib.scripts.js.analysis.effects import (
     object_member_access_runs_accessor,
 )
 from refinery.lib.scripts.js.analysis.environment import FileKind
-from refinery.lib.scripts.js.analysis.model import SemanticModel, build_semantic_model
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
+from refinery.lib.scripts.js.analysis.model import SemanticModel
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
 from refinery.lib.scripts.js.model import (
     JsArrayExpression,

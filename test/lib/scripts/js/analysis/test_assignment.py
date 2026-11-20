@@ -8,7 +8,7 @@ from test import TestBase, opportunity
 
 from refinery.lib.scripts.js.analysis.assignment import build_definite_assignment
 from refinery.lib.scripts.js.analysis.environment import FileKind
-from refinery.lib.scripts.js.analysis.model import build_semantic_model
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.model import JsCallExpression, JsIdentifier
 from refinery.lib.scripts.js.parser import JsParser
 

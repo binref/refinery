@@ -16,10 +16,10 @@ from refinery.lib.scripts import Node, Statement
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
-    _walk_skipping_functions,
     annex_b_var_home,
     is_unread_source,
     pattern_identifiers,
+    walk_skipping_functions,
 )
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     BatchedTransformer,
@@ -94,7 +94,7 @@ def _the_names_a_dropped_branch_still_declares(
         return ()
     names: list[str] = []
     seen: set[str] = set()
-    for node in _walk_skipping_functions([branch]):
+    for node in walk_skipping_functions([branch]):
         if is_unread_source(node):
             return None
         if isinstance(node, JsVariableDeclaration) and node.kind is JsVarKind.VAR:

@@ -14,7 +14,8 @@ from test.lib.scripts.js.node.oracle import Behavior, behavior, module_graph_beh
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import deobfuscate_source, folded
 
-from refinery.lib.scripts.js.analysis.model import build_semantic_model, is_use_position
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
+from refinery.lib.scripts.js.analysis.model import is_use_position
 from refinery.lib.scripts.js.model import JsIdentifier
 from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser

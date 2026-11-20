@@ -12,7 +12,7 @@ from test.lib.scripts.js.run import DeobfuscationFailed, deobfuscate_source, deo
 
 from refinery.lib.scripts import canonical
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
-from refinery.lib.scripts.js.analysis.model import build_semantic_model
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.deobfuscation.interpreter import BUILTIN_REGISTRY, InterpreterError
 from refinery.lib.scripts.js.lexer import JsLexer
 from refinery.lib.scripts.js.model import JsIdentifier

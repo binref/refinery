@@ -6,7 +6,7 @@ from test.lib.scripts.js.printing import function_named
 from refinery.lib.scripts.analysis.cfg import Projection
 from refinery.lib.scripts.js.analysis.dominance import build_dominance
 from refinery.lib.scripts.js.analysis.environment import FileKind
-from refinery.lib.scripts.js.analysis.model import build_semantic_model
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.keys import key_text
 from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,

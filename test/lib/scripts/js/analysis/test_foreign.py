@@ -6,7 +6,7 @@ from test import TestBase
 
 from refinery.lib.scripts.js.analysis.environment import FileKind, HostEnvironment
 from refinery.lib.scripts.js.analysis.foreign import may_run_code_it_does_not_hold
-from refinery.lib.scripts.js.analysis.model import build_semantic_model
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.parser import JsParser
 
 _A_DECODER = inspect.cleandoc("""

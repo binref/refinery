@@ -7,7 +7,7 @@ from typing import Callable
 from test import TestBase, backlog
 
 from refinery.lib.scripts.js.analysis.cache import ModelCache
-from refinery.lib.scripts.js.analysis.model import build_semantic_model
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.deobfuscation import _pipeline, b91strings, lzstrings, selfchecks
 from refinery.lib.scripts.js.deobfuscation.sequences import JsSequenceStatementSplitting
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications

@@ -5,10 +5,10 @@ import inspect
 from test import TestBase, opportunity
 
 from refinery.lib.scripts.js.analysis.environment import FileKind
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.model import (
     BindingKind,
     SemanticModel,
-    build_semantic_model,
 )
 from refinery.lib.scripts.js.model import (
     JsCallExpression,

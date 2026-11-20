@@ -4,7 +4,7 @@ from test import TestBase
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 
 from refinery.lib.scripts.js.parser import JsParser
-from refinery.lib.scripts.js.analysis.model import build_semantic_model
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.strict import collect_strict_violations
 from refinery.lib.scripts.js.deobfuscation.strict_divergence import diverges_under_strict
 

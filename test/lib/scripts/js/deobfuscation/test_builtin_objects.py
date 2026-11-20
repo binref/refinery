@@ -14,7 +14,7 @@ from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
 from test.lib.scripts.js.run import folded, folded_expression
 
 from refinery.lib.scripts.js.analysis.effects import build_effects
-from refinery.lib.scripts.js.analysis.model import build_semantic_model
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.parser import JsParser
 
 _FOLDED: dict[str, str] = {

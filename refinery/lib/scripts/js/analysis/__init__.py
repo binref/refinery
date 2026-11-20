@@ -8,6 +8,7 @@ representation-agnostic surface.
 """
 from __future__ import annotations
 
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.cfg import (
     CfgNode,
     ControlFlowGraph,
@@ -31,7 +32,6 @@ from refinery.lib.scripts.js.analysis.model import (
     Scope,
     ScopeKind,
     SemanticModel,
-    build_semantic_model,
     is_use_position,
     pattern_identifiers,
     reference_role,

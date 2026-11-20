@@ -8,7 +8,8 @@ from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.printing import printed
 
 from refinery.lib.scripts import Transformer
-from refinery.lib.scripts.js.analysis.model import build_semantic_model, is_use_position
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
+from refinery.lib.scripts.js.analysis.model import is_use_position
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     Landing,
     binding_has_references,

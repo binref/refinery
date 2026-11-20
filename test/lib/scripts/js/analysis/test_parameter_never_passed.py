@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from test import TestBase, opportunity
 
-from refinery.lib.scripts.js.analysis.model import build_semantic_model
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.model import (
     JsAssignmentPattern,
     JsFunctionDeclaration,

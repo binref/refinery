@@ -19,7 +19,7 @@ from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import folded
 
-from refinery.lib.scripts.js.analysis.model import build_semantic_model
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.deobfuscation.unused import JsUnusedCodeRemoval
 from refinery.lib.scripts.js.model import JsFunctionDeclaration
 from refinery.lib.scripts.js.parser import JsParser

@@ -17,7 +17,7 @@ from refinery.lib.scripts.js.analysis.environment import (
     node_require_runs_no_code,
     typeof_of_global,
 )
-from refinery.lib.scripts.js.analysis.model import build_semantic_model
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.model import JsIdentifier
 from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser

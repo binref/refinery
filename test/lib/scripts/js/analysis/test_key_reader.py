@@ -15,7 +15,7 @@ from test import TestBase
 import refinery.lib.scripts.js.analysis as analysis
 import refinery.lib.scripts.js.model as js_model
 
-from refinery.lib.scripts.js.analysis.model import build_semantic_model
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.keys import STRINGS_READ_ANYWHERE
 from refinery.lib.scripts.js.parser import JsParser
 

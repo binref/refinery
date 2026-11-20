@@ -5,7 +5,7 @@ from test.lib.scripts.guard import HeldModelRead, guarding
 
 from refinery.lib.scripts import set_value
 from refinery.lib.scripts.js.analysis.cache import ModelCache
-from refinery.lib.scripts.js.analysis.model import build_semantic_model
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.model import JsIdentifier, JsScript
 from refinery.lib.scripts.js.parser import JsParser
 

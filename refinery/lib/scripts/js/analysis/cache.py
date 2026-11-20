@@ -16,6 +16,7 @@ from typing import Generator
 
 from refinery.lib.scripts import Node, Transformer
 from refinery.lib.scripts.analysis.cycles import CycleModel
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.assignment import (
     DefiniteAssignmentModel,
     build_definite_assignment,
@@ -37,7 +38,7 @@ from refinery.lib.scripts.js.analysis.intrinsics import (
     build_intrinsic_writes,
 )
 from refinery.lib.scripts.js.analysis.liveness import LivenessModel, build_liveness
-from refinery.lib.scripts.js.analysis.model import SemanticModel, build_semantic_model
+from refinery.lib.scripts.js.analysis.model import SemanticModel
 from refinery.lib.scripts.js.analysis.reaching import ReachingModel, build_reaching
 from refinery.lib.scripts.js.analysis.tampering import TamperingModel, build_tampering
 from refinery.lib.scripts.js.model import JsCallExpression, JsIdentifier, JsNewExpression, JsScript

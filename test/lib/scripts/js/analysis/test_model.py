@@ -9,13 +9,13 @@ from test.lib.scripts.js.analysis.write_positions import WRITE_POSITIONS
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.environment import FileKind, HostEnvironment
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
     BindingKind,
     ContainerRole,
     Role,
     ScopeKind,
-    build_semantic_model,
     container_reference_role,
     is_simple_assignment_target,
     reference_role,
