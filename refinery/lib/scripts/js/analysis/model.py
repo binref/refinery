@@ -1645,7 +1645,7 @@ def enclosing_function(node: Node) -> Node | None:
     return None
 
 
-def _lets_another_module_run(node: Node) -> bool:
+def lets_another_module_run(node: Node) -> bool:
     """
     Whether *node* lets code of another module run after this module is linked and before its body
     has finished: an `import` or an `export … from` declaration, whose module the linker evaluates
@@ -5016,7 +5016,7 @@ class SemanticModel:
     def module_may_be_reentered(self) -> bool:
         """
         Whether code of another module can run after this module is linked and before its body has
-        finished (`_lets_another_module_run`). A module in an import cycle with this one can then
+        finished (`lets_another_module_run`). A module in an import cycle with this one can then
         call an exported function before the declarations after its definition have run. A module
         that imports nothing is in no cycle and runs its whole body before any importer does, so
         every importer calls into it after its last statement.
@@ -5157,7 +5157,7 @@ class SemanticModel:
     def imports_code(self) -> bool:
         """
         Whether the file has the host load code its text does not hold before its body runs: an
-        `import` or an `export … from` declaration (`_lets_another_module_run`) naming a module
+        `import` or an `export … from` declaration (`lets_another_module_run`) naming a module
         that is not a built-in one running no code (`specifier_loads_code`). The host links and
         evaluates every such module before the first statement of the file, wherever the
         declaration stands, so no point of the file is ordered before the load.
@@ -5165,7 +5165,7 @@ class SemanticModel:
         for statement in self.root.body:
             if not isinstance(statement, (JsImportDeclaration, JsExportAllDeclaration, JsExportNamedDeclaration)):
                 continue
-            if not _lets_another_module_run(statement):
+            if not lets_another_module_run(statement):
                 continue
             source = statement.source
             if self.specifier_loads_code(None if source is None else source.value):
@@ -5466,14 +5466,6 @@ class SemanticModel:
         if binding is not None:
             binding.exported = True
 
-    def _nodes_in_source_order(self) -> Iterator[Node]:
-        """
-        Every node of the tree the model reads, in source order, as the pieces of its units list
-        them (`refinery.lib.scripts.js.analysis.pieces.Piece.walk`).
-        """
-        yield self.root
-        yield from self._in_source_order(lambda piece: piece.walk)
-
     def _member_sites(self) -> Iterator[JsMemberExpression]:
         """
         Every member access that may name a global, in source order
@@ -5528,18 +5520,19 @@ class SemanticModel:
                 eval_sites[scope.node] = []
                 unread_sites[scope.node] = []
             pending.extend(scope.children)
+        for piece in self._pieces.values():
+            reentered = reentered or piece.runs_another_module
+            for declaration in piece.exports:
+                self._mark_export_declaration(declaration)
+        if is_unread_source(self.root):
+            self._file_reflective_site(self.root, unread_sites)
+        for site in self._in_source_order(lambda piece: piece.reflective):
+            if is_direct_eval_call(site):
+                self._file_reflective_site(site, eval_sites)
+            else:
+                self._file_reflective_site(site, unread_sites)
         seen: set[int] = set()
-        for node in self._nodes_in_source_order():
-            if isinstance(node, (JsExportNamedDeclaration, JsExportDefaultDeclaration)):
-                self._mark_export_declaration(node)
-            if _lets_another_module_run(node):
-                reentered = True
-            if is_direct_eval_call(node):
-                self._file_reflective_site(node, eval_sites)
-            elif is_unread_source(node):
-                self._file_reflective_site(node, unread_sites)
-            if not isinstance(node, JsIdentifier):
-                continue
+        for node in self._in_source_order(lambda piece: piece.identifiers):
             if id(node) in seen:
                 continue
             seen.add(id(node))
@@ -5640,8 +5633,8 @@ class SemanticModel:
         The writes through an alias are judged once every name the program writes has its binding,
         so whether a spelling is bound to something else does not depend on which write comes first.
         """
-        for node in self._nodes_in_source_order():
-            if not isinstance(node, JsIdentifier) or not self.is_reference(node):
+        for node in self._in_source_order(lambda piece: piece.identifiers):
+            if not self.is_reference(node):
                 continue
             scope = self._node_scope.get(node)
             if reference_role(node) is Role.READ:

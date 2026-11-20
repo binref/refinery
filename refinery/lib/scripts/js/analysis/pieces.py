@@ -30,7 +30,10 @@ from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
     annex_b_target,
     declaration_under_export,
+    is_direct_eval_call,
+    is_unread_source,
     call_whose_argument_may_be,
+    lets_another_module_run,
     lexically_declared_names,
     loop_head_assigns,
     pattern_binds_unread_names,
@@ -47,6 +50,8 @@ from refinery.lib.scripts.js.model import (
     JsClassDeclaration,
     JsClassExpression,
     JsErrorNode,
+    JsExportDefaultDeclaration,
+    JsExportNamedDeclaration,
     JsForInStatement,
     JsForOfStatement,
     JsForStatement,
@@ -196,18 +201,30 @@ class Region(NamedTuple):
 @dataclass(frozen=True, eq=False)
 class Piece:
     """
-    What the semantic model reads off the code of one unit (`MODEL_UNITS`): *standing* is the scope
-    the unit stands in; *scopes* the scopes it opens, in the order they are opened; *walk* the
-    nodes it covers in source order, with a `Region` where the code of a unit nested in it lies;
-    *members* the member accesses among them that may name a global (`member_site`), listed the
-    same way; *holder_stores* the names it stores what may be the global object into
-    (`holder_store`); *names_arguments* whether a name among them is spelled `arguments`;
-    *arrows* the arrow functions nested directly in its code, which read the `arguments` of the
-    code around them; *hand_overs* the places the global object may be handed to a call or have its
-    names seen (`hand_over_site`), listed as *walk* lists them; *deletes* the deletions of a member
-    (`delete_site`); *declarations* the declaring identifiers it binds; *misdirected* the
-    declarators whose store lands in another binding than the `var` they declare; *copies* the
-    copies Annex B makes in it; *top* what a top-level statement declares at the top of the file.
+    What the semantic model reads off the code of one unit (`MODEL_UNITS`). A list of nodes holds
+    them in source order, with a `Region` where the code of a unit nested in this one lies.
+
+    - *standing*: the scope the unit stands in;
+    - *scopes*: the scopes it opens, in the order they are opened;
+    - *walk*: the nodes it covers;
+    - *members*: the member accesses among them that may name a global (`member_site`);
+    - *holder_stores*: the names it stores what may be the global object into (`holder_store`);
+    - *names_arguments*: whether a name among the nodes is spelled `arguments`;
+    - *arrows*: the arrow functions nested directly in its code, which read the `arguments` of the
+      code around them;
+    - *hand_overs*: where the global object may be handed to a call or have its names seen
+      (`hand_over_site`);
+    - *deletes*: the deletions of a member (`delete_site`);
+    - *identifiers*: the names among the nodes;
+    - *reflective*: the direct `eval` calls and the spans the model never read among the nodes;
+    - *exports*: its export declarations;
+    - *runs_another_module*: whether it lets another module run before the module has finished
+      (`refinery.lib.scripts.js.analysis.model.lets_another_module_run`);
+    - *declarations*: the declaring identifiers it binds;
+    - *misdirected*: the declarators whose store lands in another binding than the `var` they
+      declare;
+    - *copies*: the copies Annex B makes in it;
+    - *top*: what a top-level statement declares at the top of the file.
     """
     unit: Node
     standing: Scope
@@ -219,6 +236,10 @@ class Piece:
     arrows: tuple[JsArrowFunctionExpression, ...]
     hand_overs: tuple[Node | Region, ...]
     deletes: tuple[JsUnaryExpression, ...]
+    identifiers: tuple[JsIdentifier | Region, ...]
+    reflective: tuple[Node | Region, ...]
+    exports: tuple[JsExportNamedDeclaration | JsExportDefaultDeclaration, ...]
+    runs_another_module: bool
     declarations: tuple[JsIdentifier, ...]
     misdirected: tuple[JsIdentifier, ...]
     copies: tuple[AnnexBCopy, ...]
@@ -241,24 +262,36 @@ class _OpenPiece:
 
     def finished(self) -> Piece:
         walk = _source_order(self.unit)
+        exports = (JsExportNamedDeclaration, JsExportDefaultDeclaration)
         return Piece(
-            self.unit,
-            self.standing,
-            tuple(self.scopes),
-            walk,
-            tuple(item for item in walk if isinstance(item, Region) or member_site(item)),
-            tuple(store for item in walk if (store := holder_store(item)) is not None),
-            any(isinstance(item, JsIdentifier) and item.name == 'arguments' for item in walk),
-            tuple(
+            unit=self.unit,
+            standing=self.standing,
+            scopes=tuple(self.scopes),
+            walk=walk,
+            members=tuple(item for item in walk if isinstance(item, Region) or member_site(item)),
+            holder_stores=tuple(store for item in walk if (store := holder_store(item)) is not None),
+            names_arguments=any(
+                isinstance(item, JsIdentifier) and item.name == 'arguments' for item in walk
+            ),
+            arrows=tuple(
                 item.unit for item in walk
                 if isinstance(item, Region) and isinstance(item.unit, JsArrowFunctionExpression)
             ),
-            tuple(item for item in walk if isinstance(item, Region) or hand_over_site(item)),
-            tuple(item for item in walk if delete_site(item)),
-            tuple(self.declarations),
-            tuple(self.misdirected),
-            tuple(self.copies),
-            self.top,
+            hand_overs=tuple(item for item in walk if isinstance(item, Region) or hand_over_site(item)),
+            deletes=tuple(item for item in walk if delete_site(item)),
+            identifiers=tuple(item for item in walk if isinstance(item, (Region, JsIdentifier))),
+            reflective=tuple(
+                item for item in walk
+                if isinstance(item, Region) or is_direct_eval_call(item) or is_unread_source(item)
+            ),
+            exports=tuple(item for item in walk if isinstance(item, exports)),
+            runs_another_module=any(
+                not isinstance(item, Region) and lets_another_module_run(item) for item in walk
+            ),
+            declarations=tuple(self.declarations),
+            misdirected=tuple(self.misdirected),
+            copies=tuple(self.copies),
+            top=self.top,
         )
 
 
