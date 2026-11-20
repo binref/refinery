@@ -52,9 +52,14 @@ from refinery.lib.scripts.js.strict import directive_prologue, strict_mode_at
 
 
 class _Copy(NamedTuple):
+    """
+    An entry copy decided for coalescing: the *assignment* to drop, the *param* to rename, the
+    *name* of the local it takes, and the *declarators* of that local, which go.
+    """
     assignment: JsAssignmentExpression
     param: JsIdentifier
-    local: Binding
+    name: str
+    declarators: list[JsVariableDeclarator]
 
 
 def _parameters(function: JsFunctionNode) -> dict[int, JsIdentifier]:
@@ -225,7 +230,9 @@ def _coalescible(function: JsFunctionNode, model: SemanticModel) -> list[_Copy]:
         ):
             continue
         spelled.add(local.name)
-        copies.append(_Copy(assignment, params[id(source.declarations[0])], local))
+        declarators = [declaration.parent for declaration in local.declarations]
+        assert all(isinstance(declarator, JsVariableDeclarator) for declarator in declarators)
+        copies.append(_Copy(assignment, params[id(source.declarations[0])], local.name, declarators))
     return copies
 
 
@@ -255,10 +262,8 @@ class JsParameterCopyCoalescing(ScriptLevelTransformer):
             if isinstance(function, FUNCTION_NODES):
                 decided.extend(_coalescible(function, model))
         for copy in decided:
-            for declaration in copy.local.declarations:
-                declarator = declaration.parent
-                assert isinstance(declarator, JsVariableDeclarator)
+            for declarator in copy.declarators:
                 remove_declarator(declarator)
-            _replace_in_parent(copy.param, JsIdentifier(name=copy.local.name))
+            _replace_in_parent(copy.param, JsIdentifier(name=copy.name))
             _drop(copy.assignment)
             self.mark_changed()

@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 
 from test import opportunity
+from test.lib.scripts.guard import guarding
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, requires_node
@@ -96,6 +97,17 @@ class TestParameterCopyCoalescing(TestJsDeobfuscator):
                 ' for (i = 0; i < n; i++) { a.push(a.shift()); } return a; }'
             ),
         )
+
+    def test_two_parameters_copied_at_entry_take_the_names_of_their_locals_reading_each_model_for_its_own_tree(self):
+        with guarding():
+            output = self._coalesce('function f(a_1, n_1) { var a, n; a = a_1, n = n_1; return a + n; }')
+        self.assertEqual(output, inspect.cleandoc(
+            """
+            function f(a, n) {
+              return a + n;
+            }
+            """
+        ))
 
     def test_a_rest_parameter_copied_at_entry_takes_the_name_of_the_local(self):
         self.assertEqual(
