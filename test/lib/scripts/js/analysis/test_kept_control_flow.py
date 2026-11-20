@@ -18,7 +18,6 @@ from refinery.lib.scripts import (
     set_child_list,
     set_value,
 )
-from refinery.lib.scripts.analysis import cfg as generic_cfg
 from refinery.lib.scripts.analysis import cycles, dominance
 from refinery.lib.scripts.analysis.cfg import (
     CfgBuilder,
@@ -30,7 +29,6 @@ from refinery.lib.scripts.analysis.cfg import (
 )
 from refinery.lib.scripts.analysis.cycles import CycleModel, nodes_on_a_cycle
 from refinery.lib.scripts.analysis.dominance import DominanceTree, DominatorModel
-from refinery.lib.scripts.js.analysis import cfg as js_cfg
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.cfg import (
     JsControlFlowModel,
@@ -424,7 +422,7 @@ class TestTheCostOfKeepingGraphs(TestBase):
             announcing = _RenameAndAnnounceTwice()
             announcing.models = cache
             announcing.visit(ast)
-            return lines_executed(lambda: cache.control_flow, js_cfg, generic_cfg)
+            return lines_executed(lambda: cache.control_flow)
 
         self.assertEqual(work(50), work(100))
 
@@ -434,7 +432,7 @@ class TestTheCostOfKeepingGraphs(TestBase):
             cache = ModelCache(ast)
             cache.control_flow
             _rename_call(ast, F'a{count // 2}', 'z')
-            return lines_executed(lambda: cache.control_flow, js_cfg, generic_cfg)
+            return lines_executed(lambda: cache.control_flow)
 
         self.assertWorkGrowsLinearly(work, 100)
 

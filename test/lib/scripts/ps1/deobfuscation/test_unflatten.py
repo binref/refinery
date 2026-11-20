@@ -9,7 +9,7 @@ from test import lines_executed, opportunity
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.analysis import cache
-from refinery.lib.scripts.ps1.deobfuscation import Ps1ControlFlowDeflattening, removal, unflatten
+from refinery.lib.scripts.ps1.deobfuscation import Ps1ControlFlowDeflattening
 from refinery.lib.scripts.ps1.parser import Ps1Parser
 
 
@@ -401,7 +401,7 @@ class TestPs1DeflatteningDoesNotRebuildTheModelPerMachine(TestPs1):
     def test_the_work_of_dissolving_every_machine_of_a_body_grows_linearly(self):
         def work(count: int) -> int:
             script = Ps1Parser(self._machines(count)).parse()
-            return lines_executed(lambda: Ps1ControlFlowDeflattening().visit(script), unflatten, removal)
+            return lines_executed(lambda: Ps1ControlFlowDeflattening().visit(script))
 
         self.assertWorkGrowsLinearly(work, 10)
 

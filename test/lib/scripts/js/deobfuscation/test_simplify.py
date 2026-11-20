@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import inspect
 
-import refinery.lib.scripts as scripts
-
 from test import TestBase, lines_executed, opportunity, todo
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
@@ -2321,7 +2319,7 @@ class TestFoldingTheItemsOfAListCostsTheirNumber(TestBase):
     def _work(count: int) -> int:
         items = ', '.join('String.fromCharCode(120, 121)' for _ in range(count))
         script = JsParser(F'f([{items}]);').parse()
-        return lines_executed(lambda: JsSimplifications().visit(script), scripts)
+        return lines_executed(lambda: JsSimplifications().visit(script))
 
     def test_the_work_grows_linearly_with_the_number_of_folded_items(self):
         self.assertWorkGrowsLinearly(self._work, 100)

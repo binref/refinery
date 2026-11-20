@@ -10,7 +10,6 @@ from test.lib.scripts.js.analysis.jsgen import generate
 from test.lib.scripts.js.printing import function_named
 
 from refinery.lib.scripts import set_child, tree_version
-from refinery.lib.scripts.js.analysis import effects as effect_analysis
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
 from refinery.lib.scripts.js.analysis.effects import (
     GLOBAL_OBJECT,
@@ -2990,5 +2989,5 @@ class TestTheFunctionsWritingANameAreThoseWhoseCallWritesIt(TestBase):
                     assert binding is not None
                     effects.mutators_escape(binding)
                     effects.some_function_can_mutate(binding)
-            return lines_executed(ask, effect_analysis)
+            return lines_executed(ask)
         self.assertWorkGrowsLinearly(work, 100)

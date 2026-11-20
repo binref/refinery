@@ -8,7 +8,6 @@ from unittest.mock import patch
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.components import Condensation
-from refinery.lib.scripts.js.analysis import reaching as reaching_analysis
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.model import Binding
@@ -520,5 +519,5 @@ class TestTheReachingQueryForEveryReadOfAFlatScript(TestBase):
             def ask():
                 for binding, value, read in queries:
                     reaching.value_preserved(binding, value, read)
-            return lines_executed(ask, reaching_analysis)
+            return lines_executed(ask)
         self.assertWorkGrowsLinearly(work, 50)

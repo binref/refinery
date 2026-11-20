@@ -15,7 +15,6 @@ from test.lib.scripts.js.differential import (
 from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 
-from refinery.lib.scripts.js.analysis import intrinsics
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.intrinsics import build_intrinsic_writes
 from refinery.lib.scripts.js.analysis.model import build_semantic_model
@@ -688,7 +687,7 @@ class TestTheScanDecidesEachCalleeOnce(TestBase):
             calls = '\n'.join(F's += id({argument}) | 0;' for _ in range(count))
             source = F'function id(x) {{ return x; }}\nvar a = [1], s = 0, i = 0;\n{calls}'
             model = build_semantic_model(JsParser(source).parse())
-            return lines_executed(lambda: build_intrinsic_writes(model), intrinsics)
+            return lines_executed(lambda: build_intrinsic_writes(model))
         return work
 
     def test_the_work_for_a_built_in_handed_to_each_call_grows_linearly(self):

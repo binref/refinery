@@ -22,7 +22,6 @@ from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_source, folded
 
 from refinery.lib.scripts import TREE_RECURSION_DEPTH
-from refinery.lib.scripts.js.analysis import effects as effect_analysis
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.deobfuscation.constants import JsConstantInlining
 from refinery.lib.scripts.js.parser import JsParser
@@ -2932,7 +2931,7 @@ class TestADeepChainOfLocalsFoldsToItsPrint(TestBase):
 class TestAFlatScriptOfFunctionsEachWritingAName(TestBase):
 
     @backlog
-    def test_the_effect_queries_of_one_run_grow_linearly_with_the_number_of_functions(self):
+    def test_one_run_grows_linearly_with_the_number_of_functions(self):
         def work(count: int) -> int:
             source = '\n'.join(F'var v{k} = 0; function f{k}() {{ v{k} = 1; }} f{k}(); g(v{k});' for k in range(count))
             root = JsParser(source).parse()
@@ -2940,8 +2939,8 @@ class TestAFlatScriptOfFunctionsEachWritingAName(TestBase):
             cache.warm()
             inlining = JsConstantInlining()
             inlining.models = cache
-            return lines_executed(lambda: inlining.visit(root), effect_analysis)
-        self.assertWorkGrowsLinearly(work, 50)
+            return lines_executed(lambda: inlining.visit(root))
+        self.assertWorkGrowsLinearly(work, 100)
 
 
 A_CHAIN_OF_SUMS_OVER_AN_OBJECT_THAT_COUNTS_ITS_CONVERSIONS = inspect.cleandoc("""

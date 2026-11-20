@@ -5,7 +5,6 @@ from inspect import cleandoc
 from test import lines_executed, wontfix, todo
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
-from refinery.lib.scripts.ps1.analysis import world
 from refinery.lib.scripts.ps1.deobfuscation import deobfuscate
 from refinery.lib.scripts.ps1.parser import Ps1Parser
 from refinery.lib.scripts.ps1.synth import Ps1Synthesizer
@@ -124,9 +123,9 @@ class TestPs1InliningEveryPayloadCostsLinearWork(TestPs1):
                 lines.append(F'f{index} $args[0]')
                 lines.append(F"try {{ iex 'f{index} $args[0]' }} catch {{ Write-Host 'c{index}' }}")
             tree = Ps1Parser('\n'.join(lines)).parse()
-            return lines_executed(lambda: deobfuscate(tree, trust_eval=True), world)
+            return lines_executed(lambda: deobfuscate(tree, trust_eval=True))
 
-        self.assertWorkGrowsLinearly(work, 8)
+        self.assertWorkGrowsLinearly(work, 16)
 
 
 class TestPs1AFunctionRunThroughAComputedItemPathIsRun(TestPs1):

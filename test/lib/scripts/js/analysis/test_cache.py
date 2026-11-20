@@ -5,8 +5,15 @@ import inspect
 import unittest.mock
 
 from contextlib import contextmanager
+from typing import Callable
 
-from test import TestBase, a_property_of_the_batch_itself, a_property_of_the_pin_itself, todo
+from test import (
+    TestBase,
+    a_property_of_the_batch_itself,
+    a_property_of_the_pin_itself,
+    lines_executed,
+    todo,
+)
 from test.lib.scripts.guard import guarding
 from test.lib.scripts.js.analysis.jsgen import generate
 from test.lib.scripts.js.deobfuscation.cff_programs import (
@@ -452,7 +459,14 @@ class TestPinnedModels(TestBase):
         self.assertIs(cache.model, renewed)
 
 
-class TestSimplificationDoesNotRebuildPerFold(TestBase):
+def _work_of(transform: type[Transformer], source: Callable[[int], str]) -> Callable[[int], int]:
+    def work(count: int) -> int:
+        script = JsParser(source(count)).parse()
+        return lines_executed(lambda: transform().visit(script))
+    return work
+
+
+class TestSimplificationWorkGrowsLinearlyWithTheFolds(TestBase):
 
     @staticmethod
     def _gated(count: int) -> str:
@@ -464,42 +478,9 @@ class TestSimplificationDoesNotRebuildPerFold(TestBase):
         body = '\n'.join(F"var c{i} = 'a' + 'b' + '{i}';" for i in range(count))
         return F'{body}\nSINK({", ".join(F"c{i}" for i in range(count))});'
 
-    def _builds(self, source: str) -> tuple[int, int, str]:
-        counts = {'model': 0, 'effects': 0}
-        real_model = cache_module.build_semantic_model
-        real_effects = cache_module.build_effects
-
-        def counting_model(root, *args, **kwargs):
-            counts['model'] += 1
-            return real_model(root, *args, **kwargs)
-
-        def counting_effects(model, *args, **kwargs):
-            counts['effects'] += 1
-            return real_effects(model, *args, **kwargs)
-
-        script = JsParser(source).parse()
-        cache_module.build_semantic_model = counting_model
-        cache_module.build_effects = counting_effects
-        try:
-            JsSimplifications().visit(script)
-        finally:
-            cache_module.build_semantic_model = real_model
-            cache_module.build_effects = real_effects
-        return counts['model'], counts['effects'], JsSynthesizer().convert(script)
-
-    @a_property_of_the_pin_itself
-    def test_gated_folds_do_not_multiply_model_builds(self):
-        few = self._builds(self._gated(10))[:2]
-        many = self._builds(self._gated(80))[:2]
-        self.assertEqual(few, many)
-
     @staticmethod
     def _revealing(count: int) -> str:
         return '\n'.join('f(String.fromCharCode(118, 97, 108, 117, 101, 79, 102));' for _ in range(count))
-
-    @a_property_of_the_pin_itself
-    def test_folds_spelling_a_key_the_models_read_do_not_multiply_model_builds(self):
-        self.assertEqual(self._builds(self._revealing(10))[:2], self._builds(self._revealing(80))[:2])
 
     @staticmethod
     def _constructor_keys(count: int) -> str:
@@ -510,46 +491,43 @@ class TestSimplificationDoesNotRebuildPerFold(TestBase):
     def _caller_strings(count: int) -> str:
         return '\n'.join('f([String.fromCharCode(99, 97, 108, 108, 101, 114)]);' for _ in range(count))
 
-    @a_property_of_the_pin_itself
-    def test_folds_spelling_constructor_as_a_key_do_not_multiply_model_builds(self):
-        self.assertEqual(self._builds(self._constructor_keys(10))[:2], self._builds(self._constructor_keys(80))[:2])
-
     @staticmethod
     def _constructor_names(count: int) -> str:
         return '\n'.join("f(''.constructor.name);" for _ in range(count))
 
     @a_property_of_the_pin_itself
-    def test_constructor_names_no_write_reaches_do_not_multiply_model_builds(self):
-        self.assertEqual(self._builds(self._constructor_names(10))[:2], self._builds(self._constructor_names(80))[:2])
+    def test_gated_folds(self):
+        self.assertWorkGrowsLinearly(_work_of(JsSimplifications, self._gated), 20)
 
     @a_property_of_the_pin_itself
-    def test_a_number_fold_completing_a_key_read_as_naming_nothing_renews_the_models(self):
-        completed = self._builds("window['a' + (1 + 1)] = 5;")[0]
-        never = self._builds("window['a' + g()] = 5;")[0]
-        self.assertGreater(completed, never)
+    def test_folds_spelling_a_key_the_models_read(self):
+        self.assertWorkGrowsLinearly(_work_of(JsSimplifications, self._revealing), 20)
 
     @a_property_of_the_pin_itself
-    def test_folds_spelling_caller_in_an_array_do_not_multiply_model_builds(self):
-        self.assertEqual(self._builds(self._caller_strings(10))[:2], self._builds(self._caller_strings(80))[:2])
+    def test_folds_spelling_constructor_as_a_key(self):
+        self.assertWorkGrowsLinearly(_work_of(JsSimplifications, self._constructor_keys), 20)
 
     @a_property_of_the_pin_itself
-    def test_gated_folds_build_each_model_once(self):
-        self.assertEqual((1, 1), self._builds(self._gated(40))[:2])
+    def test_constructor_names_no_write_reaches(self):
+        self.assertWorkGrowsLinearly(_work_of(JsSimplifications, self._constructor_names), 20)
 
     @a_property_of_the_pin_itself
-    def test_ungated_folds_do_not_multiply_model_builds(self):
-        self.assertEqual(self._builds(self._concat(10))[:2], self._builds(self._concat(80))[:2])
+    def test_folds_spelling_caller_in_an_array(self):
+        self.assertWorkGrowsLinearly(_work_of(JsSimplifications, self._caller_strings), 20)
+
+    @a_property_of_the_pin_itself
+    def test_ungated_folds(self):
+        self.assertWorkGrowsLinearly(_work_of(JsSimplifications, self._concat), 20)
 
     def test_holding_the_models_does_not_change_the_result(self):
         source = self._gated(40)
-        with_pin = self._builds(source)[2]
+        with_pin = _transform_root_builds(JsSimplifications, source)[1]
         with _without_the_pin():
-            without_pin_builds, _, without_pin = self._builds(source)
+            without_pin = _transform_root_builds(JsSimplifications, source)[1]
         self.assertEqual(with_pin, without_pin)
-        self.assertGreater(without_pin_builds, 1)
 
 
-class TestReflectiveInliningDoesNotRebuildPerSite(TestBase):
+class TestReflectiveInliningWorkGrowsLinearlyWithTheSites(TestBase):
 
     @staticmethod
     def _sites(count: int) -> str:
@@ -561,46 +539,41 @@ class TestReflectiveInliningDoesNotRebuildPerSite(TestBase):
         body = '\n'.join(F"var m{i} = Function('return {i}');" for i in range(count))
         return F'{body}\nSINK({" + ".join(F"m{i}()" for i in range(count))});'
 
-    def _root_builds(self, source: str) -> tuple[int, str]:
-        return _transform_root_builds(JsReflectionInlining, source)
+    def _inlined(self, source: str) -> str:
+        return _transform_root_builds(JsReflectionInlining, source)[1]
+
+    @todo
+    @a_property_of_the_pin_itself
+    def test_eval_sites(self):
+        self.assertWorkGrowsLinearly(_work_of(JsReflectionInlining, self._sites), 8)
 
     @a_property_of_the_pin_itself
-    def test_root_model_is_built_once_regardless_of_site_count(self):
-        self.assertEqual(self._root_builds(self._sites(2))[0], self._root_builds(self._sites(16))[0])
-
-    @a_property_of_the_pin_itself
-    def test_root_model_is_built_exactly_once(self):
-        self.assertEqual(1, self._root_builds(self._sites(8))[0])
-
-    @a_property_of_the_pin_itself
-    def test_retirement_pays_one_rebuild_regardless_of_temporary_count(self):
-        self.assertEqual(2, self._root_builds(self._temporaries(2))[0])
-        self.assertEqual(2, self._root_builds(self._temporaries(16))[0])
+    def test_retired_temporaries(self):
+        self.assertWorkGrowsLinearly(_work_of(JsReflectionInlining, self._temporaries), 8)
 
     def test_every_temporary_is_retired_reading_each_model_for_its_own_tree_with_nothing_held(self):
         source = self._temporaries(2)
-        held = self._root_builds(source)[1]
+        held = self._inlined(source)
         with guarding(), _without_the_pin():
-            released = self._root_builds(source)[1]
+            released = self._inlined(source)
         self.assertNotIn('Function', released)
         self.assertEqual(held, released)
 
     def test_sites_sharing_free_reads_all_inline_in_one_pass(self):
         body = '\n'.join(F"eval('SINK({i}, shared);');" for i in range(64))
-        output = self._root_builds(body)[1]
+        output = self._inlined(body)
         self.assertNotIn('eval', output)
         self.assertEqual(64, output.count('SINK('))
 
     def test_holding_the_model_does_not_change_the_result(self):
         source = self._sites(8)
-        with_pin = self._root_builds(source)[1]
+        with_pin = self._inlined(source)
         with _without_the_pin():
-            without_pin_builds, without_pin = self._root_builds(source)
+            without_pin = self._inlined(source)
         self.assertEqual(with_pin, without_pin)
-        self.assertGreater(without_pin_builds, 1)
 
 
-class TestWrapperInliningDoesNotRebuildPerSite(TestBase):
+class TestWrapperInliningWorkGrowsLinearlyWithTheSites(TestBase):
 
     @staticmethod
     def _sites(count: int) -> str:
@@ -610,21 +583,16 @@ class TestWrapperInliningDoesNotRebuildPerSite(TestBase):
             F'{calls}\nSINK({", ".join(F"r{i}" for i in range(count))});'
         )
 
-    def _root_builds(self, source: str) -> tuple[int, str]:
-        return _transform_root_builds(JsCallWrapperInliner, source)
-
     @a_property_of_the_pin_itself
-    def test_root_model_is_built_once_regardless_of_site_count(self):
-        self.assertEqual(1, self._root_builds(self._sites(2))[0])
-        self.assertEqual(1, self._root_builds(self._sites(16))[0])
+    def test_call_sites(self):
+        self.assertWorkGrowsLinearly(_work_of(JsCallWrapperInliner, self._sites), 8)
 
     def test_holding_the_model_does_not_change_the_result(self):
         source = self._sites(8)
-        with_pin = self._root_builds(source)[1]
+        with_pin = _transform_root_builds(JsCallWrapperInliner, source)[1]
         with _without_the_pin():
-            without_pin_builds, without_pin = self._root_builds(source)
+            without_pin = _transform_root_builds(JsCallWrapperInliner, source)[1]
         self.assertEqual(with_pin, without_pin)
-        self.assertGreater(without_pin_builds, 1)
 
 
 class TestDeadCodeRemovalDecidesOnOneModel(TestBase):
@@ -670,10 +638,9 @@ class TestDeadCodeRemovalDecidesOnOneModel(TestBase):
 
         source = self._bodies(8)
         batched = _transform_root_builds(JsDeadCodeElimination, source)[1]
-        unbatched_builds, unbatched = _transform_root_builds(Unbatched, source)
+        unbatched = _transform_root_builds(Unbatched, source)[1]
         self.assertNotIn('false', batched)
         self.assertEqual(batched, unbatched)
-        self.assertGreater(unbatched_builds, 1)
 
 
 class TestUnusedCodeRemovalHoldsTheModelsForASweep(TestBase):

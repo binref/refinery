@@ -5,9 +5,7 @@ from inspect import cleandoc
 from test import TestBase, lines_executed, opportunity
 
 from refinery.lib.scripts import set_body
-from refinery.lib.scripts.analysis import cfg, components
 from refinery.lib.scripts.analysis.cfg import reachable_forward_from_any
-from refinery.lib.scripts.ps1.analysis import worldflow
 from refinery.lib.scripts.ps1.analysis.cache import Ps1ModelCache
 from refinery.lib.scripts.ps1.analysis.cfg import build_ps1_control_flow
 from refinery.lib.scripts.ps1.analysis.world import build_closed_world
@@ -573,6 +571,6 @@ class TestPs1CommandShadowsAnswerAsOneFloodPerName(TestBase):
                 for index, call in enumerate(calls):
                     reach.may_trust_command_name_at(F'Get-Thing{index}', call)
 
-            return lines_executed(ask, worldflow, cfg, components)
+            return lines_executed(ask)
 
         self.assertWorkGrowsLinearly(work, 100)

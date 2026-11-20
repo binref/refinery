@@ -15,7 +15,6 @@ from dataclasses import dataclass, field
 from test import TestBase, backlog, lines_executed
 from test.lib.scripts import tree_state
 
-from refinery.lib import scripts
 from refinery.lib.scripts import (
     BodyEdit,
     EditJournal,
@@ -508,7 +507,7 @@ class TestEditMarks(unittest.TestCase):
             _Holder(items=list(holder.items))
             for leaf in holder.items:
                 set_value(leaf, 'name', 'x')
-            return lines_executed(lambda: reattach(holder), scripts)
+            return lines_executed(lambda: reattach(holder))
 
         self.assertEqual(
             given_back(40, 200) - given_back(40, 100),
@@ -606,7 +605,7 @@ class TestEditJournal(unittest.TestCase):
             script = _script(*(F'a{k}' for k in range(count)))
             with EditJournal() as journal:
                 set_child_list(script, 'body', script.body[1:])
-            return lines_executed(journal.undo, scripts)
+            return lines_executed(journal.undo)
 
         self.assertEqual(undone(100), undone(400))
 
@@ -961,7 +960,7 @@ class TestListIndex(TestBase):
             for condition in conditions:
                 condition.parent = chain
             index = ListIndex()
-            return lines_executed(lambda: [index.owning_list(condition) for condition in conditions], scripts)
+            return lines_executed(lambda: [index.owning_list(condition) for condition in conditions])
 
         self.assertWorkGrowsLinearly(work, 250)
 

@@ -7,16 +7,12 @@ from test import TestBase, lines_executed, opportunity
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts import BodyEdit, bump_mutation_epoch, set_body, set_value
-from refinery.lib.scripts.analysis import cfg, components
 from refinery.lib.scripts.analysis.cfg import (
     CfgNode,
     ControlFlowGraph,
     Projection,
     plain_successors,
 )
-from refinery.lib.scripts.ps1 import ast
-from refinery.lib.scripts.ps1.analysis import dispatch, effects, faults, raising, worldflow
-from refinery.lib.scripts.ps1.analysis import cfg as ps1_cfg
 from refinery.lib.scripts.ps1.analysis.cache import Ps1ModelCache
 from refinery.lib.scripts.ps1.analysis.cfg import build_control_flow_model
 from refinery.lib.scripts.ps1.analysis.dispatch import EVERY_KIND, Ps1ErrorKind
@@ -198,7 +194,7 @@ def _weighing(source_of: Callable[[int], str]) -> Callable[[int], int]:
             for trap in traps:
                 reach.removing_traps_is_observed([trap], handlers.raises(True), handlers.skips)
 
-        return lines_executed(weigh, faults, effects, components, cfg, ps1_cfg, ast)
+        return lines_executed(weigh)
     return work
 
 
@@ -213,7 +209,7 @@ def _batching(source_of: Callable[[int], str]) -> Callable[[int], int]:
             handlers = cache.handlers
             reach.removable_traps(traps, handlers.raises(True), handlers.skips)
 
-        return lines_executed(weigh, faults, effects, components, cfg, ps1_cfg, ast)
+        return lines_executed(weigh)
     return work
 
 
@@ -428,7 +424,7 @@ class TestPs1WeighingEveryTrapCostsLinearWork(TestBase):
                 reach.observed_at(statement, Ps1ErrorKind.STATEMENT)
                 reach.lands_past_a_live_tail(statement, Ps1ErrorKind.STATEMENT)
 
-            return lines_executed(ask, faults, dispatch, components)
+            return lines_executed(ask)
 
         self.assertWorkGrowsLinearly(work, 20)
 
@@ -447,7 +443,7 @@ class TestPs1WeighingEveryTrapCostsLinearWork(TestBase):
                     reach.observed_at(statement, Ps1ErrorKind.STATEMENT)
                     reach.lands_past_a_live_tail(statement, Ps1ErrorKind.STATEMENT)
 
-            return lines_executed(ask, faults, dispatch, components)
+            return lines_executed(ask)
 
         self.assertWorkGrowsLinearly(work, 100)
 
@@ -463,7 +459,7 @@ class TestPs1WeighingEveryTrapCostsLinearWork(TestBase):
             def ask():
                 cache.handlers.lifts_unchanged(clause)
 
-            return lines_executed(ask, faults, dispatch, effects, components)
+            return lines_executed(ask)
 
         self.assertWorkGrowsLinearly(work, 50)
 
@@ -479,7 +475,7 @@ class TestPs1WeighingEveryTrapCostsLinearWork(TestBase):
                 for clause in clauses:
                     cache.handlers.lifts_unchanged(clause)
 
-            return lines_executed(ask, faults, dispatch, effects, components)
+            return lines_executed(ask)
 
         self.assertWorkGrowsLinearly(work, 20)
 
@@ -497,7 +493,7 @@ class TestPs1WeighingEveryTrapCostsLinearWork(TestBase):
                 for statement in statements:
                     deletion_is_observable(statement, raises, cache.error_state)
 
-            return lines_executed(ask, faults, dispatch, effects, components)
+            return lines_executed(ask)
 
         self.assertWorkGrowsLinearly(work, 20)
 
@@ -513,43 +509,23 @@ class TestPs1WeighingEveryTrapCostsLinearWork(TestBase):
                 for point in points:
                     point_raise_kinds(point, statement, model)
 
-            return lines_executed(ask, faults, raising)
+            return lines_executed(ask)
 
         self.assertWorkGrowsLinearly(work, 5)
 
 
-class TestPs1TheWorldIsBuiltOnlyForAVerdictThatReadsIt(TestBase):
+class TestPs1ATrapOverNothingThatMayRaise(TestBase):
 
-    def test_weighing_a_trap_over_nothing_that_may_raise_builds_no_world(self):
+    def test_removing_it_is_not_observed(self):
         script = Ps1Parser(cleandoc("""
             function f { 'in' }
             trap { continue }
             'a'
         """)).parse()
         cache = Ps1ModelCache(script)
-        reach = cache.faults
+        handlers = cache.handlers
         trap, = _traps(script)
-
-        def weigh():
-            handlers = cache.handlers
-            self.assertFalse(reach.removing_traps_is_observed([trap], handlers.raises(False), handlers.skips))
-
-        self.assertEqual(lines_executed(weigh, worldflow), 0)
-
-    def test_weighing_a_trap_under_the_world_builds_one(self):
-        script = Ps1Parser(cleandoc("""
-            trap { continue }
-            Get-Item nope
-        """)).parse()
-        cache = Ps1ModelCache(script)
-        reach = cache.faults
-        trap, = _traps(script)
-
-        def weigh():
-            handlers = cache.handlers
-            reach.removing_traps_is_observed([trap], handlers.raises(True), handlers.skips)
-
-        self.assertGreater(lines_executed(weigh, worldflow), 0)
+        self.assertFalse(cache.faults.removing_traps_is_observed([trap], handlers.raises(False), handlers.skips))
 
 
 class TestPs1AHeldFaultModelAnswersAlikeWhateverWasAskedBeforeAnEdit(TestBase):

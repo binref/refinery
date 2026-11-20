@@ -5,7 +5,6 @@ from inspect import cleandoc
 from test import lines_executed, wontfix
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
-from refinery.lib.scripts.ps1.analysis import dispatch, faults, raising
 from refinery.lib.scripts.ps1.deobfuscation import deobfuscate
 from refinery.lib.scripts.ps1.model import Ps1TrapStatement
 from refinery.lib.scripts.ps1.parser import Ps1Parser
@@ -336,7 +335,7 @@ class TestPs1CallsNobodyCanAttributeCostLinearWork(TestPs1):
     @staticmethod
     def _work(source: str) -> int:
         tree = Ps1Parser(source).parse()
-        return lines_executed(lambda: deobfuscate(tree, trust_eval=True), raising, faults, dispatch)
+        return lines_executed(lambda: deobfuscate(tree, trust_eval=True))
 
     def test_functions_each_called_through_a_computed_name_under_a_try(self):
         def work(size: int) -> int:

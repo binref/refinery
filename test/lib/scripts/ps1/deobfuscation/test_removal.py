@@ -5,10 +5,7 @@ from inspect import cleandoc
 from test import lines_executed, wontfix, opportunity, backlog
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
-from refinery.lib import scripts
 from refinery.lib.scripts import mutation_epoch, set_child_list, tree_root, tree_version
-from refinery.lib.scripts.analysis import cfg as generic_cfg
-from refinery.lib.scripts.ps1.analysis import cfg as ps1_cfg
 from refinery.lib.scripts.ps1.analysis.cache import Ps1ModelCache
 from refinery.lib.scripts.pipeline import DeobfuscationTimeout
 from refinery.lib.scripts.ps1.deobfuscation import (
@@ -21,7 +18,6 @@ from refinery.lib.scripts.ps1.deobfuscation import (
     Ps1UnusedVariableRemoval,
     deobfuscate,
 )
-from refinery.lib.scripts.ps1.deobfuscation import removal
 from refinery.lib.scripts.ps1.deobfuscation.removal import Ps1RemovalPlan, Ps1RemovalPlans
 from refinery.lib.scripts.ps1.model import (
     Expression,
@@ -1415,7 +1411,7 @@ class TestPs1RemovalPlansFindEachListOncePerBatch(TestPs1):
                     plans.propose(statement)
                 plans.commit()
 
-            return lines_executed(remove_all, scripts, removal)
+            return lines_executed(remove_all)
 
         self.assertWorkGrowsLinearly(work, 100)
 
@@ -1432,7 +1428,7 @@ class TestPs1RemovalPlansFindEachListOncePerBatch(TestPs1):
                     plans.propose(statement)
                 plans.commit()
 
-            return lines_executed(remove_all, scripts, removal)
+            return lines_executed(remove_all)
 
         self.assertWorkGrowsLinearly(work, 200)
 
@@ -1442,7 +1438,7 @@ class TestPs1CleanupPassesRebuildTheModelsOncePerBatch(TestPs1):
     @staticmethod
     def _work_and_result(source: str, transform: type) -> tuple[int, str]:
         script = Ps1Parser(source).parse()
-        work = lines_executed(lambda: transform().visit(script), generic_cfg, ps1_cfg)
+        work = lines_executed(lambda: transform().visit(script))
         return work, Ps1Synthesizer().convert(script)
 
     def test_the_work_of_removing_a_junk_trap_from_every_function_grows_linearly(self):

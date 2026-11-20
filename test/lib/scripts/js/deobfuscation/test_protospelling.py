@@ -2,9 +2,6 @@ from __future__ import annotations
 
 import inspect
 
-import refinery.lib.scripts as scripts
-import refinery.lib.scripts.js.deobfuscation.protospelling as protospelling
-
 from test import TestBase, lines_executed
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
@@ -285,7 +282,7 @@ class TestThePassWalksTheTreeOnce(TestBase):
         transformer = JsPrototypeSpellingNormalization()
         models = model_cache(transformer, ast)
         models.effects
-        return lines_executed(lambda: transformer.visit(ast), scripts, protospelling)
+        return lines_executed(lambda: transformer.visit(ast))
 
     def test_the_work_grows_linearly_with_the_depth_of_nesting(self):
         self.assertWorkGrowsLinearly(self._work, 50)

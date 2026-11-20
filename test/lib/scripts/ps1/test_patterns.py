@@ -4,7 +4,6 @@ import inspect
 
 from test import TestBase, fastest_processor_time, lines_executed, processor_time_ratio
 
-from refinery.lib.scripts.ps1 import patterns
 from refinery.lib.scripts.ps1.patterns import (
     is_wildcard_pattern,
     literal_name,
@@ -79,7 +78,7 @@ class TestPs1WildcardRegex(TestBase):
 
     def test_a_pattern_asked_for_twice_is_translated_once(self):
         wildcard_regex('w?[i-k]te*')
-        self.assertEqual(lines_executed(lambda: wildcard_regex('w?[i-k]te*'), patterns), 0)
+        self.assertEqual(lines_executed(lambda: wildcard_regex('w?[i-k]te*')), 0)
 
 
 class TestPs1WildcardPatternRecognition(TestBase):

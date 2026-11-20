@@ -64,7 +64,6 @@ class TestPs1DominanceCostsABoundedClimbPerStatement(TestBase):
             graphs = build_ps1_control_flow(Ps1Parser(F'{head}\n{body}\n{tail}').parse())
             return lines_executed(
                 lambda: [dominance._immediate_dominators(graph, Projection.MAY) for graph in graphs.values()],
-                dominance,
             )
         return work
 

@@ -4,7 +4,6 @@ import inspect
 
 from test import TestBase, lines_executed
 
-from refinery.lib.scripts.ps1.analysis import listing, model
 from refinery.lib.scripts.ps1.analysis.cache import Ps1ModelCache
 from refinery.lib.scripts.ps1.analysis.listing import (
     Ps1CommandSelection,
@@ -21,7 +20,7 @@ from refinery.lib.scripts.ps1.analysis.listing import (
     variable_listing_holds_at,
 )
 from refinery.lib.scripts.ps1.ast import get_command_name
-from refinery.lib.scripts.ps1.data import Ps1MemberView
+from refinery.lib.scripts.ps1.data import KNOWN_COMMAND_NAMES, Ps1MemberView
 from refinery.lib.scripts.ps1.model import (
     Ps1CommandInvocation,
     Ps1InvokeMember,
@@ -82,7 +81,7 @@ class TestPs1ListedCommand(TestBase):
 
     def test_a_literal_is_looked_up_without_reading_the_whole_vocabulary(self):
         listed_command(_literal('Get-Item'))
-        self.assertLess(lines_executed(lambda: listed_command(_literal('Get-Item')), listing), 50)
+        self.assertLess(lines_executed(lambda: listed_command(_literal('Get-Item'))), len(KNOWN_COMMAND_NAMES))
 
     def test_a_pattern_one_engine_command_matches_lists_it(self):
         for pattern, expected in (
@@ -357,6 +356,5 @@ class TestPs1VariableListingHoldsAt(TestBase):
             assignments = '\n'.join(F'$a{index} = {index}' for index in range(size))
             site, cache = self._site_and_cache(F"{assignments}\nWrite-Output 'x'")
             variable_listing_holds_at('E*t', site, cache)
-            counts.append(lines_executed(
-                lambda: variable_listing_holds_at('E*t', site, cache), listing, model))
+            counts.append(lines_executed(lambda: variable_listing_holds_at('E*t', site, cache)))
         self.assertEqual(counts[0], counts[1])
