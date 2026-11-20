@@ -231,21 +231,26 @@ def declares_use_strict(host: Node | None) -> bool:
     return any(is_use_strict_directive(statement) for statement in directive_prologue(host))
 
 
-def mark_directives(root: Node) -> None:
+def mark_directives(body: list[Statement]) -> None:
     """
-    Record on every statement of every Directive Prologue in the tree at *root* that the source wrote
-    it where a directive stands. A parser calls this once over the finished tree, which is the only
-    point at which the question can be answered: a statement is a directive by virtue of the list it
-    sits in and the statements ahead of it, and neither is known while it is being built.
+    Record on every statement of every Directive Prologue in *body*, the statements of a script the
+    parser has read, that the source wrote it where a directive stands: the prologue *body* opens
+    with and every prologue nested in it. A parser calls this once the whole body is read and before
+    it builds the script around it. That is the only point at which the question can be answered: a
+    statement is a directive by virtue of the list it sits in and the statements ahead of it, and
+    neither is known while it is being built; once a script holds the body, a mark is an edit.
 
     The mark is provenance and never a conclusion. Whether a marked statement still *is* a directive
     is asked of where it stands now; what the mark adds is the other half, that a statement standing
     at the head of a body today was not merely put there by an edit.
     """
-    for node in root.walk():
-        if is_prologue_host(node):
-            for statement in directive_prologue(node):
-                statement.directive = True
+    for statement in leading_string_statements(body):
+        statement.directive = True
+    for statement in body:
+        for node in statement.walk():
+            if is_prologue_host(node):
+                for directive in directive_prologue(node):
+                    directive.directive = True
 
 
 def names_module_syntax(root: Node) -> bool:
@@ -270,15 +275,6 @@ def names_module_syntax(root: Node) -> bool:
         if isinstance(node, JsMetaProperty) and node.meta == 'import' and node.property == 'meta':
             return True
     return False
-
-
-def mark_module(script: JsScript) -> None:
-    """
-    Record on *script* whether its source is module code, as `names_module_syntax` observes it. A parser
-    calls this once over the finished tree, beside `mark_directives`: both record what the source was,
-    at the one point where the whole source is in hand and no edit has moved anything yet.
-    """
-    script.module = names_module_syntax(script)
 
 
 def is_use_strict_directive(statement: Statement) -> bool:
@@ -411,8 +407,8 @@ def strict_mode_at(node: Node) -> bool:
     asked, not only the host.
 
     Module code is strict throughout (§11.2.2), whatever any body in it declares, so the climb ends by
-    asking the script it arrives at. What it asks is `mark_module`'s observation of the source, which
-    only ever reports a module and never denies one: a program the host loads as a module while its
+    asking the script it arrives at. What it asks is the parser's observation of the source
+    (`names_module_syntax`), which only ever reports a module and never denies one: a program the host loads as a module while its
     text names no import, export or `import.meta` is read here as a script, and the mode it is given is
     the weaker of the two.
     """

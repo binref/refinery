@@ -6,7 +6,7 @@ from typing import Callable
 from test import TestBase, lines_executed, opportunity
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
-from refinery.lib.scripts import BodyEdit, bump_mutation_epoch, set_body
+from refinery.lib.scripts import BodyEdit, bump_mutation_epoch, set_body, set_value
 from refinery.lib.scripts.analysis import cfg, components
 from refinery.lib.scripts.analysis.cfg import (
     CfgNode,
@@ -178,7 +178,7 @@ class TestPs1HandlerVerdictsAnswerOnlyForTheTreeTheyWereBuiltOver(TestBase):
         self.assertFalse(kept(tree, cache))
         function = next(node for node in tree.walk() if isinstance(node, Ps1FunctionDefinition))
         read = next(node for node in function.walk() if isinstance(node, Ps1Variable) and node.name == 'b')
-        read.name = 'a'
+        set_value(read, 'name', 'a')
         bump_mutation_epoch()
         cache.invalidate()
         self.assertTrue(kept(tree, cache))

@@ -22,7 +22,9 @@ Three differentials, each an option that runs a whole test selection under a cos
 
 Every run checks the models kept across edits: each kept model a cache serves is compared with one
 built from scratch (`refinery.lib.scripts.modelcache.ModelCacheBase.check_reuse`), and a difference
-fails the test that read it.
+fails the test that read it. Every run also refuses a write to a field of a node a program holds
+that the shared edit functions did not make, at the write (`test.lib.scripts.writecheck`): such a
+write leaves no mark, and a model kept across it would describe a tree that no longer stands.
 
 Node's answers to the JavaScript oracle are kept between runs in the folder `node` of pytest's
 cache, which `--cache-clear` empties. Each process keeps them from its configuration to the end of
@@ -82,6 +84,8 @@ def pytest_configure(config):
     _NODE_ANSWERS.enter_context(answers_kept_in(lambda: node_answers_folder(config)))
     from refinery.lib.scripts.modelcache import ModelCacheBase
     ModelCacheBase.check_reuse = True
+    from test.lib.scripts import writecheck
+    writecheck.install()
     if config.getoption('--no-pin'):
         os.environ['REFINERY_TEST_NO_PIN'] = '1'
 

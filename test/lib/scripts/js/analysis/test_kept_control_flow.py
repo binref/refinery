@@ -6,7 +6,8 @@ import weakref
 from typing import Callable
 from unittest import mock
 
-from test import TestBase, lines_executed, todo
+from test import TestBase, lines_executed
+from test.lib.scripts.writecheck import TreeWrittenDirectly
 
 from refinery.lib.scripts import (
     Node,
@@ -118,6 +119,15 @@ class _AnnounceARawRename(Transformer):
     def visit_JsIdentifier(self, node: JsIdentifier):
         if node.name == 'a':
             node.name = 'z'
+            self.mark_changed()
+
+
+class _RenameAndAnnounceTwice(Transformer):
+
+    def visit_JsIdentifier(self, node: JsIdentifier):
+        if node.name == 'b':
+            set_value(node, 'name', 'z')
+            self.mark_changed()
             self.mark_changed()
 
 
@@ -338,18 +348,15 @@ class TestOwnersMadeAtTheEditedNode(TestBase):
 
 class TestDrops(TestBase):
 
-    def test_an_announcement_with_no_edit_since_the_last_one_builds_every_graph_from_scratch(self):
+    def test_a_pass_writing_a_field_of_the_program_directly_is_refused_where_it_writes(self):
         ast = _parse('function f() { a(); } function g() { b(); }')
         cache = ModelCache(ast)
-        before = cache.control_flow
+        cache.control_flow
         announcing = _AnnounceARawRename()
         announcing.models = cache
-        announcing.visit(ast)
-        after = cache.control_flow
-        for graph in after.graphs.values():
-            self.assertFalse(any(graph is old for old in before.graphs.values()))
+        with self.assertRaises(TreeWrittenDirectly):
+            announcing.visit(ast)
 
-    @todo
     def test_removing_a_dead_destructuring_assignment_keeps_the_graph_of_a_function_it_did_not_edit(self):
         ast = _parse('function h() { var x, y; [x, y] = [1, 2]; } function g() { a(); } h(); g();')
         cache = ModelCache(ast)
@@ -405,6 +412,19 @@ class TestTheCostOfKeepingGraphs(TestBase):
                 graphs, nodes, edited = built(count)
                 self.assertEqual(graphs, 1)
                 self.assertEqual(nodes, edited)
+
+    def test_a_pass_announcing_its_one_edit_twice_does_no_work_for_a_function_it_did_not_edit(self):
+        def work(size: int) -> int:
+            body = ' '.join(F'x{k}(); if (y{k}) z{k}();' for k in range(size))
+            ast = _parse(F'function f() {{ {body} }} function g() {{ b(); }} f(); g();')
+            cache = ModelCache(ast)
+            cache.control_flow
+            announcing = _RenameAndAnnounceTwice()
+            announcing.models = cache
+            announcing.visit(ast)
+            return lines_executed(lambda: cache.control_flow, js_cfg, generic_cfg)
+
+        self.assertEqual(work(50), work(100))
 
     def test_the_work_besides_the_edited_graph_grows_linearly_with_the_functions(self):
         def work(count: int) -> int:

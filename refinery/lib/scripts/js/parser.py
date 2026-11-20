@@ -105,7 +105,7 @@ from refinery.lib.scripts.js.model import (
     function_context,
 )
 from refinery.lib.scripts.js.numbers import number_of_numeral
-from refinery.lib.scripts.js.strict import mark_directives, mark_module
+from refinery.lib.scripts.js.strict import mark_directives, names_module_syntax
 from refinery.lib.scripts.js.token import RESERVED_WORD_NAMES, JsToken, JsTokenKind
 from refinery.lib.scripts.js.utf16 import is_well_formed as is_well_formed_unicode
 from refinery.lib.tools import RecursionDepth
@@ -597,10 +597,7 @@ class JsParser:
 
     def parse(self) -> JsScript:
         with RecursionDepth(TREE_RECURSION_DEPTH):
-            script = self._parse_program()
-        mark_directives(script)
-        mark_module(script)
-        return script
+            return self._parse_program()
 
     def _parse_statement_list(self, *stop: JsTokenKind) -> list[Statement]:
         """
@@ -825,9 +822,11 @@ class JsParser:
     def _parse_program(self) -> JsScript:
         offset = self._current.offset
         body = self._parse_statement_list(JsTokenKind.EOF)
+        mark_directives(body)
         script = JsScript(
             body=body,
             offset=offset,
+            module=any(names_module_syntax(statement) for statement in body),
             recovered=self._recovered,
             html_comment=self._lexer.html_comment,
             terminated=self._lexer.open_comment is None and not self._truncated,

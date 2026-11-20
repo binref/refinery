@@ -7,6 +7,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from unittest import mock
 
+from test.lib.scripts.writecheck import TreeWrittenDirectly
+
 from refinery.lib.scripts import (
     Node,
     Script,
@@ -153,19 +155,14 @@ class TestKeptResults(unittest.TestCase):
         self.assertEqual(cache.names, ('renamed',))
         self.assertEqual(_kinds(), ['update'])
 
-    def test_an_announcement_with_no_edit_since_the_last_one_drops_the_kept_value(self):
+    def test_a_pass_writing_a_field_of_a_program_directly_is_refused_where_it_writes(self):
         script = _script('a')
         cache = _NamesCache(script)
         cache.names
         raw = _RawWrite()
         raw.models = cache
-        raw.visit(script)
-        _LOG.clear()
-        self.assertEqual(cache.names, ('raw',))
-        self.assertEqual(_kinds(), ['build'])
-        _LOG.clear()
-        self.assertEqual(_NamesCache(script).names, ('raw',))
-        self.assertEqual(_kinds(), [])
+        with self.assertRaises(TreeWrittenDirectly):
+            raw.visit(script)
 
     def test_a_value_held_by_a_pin_is_updated_after_the_pin(self):
         script = _script('a')
@@ -238,14 +235,13 @@ class TestReuseCheck(unittest.TestCase):
         with self.assertRaises(KeptResultDisagrees):
             cache.names
 
-    def test_a_kept_value_a_raw_write_left_stale_is_refused(self):
+    def test_a_raw_write_that_would_leave_a_kept_value_stale_is_refused_where_it_writes(self):
         script = _script('a')
         _NamesCache(script).names
         leaf = script.body[0]
         assert isinstance(leaf, _Leaf)
-        leaf.name = 'x'
-        with self.assertRaises(KeptResultDisagrees):
-            _NamesCache(script).names
+        with self.assertRaises(TreeWrittenDirectly):
+            leaf.name = 'x'
 
     def test_an_update_that_agrees_with_a_build_from_scratch_is_served(self):
         script = _script('a')

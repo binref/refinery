@@ -136,7 +136,6 @@ class ModelCacheBase:
         self.root = root
         self.options = options
         self._version = tree_version(root)
-        self._announced = self._version
         self._pins = 0
         self._pin_entry: int | None = None
         self._fill_slot: str | None = None
@@ -147,18 +146,11 @@ class ModelCacheBase:
         """
         Drop every model, at the announcement `refinery.lib.scripts.Transformer.changed` makes that
         the tree changed. Under a pin the drop is deferred to the outermost exit rather than
-        refused: the request is the one change channel a raw write has — announced through
-        `refinery.lib.scripts.Transformer.changed`, never through the tree version — and an exit
-        that read the unmoved version alone would keep the models past a tree the block did change.
-
-        An announcement after which the tree's version has not moved since the one before it, or
-        since the cache was made, can only stand for such a raw write, which the edit marks do not
-        show: the kept models are then discarded as well, and built from scratch on their next read.
+        refused, since an exit that read the unmoved version alone would keep the models past an
+        announced change. A kept model stays with the tree, and its next read updates it from the
+        edits the marks show: every edit of a program goes through the edit functions of
+        `refinery.lib.scripts`, which mark it, so an announcement adds nothing the marks miss.
         """
-        version = tree_version(self.root)
-        if version == self._announced:
-            self._discard(Input.TREE)
-        self._announced = version
         self._drop()
 
     def _drop(self, *changed: Input) -> None:

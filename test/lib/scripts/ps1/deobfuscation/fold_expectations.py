@@ -5,7 +5,7 @@ import inspect
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from refinery.lib.scripts import canonical
+from refinery.lib.scripts import canonical, set_value
 from refinery.lib.scripts.ps1.model import (
     Ps1CastExpression,
     Ps1CommandArgument,
@@ -27,18 +27,18 @@ def _program(source: str) -> object:
     tree = Ps1Parser(source).parse()
     for node in tree.walk():
         if isinstance(node, Ps1Variable):
-            node.name = node.name.casefold()
-            node.drive = node.drive.casefold()
+            set_value(node, 'name', node.name.casefold())
+            set_value(node, 'drive', node.drive.casefold())
         elif isinstance(node, Ps1TypeExpression):
-            node.name = node.name.casefold()
+            set_value(node, 'name', node.name.casefold())
         elif isinstance(node, Ps1CastExpression):
-            node.type_name = node.type_name.casefold()
+            set_value(node, 'type_name', node.type_name.casefold())
         elif isinstance(node, Ps1CommandArgument):
-            node.name = node.name.casefold()
+            set_value(node, 'name', node.name.casefold())
         elif isinstance(node, (Ps1MemberAccess, Ps1InvokeMember)) and isinstance(node.member, str):
-            node.member = node.member.casefold()
+            set_value(node, 'member', node.member.casefold())
         elif isinstance(node, Ps1CommandInvocation) and isinstance(node.name, Ps1StringLiteral):
-            node.name.value = node.name.value.casefold()
+            set_value(node.name, 'value', node.name.value.casefold())
     return canonical(tree)
 
 
