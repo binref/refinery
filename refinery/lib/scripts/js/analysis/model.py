@@ -2826,22 +2826,36 @@ class SemanticModel:
     `refinery.lib.scripts.js.analysis.assembly.build_semantic_model` and query it through
     `resolve`, `scope_of`, `binding_of`, `references`, `is_shadowed`, `would_capture`, and
     `has_reflection_surface`. A model made here holds nothing yet; the assembler
-    (`refinery.lib.scripts.js.analysis.assembly.ModelAssembler`) fills it.
+    (`refinery.lib.scripts.js.analysis.assembly.ModelAssembler`) fills it. What the class annotates
+    is the whole state of a model, which is what
+    `refinery.lib.scripts.js.analysis.assembly.dump_semantic_model` writes.
     """
+
+    root: JsScript
+    options: ModelOptions
+    assumed_keys: KeyAssumptions
+    root_scope: Scope
+    _pieces: Mapping[Node, Piece]
+    _units: UnitTree
+    _layers: ProgramLayers
+    _answers: StoredAnswers
+    _node_scope: dict[Node, Scope]
+    _binding_of: dict[Node, Binding]
+    _misdirected: dict[JsIdentifier, Binding | None]
+    _growth: Growth
+    _recording_def_use: bool
+    _built: bool
 
     def __init__(self, root: JsScript, options: ModelOptions):
         self.root = root
         self.options = options
         self.assumed_keys = KeyAssumptions()
-        self.root_scope: Scope
-        self._pieces: Mapping[Node, Piece] = MappingProxyType({})
-        self._units: UnitTree
+        self._pieces = MappingProxyType({})
         self._layers = ProgramLayers()
         self._answers = StoredAnswers()
-        self._node_scope: dict[Node, Scope] = {}
-        self._binding_of: dict[Node, Binding] = {}
-        self._misdirected: dict[JsIdentifier, Binding | None] = {}
-        self._growth: Growth
+        self._node_scope = {}
+        self._binding_of = {}
+        self._misdirected = {}
         self._recording_def_use = False
         self._built = False
 

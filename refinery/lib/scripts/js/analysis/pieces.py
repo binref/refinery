@@ -579,12 +579,15 @@ class PieceWalk:
     def keeps_at_the_top(self, statement: Node) -> bool:
         """
         Whether the piece *statement*, a top-level statement, had is kept: it is not to be built
-        again, and the facts it was built under hold, which are the strictness of the script and
-        the lexical names at the top of the file its Annex B copies would be stopped by.
+        again, it was the piece of a top-level statement too (and not of a function moved to the
+        top, whose piece leaves its name to the code around it), and the facts it was built under
+        hold, which are the strictness of the script and the lexical names at the top of the file
+        its Annex B copies would be stopped by.
         """
         piece = self._old.get(statement)
         return (
             piece is not None
+            and piece.top is not None
             and statement not in self._renew
             and piece.strict == strict_mode_at(statement)
             and piece.block_functions & self._script_names == piece.script_names

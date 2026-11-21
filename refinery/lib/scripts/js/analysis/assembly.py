@@ -5,14 +5,19 @@ facts that read the whole program. `build_semantic_model` is the one way a model
 """
 from __future__ import annotations
 
+import dataclasses
+import enum
+import types
+
 from dataclasses import replace
 from types import MappingProxyType
-from typing import AbstractSet, Callable
+from typing import AbstractSet, Callable, Mapping
 
 from refinery.lib.scripts import Node
-from refinery.lib.scripts.analysis.units import UnitTree
+from refinery.lib.scripts.analysis.units import UnitTree, reached_units
 from refinery.lib.scripts.js.analysis.environment import FileKind, HostEnvironment
 from refinery.lib.scripts.js.analysis.model import (
+    Binding,
     ModelOptions,
     ProgramLayers,
     Scope,
@@ -23,10 +28,14 @@ from refinery.lib.scripts.js.analysis.pieces import Growth, PieceWalk, settle_ch
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.keys import KeyAssumptions
 from refinery.lib.scripts.js.model import JsScript
+from refinery.lib.scripts.modelcache import ChangeSet
 
 __all__ = [
     'ModelAssembler',
     'build_semantic_model',
+    'dump_semantic_model',
+    'semantic_models_agree',
+    'update_semantic_model',
 ]
 
 
@@ -125,3 +134,146 @@ def build_semantic_model(
         host_entrypoint,
     )
     return ModelAssembler(root, options).build()
+
+
+def _scopes_of(model: SemanticModel) -> tuple[Scope, ...]:
+    """
+    Every scope of *model*, the scope of the script first.
+    """
+    found: list[Scope] = []
+    pending = [model.root_scope]
+    while pending:
+        scope = pending.pop()
+        found.append(scope)
+        pending.extend(scope.children)
+    return tuple(found)
+
+
+def update_semantic_model(model: SemanticModel, changes: ChangeSet) -> SemanticModel:
+    """
+    The model of the tree as it stands, made from *model*, the one built at the epoch *changes*
+    names, which is updated in place: the piece of every unit an edit since then reached
+    (`refinery.lib.scripts.analysis.units.reached_units`) is built again, with every unit standing
+    under other facts than its piece was built under, every other piece is kept, and every fact
+    reading the whole program is found again (`ModelAssembler.assemble`).
+    """
+    update = reached_units(model._units, changes.since)
+    renew = frozenset((*update.reached, *update.new))
+    return ModelAssembler(model.root, model.options).assemble(model, update.units, renew, _scopes_of(model))
+
+
+_ASKED = frozenset({
+    '_answers',
+    'assumed_keys',
+})
+
+_NOT_DUMPED = frozenset({
+    'root',
+    'root_scope',
+    '_growth',
+})
+
+
+class _Dumper:
+    """
+    Writes a semantic model as text (`dump_semantic_model`).
+    """
+
+    def __init__(self, model: SemanticModel):
+        self.nodes = {id(node): index for index, node in enumerate(model.root.walk_in_order())}
+        self.scopes: dict[int, int] = {}
+        self.order: list[Scope] = []
+        pending = [model.root_scope]
+        while pending:
+            scope = pending.pop()
+            self.scopes[id(scope)] = len(self.order)
+            self.order.append(scope)
+            pending.extend(reversed(scope.children))
+        self.active: set[int] = set()
+
+    def ref(self, value: object) -> str | None:
+        if isinstance(value, Node):
+            index = self.nodes.get(id(value))
+            return F'#{index}' if index is not None else F'?{type(value).__name__}'
+        if isinstance(value, Scope):
+            index = self.scopes.get(id(value))
+            return F'S{index}' if index is not None else F'?S{value.kind.value}'
+        if isinstance(value, Binding):
+            return F'B({self.ref(value.scope)},{value.name!r})'
+        if isinstance(value, SemanticModel):
+            return 'M'
+        return None
+
+    def value(self, value: object) -> str:
+        if value is None or isinstance(value, (bool, int, float, str, bytes)):
+            return repr(value)
+        if isinstance(value, enum.Enum):
+            return F'{type(value).__name__}.{value.name}'
+        if (ref := self.ref(value)) is not None:
+            return ref
+        if isinstance(value, (types.FunctionType, types.MethodType, types.BuiltinFunctionType)):
+            return F'<{value.__qualname__}>'
+        if id(value) in self.active:
+            return F'<cycle {type(value).__name__}>'
+        self.active.add(id(value))
+        try:
+            return self.compound(value)
+        finally:
+            self.active.discard(id(value))
+
+    def compound(self, value: object) -> str:
+        if isinstance(value, Mapping):
+            items = [(self.value(key), self.value(item)) for key, item in value.items()]
+            if not all(isinstance(key, str) for key in value):
+                items.sort()
+            return '{' + ', '.join(F'{key}: {item}' for key, item in items) + '}'
+        if isinstance(value, (list, tuple)):
+            name = type(value).__name__ if hasattr(value, '_fields') else ''
+            return name + '[' + ', '.join(self.value(item) for item in value) + ']'
+        if isinstance(value, (set, frozenset)):
+            return '{' + ', '.join(sorted(self.value(item) for item in value)) + '}'
+        return F'{type(value).__name__}({self.fields(value)})'
+
+    def fields(self, record: object, skip: frozenset[str] = frozenset()) -> str:
+        if dataclasses.is_dataclass(record):
+            names = [item.name for item in dataclasses.fields(record)]
+        else:
+            names = sorted(vars(record))
+        return ', '.join(F'{name}={self.value(getattr(record, name))}' for name in names if name not in skip)
+
+    def dump(self, model: SemanticModel, skip: frozenset[str]) -> str:
+        lines = [
+            F'{name} = {self.value(getattr(model, name))}'
+            for name in SemanticModel.__annotations__ if name not in _NOT_DUMPED and name not in skip
+        ]
+        for index, scope in enumerate(self.order):
+            lines.append(F'S{index} {self.fields(scope, frozenset({"children", "bindings"}))}')
+            for name, binding in scope.bindings.items():
+                lines.append(F'  {name!r} {self.fields(binding, frozenset({"scope"}))}')
+        return '\n'.join(lines) + '\n'
+
+
+def dump_semantic_model(model: SemanticModel) -> str:
+    """
+    The whole state of *model* as text: every field `SemanticModel` annotates, and every scope with
+    its bindings, in which a node is named by its position in a source-order walk of the tree, a
+    scope by its position in a pre-order walk of the scope tree, and a binding by its scope and
+    name. A map keyed by anything but a string is written in key order, since nothing reads its
+    order; the bindings of a scope and every list keep theirs. Two models of one tree dump alike
+    exactly where they hold the same state.
+    """
+    return _Dumper(model).dump(model, frozenset())
+
+
+def semantic_models_agree(kept: SemanticModel, fresh: SemanticModel) -> bool:
+    """
+    Whether *kept*, a model updated in place, holds what *fresh*, one built from scratch over the
+    same tree, holds (`dump_semantic_model`), which the reuse check of the kept slot asks
+    (`refinery.lib.scripts.modelcache.ModelCacheBase.check_reuse`). The answers a model stores and
+    the key assumptions they record are left out: they grow as the model is asked, and the check
+    is made of a kept model that was asked questions before.
+    """
+    def dump(model: SemanticModel) -> str:
+        return _Dumper(model).dump(model, _ASKED)
+
+    return dump(kept) == dump(fresh)

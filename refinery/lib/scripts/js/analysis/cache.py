@@ -12,11 +12,15 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from functools import partial
-from typing import Generator
+from typing import Generator, Hashable
 
 from refinery.lib.scripts import Node, Transformer
 from refinery.lib.scripts.analysis.cycles import CycleModel
-from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
+from refinery.lib.scripts.js.analysis.assembly import (
+    build_semantic_model,
+    semantic_models_agree,
+    update_semantic_model,
+)
 from refinery.lib.scripts.js.analysis.assignment import (
     DefiniteAssignmentModel,
     build_definite_assignment,
@@ -43,6 +47,7 @@ from refinery.lib.scripts.js.analysis.reaching import ReachingModel, build_reach
 from refinery.lib.scripts.js.analysis.tampering import TamperingModel, build_tampering
 from refinery.lib.scripts.js.model import JsCallExpression, JsIdentifier, JsNewExpression, JsScript
 from refinery.lib.scripts.js.options import (
+    DeobfuscationOptions,
     eval_is_trusted,
     exports_are_read_outside,
     file_kind,
@@ -104,9 +109,16 @@ class ModelCache(ModelCacheBase):
         '_tampering',
     )
 
-    # The control-flow graphs read the tree alone, and one function's graph its own run alone, so an
+    # The semantic model is read off the pieces of its units, and an edit costs the pieces of the
+    # units it reached and the facts that read the whole program (`update_semantic_model`). The
+    # control-flow graphs read the tree alone, and one function's graph its own run alone, so an
     # edit costs the graphs of the runs it touched (`update_control_flow_model`).
     _KEPT = {
+        '_model': KeptSlot(
+            frozenset({Input.TREE, Input.OPTIONS}),
+            update_semantic_model,
+            semantic_models_agree,
+        ),
         '_control_flow': KeptSlot(
             frozenset({Input.TREE}),
             update_control_flow_model,
@@ -167,6 +179,23 @@ class ModelCache(ModelCacheBase):
         self._speculation: WriteSpeculation | None = None
         super().__init__(root, options)
         self.file_kind = file_kind(self.options, self.root)
+
+    @property
+    def model_options(self) -> Hashable:
+        """
+        The options the semantic model is built under: the host, whether code given as data is
+        trusted, what the file is, whether its exports are read outside, and the names of the
+        functions a host calls by name. A cache under other ones is served another kept model.
+        """
+        options = self.options
+        entrypoints = options.entrypoints if isinstance(options, DeobfuscationOptions) else ()
+        return (
+            host_environment(options),
+            eval_is_trusted(options),
+            self.file_kind,
+            exports_are_read_outside(options),
+            entrypoints,
+        )
 
     @contextmanager
     def speculating(self) -> Generator[WriteSpeculation, None, None]:

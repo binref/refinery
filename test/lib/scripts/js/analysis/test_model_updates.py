@@ -1,0 +1,337 @@
+from __future__ import annotations
+
+import inspect
+
+from typing import Callable
+from unittest import mock
+
+from test import TestBase, a_property_of_the_pin_itself
+from test.lib.scripts.guard import HeldModelRead
+
+from refinery.lib.scripts import EditJournal, Node, _remove_from_parent, set_child, set_child_list, set_value
+from refinery.lib.scripts.js.analysis import assembly
+from refinery.lib.scripts.js.analysis.cache import ModelCache
+from refinery.lib.scripts.js.analysis.environment import FileKind, HostEnvironment
+from refinery.lib.scripts.js.analysis.model import Binding, BindingKind, ScopeKind, SemanticModel
+from refinery.lib.scripts.js.model import (
+    JsBlockStatement,
+    JsFunctionDeclaration,
+    JsFunctionExpression,
+    JsIdentifier,
+    JsMemberExpression,
+    JsObjectExpression,
+    JsScript,
+)
+from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
+from refinery.lib.scripts.js.parser import JsParser
+from refinery.lib.scripts.modelcache import ForeignPin, ModelCacheBase
+
+
+def _parse(source: str) -> JsScript:
+    return JsParser(inspect.cleandoc(source)).parse()
+
+
+def _statement(source: str) -> Node:
+    return JsParser(source).parse().body[0]
+
+
+def _function(root: Node, name: str) -> JsFunctionDeclaration | JsFunctionExpression:
+    for node in root.walk():
+        if isinstance(node, (JsFunctionDeclaration, JsFunctionExpression)) and node.id is not None and node.id.name == name:
+            return node
+    raise LookupError(name)
+
+
+def _body(root: Node, name: str) -> JsBlockStatement:
+    body = _function(root, name).body
+    assert body is not None
+    return body
+
+
+def _prepend(body: JsBlockStatement | JsScript, source: str) -> None:
+    set_child_list(body, 'body', [_statement(source), *body.body])
+
+
+def _names(root: Node, name: str) -> list[JsIdentifier]:
+    return [node for node in root.walk_in_order() if isinstance(node, JsIdentifier) and node.name == name]
+
+
+def _updated(source: str, edit: Callable[[JsScript], object], cache: Callable[[JsScript], ModelCache] = ModelCache) -> SemanticModel:
+    ast = _parse(source)
+    models = cache(ast)
+    models.model
+    edit(ast)
+    return models.model
+
+
+def _top(model: SemanticModel, name: str) -> Binding | None:
+    return model.root_scope.bindings.get(name)
+
+
+def _bound(model: SemanticModel, name: str) -> Binding:
+    binding = _top(model, name)
+    assert binding is not None
+    return binding
+
+
+def _declared_by_function(model: SemanticModel, name: str) -> Binding:
+    identifier = _function(model.root, name).id
+    assert identifier is not None
+    binding = model.binding_of(identifier)
+    assert binding is not None
+    return binding
+
+
+def _resolved(model: SemanticModel, node: JsIdentifier) -> Binding:
+    binding = model.resolve(node)
+    assert binding is not None
+    return binding
+
+
+class TestAKeptModelFollowsAnEdit(TestBase):
+
+    def test_removing_a_var_of_a_function_s_name_makes_the_name_the_function_s(self):
+        model = _updated('var f;\nfunction f() {}', lambda ast: _remove_from_parent(ast.body[0]))
+        self.assertIs(_bound(model, 'f').kind, BindingKind.FUNCTION)
+
+    def test_a_block_function_s_name_declares_its_block_binding_after_an_edit_in_the_block(self):
+        source = '''
+            function w() {
+              { function g() { return 1; } a(); }
+              return g();
+            }
+        '''
+        model = _updated(source, lambda ast: set_value(_names(ast, 'a')[0], 'name', 'b'))
+        self.assertIs(_declared_by_function(model, 'g').scope.kind, ScopeKind.BLOCK)
+
+    def test_a_var_of_a_wrapper_parameter_added_and_removed_settles_whether_the_name_may_be_absent(self):
+        ast = _parse('module.exports = 1;')
+        options = DeobfuscationOptions(execution=ExecutionModel.module)
+        cache = ModelCache(ast, options)
+        self.assertTrue(_bound(cache.model, 'module').may_be_absent)
+        _prepend(ast, 'var module;')
+        self.assertFalse(_bound(cache.model, 'module').may_be_absent)
+        _remove_from_parent(ast.body[0])
+        self.assertTrue(_bound(cache.model, 'module').may_be_absent)
+
+    def test_a_directive_added_to_a_function_stops_the_copy_of_a_block_function_in_it(self):
+        model = _updated(
+            'function f() { { function g() {} } return g; }',
+            lambda ast: _prepend(_body(ast, 'f'), "'use strict';"),
+        )
+        block = _declared_by_function(model, 'g')
+        self.assertEqual(list(block.copies_made), [])
+
+    def test_a_directive_added_to_a_function_unmaps_the_arguments_of_a_function_in_it(self):
+        model = _updated(
+            'function f() { function h(b) { return arguments[0]; } return h(1); } f();',
+            lambda ast: _prepend(_body(ast, 'f'), "'use strict';"),
+        )
+        parameter = model.binding_of(_names(model.root, 'b')[0])
+        assert parameter is not None
+        self.assertEqual(list(parameter.reads), [])
+
+    def test_a_directive_added_to_a_block_function_s_own_body_keeps_its_copy(self):
+        model = _updated(
+            'function f() { { function g() {} } return g; }',
+            lambda ast: _prepend(_body(ast, 'g'), "'use strict';"),
+        )
+        block = _declared_by_function(model, 'g')
+        self.assertEqual(len(block.copies_made), 1)
+
+    def test_a_let_added_at_the_top_stops_the_copy_of_a_block_function_of_its_name_elsewhere(self):
+        model = _updated('{ function g() {} }\ng;', lambda ast: _prepend(ast, 'let g = 1;'))
+        self.assertIs(_bound(model, 'g').kind, BindingKind.LET)
+        block = _declared_by_function(model, 'g')
+        self.assertEqual(list(block.copies_made), [])
+
+    def test_a_read_inserted_between_two_functions_keeps_the_reads_in_source_order(self):
+        source = 'var x = 1;\nfunction a() { x; }\nfunction b() {}\nfunction c() { x; }'
+        model = _updated(source, lambda ast: _prepend(_body(ast, 'b'), 'x;'))
+        self.assertEqual(list(_bound(model, 'x').reads), _names(model.root, 'x')[1:])
+
+    def test_handing_the_global_object_to_a_call_in_a_function_reaches_every_script_binding(self):
+        model = _updated(
+            'var a = 1;\nfunction f() { return 2; }\nf();',
+            lambda ast: _prepend(_body(ast, 'f'), 'k(globalThis);'),
+        )
+        self.assertTrue(_bound(model, 'a').reachable_through_a_handed_object)
+
+    def test_a_var_added_to_a_function_is_what_a_function_in_it_reads(self):
+        model = _updated(
+            'function f() { function g() { return x; } return g; }',
+            lambda ast: _prepend(_body(ast, 'f'), 'var x = 1;'),
+        )
+        self.assertIs(_resolved(model, _names(model.root, 'x')[-1]).scope.kind, ScopeKind.FUNCTION)
+
+    def test_removing_the_only_write_of_a_free_name_removes_its_global(self):
+        model = _updated(
+            'function f() { y = 1; }\nf();\ny;',
+            lambda ast: set_child_list(_body(ast, 'f'), 'body', []),
+        )
+        self.assertIsNone(_top(model, 'y'))
+
+    def test_a_free_name_written_in_one_function_is_the_global_another_function_reads(self):
+        model = _updated(
+            'function f() { return z; }\nfunction g() {}',
+            lambda ast: _prepend(_body(ast, 'g'), 'z = 1;'),
+        )
+        self.assertIs(model.resolve(_names(model.root, 'z')[0]), _top(model, 'z'))
+
+    def test_a_name_that_no_longer_holds_the_global_object_reads_no_global_through_a_member(self):
+        def edit(ast: JsScript) -> None:
+            declarator = _names(ast, 'w')[0].parent
+            assert declarator is not None
+            set_child(declarator, 'init', JsObjectExpression())
+
+        model = _updated('var q = 1;\nvar w = window;\nfunction f() { return w.q; }', edit)
+        self.assertEqual([read for read in _bound(model, 'q').reads if isinstance(read, JsMemberExpression)], [])
+
+    def test_a_function_moved_to_the_top_is_declared_at_the_top(self):
+        def move(ast: JsScript) -> None:
+            g = _function(ast, 'g')
+            set_child_list(_body(ast, 'f'), 'body', [])
+            set_child_list(ast, 'body', [g, *ast.body])
+
+        model = _updated('function f() { function g() { return x; } }\nvar x;', move)
+        self.assertIs(_bound(model, 'g').kind, BindingKind.FUNCTION)
+
+    def test_a_function_moved_into_another_is_declared_there(self):
+        def move(ast: JsScript) -> None:
+            g = _function(ast, 'g')
+            set_child_list(_body(ast, 'f'), 'body', [])
+            set_child_list(_body(ast, 'h'), 'body', [g, *_body(ast, 'h').body])
+
+        model = _updated('function f() { function g() {} }\nfunction h() { return g; }', move)
+        self.assertIs(_resolved(model, _names(model.root, 'g')[-1]).scope.node, _function(model.root, 'h'))
+
+    def test_a_body_wrapped_in_a_with_makes_the_reads_in_it_dynamic(self):
+        def wrap(ast: JsScript) -> None:
+            body = _body(ast, 'f')
+            statements = list(body.body)
+            wrapper = _statement('with (o) {}')
+            set_child_list(body, 'body', [])
+            set_child_list(getattr(wrapper, 'body'), 'body', statements)
+            set_child_list(body, 'body', [wrapper])
+
+        model = _updated('var x = 1;\nfunction f() { return x; }', wrap)
+        self.assertIsNone(model.resolve(_names(model.root, 'x')[-1]))
+
+    def test_an_edit_in_a_static_block_and_in_a_field_initializer_is_followed(self):
+        source = 'var q, r;\nclass C { static { var s = q; } x = q; }'
+        model = _updated(source, lambda ast: [set_value(name, 'name', 'r') for name in _names(ast, 'q')[1:]])
+        self.assertEqual(len(_bound(model, 'r').reads), 2)
+        self.assertEqual(list(_bound(model, 'q').reads), [])
+
+    def test_a_direct_eval_written_into_a_nested_function_reaches_the_locals_around_it(self):
+        source = 'function outer() { var a = 1; function inner(s) { return s; } return inner; }'
+        model = _updated(source, lambda ast: _prepend(_body(ast, 'inner'), 'eval(s);'))
+        local = model.binding_of(_names(model.root, 'a')[0])
+        assert local is not None
+        self.assertTrue(model.local_reachable_by_direct_eval(local))
+
+    def test_an_import_added_and_removed_lets_another_module_run_and_then_not(self):
+        ast = _parse('export var a = 1;')
+        cache = ModelCache(ast)
+        self.assertFalse(cache.model.module_may_be_reentered())
+        _prepend(ast, "import 'x';")
+        self.assertTrue(cache.model.module_may_be_reentered())
+        _remove_from_parent(ast.body[0])
+        self.assertFalse(cache.model.module_may_be_reentered())
+
+    def test_removing_the_with_that_wrote_a_function_ends_the_hand_over_of_the_global_object(self):
+        model = _updated(
+            'function a(o) { return 1; }\nwith (x) { a = 2; }\na(globalThis);',
+            lambda ast: _remove_from_parent(ast.body[1]),
+        )
+        self.assertFalse(model.has_opaque_global_write())
+
+    def test_a_catch_parameter_given_the_global_object_stays_its_holder_after_an_edit_elsewhere(self):
+        source = 'try { throw 0; } catch (G) { var G = globalThis; console.log(G.q); }\nf();'
+        model = _updated(source, lambda ast: set_value(_names(ast, 'f')[0], 'name', 'h'))
+        self.assertTrue(model.names_the_global_object(_names(model.root, 'G')[-1]))
+
+
+class TestWhatAKeptModelHandsOut(TestBase):
+
+    def test_the_reads_a_pass_held_across_an_update_are_the_ones_it_took(self):
+        ast = _parse('var a = 1;\nfunction f() { return a; }\nf();')
+        cache = ModelCache(ast)
+        held = _bound(cache.model, 'a').reads
+        _prepend(_body(ast, 'f'), 'a;')
+        self.assertEqual(len(_bound(cache.model, 'a').reads), 2)
+        self.assertEqual(len(held), 1)
+
+    def test_a_binding_read_again_through_the_cache_after_an_edit_describes_the_tree_as_it_stands(self):
+        ast = _parse('var a = 1;\nvar b = a;\nfunction f() { return b; }')
+        cache = ModelCache(ast)
+        cache.model
+        _prepend(_body(ast, 'f'), 'b;')
+        self.assertEqual(len(_bound(cache.model, 'b').reads), 2)
+
+    def test_a_scope_held_across_an_edit_that_removed_its_node_is_refused(self):
+        ast = _parse('function f() { { let x = 1; } }')
+        cache = ModelCache(ast)
+        block = cache.model.scope_of(_names(ast, 'x')[0])
+        assert block is not None
+        set_child_list(_body(ast, 'f'), 'body', [])
+        cache.model
+        with self.assertRaises(HeldModelRead):
+            block.bindings
+
+    def test_an_undone_edit_leaves_the_model_as_it_was(self):
+        ast = _parse('var a = 1;\nfunction f() { return a; }')
+        cache = ModelCache(ast)
+        cache.model
+        with EditJournal() as journal:
+            _prepend(_body(ast, 'f'), 'var a = 2;')
+            self.assertIs(_resolved(cache.model, _names(ast, 'a')[-1]).scope.kind, ScopeKind.FUNCTION)
+        journal.undo()
+        self.assertIs(_resolved(cache.model, _names(ast, 'a')[-1]).scope.kind, ScopeKind.SCRIPT)
+
+    @a_property_of_the_pin_itself
+    def test_a_second_cache_is_refused_the_model_the_first_holds_under_its_pin(self):
+        ast = _parse('var a = 1;')
+        first = ModelCache(ast)
+        with first.pinned():
+            first.model
+            _prepend(ast, 'var b = 2;')
+            with self.assertRaises(ForeignPin):
+                ModelCache(ast).model
+
+    def test_a_cache_with_another_host_has_its_own_model(self):
+        ast = _parse('Buffer;')
+        read = _names(ast, 'Buffer')[0]
+        self.assertTrue(ModelCache(ast).model.read_may_throw(read))
+        options = DeobfuscationOptions(environment=HostEnvironment.node)
+        self.assertFalse(ModelCache(ast, options).model.read_may_throw(read))
+        self.assertTrue(ModelCache(ast).model.read_may_throw(read))
+
+    def test_a_block_that_holds_nothing_reads_models_of_the_tree_as_it_stands(self):
+        ast = _parse('var a = 1;\nvar b = 2;')
+        cache = ModelCache(ast)
+        with mock.patch.object(ModelCacheBase, 'holding', False):
+            with cache.pinned():
+                held = cache.model
+                _remove_from_parent(ast.body[0])
+                self.assertIsNone(_top(cache.model, 'a'))
+                self.assertIsNotNone(_top(held, 'a'))
+        self.assertIsNone(_top(cache.model, 'a'))
+
+    def test_an_update_that_raises_leaves_a_model_built_from_scratch_for_the_next_read(self):
+        ast = _parse('var a = 1;\nvar b = 2;')
+        cache = ModelCache(ast)
+        cache.model
+        _remove_from_parent(ast.body[0])
+        with mock.patch.object(assembly.ModelAssembler, 'assemble', side_effect=RuntimeError('forced')):
+            with self.assertRaises(RuntimeError):
+                ModelCache(ast).model
+        self.assertEqual(set(ModelCache(ast).model.root_scope.bindings), {'b'})
+
+    def test_a_cache_over_a_file_of_another_kind_has_its_own_model(self):
+        ast = _parse('module.exports = 1;')
+        script = ModelCache(ast).model
+        self.assertIsNone(_top(script, 'module'))
+        commonjs = ModelCache(ast, DeobfuscationOptions(execution=ExecutionModel.commonjs)).model
+        self.assertIs(commonjs.file_kind, FileKind.commonjs)
+        self.assertIsNotNone(_top(commonjs, 'module'))

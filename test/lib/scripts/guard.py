@@ -24,7 +24,6 @@ class HeldModelRead(AssertionError):
 
 
 _STAMP = '_guard_described'
-_OWNER = '_guard_model'
 _EXEMPT = [0]
 _INSTALLED = [False]
 
@@ -47,22 +46,19 @@ def _stamp(cache: ModelCacheBase, slot: str, value: object) -> None:
     version = cache._described
     if cache._holds() and slot in cache._root_slots() and tree_version(cache.root) != version:
         version = tree_version(cache.root)
-    state[_STAMP] = (weakref.ref(cache), cache.root, version)
+    stamp = state[_STAMP] = (weakref.ref(cache), cache.root, version)
     if isinstance(value, SemanticModel):
         pending = [value.root_scope]
         while pending:
             scope = pending.pop()
+            scope.__dict__[_STAMP] = stamp
             pending.extend(scope.children)
-            scope.__dict__[_OWNER] = value
             for binding in scope.bindings.values():
-                binding.__dict__[_OWNER] = value
+                binding.__dict__[_STAMP] = stamp
 
 
 def _check(holder: object, name: str) -> None:
     state = object.__getattribute__(holder, '__dict__')
-    owner = state.get(_OWNER)
-    if owner is not None:
-        state = object.__getattribute__(owner, '__dict__')
     stamp = state.get(_STAMP)
     if stamp is None:
         return

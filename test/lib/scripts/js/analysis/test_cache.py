@@ -76,6 +76,10 @@ def _transform_root_builds(
     return count['n'], JsSynthesizer().convert(script)
 
 
+def _declared(cache: ModelCache) -> set[str]:
+    return set(cache.model.root_scope.bindings)
+
+
 class TestModelCache(TestBase):
 
     @staticmethod
@@ -93,12 +97,12 @@ class TestModelCache(TestBase):
         first = cache.model
         self.assertIs(cache.model, first)
 
-    def test_mutating_the_cached_tree_rebuilds_the_model(self):
+    def test_the_model_follows_an_edit_of_the_cached_tree(self):
         script = self._script('var a = 1; var b = 2;')
         cache = ModelCache(script)
-        first = cache.model
+        self.assertEqual(_declared(cache), {'a', 'b'})
         _remove_from_parent(self._first_declaration(script))
-        self.assertIsNot(cache.model, first)
+        self.assertEqual(_declared(cache), {'b'})
 
     def test_mutating_an_unrelated_tree_keeps_the_cached_model(self):
         cache = ModelCache(self._script('var a = 1; var b = 2;'))
@@ -163,13 +167,14 @@ class TestPinnedModels(TestBase):
             cache.invalidate()
             self.assertIs(cache.model, first)
 
-    def test_model_is_rebuilt_after_the_pin_is_released(self):
+    def test_the_model_follows_the_tree_once_the_pin_is_released(self):
         script = self._script('var a = 1; var b = 2;')
         cache = ModelCache(script)
         with cache.pinned():
-            first = cache.model
+            cache.model
             _remove_from_parent(self._first_declaration(script))
-        self.assertIsNot(cache.model, first)
+            self.assertEqual(_declared(cache), {'a', 'b'})
+        self.assertEqual(_declared(cache), {'b'})
 
     def test_a_pin_over_an_unchanged_tree_keeps_its_models_past_the_block(self):
         cache = ModelCache(self._script('var a = 1; var b = 2;'))
@@ -177,24 +182,6 @@ class TestPinnedModels(TestBase):
         with cache.pinned():
             held = cache.model
         self.assertIs(cache.model, held)
-
-    def test_an_invalidation_requested_under_a_pin_drops_the_models_on_exit(self):
-        cache = ModelCache(self._script('var a = 1; var b = 2;'))
-        held = None
-        with cache.pinned():
-            held = cache.model
-            cache.invalidate()
-        self.assertIsNot(cache.model, held)
-
-    def test_an_invalidation_requested_under_an_inner_pin_drops_the_models_at_the_outermost_exit(self):
-        cache = ModelCache(self._script('var a = 1; var b = 2;'))
-        held = None
-        with cache.pinned():
-            held = cache.model
-            with cache.pinned():
-                cache.invalidate()
-            self.assertIs(cache.model, held)
-        self.assertIsNot(cache.model, held)
 
     def test_a_pin_that_raises_over_an_unchanged_tree_keeps_its_models(self):
         cache = ModelCache(self._script('var a = 1; var b = 2;'))
@@ -205,27 +192,26 @@ class TestPinnedModels(TestBase):
                 raise ValueError
         self.assertIs(cache.model, held)
 
-    def test_model_is_rebuilt_after_a_pin_that_raises(self):
+    def test_the_model_follows_the_tree_after_a_pin_that_raises(self):
         script = self._script('var a = 1; var b = 2;')
         cache = ModelCache(script)
-        first = None
         with self.assertRaises(ValueError):
             with cache.pinned():
-                first = cache.model
+                cache.model
                 _remove_from_parent(self._first_declaration(script))
                 raise ValueError
-        self.assertIsNot(cache.model, first)
+        self.assertEqual(_declared(cache), {'b'})
 
     def test_nested_pins_release_only_with_the_outermost(self):
         script = self._script('var a = 1; var b = 2;')
         cache = ModelCache(script)
         with cache.pinned():
-            first = cache.model
+            cache.model
             with cache.pinned():
                 pass
             _remove_from_parent(self._first_declaration(script))
-            self.assertIs(cache.model, first)
-        self.assertIsNot(cache.model, first)
+            self.assertEqual(_declared(cache), {'a', 'b'})
+        self.assertEqual(_declared(cache), {'b'})
 
     def test_pinning_builds_nothing_on_entry(self):
         cache = ModelCache(self._script('var a = 1; var b = 2;'))
@@ -235,10 +221,10 @@ class TestPinnedModels(TestBase):
     def test_pinned_model_is_fresh_at_entry_after_an_earlier_mutation(self):
         script = self._script('var a = 1; var b = 2;')
         cache = ModelCache(script)
-        stale = cache.model
+        cache.model
         _remove_from_parent(self._first_declaration(script))
         with cache.pinned():
-            self.assertIsNot(cache.model, stale)
+            self.assertEqual(_declared(cache), {'b'})
 
     def test_derived_models_are_held_together(self):
         script = self._script('var a = 1; function f(){ var x = 1; return x; } f();')
@@ -254,10 +240,10 @@ class TestPinnedModels(TestBase):
         cache = ModelCache(script)
         with self.assertRaises(RuntimeError):
             with cache.pinned():
-                held = cache.model
+                cache.model
                 _remove_from_parent(self._first_declaration(script))
                 cache.control_flow
-        self.assertIsNot(cache.model, held)
+        self.assertEqual(_declared(cache), {'f'})
 
     def test_a_pure_derived_model_first_built_after_an_edit_is_not_refused(self):
         script = self._script('var a = 1; function f(){ var x = 1; return x; } f();')
@@ -285,13 +271,13 @@ class TestPinnedModels(TestBase):
         completed_the_inner_block = False
         with self.assertRaises(RuntimeError):
             with cache.pinned():
-                held = cache.model
+                cache.model
                 _remove_from_parent(self._first_declaration(script))
                 with cache.pinned():
                     cache.control_flow
                 completed_the_inner_block = True
         self.assertTrue(completed_the_inner_block)
-        self.assertIsNot(cache.model, held)
+        self.assertEqual(_declared(cache), {'f'})
 
     def test_a_block_that_raises_its_own_error_is_not_masked_by_the_refusal(self):
         script = self._script('var a = 1; function f(){ var x = 1; return x; } f();')
@@ -395,14 +381,6 @@ class TestPinnedModels(TestBase):
             held = cache.model
             cache.renew()
             self.assertIs(cache.model, held)
-
-    def test_a_renewal_after_an_announced_change_builds_the_models_again(self):
-        cache = ModelCache(self._script('var a = 1; var b = 2;'))
-        with cache.pinned():
-            held = cache.model
-            cache.invalidate()
-            cache.renew()
-            self.assertIsNot(cache.model, held)
 
     def test_a_renewal_outside_a_pin_builds_nothing(self):
         cache = ModelCache(self._script('var a = 1; var b = 2;'))
