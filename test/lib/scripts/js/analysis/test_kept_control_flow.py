@@ -357,15 +357,21 @@ class TestDrops(TestBase):
         with self.assertRaises(TreeWrittenDirectly):
             announcing.visit(ast)
 
-    def test_removing_a_dead_destructuring_assignment_keeps_the_graph_of_a_function_it_did_not_edit(self):
-        ast = _parse('function h() { var x, y; [x, y] = [1, 2]; } function g() { a(); } h(); g();')
-        cache = ModelCache(ast)
-        before = cache.control_flow.graph_of(_function(ast, 'g'))
-        removal = JsUnusedCodeRemoval()
-        removal.models = cache
-        removal.visit(ast)
-        self.assertNotIn('x', JsSynthesizer().convert(ast))
-        self.assertIs(cache.control_flow.graph_of(_function(ast, 'g')), before)
+    def test_removing_a_dead_destructuring_assignment_does_no_work_for_a_function_it_did_not_edit(self):
+        def work(size: int) -> int:
+            body = ' '.join(F'a{k}(); if (b{k}) c{k}();' for k in range(size))
+            ast = _parse(F'function h() {{ var x, y; [x, y] = [1, 2]; }} function g() {{ {body} }} h(); g();')
+            cache = ModelCache(ast)
+            cache.control_flow
+            removal = JsUnusedCodeRemoval()
+            removal.models = cache
+            removal.visit(ast)
+            self.assertNotIn('x', JsSynthesizer().convert(ast))
+            _prepend(ast, 'd();')
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False):
+                return lines_executed(lambda: cache.control_flow)
+
+        self.assertEqual(work(50), work(100))
 
     def test_entering_and_leaving_the_speculation_keeps_every_graph(self):
         ast = _parse('function f() { a(); } b();')
