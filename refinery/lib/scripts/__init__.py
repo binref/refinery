@@ -638,7 +638,7 @@ def edited_since(node: Node, epoch: int) -> list[Node]:
     return found
 
 
-def kept_results(root: Node) -> dict[object, tuple[typing.Any, ...]]:
+def kept_results(root: Node) -> dict[object, typing.Any]:
     """
     The models kept for the tree at *root* across its edits, each with the `mutation_epoch` it was
     built at and what else the cache keeping it records, keyed by the declaration it was kept under

@@ -7,6 +7,7 @@ import weakref
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import NamedTuple
 from unittest import mock
 
 from test.lib.scripts.writecheck import TreeWrittenDirectly
@@ -92,6 +93,18 @@ class _StaleCache(_NamesCache):
     }
 
 
+def _agree_noted(kept: tuple[str, ...], fresh: tuple[str, ...]) -> bool:
+    _LOG.append(('compare', None))
+    return kept == fresh
+
+
+class _ComparedCache(_NamesCache):
+
+    _KEPT = {
+        '_names': KeptSlot(frozenset({Input.TREE}), _update, _agree_noted),
+    }
+
+
 class _UpdateFailed(Exception):
     pass
 
@@ -147,6 +160,109 @@ class _UnkeptNamesCache(ModelCacheBase):
     @property
     def names(self) -> tuple[str, ...]:
         return self._lazy('_names', lambda: _build(self.root))
+
+
+@dataclass(eq=False)
+class _Listing:
+    names: list[str]
+
+
+def _build_listing(root: Node) -> _Listing:
+    _LOG.append(('build listing', None))
+    return _Listing(list(_names_of(root)))
+
+
+_LISTING_FAILS = [False]
+
+
+def _update_listing(listing: _Listing, changes: ChangeSet) -> _Listing:
+    if _LISTING_FAILS[0]:
+        raise _UpdateFailed
+    _LOG.append(('update listing', changes))
+    listing.names[:] = _names_of(changes.root)
+    return listing
+
+
+@dataclass(frozen=True)
+class _Lengths:
+    listing: _Listing
+    lengths: tuple[int, ...]
+
+
+class _Served(NamedTuple):
+    lengths: tuple[int, ...]
+    record: object
+
+
+def _lengths_of(listing: _Listing) -> _Lengths:
+    return _Lengths(listing, tuple(len(name) for name in listing.names))
+
+
+def _build_lengths(listing: _Listing) -> _Lengths:
+    _LOG.append(('build lengths', None))
+    return _lengths_of(listing)
+
+
+def _update_lengths(state: _Lengths, changes: ChangeSet) -> _Lengths:
+    _LOG.append(('update lengths', changes))
+    models = changes.models
+    assert isinstance(models, _DerivedCache)
+    return _lengths_of(models.listing)
+
+
+def _update_lengths_wrongly(state: _Lengths, changes: ChangeSet) -> _Lengths:
+    return state
+
+
+def _served_listing(models: _DerivedCache) -> _Listing:
+    return models.listing
+
+
+def _serve_lengths(state: _Lengths, models: _DerivedCache) -> _Served:
+    return _Served(state.lengths, models.record)
+
+
+class _DerivedCache(ModelCacheBase):
+
+    _SLOTS = ('_listing', '_lengths')
+    _KEPT = {
+        '_listing': KeptSlot(frozenset({Input.TREE}), _update_listing, operator.eq),
+        '_lengths': KeptSlot(
+            frozenset({Input.TREE}),
+            _update_lengths,
+            operator.eq,
+            base=_served_listing,
+            serve=_serve_lengths,
+        ),
+    }
+    _listing: _Listing | None
+    _lengths: _Served | None
+
+    def __init__(self, root: Node, record: object = None):
+        self.record = record
+        super().__init__(root)
+
+    @property
+    def listing(self) -> _Listing:
+        return self._lazy('_listing', lambda: _build_listing(self.root))
+
+    @property
+    def lengths(self) -> _Served:
+        return self._derived('_lengths', lambda: _build_lengths(self.listing))
+
+
+class _WrongDerivedCache(_DerivedCache):
+
+    _KEPT = {
+        '_listing': _DerivedCache._KEPT['_listing'],
+        '_lengths': KeptSlot(
+            frozenset({Input.TREE}),
+            _update_lengths_wrongly,
+            operator.eq,
+            base=_served_listing,
+            serve=_serve_lengths,
+        ),
+    }
 
 
 class _RawWrite(Transformer):
@@ -434,6 +550,62 @@ class TestWhatIsKeptBesideAModel(unittest.TestCase):
             self.assertEqual(beside(), 2)
 
 
+class TestAKeptModelDerivedFromAnother(unittest.TestCase):
+
+    def setUp(self):
+        _LOG.clear()
+        _LISTING_FAILS[0] = False
+        for name, value in (('check_reuse', False), ('holding', True)):
+            patch = mock.patch.object(ModelCacheBase, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_a_cache_over_the_unedited_tree_serves_the_kept_state_with_its_own_record(self):
+        script = _script('a', 'bb')
+        self.assertEqual(_DerivedCache(script, 'first').lengths, _Served((1, 2), 'first'))
+        _LOG.clear()
+        self.assertEqual(_DerivedCache(script, 'second').lengths, _Served((1, 2), 'second'))
+        self.assertEqual(_kinds(), [])
+
+    def test_after_an_edit_the_state_is_updated_from_the_base_as_the_cache_serves_it(self):
+        script = _script('a', 'bb')
+        _DerivedCache(script, 'first').lengths
+        set_value(script.body[0], 'name', 'ccc')
+        _LOG.clear()
+        self.assertEqual(_DerivedCache(script, 'second').lengths, _Served((3, 2), 'second'))
+        self.assertEqual(_kinds(), ['update listing', 'update lengths'])
+
+    def test_a_state_over_a_base_built_from_scratch_is_built_from_scratch(self):
+        script = _script('a', 'bb')
+        _DerivedCache(script).lengths
+        set_value(script.body[0], 'name', 'ccc')
+        _LISTING_FAILS[0] = True
+        with self.assertRaises(_UpdateFailed):
+            _DerivedCache(script).listing
+        _LISTING_FAILS[0] = False
+        _LOG.clear()
+        self.assertEqual(_DerivedCache(script).lengths.lengths, (3, 2))
+        self.assertEqual(_kinds(), ['build listing', 'build lengths'])
+
+    def test_a_cache_reading_a_state_another_cache_holds_under_its_pin_is_refused(self):
+        script = _script('a')
+        holder = _DerivedCache(script)
+        with holder.pinned():
+            holder.lengths
+            set_value(script.body[0], 'name', 'x')
+            with self.assertRaises(ForeignPin):
+                _DerivedCache(script).lengths
+
+    def test_a_pinned_block_reads_the_state_it_took_with_the_record_of_its_cache(self):
+        script = _script('a')
+        holder = _DerivedCache(script, 'holder')
+        with holder.pinned():
+            served = holder.lengths
+            set_value(script.body[0], 'name', 'xyz')
+            self.assertIs(holder.lengths, served)
+        self.assertEqual(holder.lengths, _Served((3,), 'holder'))
+
+
 class TestReuseCheck(unittest.TestCase):
 
     def setUp(self):
@@ -464,6 +636,40 @@ class TestReuseCheck(unittest.TestCase):
         cache.names
         set_value(script.body[0], 'name', 'x')
         self.assertEqual(cache.names, ('x',))
+
+    def test_a_cache_over_the_unedited_tree_is_served_the_kept_value_with_nothing_built_from_scratch(self):
+        script = _script('a')
+        _NamesCache(script).names
+        _LOG.clear()
+        _NamesCache(script).names
+        self.assertEqual(_kinds(), [])
+
+    def test_the_first_update_and_every_one_an_interval_after_it_are_compared(self):
+        script = _script('a')
+        cache = _ComparedCache(script)
+        cache.names
+        _LOG.clear()
+        with mock.patch.object(ModelCacheBase, 'check_interval', 2):
+            for name in 'wxyz':
+                set_value(script.body[0], 'name', name)
+                cache.names
+        self.assertEqual(_kinds(), [
+            'update',
+            'build',
+            'compare',
+            'update',
+            'update',
+            'build',
+            'compare',
+            'update',
+        ])
+
+    def test_a_derived_state_updated_unlike_a_build_from_scratch_is_refused(self):
+        script = _script('a')
+        _WrongDerivedCache(script).lengths
+        set_value(script.body[0], 'name', 'xyz')
+        with self.assertRaises(KeptResultDisagrees):
+            _WrongDerivedCache(script).lengths
 
 
 if __name__ == '__main__':

@@ -141,7 +141,9 @@ class Growth:
     A build of a model that had scopes before takes them over (*reusable*): a scope opened for a
     node and of a kind one of them had is that scope, with every field set anew, and a binding
     such a scope declares of a name it declared before is that binding. `keep` takes over the
-    scopes of a piece that is kept whole.
+    scopes of a piece that is kept whole. The bindings the build made and those it dropped, and the
+    scopes it took over that declare other names than they did, are `bindings_made`,
+    `bindings_dropped` and `scopes_renamed`.
     """
 
     def __init__(self, reusable: Iterable[Scope] = ()):
@@ -149,6 +151,8 @@ class Growth:
         self._declared: dict[Scope, dict[str, Binding]] = {}
         self._reusable = {(id(scope.node), scope.kind): scope for scope in reusable}
         self._reusable_bindings: dict[Scope, dict[str, Binding]] = {}
+        self._names_before: dict[Scope, frozenset[str]] = {}
+        self._made: list[Binding] = []
         self.copies: list[AnnexBCopy] = []
 
     def scope(self, kind: ScopeKind, node: Node, parent: Scope | None) -> Scope:
@@ -161,7 +165,8 @@ class Growth:
         if scope is None:
             scope = Scope(kind=kind, node=node, parent=parent, bindings=bindings)
         else:
-            self._reusable_bindings[scope] = dict(scope.bindings)
+            held = self._reusable_bindings[scope] = dict(scope.bindings)
+            self._names_before[scope] = frozenset(held)
             _reset(scope, kind=kind, node=node, parent=parent, bindings=bindings)
         self._declared[scope] = declared
         return scope
@@ -175,6 +180,7 @@ class Growth:
         declared = dict(scope.bindings)
         scope.bindings = MappingProxyType(declared)
         self._declared[scope] = declared
+        self._names_before[scope] = frozenset(declared)
         for binding in declared.values():
             for flag in _LAYER_FLAGS:
                 setattr(binding, flag, False)
@@ -192,6 +198,7 @@ class Growth:
             binding = reusable.pop(name, None) if reusable is not None else None
             if binding is None:
                 binding = Binding(name=name, kind=kind, scope=scope)
+                self._made.append(binding)
             else:
                 _reset(binding, name=name, kind=kind, scope=scope)
             declared[name] = binding
@@ -203,6 +210,35 @@ class Growth:
         The containers *binding* has while the build fills them.
         """
         return self._bindings[binding]
+
+    def bindings_published(self) -> frozenset[Binding]:
+        """
+        Every binding the build publishes.
+        """
+        return frozenset(self._bindings)
+
+    def bindings_made(self) -> frozenset[Binding]:
+        """
+        The bindings the build made, none of which it took over.
+        """
+        return frozenset(self._made)
+
+    def bindings_dropped(self) -> frozenset[Binding]:
+        """
+        The bindings of the scopes it took over that the build did not declare again, with every
+        binding of the scopes it did not open again.
+        """
+        dropped = [binding for held in self._reusable_bindings.values() for binding in held.values()]
+        dropped.extend(binding for scope in self._reusable.values() for binding in scope.bindings.values())
+        return frozenset(dropped)
+
+    def scopes_renamed(self) -> frozenset[Scope]:
+        """
+        The scopes the build took over that declare other names than they did.
+        """
+        return frozenset(
+            scope for scope, before in self._names_before.items() if before != self._declared[scope].keys()
+        )
 
     def publish(self) -> None:
         """

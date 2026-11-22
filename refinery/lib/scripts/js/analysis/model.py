@@ -47,6 +47,7 @@ from typing import (
 
 from refinery.lib.scripts import Node, Statement
 from refinery.lib.scripts.analysis.units import UnitTree
+from refinery.lib.scripts.js.analysis.changes import ModelChange
 from refinery.lib.scripts.js.analysis.environment import (
     COMMONJS_WRAPPER_PARAMETERS,
     FileKind,
@@ -2839,12 +2840,15 @@ class SemanticModel:
     `has_reflection_surface`. A model made here holds nothing yet; the assembler
     (`refinery.lib.scripts.js.analysis.assembly.ModelAssembler`) fills it. What the class annotates
     is the whole state of a model, which is what
-    `refinery.lib.scripts.js.analysis.assembly.dump_semantic_model` writes.
+    `refinery.lib.scripts.js.analysis.assembly.dump_semantic_model` writes. A model kept across
+    edits holds the report of the update that made it what it is (`change`), and keeps the keys its
+    answers assumed (`assumed_keys`) across the updates that leave the units holding them alone.
     """
 
     root: JsScript
     options: ModelOptions
     assumed_keys: KeyAssumptions
+    change: ModelChange
     root_scope: Scope
     _pieces: Mapping[Node, Piece]
     _units: UnitTree
@@ -2861,6 +2865,7 @@ class SemanticModel:
         self.root = root
         self.options = options
         self.assumed_keys = KeyAssumptions()
+        self.change = ModelChange()
         self._pieces = MappingProxyType({})
         self._layers = ProgramLayers()
         self._answers = StoredAnswers()

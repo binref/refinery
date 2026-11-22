@@ -1074,11 +1074,69 @@ class _CallEdges:
             callers.add(self.caller)
 
 
+@dataclass(eq=False)
+class RunRecords:
+    """
+    The records of the deobfuscation run a cache serves, which the effect models it serves read and
+    write: *settlement*, the tree the run settled (`ConversionSettlement`), and *refusals*, whether
+    a question was answered no because the write scan does not follow every write
+    (`UnfollowedWriteRefusals`). A cache made outside a run holds neither.
+    """
+    settlement: ConversionSettlement | None = None
+    refusals: UnfollowedWriteRefusals | None = None
+
+
+@dataclass(eq=False)
+class EffectState:
+    """
+    What an effect model works out of its program, which is all of it that outlives the cache
+    serving it: the runs it summarizes (*functions*, the script first and then every run in the
+    order of the program), the summary of each by the identity of its node, the runs other than the
+    script whose call may write each binding (*writers*), whether the program leaves the intrinsics
+    alone (`_intrinsics_pristine`), and what it installs on the global object (`_global_installs`).
+    It reads the semantic model and the write scan, and no record of a run and no answer to a
+    question asked of the model.
+    """
+    intrinsics_pristine: bool
+    installs: _GlobalInstalls
+    functions: list[Node] = field(default_factory=list)
+    summaries: dict[int, EffectSummary] = field(default_factory=dict)
+    writers: dict[Binding, list[Node]] = field(default_factory=dict)
+
+
+@dataclass(eq=False)
+class _EffectAnswers:
+    """
+    The answers an effect model gave to the questions asked of it, each kept for the model that
+    gave it: whether a binding's dead zone ends before every read the model orders, whether a value
+    is immutable, how a member write is classed, whether a function reads its own `arguments`,
+    whether a writer of a binding escapes, whether a function escapes or keeps its closures, how a
+    function or a name is used, and whether the program may run code it does not hold.
+    """
+    dead_zone_safe: dict[int, bool] = field(default_factory=dict)
+    immutable: dict[tuple[int, frozenset[str] | None, bool], bool] = field(default_factory=dict)
+    member_writes: dict[int, _WriteClass] = field(default_factory=dict)
+    uses_arguments: dict[int, bool] = field(default_factory=dict)
+    mutators_escape: dict[Binding, bool] = field(default_factory=dict)
+    escapes: dict[Node, bool] = field(default_factory=dict)
+    keeps_closures: dict[Node, bool] = field(default_factory=dict)
+    function_uses: dict[tuple[Node, frozenset[Node]], FunctionUse] = field(default_factory=dict)
+    name_uses: dict[tuple[Binding, int, frozenset[Node]], FunctionUse] = field(default_factory=dict)
+    runs_code_it_does_not_hold: bool | None = None
+
+
 class EffectModel:
     """
     Per-function effect summaries for one script, built over a
     `refinery.lib.scripts.js.analysis.model.SemanticModel`. Query a function's summary with
     `summary_of` and a call expression's purity with `is_pure_call`. Build through `build_effects`.
+
+    A model is made of four kinds of part: the models it reads, as the cache serving it serves them
+    (the semantic model *model*, the ordering model *dominance* and the write scan
+    *intrinsic_writes*); the records of the run that cache serves (*records*); what it works out of
+    its program (`EffectState`), which it is given as *state* where that was worked out before over
+    the same semantic model and is worked out here otherwise; and the answers to the questions asked
+    of it, which start empty.
     """
 
     def __init__(
@@ -1086,49 +1144,66 @@ class EffectModel:
         model: SemanticModel,
         dominance: DominanceModel | None = None,
         intrinsic_writes: IntrinsicWrites | None = None,
-        settlement: ConversionSettlement | None = None,
-        refusals: UnfollowedWriteRefusals | None = None,
+        records: RunRecords | None = None,
+        state: EffectState | None = None,
     ):
         self.model = model
         self.assumed_keys = model.assumed_keys
         self._dominance = dominance
-        self._dead_zone_safe_cache: dict[int, bool] = {}
-        self.intrinsics_pristine = _intrinsics_pristine(model)
-        self._installs = _global_installs(model, self.assumed_keys)
-        self.global_pristine = self._installs.pristine
-        self._runs_code_it_does_not_hold: bool | None = None
         if intrinsic_writes is None:
             intrinsic_writes = build_intrinsic_writes(model)
         self.intrinsic_writes = intrinsic_writes
         self._globals_written = intrinsic_writes.names
-        self._summaries: dict[int, EffectSummary] = {}
-        self._immutable_cache: dict[tuple[int, frozenset[str] | None, bool], bool] = {}
-        self._member_write_cache: dict[int, _WriteClass] = {}
-        self._uses_arguments_cache: dict[int, bool] = {}
-        self._mutators_escape_cache: dict[Binding, bool] = {}
-        self._escape_cache: dict[Node, bool] = {}
-        self._keeps_closures_cache: dict[Node, bool] = {}
-        self._settlement = settlement
-        self._refusals = refusals
-        self._function_use_cache: dict[tuple[Node, frozenset[Node]], FunctionUse] = {}
-        self._name_use_cache: dict[tuple[Binding, int, frozenset[Node]], FunctionUse] = {}
-        self._functions: list[Node] = self._collect_functions()
-        self._compute()
-        self._writers = self._index_writers()
+        self._records = RunRecords() if records is None else records
+        self._answers = _EffectAnswers()
+        if state is None:
+            state = self._state = EffectState(
+                _intrinsics_pristine(model),
+                _global_installs(model, self.assumed_keys),
+            )
+            state.functions = self._collect_functions()
+            self._compute()
+            state.writers = self._index_writers()
+        else:
+            self._state = state
         self.conversion_installs = ConversionInstalls(self)
+
+    @property
+    def state(self) -> EffectState:
+        """
+        What the model worked out of its program (`EffectState`).
+        """
+        return self._state
+
+    @property
+    def intrinsics_pristine(self) -> bool:
+        """
+        Whether the program leaves every intrinsic the registry trusts alone and holds no reflection
+        surface through which one could be replaced (`_intrinsics_pristine`).
+        """
+        return self._state.intrinsics_pristine
+
+    @property
+    def global_pristine(self) -> bool:
+        """
+        Whether no reflective surface stands and the program installs no accessor on the global
+        object, so a read of a property of the global object runs no code of the program
+        (`_global_installs`).
+        """
+        return self._state.installs.pristine
 
     def summary_of(self, func: Node) -> EffectSummary:
         """
         The effect summary of a function node (or the script). An unknown node is reported as impure.
         """
-        return self._summaries.get(id(func), EffectSummary(calls_unknown=True))
+        return self._state.summaries.get(id(func), EffectSummary(calls_unknown=True))
 
     def summarizes(self, func: Node) -> bool:
         """
         Whether `summary_of` answers for *func* with what the scan found, rather than with the summary
         of an unknown node, which records no write.
         """
-        return id(func) in self._summaries
+        return id(func) in self._state.summaries
 
     def mutated_bindings(self, func: Node) -> frozenset[Binding]:
         """
@@ -1171,9 +1246,9 @@ class EffectModel:
         called directly by name has all its invocations enumerated by those call sites. Memoized
         per function.
         """
-        cached = self._escape_cache.get(func)
+        cached = self._answers.escapes.get(func)
         if cached is None:
-            cached = self._escape_cache[func] = self._compute_function_escapes(func)
+            cached = self._answers.escapes[func] = self._compute_function_escapes(func)
         return cached
 
     def _compute_function_escapes(self, func: Node) -> bool:
@@ -1206,10 +1281,10 @@ class EffectModel:
         true, the places *binding* changes cannot be pinned down, and a caller reasoning about where its
         value survives must treat it as volatile everywhere. Memoized per binding.
         """
-        cached = self._mutators_escape_cache.get(binding)
+        cached = self._answers.mutators_escape.get(binding)
         if cached is None:
-            cached = any(self.function_escapes(func) for func in self._writers.get(binding, ()))
-            self._mutators_escape_cache[binding] = cached
+            cached = any(self.function_escapes(func) for func in self._state.writers.get(binding, ()))
+            self._answers.mutators_escape[binding] = cached
         return cached
 
     def some_function_can_mutate(self, binding: Binding) -> bool:
@@ -1218,7 +1293,7 @@ class EffectModel:
         callee. The answer a caller needs where a call runs a function it cannot name: not knowing
         which one runs, it has to reckon with every one that could.
         """
-        return binding in self._writers
+        return binding in self._state.writers
 
     def _index_writers(self) -> dict[Binding, list[Node]]:
         """
@@ -1229,7 +1304,7 @@ class EffectModel:
         """
         writers: dict[Binding, list[Node]] = {}
         root = self.model.root
-        for func in self._functions:
+        for func in self._state.functions:
             if func is root:
                 continue
             for written in self.summary_of(func).written_bindings:
@@ -1510,11 +1585,11 @@ class EffectModel:
             return self._immutable_container(
                 binding, set(), inert_methods, exclude, direct_eval_ordered)
         key = (id(binding), inert_methods, direct_eval_ordered)
-        cached = self._immutable_cache.get(key)
+        cached = self._answers.immutable.get(key)
         if cached is None:
             cached = self._immutable_container(
                 binding, set(), inert_methods, None, direct_eval_ordered)
-            self._immutable_cache[key] = cached
+            self._answers.immutable[key] = cached
         return cached
 
     def _immutable_container(
@@ -1688,10 +1763,10 @@ class EffectModel:
         so it is exempt. When the callee can reach `arguments`, the escape is treated as mutable. The
         answer is a structural property of the callee, so it is memoized per function.
         """
-        cached = self._uses_arguments_cache.get(id(func))
+        cached = self._answers.uses_arguments.get(id(func))
         if cached is None:
             cached = self._compute_callee_uses_arguments(func)
-            self._uses_arguments_cache[id(func)] = cached
+            self._answers.uses_arguments[id(func)] = cached
         return cached
 
     def _compute_callee_uses_arguments(self, func: Node) -> bool:
@@ -1775,10 +1850,10 @@ class EffectModel:
         callee first changes even when the caller was scanned before it.
         """
         functions: dict[int, Node] = {}
-        for func in self._functions:
+        for func in self._state.functions:
             fid = id(func)
             functions[fid] = func
-            self._summaries[fid] = EffectSummary()
+            self._state.summaries[fid] = EffectSummary()
         edges = _CallEdges()
         queue = deque(functions.values())
         queued = set(functions)
@@ -1787,9 +1862,9 @@ class EffectModel:
             queued.discard(id(func))
             edges.caller = id(func)
             summary = self._scan(func, edges.record)
-            if summary == self._summaries[id(func)]:
+            if summary == self._state.summaries[id(func)]:
                 continue
-            self._summaries[id(func)] = summary
+            self._state.summaries[id(func)] = summary
             for caller in edges.callers.get(id(func), ()):
                 if caller not in queued:
                     queued.add(caller)
@@ -1873,9 +1948,9 @@ class EffectModel:
 
         Memoized per function.
         """
-        cached = self._keeps_closures_cache.get(func)
+        cached = self._answers.keeps_closures.get(func)
         if cached is None:
-            cached = self._keeps_closures_cache[func] = all(
+            cached = self._answers.keeps_closures[func] = all(
                 self._runs_where_it_stands(nested) or not self.function_escapes(nested)
                 for nested in func.walk()
                 if nested is not func and owns_a_run(nested)
@@ -1919,7 +1994,7 @@ class EffectModel:
         A function's generator is the one shape that never asks: its body runs at an iteration
         rather than the call, so a dead-zone read inside it is not an effect the call carries.
         """
-        cached = self._dead_zone_safe_cache.get(id(binding))
+        cached = self._answers.dead_zone_safe.get(id(binding))
         if cached is not None:
             return cached
         dominance = self._dominance_model()
@@ -1927,7 +2002,7 @@ class EffectModel:
             dominance.past_dead_zone(binding, read)
             for read in binding.reads
         )
-        self._dead_zone_safe_cache[id(binding)] = cached
+        self._answers.dead_zone_safe[id(binding)] = cached
         return cached
 
     def _dominance_model(self) -> DominanceModel:
@@ -2035,10 +2110,10 @@ class EffectModel:
         The judgment is structural — fixed by the binding's declarations and reference set — so it is
         invariant across the fixpoint passes that recompute the summaries, and is memoized per member.
         """
-        cached = self._member_write_cache.get(id(member))
+        cached = self._answers.member_writes.get(id(member))
         if cached is None:
             cached = self._classify_member_write(member, func)
-            self._member_write_cache[id(member)] = cached
+            self._answers.member_writes[id(member)] = cached
         return cached
 
     def _classify_member_write(self, member: JsMemberExpression, func: Node) -> _WriteClass:
@@ -2538,7 +2613,7 @@ class EffectModel:
         installs under a key it cannot bound (`_global_installs`), and no for every name where
         `global_pristine` answers yes.
         """
-        keys = self._installs.keys
+        keys = self._state.installs.keys
         return keys is None or name in keys
 
     def may_run_code_it_does_not_hold(self) -> bool:
@@ -2546,8 +2621,8 @@ class EffectModel:
         Whether the program may run code its text does not hold
         (`refinery.lib.scripts.js.analysis.foreign.may_run_code_it_does_not_hold`), asked once.
         """
-        if (answer := self._runs_code_it_does_not_hold) is None:
-            self._runs_code_it_does_not_hold = answer = may_run_code_it_does_not_hold(self.model)
+        if (answer := self._answers.runs_code_it_does_not_hold) is None:
+            self._answers.runs_code_it_does_not_hold = answer = may_run_code_it_does_not_hold(self.model)
         return answer
 
     def global_key_written(self, name: str, key: str) -> bool:
@@ -2580,8 +2655,8 @@ class EffectModel:
         (`refinery.lib.scripts.js.analysis.intrinsics.UnfollowedWriteRefusals`).
         """
         followed = self.intrinsic_writes.followable
-        if not followed and self._refusals is not None:
-            self._refusals.note()
+        if not followed and self._records.refusals is not None:
+            self._records.refusals.note()
         return followed
 
     def builtin_function_text(self, function: BuiltinFunction) -> str | None:
@@ -2791,7 +2866,7 @@ class EffectModel:
             return False
         if self.conversion_installs.may_reach(function):
             return False
-        settlement = self._settlement
+        settlement = self._records.settlement
         if settlement is None:
             return False
         version = tree_version(self.model.root)
@@ -2807,9 +2882,9 @@ class EffectModel:
         of spared reads: every conversion of a function the interpreter folds asks it again.
         """
         key = (function, spared)
-        use = self._function_use_cache.get(key)
+        use = self._answers.function_uses.get(key)
         if use is None:
-            use = self._function_use_cache[key] = self._compute_function_use(function, spared)
+            use = self._answers.function_uses[key] = self._compute_function_use(function, spared)
         return use
 
     def _compute_function_use(self, function: Node, spared: frozenset[Node]) -> FunctionUse:
@@ -2846,7 +2921,7 @@ class EffectModel:
         hands a function to it.
         """
         key = (name, depth, spared)
-        use = self._name_use_cache.get(key)
+        use = self._answers.name_uses.get(key)
         if use is None:
             use = FunctionUse.IN_PLACE
             if self.model.reached_without_a_read(name):
@@ -2857,7 +2932,7 @@ class EffectModel:
                 use = max(use, self._function_read_use(read, depth))
                 if use is FunctionUse.CONVERSION:
                     break
-            self._name_use_cache[key] = use
+            self._answers.name_uses[key] = use
         return use
 
     def _method_use(self, function: Node) -> FunctionUse | None:
@@ -3777,4 +3852,4 @@ def build_effects(
     it would wait for the run to settle. *refusals* is that run's record of the questions
     `EffectModel.builtin_writes_followed` answered no.
     """
-    return EffectModel(model, dominance, intrinsic_writes, settlement, refusals)
+    return EffectModel(model, dominance, intrinsic_writes, RunRecords(settlement, refusals))

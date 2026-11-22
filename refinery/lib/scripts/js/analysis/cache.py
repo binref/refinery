@@ -32,7 +32,7 @@ from refinery.lib.scripts.js.analysis.cfg import (
 )
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel, build_dominance
-from refinery.lib.scripts.js.analysis.effects import AnchoredTrust, EffectModel, build_effects
+from refinery.lib.scripts.js.analysis.effects import AnchoredTrust, EffectModel, RunRecords
 from refinery.lib.scripts.js.analysis.environment import FileKind
 from refinery.lib.scripts.js.analysis.intrinsics import (
     IntrinsicWrites,
@@ -83,7 +83,8 @@ class ModelCache(ModelCacheBase):
     and must not read them pinned. The `--no-pin` differential (`test/conftest.py`) is the mechanical
     check: the whole suite must pass identically with every pin neutralized.
 
-    The cache hands the record of the run it serves, *settlement*, to every effect model it builds
+    The cache hands the records of the run it serves (`records`) to every effect model it builds:
+    *settlement*, the record of the trees the run settled
     (`refinery.lib.scripts.js.analysis.conversions.ConversionSettlement`). Only
     `refinery.lib.scripts.js.deobfuscation.deobfuscate` creates one; a cache built anywhere else
     holds none, and its effect models then refuse what they would only answer on a tree a run has
@@ -172,8 +173,7 @@ class ModelCache(ModelCacheBase):
         settlement: ConversionSettlement | None = None,
         refusals: UnfollowedWriteRefusals | None = None,
     ):
-        self.settlement = settlement
-        self.refusals = refusals
+        self.records = RunRecords(settlement, refusals)
         self._speculation: WriteSpeculation | None = None
         super().__init__(root, options)
         self.file_kind = file_kind(self.options, self.root)
@@ -240,12 +240,11 @@ class ModelCache(ModelCacheBase):
 
     @property
     def effects(self) -> EffectModel:
-        return self._lazy('_effects', lambda: build_effects(
+        return self._lazy('_effects', lambda: EffectModel(
             self.model,
             self.dominance,
             self.intrinsic_writes,
-            self.settlement,
-            self.refusals,
+            self.records,
         ))
 
     @property

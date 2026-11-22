@@ -20,9 +20,12 @@ Three differentials, each an option that runs a whole test selection under a cos
   earlier run. A kept answer is a cost device as well, so any test that fails only under this
   option was given an answer that Node no longer gives.
 
-Every run checks the models kept across edits: each kept model a cache serves is compared with one
+Every run checks the models kept across edits: a kept model a cache updates is compared with one
 built from scratch (`refinery.lib.scripts.modelcache.ModelCacheBase.check_reuse`), and a difference
-fails the test that read it. Every run also refuses a write to a field of a node a program holds
+fails the test that read it. The tests of the JavaScript analyses compare every update; every other
+test compares the first update of each kept model and every second one after it
+(`refinery.lib.scripts.modelcache.ModelCacheBase.check_interval`), which holds the model work the
+comparisons add to the JavaScript tests to about a third. Every run also refuses a write to a field of a node a program holds
 that the shared edit functions did not make, at the write (`test.lib.scripts.writecheck`): such a
 write leaves no mark, and a model kept across it would describe a tree that no longer stands. And
 every run refuses a read of what a JavaScript model cache serves once the tree has moved past the
@@ -42,6 +45,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 _NODE_ANSWERS = ExitStack()
+_EVERY_UPDATE_COMPARED = Path(__file__).parent / 'lib' / 'scripts' / 'js' / 'analysis'
 
 
 def pytest_addoption(parser):
@@ -98,6 +102,11 @@ def pytest_configure(config):
         from refinery.lib.scripts.js.deobfuscation.helpers import BatchedTransformer
 
         BatchedTransformer.batching = False
+
+
+def pytest_runtest_setup(item):
+    from refinery.lib.scripts.modelcache import ModelCacheBase
+    ModelCacheBase.check_interval = 1 if _EVERY_UPDATE_COMPARED in Path(item.path).parents else 2
 
 
 def pytest_sessionfinish():

@@ -2,7 +2,7 @@
 The check the test suite installs over the models a JavaScript cache serves: a model, and every
 scope and binding of a semantic model, answers only for the tree version it describes, and inside a
 pin also for the version the pin holds. A read of a public attribute past that raises where it is
-made. The kept slot's own update and its comparison with a build from scratch read the model they
+made. A kept slot's own update and its comparison with a build from scratch read the state they
 update, and are exempt.
 """
 from __future__ import annotations
@@ -94,7 +94,7 @@ def install() -> typing.Callable[[], None]:
         return lambda: None
     _INSTALLED[0] = True
     served = ModelCacheBase._served
-    kept_value = ModelCacheBase._kept_value
+    kept_state = ModelCacheBase._kept_state
     reads = {kind: kind.__dict__.get('__getattribute__') for kind in _served_types()}
 
     def stamping(self, slot, value):
@@ -105,7 +105,7 @@ def install() -> typing.Callable[[], None]:
     def exempt(self, slot, kept, build):
         _EXEMPT[0] += 1
         try:
-            return kept_value(self, slot, kept, build)
+            return kept_state(self, slot, kept, build)
         finally:
             _EXEMPT[0] -= 1
 
@@ -119,14 +119,14 @@ def install() -> typing.Callable[[], None]:
         return get
 
     ModelCacheBase._served = stamping
-    ModelCacheBase._kept_value = exempt
+    ModelCacheBase._kept_state = exempt
     for kind in reads:
         setattr(kind, '__getattribute__', guarded(kind))
 
     def restore() -> None:
         _INSTALLED[0] = False
         ModelCacheBase._served = served
-        ModelCacheBase._kept_value = kept_value
+        ModelCacheBase._kept_state = kept_state
         for kind, read in reads.items():
             if read is None:
                 del kind.__getattribute__

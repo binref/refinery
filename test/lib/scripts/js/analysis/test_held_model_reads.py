@@ -57,6 +57,20 @@ class TestAModelIsReadOnlyForTheTreeItDescribes(TestBase):
                 with self.assertRaises(HeldModelRead):
                     flow.graphs
 
+    def test_a_derived_model_taken_before_an_edit_is_refused_after_the_cache_serves_it_again(self):
+        with guarding():
+            ast = _parse()
+            cache = ModelCache(ast)
+            effects = cache.effects
+            writes = cache.intrinsic_writes
+            _rename_the_call(ast)
+            cache.effects
+            cache.intrinsic_writes
+            with self.assertRaises(HeldModelRead):
+                effects.summary_of
+            with self.assertRaises(HeldModelRead):
+                writes.names
+
     def test_a_model_the_cache_serves_after_an_edit_is_answered(self):
         with guarding():
             ast = _parse()

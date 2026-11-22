@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import gc
 import inspect
+import weakref
 
+from dataclasses import dataclass
 from typing import Callable
 from unittest import mock
 
@@ -11,6 +14,7 @@ from test.lib.scripts.guard import HeldModelRead
 from refinery.lib.scripts import EditJournal, Node, _remove_from_parent, set_child, set_child_list, set_value
 from refinery.lib.scripts.js.analysis import assembly
 from refinery.lib.scripts.js.analysis.cache import ModelCache
+from refinery.lib.scripts.js.analysis.changes import ModelChange
 from refinery.lib.scripts.js.analysis.environment import FileKind, HostEnvironment
 from refinery.lib.scripts.js.analysis.model import Binding, BindingKind, ScopeKind, SemanticModel
 from refinery.lib.scripts.js.model import (
@@ -25,7 +29,7 @@ from refinery.lib.scripts.js.model import (
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
-from refinery.lib.scripts.modelcache import ForeignPin, ModelCacheBase
+from refinery.lib.scripts.modelcache import ChangeSet, ForeignPin, Input, KeptSlot, ModelCacheBase
 
 
 def _parse(source: str) -> JsScript:
@@ -83,10 +87,68 @@ def _declared_by_function(model: SemanticModel, name: str) -> Binding:
     return binding
 
 
+def _declared(model: SemanticModel, name: str) -> Binding:
+    binding = model.binding_of(_names(model.root, name)[0])
+    assert binding is not None
+    return binding
+
+
 def _resolved(model: SemanticModel, node: JsIdentifier) -> Binding:
     binding = model.resolve(node)
     assert binding is not None
     return binding
+
+
+@dataclass(frozen=True)
+class _Seen:
+    model: SemanticModel
+    report: ModelChange
+    read: tuple[ModelChange, ...]
+
+
+def _see(models: ModelCache) -> _Seen:
+    model = models.model
+    return _Seen(model, model.change, ())
+
+
+def _see_again(seen: _Seen, changes: ChangeSet) -> _Seen:
+    models = changes.models
+    assert isinstance(models, ModelCache)
+    model = models.model
+    return _Seen(model, model.change, (*seen.read, seen.report.since()))
+
+
+def _seen_over_the_same_model(kept: _Seen, fresh: _Seen) -> bool:
+    return kept.model is fresh.model
+
+
+def _served_model(models: ModelCache) -> SemanticModel:
+    return models.model
+
+
+class _SeeingCache(ModelCache):
+
+    _SLOTS = (*ModelCache._SLOTS, '_seen')
+    _KEPT = {
+        **ModelCache._KEPT,
+        '_seen': KeptSlot(
+            frozenset({Input.TREE, Input.OPTIONS}),
+            _see_again,
+            _seen_over_the_same_model,
+            base=_served_model,
+        ),
+    }
+    _seen: _Seen | None
+
+    @property
+    def seen(self) -> _Seen:
+        return self._derived('_seen', lambda: _see(self))
+
+
+def _read_since(ast: JsScript) -> ModelChange:
+    read = _SeeingCache(ast).seen.read
+    assert len(read) == 1
+    return read[0]
 
 
 class TestAKeptModelFollowsAnEdit(TestBase):
@@ -346,6 +408,147 @@ class TestAKeptModelIsComparedWithAFreshOne(TestBase):
         ast = _parse('function run() { return 1; }')
         declared, undeclared = (assembly.build_semantic_model(ast, entrypoints=names) for names in [('run',), ()])
         self.assertFalse(assembly.semantic_models_agree(declared, undeclared))
+
+
+class TestWhatAnUpdateReports(TestBase):
+
+    def test_it_names_the_units_it_built_again_and_those_it_made_and_dropped(self):
+        ast = _parse('''
+            function f() { function inner() {} return 1; }
+            function g() { return 2; }
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        inner = _function(ast, 'inner')
+        body = _body(ast, 'f')
+        set_child_list(body, 'body', [_statement('function fresh() {}'), *body.body[1:]])
+        report = cache.model.change
+        self.assertEqual(report.rebuilt_units, {_function(ast, 'f')})
+        self.assertEqual(report.new_units, {_function(ast, 'fresh')})
+        self.assertEqual(report.dropped_units, {inner})
+
+    def test_it_names_the_bindings_it_made_and_dropped_and_the_scopes_whose_names_changed(self):
+        ast = _parse('''
+            function f() { var x = 1; return x; }
+            function g() { var z = 1; return z; }
+        ''')
+        cache = ModelCache(ast)
+        x = _declared(cache.model, 'x')
+        scope = x.scope
+        set_child_list(_body(ast, 'f'), 'body', [_statement('var y = 1;')])
+        model = cache.model
+        report = model.change
+        self.assertEqual(report.new_bindings, {_declared(model, 'y')})
+        self.assertEqual(report.dropped_bindings, {x})
+        self.assertEqual(report.renamed_scopes, {scope})
+
+    def test_it_names_a_binding_whose_reads_changed_as_published_again(self):
+        ast = _parse('''
+            var a = 1;
+            function f() { return 1; }
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        _prepend(_body(ast, 'f'), 'a;')
+        model = cache.model
+        self.assertIn(_bound(model, 'a'), model.change.published_bindings)
+
+
+class TestWhatADerivedModelReadsOfTheUpdates(TestBase):
+
+    def test_one_update_after_two_reads_the_units_each_built_again(self):
+        ast = _parse('''
+            function f() { return 1; }
+            function g() { return 2; }
+            function h() { return 3; }
+        ''')
+        _SeeingCache(ast).seen
+        _prepend(_body(ast, 'f'), 'f;')
+        ModelCache(ast).model
+        _prepend(_body(ast, 'g'), 'g;')
+        ModelCache(ast).model
+        self.assertEqual(_read_since(ast).rebuilt_units, {_function(ast, 'f'), _function(ast, 'g')})
+
+    def test_a_binding_one_update_made_and_the_next_dropped_is_neither_made_nor_dropped(self):
+        ast = _parse('function f() { return 1; }')
+        _SeeingCache(ast).seen
+        set_child_list(_body(ast, 'f'), 'body', [_statement('var y = 1;')])
+        y = _declared(ModelCache(ast).model, 'y')
+        set_child_list(_body(ast, 'f'), 'body', [_statement('return 1;')])
+        ModelCache(ast).model
+        read = _read_since(ast)
+        self.assertNotIn(y, read.new_bindings)
+        self.assertNotIn(y, read.dropped_bindings)
+
+    def test_a_binding_dropped_and_one_of_its_name_made_later_are_two_bindings(self):
+        ast = _parse('function f() { var y = 1; }')
+        old = _declared(_SeeingCache(ast).seen.model, 'y')
+        set_child_list(_body(ast, 'f'), 'body', [_statement('return 1;')])
+        ModelCache(ast).model
+        set_child_list(_body(ast, 'f'), 'body', [_statement('var y = 2;')])
+        new = _declared(ModelCache(ast).model, 'y')
+        read = _read_since(ast)
+        self.assertIsNot(new, old)
+        self.assertIn(old, read.dropped_bindings)
+        self.assertIn(new, read.new_bindings)
+
+    def test_a_unit_one_update_dropped_and_the_next_put_back_is_built_again(self):
+        ast = _parse('function f() { function inner() {} return 1; }')
+        _SeeingCache(ast).seen
+        body = _body(ast, 'f')
+        inner = body.body[0]
+        set_child_list(body, 'body', list(body.body[1:]))
+        ModelCache(ast).model
+        set_child_list(body, 'body', [inner, *body.body])
+        ModelCache(ast).model
+        read = _read_since(ast)
+        self.assertIn(inner, read.rebuilt_units)
+        self.assertNotIn(inner, read.new_units)
+        self.assertNotIn(inner, read.dropped_units)
+
+    def test_a_report_is_freed_once_no_derived_model_reads_from_one_before_it(self):
+        ast = _parse('function f() { return 1; }')
+        _SeeingCache(ast).seen
+        _prepend(_body(ast, 'f'), 'f;')
+        report = weakref.ref(ModelCache(ast).model.change)
+        _prepend(_body(ast, 'f'), 'f;')
+        ModelCache(ast).model
+        gc.collect()
+        self.assertIsNotNone(report())
+        _SeeingCache(ast).seen
+        gc.collect()
+        self.assertIsNone(report())
+
+    def test_one_over_a_model_built_from_scratch_reads_no_report_of_the_model_before(self):
+        ast = _parse('''
+            var a = 1;
+            var b = 2;
+        ''')
+        _SeeingCache(ast).seen
+        _remove_from_parent(ast.body[0])
+        with mock.patch.object(assembly.ModelAssembler, 'assemble', side_effect=RuntimeError('forced')):
+            with self.assertRaises(RuntimeError):
+                ModelCache(ast).model
+        seen = _SeeingCache(ast).seen
+        self.assertIs(seen.model, ModelCache(ast).model)
+        self.assertEqual(seen.read, ())
+
+
+class TestTheKeysAKeptModelsAnswersAssumed(TestBase):
+
+    def test_a_key_an_effect_answer_assumed_is_none_of_the_names_it_looked_for_stays_so_after_an_edit_elsewhere(self):
+        ast = _parse('''
+            function f(k) { return f[k]; }
+            function g() { return 0; }
+            console.log(f('x'), g());
+        ''')
+        cache = ModelCache(ast)
+        cache.effects
+        key = next(node.property for node in ast.walk() if isinstance(node, JsMemberExpression) and node.computed)
+        assert key is not None
+        self.assertTrue(cache.model.assumed_keys.revealed_by(key, 'caller'))
+        _prepend(_body(ast, 'g'), 'console.log(1);')
+        self.assertTrue(cache.model.assumed_keys.revealed_by(key, 'caller'))
 
 
 class TestTheWorkOfAnUpdate(TestBase):

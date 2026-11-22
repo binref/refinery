@@ -1540,20 +1540,21 @@ class TestEffectModel(TestBase):
 
     @staticmethod
     def _summaries_by_round_robin(effects: EffectModel) -> dict[int, EffectSummary]:
-        effects._summaries = {id(func): EffectSummary() for func in effects._functions}
+        state = effects.state
+        state.summaries = {id(func): EffectSummary() for func in state.functions}
         changed = True
         while changed:
             changed = False
-            for func in effects._functions:
+            for func in state.functions:
                 summary = effects._scan(func)
-                if summary != effects._summaries[id(func)]:
-                    effects._summaries[id(func)] = summary
+                if summary != state.summaries[id(func)]:
+                    state.summaries[id(func)] = summary
                     changed = True
-        return dict(effects._summaries)
+        return dict(state.summaries)
 
     def _assert_worklist_settles_where_round_robin_settles(self, source: str):
         ast, effects = self._effects(source)
-        self.assertEqual(dict(effects._summaries), self._summaries_by_round_robin(effects))
+        self.assertEqual(dict(effects.state.summaries), self._summaries_by_round_robin(effects))
 
     def test_worklist_settles_where_round_robin_settles(self):
         for seed in range(64):

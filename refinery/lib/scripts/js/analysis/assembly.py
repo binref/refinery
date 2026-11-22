@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+import itertools
 import types
 
 from dataclasses import replace
@@ -15,6 +16,7 @@ from typing import AbstractSet, Mapping
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.units import UnitTree, reached_units
+from refinery.lib.scripts.js.analysis.changes import ModelChange
 from refinery.lib.scripts.js.analysis.environment import FileKind, HostEnvironment
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
@@ -26,7 +28,6 @@ from refinery.lib.scripts.js.analysis.model import (
 )
 from refinery.lib.scripts.js.analysis.pieces import Growth, PieceWalk, settle_children
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
-from refinery.lib.scripts.js.keys import KeyAssumptions
 from refinery.lib.scripts.js.model import JsScript
 from refinery.lib.scripts.modelcache import ChangeSet
 
@@ -56,7 +57,8 @@ class ModelAssembler:
         every unit is new.
         """
         model = SemanticModel(self.root, self.options)
-        return self.assemble(model, UnitTree.of(self.root, MODEL_UNITS), frozenset(), ())
+        self.assemble(model, UnitTree.of(self.root, MODEL_UNITS), frozenset(), ())
+        return model
 
     def assemble(
         self,
@@ -64,18 +66,19 @@ class ModelAssembler:
         units: UnitTree,
         renew: AbstractSet[Node],
         scopes: tuple[Scope, ...],
-    ) -> SemanticModel:
+    ) -> ModelChange:
         """
         Make *model* the model of the script whose units are *units*, from the pieces it holds:
         the piece of every unit in *renew*, or new, or standing under other facts than its piece
         was built under, is built again, every other piece is kept; *scopes* are the scopes the
-        model had, which the pieces built again take over. Every fact that reads the whole
-        program is then found again.
+        model had, which the pieces built again take over. The keys the answers about the code of
+        a piece built again or dropped assumed are forgotten, and every fact that reads the whole
+        program is then found again. Answers what changed against the pieces and scopes the model
+        had.
         """
         model._built = False
         model._answers = StoredAnswers()
         model._layers = ProgramLayers()
-        model.assumed_keys = KeyAssumptions()
         old = model._pieces
         growth = Growth(scopes)
         walk = PieceWalk(model, growth, old, renew)
@@ -87,7 +90,12 @@ class ModelAssembler:
             else:
                 tops[statement] = walk.top_declarations(statement)
         model.root_scope = walk.script_scope([tops[statement] for statement in self.root.body])
-        model._pieces = MappingProxyType(walk.walk(units, model.root_scope, tops))
+        pieces = model._pieces = MappingProxyType(walk.walk(units, model.root_scope, tops))
+        rebuilt = frozenset(unit for unit, piece in pieces.items() if old.get(unit, piece) is not piece)
+        new = frozenset(unit for unit in pieces if unit not in old)
+        dropped = frozenset(unit for unit in old if unit not in pieces)
+        for unit in itertools.chain(rebuilt, dropped):
+            model.assumed_keys.forget(old[unit].walk)
         model._units = units
         settle_children(model._pieces, model.root_scope, self.root.body)
         model._layers = replace(model._layers, annex_b_copies=tuple(growth.copies))
@@ -99,7 +107,15 @@ class ModelAssembler:
         del model._growth
         model._drop_stored_answers()
         model._built = True
-        return model
+        return ModelChange(
+            rebuilt,
+            new,
+            dropped,
+            growth.bindings_published(),
+            growth.bindings_made(),
+            growth.bindings_dropped(),
+            growth.scopes_renamed(),
+        )
 
 
 def build_semantic_model(
@@ -155,11 +171,17 @@ def update_semantic_model(model: SemanticModel, changes: ChangeSet) -> SemanticM
     names, which is updated in place: the piece of every unit an edit since then reached
     (`refinery.lib.scripts.analysis.units.reached_units`) is built again, with every unit standing
     under other facts than its piece was built under, every other piece is kept, and every fact
-    reading the whole program is found again (`ModelAssembler.assemble`).
+    reading the whole program is found again (`ModelAssembler.assemble`). The report of what
+    changed follows the report the model held
+    (`refinery.lib.scripts.js.analysis.changes.ModelChange`).
     """
     update = reached_units(model._units, changes.since)
     renew = frozenset((*update.reached, *update.new))
-    return ModelAssembler(model.root, model.options).assemble(model, update.units, renew, _scopes_of(model))
+    assembler = ModelAssembler(model.root, model.options)
+    report = assembler.assemble(model, update.units, renew, _scopes_of(model))
+    model.change.later = report
+    model.change = report
+    return model
 
 
 _ASKED = frozenset({
@@ -170,6 +192,7 @@ _ASKED = frozenset({
 _NOT_DUMPED = frozenset({
     'root',
     'root_scope',
+    'change',
     '_growth',
 })
 
@@ -282,10 +305,12 @@ def semantic_models_agree(kept: SemanticModel, fresh: SemanticModel) -> bool:
     Whether *kept*, a model updated in place, holds what *fresh*, one built from scratch over the
     same tree, holds (`dump_semantic_model`), which the reuse check of the kept slot asks
     (`refinery.lib.scripts.modelcache.ModelCacheBase.check_reuse`). The answers a model stores and
-    the key assumptions they record are left out: they grow as the model is asked, and the check
-    is made of a kept model that was asked questions before.
+    the key assumptions they record grow as the model is asked, and the check is made of a kept
+    model that was asked questions before: the answers are left out, and of the assumptions the
+    kept model holds at least every one the fresh model holds. One that an answer asked before left
+    behind makes a fold that spells its key renew the models, and no answer wrong.
     """
     def dump(model: SemanticModel) -> str:
         return _Dumper(model).dump(model, _ASKED)
 
-    return dump(kept) == dump(fresh)
+    return dump(kept) == dump(fresh) and kept.assumed_keys.covers(fresh.assumed_keys)

@@ -45,6 +45,7 @@ code spliced in after the model was built refuses rather than clears.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Callable, Collection, NamedTuple
 
 from refinery.lib.scripts import Node
@@ -350,6 +351,23 @@ class _Flow(NamedTuple):
     escapes: list[Node]
 
 
+@dataclass(eq=False)
+class _TamperingAnswers:
+    """
+    The answers a tampering model gave to the questions asked of it: its sites, found at the first
+    question that needs them (`TamperingModel._sites`), or that they cannot be enumerated; whether
+    some site may run at all before a point (*program_wide*); whether the built-ins are intact at
+    each anchor; where the value of each function flows; and the single value a binding holds at a
+    point.
+    """
+    sites: list[Node] | None = None
+    sites_unenumerable: bool = False
+    program_wide: bool | None = None
+    intact_at: dict[int, bool] = field(default_factory=dict)
+    flows: dict[int, _Flow] = field(default_factory=dict)
+    positioned: dict[tuple[int, int], Node | None] = field(default_factory=dict)
+
+
 class TamperingModel:
     """
     The anchored trust oracle for one script, built over a
@@ -363,6 +381,10 @@ class TamperingModel:
     `singular_value_at` — the positioned value question the same models answer; ask whether every
     invocation of a function discards its completion value with
     `every_invocation_discards_the_value`. Build through `build_tampering`.
+
+    A model is made of the models it reads, as the cache serving it serves them, and the answers to
+    the questions asked of it; it works out nothing beyond them, and a cache builds one for every
+    version of its tree.
     """
 
     def __init__(
@@ -376,12 +398,7 @@ class TamperingModel:
         self.effects = effects
         self.dominance = dominance
         self._cycles = cycles
-        self._site_list: list[Node] | None = None
-        self._sites_unenumerable = False
-        self._program_wide: bool | None = None
-        self._anchor_cache: dict[int, bool] = {}
-        self._invocation_cache: dict[int, _Flow] = {}
-        self._positioned_cache: dict[tuple[int, int], Node | None] = {}
+        self._answers = _TamperingAnswers()
 
     def builtins_intact_at(self, anchor: Node) -> bool:
         """
@@ -394,10 +411,10 @@ class TamperingModel:
         twice-called function is refused wherever a site exists at all. With no sites there is
         nothing to cross and the answer is `True` without the multiplicity walk.
         """
-        cached = self._anchor_cache.get(id(anchor))
+        cached = self._answers.intact_at.get(id(anchor))
         if cached is None:
             cached = self._compute_intact(anchor)
-            self._anchor_cache[id(anchor)] = cached
+            self._answers.intact_at[id(anchor)] = cached
         return cached
 
     def trust_at(self, anchor: Node) -> AnchoredTrust:
@@ -471,9 +488,9 @@ class TamperingModel:
         if binding is None:
             return None
         key = (id(binding), id(at))
-        if key not in self._positioned_cache:
-            self._positioned_cache[key] = self._compute_singular_value_at(binding, at)
-        return self._positioned_cache[key]
+        if key not in self._answers.positioned:
+            self._answers.positioned[key] = self._compute_singular_value_at(binding, at)
+        return self._answers.positioned[key]
 
     def _compute_singular_value_at(self, binding: Binding, at: Node) -> Node | None:
         owner = binding.scope.var_scope
@@ -501,12 +518,12 @@ class TamperingModel:
         of these may rebind or invoke anything at a point no dominance question places, so their
         presence refuses every anchor rather than degrading to an ordering that cannot hold.
         """
-        if self._program_wide is None:
-            self._program_wide = not any(
+        if self._answers.program_wide is None:
+            self._answers.program_wide = not any(
                 isinstance(node, (JsImportDeclaration, JsWithStatement)) or is_unread_source(node)
                 for node in self.model.root.walk()
             )
-        return self._program_wide
+        return self._answers.program_wide
 
     def at_most_once(self, anchor: Node) -> bool:
         """
@@ -607,12 +624,12 @@ class TamperingModel:
         the function node itself when no name pins it — the immediate-invocation form. Memoized per
         function; the reads are model facts, fixed for the model's lifetime.
         """
-        cached = self._invocation_cache.get(id(function))
+        cached = self._answers.flows.get(id(function))
         if cached is None:
             names = self.model.function_names(function)
             frontier = list(names.reads) if names is not None else [function]
             cached = self._flow(frontier, through_constructions=False)
-            self._invocation_cache[id(function)] = cached
+            self._answers.flows[id(function)] = cached
         return cached
 
     def _flow(self, frontier: list[Node], *, through_constructions: bool) -> _Flow:
@@ -722,12 +739,12 @@ class TamperingModel:
         memoized; the anchor's own call node is excluded by the caller, its rebind routes owned by
         the gates of the execution that asked.
         """
-        if self._sites_unenumerable:
+        if self._answers.sites_unenumerable:
             return None
-        if self._site_list is not None:
-            return self._site_list
+        if self._answers.sites is not None:
+            return self._answers.sites
         if self.model.has_opaque_global_write() and self.model.opaque_global_write_sites() is None:
-            self._sites_unenumerable = True
+            self._answers.sites_unenumerable = True
             return None
         sites: list[Node] = []
         root = self.model.root
@@ -759,7 +776,7 @@ class TamperingModel:
                 sites.extend(flow.escapes)
             elif verdict is None:
                 sites.append(node)
-        self._site_list = sites
+        self._answers.sites = sites
         return sites
 
     def _surface_sites(self, site: Node) -> list[Node]:

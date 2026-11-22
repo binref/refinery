@@ -20,7 +20,7 @@ string, not only at keys.
 """
 from __future__ import annotations
 
-from typing import Iterator, NamedTuple
+from typing import Iterable, Iterator, NamedTuple
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.model import (
@@ -157,6 +157,29 @@ class KeyAssumptions:
             return False
         names = self._names[key]
         return names is None or text in names
+
+    def forget(self, keys: Iterable[object]) -> None:
+        """
+        Drop what the answers assumed of each node among *keys*, whose answers are worked out again.
+        """
+        names = self._names
+        for key in keys:
+            if isinstance(key, Node):
+                names.pop(key, None)
+
+    def covers(self, other: KeyAssumptions) -> bool:
+        """
+        Whether this record holds every assumption *other* holds: each key *other* records, with
+        every name *other* records for it.
+        """
+        mine = self._names
+        for key, names in other._names.items():
+            if key not in mine:
+                return False
+            known = mine[key]
+            if known is not None and (names is None or not names <= known):
+                return False
+        return True
 
 
 class _Unrecorded(KeyAssumptions):
