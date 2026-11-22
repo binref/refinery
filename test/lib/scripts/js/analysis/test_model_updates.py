@@ -546,6 +546,22 @@ class TestWhatAnUpdateReports(TestBase):
         model = cache.model
         self.assertIn(_bound(model, 'a'), model.change.published_bindings)
 
+    def test_it_does_not_name_a_binding_whose_published_state_did_not_change(self):
+        ast = _parse('''
+            var a = 1;
+            function f() { return a; }
+            function g() { var b = 2; { function h() {} } return b; }
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        _prepend(_body(ast, 'g'), 'g;')
+        model = cache.model
+        published = model.change.published_bindings
+        self.assertIn(_bound(model, 'g'), published)
+        self.assertNotIn(_bound(model, 'a'), published)
+        self.assertNotIn(_declared(model, 'b'), published)
+        self.assertNotIn(_declared_by_function(model, 'h'), published)
+
 
 class TestWhatADerivedModelReadsOfTheUpdates(TestBase):
 

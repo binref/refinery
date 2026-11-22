@@ -179,10 +179,39 @@ def update_semantic_model(model: SemanticModel, changes: ChangeSet) -> SemanticM
     update = reached_units(model._units, changes.since)
     renew = frozenset((*update.reached, *update.new))
     assembler = ModelAssembler(model.root, model.options)
-    report = assembler.assemble(model, update.units, renew, _scopes_of(model))
+    scopes = _scopes_of(model)
+    published = {binding: _published_state(binding) for scope in scopes for binding in scope.bindings.values()}
+    report = assembler.assemble(model, update.units, renew, scopes)
+    report = replace(report, published_bindings=frozenset(
+        binding for binding in report.published_bindings
+        if (before := published.get(binding)) is not None and before != _published_state(binding)
+    ))
     model.change.later = report
     model.change = report
     return model
+
+
+_UNPUBLISHED = frozenset({
+    'name',
+    'scope',
+})
+
+
+def _published_state(binding: Binding) -> tuple:
+    """
+    What a model publishes for *binding*, as a value two versions of the binding compare by: every
+    field but its name and scope, the copies Annex B makes and receives taken by what they copy,
+    since a piece built again makes its copies again.
+    """
+    state: list[object] = []
+    for item in dataclasses.fields(binding):
+        if item.name in _UNPUBLISHED:
+            continue
+        value = getattr(binding, item.name)
+        if item.name in ('copies_made', 'copies_received'):
+            value = tuple((copy.declaration, copy.block, copy.var, copy.conditional) for copy in value)
+        state.append(value)
+    return tuple(state)
 
 
 _ASKED = frozenset({

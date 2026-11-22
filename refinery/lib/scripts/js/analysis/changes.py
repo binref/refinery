@@ -42,9 +42,10 @@ class ModelChange:
     """
     What one update of a semantic model changed: the units whose pieces it built again
     (`rebuilt_units`), those it made a piece for that the model before had none of (`new_units`)
-    and those whose piece it dropped (`dropped_units`); the bindings it published again, those it
-    made and those it dropped; and the scopes whose names changed. A binding that one update drops
-    stays dropped: one that a later update makes of the same scope and name is another binding.
+    and those whose piece it dropped (`dropped_units`); the bindings whose published state changed
+    (`published_bindings`), those it made and those it dropped; and the scopes whose names changed.
+    A binding that one update drops stays dropped: one that a later update makes of the same scope
+    and name is another binding.
 
     The model holds the report of the update that made it what it is, and each report refers to the
     report of the update after it, *later*. A reader that holds the report of the version it read
