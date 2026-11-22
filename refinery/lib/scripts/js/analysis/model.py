@@ -29,6 +29,7 @@ denote a property of the `with` object rather than a global.
 from __future__ import annotations
 
 import enum
+import itertools
 import operator
 
 from dataclasses import dataclass, field, replace
@@ -371,21 +372,6 @@ class Binding:
         the one the binding stands in, or from no scope at all.
         """
         return scope is None or scope.closure_home is not self.scope.closure_home
-
-    def note_reference_from(self, scope: Scope | None) -> None:
-        """
-        Mark this binding captured where *scope* is on the far side of a closure boundary from the
-        scope declaring it, which is what a reference made from a scope with a different variable
-        scope is. A reference whose own scope is not known is counted as a capture, since nothing
-        about it says that it is not one.
-
-        Three walks record a reference and each of them asks this: the identifier walk, the one
-        reading a binding through an alias of the global object, and the one reading a parameter
-        through a mapped `arguments`. They have to agree, and one of them being written differently
-        from the others is not a difference anything downstream could act on.
-        """
-        if scope is None or scope.closure_home is not self.scope.closure_home:
-            self.captured = True
 
     def declared_within(self, node: Node) -> bool:
         """
@@ -2121,15 +2107,17 @@ class _ReferenceGroup:
         if uses is not None:
             self.touched.update(uses.of)
 
-    def merge(self, placement: _Placement) -> frozenset[Binding]:
+    def merge(self, placement: _Placement, hold: Callable[[Binding], None]) -> frozenset[Binding]:
         """
         Merge again the references of every touched binding from what its units record, placed by
-        *placement*, and answer the bindings whose references changed.
+        *placement*, hand each touched binding to *hold*, and answer the bindings whose references
+        changed.
         """
         from refinery.lib.scripts.js.analysis.pieces import Uses
         merged = self.merged
         changed: list[Binding] = []
         for binding in self.touched:
+            hold(binding)
             users = self.users.get(binding)
             if users is None:
                 if merged.pop(binding, None) is not None:
@@ -2155,6 +2143,71 @@ class _ReferenceGroup:
                 changed.append(binding)
         self.touched = set()
         return frozenset(changed)
+
+
+class _JudgedReferences:
+    """
+    One group of the references a model records against bindings that an update judges again as a
+    whole rather than per unit (`SemanticModel._build_def_use`): the references through the global
+    object a call is handed or whose names a use sees, or the reads the copies Annex B makes take
+    of block bindings. For every binding, its references in the order they were recorded, the
+    bindings a reference captures, and the bindings a call may reach through the object it is
+    handed (*reached*).
+    """
+
+    def __init__(self):
+        self.merged: dict[Binding, Uses] = {}
+        self.captures: frozenset[Binding] = frozenset()
+        self.reached: frozenset[Binding] = frozenset()
+        self._reads: dict[Binding, list[ReferenceNode]] = {}
+        self._writes: dict[Binding, list[ReferenceNode]] = {}
+        self._captures: set[Binding] = set()
+        self._reached: set[Binding] = set()
+
+    def record(
+        self,
+        binding: Binding,
+        node: ReferenceNode,
+        role: Role,
+        scope: Scope | None,
+        reached: bool = False,
+    ) -> None:
+        """
+        Record against *binding* the reference *node*, standing in *scope*, makes through an object
+        that aliases it, or through the copy Annex B makes of a block binding, which hands its value
+        to a `var`. The read half is a definite read, and the write half never is: what an object
+        handed to a call writes through is decided by code the walk does not read, so it is a kill
+        that names no value (`Binding.indefinite_writes`). Where *reached*, the object is one a call
+        is handed.
+        """
+        if role is not Role.WRITE:
+            self._reads.setdefault(binding, []).append(node)
+        if role is not Role.READ:
+            self._writes.setdefault(binding, []).append(node)
+        if binding.captured_from(scope):
+            self._captures.add(binding)
+        if reached:
+            self._reached.add(binding)
+
+    def settle(self) -> Iterable[Binding]:
+        """
+        Make what was recorded since this was last asked the references of the group, and answer
+        the bindings it gives references now.
+        """
+        from refinery.lib.scripts.js.analysis.pieces import Uses
+        reads = self._reads
+        writes = self._writes
+        self.merged = {
+            binding: Uses(tuple(reads.get(binding, ())), (), (), tuple(writes.get(binding, ())))
+            for binding in {**reads, **writes}
+        }
+        self.captures = frozenset(self._captures)
+        self.reached = frozenset(self._reached)
+        self._reads = {}
+        self._writes = {}
+        self._captures = set()
+        self._reached = set()
+        return self.merged.keys()
 
 
 _Key = TypeVar('_Key', bound=Hashable)
@@ -2442,8 +2495,10 @@ class _KeptParts:
     global object and of the `arguments` objects (`_ReferenceGroup`); the globals free writes and
     writes through a spelling of the global object make, with the spellings those go through; the
     part of every unit (`_UnitLayers`) and what is filed or counted from them; what each name given
-    what may be the global object holds, and the names holding it; and the `arguments` object the
-    code of each function and of the script reads.
+    what may be the global object holds, and the names holding it; the `arguments` object the
+    code of each function and of the script reads; and the references judged again as a whole at
+    every update, through the global object handed on (*handed*) and of the copies Annex B makes
+    (*copied*, `_JudgedReferences`).
     """
     identifier_refs: _ReferenceGroup = field(default_factory=_ReferenceGroup)
     member_refs: _ReferenceGroup = field(default_factory=_ReferenceGroup)
@@ -2472,6 +2527,8 @@ class _KeptParts:
     arguments_users: _Index[Node] = field(default_factory=_Index)
     receivers: dict[Node, tuple[Binding | None, tuple[Binding | None, ...] | None]] = field(default_factory=dict)
     facts: _FactParts = field(default_factory=_FactParts)
+    handed: _JudgedReferences = field(default_factory=_JudgedReferences)
+    copied: _JudgedReferences = field(default_factory=_JudgedReferences)
 
 
 @dataclass(eq=False)
@@ -2484,7 +2541,8 @@ class _UpdateState:
     bindings the update declared again or whose record it changed (*touched*), the names the scope
     of the script came to bind or stopped binding, the names given what may be the global object
     whose holding it is judged again, the names that came to hold it or stopped holding it, and
-    whether the names deleted off it are found again.
+    whether the names deleted off it are found again; and how many of the bindings the build
+    holds are published, and up to which stage (`SemanticModel._publish`).
     """
     gone: list[Node] = field(default_factory=list)
     pieces_gone: list[Piece] = field(default_factory=list)
@@ -2496,6 +2554,8 @@ class _UpdateState:
     holders_due: set[Binding] = field(default_factory=set)
     holders_flipped: frozenset[Binding] = frozenset()
     deletes_changed: bool = False
+    published: int = 0
+    stage: int = -1
 
 
 class _HandOver(NamedTuple):
@@ -5984,30 +6044,101 @@ class SemanticModel:
         first, the names holding the global object are found from the values those write, and only
         then is each member access classified: whether `w.g = 2` writes the global `g` depends on
         whether `w` holds the object, wherever in the program `w` is given it. Each step publishes
-        what it recorded before the next reads it. The facts of the program (`ProgramFacts`) are
-        found once the references through the global object are published, before the steps that
-        read them: a hand-over of the global object is judged with them.
+        what it recorded before the next reads it (`_publish`). The facts of the program
+        (`ProgramFacts`) are found once the references through the global object are published,
+        before the steps that read them: a hand-over of the global object is judged with them.
+
+        The hand-overs are judged against the model as the steps before them leave it, and so every
+        binding the hand-overs or the copies Annex B makes gave references in the update before is
+        published without those before they are judged again.
         """
         growth = self._growth
         self._update.touched = {*growth.bindings_declared(), *growth.absence_changes()}
         self._recording_def_use = True
         self._create_implicit_globals()
+        growth.settle()
         self._record_def_use_references()
-        growth.publish()
+        self._publish(1)
         holders = self._bindings_holding_the_global_object()
         self._layers = replace(self._layers, global_object_holders=holders)
         self._record_member_references()
         self._recording_def_use = False
-        growth.publish()
+        self._publish(2)
         self._record_program_facts()
         self._record_arguments_alias_references()
-        growth.publish()
+        for binding in (*self._kept.handed.merged, *self._kept.copied.merged):
+            growth.hold(binding)
+        self._publish(3)
         self._record_global_object_alias_references()
-        growth.publish()
+        self._publish(4)
         self._record_copy_reads()
-        growth.publish()
+        self._publish(5)
         self._kept.deleted = self._scan_deleted_host_globals()
         self._update = _UpdateState()
+
+    def _published_groups(self) -> tuple[_ReferenceGroup | _JudgedReferences, ...]:
+        """
+        The groups of the references of bindings in the order `_build_def_use` records them: the
+        identifiers, the member accesses through the global object, the `arguments` objects, the
+        hand-overs of the global object and the copies Annex B makes.
+        """
+        kept = self._kept
+        return (
+            kept.identifier_refs,
+            kept.member_refs,
+            kept.arguments_refs,
+            kept.handed,
+            kept.copied,
+        )
+
+    def _publish(self, stage: int) -> None:
+        """
+        Publish the bindings the build holds (`refinery.lib.scripts.js.analysis.pieces.Growth`)
+        with what it found of them up to *stage*: what each declares, and the references the first
+        *stage* groups of `_build_def_use` hold of it (`_published_groups`), with what those say
+        of the binding: whether a reference captures it or reaches it through an object aliasing
+        it, whether it is exported, and whether a call may reach it through an object it is handed.
+        Stage 0 publishes what each binding declares, stage 1 every binding held with its
+        identifier references; a later stage publishes the bindings held since the stage before
+        and again those the group of this stage holds references of. A binding the build dropped
+        is not published.
+        """
+        growth = self._growth
+        update = self._update
+        groups = self._published_groups()[:stage]
+        held = growth.held
+        if stage == 1:
+            bindings = list(held)
+        else:
+            bindings = held[update.published:]
+            if stage and update.stage < stage:
+                later = groups[-1].merged
+                bindings.extend(binding for binding in held[:update.published] if binding in later)
+        dropped = growth.bindings_dropped() if stage else frozenset()
+        exported = self._kept.exported.units if stage else {}
+        reached = self._kept.handed.reached if stage > 3 else frozenset()
+        for binding in bindings:
+            if binding in dropped:
+                continue
+            if (grown := growth.declared(binding)) is not None:
+                binding.declarations = tuple(grown.declarations)
+                binding.copies_made = tuple(grown.copies_made)
+                binding.copies_received = tuple(grown.copies_received)
+                binding.stored_elsewhere = frozenset(grown.stored_elsewhere)
+            parts = [uses for group in groups if (uses := group.merged.get(binding)) is not None]
+            if len(parts) == 1:
+                binding.reads, binding.writes, binding.dynamic_refs, binding.indefinite_writes = parts[0]
+            else:
+                binding.reads = tuple(itertools.chain.from_iterable(uses.reads for uses in parts))
+                binding.writes = tuple(itertools.chain.from_iterable(uses.writes for uses in parts))
+                binding.dynamic_refs = tuple(itertools.chain.from_iterable(uses.dynamic_refs for uses in parts))
+                binding.indefinite_writes = tuple(itertools.chain.from_iterable(uses.indefinite_writes for uses in parts))
+            binding.captured = any(binding in group.captures for group in groups)
+            binding.referenced_through_an_alias = any(binding in group.merged for group in groups[1:])
+            binding.exported = binding in exported
+            binding.reachable_through_a_handed_object = binding in reached
+        update.published = len(held)
+        update.stage = max(update.stage, stage)
 
     def _record_program_facts(self) -> None:
         """
@@ -6109,9 +6240,12 @@ class SemanticModel:
         declaration stands in for the read (`ReferenceNode`). It is recorded last because whether
         the copy is observed is read off every other reference the `var` has.
         """
+        copied = self._kept.copied
         for copy in self._layers.annex_b_copies:
             if copy.observed:
-                self._record_alias_reference(copy.block, copy.declaration, Role.READ)
+                copied.record(copy.block, copy.declaration, Role.READ, self._node_scope.get(copy.declaration))
+        for binding in copied.settle():
+            self._growth.hold(binding)
 
     def _exported_by(self, declaration: JsExportNamedDeclaration | JsExportDefaultDeclaration) -> Iterator[Binding]:
         """
@@ -6175,22 +6309,25 @@ class SemanticModel:
         refile = any(unit in self._kept.reflecting for unit in self._update.reordered)
         self._update.deletes_changed = not names.isdisjoint(GLOBAL_OBJECT_ALIASES)
         holders_due = self._update.holders_due = set()
+        hold = self._growth.hold
         for unit in (*self._update.gone, *due):
             if (before := parts.pop(unit, None)) is None:
                 continue
             refile = refile or bool(before.reflective)
             self._update.deletes_changed = self._update.deletes_changed or bool(before.deletes)
             holders_due.update(before.holders)
+            for binding in before.exports:
+                hold(binding)
             self._forget_layers(unit)
         for unit in due:
             part = parts[unit] = self._layers_in(pieces[unit])
             refile = refile or bool(part.reflective)
             self._update.deletes_changed = self._update.deletes_changed or bool(part.deletes)
             holders_due.update(part.holders)
+            for binding in part.exports:
+                hold(binding)
             self._record_layers(unit, part)
         self._file_reflective_sites(refile)
-        for binding in self._kept.exported.units:
-            binding.exported = True
         self._layers = replace(
             self._layers,
             direct_eval_sites=MappingProxyType(self._kept.eval_filed),
@@ -6625,9 +6762,8 @@ class SemanticModel:
     def _record_uses(self) -> None:
         """
         Record what the identifiers of every unit whose record is due record against bindings
-        (`_uses_in`), merge again the references of every binding a record that changed names or
-        whose units stand in another order, and give every binding of the build those references
-        and the captures.
+        (`_uses_in`), and merge again the references of every binding a record that changed names
+        or whose units stand in another order, which are published again.
         """
         group = self._kept.identifier_refs
         pieces = self._pieces
@@ -6637,10 +6773,8 @@ class SemanticModel:
             group.record(unit, self._uses_in(pieces[unit]))
         for unit in self._update.reordered:
             group.touch(unit)
-        self._update.touched.update(group.merge(_Placement(self, lambda piece: piece.identifiers)))
-        self._growth.identify(group.merged)
-        for binding in group.captures:
-            binding.captured = True
+        placement = _Placement(self, lambda piece: piece.identifiers)
+        self._update.touched.update(group.merge(placement, self._growth.hold))
 
     def _free_writes_in(self, piece: Piece) -> Mapping[str, int]:
         """
@@ -6993,15 +7127,8 @@ class SemanticModel:
             named.record(unit, names)
         for unit in self._update.reordered:
             group.touch(unit)
-        self._update.touched.update(group.merge(_Placement(self, lambda piece: piece.members)))
-        growth = self._growth
-        for binding, uses in group.merged.items():
-            grown = growth.of(binding)
-            grown.reads.extend(uses.reads)
-            grown.writes.extend(uses.writes)
-            binding.referenced_through_an_alias = True
-        for binding in group.captures:
-            binding.captured = True
+        placement = _Placement(self, lambda piece: piece.members)
+        self._update.touched.update(group.merge(placement, self._growth.hold))
 
     def _member_uses_in(self, piece: Piece) -> tuple[_UnitUses, frozenset[str]]:
         """
@@ -7011,11 +7138,12 @@ class SemanticModel:
         it reads, writes, or both. The binding must already exist: `_global_an_alias_write_creates`
         established one for an alias write, while a read of an undeclared global stays free. The
         member node stands in for the referencing identifier the global has none of (see
-        `Binding`), and its write is a definite one (`_record_alias_reference`). Without the read
-        half a `globalThis.g` read would leave the binding looking unreferenced, so a remover could
-        drop a live global whose only use is through the alias. Read through `may_name_a_global`, a
-        receiver a call may supply the global object for is recorded too: nothing is created from
-        that answer, so the widest it can be wrong is to keep a declaration a reader never reaches.
+        `Binding`), and its write is a definite one, the one write through an aliasing object whose
+        target the text spells. Without the read half a `globalThis.g` read would leave the binding
+        looking unreferenced, so a remover could drop a live global whose only use is through the
+        alias. Read through `may_name_a_global`, a receiver a call may supply the global object for
+        is recorded too: nothing is created from that answer, so the widest it can be wrong is to
+        keep a declaration a reader never reaches.
         """
         root = self.root_scope.bindings
         of: dict[Binding, list[tuple[int, _UseList, ReferenceNode]]] = {}
@@ -7139,15 +7267,7 @@ class SemanticModel:
                 group.record(unit, self._arguments_uses_in(self._kept.parts[unit], own, params))
         for unit in self._update.reordered:
             group.touch(unit)
-        group.merge(_Placement(self, lambda piece: piece.identifiers))
-        growth = self._growth
-        for binding, uses in group.merged.items():
-            grown = growth.of(binding)
-            grown.reads.extend(uses.reads)
-            grown.indefinite_writes.extend(uses.indefinite_writes)
-            binding.referenced_through_an_alias = True
-        for binding in group.captures:
-            binding.captured = True
+        group.merge(_Placement(self, lambda piece: piece.identifiers), self._growth.hold)
 
     def _receiver_of_code(self, unit: Node) -> Node | None:
         """
@@ -7321,13 +7441,16 @@ class SemanticModel:
             # otherwise invisible to every consumer of `has_opaque_global_write`. The walk runs
             # even where no binding exists to record against, because the fact is not a binding's.
             self._layers = replace(self._layers, observed_hand_over=True)
+        handed = self._kept.handed
         if observed:
             bindings = list(self.root_scope.bindings.values())
             for node in observed:
+                scope = self._node_scope.get(node)
                 for binding in bindings:
-                    binding.reachable_through_a_handed_object = True
-                    self._record_alias_reference(binding, node, Role.READWRITE)
+                    handed.record(binding, node, Role.READWRITE, scope, reached=True)
         self._record_names_seen(trusted, seen, spelled)
+        for binding in handed.settle():
+            self._growth.hold(binding)
 
     def _gated_hand_overs(self) -> list[Node]:
         """
@@ -7566,16 +7689,19 @@ class SemanticModel:
                     self._record_every_name_seen(carried, node)
             for node in seen:
                 self._record_every_name_seen(carried, node)
+        handed = self._kept.handed
         for binding, node in spelled:
-            self._record_alias_reference(binding, node, Role.READ)
+            handed.record(binding, node, Role.READ, self._node_scope.get(node))
 
     def _record_every_name_seen(
         self,
         carried: list[Binding],
         node: JsIdentifier | JsThisExpression,
     ) -> None:
+        handed = self._kept.handed
+        scope = self._node_scope.get(node)
         for binding in carried:
-            self._record_alias_reference(binding, node, Role.READ)
+            handed.record(binding, node, Role.READ, scope)
 
     def global_object_argument_is_observed(self, node: Node) -> bool:
         """
@@ -7903,33 +8029,3 @@ class SemanticModel:
         if self._function_has_direct_eval(function):
             return True
         return any(isinstance(node, JsThisExpression) for node in walk_receiver_scope(function))
-
-    def _record_alias_reference(
-        self,
-        binding: Binding | None,
-        node: ReferenceNode,
-        role: Role,
-        definite_write: bool = False,
-    ) -> None:
-        """
-        Record against a binding one reference made through an object that aliases it — a mapped
-        `arguments` reaching a parameter, or the global object reaching a global — or through the
-        copy Annex B makes of a block binding, which hands its value to a `var`. The read half is a
-        definite read — the access observes whatever the binding holds — while the write half never
-        is: what an object handed to a call writes through is decided by code the walk does not
-        read, so it lands in `indefinite_writes` as a kill that names no value rather than in
-        `writes` as a definition. A member access on a global-object alias is the one writer whose
-        target the text spells, and its write half lands in `writes` (`definite_write`).
-        """
-        if binding is None:
-            return
-        grown = self._growth.of(binding)
-        if role is not Role.WRITE:
-            grown.reads.append(node)
-        if role is not Role.READ:
-            if definite_write:
-                grown.writes.append(node)
-            else:
-                grown.indefinite_writes.append(node)
-        binding.referenced_through_an_alias = True
-        binding.note_reference_from(self._node_scope.get(node))

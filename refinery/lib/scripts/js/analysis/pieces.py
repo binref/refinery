@@ -96,16 +96,11 @@ __all__ = [
 @dataclass(eq=False)
 class GrowingBinding:
     """
-    The containers of one binding while a build fills them. The references its identifiers make,
-    which the model keeps across builds, are *identified*, and come before what *reads*, *writes*
-    and *dynamic_refs* collect.
+    What a build declares of one binding it made or declared again, while it fills it: the
+    identifiers declaring it, the declarators whose store lands in another binding, and the copies
+    Annex B makes of it and into it.
     """
     declarations: list[JsIdentifier] = field(default_factory=list)
-    identified: Uses = field(default_factory=lambda: _NO_USES)
-    reads: list[ReferenceNode] = field(default_factory=list)
-    writes: list[ReferenceNode] = field(default_factory=list)
-    dynamic_refs: list[JsIdentifier] = field(default_factory=list)
-    indefinite_writes: list[ReferenceNode] = field(default_factory=list)
     copies_made: list[AnnexBCopy] = field(default_factory=list)
     copies_received: list[AnnexBCopy] = field(default_factory=list)
     stored_elsewhere: set[JsIdentifier] = field(default_factory=set)
@@ -125,12 +120,27 @@ class Uses(NamedTuple):
 
 _NO_USES = Uses()
 
-_LAYER_FLAGS = (
-    'captured',
-    'exported',
-    'reachable_through_a_handed_object',
-    'referenced_through_an_alias',
-)
+_UNPUBLISHED = frozenset({
+    'name',
+    'scope',
+})
+
+
+def published_state(binding: Binding) -> tuple:
+    """
+    What a model publishes for *binding*, as a value two versions of the binding compare by: every
+    field but its name and scope, the copies Annex B makes and receives taken by what they copy,
+    since a piece built again makes its copies again.
+    """
+    state: list[object] = []
+    for item in fields(binding):
+        if item.name in _UNPUBLISHED:
+            continue
+        value = getattr(binding, item.name)
+        if item.name in ('copies_made', 'copies_received'):
+            value = tuple((copy.declaration, copy.block, copy.var, copy.conditional) for copy in value)
+        state.append(value)
+    return tuple(state)
 
 
 def _declared_names(bindings: Mapping[str, Binding]) -> frozenset[str]:
@@ -169,22 +179,27 @@ class ScopeChanges(NamedTuple):
 
 class Growth:
     """
-    The containers of the bindings of a model while its build fills them, which only the build
-    holds. `publish` hands every binding what it holds as the read-only containers a reader gets,
-    and the build publishes before each of its steps that reads what an earlier step recorded. The
-    bindings of a scope are a read-only view of the map the build declares them in, so the build
-    sees every binding as soon as it is declared.
+    What a build of a model declares, which only the build holds, and the bindings it publishes.
+    The bindings of a scope are a read-only view of the map the build declares them in, so the
+    build sees every binding as soon as it is declared.
 
     A build of a model that had scopes before takes them over (*reusable*): a scope opened for a
     node and of a kind one of them had is that scope, with every field set anew, and a binding
-    such a scope declares of a name it declared before is that binding. `keep` takes over the
-    scopes of a piece that is kept whole. The bindings the build made and those it dropped, and the
-    scopes it took over that declare other names than they did, are `bindings_made`,
-    `bindings_dropped` and `scopes_renamed`.
+    such a scope declares of a name it declared before is that binding, set anew. `keep` takes over
+    the scopes of a piece that is kept whole, whose bindings stay as they are.
+
+    A binding the build makes or declares again is held for publication with what the build
+    declares of it (`declared`), and so is every binding `hold` is given, with the state it had
+    before; the model publishes the bindings held (`held`). The bindings the build made and those
+    it dropped, those whose published state it changed and the scopes it took over that declare
+    other names than they did, are `bindings_made`, `bindings_dropped`, `bindings_published` and
+    `scopes_renamed`.
     """
 
     def __init__(self, reusable: Iterable[Scope] = ()):
         self._bindings: dict[Binding, GrowingBinding] = {}
+        self._before: dict[Binding, tuple | None] = {}
+        self.held: list[Binding] = []
         self._declared: dict[Scope, dict[str, Binding]] = {}
         self._reusable = {(id(scope.node), scope.kind): scope for scope in reusable}
         self._reusable_bindings: dict[Scope, dict[str, Binding]] = {}
@@ -195,6 +210,7 @@ class Growth:
         self._absent_before: dict[Binding, bool] = {}
         self._made: list[Binding] = []
         self._declared_again: list[Binding] = []
+        self._dropped: frozenset[Binding] | None = None
         self.copies: list[AnnexBCopy] = []
 
     def scope(self, kind: ScopeKind, node: Node, parent: Scope | None) -> Scope:
@@ -218,19 +234,9 @@ class Growth:
 
     def keep(self, scope: Scope) -> None:
         """
-        Take over *scope* as it is, from a piece that is kept whole. Its bindings stay, and so do
-        the fields its piece set; what the layers fill starts over.
+        Take over *scope* as it is, from a piece that is kept whole, with its bindings.
         """
         self._reusable.pop((id(scope.node), scope.kind), None)
-        declared = dict(scope.bindings)
-        scope.bindings = MappingProxyType(declared)
-        self._declared[scope] = declared
-        self._names_before[scope] = frozenset(declared)
-        for binding in declared.values():
-            self._absent_before[binding] = binding.may_be_absent
-            for flag in _LAYER_FLAGS:
-                setattr(binding, flag, False)
-            self._bindings[binding] = GrowingBinding()
 
     def binding(self, scope: Scope, name: str, kind: BindingKind) -> Binding:
         """
@@ -245,7 +251,10 @@ class Growth:
             if binding is None:
                 binding = Binding(name=name, kind=kind, scope=scope)
                 self._made.append(binding)
+                self._before[binding] = None
+                self.held.append(binding)
             else:
+                self.hold(binding)
                 self._absent_before[binding] = binding.may_be_absent
                 _reset(binding, name=name, kind=kind, scope=scope)
             self._declared_again.append(binding)
@@ -255,9 +264,23 @@ class Growth:
 
     def of(self, binding: Binding) -> GrowingBinding:
         """
-        The containers *binding* has while the build fills them.
+        What the build declares of *binding*, which it made or declared again.
         """
         return self._bindings[binding]
+
+    def declared(self, binding: Binding) -> GrowingBinding | None:
+        """
+        What the build declares of *binding*, or `None` where it neither made nor declared it again.
+        """
+        return self._bindings.get(binding)
+
+    def hold(self, binding: Binding) -> None:
+        """
+        Hold *binding* for publication, noting the state it had before where it is not held yet.
+        """
+        if binding not in self._before:
+            self._before[binding] = published_state(binding)
+            self.held.append(binding)
 
     def scope_changes(self) -> ScopeChanges:
         """
@@ -282,13 +305,6 @@ class Growth:
         """
         return self._names_before.get(scope, frozenset()) ^ self._declared[scope].keys()
 
-    def identify(self, uses: Mapping[Binding, Uses]) -> None:
-        """
-        Give every binding of the build the references its identifiers make, from *uses*.
-        """
-        for binding, grown in self._bindings.items():
-            grown.identified = uses.get(binding, _NO_USES)
-
     def absence_changes(self) -> frozenset[Binding]:
         """
         The bindings taken over whose `Binding.may_be_absent` the build has changed so far.
@@ -302,26 +318,39 @@ class Growth:
         """
         return tuple(self._declared_again)
 
+    def settle(self) -> None:
+        """
+        Note that every piece is in place: the bindings of the scopes taken over that were not
+        declared again, and those of the scopes not opened again, are dropped from here on.
+        """
+        dropped = [binding for held in self._reusable_bindings.values() for binding in held.values()]
+        dropped.extend(binding for scope in self._reusable.values() for binding in scope.bindings.values())
+        self._dropped = frozenset(dropped)
+
+    def bindings_dropped(self) -> frozenset[Binding]:
+        """
+        The bindings the build dropped (`settle`).
+        """
+        if self._dropped is None:
+            raise RuntimeError('the bindings a build dropped were asked before every piece was in place')
+        return self._dropped
+
     def bindings_published(self) -> frozenset[Binding]:
         """
-        Every binding the build publishes.
+        The bindings the build held that it neither made nor dropped and whose published state
+        (`published_state`) is another than before.
         """
-        return frozenset(self._bindings)
+        dropped = self.bindings_dropped()
+        return frozenset(
+            binding for binding, before in self._before.items()
+            if before is not None and binding not in dropped and before != published_state(binding)
+        )
 
     def bindings_made(self) -> frozenset[Binding]:
         """
         The bindings the build made, none of which it took over.
         """
         return frozenset(self._made)
-
-    def bindings_dropped(self) -> frozenset[Binding]:
-        """
-        The bindings of the scopes it took over that the build did not declare again, with every
-        binding of the scopes it did not open again.
-        """
-        dropped = [binding for held in self._reusable_bindings.values() for binding in held.values()]
-        dropped.extend(binding for scope in self._reusable.values() for binding in scope.bindings.values())
-        return frozenset(dropped)
 
     def scopes_renamed(self) -> frozenset[Scope]:
         """
@@ -330,23 +359,6 @@ class Growth:
         return frozenset(
             scope for scope, before in self._names_before.items() if before != self._declared[scope].keys()
         )
-
-    def publish(self) -> None:
-        """
-        Hand every binding what the build has recorded for it so far.
-        """
-        for binding, grown in self._bindings.items():
-            identified = grown.identified
-            binding.declarations = tuple(grown.declarations)
-            binding.reads = identified.reads + tuple(grown.reads) if grown.reads else identified.reads
-            binding.writes = identified.writes + tuple(grown.writes) if grown.writes else identified.writes
-            binding.dynamic_refs = (
-                identified.dynamic_refs + tuple(grown.dynamic_refs) if grown.dynamic_refs else identified.dynamic_refs
-            )
-            binding.indefinite_writes = tuple(grown.indefinite_writes)
-            binding.copies_made = tuple(grown.copies_made)
-            binding.copies_received = tuple(grown.copies_received)
-            binding.stored_elsewhere = frozenset(grown.stored_elsewhere)
 
 
 class TopDeclaration(NamedTuple):
@@ -816,17 +828,22 @@ class PieceWalk:
             for binding, declaration in kept.declarations:
                 self.model._binding_of[declaration] = binding
         self._forget(pieces, tops)
-        for piece in pieces.values():
-            for binding, declaration in piece.declarations:
-                self.growth.of(binding).declarations.append(declaration)
+        growth = self.growth
+        for unit, piece in pieces.items():
+            if unit in finished:
+                for binding, declaration in piece.declarations:
+                    growth.of(binding).declarations.append(declaration)
             for binding, store in piece.misdirected:
-                self.growth.of(binding).stored_elsewhere.add(store)
-        copies = self.growth.copies
+                if (grown := growth.declared(binding)) is not None:
+                    grown.stored_elsewhere.add(store)
+        copies = growth.copies
         copies.extend(self._script_copies)
         copies.extend(copies_in_order(pieces, self.model.root.body))
         for copy in copies:
-            self.growth.of(copy.block).copies_made.append(copy)
-            self.growth.of(copy.var).copies_received.append(copy)
+            if (grown := growth.declared(copy.block)) is not None:
+                grown.copies_made.append(copy)
+            if (grown := growth.declared(copy.var)) is not None:
+                grown.copies_received.append(copy)
         self._settle_conditional_copies()
         return pieces
 
@@ -935,15 +952,17 @@ class PieceWalk:
 
     def _settle_conditional_copies(self):
         """
-        Mark as `Binding.may_be_absent` the `var` of every conditional copy
+        Mark as `Binding.may_be_absent` the `var` declared in this build of every conditional copy
         (`AnnexBCopy.conditional`) that nothing but such copies declares: the ES-module reading
-        makes no copy, so there the name means what it means outside the scope of the `var`.
+        makes no copy, so there the name means what it means outside the scope of the `var`. A
+        `var` not declared again keeps what it was given.
         """
         for copy in self.growth.copies:
             var = copy.var
             if not copy.conditional or var.may_be_absent:
                 continue
-            grown = self.growth.of(var)
+            if (grown := self.growth.declared(var)) is None:
+                continue
             copied = {id(received.declaration.id) for received in grown.copies_received}
             if all(id(site) in copied for site in grown.declarations):
                 var.may_be_absent = True

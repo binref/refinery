@@ -604,6 +604,17 @@ class TestWhatCodeNoEditReachedGivesTheProgramAfterAnEditElsewhere(TestBase):
         model = _updated(source, lambda ast: _prepend(ast, 'var v = 1;'))
         self.assertTrue(_bound(model, 'v').reachable_through_a_handed_object)
 
+    def test_a_call_handed_the_global_object_whose_callee_reads_nothing_of_it_reaches_no_binding_after_an_edit_elsewhere(self):
+        source = '''
+            function reader(o) { return o.x; }
+            function quiet(o) { return 1; }
+            reader(globalThis);
+            quiet(globalThis);
+            function other() {}
+        '''
+        model = _updated(source, lambda ast: _prepend(_body(ast, 'other'), '1;'))
+        self.assertEqual(list(_bound(model, 'other').reads), _names(model.root, 'globalThis')[:1])
+
     def test_a_for_in_over_the_global_object_in_a_function_sees_a_var_added_at_the_top(self):
         model = _updated('function f() { for (var k in globalThis) {} }', lambda ast: _prepend(ast, 'var v = 1;'))
         self.assertEqual(list(_bound(model, 'v').reads), _names(model.root, 'globalThis'))
