@@ -3607,7 +3607,7 @@ class SemanticModel:
         the names holding the global object, and those are found from these values
         (`_bindings_holding_the_global_object`), so a value read out of such a write would feed the
         very set that decides whether it is one. A binding with no declaration — an implicit global,
-        and the binding `_ensure_implicit_global_from_alias_write` mints — contributes nothing and
+        and the binding `_global_an_alias_write_creates` mints — contributes nothing and
         is never complete, even where the file assigns it by name. Neither is a property of the
         global object that keeps a value of its own (`kept_by_the_host`): a read of it does not give
         back what the file stored. With *ignore_dynamic_rebinds* the dynamic-rebind conjunct is left
@@ -6035,14 +6035,19 @@ class SemanticModel:
         claim a global binding.
 
         The writes through an alias are judged once every name the program writes has its binding,
-        so whether a spelling is bound to something else does not depend on which write comes first.
+        and all of them before any creates its global: each is judged against the declarations and
+        the globals plain writes create alone, so whether a spelling is bound to something else does
+        not depend on which write comes first, and a global one of them creates under a spelling
+        (`globalThis.window = 1`) does not change what a write through that spelling writes.
         """
+        root = self.root_scope
         for node in self._in_source_order(lambda piece: piece.identifiers):
             if self._found.get(node) is not _Unresolved.FREE or reference_role(node) is Role.READ:
                 continue
-            self._growth.binding(self.root_scope, node.name, BindingKind.IMPLICIT_GLOBAL)
-        for member in self._member_sites():
-            self._ensure_implicit_global_from_alias_write(member)
+            self._growth.binding(root, node.name, BindingKind.IMPLICIT_GLOBAL)
+        created = [name for member in self._member_sites() if (name := self._global_an_alias_write_creates(member))]
+        for name in created:
+            self._growth.binding(root, name, BindingKind.IMPLICIT_GLOBAL)
 
     def global_alias_member_name(self, member: JsMemberExpression) -> str | None:
         """
@@ -6077,7 +6082,7 @@ class SemanticModel:
         `refinery.lib.scripts.js.deobfuscation.reflection` resolves a member callee through it, and
         a `this.eval(...)` answered as the global `eval` rewrites a call to an ordinary method.
 
-        No binding is minted from this answer. `_ensure_implicit_global_from_alias_write` keeps the
+        No binding is minted from this answer. `_global_an_alias_write_creates` keeps the
         spelling question, because a minted global is a name every intrinsic-trust and reflection
         reader then sees, and one minted from a receiver that was some other object withdraws trust
         the file never gave up.
@@ -6179,7 +6184,7 @@ class SemanticModel:
 
         A name the file never declares answers nothing, since `binding_values` declines for a
         binding with no declaration: an implicit global the file assigns by name, and the binding
-        `_ensure_implicit_global_from_alias_write` mints for a name the file installs on the global
+        `_global_an_alias_write_creates` mints for a name the file installs on the global
         object, whose value only a member access gives.
 
         The values hold wherever the name is not in their temporal dead zone, and nothing here orders
@@ -6229,13 +6234,14 @@ class SemanticModel:
                     pending.append(binding)
         return frozenset(holders)
 
-    def _ensure_implicit_global_from_alias_write(self, member: JsMemberExpression):
+    def _global_an_alias_write_creates(self, member: JsMemberExpression) -> str | None:
         """
-        Give a global written through a member access on a global-object alias (`globalThis.g = ...`) an
-        implicit-global binding when the name is otherwise undeclared, so the def-use pass resolves the
-        reference to it. Only a write creates a global property, so a read establishes nothing; the write
-        itself is recorded against the binding by `_build_def_use` like any other reference, so this
-        establishes existence only.
+        The name of the global a write through a member access on a global-object alias
+        (`globalThis.g = ...`) creates, which gets an implicit-global binding where the name is
+        otherwise undeclared, so the def-use pass resolves the reference to it; `None` where
+        *member* is no such write. Only a write creates a global property, so a read establishes
+        nothing; the write itself is recorded against the binding by `_build_def_use` like any other
+        reference, so this establishes existence only.
 
         The binding minted here is one nothing reads a value out of: it carries no declaration, so
         both value queries decline for it, and all it does is give a reference somewhere to resolve
@@ -6244,16 +6250,13 @@ class SemanticModel:
         (`global_alias_member_name`).
         """
         if not is_member_write_target(member):
-            return
-        name = self.global_alias_member_name(member)
-        if name is None:
-            return
-        self._growth.binding(self.root_scope, name, BindingKind.IMPLICIT_GLOBAL)
+            return None
+        return self.global_alias_member_name(member)
 
     def _global_alias_member_binding(self, member: JsMemberExpression) -> Binding | None:
         """
         The existing global binding a member access on a global-object alias references, or `None`.
-        Unlike `_ensure_implicit_global_from_alias_write` this never creates a binding: a read of an
+        Unlike `_global_an_alias_write_creates` this never creates a binding: a read of an
         otherwise-undeclared global has none to attribute and leaves the name free.
 
         Read through `may_name_a_global`, so a receiver a call may supply the global object for is
@@ -6270,7 +6273,7 @@ class SemanticModel:
         Record a reference performed through a member access on a global-object alias (`globalThis.g`,
         `globalThis.g = ...`, `globalThis.g += 1`) against the global's binding, exactly as an ordinary
         identifier reference is recorded: `reference_role` decides whether the access reads, writes, or
-        both. The binding must already exist — `_ensure_implicit_global_from_alias_write` established one
+        both. The binding must already exist — `_global_an_alias_write_creates` established one
         for an alias write, while a read of an undeclared global stays free. The member node stands in
         for the referencing identifier the global has none of (see `Binding`). Without the read half a
         `globalThis.g` read would leave the binding looking unreferenced, so a remover could drop a live

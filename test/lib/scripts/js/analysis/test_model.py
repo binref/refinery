@@ -65,6 +65,13 @@ _WINDOW_WRITTEN_BESIDE_A_WRITE_THROUGH_IT = (
     'function b() { window.g = 1; } function a() { window = {}; }',
 )
 
+_WINDOW_STORED_ON_THE_GLOBAL_OBJECT_BESIDE_A_WRITE_THROUGH_IT = (
+    'globalThis.window = 1; window.g = 1;',
+    'window.g = 1; globalThis.window = 1;',
+    'function a() { globalThis.window = 1; } function b() { window.g = 1; }',
+    'function b() { window.g = 1; } function a() { globalThis.window = 1; }',
+)
+
 
 def _model(source: str):
     ast = JsParser(source).parse()
@@ -642,6 +649,13 @@ class TestSemanticModel(TestBase):
         for source in _WINDOW_WRITTEN_BESIDE_A_WRITE_THROUGH_IT:
             with self.subTest(source):
                 self.assertNotIn('g', _model(source)[1].root_scope.bindings)
+
+    def test_a_write_through_window_creates_the_global_where_the_program_only_stores_window_on_the_global_object(self):
+        for source in _WINDOW_STORED_ON_THE_GLOBAL_OBJECT_BESIDE_A_WRITE_THROUGH_IT:
+            with self.subTest(source):
+                binding = _model(source)[1].root_scope.bindings.get('g')
+                assert binding is not None
+                self.assertIs(binding.kind, BindingKind.IMPLICIT_GLOBAL)
 
     @backlog
     def test_a_write_through_window_creates_the_global_in_a_browser_where_the_program_writes_window(self):

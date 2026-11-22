@@ -57,8 +57,19 @@ def _prepend(body: JsBlockStatement | JsScript, source: str) -> None:
     set_child_list(body, 'body', [_statement(source), *body.body])
 
 
+def _append(body: JsBlockStatement | JsScript, source: str) -> None:
+    set_child_list(body, 'body', [*body.body, _statement(source)])
+
+
 def _names(root: Node, name: str) -> list[JsIdentifier]:
     return [node for node in root.walk_in_order() if isinstance(node, JsIdentifier) and node.name == name]
+
+
+def _members_on(root: Node, name: str) -> list[JsMemberExpression]:
+    return [
+        node for node in root.walk_in_order()
+        if isinstance(node, JsMemberExpression) and isinstance(node.object, JsIdentifier) and node.object.name == name
+    ]
 
 
 def _updated(source: str, edit: Callable[[JsScript], object], cache: Callable[[JsScript], ModelCache] = ModelCache) -> SemanticModel:
@@ -493,6 +504,120 @@ class TestAReferenceOfACodeNoEditReachedResolvesAfterAnEditElsewhere(TestBase):
         '''
         model = _updated(source, edit)
         self.assertEqual(list(_bound(model, 'shared').reads), _names(model.root, 'shared')[1:])
+
+
+class TestWhatCodeNoEditReachedGivesTheProgramAfterAnEditElsewhere(TestBase):
+
+    def test_a_write_through_window_keeps_its_global_after_window_is_stored_on_the_global_object_before_or_after_it(self):
+        edits = {
+            'before': lambda ast: _prepend(ast, 'globalThis.window = 1;'),
+            'after': lambda ast: _append(ast, 'globalThis.window = 1;'),
+        }
+        for where, edit in edits.items():
+            with self.subTest(where):
+                self.assertIs(_bound(_updated('window.g = 1;', edit), 'g').kind, BindingKind.IMPLICIT_GLOBAL)
+
+    def test_a_write_through_window_creates_no_global_once_a_function_elsewhere_assigns_window(self):
+        source = '''
+            function a() {}
+            function b() { window.g = 1; }
+        '''
+        model = _updated(source, lambda ast: _prepend(_body(ast, 'a'), 'window = {};'))
+        self.assertIsNone(_top(model, 'g'))
+
+    def test_a_write_through_the_global_object_in_a_function_writes_a_var_added_at_the_top(self):
+        model = _updated('function f() { globalThis.g = 1; }', lambda ast: _prepend(ast, 'var g;'))
+        self.assertIs(_bound(model, 'g').kind, BindingKind.VAR)
+        self.assertEqual(list(_bound(model, 'g').writes), _members_on(model.root, 'globalThis'))
+
+    def test_a_read_through_the_global_object_in_a_function_reads_a_var_added_at_the_top(self):
+        model = _updated('function f() { return globalThis.v; }', lambda ast: _prepend(ast, 'var v = 1;'))
+        self.assertEqual(list(_bound(model, 'v').reads), _members_on(model.root, 'globalThis'))
+
+    def test_two_functions_reading_a_global_through_the_global_object_swapped_list_the_reads_in_their_new_order(self):
+        source = '''
+            var v = 1;
+            function a() { return globalThis.v + 1; }
+            function b() { return globalThis.v + 2; }
+        '''
+        model = _updated(source, lambda ast: set_child_list(ast, 'body', [ast.body[0], ast.body[2], ast.body[1]]))
+        self.assertEqual(list(_bound(model, 'v').reads), _members_on(model.root, 'globalThis'))
+
+    def test_a_name_another_function_copies_the_global_object_into_reads_globals_through_it(self):
+        source = '''
+            var g = 1;
+            var G, H;
+            function f() { H = G; }
+            function k() { return H.g; }
+        '''
+        model = _updated(source, lambda ast: _prepend(ast, 'G = globalThis;'))
+        self.assertEqual(list(_bound(model, 'g').reads), _members_on(model.root, 'H'))
+
+    def test_an_arrow_reading_arguments_reads_a_parameter_added_to_the_function_around_it(self):
+        def edit(ast: JsScript) -> None:
+            outer = _function(ast, 'f')
+            set_child_list(outer, 'params', [*outer.params, JsIdentifier(name='b')])
+
+        model = _updated('function f(a) { return () => arguments[1]; }', edit)
+        added = _function(model.root, 'f').params[1]
+        assert isinstance(added, JsIdentifier)
+        binding = model.binding_of(added)
+        assert binding is not None
+        self.assertEqual(list(binding.reads), _members_on(model.root, 'arguments'))
+
+    def test_handing_the_global_object_to_a_function_that_starts_reading_it_reaches_every_script_binding(self):
+        def edit(ast: JsScript) -> None:
+            read = _statement('o.x;')
+            set_child(_body(ast, 'f').body[0], 'argument', getattr(read, 'expression'))
+
+        source = '''
+            var v = 1;
+            function f(o) { return 1; }
+            function g() { f(globalThis); }
+        '''
+        model = _updated(source, edit)
+        self.assertTrue(_bound(model, 'v').reachable_through_a_handed_object)
+
+    def test_a_var_added_at_the_top_is_reached_through_a_hand_over_of_the_global_object_in_a_function(self):
+        source = '''
+            function f(o) { return o.x; }
+            function g() { f(globalThis); }
+        '''
+        model = _updated(source, lambda ast: _prepend(ast, 'var v = 1;'))
+        self.assertTrue(_bound(model, 'v').reachable_through_a_handed_object)
+
+    def test_a_for_in_over_the_global_object_in_a_function_sees_a_var_added_at_the_top(self):
+        model = _updated('function f() { for (var k in globalThis) {} }', lambda ast: _prepend(ast, 'var v = 1;'))
+        self.assertEqual(list(_bound(model, 'v').reads), _names(model.root, 'globalThis'))
+
+    def test_the_copy_of_a_block_function_is_read_once_a_function_elsewhere_reads_its_var(self):
+        source = '''
+            { function g() {} }
+            function h() { return 1; }
+        '''
+        model = _updated(source, lambda ast: set_child(_body(ast, 'h').body[0], 'argument', JsIdentifier(name='g')))
+        copy, = _bound(model, 'g').copies_received
+        self.assertEqual(list(copy.block.reads), [copy.declaration])
+
+    def test_a_delete_of_a_host_global_through_top_withholds_nothing_once_a_function_elsewhere_assigns_top(self):
+        ast = _parse('''
+            function f() { delete top.Buffer; }
+            function g() { return Buffer; }
+        ''')
+        cache = ModelCache(ast, DeobfuscationOptions(environment=HostEnvironment.node))
+        self.assertTrue(cache.model.read_may_throw(_names(ast, 'Buffer')[-1]))
+        _prepend(_body(ast, 'g'), 'top = {};')
+        self.assertFalse(cache.model.read_may_throw(_names(ast, 'Buffer')[-1]))
+
+    def test_an_export_list_exports_a_var_added_at_the_top(self):
+        ast = _parse('''
+            function f() { return a; }
+            export { a };
+        ''')
+        cache = ModelCache(ast, DeobfuscationOptions(execution=ExecutionModel.module))
+        cache.model
+        _prepend(ast, 'var a = 1;')
+        self.assertTrue(_bound(cache.model, 'a').exported)
 
 
 class TestAKeptModelIsComparedWithAFreshOne(TestBase):
