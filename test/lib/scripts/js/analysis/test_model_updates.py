@@ -26,6 +26,7 @@ from refinery.lib.scripts.js.model import (
     JsMemberExpression,
     JsObjectExpression,
     JsScript,
+    JsVariableDeclarator,
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
@@ -63,6 +64,13 @@ def _append(body: JsBlockStatement | JsScript, source: str) -> None:
 
 def _names(root: Node, name: str) -> list[JsIdentifier]:
     return [node for node in root.walk_in_order() if isinstance(node, JsIdentifier) and node.name == name]
+
+
+def _declarator(root: Node, name: str) -> JsVariableDeclarator:
+    for node in root.walk():
+        if isinstance(node, JsVariableDeclarator) and isinstance(node.id, JsIdentifier) and node.id.name == name:
+            return node
+    raise LookupError(name)
 
 
 def _members_on(root: Node, name: str) -> list[JsMemberExpression]:
@@ -629,6 +637,106 @@ class TestWhatCodeNoEditReachedGivesTheProgramAfterAnEditElsewhere(TestBase):
         _prepend(ast, 'var a = 1;')
         self.assertTrue(_bound(cache.model, 'a').exported)
 
+    def test_a_read_under_a_runtime_key_through_a_name_given_the_global_object_elsewhere_is_a_reflection_surface(self):
+        source = '''
+            var g = {};
+            function f(k) { return g[k]; }
+        '''
+        model = _updated(source, lambda ast: set_child(_declarator(ast, 'g'), 'init', JsIdentifier(name='globalThis')))
+        self.assertEqual(model.opaque_reflection_sites(), _members_on(model.root, 'g'))
+
+    def test_a_read_of_eval_in_a_function_is_no_reflection_surface_once_a_var_of_its_name_is_added_at_the_top(self):
+        model = _updated('function f() { return eval; }', lambda ast: _prepend(ast, 'var eval;'))
+        self.assertFalse(model.has_reflection_surface())
+
+    def test_a_write_under_a_runtime_key_through_a_name_given_the_global_object_elsewhere_is_an_opaque_global_write(self):
+        source = '''
+            var g = {};
+            function f(k) { g[k] = 1; }
+        '''
+        model = _updated(source, lambda ast: set_child(_declarator(ast, 'g'), 'init', JsIdentifier(name='globalThis')))
+        self.assertEqual(model.opaque_global_write_sites(), _members_on(model.root, 'g'))
+
+    def test_writes_under_a_runtime_key_through_the_global_object_in_two_functions_swapped_are_listed_in_their_new_order(self):
+        source = '''
+            function a(k) { globalThis[k] = 1; }
+            function b(k) { globalThis[k] = 2; }
+        '''
+        model = _updated(source, lambda ast: set_child_list(ast, 'body', [ast.body[1], ast.body[0]]))
+        self.assertEqual(model.opaque_global_write_sites(), _members_on(model.root, 'globalThis'))
+
+    def test_a_read_of_caller_in_a_function_reads_no_caller_once_a_var_of_its_name_is_added_at_the_top(self):
+        model = _updated('function f() { return caller; }', lambda ast: _prepend(ast, 'var caller;'))
+        self.assertFalse(model.spells_caller())
+
+    def test_a_read_of_the_prototype_of_function_in_a_function_reaches_no_dispatch_surface_once_a_var_of_the_name_is_added(self):
+        ast = _parse('function f() { return Function.prototype; }')
+        cache = ModelCache(ast, DeobfuscationOptions(trust_eval=True))
+        self.assertFalse(cache.model.intrinsic_dispatch_trusted())
+        _prepend(ast, 'var Function;')
+        self.assertTrue(cache.model.intrinsic_dispatch_trusted())
+
+    def test_function_destructured_out_of_a_name_given_the_global_object_elsewhere_reaches_the_dispatch_surface(self):
+        ast = _parse('''
+            var g = {};
+            function f() { const { Function: F } = g; return F; }
+        ''')
+        cache = ModelCache(ast, DeobfuscationOptions(trust_eval=True))
+        self.assertTrue(cache.model.intrinsic_dispatch_trusted())
+        set_child(_declarator(ast, 'g'), 'init', JsIdentifier(name='globalThis'))
+        self.assertFalse(cache.model.intrinsic_dispatch_trusted())
+
+    def test_a_call_of_require_in_a_function_loads_no_code_once_a_function_elsewhere_assigns_require(self):
+        ast = _parse('''
+            function f() { return require('./a'); }
+            function g() {}
+        ''')
+        cache = ModelCache(ast, DeobfuscationOptions(execution=ExecutionModel.commonjs))
+        self.assertEqual(len(cache.model.code_load_sites()), 1)
+        _prepend(_body(ast, 'g'), 'require = function () {};')
+        self.assertEqual(cache.model.code_load_sites(), [])
+
+    def test_an_indirect_eval_of_a_wrapper_name_is_a_reflection_surface_once_a_function_elsewhere_reads_the_global_object_it_is_given(self):
+        def edit(ast: JsScript) -> None:
+            read = _statement('o.x;')
+            set_child(_body(ast, 'g').body[0], 'argument', getattr(read, 'expression'))
+
+        ast = _parse('''
+            function f() { return (0, eval)('module'); }
+            function g(o) { return 1; }
+            function h() { g(globalThis); }
+        ''')
+        cache = ModelCache(ast, DeobfuscationOptions(execution=ExecutionModel.commonjs))
+        self.assertFalse(cache.model.has_reflection_surface())
+        edit(ast)
+        self.assertTrue(cache.model.has_reflection_surface())
+
+    def test_removing_a_function_removes_what_it_gave_the_facts_of_the_program(self):
+        facts: dict[str, tuple[str, Callable[[SemanticModel], bool]]] = {
+            'reflection': ('return eval;', SemanticModel.has_reflection_surface),
+            'opaque global write': ('globalThis[k] = 1;', SemanticModel.has_opaque_global_write),
+            'caller': ('return k.caller;', SemanticModel.spells_caller),
+            'escaping constructor': ('return k.constructor;', SemanticModel.constructors_may_escape),
+            'hidden construction': ('return new.target;', SemanticModel.constructions_may_be_hidden),
+            'dispatch surface': ('return Object.getPrototypeOf(k);', lambda model: not model.intrinsic_dispatch_trusted()),
+        }
+        for name, (body, fact) in facts.items():
+            with self.subTest(name):
+                ast = _parse(F'function f(k) {{ {body} }} function g() {{}}')
+                cache = ModelCache(ast)
+                self.assertTrue(fact(cache.model))
+                _remove_from_parent(ast.body[0])
+                self.assertFalse(fact(cache.model))
+
+    def test_a_statement_added_at_the_top_beside_functions_and_removed_again_settles_whether_only_functions_are_declared(self):
+        ast = _parse('function a() {} function b() {}')
+        cache = ModelCache(ast)
+        self.assertTrue(cache.model.declares_only_functions())
+        _append(ast, 'x = 1;')
+        self.assertFalse(cache.model.declares_only_functions())
+        _remove_from_parent(ast.body[-1])
+        self.assertTrue(cache.model.declares_only_functions())
+
 
 class TestAKeptModelIsComparedWithAFreshOne(TestBase):
 
@@ -915,6 +1023,53 @@ class TestWhatAKeptModelHandsOut(TestBase):
                 _remove_from_parent(ast.body[0])
                 self.assertIsNone(_top(ModelCache(ast).model, 'a'))
                 self.assertIsNotNone(_top(taken, 'a'))
+
+    def test_a_model_held_under_a_pin_answers_the_facts_of_the_program_for_the_tree_it_was_built_from(self):
+        facts: dict[str, tuple[Callable[[JsScript], None], Callable[[SemanticModel], bool], bool]] = {
+            'reflection': (
+                lambda ast: _prepend(_body(ast, 'f'), 'eval(s);'),
+                SemanticModel.has_reflection_surface,
+                False,
+            ),
+            'opaque global write': (
+                lambda ast: _prepend(_body(ast, 'f'), 'globalThis[s] = 1;'),
+                SemanticModel.has_opaque_global_write,
+                False,
+            ),
+            'caller': (
+                lambda ast: _prepend(_body(ast, 'f'), 's.caller;'),
+                SemanticModel.spells_caller,
+                False,
+            ),
+            'escaping constructor': (
+                lambda ast: _prepend(_body(ast, 'f'), 's.constructor;'),
+                SemanticModel.constructors_may_escape,
+                False,
+            ),
+            'hidden construction': (
+                lambda ast: _prepend(_body(ast, 'f'), 'new s.constructor();'),
+                SemanticModel.constructions_may_be_hidden,
+                False,
+            ),
+            'dispatch trusted': (
+                lambda ast: _prepend(_body(ast, 'f'), 'Object.getPrototypeOf(s);'),
+                SemanticModel.intrinsic_dispatch_trusted,
+                True,
+            ),
+            'only functions': (
+                lambda ast: _append(ast, 'x = 1;'),
+                SemanticModel.declares_only_functions,
+                True,
+            ),
+        }
+        for name, (edit, fact, built) in facts.items():
+            with self.subTest(name):
+                ast = _parse('function f(s) { return 1; }')
+                cache = ModelCache(ast)
+                with cache.pinned():
+                    held = cache.model
+                    edit(ast)
+                    self.assertIs(fact(held), built)
 
     def test_an_update_that_raises_leaves_a_model_built_from_scratch_for_the_next_read(self):
         ast = _parse('''

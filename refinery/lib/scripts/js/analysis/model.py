@@ -2306,6 +2306,133 @@ class _UnitLayers(NamedTuple):
     arguments: tuple[tuple[int, JsIdentifier], ...]
 
 
+class _Fact(enum.Enum):
+    """
+    A fact of the program (`ProgramFacts`) that holds wherever one unit gives it, or, for
+    `NOT_A_FUNCTION`, that every unit giving it denies: a statement at the top of the file that is
+    no function declaration.
+    """
+    WITH_STATEMENT = 'with_statement'
+    DISPATCH_SURFACE = 'dispatch_surface'
+    SPELLS_CALLER = 'spells_caller'
+    CONSTRUCTOR_ESCAPES = 'constructor_escapes'
+    CONSTRUCTS_UNSEEN = 'constructs_unseen'
+    NOT_A_FUNCTION = 'not_a_function'
+
+
+class _UnitFacts(NamedTuple):
+    """
+    What the code of one unit gives the facts of the program (`SemanticModel._facts_in`): the facts
+    it gives (`_Fact`); its opaque reflective surfaces, the reads of a name as global code among
+    them with the name each reads, its stores on the global object under a key only the runtime
+    resolves and its loads of code, each with its index among the items of `Piece.walk`; and the
+    bindings whose published state decides whether a call of it loads code.
+    """
+    facts: frozenset[_Fact]
+    surfaces: tuple[tuple[int, Node], ...]
+    read_as_global_code: tuple[tuple[int, JsIdentifier, str], ...]
+    opaque_writes: tuple[tuple[int, JsMemberExpression], ...]
+    code_loads: tuple[tuple[int, Node], ...]
+    host_names: frozenset[Binding]
+
+
+def _listed(part: _UnitFacts) -> tuple:
+    """
+    The items of *part* that the lists of the facts of the program are merged from.
+    """
+    return part.surfaces, part.read_as_global_code, part.opaque_writes, part.code_loads
+
+
+class _FactParts:
+    """
+    The parts the units of a model give the facts of the program (`_UnitFacts`), kept across
+    updates: the part of each unit, how many units give each fact, the units whose part reads the
+    published state of a binding, and the lists of the parts merged in the order the units stand
+    in, merged again only where a unit with items changed, was dropped or stands in another order.
+    """
+
+    def __init__(self):
+        self.of: dict[Node, _UnitFacts] = {}
+        self.given: dict[_Fact, int] = dict.fromkeys(_Fact, 0)
+        self.host_readers: _Index[Binding] = _Index()
+        self.surfaces: tuple[Node, ...] = ()
+        self.read_as_global_code: tuple[tuple[JsIdentifier, str], ...] = ()
+        self.opaque_writes: tuple[JsMemberExpression, ...] = ()
+        self.code_loads: tuple[Node, ...] = ()
+        self._listing: set[Node] = set()
+        self._relist = False
+
+    def forget(self, unit: Node) -> None:
+        """
+        Forget the part of *unit*.
+        """
+        part = self.of.pop(unit, None)
+        if part is None:
+            return
+        for fact in part.facts:
+            self.given[fact] -= 1
+        if unit in self._listing:
+            self._listing.discard(unit)
+            self._relist = True
+        self.host_readers.forget(unit)
+
+    def record(self, unit: Node, part: _UnitFacts) -> None:
+        """
+        Record *part* as the part of *unit*, in place of the one it gave before.
+        """
+        before = self.of.get(unit)
+        relist = self._relist
+        self.forget(unit)
+        self.of[unit] = part
+        for fact in part.facts:
+            self.given[fact] += 1
+        if part.surfaces or part.opaque_writes or part.code_loads:
+            self._listing.add(unit)
+            self._relist = relist or before is None or _listed(part) != _listed(before)
+        self.host_readers.record(unit, part.host_names)
+
+    def touch(self, unit: Node) -> None:
+        """
+        Note that *unit* stands in another order among the others than it did.
+        """
+        if unit in self._listing:
+            self._relist = True
+
+    def holds(self, fact: _Fact) -> bool:
+        """
+        Whether some unit gives *fact*.
+        """
+        return self.given[fact] > 0
+
+    def merge(self, placement: _Placement) -> None:
+        """
+        Merge the lists of the parts again where one of them changed, placed by *placement*.
+        """
+        if not self._relist:
+            return
+        self._relist = False
+        of = self.of
+        surfaces: list[tuple[tuple[int, ...], Node]] = []
+        named: list[tuple[tuple[int, ...], tuple[JsIdentifier, str]]] = []
+        writes: list[tuple[tuple[int, ...], JsMemberExpression]] = []
+        loads: list[tuple[tuple[int, ...], Node]] = []
+        for unit in self._listing:
+            part = of[unit]
+            place = placement(unit)
+            surfaces.extend(((*place, index), site) for index, site in part.surfaces)
+            named.extend(((*place, index), (site, name)) for index, site, name in part.read_as_global_code)
+            writes.extend(((*place, index), site) for index, site in part.opaque_writes)
+            loads.extend(((*place, index), site) for index, site in part.code_loads)
+        surfaces.sort(key=_BY_PLACE)
+        named.sort(key=_BY_PLACE)
+        writes.sort(key=_BY_PLACE)
+        loads.sort(key=_BY_PLACE)
+        self.surfaces = tuple(site for _, site in surfaces)
+        self.read_as_global_code = tuple(read for _, read in named)
+        self.opaque_writes = tuple(site for _, site in writes)
+        self.code_loads = tuple(site for _, site in loads)
+
+
 @dataclass(eq=False)
 class _KeptParts:
     """
@@ -2344,6 +2471,7 @@ class _KeptParts:
     arguments_units: set[Node] = field(default_factory=set)
     arguments_users: _Index[Node] = field(default_factory=_Index)
     receivers: dict[Node, tuple[Binding | None, tuple[Binding | None, ...] | None]] = field(default_factory=dict)
+    facts: _FactParts = field(default_factory=_FactParts)
 
 
 @dataclass(eq=False)
@@ -3203,12 +3331,46 @@ class ModelOptions:
 
 
 @dataclass(frozen=True)
+class ProgramFacts:
+    """
+    The facts of the program that the answers about reflection, writes to the global object,
+    dispatch, constructors and loads of code read (`SemanticModel._record_program_facts`), each
+    combined from what the units give it, the lists in source order:
+
+    - *reflection_surfaces*: the opaque reflective surfaces
+      (`SemanticModel.opaque_reflection_sites`), with the reads of a name as global code among them
+      that the published state of the name may exempt;
+    - *read_as_global_code*: those reads, each with the name it reads
+      (`SemanticModel._reads_a_wrapper_name_as_global_code`);
+    - *with_statement*: whether a `with` statement stands anywhere;
+    - *opaque_global_writes*: the stores on the global object under a key only the runtime resolves;
+    - *dispatch_surface*: whether text reaches the prototype surface a dispatch walks;
+    - *spells_caller*: whether the program may read the `caller` of a function;
+    - *constructors_escape*: whether a constructor may escape;
+    - *constructs_unseen*: whether the program constructs a function without naming it;
+    - *code_loads*: the calls by which `require` may load code the text does not hold;
+    - *declares_only_functions*: whether the top level holds function declarations and nothing else.
+    """
+    reflection_surfaces: tuple[Node, ...]
+    read_as_global_code: tuple[tuple[JsIdentifier, str], ...]
+    with_statement: bool
+    opaque_global_writes: tuple[JsMemberExpression, ...]
+    dispatch_surface: bool
+    spells_caller: bool
+    constructors_escape: bool
+    constructs_unseen: bool
+    code_loads: tuple[Node, ...]
+    declares_only_functions: bool
+
+
+@dataclass(frozen=True)
 class ProgramLayers:
     """
     The facts of a semantic model that read the whole program rather than one part of it, each the
     result of one step of the build. A step replaces the record with one that holds its result.
     *direct_eval_sites* and *unread_source_sites* hold, for the node of every scope that owns
-    variables, the direct `eval` calls and the unread spans of source text below it.
+    variables, the direct `eval` calls and the unread spans of source text below it. *facts* is
+    `None` until the build has found them.
     """
     annex_b_copies: tuple[AnnexBCopy, ...] = ()
     global_object_holders: frozenset[Binding] = frozenset()
@@ -3217,6 +3379,7 @@ class ProgramLayers:
     direct_eval_sites: Mapping[Node, tuple[Node, ...]] = field(default_factory=lambda: _filed({}))
     unread_source_sites: Mapping[Node, tuple[Node, ...]] = field(default_factory=lambda: _filed({}))
     module_may_be_reentered: bool = False
+    facts: ProgramFacts | None = None
 
 
 @dataclass(eq=False)
@@ -3228,15 +3391,9 @@ class StoredAnswers:
     hand-overs of the global object are judged, and when the build ends. A field left at `None`, or
     a key missing from a mapping, is a question not asked yet.
     """
-    reflection_surface: bool | None = None
     opaque_surface_sites: list[Node] | None = None
     opaque_global_write_sites: list[JsMemberExpression] | None = None
-    dispatch_surface_reached: bool | None = None
-    spells_caller: bool | None = None
     reached_unnamed: dict[Node, bool] = field(default_factory=dict)
-    constructors_escape: bool | None = None
-    constructions_hidden: bool | None = None
-    declares_only_functions: bool | None = None
     module_exports_unread: bool | None = None
     code_load_sites: list[Node] | None = None
     dynamic_rebind_sites: dict[Binding, list[Node] | None] = field(default_factory=dict)
@@ -4584,9 +4741,18 @@ class SemanticModel:
         because reflective code may read it. A computed global *write* names no global
         (`has_opaque_global_write` owns that question) and is not counted here.
         """
-        self._ensure_reflection_detected()
-        assert self._answers.reflection_surface is not None
-        return self._answers.reflection_surface
+        return self._facts().with_statement or bool(self.opaque_reflection_sites())
+
+    def _facts(self) -> ProgramFacts:
+        """
+        The facts of the program (`ProgramFacts`), which the build finds once the references and
+        the names holding the global object are recorded; a question that reads them before is
+        refused.
+        """
+        facts = self._layers.facts
+        if facts is None:
+            raise RuntimeError('the facts of the program are read before the build found them')
+        return facts
 
     def reached_without_its_name(self, function: Node) -> bool:
         """
@@ -4614,12 +4780,9 @@ class SemanticModel:
         which a `with` body may resolve to a property. In sloppy mode `g.caller` is whichever
         function called `g`, so such a program can reach every function that calls another one
         without naming it. A variable named `caller` and a key of that name in an object literal or
-        a class read no such property. Memoized.
+        a class read no such property. A fact of the program (`ProgramFacts`).
         """
-        answers = self._answers
-        if answers.spells_caller is None:
-            answers.spells_caller = any(self._may_read_caller_at(node) for node in self.root.walk())
-        return answers.spells_caller
+        return self._facts().spells_caller
 
     def _may_read_caller_at(self, node: Node) -> bool:
         """
@@ -4852,29 +5015,20 @@ class SemanticModel:
 
     def declares_only_functions(self) -> bool:
         """
-        Whether the top level of the file holds function declarations and nothing else. Memoized.
+        Whether the top level of the file holds function declarations and nothing else. A fact of
+        the program (`ProgramFacts`).
         """
-        answers = self._answers
-        if answers.declares_only_functions is None:
-            body = self.root.body
-            answers.declares_only_functions = bool(body) and all(
-                isinstance(statement, JsFunctionDeclaration) for statement in body
-            )
-        return answers.declares_only_functions
+        return self._facts().declares_only_functions
 
     def constructions_may_be_hidden(self) -> bool:
         """
         Whether a function the program constructs may be constructed with arguments no call the
         text shows passes it: a constructor may escape (`constructors_may_escape`), or the program
         constructs one without naming it (`_constructs_unseen`), through a `constructor` property or
-        through `new.target`. Memoized.
+        through `new.target`. Facts of the program (`ProgramFacts`).
         """
-        answers = self._answers
-        if answers.constructions_hidden is None:
-            answers.constructions_hidden = self.constructors_may_escape() or any(
-                _constructs_unseen(node, self.assumed_keys) for node in self.root.walk()
-            )
-        return answers.constructions_hidden
+        facts = self._facts()
+        return facts.constructors_escape or facts.constructs_unseen
 
     def _extends_beyond_the_program(self, cls: JsClassDeclaration | JsClassExpression) -> bool:
         """
@@ -4909,21 +5063,9 @@ class SemanticModel:
         program spells `"constructor"` in a string or in a concatenation of constant strings, reads
         a `constructor` property other than to construct with it, compare it, read its name or test
         it, or destructures one. An instance reaches the function that built it through that
-        property, and so does its prototype. Memoized.
+        property, and so does its prototype. A fact of the program (`ProgramFacts`).
         """
-        answers = self._answers
-        if answers.constructors_escape is None:
-            concatenations: list[JsBinaryExpression] = []
-            escapes = False
-            for node in self.root.walk():
-                if isinstance(node, JsBinaryExpression):
-                    if node.operator == '+':
-                        concatenations.append(node)
-                elif _lets_a_constructor_escape(node):
-                    escapes = True
-                    break
-            answers.constructors_escape = escapes or concatenation_spells(concatenations, 'constructor')
-        return answers.constructors_escape
+        return self._facts().constructors_escape
 
     def strings_still_unseen(self) -> frozenset[str]:
         """
@@ -4960,24 +5102,20 @@ class SemanticModel:
         freely. Every store form counts
         (`is_member_write_target`: plain and compound assignment, update, `delete`, `for-in`/`for-of`
         heads, destructuring patterns), so the fact stands on its own wherever a consumer consults it.
-        Computed lazily and memoized,
-        but never while `_build_def_use` is still recording references: which member accesses reach
-        the global object depends on the names holding it, which that step finds from the writes it
-        records, so an answer taken inside it would depend on how far it had got; asked there, the
-        conservative `True` is answered instead of a partial fact.
+        The sites are a fact of the program (`ProgramFacts`), which the build finds once it has
+        recorded the references through the global object: which member accesses reach the object
+        depends on the names holding it, which that step finds from the writes it records, so an
+        answer taken inside it would depend on how far it had got; asked there, the conservative
+        `True` is answered instead of a partial fact.
         """
         if self._recording_def_use:
             return True
-        return self._layers.observed_hand_over or bool(self._located_opaque_global_writes())
+        return self._layers.observed_hand_over or bool(self._facts().opaque_global_writes)
 
     def _located_opaque_global_writes(self) -> list[JsMemberExpression]:
         answers = self._answers
         if answers.opaque_global_write_sites is None:
-            answers.opaque_global_write_sites = [
-                member for member in self.root.walk()
-                if isinstance(member, JsMemberExpression)
-                and opaque_global_write(member, self.may_be_the_global_object)
-            ]
+            answers.opaque_global_write_sites = list(self._facts().opaque_global_writes)
         return answers.opaque_global_write_sites
 
     def opaque_global_write_sites(self) -> list[JsMemberExpression] | None:
@@ -5529,38 +5667,49 @@ class SemanticModel:
             return False
         return self.lookup(node.name, self._node_scope.get(node)) is None
 
-    def _reads_a_wrapper_name_as_global_code(self, node: JsIdentifier) -> bool:
+    @staticmethod
+    def _name_read_as_global_code(node: JsIdentifier) -> str | None:
         """
-        Whether the read of `eval` at *node* is the callee of an indirect `eval` reading a name the
-        CommonJS wrapper binds as global code, `(0, eval)('name')` or `(0, eval)('typeof name')`:
-        the spelling into which the reflection pass turns such a read of a packed body, which global
-        code reads as the global object's property of that name, or as no name at all. The call does
-        nothing else, so it reaches nothing the text does not show, and it is no reflective surface.
-        The name has to be one the host binds around the file
-        (`Binding.supplied_by_host`) that global code does not see and that no access through the
-        global object reaches: under a module reading, a store `globalThis.name = v` is recorded
-        against the file's binding of the name, and the call would read what it stored. Any other
-        name read this way may be the global object or an intrinsic, whose value goes on unseen.
+        The name the read of `eval` at *node* has global code read, where it is the callee of an
+        indirect `eval` of a name, `(0, eval)('name')` or `(0, eval)('typeof name')`: the spelling
+        into which the reflection pass turns such a read of a packed body, which global code reads
+        as the global object's property of that name, or as no name at all. `None` for any other
+        read. Whether the call reaches what the text does not show depends on the name
+        (`_reads_a_wrapper_name_as_global_code`).
         """
         if node.name != 'eval':
-            return False
+            return None
         sequence = node.parent
         if not isinstance(sequence, JsSequenceExpression) or sequence.expressions[-1] is not node:
-            return False
+            return None
         if not all(isinstance(e, (JsNumericLiteral, JsStringLiteral)) for e in sequence.expressions[:-1]):
-            return False
+            return None
         callee: Node = sequence
         while isinstance(callee.parent, JsParenthesizedExpression):
             callee = callee.parent
         call = callee.parent
         if not isinstance(call, JsCallExpression) or call.callee is not callee or len(call.arguments) != 1:
-            return False
+            return None
         text = call.arguments[0]
         if not isinstance(text, JsStringLiteral) or text.value is None:
-            return False
+            return None
         name = text.value.removeprefix('typeof ')
         if not is_identifier_name(name) or name in RESERVED_WORD_NAMES:
-            return False
+            return None
+        return name
+
+    def _reads_a_wrapper_name_as_global_code(self, name: str) -> bool:
+        """
+        Whether an indirect `eval` reading *name* as global code (`_name_read_as_global_code`)
+        reads a name the CommonJS wrapper binds, so that the call does nothing else, reaches nothing
+        the text does not show, and is no reflective surface. The name has to be one the host binds
+        around the file (`Binding.supplied_by_host`) that global code does not see and that no
+        access through the global object reaches: under a module reading, a store
+        `globalThis.name = v` is recorded against the file's binding of the name, and the call would
+        read what it stored. Any other name read this way may be the global object or an intrinsic,
+        whose value goes on unseen. Read off the binding as published where the question is asked,
+        which a hand-over of the global object recorded later in the build changes.
+        """
         binding = self.root_scope.bindings.get(name)
         return (
             binding is not None
@@ -5582,15 +5731,12 @@ class SemanticModel:
         name through
         `refinery.lib.scripts.js.analysis.tampering.TamperingModel.code_load_may_precede`). They
         are no reflection surface: that would withdraw every trust the whole program is asked for
-        from a file that holds one in a function it never calls. Memoized.
+        from a file that holds one in a function it never calls. A fact of the program
+        (`ProgramFacts`).
         """
         answers = self._answers
         if answers.code_load_sites is None:
-            answers.code_load_sites = [
-                site for node in self.root.walk()
-                if isinstance(node, (JsIdentifier, JsMemberExpression))
-                and (site := self._loads_code_from_outside(node)) is not None
-            ]
+            answers.code_load_sites = list(self._facts().code_loads)
         return answers.code_load_sites
 
     def imports_code(self) -> bool:
@@ -5611,27 +5757,38 @@ class SemanticModel:
                 return True
         return False
 
-    def _loads_code_from_outside(self, node: JsIdentifier | JsMemberExpression) -> Node | None:
+    def _host_require_name(self, node: JsIdentifier | JsMemberExpression) -> JsIdentifier | None:
         """
-        The call `require(m)` *node* is the callee of, where it calls the host's `require` and may
-        load code the text does not hold: *m* is not a string naming a built-in module that runs no
-        code (`specifier_loads_code`). The callee is the host's `require` where it is the name
-        `require` resolving to no binding or to the one the host passed that the file does not
-        declare or assign, or the member `module.require` of such a `module`, which is the same
-        function. `None` where *node* is no such callee. A `require` read for anything but a call
-        is not followed: real programs hold it under another name (`global.r = require`) and call
-        it with built-in names, and a site at every such read would order nothing after it.
+        The name through which *node* may read the host's `require`: *node* itself where it is a
+        reference spelled `require`, and the `module` of the member `module.require`, which is the
+        same function; `None` for any other node. Whether the name holds what the host passed
+        decides whether *node* reads it (`may_hold_what_the_host_passed`).
         """
         if isinstance(node, JsMemberExpression):
             base = strip_parens(node.object)
             if (
-                not isinstance(base, JsIdentifier)
-                or base.name != 'module'
-                or not self.may_hold_what_the_host_passed(base)
-                or not key_is(node, _REQUIRE, self.assumed_keys)
+                isinstance(base, JsIdentifier)
+                and base.name == 'module'
+                and key_is(node, _REQUIRE, self.assumed_keys)
             ):
-                return None
-        elif node.name != 'require' or not self.is_reference(node) or not self.may_hold_what_the_host_passed(node):
+                return base
+            return None
+        if node.name == 'require' and self.is_reference(node):
+            return node
+        return None
+
+    def _loads_code_from_outside(self, node: JsIdentifier | JsMemberExpression, name: JsIdentifier) -> Node | None:
+        """
+        The call `require(m)` *node* is the callee of, where it calls the host's `require` and may
+        load code the text does not hold: *m* is not a string naming a built-in module that runs no
+        code (`specifier_loads_code`). *name* is the name through which *node* may read the host's
+        `require` (`_host_require_name`), and it does where the name resolves to no binding or to
+        the one the host passed that the file does not declare or assign. `None` where *node* is no
+        such callee. A `require` read for anything but a call is not followed: real programs hold
+        it under another name (`global.r = require`) and call it with built-in names, and a site at
+        every such read would order nothing after it.
+        """
+        if not self.may_hold_what_the_host_passed(name):
             return None
         call = enclosing_operator(node)
         if not isinstance(call, JsCallExpression) or strip_parens(call.callee) is not node:
@@ -5642,6 +5799,7 @@ class SemanticModel:
                 return None
         return call
 
+    @read_path(ReadKind.VALUES)
     def may_hold_what_the_host_passed(self, name: JsIdentifier) -> bool:
         """
         Whether the name *name* may read what the CommonJS host passed under it: it resolves to no
@@ -5676,60 +5834,40 @@ class SemanticModel:
             return False
         return self.names_the_global_object(strip_parens(member.object))
 
-    def _ensure_reflection_detected(self) -> None:
+    def _is_opaque_surface(self, node: Node) -> bool:
         """
-        Populate the reflection-surface memos in a single AST walk. A `with` statement contributes
-        only to the whole-program surface; every other surface — a span of source this model never
-        read, an `import()`, a value-read of the `eval`/`Function` intrinsic, a reflective
-        global-object member, or a string-valued timer — is opaque, and its node is collected so a
-        caller can order a definition against the site. The whole-program surface is present when
-        any opaque site exists or a `with` statement is seen.
+        Whether *node* is an opaque reflective surface: a span of source this model never read, an
+        `import()`, a value-read of the `eval`/`Function` intrinsic, a reflective global-object
+        member, a string-valued timer, or a destructuring of a reflective intrinsic out of the
+        global object. A `with` statement is a surface of the whole program only and no opaque one.
 
         The unread span is tested before the shapes are, because a construct the file ended inside
         is one of those shapes: an unterminated call is a call, and what matters about it is the
         source that never followed it rather than what it would compute.
 
         The trusting model (`trust_eval`) declines to count the surfaces of the kinds it assumes
-        inert — the question `_surface_is_trusted` answers per node — so the whole-program surface
-        and the site list lose exactly those and keep the rest.
+        inert, the question `_surface_is_trusted` answers per node, so the whole-program surface
+        and the site list lose exactly those and keep the rest. A read of `eval` reading a name as
+        global code is a surface here; the name decides whether it stays one
+        (`opaque_reflection_sites`).
         """
-        answers = self._answers
-        if answers.reflection_surface is not None:
-            return
-        sites: list[Node] = []
-        saw_with = False
-        for node in self.root.walk():
-            if is_unread_source(node):
-                sites.append(node)
-            elif isinstance(node, JsWithStatement):
-                saw_with = True
-            elif isinstance(node, JsImportExpression):
-                sites.append(node)
-            elif isinstance(node, JsIdentifier):
-                if (
-                    self._reads_reflective_intrinsic(node)
-                    and not self._reads_a_wrapper_name_as_global_code(node)
-                    and not self._surface_is_trusted(node)
-                ):
-                    sites.append(node)
-            elif isinstance(node, JsMemberExpression):
-                surface = (
-                    _is_reflective_member(node, self.assumed_keys, self._trusted_surface_keys())
-                    or self._computed_read_aliases_a_global(node)
-                )
-                if surface and not self._surface_is_trusted(node):
-                    sites.append(node)
-            elif isinstance(node, JsCallExpression):
-                if not self._surface_is_trusted(node) and _is_string_timer(node, self.assumed_keys):
-                    sites.append(node)
-            elif isinstance(node, (JsVariableDeclarator, JsAssignmentExpression)):
-                if (
-                    self._destructures_a_reflective_intrinsic(node)
-                    and not self._surface_is_trusted(node)
-                ):
-                    sites.append(node)
-        answers.opaque_surface_sites = sites
-        answers.reflection_surface = saw_with or bool(sites)
+        if is_unread_source(node):
+            return True
+        if isinstance(node, JsImportExpression):
+            return True
+        if isinstance(node, JsIdentifier):
+            return self._reads_reflective_intrinsic(node) and not self._surface_is_trusted(node)
+        if isinstance(node, JsMemberExpression):
+            surface = (
+                _is_reflective_member(node, self.assumed_keys, self._trusted_surface_keys())
+                or self._computed_read_aliases_a_global(node)
+            )
+            return surface and not self._surface_is_trusted(node)
+        if isinstance(node, JsCallExpression):
+            return not self._surface_is_trusted(node) and _is_string_timer(node, self.assumed_keys)
+        if isinstance(node, (JsVariableDeclarator, JsAssignmentExpression)):
+            return self._destructures_a_reflective_intrinsic(node) and not self._surface_is_trusted(node)
+        return False
 
     def _trusted_surface_keys(self) -> frozenset[str]:
         """
@@ -5817,13 +5955,22 @@ class SemanticModel:
         The AST nodes of the whole-program opaque reflective surfaces — a value-read of the
         `eval`/`Function` intrinsic, a reflective global-object member, a string-valued timer, an
         `import()`, or a span of source this model never read. A `with` statement is not opaque (its
-        body's accesses are attributed as dynamic references) and is excluded. Computed once and
-        memoized; empty exactly when the program has no opaque surface, which
+        body's accesses are attributed as dynamic references) and is excluded. The surfaces are a
+        fact of the program (`ProgramFacts`), and a read of `eval` reading a name as global code is
+        left out where the name is one the wrapper binds (`_reads_a_wrapper_name_as_global_code`),
+        which is asked of the bindings as published when the question is first asked of this
+        version; empty exactly when the program has no opaque surface, which
         `_has_opaque_reflection_surface` reports as its non-emptiness.
         """
-        self._ensure_reflection_detected()
-        assert self._answers.opaque_surface_sites is not None
-        return self._answers.opaque_surface_sites
+        answers = self._answers
+        if answers.opaque_surface_sites is None:
+            facts = self._facts()
+            exempt = {
+                site for site, name in facts.read_as_global_code
+                if self._reads_a_wrapper_name_as_global_code(name)
+            }
+            answers.opaque_surface_sites = [site for site in facts.reflection_surfaces if site not in exempt]
+        return answers.opaque_surface_sites
 
     def _has_opaque_reflection_surface(self) -> bool:
         return bool(self.opaque_reflection_sites())
@@ -5837,7 +5984,9 @@ class SemanticModel:
         first, the names holding the global object are found from the values those write, and only
         then is each member access classified: whether `w.g = 2` writes the global `g` depends on
         whether `w` holds the object, wherever in the program `w` is given it. Each step publishes
-        what it recorded before the next reads it.
+        what it recorded before the next reads it. The facts of the program (`ProgramFacts`) are
+        found once the references through the global object are published, before the steps that
+        read them: a hand-over of the global object is judged with them.
         """
         growth = self._growth
         self._update.touched = {*growth.bindings_declared(), *growth.absence_changes()}
@@ -5850,6 +5999,7 @@ class SemanticModel:
         self._record_member_references()
         self._recording_def_use = False
         growth.publish()
+        self._record_program_facts()
         self._record_arguments_alias_references()
         growth.publish()
         self._record_global_object_alias_references()
@@ -5858,6 +6008,99 @@ class SemanticModel:
         growth.publish()
         self._kept.deleted = self._scan_deleted_host_globals()
         self._update = _UpdateState()
+
+    def _record_program_facts(self) -> None:
+        """
+        Find the facts of the program (`ProgramFacts`) from what each unit gives them
+        (`_facts_in`), kept from the model before for every unit whose part reads nothing that
+        changed: the part of a unit is found again where its record is due, where a binding one of
+        its references reaches came to hold the global object or stopped holding it, and where a
+        binding whose published state decides whether a call of it loads code was recorded again.
+        """
+        parts = self._kept.facts
+        update = self._update
+        for unit in update.gone:
+            parts.forget(unit)
+        users = self._kept.identifier_refs.users
+        due = {*update.due, *parts.host_readers.naming(update.touched)}
+        for binding in update.holders_flipped:
+            due.update(users.get(binding, ()))
+        pieces = self._pieces
+        for unit in due:
+            parts.record(unit, self._facts_in(pieces[unit]))
+        for unit in update.reordered:
+            parts.touch(unit)
+        parts.merge(_Placement(self, lambda piece: piece.walk))
+        root = self.root
+        surfaces = parts.surfaces
+        if is_unread_source(root):
+            surfaces = (root, *surfaces)
+        facts = ProgramFacts(
+            surfaces,
+            parts.read_as_global_code,
+            parts.holds(_Fact.WITH_STATEMENT),
+            parts.opaque_writes,
+            parts.holds(_Fact.DISPATCH_SURFACE),
+            parts.holds(_Fact.SPELLS_CALLER),
+            parts.holds(_Fact.CONSTRUCTOR_ESCAPES),
+            parts.holds(_Fact.CONSTRUCTS_UNSEEN),
+            parts.code_loads,
+            bool(root.body) and not parts.holds(_Fact.NOT_A_FUNCTION),
+        )
+        self._layers = replace(self._layers, facts=facts)
+
+    def _facts_in(self, piece: Piece) -> _UnitFacts:
+        """
+        What the code of *piece* gives the facts of the program (`_UnitFacts`), read off the code
+        of its unit, what the lookups of its references found, which names hold the global object,
+        and the published state of the bindings through which it may call the host's `require`.
+        """
+        facts: set[_Fact] = set()
+        surfaces: list[tuple[int, Node]] = []
+        read_as_global_code: list[tuple[int, JsIdentifier, str]] = []
+        writes: list[tuple[int, JsMemberExpression]] = []
+        loads: list[tuple[int, Node]] = []
+        hosts: set[Binding] = set()
+        concatenations: list[JsBinaryExpression] = []
+        if piece.top is not None and not isinstance(piece.unit, JsFunctionDeclaration):
+            facts.add(_Fact.NOT_A_FUNCTION)
+        for index, node in enumerate(piece.walk):
+            if not isinstance(node, Node):
+                continue
+            if self._is_opaque_surface(node):
+                surfaces.append((index, node))
+                if isinstance(node, JsIdentifier) and (name := self._name_read_as_global_code(node)) is not None:
+                    read_as_global_code.append((index, node, name))
+            elif isinstance(node, JsWithStatement):
+                facts.add(_Fact.WITH_STATEMENT)
+            if isinstance(node, JsMemberExpression) and opaque_global_write(node, self.may_be_the_global_object):
+                writes.append((index, node))
+            if self._reaches_dispatch_surface(node):
+                facts.add(_Fact.DISPATCH_SURFACE)
+            if self._may_read_caller_at(node):
+                facts.add(_Fact.SPELLS_CALLER)
+            if isinstance(node, JsBinaryExpression):
+                if node.operator == '+':
+                    concatenations.append(node)
+            elif _lets_a_constructor_escape(node):
+                facts.add(_Fact.CONSTRUCTOR_ESCAPES)
+            if _constructs_unseen(node, self.assumed_keys):
+                facts.add(_Fact.CONSTRUCTS_UNSEEN)
+            if isinstance(node, (JsIdentifier, JsMemberExpression)) and (name := self._host_require_name(node)) is not None:
+                if (binding := self.resolve(name)) is not None:
+                    hosts.add(binding)
+                if (load := self._loads_code_from_outside(node, name)) is not None:
+                    loads.append((index, load))
+        if _Fact.CONSTRUCTOR_ESCAPES not in facts and concatenation_spells(concatenations, 'constructor'):
+            facts.add(_Fact.CONSTRUCTOR_ESCAPES)
+        return _UnitFacts(
+            frozenset(facts),
+            tuple(surfaces),
+            tuple(read_as_global_code),
+            tuple(writes),
+            tuple(loads),
+            frozenset(hosts),
+        )
 
     def _record_copy_reads(self):
         """
@@ -7612,14 +7855,10 @@ class SemanticModel:
         counts where it reaches its prototype (`_function_reaches_its_prototype`): the trusting
         model takes what it runs for inert and does not count its read as a reflection surface,
         but a write through its prototype is no code it runs. A key is read by
-        `refinery.lib.scripts.js.keys.key_is`, which records one it cannot read.
+        `refinery.lib.scripts.js.keys.key_is`, which records one it cannot read. A fact of the
+        program (`ProgramFacts`).
         """
-        answers = self._answers
-        if answers.dispatch_surface_reached is None:
-            answers.dispatch_surface_reached = any(
-                self._reaches_dispatch_surface(node) for node in self.root.walk()
-            )
-        return answers.dispatch_surface_reached
+        return self._facts().dispatch_surface
 
     def _reaches_dispatch_surface(self, node: Node) -> bool:
         """

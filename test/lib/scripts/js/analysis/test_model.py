@@ -2602,3 +2602,19 @@ class TestWhatAModelListsAroundANestedFunctionIsInSourceOrder(TestBase):
         binding = model.binding_of(local)
         assert binding is not None
         self.assertEqual(model.reflection_surface_sites(binding), calls)
+
+    def test_the_reflection_surfaces_before_in_and_after_a_nested_function(self):
+        ast, model = _model(self._NESTED % ('eval', 'eval', 'eval'))
+        reads = [node for node in ast.walk_in_order() if isinstance(node, JsIdentifier) and node.name == 'eval']
+        self.assertEqual(model.opaque_reflection_sites(), reads)
+
+    def test_the_writes_under_a_runtime_key_through_the_global_object_before_in_and_after_a_nested_function(self):
+        ast, model = _model(self._NESTED % ('globalThis[k] = 1', 'globalThis[k] = 2', 'globalThis[k] = 3'))
+        writes = [node for node in ast.walk_in_order() if isinstance(node, JsMemberExpression)]
+        self.assertEqual(model.opaque_global_write_sites(), writes)
+
+    def test_the_loads_of_code_before_in_and_after_a_nested_function(self):
+        ast = JsParser(self._NESTED % ('require(\'a\')', 'require(\'b\')', 'require(\'c\')')).parse()
+        model = build_semantic_model(ast, file_kind=FileKind.commonjs)
+        calls = [node for node in ast.walk_in_order() if isinstance(node, JsCallExpression)]
+        self.assertEqual(model.code_load_sites(), calls)
