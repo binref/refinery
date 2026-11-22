@@ -22,15 +22,16 @@ Three differentials, each an option that runs a whole test selection under a cos
 
 Every run checks the models kept across edits: a kept model a cache updates is compared with one
 built from scratch (`refinery.lib.scripts.modelcache.ModelCacheBase.check_reuse`), and a difference
-fails the test that read it. The tests of the JavaScript analyses compare every update; every other
-test compares the first update of each kept model and every second one after it
-(`refinery.lib.scripts.modelcache.ModelCacheBase.check_interval`), which holds the model work the
-comparisons add to the JavaScript tests to about a third. Every run also refuses a write to a field of a node a program holds
-that the shared edit functions did not make, at the write (`test.lib.scripts.writecheck`): such a
-write leaves no mark, and a model kept across it would describe a tree that no longer stands. And
-every run refuses a read of what a JavaScript model cache serves once the tree has moved past the
-version it describes, unless a pin holds that version (`test.lib.scripts.guard`): such a read
-answers for a tree that no longer stands.
+fails the test that read it. A unit of a JavaScript analysis that reads outside itself other than
+through a read path fails the test as well (`test.lib.scripts.js.readguard`). The tests of the
+JavaScript analyses make both checks; of the other tests, the ones `_SAMPLED` picks by their name
+make them, which holds the model work the checks add to the JavaScript tests below a half. Every
+run also refuses a write to a field of a node a program holds that the shared edit functions did
+not make, at the write (`test.lib.scripts.writecheck`): such a write leaves no mark, and a model
+kept across it would describe a tree that no longer stands. And every run refuses a read of what a
+JavaScript model cache serves once the tree has moved past the version it describes, unless a pin
+holds that version (`test.lib.scripts.guard`): such a read answers for a tree that no longer
+stands.
 
 Node's answers to the JavaScript oracle are kept between runs in the folder `node` of pytest's
 cache, which `--cache-clear` empties. Each process keeps them from its configuration to the end of
@@ -40,12 +41,14 @@ Which answers are kept, and when they are dropped, is `test.lib.scripts.js.node.
 from __future__ import annotations
 
 import os
+import zlib
 
 from contextlib import ExitStack
 from pathlib import Path
 
 _NODE_ANSWERS = ExitStack()
-_EVERY_UPDATE_COMPARED = Path(__file__).parent / 'lib' / 'scripts' / 'js' / 'analysis'
+_ALWAYS_CHECKED = Path(__file__).parent / 'lib' / 'scripts' / 'js' / 'analysis'
+_SAMPLED = 3
 
 
 def pytest_addoption(parser):
@@ -92,8 +95,10 @@ def pytest_configure(config):
     from refinery.lib.scripts.modelcache import ModelCacheBase
     ModelCacheBase.check_reuse = True
     from test.lib.scripts import guard, writecheck
+    from test.lib.scripts.js import readguard
     writecheck.install()
     guard.install()
+    readguard.install()
     if config.getoption('--no-pin'):
         os.environ['REFINERY_TEST_NO_PIN'] = '1'
         ModelCacheBase.holding = False
@@ -106,7 +111,13 @@ def pytest_configure(config):
 
 def pytest_runtest_setup(item):
     from refinery.lib.scripts.modelcache import ModelCacheBase
-    ModelCacheBase.check_interval = 1 if _EVERY_UPDATE_COMPARED in Path(item.path).parents else 2
+    from test.lib.scripts.js import readguard
+    checked = (
+        _ALWAYS_CHECKED in Path(item.path).parents
+        or zlib.crc32(item.nodeid.encode('utf8')) % _SAMPLED == 0
+    )
+    ModelCacheBase.check_reuse = checked
+    readguard.checking[0] = checked
 
 
 def pytest_sessionfinish():

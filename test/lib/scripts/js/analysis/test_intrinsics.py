@@ -167,6 +167,22 @@ class TestAFunctionStoringThroughItsParameterInAPatternWritesTheRoot(TestBase):
                 self.assertIn('Math', ModelCache(JsParser(source).parse()).intrinsic_writes.names)
 
 
+class TestAPatternWritesNoMemberAFunctionGivenAsItsDefaultReads(TestBase):
+
+    def test_a_root_a_default_function_only_reads_is_not_written(self):
+        for source in (
+            '[a = function () { return Math.floor; }] = [];',
+            '({k: a = () => Math.floor} = {});',
+            'for ([a = function () { return Math.floor; }] of [[]]);',
+        ):
+            with self.subTest(source=source):
+                self.assertNotIn('Math', ModelCache(JsParser(source).parse()).intrinsic_writes.names)
+
+    def test_a_root_a_default_function_writes_is_written(self):
+        source = '[a = function () { Math.floor = f; }] = [];'
+        self.assertIn('Math', ModelCache(JsParser(source).parse()).intrinsic_writes.names)
+
+
 A_METHOD_REPLACED_THROUGH_A_FORM_THAT_FORWARDS_ITS_VALUE = {
     inspect.cleandoc("""
         (0, Math).floor = function () { return 42; };

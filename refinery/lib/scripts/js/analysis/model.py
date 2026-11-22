@@ -55,6 +55,7 @@ from refinery.lib.scripts.js.analysis.environment import (
     node_require_runs_no_code,
 )
 from refinery.lib.scripts.js.analysis.evaluation import evaluated_later
+from refinery.lib.scripts.js.analysis.reads import ReadKind, read_path
 from refinery.lib.scripts.js.builtins import OBJECT_PROTOTYPE_MEMBERS
 from refinery.lib.scripts.js.keys import (
     NO_IS_STRICTER,
@@ -386,6 +387,7 @@ class Binding:
         return owner is node or owner.is_descendant_of(node)
 
     @property
+    @read_path(ReadKind.RESOLUTION)
     def is_read(self) -> bool:
         """
         Whether the binding's value is ever read.
@@ -1714,6 +1716,7 @@ def _shares_the_receiver_of(parent: Node, child: Node) -> bool:
     return True
 
 
+@read_path(ReadKind.STANDING)
 def is_the_this_of_a_script(node: Node) -> bool:
     """
     Whether *node* is a `this` denoting what the top level of a classic script does, which is the
@@ -1750,6 +1753,7 @@ def receiver_owner(node: Node) -> Node | None:
     return None
 
 
+@read_path(ReadKind.CALLEE)
 def references_own_arguments(fn: Node) -> bool:
     """
     Whether *fn* reads its own `arguments` object, rather than one belonging to a function around it or
@@ -1968,6 +1972,21 @@ def opaque_global_write(member: JsMemberExpression, may_be_global: Callable[[Nod
         install.key is None and may_be_global(install.target)
         for install in accessor_installs(call)
     )
+
+
+class _HandOver(NamedTuple):
+    """
+    What a site where the global object may be handed on does with it
+    (`SemanticModel._hand_over_at`): a reference handing it to a call that may read a property of
+    it (*observed*), the reference with the name `Object` and the key of a listing of its keys
+    (*listing*), a reference whose names it enumerates or tests under a key no text spells
+    (*seen*), or a script binding whose name it tests and the reference it tests it on (*spelled*).
+    A site that does none of these gives none.
+    """
+    observed: ReferenceNode | None = None
+    listing: tuple[JsIdentifier | JsThisExpression, JsIdentifier, str] | None = None
+    seen: JsIdentifier | JsThisExpression | None = None
+    spelled: tuple[Binding, JsIdentifier | JsThisExpression] | None = None
 
 
 class ShownCall(NamedTuple):
@@ -2883,6 +2902,16 @@ class SemanticModel:
         return self.options.environment
 
     @property
+    def pieces(self) -> Mapping[Node, Piece]:
+        """
+        The piece of every unit of the program (`refinery.lib.scripts.js.analysis.units.MODEL_UNITS`),
+        in the order the units stand: what the model read off the code of each, which covers every
+        node of the program but the script itself once, and opens every scope but the scope of the
+        script once.
+        """
+        return self._pieces
+
+    @property
     def trust_eval(self) -> bool:
         """
         Whether the model assumes that code supplied as data is inert (`ModelOptions`).
@@ -3039,6 +3068,7 @@ class SemanticModel:
         """
         return is_use_position(node) and node not in self._binding_of
 
+    @read_path(ReadKind.RESOLUTION)
     def resolve(self, ref: JsIdentifier) -> Binding | None:
         """
         The binding a referencing identifier reads or writes, found by walking outward from its scope.
@@ -4643,6 +4673,7 @@ class SemanticModel:
         """
         return binding.may_be_absent or not self._global_code_may_name(binding)
 
+    @read_path(ReadKind.PROGRAM)
     def reflection_can_reach(self, binding: Binding) -> bool:
         """
         Whether a runtime name lookup could read or write *binding* without a reference this model
@@ -4942,6 +4973,7 @@ class SemanticModel:
             return None if self.has_reflection_surface() else []
         return self.reflection_surface_sites(binding) + self.dynamic_references(binding)
 
+    @read_path(ReadKind.VALUES)
     def holds_what_the_host_passed(self, binding: Binding) -> bool:
         """
         Whether *binding* is supplied by the host and still holds what the host passed wherever it
@@ -4957,6 +4989,7 @@ class SemanticModel:
             and not (binding.may_be_absent and self.reflection_can_reach(binding))
         )
 
+    @read_path(ReadKind.PROGRAM)
     def module_exports_unread(self) -> bool:
         """
         Whether nothing reads what the file stores in `module.exports`. Outside the file, only code
@@ -5696,6 +5729,7 @@ class SemanticModel:
             return None
         return self._global_member_name(member, self._base_is_the_global_object)
 
+    @read_path(ReadKind.PROGRAM)
     def may_name_a_global(self, member: JsMemberExpression) -> str | None:
         """
         The name of the global that a member access *may* reference once the program runs, read
@@ -6116,32 +6150,15 @@ class SemanticModel:
         seen: list[JsIdentifier | JsThisExpression] = []
         spelled: list[tuple[Binding, JsIdentifier | JsThisExpression]] = []
         for node in self._in_source_order(lambda piece: piece.hand_overs):
-            if isinstance(node, (JsIdentifier, JsThisExpression)):
-                call = call_whose_argument_may_be(node)
-                if call is None or not self._holds_the_global_object(node):
-                    continue
-                if (listing := self._listing_of_keys(node, call)) is not None:
-                    listings.append((node, *listing))
-                elif _is_call_argument(node):
-                    if self.global_object_argument_is_observed(node):
-                        observed.append(node)
-                else:
-                    observed.append(node)
-            elif isinstance(node, JsForInStatement):
-                subject = self._global_object_subject(node.right)
-                if subject is not None:
-                    seen.append(subject)
-            elif isinstance(node, JsBinaryExpression) and node.operator == 'in':
-                subject = self._global_object_subject(node.right)
-                if subject is None:
-                    continue
-                key = expression_key(strip_parens(node.left))
-                if key is None:
-                    seen.append(subject)
-                    continue
-                binding = self.root_scope.bindings.get(key)
-                if binding is not None and self.reaches_global_object(binding):
-                    spelled.append((binding, subject))
+            judgment = self._hand_over_at(node)
+            if judgment.observed is not None:
+                observed.append(judgment.observed)
+            if judgment.listing is not None:
+                listings.append(judgment.listing)
+            if judgment.seen is not None:
+                seen.append(judgment.seen)
+            if judgment.spelled is not None:
+                spelled.append(judgment.spelled)
         trusted, declined = self._trusted_listings(listings, observed)
         observed.extend(declined)
         if observed:
@@ -6156,6 +6173,36 @@ class SemanticModel:
                 binding.reachable_through_a_handed_object = True
                 self._record_alias_reference(binding, node, Role.READWRITE)
         self._record_names_seen(trusted, seen, spelled)
+
+    def _hand_over_at(self, node: Node) -> _HandOver:
+        """
+        What the site *node* of the hand-overs of a piece (`hand_over_site`) does with the global
+        object: hands it to a call that may read a property of it, lists its keys, enumerates its
+        names, or asks whether it carries the name of a script binding that reaches it
+        (`_record_global_object_alias_references`).
+        """
+        if isinstance(node, (JsIdentifier, JsThisExpression)):
+            call = call_whose_argument_may_be(node)
+            if call is None or not self._holds_the_global_object(node):
+                return _HandOver()
+            if (listing := self._listing_of_keys(node, call)) is not None:
+                return _HandOver(listing=(node, *listing))
+            if not _is_call_argument(node) or self.global_object_argument_is_observed(node):
+                return _HandOver(observed=node)
+            return _HandOver()
+        if isinstance(node, JsForInStatement):
+            return _HandOver(seen=self._global_object_subject(node.right))
+        if isinstance(node, JsBinaryExpression) and node.operator == 'in':
+            subject = self._global_object_subject(node.right)
+            if subject is None:
+                return _HandOver()
+            key = expression_key(strip_parens(node.left))
+            if key is None:
+                return _HandOver(seen=subject)
+            binding = self.root_scope.bindings.get(key)
+            if binding is not None and self.reaches_global_object(binding):
+                return _HandOver(spelled=(binding, subject))
+        return _HandOver()
 
     def _listing_of_keys(
         self,
@@ -6339,6 +6386,7 @@ class SemanticModel:
             return True
         return self._parameter_is_observed(function, parameter, mapping, {id(function)}, 0)
 
+    @read_path(ReadKind.VALUES)
     def target_function_of_call(self, call: JsCallExpression | JsNewExpression) -> JsFunctionNode | None:
         """
         The function *call* runs, as far as it resolves without leaving the text: the callee written
@@ -6366,6 +6414,7 @@ class SemanticModel:
                 return _sole_returned_function(inner)
         return None
 
+    @read_path(ReadKind.CALLEE)
     def _argument_parameter_map(
         self,
         call: JsCallExpression | JsNewExpression,
@@ -6390,6 +6439,7 @@ class SemanticModel:
             mapping[self.binding_of(parameter)] = argument
         return mapping
 
+    @read_path(ReadKind.CALLEE)
     def _parameter_is_observed(
         self,
         function: JsFunctionNode,

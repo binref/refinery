@@ -109,14 +109,13 @@ class KeptSlot:
 class _KeptEntry(NamedTuple):
     """
     What the tree keeps for a kept slot: its *state*, the *epoch* the state describes, every cache
-    that served it, held weakly, the base model the state is bound to, where the slot names a base
-    (`KeptSlot`), and how many times the state was updated.
+    that served it, held weakly, and the base model the state is bound to, where the slot names a
+    base (`KeptSlot`).
     """
     state: object
     epoch: int
     servers: weakref.WeakSet[ModelCacheBase]
     base: object | None
-    updates: int
 
 
 class ModelCacheBase:
@@ -158,13 +157,9 @@ class ModelCacheBase:
     # that says what it is built from and how it is updated; see `KeptSlot`.
     _KEPT: ClassVar[dict[str, KeptSlot]] = {}
 
-    #: When set, kept models a cache updates are compared with ones built from scratch, and a
-    #: difference raises `KeptResultDisagrees`: the first update of each kept model, and every
-    #: `check_interval`-th one after it. The test suite and the benchmark set it.
+    #: When set, every kept model a cache updates is compared with one built from scratch, and a
+    #: difference raises `KeptResultDisagrees`. The test suite and the benchmark set it.
     check_reuse: ClassVar[bool] = False
-
-    #: How far apart the updates of one kept model lie that the reuse check compares.
-    check_interval: ClassVar[int] = 1
 
     #: When cleared, a pin is counted and has a version but holds nothing: every read inside a
     #: pinned block is answered by models of the tree as it stands, and a model the block took
@@ -472,27 +467,21 @@ class ModelCacheBase:
         if held is None:
             state = build()
             servers: weakref.WeakSet[ModelCacheBase] = weakref.WeakSet()
-            updates = 0
         else:
-            state, since, servers, _, updates = held
+            state, since, servers, _ = held
             if tree_version(self.root) > since:
                 try:
                     state = kept.update(state, ChangeSet(self.root, since, self))
                 except BaseException:
                     del store[key]
                     raise
-                if (
-                    self.check_reuse
-                    and updates % self.check_interval == 0
-                    and not kept.agree(state, build())
-                ):
+                if self.check_reuse and not kept.agree(state, build()):
                     del store[key]
                     raise KeptResultDisagrees(
                         F'the kept model in slot {slot!r} differs from one built from scratch'
                     )
-                updates += 1
         servers.add(self)
-        store[key] = _KeptEntry(state, epoch, servers, base, updates)
+        store[key] = _KeptEntry(state, epoch, servers, base)
         self._states[slot] = state
         if self._pins:
             self._taken[slot] = state

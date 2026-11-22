@@ -91,6 +91,7 @@ from refinery.lib.scripts.js.analysis.model import (
     own_arguments_binding,
     reference_role,
 )
+from refinery.lib.scripts.js.analysis.reads import ReadKind, read_path
 from refinery.lib.scripts.js.keys import (
     NO_IS_STRICTER,
     KeyAssumptions,
@@ -1934,6 +1935,7 @@ class EffectModel:
                 summary.written_bindings = summary.written_bindings - owned
         return summary
 
+    @read_path(ReadKind.MAINTAINED)
     def _keeps_its_closures(self, func: Node) -> bool:
         """
         Whether no code outside the run of *func* that made a function written inside it can call
@@ -1979,6 +1981,7 @@ class EffectModel:
         own = self.model.binding_of(func.id)
         return own is not None and not own.dynamic_refs and all(_is_called_by_name(read) for read in own.reads)
 
+    @read_path(ReadKind.VERSION)
     def _binding_reads_past_dead_zone(self, binding: Binding) -> bool:
         """
         Whether every read of *binding* is guaranteed to run past its temporal dead zone, so no call
@@ -2045,6 +2048,7 @@ class EffectModel:
         else:
             summary.captured_writes.add(binding)
 
+    @read_path(ReadKind.RESOLUTION)
     def _write_unobservable(self, binding: Binding) -> bool:
         """
         Whether assigning *binding* has no observable consumer, so the assignment is not counted as
@@ -2184,6 +2188,7 @@ class EffectModel:
         """
         return self._binding_fresh_kind(binding, func, frozenset()).is_fresh
 
+    @read_path(ReadKind.OWNED)
     def _binding_fresh_kind(
         self, binding: Binding, func: Node, visiting: frozenset[int]
     ) -> _FreshKind:
@@ -2332,6 +2337,7 @@ class EffectModel:
         return _FreshKind.NOT_FRESH
 
     @staticmethod
+    @read_path(ReadKind.RESOLUTION)
     def _is_rest_param(binding: Binding) -> bool:
         """
         Whether *binding* is a function's rest parameter (`function f(...xs)`), whose value the language
@@ -2341,6 +2347,7 @@ class EffectModel:
             isinstance(decl.parent, JsRestElement) for decl in binding.declarations
         )
 
+    @read_path(ReadKind.OWNED)
     def _container_non_escaping(self, binding: Binding) -> bool:
         """
         Whether every reference to *binding* keeps its container contained: each is a member read or
@@ -2455,6 +2462,7 @@ class EffectModel:
             return value
         return None
 
+    @read_path(ReadKind.VALUES)
     def unambiguous_function(
         self, binding: Binding | None
     ) -> JsFunctionDeclaration | JsFunctionExpression | JsArrowFunctionExpression | None:
@@ -3471,8 +3479,16 @@ class EffectModel:
                 return False
             if binding.supplied_by_host and not binding.may_be_absent:
                 return self.model.holds_what_the_host_passed(binding)
-            return self._is_rest_param(binding) and not binding.writes
+            return self._holds_its_rest_array(binding)
         return False
+
+    @read_path(ReadKind.VALUES)
+    def _holds_its_rest_array(self, binding: Binding) -> bool:
+        """
+        Whether *binding* is a rest parameter that nothing writes, so that it holds the fresh array
+        its call made wherever it is read.
+        """
+        return self._is_rest_param(binding) and not binding.writes
 
     def _base_getter_safe(self, node: Node, region: list[Node] | None = None) -> bool:
         """

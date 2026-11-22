@@ -93,18 +93,6 @@ class _StaleCache(_NamesCache):
     }
 
 
-def _agree_noted(kept: tuple[str, ...], fresh: tuple[str, ...]) -> bool:
-    _LOG.append(('compare', None))
-    return kept == fresh
-
-
-class _ComparedCache(_NamesCache):
-
-    _KEPT = {
-        '_names': KeptSlot(frozenset({Input.TREE}), _update, _agree_noted),
-    }
-
-
 class _UpdateFailed(Exception):
     pass
 
@@ -643,26 +631,6 @@ class TestReuseCheck(unittest.TestCase):
         _LOG.clear()
         _NamesCache(script).names
         self.assertEqual(_kinds(), [])
-
-    def test_the_first_update_and_every_one_an_interval_after_it_are_compared(self):
-        script = _script('a')
-        cache = _ComparedCache(script)
-        cache.names
-        _LOG.clear()
-        with mock.patch.object(ModelCacheBase, 'check_interval', 2):
-            for name in 'wxyz':
-                set_value(script.body[0], 'name', name)
-                cache.names
-        self.assertEqual(_kinds(), [
-            'update',
-            'build',
-            'compare',
-            'update',
-            'update',
-            'build',
-            'compare',
-            'update',
-        ])
 
     def test_a_derived_state_updated_unlike_a_build_from_scratch_is_refused(self):
         script = _script('a')

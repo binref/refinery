@@ -25,6 +25,7 @@ from refinery.lib.scripts.js.analysis.model import (
     FUNCTION_NODES,
     Binding,
     Role,
+    Scope,
     SemanticModel,
     _governing_target,
     enclosing_function,
@@ -32,6 +33,9 @@ from refinery.lib.scripts.js.analysis.model import (
     is_member_write_target,
     reference_role,
 )
+from refinery.lib.scripts.js.analysis.pieces import Piece, Region
+from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
+from refinery.lib.scripts.js.analysis.reads import ReadKind, read_path
 from refinery.lib.scripts.js.builtins import (
     BUILTIN_MEMBER_NAMES,
     PROTOTYPE_CHAIN_PROPERTIES,
@@ -283,6 +287,7 @@ class _BuiltinReach:
         self.aliases = aliases
         self._answers: dict[Node | Binding, bool] = {}
 
+    @read_path(ReadKind.VALUES)
     def unattributed(self, node: Node) -> bool:
         """
         Whether *node* may evaluate to an unattributed value. The values and bindings *node* may
@@ -416,6 +421,7 @@ class _BuiltinReach:
             return False
         return self.unattributed(node) and self._handed_off(node)
 
+    @read_path(ReadKind.VALUES)
     def _may_be_a_builtin(self, node: Node) -> bool:
         """
         Whether *node* may evaluate to a built-in object: an unattributed value, or a value rooted
@@ -744,7 +750,61 @@ def build_intrinsic_writes(model: SemanticModel) -> IntrinsicWrites:
     properties can change — a binding that shadows it, a value that escapes, a computed key, a
     descriptor read from a value this analysis cannot read — bounds no key at all and is recorded
     as unbounded.
+
+    The scan is the union of what the code of each unit of the program writes
+    (`_written_part`), and of the names the scope of the script binds.
     """
+    aliases = _IntrinsicAliases(model)
+    reach = _BuiltinReach(model, aliases)
+    parts = [_written_part(model, aliases, reach, None)]
+    parts.extend(_written_part(model, aliases, reach, piece) for piece in model.pieces.values())
+    names: set[str] = set()
+    keys: dict[str, set[str] | None] = {}
+    for part in parts:
+        names.update(part.names)
+        for name, written in part.keys.items():
+            if written is None:
+                keys[name] = None
+            elif (known := keys.setdefault(name, set())) is not None:
+                known.update(written)
+    return IntrinsicWrites(
+        frozenset(names),
+        {name: None if written is None else frozenset(written) for name, written in keys.items()},
+        aliases,
+        all(part.followable for part in parts),
+    )
+
+
+class _WrittenPart(NamedTuple):
+    """
+    What the code of one unit contributes to the write scan of its program
+    (`build_intrinsic_writes`): the names it writes, the keys it writes on each watched name, or
+    `None` for a name whose keys it cannot bound, and whether the scan follows every write it makes
+    on a built-in object.
+    """
+    names: frozenset[str]
+    keys: dict[str, frozenset[str] | None]
+    followable: bool
+
+
+def _written_part(
+    model: SemanticModel,
+    aliases: _IntrinsicAliases,
+    reach: _BuiltinReach,
+    piece: Piece | None,
+) -> _WrittenPart:
+    """
+    What the code of the unit of *piece* writes (`_WrittenPart`): the names the scopes it opens
+    bind, and the writes and hand-offs among its nodes, read through the relation *aliases* and the
+    check *reach* that the whole scan shares. Without a piece, it is what the scope of the script
+    binds.
+    """
+    if piece is None:
+        scopes: Sequence[Scope] = (model.root_scope,)
+        nodes: list[Node] = []
+    else:
+        scopes = piece.scopes
+        nodes = [node for node in piece.walk if not isinstance(node, Region)]
     names: set[str] = set()
     keys: dict[str, set[str] | None] = {}
 
@@ -761,13 +821,8 @@ def build_intrinsic_writes(model: SemanticModel) -> IntrinsicWrites:
         names.update(found)
         record_keys(found, key)
 
-    pending = [model.root_scope]
-    while pending:
-        scope = pending.pop()
+    for scope in scopes:
         record(frozenset(scope.bindings), None)
-        pending.extend(scope.children)
-    aliases = _IntrinsicAliases(model)
-    reach = _BuiltinReach(model, aliases)
     followable = True
 
     def record_escape(watched: frozenset[str]) -> None:
@@ -777,7 +832,7 @@ def build_intrinsic_writes(model: SemanticModel) -> IntrinsicWrites:
         if watched & _KEY_RECORDED_ROOTS:
             followable = False
 
-    for node in model.root.walk():
+    for node in nodes:
         if followable and (reach.trips_at(node) or _constructs_through_an_unread_key(model, node)):
             followable = False
         if isinstance(node, JsIdentifier):
@@ -810,10 +865,9 @@ def build_intrinsic_writes(model: SemanticModel) -> IntrinsicWrites:
             written_global = model.may_name_a_global(member)
             if written_global is not None:
                 record(frozenset({written_global}), None)
-    return IntrinsicWrites(
+    return _WrittenPart(
         frozenset(names),
         {name: None if written is None else frozenset(written) for name, written in keys.items()},
-        aliases,
         followable,
     )
 
@@ -837,15 +891,21 @@ def _written_members(target: Node | None) -> Iterator[JsMemberExpression]:
     access; a pattern holds one per position it assigns into, which `[Object.prototype.z] = [9]` and
     `({k: Object.prototype.z} = o)` both write a property through while naming no member target at
     the top. A pattern is read by walking it, so a member standing in a computed key inside one is
-    yielded too — which over-reports a write and is the direction this whole scan fails in.
+    yielded too — which over-reports a write and is the direction this whole scan fails in. The walk
+    stops at the units nested in the pattern (`MODEL_UNITS`), such as a function given as a default
+    value: the assignment does not run their code, and the scan reads the writes they make where
+    they stand.
     """
     cursor = strip_parens(target)
     if isinstance(cursor, JsMemberExpression):
         yield cursor
     elif cursor is not None and not isinstance(cursor, JsIdentifier):
-        for node in cursor.walk():
+        pending: list[Node] = [cursor]
+        while pending:
+            node = pending.pop()
             if isinstance(node, JsMemberExpression):
                 yield node
+            pending.extend(child for child in node.children() if not MODEL_UNITS.is_unit(child))
 
 
 def _value_escapes(
@@ -944,6 +1004,7 @@ def _hands_over(model: SemanticModel, aliases: _IntrinsicAliases, value: Node, d
     return True
 
 
+@read_path(ReadKind.CALLS)
 def _returned_value_escapes(
     model: SemanticModel,
     aliases: _IntrinsicAliases,
@@ -1088,6 +1149,7 @@ def _names_bound_to(
     return aliases.names_of(binding)
 
 
+@read_path(ReadKind.CALLEE)
 def _callee_is_write_free(
     model: SemanticModel,
     aliases: _IntrinsicAliases,
@@ -1166,6 +1228,7 @@ def _parameters_stay_unwritten(
     return True
 
 
+@read_path(ReadKind.VALUES)
 def unambiguous_callee(
     model: SemanticModel, call: JsCallExpression
 ) -> JsFunctionDeclaration | JsFunctionExpression | JsArrowFunctionExpression | None:
@@ -1241,6 +1304,7 @@ class _IntrinsicAliases:
             return frozenset({node.name})
         return self.names_of(binding)
 
+    @read_path(ReadKind.VALUES)
     def names_of(self, binding: Binding) -> frozenset[str]:
         """
         Every name a value of *binding* may denote. The binding-level entry point, for a caller
