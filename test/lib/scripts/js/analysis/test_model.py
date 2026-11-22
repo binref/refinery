@@ -2566,3 +2566,39 @@ class TestNoReaderCanChangeTheRecordsOfAModel(TestBase):
                     if isinstance(value, (MutableSequence, MutableMapping, MutableSet)):
                         changeable.append(F'{type(record).__name__}.{name}')
         self.assertEqual(sorted(set(changeable)), [])
+
+
+class TestWhatAModelListsAroundANestedFunctionIsInSourceOrder(TestBase):
+
+    _NESTED = 'function f() { %s; function g() { %s; } %s; }'
+
+    def test_the_reads_of_a_name_before_in_and_after_a_nested_function(self):
+        ast, model = _model('var x; ' + self._NESTED % ('x', 'x', 'x'))
+        reads = [node for node in ast.walk_in_order() if isinstance(node, JsIdentifier) and node.name == 'x'][1:]
+        self.assertEqual(list(model.root_scope.bindings['x'].reads), reads)
+
+    def test_the_writes_through_the_global_object_before_in_and_after_a_nested_function(self):
+        ast, model = _model('var v; ' + self._NESTED % ('globalThis.v = 1', 'globalThis.v = 2', 'globalThis.v = 3'))
+        writes = [node for node in ast.walk_in_order() if isinstance(node, JsMemberExpression)]
+        self.assertEqual(list(model.root_scope.bindings['v'].writes), writes)
+
+    def test_the_globals_written_through_the_global_object_before_in_and_after_a_nested_function(self):
+        _, model = _model(self._NESTED % ('globalThis.a = 1', 'globalThis.b = 1', 'globalThis.c = 1'))
+        created = [name for name, binding in model.root_scope.bindings.items() if binding.kind is BindingKind.IMPLICIT_GLOBAL]
+        self.assertEqual(created, ['a', 'b', 'c'])
+
+    def test_the_reads_through_arguments_before_in_and_after_a_nested_arrow(self):
+        ast, model = _model('function f(a) { arguments[0]; (() => arguments[0])(); arguments[0]; }')
+        reads = [node for node in ast.walk_in_order() if isinstance(node, JsMemberExpression)]
+        parameter = next(node for node in ast.walk_in_order() if isinstance(node, JsIdentifier) and node.name == 'a')
+        binding = model.binding_of(parameter)
+        assert binding is not None
+        self.assertEqual(list(binding.reads), reads)
+
+    def test_the_direct_eval_calls_before_in_and_after_a_nested_function(self):
+        ast, model = _model('function f(s) { var a; eval(s); function g() { eval(s); } eval(s); }')
+        calls = [node for node in ast.walk_in_order() if isinstance(node, JsCallExpression)]
+        local = next(node for node in ast.walk_in_order() if isinstance(node, JsIdentifier) and node.name == 'a')
+        binding = model.binding_of(local)
+        assert binding is not None
+        self.assertEqual(model.reflection_surface_sites(binding), calls)

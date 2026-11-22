@@ -29,6 +29,7 @@ denote a property of the `with` object rather than a global.
 from __future__ import annotations
 
 import enum
+import operator
 
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
@@ -37,6 +38,8 @@ from typing import (
     TYPE_CHECKING,
     Callable,
     Collection,
+    Generic,
+    Hashable,
     Iterable,
     Iterator,
     Mapping,
@@ -170,7 +173,6 @@ SAME_REALM_GLOBAL_OBJECT_ALIASES = frozenset({'globalThis', 'global', 'window', 
 
 GLOBAL_OBJECT_ALIASES = SAME_REALM_GLOBAL_OBJECT_ALIASES | frozenset({'top', 'frames'})
 
-_Listed = TypeVar('_Listed', bound=Node)
 
 TIMER_NAMES = frozenset({'setTimeout', 'setInterval', 'setImmediate'})
 
@@ -2000,18 +2002,372 @@ class _UseList(enum.Enum):
     READS = 'reads'
     WRITES = 'writes'
     DYNAMIC_REFS = 'dynamic_refs'
+    INDEFINITE_WRITES = 'indefinite_writes'
 
 
 @dataclass(frozen=True, eq=False)
 class _UnitUses:
     """
-    What the identifiers of one unit record against the bindings they reach
-    (`SemanticModel._uses_in`): for each binding, its uses, each with the index of its identifier
-    among the identifiers of the piece and the list it lands in; and the bindings a reference
-    reaches from another closure home than theirs, which it captures.
+    What one unit records against the bindings its code reaches in one group of references
+    (`_ReferenceGroup`): for each binding, its uses, each with the index of the item of the piece it
+    was found at, among the items of the list the group reads (`_Placement`), and the list it lands
+    in; and the bindings a reference reaches from another closure home than theirs, which it
+    captures.
     """
     of: Mapping[Binding, tuple[tuple[int, _UseList, ReferenceNode], ...]]
     captured: frozenset[Binding]
+
+
+_BY_PLACE = operator.itemgetter(0)
+
+
+class _Placement:
+    """
+    Where the units of a model stand in its program, as tuples of indices that order as the code
+    does, counted among the items one list of every piece holds (*part*), which has a `Region` where
+    the code of a nested unit lies: a statement at the top is placed by its index among the
+    statements of the script, and a unit nested in another by the place of that one followed by the
+    index of its region in the list of that one. An item of the list of a unit is placed by the
+    place of the unit followed by its index there, which orders it where it stands in the code.
+    """
+
+    def __init__(self, model: SemanticModel, part: Callable[[Piece], Sequence[Node | Region]]):
+        self._model = model
+        self._part = part
+        self._top: dict[int, int] | None = None
+        self._order: dict[Node, tuple[int, ...]] = {}
+        self._regions: dict[Node, dict[int, int]] = {}
+
+    def __call__(self, unit: Node) -> tuple[int, ...]:
+        known = self._order.get(unit)
+        if known is not None:
+            return known
+        if stands_at_the_top(unit):
+            top = self._top
+            if top is None:
+                top = self._top = {id(statement): index for index, statement in enumerate(self._model.root.body)}
+            known = (top[id(unit)],)
+        else:
+            holder = covering_unit(MODEL_UNITS, unit)
+            places = self._regions.get(holder)
+            if places is None:
+                places = self._regions[holder] = {
+                    id(item.unit): index
+                    for index, item in enumerate(self._part(self._model._pieces[holder]))
+                    if not isinstance(item, Node)
+                }
+            known = (*self(holder), places[id(unit)])
+        self._order[unit] = known
+        return known
+
+
+class _ReferenceGroup:
+    """
+    One group of the references a model records against bindings (`SemanticModel._build_def_use`),
+    kept per unit across updates: what each unit records (`_UnitUses`), the units recording against
+    each binding, how many of them capture it, and the references of every binding merged from
+    those of its units in the order the units stand in (`merged`). An update records again the
+    units whose record is due and merges again the references of the bindings whose records
+    changed or whose units stand in another order (*touched*).
+    """
+
+    def __init__(self):
+        self.of: dict[Node, _UnitUses] = {}
+        self.users: dict[Binding, set[Node]] = {}
+        self.captures: dict[Binding, int] = {}
+        self.merged: dict[Binding, Uses] = {}
+        self.touched: set[Binding] = set()
+
+    def forget(self, unit: Node) -> None:
+        """
+        Forget what *unit* recorded.
+        """
+        uses = self.of.pop(unit, None)
+        if uses is None:
+            return
+        for binding in uses.of:
+            self.touched.add(binding)
+            users = self.users[binding]
+            users.discard(unit)
+            if not users:
+                del self.users[binding]
+        for binding in uses.captured:
+            count = self.captures[binding] - 1
+            if count:
+                self.captures[binding] = count
+            else:
+                del self.captures[binding]
+
+    def record(self, unit: Node, uses: _UnitUses) -> None:
+        """
+        Record *uses* as what *unit* records, in place of what it recorded before.
+        """
+        self.forget(unit)
+        if not uses.of:
+            return
+        self.of[unit] = uses
+        for binding in uses.of:
+            self.touched.add(binding)
+            self.users.setdefault(binding, set()).add(unit)
+        for binding in uses.captured:
+            self.captures[binding] = self.captures.get(binding, 0) + 1
+
+    def touch(self, unit: Node) -> None:
+        """
+        Note the bindings *unit* records against, whose references are merged again: the unit
+        stands in another order among the others than it did.
+        """
+        uses = self.of.get(unit)
+        if uses is not None:
+            self.touched.update(uses.of)
+
+    def merge(self, placement: _Placement) -> frozenset[Binding]:
+        """
+        Merge again the references of every touched binding from what its units record, placed by
+        *placement*, and answer the bindings whose references changed.
+        """
+        from refinery.lib.scripts.js.analysis.pieces import Uses
+        merged = self.merged
+        changed: list[Binding] = []
+        for binding in self.touched:
+            users = self.users.get(binding)
+            if users is None:
+                if merged.pop(binding, None) is not None:
+                    changed.append(binding)
+                continue
+            placed = [
+                ((*placement(unit), index), kind, node)
+                for unit in users
+                for index, kind, node in self.of[unit].of[binding]
+            ]
+            placed.sort(key=_BY_PLACE)
+            lists: dict[_UseList, list[ReferenceNode]] = {kind: [] for kind in _UseList}
+            for _, kind, node in placed:
+                lists[kind].append(node)
+            uses = Uses(
+                tuple(lists[_UseList.READS]),
+                tuple(lists[_UseList.WRITES]),
+                tuple(node for node in lists[_UseList.DYNAMIC_REFS] if isinstance(node, JsIdentifier)),
+                tuple(lists[_UseList.INDEFINITE_WRITES]),
+            )
+            if uses != merged.get(binding):
+                merged[binding] = uses
+                changed.append(binding)
+        self.touched = set()
+        return frozenset(changed)
+
+
+_Key = TypeVar('_Key', bound=Hashable)
+
+
+class _Index(Generic[_Key]):
+    """
+    For every key, the units whose part names it, kept across updates.
+    """
+
+    def __init__(self):
+        self.of: dict[Node, frozenset[_Key]] = {}
+        self.units: dict[_Key, set[Node]] = {}
+
+    def forget(self, unit: Node) -> None:
+        """
+        Forget the keys *unit* named.
+        """
+        keys = self.of.pop(unit, None)
+        if keys is None:
+            return
+        for key in keys:
+            units = self.units[key]
+            units.discard(unit)
+            if not units:
+                del self.units[key]
+
+    def record(self, unit: Node, keys: Iterable[_Key]) -> None:
+        """
+        Record *keys* as the keys *unit* names, in place of those it named before.
+        """
+        self.forget(unit)
+        named = frozenset(keys)
+        if not named:
+            return
+        self.of[unit] = named
+        for key in named:
+            self.units.setdefault(key, set()).add(unit)
+
+    def naming(self, keys: Iterable[_Key]) -> set[Node]:
+        """
+        The units naming any of *keys*.
+        """
+        units: set[Node] = set()
+        for key in keys:
+            units.update(self.units.get(key, ()))
+        return units
+
+
+class _Written:
+    """
+    The names the units of a model write in one way that makes them globals
+    (`SemanticModel._create_implicit_globals`), kept per unit across updates: for every name, the
+    units writing it, each with the index of its first such write among the items of one list of
+    its piece (`_Placement`).
+    """
+
+    def __init__(self):
+        self.of: dict[Node, Mapping[str, int]] = {}
+        self.writers: dict[str, dict[Node, int]] = {}
+        self._before: dict[str, bool] = {}
+
+    def forget(self, unit: Node) -> None:
+        """
+        Forget the names *unit* wrote.
+        """
+        written = self.of.pop(unit, None)
+        if written is None:
+            return
+        for name in written:
+            self._note(name)
+            writers = self.writers[name]
+            del writers[unit]
+            if not writers:
+                del self.writers[name]
+
+    def record(self, unit: Node, written: Mapping[str, int]) -> None:
+        """
+        Record *written* as the names *unit* writes, in place of those it wrote before.
+        """
+        self.forget(unit)
+        if not written:
+            return
+        self.of[unit] = written
+        for name, index in written.items():
+            self._note(name)
+            self.writers.setdefault(name, {})[unit] = index
+
+    def _note(self, name: str) -> None:
+        if name not in self._before:
+            self._before[name] = name in self.writers
+
+    def flipped(self) -> set[str]:
+        """
+        The names some unit writes now that none wrote before the update, or the other way round.
+        The update ends with this question.
+        """
+        writers = self.writers
+        flipped = {name for name, before in self._before.items() if before != (name in writers)}
+        self._before = {}
+        return flipped
+
+    def in_order(self, placement: _Placement) -> list[str]:
+        """
+        The names written, in the order of the first write of each.
+        """
+        first = {
+            name: min((*placement(unit), index) for unit, index in units.items())
+            for name, units in self.writers.items()
+        }
+        return sorted(first, key=first.__getitem__)
+
+
+class _Holding(enum.Enum):
+    """
+    That a name or a `this` holds the global object whatever the names holding it are
+    (`SemanticModel._holding_need`).
+    """
+    ALWAYS = 'always'
+
+
+class _UnitLayers(NamedTuple):
+    """
+    What the code of one unit gives the facts of the whole program besides the references its
+    identifiers make (`SemanticModel._layers_in`):
+
+    - *reflective*: the direct `eval` calls and the spans the model never read, each with its index
+      among the items of `Piece.reflective`;
+    - *exports*: the bindings its export declarations tie to the outside;
+    - *reenters*: whether it lets another module run before the module has finished;
+    - *deletes*: its deletions of a member of a spelling of the global object no declaration binds,
+      each with that spelling, `None` where the name stands past a `with`;
+    - *holders*: the bindings it stores what may be the global object into;
+    - *bases*: the bindings whose holding the global object decides whether a member access of it
+      names a global;
+    - *held*: the bindings whose holding the global object decides whether a site of it may hand the
+      object on (`SemanticModel._holding_needs`), and *held_always* whether a site does whatever
+      the names holding it are;
+    - *arguments*: its references named `arguments`, each with its index among its identifiers.
+    """
+    reflective: tuple[tuple[int, Node], ...]
+    exports: frozenset[Binding]
+    reenters: bool
+    deletes: tuple[tuple[JsMemberExpression, str | None], ...]
+    holders: frozenset[Binding]
+    bases: frozenset[Binding]
+    held: frozenset[Binding]
+    held_always: bool
+    arguments: tuple[tuple[int, JsIdentifier], ...]
+
+
+@dataclass(eq=False)
+class _KeptParts:
+    """
+    What the units of a semantic model give its references and the facts of the whole program,
+    kept across updates (`SemanticModel._build_def_use`), with the indices that find the units whose
+    part an update makes again: the references of the identifiers, of the member accesses on the
+    global object and of the `arguments` objects (`_ReferenceGroup`); the globals free writes and
+    writes through a spelling of the global object make, with the spellings those go through; the
+    part of every unit (`_UnitLayers`) and what is filed or counted from them; what each name given
+    what may be the global object holds, and the names holding it; and the `arguments` object the
+    code of each function and of the script reads.
+    """
+    identifier_refs: _ReferenceGroup = field(default_factory=_ReferenceGroup)
+    member_refs: _ReferenceGroup = field(default_factory=_ReferenceGroup)
+    arguments_refs: _ReferenceGroup = field(default_factory=_ReferenceGroup)
+    free_writes: _Written = field(default_factory=_Written)
+    created_globals: _Written = field(default_factory=_Written)
+    creation_spellings: _Index[str] = field(default_factory=_Index)
+    parts: dict[Node, _UnitLayers] = field(default_factory=dict)
+    reflecting: set[Node] = field(default_factory=set)
+    eval_filed: dict[Node, tuple[Node, ...]] = field(default_factory=dict)
+    unread_filed: dict[Node, tuple[Node, ...]] = field(default_factory=dict)
+    filed_sites: set[Node] = field(default_factory=set)
+    unread_root: bool = False
+    exported: _Index[Binding] = field(default_factory=_Index)
+    reentering: set[Node] = field(default_factory=set)
+    deleting: set[Node] = field(default_factory=set)
+    deleted: frozenset[str] = frozenset()
+    holder_targets: _Index[Binding] = field(default_factory=_Index)
+    holder_results: dict[Binding, tuple[bool, tuple[Binding, ...]]] = field(default_factory=dict)
+    holders: frozenset[Binding] = frozenset()
+    member_bases: _Index[Binding] = field(default_factory=_Index)
+    member_names: _Index[str] = field(default_factory=_Index)
+    hand_over_held: _Index[Binding] = field(default_factory=_Index)
+    held_always: set[Node] = field(default_factory=set)
+    arguments_units: set[Node] = field(default_factory=set)
+    arguments_users: _Index[Node] = field(default_factory=_Index)
+    receivers: dict[Node, tuple[Binding | None, tuple[Binding | None, ...] | None]] = field(default_factory=dict)
+
+
+@dataclass(eq=False)
+class _UpdateState:
+    """
+    What one update of a semantic model found changed (`SemanticModel._look_up_references`), which
+    the steps of `SemanticModel._build_def_use` read: the units whose pieces were built again or
+    dropped (*gone*) with those pieces, the units built again or new (*built*), the kept units that
+    stand in another order among the others (*reordered*), the units whose record is due, the
+    bindings the update declared again or whose record it changed (*touched*), the names the scope
+    of the script came to bind or stopped binding, the names given what may be the global object
+    whose holding it is judged again, the names that came to hold it or stopped holding it, and
+    whether the names deleted off it are found again.
+    """
+    gone: list[Node] = field(default_factory=list)
+    pieces_gone: list[Piece] = field(default_factory=list)
+    built: list[Node] = field(default_factory=list)
+    reordered: list[Node] = field(default_factory=list)
+    due: set[Node] = field(default_factory=set)
+    touched: set[Binding] = field(default_factory=set)
+    root_names: frozenset[str] = frozenset()
+    holders_due: set[Binding] = field(default_factory=set)
+    holders_flipped: frozenset[Binding] = frozenset()
+    deletes_changed: bool = False
 
 
 class _HandOver(NamedTuple):
@@ -2919,11 +3275,8 @@ class SemanticModel:
     _found: dict[JsIdentifier, Binding | _Unresolved]
     _references_of: dict[Node, tuple[JsIdentifier, ...]]
     _leaving: dict[str, dict[Node, list[JsIdentifier]]]
-    _uses_of: dict[Node, _UnitUses]
-    _users: dict[Binding, set[Node]]
-    _identified: dict[Binding, Uses]
-    _uses_due: set[Node]
-    _uses_touched: set[Binding]
+    _kept: _KeptParts
+    _update: _UpdateState
     _top_order: tuple[Node, ...]
     _growth: Growth
     _recording_def_use: bool
@@ -2943,11 +3296,8 @@ class SemanticModel:
         self._found = {}
         self._references_of = {}
         self._leaving = {}
-        self._uses_of = {}
-        self._users = {}
-        self._identified = {}
-        self._uses_due = set()
-        self._uses_touched = set()
+        self._kept = _KeptParts()
+        self._update = _UpdateState()
         self._top_order = ()
         self._recording_def_use = False
         self._built = False
@@ -3254,39 +3604,6 @@ class SemanticModel:
             name in self._layers.deleted_host_globals
             and self.environment.withholds_on_delete(name)
         )
-
-    def _scan_deleted_host_globals(self) -> frozenset[str]:
-        """
-        The host-conditional global names the program deletes off a global-object alias anywhere
-        (`delete globalThis.Buffer`, `delete window['setTimeout']`), whose presence the pinned host
-        would otherwise assert. The scan is flow-insensitive: a delete on any path, reachable or not,
-        withholds the name program-wide, which over-keeps a read's throw and so stays sound. It keys on
-        the wide `GLOBAL_OBJECT_ALIASES`, not the same-realm subset, because `top` and `frames` name
-        this realm's own global object in an unframed document, so a delete spelled through one there
-        removes the name here too; withholding on a framed document's cross-realm delete only over-keeps
-        a throw, which stays sound. It is the empty set under the default `universal` environment, which
-        withholds nothing and so needs no scan, keeping an unpinned run free of the walk. A delete
-        reached through a variable holding the global object rather than through an alias spelling is not
-        modelled, the limit the rest of the global-object analysis shares.
-        """
-        if self.environment is HostEnvironment.universal:
-            return frozenset()
-        deleted: set[str] = set()
-        for node in (site for piece in self._pieces.values() for site in piece.deletes):
-            target = strip_parens(node.operand)
-            if not isinstance(target, JsMemberExpression):
-                continue
-            base = strip_parens(target.object)
-            if not isinstance(base, JsIdentifier):
-                continue
-            if base.name not in GLOBAL_OBJECT_ALIASES:
-                continue
-            if self.lookup(base.name, self._node_scope.get(base)) is not None:
-                continue
-            name = key_named(target, self.assumed_keys)
-            if name is not None:
-                deleted.add(name)
-        return frozenset(deleted)
 
     def lexical_binding_read(self, node: JsIdentifier) -> Binding | None:
         """
@@ -5513,20 +5830,24 @@ class SemanticModel:
 
     def _build_def_use(self):
         """
-        Record every reference of the program against the binding it reaches. The identifier
-        references come first, the names holding the global object are found from the values those
-        write, and only then is each member access classified: whether `w.g = 2` writes the global
-        `g` depends on whether `w` holds the object, wherever in the program `w` is given it.
+        Record every reference of the program against the binding it reaches, and find the facts
+        that read the whole program, from what each unit gives them: what its identifiers record
+        (`_record_uses`) and what its code gives the rest (`_UnitLayers`), kept from the model
+        before for every unit whose part reads nothing that changed. The identifier references come
+        first, the names holding the global object are found from the values those write, and only
+        then is each member access classified: whether `w.g = 2` writes the global `g` depends on
+        whether `w` holds the object, wherever in the program `w` is given it. Each step publishes
+        what it recorded before the next reads it.
         """
         growth = self._growth
+        self._update.touched = {*growth.bindings_declared(), *growth.absence_changes()}
         self._recording_def_use = True
         self._create_implicit_globals()
         self._record_def_use_references()
         growth.publish()
         holders = self._bindings_holding_the_global_object()
         self._layers = replace(self._layers, global_object_holders=holders)
-        for access in self._member_sites():
-            self._record_global_alias_member_reference(access)
+        self._record_member_references()
         self._recording_def_use = False
         growth.publish()
         self._record_arguments_alias_references()
@@ -5535,6 +5856,8 @@ class SemanticModel:
         growth.publish()
         self._record_copy_reads()
         growth.publish()
+        self._kept.deleted = self._scan_deleted_host_globals()
+        self._update = _UpdateState()
 
     def _record_copy_reads(self):
         """
@@ -5547,119 +5870,271 @@ class SemanticModel:
             if copy.observed:
                 self._record_alias_reference(copy.block, copy.declaration, Role.READ)
 
-    def _mark_export_declaration(self, declaration: JsExportNamedDeclaration | JsExportDefaultDeclaration):
+    def _exported_by(self, declaration: JsExportNamedDeclaration | JsExportDefaultDeclaration) -> Iterator[Binding]:
         """
-        Flag the bindings one `export` ties to the outside as `Binding.exported`. A declaration written
-        under an export (`export var a`, `export function`/`class`, and `export default` of a named
-        function or class) exports the binding it declares; a sourceless list (`export { a }`,
-        `export { a as q }`) exports the binding each specifier's local half names. A list carrying a
-        `from` clause and a re-export name a binding of the module the clause spells, nothing local,
-        and are passed over here.
+        The bindings one `export` ties to the outside, which are `Binding.exported`. A declaration
+        written under an export (`export var a`, `export function`/`class`, and `export default` of
+        a named function or class) exports the binding it declares; a sourceless list
+        (`export { a }`, `export { a as q }`) exports the binding each specifier's local half
+        names. A list carrying a `from` clause and a re-export name a binding of the module the
+        clause spells, nothing local, and are passed over here.
         """
         if isinstance(declaration, JsExportDefaultDeclaration):
-            self._mark_declaration_exported(declaration.declaration)
+            yield from self._declared_under_export(declaration.declaration)
         elif declaration.declaration is not None:
-            self._mark_declaration_exported(declaration.declaration)
+            yield from self._declared_under_export(declaration.declaration)
         elif declaration.source is None:
             for specifier in declaration.specifiers:
                 if isinstance(specifier, JsErrorNode):
                     continue
                 if isinstance(specifier.local, JsIdentifier):
-                    self._mark_binding_exported(self.resolve(specifier.local))
+                    if (binding := self.resolve(specifier.local)) is not None:
+                        yield binding
 
-    def _mark_declaration_exported(self, declaration: Node | None):
+    def _declared_under_export(self, declaration: Node | None) -> Iterator[Binding]:
         """
-        Flag the bindings a declaration written under an export declares. A `var`/`let`/`const`
-        exports every name its declarators bind, descending through destructuring; a function or
-        class declaration exports its own name. An expression under `export default` declares no
-        binding and is read like any other value.
+        The bindings a declaration written under an export declares. A `var`/`let`/`const` exports
+        every name its declarators bind, descending through destructuring; a function or class
+        declaration exports its own name. An expression under `export default` declares no binding
+        and is read like any other value.
         """
         if isinstance(declaration, JsVariableDeclaration):
             for declarator in declaration.declarations:
                 if isinstance(declarator, JsVariableDeclarator):
                     for ident in pattern_identifiers(declarator.id):
-                        self._mark_binding_exported(self.binding_of(ident))
+                        if (binding := self.binding_of(ident)) is not None:
+                            yield binding
         elif isinstance(declaration, (JsFunctionDeclaration, JsClassDeclaration)):
             if isinstance(declaration.id, JsIdentifier):
-                self._mark_binding_exported(self.binding_of(declaration.id))
-
-    @staticmethod
-    def _mark_binding_exported(binding: Binding | None):
-        if binding is not None:
-            binding.exported = True
-
-    def _member_sites(self) -> Iterator[JsMemberExpression]:
-        """
-        Every member access that may name a global, in source order
-        (`refinery.lib.scripts.js.analysis.pieces.member_site`).
-        """
-        return self._in_source_order(lambda piece: piece.members)
-
-    def _in_source_order(
-        self,
-        part: Callable[[Piece], Sequence[_Listed | Region]],
-    ) -> Iterator[_Listed]:
-        """
-        What *part* lists of each piece, in source order: the lists of the top-level statements in
-        their order, the list of a nested unit expanded where its `Region` stands.
-        """
-        pieces = self._pieces
-        stack: list[Iterator[_Listed | Region]] = [
-            iter(part(pieces[statement])) for statement in reversed(self.root.body)
-        ]
-        while stack:
-            item = next(stack[-1], None)
-            if item is None:
-                stack.pop()
-            elif isinstance(item, Node):
-                yield item
-            else:
-                stack.append(iter(part(pieces[item.unit])))
+                if (binding := self.binding_of(declaration.id)) is not None:
+                    yield binding
 
     def _record_def_use_references(self):
         """
-        Record every identifier reference; the member accesses are classified by `_build_def_use`
-        once the names holding the global object are known. One record per reference node: the
-        walk reaches a node once per slot holding it, and the one identifier of `{ a }` or of
-        `export { a };` fills two, so without the dedup a read's multiplicity would follow its
-        spelling rather than the program. The
-        export-marking rider shares the walk: it consults only scope-builder state, so riding along
-        changes nothing the remaining construction walks observe. So does the rider answering
-        `module_may_be_reentered`, which consults nothing but the node, and the one filing the
-        direct `eval` calls and unread spans of every scope owning variables, which
-        `_direct_eval_sites` and `_unread_source_sites` answer from. Those lists are facts of the
-        tree the model is built from like every other: a pass holding the model across its own edits
-        would otherwise read them off the edited tree, where an `eval` it spliced away no longer
-        stands while the writes the splice made are missing from the model.
+        Record what the identifiers of every unit whose record is due record against bindings
+        (`_record_uses`), and what its code gives the facts of the whole program
+        (`_UnitLayers`): the direct `eval` calls and the unread spans filed under every scope
+        owning variables, which `_direct_eval_sites` and `_unread_source_sites` answer from, the
+        bindings an export ties to the outside, and whether another module may run before this one
+        has finished. Besides the units `_look_up_references` found due, the units of which a
+        reference of a free name now reaches an implicit global or no longer does are due. Those
+        facts are facts of the tree the model is built from like every other: a pass holding the
+        model across its own edits would otherwise read them off the edited tree, where an `eval` it
+        spliced away no longer stands while the writes the splice made are missing from the model.
         """
-        eval_sites: dict[Node, list[Node]] = {}
-        unread_sites: dict[Node, list[Node]] = {}
-        reentered = False
-        pending = [self.root_scope]
-        while pending:
-            scope = pending.pop()
-            if scope.is_var_scope:
-                eval_sites[scope.node] = []
-                unread_sites[scope.node] = []
-            pending.extend(scope.children)
-        for piece in self._pieces.values():
-            reentered = reentered or piece.runs_another_module
-            for declaration in piece.exports:
-                self._mark_export_declaration(declaration)
-        if is_unread_source(self.root):
-            self._file_reflective_site(self.root, unread_sites)
-        for site in self._in_source_order(lambda piece: piece.reflective):
-            if is_direct_eval_call(site):
-                self._file_reflective_site(site, eval_sites)
-            else:
-                self._file_reflective_site(site, unread_sites)
+        due = self._update.due
+        names = self._update.root_names = self._growth.names_changed(self.root_scope)
+        for name in names:
+            due.update(self._leaving.get(name, ()))
         self._record_uses()
+        pieces = self._pieces
+        parts = self._kept.parts
+        refile = any(unit in self._kept.reflecting for unit in self._update.reordered)
+        self._update.deletes_changed = not names.isdisjoint(GLOBAL_OBJECT_ALIASES)
+        holders_due = self._update.holders_due = set()
+        for unit in (*self._update.gone, *due):
+            if (before := parts.pop(unit, None)) is None:
+                continue
+            refile = refile or bool(before.reflective)
+            self._update.deletes_changed = self._update.deletes_changed or bool(before.deletes)
+            holders_due.update(before.holders)
+            self._forget_layers(unit)
+        for unit in due:
+            part = parts[unit] = self._layers_in(pieces[unit])
+            refile = refile or bool(part.reflective)
+            self._update.deletes_changed = self._update.deletes_changed or bool(part.deletes)
+            holders_due.update(part.holders)
+            self._record_layers(unit, part)
+        self._file_reflective_sites(refile)
+        for binding in self._kept.exported.units:
+            binding.exported = True
         self._layers = replace(
             self._layers,
-            direct_eval_sites=_filed(eval_sites),
-            unread_source_sites=_filed(unread_sites),
-            module_may_be_reentered=reentered,
+            direct_eval_sites=MappingProxyType(self._kept.eval_filed),
+            unread_source_sites=MappingProxyType(self._kept.unread_filed),
+            module_may_be_reentered=bool(self._kept.reentering),
         )
+
+    def _layers_in(self, piece: Piece) -> _UnitLayers:
+        """
+        What the code of *piece* gives the facts of the whole program (`_UnitLayers`), read off the
+        code of its unit and what the lookups of its references found.
+        """
+        found = self._found
+        node_scope = self._node_scope
+        deletes: list[tuple[JsMemberExpression, str | None]] = []
+        for node in piece.deletes:
+            target = strip_parens(node.operand)
+            if not isinstance(target, JsMemberExpression):
+                continue
+            base = strip_parens(target.object)
+            if not isinstance(base, JsIdentifier) or base.name not in GLOBAL_OBJECT_ALIASES:
+                continue
+            reached = found.get(base)
+            if reached is _Unresolved.FREE:
+                deletes.append((target, base.name))
+            elif reached is _Unresolved.DYNAMIC:
+                deletes.append((target, None))
+        holders: set[Binding] = set()
+        for target in piece.holder_stores:
+            for binding in (self.declarator_store_binding(target), self.resolve(target)):
+                if binding is not None:
+                    holders.add(binding)
+        bases: set[Binding] = set()
+        for member in piece.members:
+            if not isinstance(member, JsMemberExpression) or crosses_dynamic_scope(node_scope.get(member)):
+                continue
+            base = strip_parens(member.object)
+            if isinstance(base, JsIdentifier) and isinstance(reached := found.get(base), Binding):
+                bases.add(reached)
+        held: set[Binding] = set()
+        held_always = False
+        for site in piece.hand_overs:
+            if not isinstance(site, Node):
+                continue
+            needs = self._holding_needs(site)
+            if needs is _Holding.ALWAYS:
+                held_always = True
+            else:
+                held.update(needs)
+        return _UnitLayers(
+            tuple((index, site) for index, site in enumerate(piece.reflective) if isinstance(site, Node)),
+            frozenset(binding for declaration in piece.exports for binding in self._exported_by(declaration)),
+            piece.runs_another_module,
+            tuple(deletes),
+            frozenset(holders),
+            frozenset(bases),
+            frozenset(held),
+            held_always,
+            tuple(
+                (index, node) for index, node in enumerate(piece.identifiers)
+                if isinstance(node, JsIdentifier) and node.name == 'arguments' and self.is_reference(node)
+            ),
+        )
+
+    def _record_layers(self, unit: Node, part: _UnitLayers) -> None:
+        """
+        File what *part*, the part of *unit*, gives the facts of the whole program.
+        """
+        if part.reflective:
+            self._kept.reflecting.add(unit)
+        self._kept.exported.record(unit, part.exports)
+        if part.reenters:
+            self._kept.reentering.add(unit)
+        if part.deletes:
+            self._kept.deleting.add(unit)
+        self._kept.holder_targets.record(unit, part.holders)
+        self._kept.member_bases.record(unit, part.bases)
+        self._kept.hand_over_held.record(unit, part.held)
+        if part.held_always:
+            self._kept.held_always.add(unit)
+        if part.arguments:
+            self._kept.arguments_units.add(unit)
+
+    def _forget_layers(self, unit: Node) -> None:
+        """
+        Forget what the part of *unit* gave the facts of the whole program.
+        """
+        self._kept.reflecting.discard(unit)
+        self._kept.exported.forget(unit)
+        self._kept.reentering.discard(unit)
+        self._kept.deleting.discard(unit)
+        self._kept.holder_targets.forget(unit)
+        self._kept.member_bases.forget(unit)
+        self._kept.hand_over_held.forget(unit)
+        self._kept.held_always.discard(unit)
+        self._kept.arguments_units.discard(unit)
+
+    def _file_reflective_sites(self, refile: bool) -> None:
+        """
+        File the direct `eval` calls and the unread spans of the program under every scope owning
+        variables they stand below (`_direct_eval_sites`, `_unread_source_sites`), in source order:
+        a site under the node of every such scope it stands in, and the script itself first where
+        it is an unread span. Where no unit holding a site changed, moved among the others or was
+        dropped, and no such scope was opened or closed, what was filed stays.
+        """
+        eval_filed = self._kept.eval_filed
+        unread_filed = self._kept.unread_filed
+        closed = {scope.node for piece in self._update.pieces_gone for scope in piece.scopes if scope.is_var_scope}
+        opened: set[Node] = {self.root}
+        pieces = self._pieces
+        for unit in self._update.built:
+            opened.update(scope.node for scope in pieces[unit].scopes if scope.is_var_scope)
+        for node in closed - opened:
+            del eval_filed[node]
+            del unread_filed[node]
+            refile = True
+        for node in opened:
+            if node not in eval_filed:
+                eval_filed[node] = ()
+                unread_filed[node] = ()
+                refile = True
+        unread_root = is_unread_source(self.root)
+        if unread_root != self._kept.unread_root:
+            self._kept.unread_root = unread_root
+            refile = True
+        if not refile:
+            return
+        for node in self._kept.filed_sites:
+            if node in eval_filed:
+                eval_filed[node] = ()
+                unread_filed[node] = ()
+        placement = _Placement(self, lambda piece: piece.reflective)
+        parts = self._kept.parts
+        sites = sorted(
+            (((*placement(unit), index), site) for unit in self._kept.reflecting for index, site in parts[unit].reflective),
+            key=_BY_PLACE,
+        )
+        eval_sites: dict[Node, list[Node]] = {}
+        unread_sites: dict[Node, list[Node]] = {}
+        if unread_root:
+            unread_sites[self.root] = [self.root]
+        for _, site in sites:
+            filed = eval_sites if is_direct_eval_call(site) else unread_sites
+            cursor: Node | None = site
+            while cursor is not None:
+                if cursor in eval_filed:
+                    filed.setdefault(cursor, []).append(site)
+                cursor = cursor.parent
+        for node, found in eval_sites.items():
+            eval_filed[node] = tuple(found)
+        for node, found in unread_sites.items():
+            unread_filed[node] = tuple(found)
+        self._kept.filed_sites = {*eval_sites, *unread_sites}
+
+    def _scan_deleted_host_globals(self) -> frozenset[str]:
+        """
+        The host-conditional global names the program deletes off a global-object alias anywhere
+        (`delete globalThis.Buffer`, `delete window['setTimeout']`), whose presence the pinned host
+        would otherwise assert. The scan is flow-insensitive: a delete on any path, reachable or
+        not, withholds the name program-wide, which over-keeps a read's throw and so stays sound. It
+        keys on the wide `GLOBAL_OBJECT_ALIASES`, not the same-realm subset, because `top` and
+        `frames` name this realm's own global object in an unframed document, so a delete spelled
+        through one there removes the name here too; withholding on a framed document's cross-realm
+        delete only over-keeps a throw, which stays sound. It is the empty set under the default
+        `universal` environment, which withholds nothing and so needs no scan, keeping an unpinned
+        run free of the walk. A delete reached through a variable holding the global object rather
+        than through an alias spelling is not modelled, the limit the rest of the global-object
+        analysis shares.
+
+        The deletions are those the units give (`_UnitLayers`), and the names are found again only
+        where a unit deleting one changed or a spelling of the global object became an implicit
+        global or stopped being one.
+        """
+        if self.environment is HostEnvironment.universal:
+            return frozenset()
+        if not self._update.deletes_changed:
+            return self._kept.deleted
+        root = self.root_scope.bindings
+        deleted: set[str] = set()
+        for unit in self._kept.deleting:
+            for target, spelling in self._kept.parts[unit].deletes:
+                if spelling is not None and spelling in root:
+                    continue
+                name = key_named(target, self.assumed_keys)
+                if name is not None:
+                    deleted.add(name)
+        return frozenset(deleted)
 
     def _reached_outside(self, node: JsIdentifier, binding: Binding) -> Binding | None:
         """
@@ -5670,19 +6145,6 @@ class SemanticModel:
         if binding.scope.parent is None:
             return None
         return self.lookup(node.name, binding.scope.parent, cross_dynamic=True)
-
-    @staticmethod
-    def _file_reflective_site(site: Node, sites_of: dict[Node, list[Node]]):
-        """
-        Add *site* to the list *sites_of* keeps for every scope node enclosing it, which is the list
-        of each scope owning variables that the site can name a variable of.
-        """
-        cursor: Node | None = site
-        while cursor is not None:
-            sites = sites_of.get(cursor)
-            if sites is not None:
-                sites.append(site)
-            cursor = cursor.parent
 
     def _dynamically_reached(self, node: JsIdentifier, scope: Scope | None) -> Binding | None:
         """
@@ -5743,20 +6205,26 @@ class SemanticModel:
         scope declares now and did not before, or the other way round, and all of them where a scope
         its code stands below got another parent or became dynamic or no longer is (`changes`).
 
-        What the identifiers of a unit record against bindings (`_record_uses`) is due again where
-        the unit was built again or new, where one of its references was looked up again, and where
-        a binding it reaches may now be absent where it could not before, or the other way round
-        (*absent*).
+        What a unit gives the references and the facts of the whole program (`_build_def_use`) is
+        due again where the unit was built again or new, where one of its references was looked up
+        again, and where a binding its identifiers reach may now be absent where it could not
+        before, or the other way round (*absent*); what a unit whose piece was built again or
+        dropped gave is forgotten.
         """
         pieces = self._pieces
         due: set[Node] = set()
+        gone: list[Node] = []
         for unit, piece in old.items():
             if pieces.get(unit) is not piece:
                 self._forget_lookups(unit)
-                self._forget_uses(unit)
+                gone.append(unit)
         moved = self._units_below(changes.moved, old)
+        built: list[Node] = []
         for unit, piece in pieces.items():
-            if old.get(unit) is not piece or unit in moved:
+            fresh = old.get(unit) is not piece
+            if fresh:
+                built.append(unit)
+            if fresh or unit in moved:
                 self._forget_lookups(unit)
                 self._look_up_unit(unit, piece)
                 due.add(unit)
@@ -5767,15 +6235,15 @@ class SemanticModel:
                     due.add(unit)
                     for node in nodes:
                         found[node] = self._declared_lookup(node)[0]
+        users = self._kept.identifier_refs.users
         for binding in absent:
-            due.update(self._users.get(binding, ()))
-        self._uses_due = due
-        self._touch_reordered(old)
+            due.update(unit for unit in users.get(binding, ()) if unit in pieces)
+        self._update = _UpdateState(gone, [old[unit] for unit in gone], built, self._reordered(old), due)
 
-    def _touch_reordered(self, old: Mapping[Node, Piece]) -> None:
+    def _reordered(self, old: Mapping[Node, Piece]) -> list[Node]:
         """
-        Note the bindings that kept units use where those units stand in another order among each
-        other than they did, so that their lists are merged again in the order the code now has: the
+        The kept units that stand in another order among each other than they did, with the units
+        nested in them, whose references are merged again in the order the code now has: the
         statements at the top, and the units nested in a piece built again.
         """
         pieces = self._pieces
@@ -5798,13 +6266,13 @@ class SemanticModel:
                 [item.unit for item in before.identifiers if not isinstance(item, Node)],
                 [item.unit for item in piece.identifiers if not isinstance(item, Node)],
             )
+        reordered: list[Node] = []
         while moved:
             unit = moved.pop()
-            uses = self._uses_of.get(unit)
-            if uses is not None:
-                self._uses_touched.update(uses.of)
+            reordered.append(unit)
             if (piece := pieces.get(unit)) is not None:
                 moved.extend(item.unit for item in piece.identifiers if not isinstance(item, Node))
+        return reordered
 
     def _units_below(self, scopes: frozenset[Scope], old: Mapping[Node, Piece]) -> set[Node]:
         """
@@ -5862,22 +6330,6 @@ class SemanticModel:
                 if not filed:
                     del self._leaving[name]
 
-    def _forget_uses(self, unit: Node) -> None:
-        """
-        Forget what the identifiers of *unit* recorded against bindings, and note the bindings it
-        reached, whose lists are merged again (`_record_uses`).
-        """
-        uses = self._uses_of.pop(unit, None)
-        if uses is None:
-            return
-        for binding in (*uses.of, *uses.captured):
-            self._uses_touched.add(binding)
-            users = self._users.get(binding)
-            if users is not None:
-                users.discard(unit)
-                if not users:
-                    del self._users[binding]
-
     def _uses_in(self, piece: Piece) -> _UnitUses:
         """
         What the identifiers of *piece* record against the bindings they reach: a reference is a
@@ -5885,7 +6337,8 @@ class SemanticModel:
         `with` is a dynamic reference of what its name means past the `with`, and one of a binding
         that may be absent is a dynamic reference of what its name means outside the scope of that
         binding too (`Binding.may_be_absent`). A `var` declarator whose store lands in another
-        binding of its name records that store as a plain store in its place would.
+        binding of its name records that store as a plain store in its place would. Each use is
+        placed by the index of its identifier among the identifiers of the piece.
         """
         of: dict[Binding, list[tuple[int, _UseList, ReferenceNode]]] = {}
         captured: set[Binding] = set()
@@ -5928,98 +6381,65 @@ class SemanticModel:
 
     def _record_uses(self) -> None:
         """
-        Record what the identifiers of every unit whose record is due (`_look_up_references`) record
-        against bindings, or of which a reference of a free name now reaches an implicit global or
-        no longer does, merge again the lists of every binding a record that changed names, and
-        give every binding of the build those lists and the captures.
+        Record what the identifiers of every unit whose record is due record against bindings
+        (`_uses_in`), merge again the references of every binding a record that changed names or
+        whose units stand in another order, and give every binding of the build those references
+        and the captures.
         """
-        growth = self._growth
+        group = self._kept.identifier_refs
         pieces = self._pieces
-        due = self._uses_due
-        for name in growth.names_changed(self.root_scope):
-            due.update(self._leaving.get(name, ()))
-        touched = self._uses_touched
-        for unit in due:
-            self._forget_uses(unit)
-            uses = self._uses_of[unit] = self._uses_in(pieces[unit])
-            for binding in (*uses.of, *uses.captured):
-                touched.add(binding)
-                self._users.setdefault(binding, set()).add(unit)
-        order: dict[Node, tuple[int, ...]] = {}
-        regions: dict[Node, dict[int, int]] = {}
-        top = {id(statement): index for index, statement in enumerate(self.root.body)}
-        identified = self._identified
-        for binding in touched:
-            users = self._users.get(binding)
-            if users is None:
-                identified.pop(binding, None)
+        for unit in self._update.gone:
+            group.forget(unit)
+        for unit in self._update.due:
+            group.record(unit, self._uses_in(pieces[unit]))
+        for unit in self._update.reordered:
+            group.touch(unit)
+        self._update.touched.update(group.merge(_Placement(self, lambda piece: piece.identifiers)))
+        self._growth.identify(group.merged)
+        for binding in group.captures:
+            binding.captured = True
+
+    def _free_writes_in(self, piece: Piece) -> Mapping[str, int]:
+        """
+        The names the free writes among the identifiers of *piece* write, each with the index of
+        the first of them: a write of a name that no declaration binds where it stands.
+        """
+        found = self._found
+        free: dict[str, int] = {}
+        for index, node in enumerate(piece.identifiers):
+            if (
+                isinstance(node, JsIdentifier)
+                and node.name not in free
+                and found.get(node) is _Unresolved.FREE
+                and reference_role(node) is not Role.READ
+            ):
+                free[node.name] = index
+        return free
+
+    def _creations_in(self, piece: Piece) -> tuple[Mapping[str, int], frozenset[str]]:
+        """
+        The globals the writes through a spelling of the global object among the member accesses
+        of *piece* create (`_global_an_alias_write_creates`), each with the index of the first
+        access creating it, and the spellings no declaration binds that such writes go through,
+        whose being written by a free write decides whether a write through them creates anything.
+        """
+        found = self._found
+        created: dict[str, int] = {}
+        spellings: set[str] = set()
+        for index, member in enumerate(piece.members):
+            if not isinstance(member, JsMemberExpression) or not is_member_write_target(member):
                 continue
-            identified[binding] = self._merged_uses(binding, users, order, regions, top)
-        growth.identify(identified)
-        for uses in self._uses_of.values():
-            for binding in uses.captured:
-                binding.captured = True
-        self._uses_due = set()
-        self._uses_touched = set()
-
-    def _merged_uses(
-        self,
-        binding: Binding,
-        users: Iterable[Node],
-        order: dict[Node, tuple[int, ...]],
-        regions: dict[Node, dict[int, int]],
-        top: Mapping[int, int],
-    ) -> Uses:
-        """
-        The references the identifiers of the units *users* make of *binding*, in source order: the
-        uses of each unit (`_UnitUses`) placed by where the unit stands (`_unit_order`).
-        """
-        from refinery.lib.scripts.js.analysis.pieces import Uses
-        placed: list[tuple[tuple[int, ...], int, _UseList, ReferenceNode]] = []
-        for unit in users:
-            where = self._unit_order(unit, order, regions, top)
-            for index, kind, node in self._uses_of[unit].of.get(binding, ()):
-                placed.append((where, index, kind, node))
-        placed.sort(key=lambda item: (item[0], item[1]))
-        lists: dict[_UseList, list[ReferenceNode]] = {kind: [] for kind in _UseList}
-        for _, _, kind, node in placed:
-            lists[kind].append(node)
-        return Uses(
-            tuple(lists[_UseList.READS]),
-            tuple(lists[_UseList.WRITES]),
-            tuple(node for node in lists[_UseList.DYNAMIC_REFS] if isinstance(node, JsIdentifier)),
-        )
-
-    def _unit_order(
-        self,
-        unit: Node,
-        order: dict[Node, tuple[int, ...]],
-        regions: dict[Node, dict[int, int]],
-        top: Mapping[int, int],
-    ) -> tuple[int, ...]:
-        """
-        Where *unit* stands in the program, as a tuple of indices that orders as the code does: the
-        index of a statement at the top among the statements of the script, and for a unit nested in
-        another, the place of that one followed by the index of the region of *unit* among the
-        identifiers of its piece (`Piece.identifiers`).
-        """
-        known = order.get(unit)
-        if known is not None:
-            return known
-        if stands_at_the_top(unit):
-            known = (top[id(unit)],)
-        else:
-            holder = covering_unit(MODEL_UNITS, unit)
-            places = regions.get(holder)
-            if places is None:
-                places = regions[holder] = {
-                    id(item.unit): index
-                    for index, item in enumerate(self._pieces[holder].identifiers)
-                    if not isinstance(item, Node)
-                }
-            known = (*self._unit_order(holder, order, regions, top), places[id(unit)])
-        order[unit] = known
-        return known
+            base = strip_parens(member.object)
+            if (
+                isinstance(base, JsIdentifier)
+                and base.name in GLOBAL_OBJECT_ALIASES
+                and found.get(base) is _Unresolved.FREE
+            ):
+                spellings.add(base.name)
+            name = self._global_an_alias_write_creates(member)
+            if name is not None and name not in created:
+                created[name] = index
+        return created, frozenset(spellings)
 
     def _create_implicit_globals(self):
         """
@@ -6039,14 +6459,32 @@ class SemanticModel:
         the globals plain writes create alone, so whether a spelling is bound to something else does
         not depend on which write comes first, and a global one of them creates under a spelling
         (`globalThis.window = 1`) does not change what a write through that spelling writes.
+
+        What each unit writes is kept (`_Written`): the free writes of a unit are found again where
+        its record is due, and its writes through an alias also where a spelling they go through
+        became the name of a free write or stopped being one. The globals are declared in the order
+        of their first write, the names of free writes first.
         """
+        pieces = self._pieces
+        free = self._kept.free_writes
+        for unit in self._update.gone:
+            free.forget(unit)
+        for unit in self._update.due:
+            free.record(unit, self._free_writes_in(pieces[unit]))
         root = self.root_scope
-        for node in self._in_source_order(lambda piece: piece.identifiers):
-            if self._found.get(node) is not _Unresolved.FREE or reference_role(node) is Role.READ:
-                continue
-            self._growth.binding(root, node.name, BindingKind.IMPLICIT_GLOBAL)
-        created = [name for member in self._member_sites() if (name := self._global_an_alias_write_creates(member))]
-        for name in created:
+        for name in free.in_order(_Placement(self, lambda piece: piece.identifiers)):
+            self._growth.binding(root, name, BindingKind.IMPLICIT_GLOBAL)
+        created = self._kept.created_globals
+        spellings = self._kept.creation_spellings
+        for unit in self._update.gone:
+            created.forget(unit)
+            spellings.forget(unit)
+        for unit in {*self._update.due, *spellings.naming(free.flipped())}:
+            written, through = self._creations_in(pieces[unit])
+            created.record(unit, written)
+            spellings.record(unit, through)
+        created.flipped()
+        for name in created.in_order(_Placement(self, lambda piece: piece.members)):
             self._growth.binding(root, name, BindingKind.IMPLICIT_GLOBAL)
 
     def global_alias_member_name(self, member: JsMemberExpression) -> str | None:
@@ -6199,40 +6637,74 @@ class SemanticModel:
     def _bindings_holding_the_global_object(self) -> frozenset[Binding]:
         """
         Every binding the text gives the global object, directly or through any number of other
-        names, read once per build from `binding_values` for each declared name that a value which
-        may be the object is stored into (`refinery.lib.scripts.js.analysis.pieces.holder_store`);
-        no other value is the object or a name passing it on. A value is the object when it is
-        spelled as one, and `A || B` is it whenever `A` is: every spelling of the object is truthy,
-        so the guard a program writes to survive a host lacking the name it prefers evaluates to the
-        object wherever that name exists. A value that is a name passes on whatever that name holds.
+        names, read from `binding_values` for each declared name that a value which may be the
+        object is stored into (`refinery.lib.scripts.js.analysis.pieces.holder_store`); no other
+        value is the object or a name passing it on. A value is the object when it is spelled as
+        one, and `A || B` is it whenever `A` is: every spelling of the object is truthy, so the
+        guard a program writes to survive a host lacking the name it prefers evaluates to the object
+        wherever that name exists. A value that is a name passes on whatever that name holds.
+
+        What each such name is given is kept across updates (`_holding_of`) and read again only for
+        the names a unit recorded again stores into, those whose record the update changed, and
+        every one where a spelling of the global object became an implicit global or stopped being
+        one; the names holding the object are found again from those where one changed. The names
+        that came to hold the object or stopped holding it are `_holders_flipped`.
         """
-        holders: set[Binding] = set()
+        candidates = self._kept.holder_targets.units
+        results = self._kept.holder_results
+        judge = self._update.holders_due
+        judge.update(binding for binding in self._update.touched if binding in candidates)
+        if not self._update.root_names.isdisjoint(GLOBAL_OBJECT_ALIASES):
+            judge.update(candidates)
+            judge.update(results)
+        changed = False
+        for binding in judge:
+            result = self._holding_of(binding) if binding in candidates and binding.declarations else None
+            if result == results.get(binding):
+                continue
+            changed = True
+            if result is None:
+                del results[binding]
+            else:
+                results[binding] = result
+        before = self._kept.holders
+        if not changed:
+            self._update.holders_flipped = frozenset()
+            return self._kept.holders
+        holders = {binding for binding, (direct, _) in results.items() if direct}
         copies: dict[Binding, list[Binding]] = {}
-        candidates: dict[Binding, None] = {}
-        for piece in self._pieces.values():
-            for target in piece.holder_stores:
-                for binding in (self.declarator_store_binding(target), self.resolve(target)):
-                    if binding is not None and binding.declarations:
-                        candidates[binding] = None
-        for binding in candidates:
-            values, _ = self.binding_values(binding, ignore_dynamic_rebinds=True)
-            for value in values:
-                value = strip_parens(value)
-                while isinstance(value, JsLogicalExpression) and value.operator == '||':
-                    value = strip_parens(value.left)
-                if self._base_is_the_global_object(value):
-                    holders.add(binding)
-                elif isinstance(value, JsIdentifier):
-                    source = self.resolve(value)
-                    if source is not None:
-                        copies.setdefault(source, []).append(binding)
+        for binding, (_, sources) in results.items():
+            for source in sources:
+                copies.setdefault(source, []).append(binding)
         pending = list(holders)
         while pending:
             for binding in copies.get(pending.pop(), ()):
                 if binding not in holders:
                     holders.add(binding)
                     pending.append(binding)
-        return frozenset(holders)
+        found = self._kept.holders = frozenset(holders)
+        self._update.holders_flipped = found ^ before
+        return found
+
+    def _holding_of(self, binding: Binding) -> tuple[bool, tuple[Binding, ...]]:
+        """
+        Whether a value the text stores under *binding* is the global object, and the declared
+        names whose values its values pass on (`_bindings_holding_the_global_object`).
+        """
+        values, _ = self.binding_values(binding, ignore_dynamic_rebinds=True)
+        direct = False
+        sources: list[Binding] = []
+        for value in values:
+            value = strip_parens(value)
+            while isinstance(value, JsLogicalExpression) and value.operator == '||':
+                value = strip_parens(value.left)
+            if self._base_is_the_global_object(value):
+                direct = True
+            elif isinstance(value, JsIdentifier):
+                source = self.resolve(value)
+                if source is not None and source.kind is not BindingKind.IMPLICIT_GLOBAL:
+                    sources.append(source)
+        return direct, tuple(sources)
 
     def _global_an_alias_write_creates(self, member: JsMemberExpression) -> str | None:
         """
@@ -6253,43 +6725,85 @@ class SemanticModel:
             return None
         return self.global_alias_member_name(member)
 
-    def _global_alias_member_binding(self, member: JsMemberExpression) -> Binding | None:
+    def _record_member_references(self) -> None:
         """
-        The existing global binding a member access on a global-object alias references, or `None`.
-        Unlike `_global_an_alias_write_creates` this never creates a binding: a read of an
-        otherwise-undeclared global has none to attribute and leaves the name free.
+        Record the references performed through member accesses on the global object against the
+        bindings of the globals they name (`_member_uses_in`), kept per unit: the accesses of a unit
+        are judged again where its record is due, where the binding the base of one of them reaches
+        came to hold the global object or stopped holding it (`_holders_flipped`), and where the
+        scope of the script came to bind a name one of them names or stopped binding it.
+        """
+        group = self._kept.member_refs
+        named = self._kept.member_names
+        pieces = self._pieces
+        for unit in self._update.gone:
+            group.forget(unit)
+            named.forget(unit)
+        due = {
+            *self._update.due,
+            *self._kept.member_bases.naming(self._update.holders_flipped),
+            *named.naming(self._update.root_names),
+        }
+        for unit in due:
+            uses, names = self._member_uses_in(pieces[unit])
+            group.record(unit, uses)
+            named.record(unit, names)
+        for unit in self._update.reordered:
+            group.touch(unit)
+        self._update.touched.update(group.merge(_Placement(self, lambda piece: piece.members)))
+        growth = self._growth
+        for binding, uses in group.merged.items():
+            grown = growth.of(binding)
+            grown.reads.extend(uses.reads)
+            grown.writes.extend(uses.writes)
+            binding.referenced_through_an_alias = True
+        for binding in group.captures:
+            binding.captured = True
 
-        Read through `may_name_a_global`, so a receiver a call may supply the global object for is
-        recorded too. Nothing is created from that answer, so the widest it can be wrong is to keep
-        a declaration a reader never reaches.
+    def _member_uses_in(self, piece: Piece) -> tuple[_UnitUses, frozenset[str]]:
         """
-        name = self.may_name_a_global(member)
-        if name is None:
-            return None
-        return self.root_scope.bindings.get(name)
-
-    def _record_global_alias_member_reference(self, member: JsMemberExpression):
+        What the member accesses of *piece* that may name a global (`may_name_a_global`) record
+        against the binding of that global, and the names of the globals they name. Such an access
+        is recorded exactly as an ordinary identifier reference is: `reference_role` decides whether
+        it reads, writes, or both. The binding must already exist: `_global_an_alias_write_creates`
+        established one for an alias write, while a read of an undeclared global stays free. The
+        member node stands in for the referencing identifier the global has none of (see
+        `Binding`), and its write is a definite one (`_record_alias_reference`). Without the read
+        half a `globalThis.g` read would leave the binding looking unreferenced, so a remover could
+        drop a live global whose only use is through the alias. Read through `may_name_a_global`, a
+        receiver a call may supply the global object for is recorded too: nothing is created from
+        that answer, so the widest it can be wrong is to keep a declaration a reader never reaches.
         """
-        Record a reference performed through a member access on a global-object alias (`globalThis.g`,
-        `globalThis.g = ...`, `globalThis.g += 1`) against the global's binding, exactly as an ordinary
-        identifier reference is recorded: `reference_role` decides whether the access reads, writes, or
-        both. The binding must already exist — `_global_an_alias_write_creates` established one
-        for an alias write, while a read of an undeclared global stays free. The member node stands in
-        for the referencing identifier the global has none of (see `Binding`). Without the read half a
-        `globalThis.g` read would leave the binding looking unreferenced, so a remover could drop a live
-        global whose only use is through the alias.
-        """
-        binding = self._global_alias_member_binding(member)
-        if binding is None:
-            return
-        self._record_alias_reference(binding, member, reference_role(member), definite_write=True)
+        root = self.root_scope.bindings
+        of: dict[Binding, list[tuple[int, _UseList, ReferenceNode]]] = {}
+        captured: set[Binding] = set()
+        names: set[str] = set()
+        for index, member in enumerate(piece.members):
+            if not isinstance(member, JsMemberExpression):
+                continue
+            name = self.may_name_a_global(member)
+            if name is None:
+                continue
+            names.add(name)
+            binding = root.get(name)
+            if binding is None:
+                continue
+            role = reference_role(member)
+            uses = of.setdefault(binding, [])
+            if role is not Role.WRITE:
+                uses.append((index, _UseList.READS, member))
+            if role is not Role.READ:
+                uses.append((index, _UseList.WRITES, member))
+            if binding.captured_from(self._node_scope.get(member)):
+                captured.add(binding)
+        return _UnitUses({binding: tuple(uses) for binding, uses in of.items()}, frozenset(captured)), frozenset(names)
 
     def _record_arguments_alias_references(self):
         """
         Record, against each parameter binding, the references made through an `arguments` object whose
         elements alias the parameters, exactly as a reference through a global-object alias is recorded
-        by `_record_global_alias_member_reference`. The two are the same situation: a binding reached
-        through an object rather than by its own name, which the identifier walk therefore does not see.
+        by `_record_member_references`. The two are the same situation: a binding reached through an
+        object rather than by its own name, which the identifier walk therefore does not see.
         Without this a body that only ever reads `arguments[0]` leaves its first parameter looking
         unreferenced, and a remover drops the write whose value that read answers with.
 
@@ -6340,70 +6854,128 @@ class SemanticModel:
         The function a CommonJS host wraps around the file has an `arguments` of its own too, whose
         elements alias the wrapper's parameters in their order
         (`refinery.lib.scripts.js.analysis.environment.COMMONJS_WRAPPER_PARAMETERS`), and its
-        references are recorded the same way (`_record_wrapper_arguments`).
-        """
-        for fn in self._pieces:
-            if not isinstance(fn, (JsFunctionExpression, JsFunctionDeclaration)):
-                continue
-            if not self._receiver_names_arguments((fn,)):
-                continue
-            if not has_mapped_arguments(fn, strict=False) or strict_mode_at(fn):
-                continue
-            own = self.lookup('arguments', self.function_scope(fn))
-            if own is None or own.kind not in (BindingKind.ARGUMENTS, BindingKind.FUNC_NAME):
-                continue
-            if _displaces_arguments(own, fn):
-                continue
-            params = _last_positions([
-                self.binding_of(param) if isinstance(param, JsIdentifier) else None
-                for param in fn.params
-            ])
-            self._record_mapped_arguments(fn, own, params)
-        self._record_wrapper_arguments()
-
-    def _receiver_names_arguments(self, units: Iterable[Node]) -> bool:
-        """
-        Whether the code of *units*, or of an arrow function nested in it through any number of
-        arrows, spells the name `arguments`. The code sharing the `arguments` of a function
-        (`walk_receiver_scope`) lies there, so an `arguments` a function reads is spelled there: a
-        function whose code spells none has no reference to record.
-        """
-        pending = [self._pieces[unit] for unit in units]
-        while pending:
-            piece = pending.pop()
-            if piece.names_arguments:
-                return True
-            pending.extend(self._pieces[arrow] for arrow in piece.arrows)
-        return False
-
-    def _record_wrapper_arguments(self):
-        """
-        Record the references the `arguments` of the function a CommonJS host wraps around the file
-        makes to that function's parameters, where the file may be CommonJS and its text leaves the
+        references are recorded the same way, where the file may be CommonJS and its text leaves the
         top sloppy.
-        """
-        if not self.file_kind.may_be_commonjs or strict_mode_at(self.root):
-            return
-        own = self.root_scope.bindings.get('arguments')
-        if own is None or not own.supplied_by_host:
-            return
-        if not self._receiver_names_arguments(self.root.body):
-            return
-        if not references_own_arguments(self.root) or _displaces_arguments(own, self.root):
-            return
-        params = [self.root_scope.bindings.get(name) for name in COMMONJS_WRAPPER_PARAMETERS]
-        self._record_mapped_arguments(self.root, own, params)
 
-    def _record_mapped_arguments(self, fn: Node, own: Binding, params: list[Binding | None]):
+        The references are recorded per unit (`_arguments_uses_in`) and kept: the object a code
+        reads and the parameters it aliases (`_arguments_of`) are found again for a function whose
+        record is due or whose `arguments` the update recorded something else for, and for the
+        script, and the references of a unit again where its record is due or what its code reads
+        changed.
         """
-        Record, against each of *params* by its position, the references the `arguments` object
-        *own* of *fn* makes to it (`_record_arguments_alias_references`).
+        group = self._kept.arguments_refs
+        users = self._kept.arguments_users
+        receivers = self._kept.receivers
+        for unit in self._update.gone:
+            group.forget(unit)
+            users.forget(unit)
+        due = self._update.due
+        touched = self._update.touched
+        redo = set(due)
+        for receiver, aliased in list(receivers.items()):
+            if receiver not in users.units:
+                del receivers[receiver]
+                continue
+            if receiver is self.root or receiver in due or aliased[0] in touched:
+                now = receivers[receiver] = self._arguments_of(receiver)
+                if now != aliased:
+                    redo.update(users.units[receiver])
+        for unit in redo:
+            receiver = self._receiver_of_code(unit) if unit in self._kept.arguments_units else None
+            if receiver is None:
+                group.forget(unit)
+                users.forget(unit)
+                continue
+            users.record(unit, (receiver,))
+            if (aliased := receivers.get(receiver)) is None:
+                aliased = receivers[receiver] = self._arguments_of(receiver)
+            own, params = aliased
+            if own is None or params is None:
+                group.forget(unit)
+            else:
+                group.record(unit, self._arguments_uses_in(self._kept.parts[unit], own, params))
+        for unit in self._update.reordered:
+            group.touch(unit)
+        group.merge(_Placement(self, lambda piece: piece.identifiers))
+        growth = self._growth
+        for binding, uses in group.merged.items():
+            grown = growth.of(binding)
+            grown.reads.extend(uses.reads)
+            grown.indefinite_writes.extend(uses.indefinite_writes)
+            binding.referenced_through_an_alias = True
+        for binding in group.captures:
+            binding.captured = True
+
+    def _receiver_of_code(self, unit: Node) -> Node | None:
         """
-        for node in walk_receiver_scope(fn):
-            if not isinstance(node, JsIdentifier) or node.name != 'arguments':
-                continue
-            if not self.is_reference(node):
-                continue
+        The code whose `arguments` the code of *unit* reads (`walk_receiver_scope`): the unit itself
+        where it is a function that is not an arrow, what the code around an arrow reads, the
+        script for a statement at the top, and none for a static block or the initializer of a
+        field, neither of which has an `arguments` object.
+        """
+        while isinstance(unit, JsArrowFunctionExpression):
+            unit = covering_unit(MODEL_UNITS, unit)
+        if isinstance(unit, (JsFunctionExpression, JsFunctionDeclaration)):
+            return unit
+        if unit is self.root or stands_at_the_top(unit):
+            return self.root
+        return None
+
+    def _arguments_of(self, receiver: Node) -> tuple[Binding | None, tuple[Binding | None, ...] | None]:
+        """
+        The binding the name `arguments` has in the code of *receiver*, a function or the script,
+        where one decides whether that code reads an `arguments` object whose elements alias its
+        parameters, and those parameters in their order where it does, `None` where it does not
+        (`_record_arguments_alias_references`).
+        """
+        if isinstance(receiver, JsScript):
+            if not self.file_kind.may_be_commonjs or strict_mode_at(receiver):
+                return None, None
+            own = self.root_scope.bindings.get('arguments')
+            if own is None or not own.supplied_by_host or _displaces_arguments(own, receiver):
+                return own, None
+            return own, tuple(self.root_scope.bindings.get(name) for name in COMMONJS_WRAPPER_PARAMETERS)
+        if not isinstance(receiver, (JsFunctionExpression, JsFunctionDeclaration)):
+            return None, None
+        if not has_mapped_arguments(receiver, strict=False) or strict_mode_at(receiver):
+            return None, None
+        own = self.lookup('arguments', self.function_scope(receiver))
+        if own is None or own.kind not in (BindingKind.ARGUMENTS, BindingKind.FUNC_NAME):
+            return own, None
+        if _displaces_arguments(own, receiver):
+            return own, None
+        params = _last_positions([
+            self.binding_of(param) if isinstance(param, JsIdentifier) else None
+            for param in receiver.params
+        ])
+        return own, tuple(params)
+
+    def _arguments_uses_in(
+        self,
+        part: _UnitLayers,
+        own: Binding,
+        params: Sequence[Binding | None],
+    ) -> _UnitUses:
+        """
+        What the references named `arguments` of one unit (`_UnitLayers.arguments`) record against
+        *params* through the object *own* whose elements alias them, by position
+        (`_record_arguments_alias_references`).
+        """
+        of: dict[Binding, list[tuple[int, _UseList, ReferenceNode]]] = {}
+        captured: set[Binding] = set()
+
+        def record(binding: Binding | None, index: int, node: ReferenceNode, role: Role) -> None:
+            if binding is None:
+                return
+            uses = of.setdefault(binding, [])
+            if role is not Role.WRITE:
+                uses.append((index, _UseList.READS, node))
+            if role is not Role.READ:
+                uses.append((index, _UseList.INDEFINITE_WRITES, node))
+            if binding.captured_from(self._node_scope.get(node)):
+                captured.add(binding)
+
+        for index, node in part.arguments:
             denotes = self.resolve(node)
             if denotes is not None and denotes is not own:
                 continue
@@ -6412,8 +6984,8 @@ class SemanticModel:
                 named = _aliased_parameter_positions(access, len(params))
                 if named is not None:
                     role = reference_role(access)
-                    for index in named:
-                        self._record_alias_reference(params[index], access, role)
+                    for position in named:
+                        record(params[position], index, access, role)
                     continue
             if access is None:
                 governor = enclosing_operator(node)
@@ -6421,14 +6993,15 @@ class SemanticModel:
                     continue
                 if _reads_every_element_alone(governor, node):
                     for binding in params:
-                        self._record_alias_reference(binding, node, Role.READ)
+                        record(binding, index, node, Role.READ)
                     continue
             site: JsIdentifier | JsMemberExpression = node if access is None else access
             may_write = access is None or reference_role(access) is not Role.READ
             for binding in params:
-                self._record_alias_reference(binding, node, Role.READ)
+                record(binding, index, node, Role.READ)
                 if may_write:
-                    self._record_alias_reference(binding, site, Role.WRITE)
+                    record(binding, index, site, Role.WRITE)
+        return _UnitUses({binding: tuple(uses) for binding, uses in of.items()}, frozenset(captured))
 
     def _record_global_object_alias_references(self):
         """
@@ -6482,12 +7055,11 @@ class SemanticModel:
         the precise judgment `global_object_argument_is_observed` gives a direct one, which reads
         the argument itself and not what it may evaluate to; the safe answer is the observed one.
         """
-        bindings = list(self.root_scope.bindings.values())
         observed: list[ReferenceNode] = []
         listings: list[tuple[JsIdentifier | JsThisExpression, JsIdentifier, str]] = []
         seen: list[JsIdentifier | JsThisExpression] = []
         spelled: list[tuple[Binding, JsIdentifier | JsThisExpression]] = []
-        for node in self._in_source_order(lambda piece: piece.hand_overs):
+        for node in self._gated_hand_overs():
             judgment = self._hand_over_at(node)
             if judgment.observed is not None:
                 observed.append(judgment.observed)
@@ -6506,11 +7078,84 @@ class SemanticModel:
             # otherwise invisible to every consumer of `has_opaque_global_write`. The walk runs
             # even where no binding exists to record against, because the fact is not a binding's.
             self._layers = replace(self._layers, observed_hand_over=True)
-        for node in observed:
-            for binding in bindings:
-                binding.reachable_through_a_handed_object = True
-                self._record_alias_reference(binding, node, Role.READWRITE)
+        if observed:
+            bindings = list(self.root_scope.bindings.values())
+            for node in observed:
+                for binding in bindings:
+                    binding.reachable_through_a_handed_object = True
+                    self._record_alias_reference(binding, node, Role.READWRITE)
         self._record_names_seen(trusted, seen, spelled)
+
+    def _gated_hand_overs(self) -> list[Node]:
+        """
+        The sites of the hand-overs of the global object (`hand_over_site`) that may hold the object
+        (`_holding_needs`), in source order: those of the units with a site that holds it whatever
+        the names holding it are, and those of the units with a site that holds it where a name now
+        holding the object does. No other site gives `_hand_over_at` anything to judge.
+        """
+        holders = self._layers.global_object_holders
+        units = {*self._kept.held_always, *self._kept.hand_over_held.naming(holders)}
+        placement = _Placement(self, lambda piece: piece.hand_overs)
+        sites: list[tuple[tuple[int, ...], Node]] = []
+        for unit in units:
+            for index, site in enumerate(self._pieces[unit].hand_overs):
+                if not isinstance(site, Node):
+                    continue
+                needs = self._holding_needs(site)
+                if needs is _Holding.ALWAYS or not needs.isdisjoint(holders):
+                    sites.append(((*placement(unit), index), site))
+        sites.sort(key=_BY_PLACE)
+        return [site for _, site in sites]
+
+    def _holding_needs(self, site: Node) -> _Holding | frozenset[Binding]:
+        """
+        What decides whether *site*, a site of a hand-over of the global object
+        (`hand_over_site`), holds the object for `_hand_over_at` to judge, as far as the code of its
+        unit tells: `_Holding.ALWAYS` where it does whatever the names holding the object are, or
+        the bindings of which one holding the object makes it hold it, none where it never does. A name
+        or a `this` handed to a call is the one to hold it; for a `for-in` or an `in` test, any of
+        the values its object may evaluate to (`_global_object_subject`).
+        """
+        from refinery.lib.scripts.js.analysis.intrinsics import _is_member_object, denoting_leaves
+        if isinstance(site, (JsIdentifier, JsThisExpression)):
+            if call_whose_argument_may_be(site) is None:
+                return frozenset()
+            leaves: list[Node] = [site]
+        elif isinstance(site, JsForInStatement) or isinstance(site, JsBinaryExpression) and site.operator == 'in':
+            leaves = [
+                leaf for leaf in denoting_leaves(site.right)
+                if isinstance(leaf, (JsIdentifier, JsThisExpression)) and not _is_member_object(leaf)
+            ]
+        else:
+            return frozenset()
+        needs: set[Binding] = set()
+        for leaf in leaves:
+            need = self._holding_need(leaf)
+            if need is _Holding.ALWAYS:
+                return need
+            if need is not None:
+                needs.add(need)
+        return frozenset(needs)
+
+    def _holding_need(self, node: Node) -> _Holding | Binding | None:
+        """
+        What decides whether *node*, a name or a `this`, holds the global object
+        (`_holds_the_global_object`), as far as the code of its unit tells: it does whatever the
+        names holding the object are (`_Holding.ALWAYS`), it does where the binding it reaches holds
+        the object, or it never does (`None`). A spelling of the object no declaration binds holds
+        it, also where the file only stores into the name (`_spelled_and_only_stored`), and so does
+        the `this` of a script.
+        """
+        if isinstance(node, JsThisExpression):
+            return _Holding.ALWAYS if is_the_this_of_a_script(node) else None
+        if not isinstance(node, JsIdentifier):
+            return None
+        reached = self._found.get(node)
+        if isinstance(reached, Binding):
+            return reached
+        if node.name in GLOBAL_OBJECT_ALIASES:
+            return _Holding.ALWAYS
+        return None
 
     def _hand_over_at(self, node: Node) -> _HandOver:
         """
@@ -6668,15 +7313,16 @@ class SemanticModel:
         member access that `has_reflection_surface` already answers for. A top-level `let`,
         `const` or `class` of a script is no property of the object, and none of them sees it.
         """
-        carried = [
-            binding for binding in self.root_scope.bindings.values()
-            if self.reaches_global_object(binding)
-        ]
-        for node, _, key in listings:
-            if key in _STRING_KEY_LISTINGS:
+        if seen or any(key in _STRING_KEY_LISTINGS for _, _, key in listings):
+            carried = [
+                binding for binding in self.root_scope.bindings.values()
+                if self.reaches_global_object(binding)
+            ]
+            for node, _, key in listings:
+                if key in _STRING_KEY_LISTINGS:
+                    self._record_every_name_seen(carried, node)
+            for node in seen:
                 self._record_every_name_seen(carried, node)
-        for node in seen:
-            self._record_every_name_seen(carried, node)
         for binding, node in spelled:
             self._record_alias_reference(binding, node, Role.READ)
 

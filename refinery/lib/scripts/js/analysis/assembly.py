@@ -103,8 +103,7 @@ class ModelAssembler:
         growth.publish()
         model._growth = growth
         model._build_def_use()
-        deleted = model._scan_deleted_host_globals()
-        model._layers = replace(model._layers, deleted_host_globals=deleted)
+        model._layers = replace(model._layers, deleted_host_globals=model._kept.deleted)
         del model._growth
         model._drop_stored_answers()
         model._built = True
@@ -224,11 +223,8 @@ _NOT_DUMPED = frozenset({
     'root_scope',
     'change',
     '_leaving',
-    '_uses_of',
-    '_users',
-    '_identified',
-    '_uses_due',
-    '_uses_touched',
+    '_kept',
+    '_update',
     '_growth',
 })
 

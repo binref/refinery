@@ -192,6 +192,16 @@ class TestAKeptModelFollowsAnEdit(TestBase):
         _remove_from_parent(ast.body[0])
         self.assertTrue(_bound(cache.model, 'module').may_be_absent)
 
+    def test_a_var_of_a_wrapper_parameter_put_in_place_of_the_function_reading_it_settles_the_name(self):
+        ast = _parse('''
+            function f() { return module.exports; }
+            f();
+        ''')
+        cache = ModelCache(ast, DeobfuscationOptions(execution=ExecutionModel.module))
+        cache.model
+        set_child_list(ast, 'body', [_statement('var module = {};'), ast.body[1]])
+        self.assertFalse(_bound(cache.model, 'module').may_be_absent)
+
     def test_a_directive_added_to_a_function_stops_the_copy_of_a_block_function_in_it(self):
         model = _updated(
             'function f() { { function g() {} } return g; }',

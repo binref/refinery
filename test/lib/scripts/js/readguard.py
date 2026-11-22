@@ -3,7 +3,8 @@ The check the test suite makes of the units of the JavaScript analyses: while a 
 a read of a list of a binding, or of a node outside the unit, raises where it is made, unless it
 happens inside a read path (`refinery.lib.scripts.js.analysis.reads.read_path`), while `checking`
 holds. The units checked are the runs an effect model scans, the units whose writes the write scan reads, and the units the
-semantic model judges a hand-over of the global object in.
+semantic model judges a hand-over of the global object in, reads the parts of the facts of the whole program off, and
+records the references through member accesses on the global object of.
 """
 from __future__ import annotations
 
@@ -238,6 +239,23 @@ def install() -> typing.Callable[[], None]:
             return hand_over_at(self, node)
 
     SemanticModel._hand_over_at = hand_over_at_guarded
+    layers_in = SemanticModel._layers_in
+    member_uses_in = SemanticModel._member_uses_in
+
+    def layers_in_guarded(self, piece):
+        if not checking[0]:
+            return layers_in(self, piece)
+        with _computing(_unit_of(self, piece.unit)):
+            return layers_in(self, piece)
+
+    def member_uses_in_guarded(self, piece):
+        if not checking[0]:
+            return member_uses_in(self, piece)
+        with _computing(_unit_of(self, piece.unit)):
+            return member_uses_in(self, piece)
+
+    SemanticModel._layers_in = layers_in_guarded
+    SemanticModel._member_uses_in = member_uses_in_guarded
 
     def restore() -> None:
         _INSTALLED[0] = False
@@ -245,4 +263,6 @@ def install() -> typing.Callable[[], None]:
         EffectModel._scan = scan
         intrinsics._written_part = written_part
         SemanticModel._hand_over_at = hand_over_at
+        SemanticModel._layers_in = layers_in
+        SemanticModel._member_uses_in = member_uses_in
     return restore

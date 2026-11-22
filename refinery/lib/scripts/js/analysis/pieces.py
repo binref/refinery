@@ -113,12 +113,14 @@ class GrowingBinding:
 
 class Uses(NamedTuple):
     """
-    The references of a binding its identifiers make, in source order: the reads, the writes and
-    the dynamic references past a `with` or of a binding that may be absent.
+    The references one group of the references of a binding makes, in source order: the reads, the
+    writes, the dynamic references past a `with` or of a binding that may be absent, and the writes
+    that name no value.
     """
     reads: tuple[ReferenceNode, ...] = ()
     writes: tuple[ReferenceNode, ...] = ()
     dynamic_refs: tuple[JsIdentifier, ...] = ()
+    indefinite_writes: tuple[ReferenceNode, ...] = ()
 
 
 _NO_USES = Uses()
@@ -192,6 +194,7 @@ class Growth:
         self._new_scopes: list[Scope] = []
         self._absent_before: dict[Binding, bool] = {}
         self._made: list[Binding] = []
+        self._declared_again: list[Binding] = []
         self.copies: list[AnnexBCopy] = []
 
     def scope(self, kind: ScopeKind, node: Node, parent: Scope | None) -> Scope:
@@ -245,6 +248,7 @@ class Growth:
             else:
                 self._absent_before[binding] = binding.may_be_absent
                 _reset(binding, name=name, kind=kind, scope=scope)
+            self._declared_again.append(binding)
             declared[name] = binding
             self._bindings[binding] = GrowingBinding()
         return binding
@@ -290,6 +294,13 @@ class Growth:
         The bindings taken over whose `Binding.may_be_absent` the build has changed so far.
         """
         return frozenset(binding for binding, before in self._absent_before.items() if binding.may_be_absent != before)
+
+    def bindings_declared(self) -> tuple[Binding, ...]:
+        """
+        The bindings the build declared, made or taken over and set anew, which leaves out the
+        bindings of the scopes it kept (`keep`).
+        """
+        return tuple(self._declared_again)
 
     def bindings_published(self) -> frozenset[Binding]:
         """
