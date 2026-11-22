@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import inspect
 
-from test import opportunity
+from unittest import mock
+
+from test import TestBase, lines_executed, opportunity, todo
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 
+from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.deobfuscation.cff import JsControlFlowUnflattening
 from refinery.lib.scripts.js.deobfuscation.cff.sequential import _strip_trailing_flow
 from refinery.lib.scripts.js.model import (
@@ -13,6 +16,8 @@ from refinery.lib.scripts.js.model import (
     JsExpressionStatement,
     JsIdentifier,
 )
+from refinery.lib.scripts.js.parser import JsParser
+from refinery.lib.scripts.modelcache import ModelCacheBase
 
 
 class TestControlFlowUnflattening(TestJsDeobfuscator):
@@ -369,3 +374,24 @@ class TestRegressionBugs(TestJsDeobfuscator):
             'labeled continue must not be stripped')
 
 
+class TestUnflatteningManyFunctions(TestBase):
+
+    @staticmethod
+    def _functions(count: int) -> str:
+        return ' '.join(
+            F"function f{m}() {{ var _0x1 = '1|0|2'['split']('|'); var _0x2 = 0;"
+            F" while (true) {{ switch (_0x1[_0x2++]) {{ case '0': console.log({m}, 0); continue;"
+            F" case '1': console.log({m}, 1); continue; case '2': console.log({m}, 2); continue; }} break; }} }}"
+            for m in range(count)
+        )
+
+    @todo
+    def test_functions_each_holding_a_flattened_switch_are_unflattened_with_work_growing_linearly_with_them(self):
+        def work(count: int) -> int:
+            ast = JsParser(self._functions(count)).parse()
+            transformer = JsControlFlowUnflattening()
+            transformer.models = ModelCache(ast)
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False):
+                return lines_executed(lambda: transformer.visit(ast))
+
+        self.assertWorkGrowsLinearly(work, 8)
