@@ -2669,6 +2669,26 @@ class TestCodeRunThroughAConstructorReadInPlaceIsAReflectionSurface(TestBase):
         each_program_still_prints(self, CODE_RUN_THROUGH_A_CONSTRUCTOR_READ_IN_PLACE)
 
 
+A_BUILT_IN_REPLACED_BY_A_CONSTRUCTED_FUNCTION_CALLED_THROUGH_AN_ALIAS = {
+    inspect.cleandoc("""
+        var mk = [].constructor.constructor('Array.prototype.join = function () { return "x"; };');
+        var run = mk;
+        function use() { run(); }
+        function later() { return [1, 2].join('-'); }
+        use();
+        console.log(later());
+    """): 'x\n',
+}
+
+
+@requires_node
+class TestABuiltInReplacedByAConstructedFunctionCalledThroughAnAliasIsNotFolded(TestBase):
+
+    @todo
+    def test_the_deobfuscation_prints_what_the_program_prints(self):
+        each_program_still_prints(self, A_BUILT_IN_REPLACED_BY_A_CONSTRUCTED_FUNCTION_CALLED_THROUGH_AN_ALIAS)
+
+
 @requires_node
 class TestPreserveScriptReturnDoesNotHoldASelfDefendingGuardCompletion(TestBase):
 
