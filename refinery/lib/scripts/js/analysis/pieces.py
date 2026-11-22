@@ -81,6 +81,7 @@ from refinery.lib.scripts.js.strict import has_parameter_expressions, strict_mod
 
 __all__ = [
     'Growth',
+    'Uses',
     'Piece',
     'PieceWalk',
     'Region',
@@ -95,9 +96,12 @@ __all__ = [
 @dataclass(eq=False)
 class GrowingBinding:
     """
-    The containers of one binding while a build fills them.
+    The containers of one binding while a build fills them. The references its identifiers make,
+    which the model keeps across builds, are *identified*, and come before what *reads*, *writes*
+    and *dynamic_refs* collect.
     """
     declarations: list[JsIdentifier] = field(default_factory=list)
+    identified: Uses = field(default_factory=lambda: _NO_USES)
     reads: list[ReferenceNode] = field(default_factory=list)
     writes: list[ReferenceNode] = field(default_factory=list)
     dynamic_refs: list[JsIdentifier] = field(default_factory=list)
@@ -106,6 +110,18 @@ class GrowingBinding:
     copies_received: list[AnnexBCopy] = field(default_factory=list)
     stored_elsewhere: set[JsIdentifier] = field(default_factory=set)
 
+
+class Uses(NamedTuple):
+    """
+    The references of a binding its identifiers make, in source order: the reads, the writes and
+    the dynamic references past a `with` or of a binding that may be absent.
+    """
+    reads: tuple[ReferenceNode, ...] = ()
+    writes: tuple[ReferenceNode, ...] = ()
+    dynamic_refs: tuple[JsIdentifier, ...] = ()
+
+
+_NO_USES = Uses()
 
 _LAYER_FLAGS = (
     'captured',
@@ -174,6 +190,7 @@ class Growth:
         self._declared_before: dict[Scope, frozenset[str]] = {}
         self._placed_before: dict[Scope, tuple[Scope | None, bool]] = {}
         self._new_scopes: list[Scope] = []
+        self._absent_before: dict[Binding, bool] = {}
         self._made: list[Binding] = []
         self.copies: list[AnnexBCopy] = []
 
@@ -207,6 +224,7 @@ class Growth:
         self._declared[scope] = declared
         self._names_before[scope] = frozenset(declared)
         for binding in declared.values():
+            self._absent_before[binding] = binding.may_be_absent
             for flag in _LAYER_FLAGS:
                 setattr(binding, flag, False)
             self._bindings[binding] = GrowingBinding()
@@ -225,6 +243,7 @@ class Growth:
                 binding = Binding(name=name, kind=kind, scope=scope)
                 self._made.append(binding)
             else:
+                self._absent_before[binding] = binding.may_be_absent
                 _reset(binding, name=name, kind=kind, scope=scope)
             declared[name] = binding
             self._bindings[binding] = GrowingBinding()
@@ -252,6 +271,25 @@ class Growth:
         for scope in self._reusable.values():
             names.update(_declared_names(scope.bindings))
         return ScopeChanges(frozenset(names), frozenset(moved))
+
+    def names_changed(self, scope: Scope) -> frozenset[str]:
+        """
+        The names *scope*, taken over, declares now and did not before, or the other way round.
+        """
+        return self._names_before.get(scope, frozenset()) ^ self._declared[scope].keys()
+
+    def identify(self, uses: Mapping[Binding, Uses]) -> None:
+        """
+        Give every binding of the build the references its identifiers make, from *uses*.
+        """
+        for binding, grown in self._bindings.items():
+            grown.identified = uses.get(binding, _NO_USES)
+
+    def absence_changes(self) -> frozenset[Binding]:
+        """
+        The bindings taken over whose `Binding.may_be_absent` the build has changed so far.
+        """
+        return frozenset(binding for binding, before in self._absent_before.items() if binding.may_be_absent != before)
 
     def bindings_published(self) -> frozenset[Binding]:
         """
@@ -287,10 +325,13 @@ class Growth:
         Hand every binding what the build has recorded for it so far.
         """
         for binding, grown in self._bindings.items():
+            identified = grown.identified
             binding.declarations = tuple(grown.declarations)
-            binding.reads = tuple(grown.reads)
-            binding.writes = tuple(grown.writes)
-            binding.dynamic_refs = tuple(grown.dynamic_refs)
+            binding.reads = identified.reads + tuple(grown.reads) if grown.reads else identified.reads
+            binding.writes = identified.writes + tuple(grown.writes) if grown.writes else identified.writes
+            binding.dynamic_refs = (
+                identified.dynamic_refs + tuple(grown.dynamic_refs) if grown.dynamic_refs else identified.dynamic_refs
+            )
             binding.indefinite_writes = tuple(grown.indefinite_writes)
             binding.copies_made = tuple(grown.copies_made)
             binding.copies_received = tuple(grown.copies_received)

@@ -99,7 +99,7 @@ class ModelAssembler:
         model._units = units
         settle_children(model._pieces, model.root_scope, self.root.body)
         model._layers = replace(model._layers, annex_b_copies=tuple(growth.copies))
-        model._look_up_references(old, growth.scope_changes())
+        model._look_up_references(old, growth.scope_changes(), growth.absence_changes())
         growth.publish()
         model._growth = growth
         model._build_def_use()
@@ -224,6 +224,11 @@ _NOT_DUMPED = frozenset({
     'root_scope',
     'change',
     '_leaving',
+    '_uses_of',
+    '_users',
+    '_identified',
+    '_uses_due',
+    '_uses_touched',
     '_growth',
 })
 
