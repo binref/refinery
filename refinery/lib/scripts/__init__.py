@@ -703,14 +703,20 @@ def bump_mutation_epoch() -> None:
     _mutation_epoch += 1
 
 
-def _mark_edited(site: Node) -> None:
+def _mark_edited(site: Node) -> Node:
+    """
+    Mark *site* as edited here and every node above it as edited below, and return the root of
+    its tree, which the climb reaches.
+    """
     bump_mutation_epoch()
     epoch = _mutation_epoch
     site._edited_here = epoch
-    node: Node | None = site
-    while node is not None:
+    node = site
+    while True:
         node._edited_below = epoch
-        node = node.parent
+        if (parent := node.parent) is None:
+            return node
+        node = parent
 
 
 def _carry_marks(holder: Node, epoch: int) -> None:
@@ -788,6 +794,9 @@ class EditJournal:
         if (previous := node.parent) is not None and previous is not parent:
             self._entries.append((_restore_parent, node, previous))
 
+    def _waiting(self, node: Node) -> None:
+        self._entries.append((_restore_waiting, node, node._unadopted))
+
     def _stash(self, node: Node, name: str) -> None:
         self._entries.append((_restore_stash, node, name, vars(node).get(name, _ABSENT)))
 
@@ -820,6 +829,10 @@ def _restore_contents(parent: Node, items: list, contents: list) -> Node:
 
 def _restore_parent(node: Node, parent: Node) -> None:
     node.parent = parent
+
+
+def _restore_waiting(node: Node, waiting: bool) -> None:
+    node._unadopted = waiting
 
 
 def _restore_stash(node: Node, name: str, value: object) -> None:
@@ -889,9 +902,8 @@ def _replace_in_parent(old: Node, new: Node) -> bool:
                 journal._adoption(new, parent)
                 journal._field(parent, attr_name)
             new.parent = parent
-            _settle_adoptions(parent, new)
             setattr(parent, attr_name, new)
-            _mark_edited(parent)
+            _settle_adoptions(parent, new, _mark_edited(parent))
             return True
         if isinstance(value, list):
             for i, item in enumerate(value):
@@ -900,9 +912,8 @@ def _replace_in_parent(old: Node, new: Node) -> bool:
                         journal._adoption(new, parent)
                         journal._slot(parent, value, i)
                     new.parent = parent
-                    _settle_adoptions(parent, new)
                     value[i] = new
-                    _mark_edited(parent)
+                    _settle_adoptions(parent, new, _mark_edited(parent))
                     return True
                 if isinstance(item, tuple):
                     lst = list(item)
@@ -912,10 +923,9 @@ def _replace_in_parent(old: Node, new: Node) -> bool:
                                 journal._adoption(new, parent)
                                 journal._slot(parent, value, i)
                             new.parent = parent
-                            _settle_adoptions(parent, new)
                             lst[j] = new
                             value[i] = tuple(lst)
-                            _mark_edited(parent)
+                            _settle_adoptions(parent, new, _mark_edited(parent))
                             return True
     return False
 
@@ -1040,19 +1050,16 @@ def set_child_list(parent: Node, attr: str, items: list) -> None:
     that list has no handle on the tree.
     """
     journal = _journal
+    installed: list[Node] = []
     for item in items:
         if isinstance(item, Node):
-            if journal is not None:
-                journal._adoption(item, parent)
-            item.parent = parent
-            _settle_adoptions(parent, item)
+            installed.append(item)
         elif isinstance(item, tuple):
-            for elem in item:
-                if isinstance(elem, Node):
-                    if journal is not None:
-                        journal._adoption(elem, parent)
-                    elem.parent = parent
-                    _settle_adoptions(parent, elem)
+            installed.extend(elem for elem in item if isinstance(elem, Node))
+    for node in installed:
+        if journal is not None:
+            journal._adoption(node, parent)
+        node.parent = parent
     existing = getattr(parent, attr, None)
     if isinstance(existing, list):
         if journal is not None:
@@ -1062,7 +1069,9 @@ def set_child_list(parent: Node, attr: str, items: list) -> None:
         if journal is not None:
             journal._field(parent, attr)
         setattr(parent, attr, list(items))
-    _mark_edited(parent)
+    root = _mark_edited(parent)
+    for node in installed:
+        _settle_adoptions(parent, node, root)
 
 
 def set_body(parent: Node, statements: list) -> None:
@@ -1087,41 +1096,44 @@ def set_child(parent: Node, attr: str, child: Node | None) -> None:
         journal._field(parent, attr)
     if child is not None:
         child.parent = parent
-        _settle_adoptions(parent, child)
     setattr(parent, attr, child)
-    _mark_edited(parent)
+    root = _mark_edited(parent)
+    if child is not None:
+        _settle_adoptions(parent, child, root)
 
 
 def _held_by_a_program(node: Node) -> bool:
     """
     Whether the tree *node* stands in is a program (`Node.is_program`).
     """
-    while (parent := node.parent) is not None:
-        node = parent
-    return node.is_program
+    return tree_root(node).is_program
 
 
-def _settle_adoptions(holder: Node, node: Node) -> None:
+def _settle_adoptions(holder: Node, node: Node, root: Node) -> None:
     """
-    Let *node*, just installed under *holder*, take the code a program holds that it was built
-    around (`Node.__post_init__`), and so every node below it that waits as well. Under a holder no
-    program holds, *node* goes on waiting, and the holder and every node above it wait with it, so
-    the code moves when that tree is installed in a program.
+    Let *node*, just installed under *holder* in the tree of *root*, take the code a program holds
+    that it was built around (`Node.__post_init__`), and so every node below it that waits as
+    well. Under a holder no program holds, *node* goes on waiting, and the holder and every node
+    above it wait with it, so the code moves when that tree is installed in a program.
     """
     if not node._unadopted:
         return
-    if not _held_by_a_program(holder):
+    journal = _journal
+    if not root.is_program:
         cursor: Node | None = holder
         while cursor is not None and not cursor._unadopted:
+            if journal is not None:
+                journal._waiting(cursor)
             cursor._unadopted = True
             cursor = cursor.parent
         return
-    journal = _journal
     pending = [node]
     while pending:
         waiting = pending.pop()
         if not waiting._unadopted:
             continue
+        if journal is not None:
+            journal._waiting(waiting)
         waiting._unadopted = False
         for child in _compute_children(waiting):
             if child.parent is not waiting:

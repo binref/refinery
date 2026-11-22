@@ -5,7 +5,7 @@ import inspect
 from typing import Callable
 from unittest import mock
 
-from test import TestBase, a_property_of_the_pin_itself
+from test import TestBase, a_property_of_the_pin_itself, lines_executed
 from test.lib.scripts.guard import HeldModelRead
 
 from refinery.lib.scripts import EditJournal, Node, _remove_from_parent, set_child, set_child_list, set_value
@@ -18,6 +18,7 @@ from refinery.lib.scripts.js.model import (
     JsFunctionDeclaration,
     JsFunctionExpression,
     JsIdentifier,
+    JsLabeledStatement,
     JsMemberExpression,
     JsObjectExpression,
     JsScript,
@@ -91,7 +92,11 @@ def _resolved(model: SemanticModel, node: JsIdentifier) -> Binding:
 class TestAKeptModelFollowsAnEdit(TestBase):
 
     def test_removing_a_var_of_a_function_s_name_makes_the_name_the_function_s(self):
-        model = _updated('var f;\nfunction f() {}', lambda ast: _remove_from_parent(ast.body[0]))
+        source = '''
+            var f;
+            function f() {}
+        '''
+        model = _updated(source, lambda ast: _remove_from_parent(ast.body[0]))
         self.assertIs(_bound(model, 'f').kind, BindingKind.FUNCTION)
 
     def test_a_block_function_s_name_declares_its_block_binding_after_an_edit_in_the_block(self):
@@ -140,21 +145,76 @@ class TestAKeptModelFollowsAnEdit(TestBase):
         self.assertEqual(len(block.copies_made), 1)
 
     def test_a_let_added_at_the_top_stops_the_copy_of_a_block_function_of_its_name_elsewhere(self):
-        model = _updated('{ function g() {} }\ng;', lambda ast: _prepend(ast, 'let g = 1;'))
+        source = '''
+            { function g() {} }
+            g;
+        '''
+        model = _updated(source, lambda ast: _prepend(ast, 'let g = 1;'))
         self.assertIs(_bound(model, 'g').kind, BindingKind.LET)
         block = _declared_by_function(model, 'g')
         self.assertEqual(list(block.copies_made), [])
 
+    def test_a_let_removed_at_the_top_leaves_a_function_of_its_name_to_the_function_declaring_it(self):
+        source = '''
+            let g = 1;
+            function f() { function g() { return 2; } return g(); }
+            f();
+        '''
+        model = _updated(source, lambda ast: _remove_from_parent(ast.body[0]))
+        self.assertIsNone(_top(model, 'g'))
+        self.assertIs(_declared_by_function(model, 'g').scope.node, _function(model.root, 'f'))
+
+    def test_a_function_taken_out_of_a_label_at_the_top_is_declared_at_the_top(self):
+        def unwrap(ast: JsScript) -> None:
+            labeled = ast.body[0]
+            assert isinstance(labeled, JsLabeledStatement) and labeled.body is not None
+            set_child_list(ast, 'body', [labeled.body, *ast.body[1:]])
+
+        source = '''
+            L: function f() { return 1; }
+            f();
+        '''
+        model = _updated(source, unwrap)
+        self.assertIs(_declared_by_function(model, 'f'), _bound(model, 'f'))
+
+    def test_a_function_at_the_top_put_under_a_label_is_declared_at_the_top(self):
+        def wrap(ast: JsScript) -> None:
+            labeled = JsLabeledStatement(label=JsIdentifier(name='L'), body=ast.body[0])
+            set_child_list(ast, 'body', [labeled, *ast.body[1:]])
+
+        source = '''
+            function f() { return 1; }
+            f();
+        '''
+        model = _updated(source, wrap)
+        self.assertIs(_declared_by_function(model, 'f'), _bound(model, 'f'))
+
+    def test_a_var_under_a_catch_of_its_name_stores_into_the_catch_after_a_function_of_the_name_goes(self):
+        source = '''
+            if (0) function e() {}
+            try { throw 0; } catch (e) { var e = 1; }
+            window.k = e;
+        '''
+        model = _updated(source, lambda ast: _remove_from_parent(ast.body[0]))
+        self.assertTrue(model.stores_elsewhere(_names(model.root, 'e')[1]))
+
     def test_a_read_inserted_between_two_functions_keeps_the_reads_in_source_order(self):
-        source = 'var x = 1;\nfunction a() { x; }\nfunction b() {}\nfunction c() { x; }'
+        source = '''
+            var x = 1;
+            function a() { x; }
+            function b() {}
+            function c() { x; }
+        '''
         model = _updated(source, lambda ast: _prepend(_body(ast, 'b'), 'x;'))
         self.assertEqual(list(_bound(model, 'x').reads), _names(model.root, 'x')[1:])
 
     def test_handing_the_global_object_to_a_call_in_a_function_reaches_every_script_binding(self):
-        model = _updated(
-            'var a = 1;\nfunction f() { return 2; }\nf();',
-            lambda ast: _prepend(_body(ast, 'f'), 'k(globalThis);'),
-        )
+        source = '''
+            var a = 1;
+            function f() { return 2; }
+            f();
+        '''
+        model = _updated(source, lambda ast: _prepend(_body(ast, 'f'), 'k(globalThis);'))
         self.assertTrue(_bound(model, 'a').reachable_through_a_handed_object)
 
     def test_a_var_added_to_a_function_is_what_a_function_in_it_reads(self):
@@ -165,17 +225,20 @@ class TestAKeptModelFollowsAnEdit(TestBase):
         self.assertIs(_resolved(model, _names(model.root, 'x')[-1]).scope.kind, ScopeKind.FUNCTION)
 
     def test_removing_the_only_write_of_a_free_name_removes_its_global(self):
-        model = _updated(
-            'function f() { y = 1; }\nf();\ny;',
-            lambda ast: set_child_list(_body(ast, 'f'), 'body', []),
-        )
+        source = '''
+            function f() { y = 1; }
+            f();
+            y;
+        '''
+        model = _updated(source, lambda ast: set_child_list(_body(ast, 'f'), 'body', []))
         self.assertIsNone(_top(model, 'y'))
 
     def test_a_free_name_written_in_one_function_is_the_global_another_function_reads(self):
-        model = _updated(
-            'function f() { return z; }\nfunction g() {}',
-            lambda ast: _prepend(_body(ast, 'g'), 'z = 1;'),
-        )
+        source = '''
+            function f() { return z; }
+            function g() {}
+        '''
+        model = _updated(source, lambda ast: _prepend(_body(ast, 'g'), 'z = 1;'))
         self.assertIs(model.resolve(_names(model.root, 'z')[0]), _top(model, 'z'))
 
     def test_a_name_that_no_longer_holds_the_global_object_reads_no_global_through_a_member(self):
@@ -184,7 +247,12 @@ class TestAKeptModelFollowsAnEdit(TestBase):
             assert declarator is not None
             set_child(declarator, 'init', JsObjectExpression())
 
-        model = _updated('var q = 1;\nvar w = window;\nfunction f() { return w.q; }', edit)
+        source = '''
+            var q = 1;
+            var w = window;
+            function f() { return w.q; }
+        '''
+        model = _updated(source, edit)
         self.assertEqual([read for read in _bound(model, 'q').reads if isinstance(read, JsMemberExpression)], [])
 
     def test_a_function_moved_to_the_top_is_declared_at_the_top(self):
@@ -193,7 +261,11 @@ class TestAKeptModelFollowsAnEdit(TestBase):
             set_child_list(_body(ast, 'f'), 'body', [])
             set_child_list(ast, 'body', [g, *ast.body])
 
-        model = _updated('function f() { function g() { return x; } }\nvar x;', move)
+        source = '''
+            function f() { function g() { return x; } }
+            var x;
+        '''
+        model = _updated(source, move)
         self.assertIs(_bound(model, 'g').kind, BindingKind.FUNCTION)
 
     def test_a_function_moved_into_another_is_declared_there(self):
@@ -202,7 +274,11 @@ class TestAKeptModelFollowsAnEdit(TestBase):
             set_child_list(_body(ast, 'f'), 'body', [])
             set_child_list(_body(ast, 'h'), 'body', [g, *_body(ast, 'h').body])
 
-        model = _updated('function f() { function g() {} }\nfunction h() { return g; }', move)
+        source = '''
+            function f() { function g() {} }
+            function h() { return g; }
+        '''
+        model = _updated(source, move)
         self.assertIs(_resolved(model, _names(model.root, 'g')[-1]).scope.node, _function(model.root, 'h'))
 
     def test_a_body_wrapped_in_a_with_makes_the_reads_in_it_dynamic(self):
@@ -214,11 +290,18 @@ class TestAKeptModelFollowsAnEdit(TestBase):
             set_child_list(getattr(wrapper, 'body'), 'body', statements)
             set_child_list(body, 'body', [wrapper])
 
-        model = _updated('var x = 1;\nfunction f() { return x; }', wrap)
+        source = '''
+            var x = 1;
+            function f() { return x; }
+        '''
+        model = _updated(source, wrap)
         self.assertIsNone(model.resolve(_names(model.root, 'x')[-1]))
 
     def test_an_edit_in_a_static_block_and_in_a_field_initializer_is_followed(self):
-        source = 'var q, r;\nclass C { static { var s = q; } x = q; }'
+        source = '''
+            var q, r;
+            class C { static { var s = q; } x = q; }
+        '''
         model = _updated(source, lambda ast: [set_value(name, 'name', 'r') for name in _names(ast, 'q')[1:]])
         self.assertEqual(len(_bound(model, 'r').reads), 2)
         self.assertEqual(list(_bound(model, 'q').reads), [])
@@ -240,22 +323,55 @@ class TestAKeptModelFollowsAnEdit(TestBase):
         self.assertFalse(cache.model.module_may_be_reentered())
 
     def test_removing_the_with_that_wrote_a_function_ends_the_hand_over_of_the_global_object(self):
-        model = _updated(
-            'function a(o) { return 1; }\nwith (x) { a = 2; }\na(globalThis);',
-            lambda ast: _remove_from_parent(ast.body[1]),
-        )
+        source = '''
+            function a(o) { return 1; }
+            with (x) { a = 2; }
+            a(globalThis);
+        '''
+        model = _updated(source, lambda ast: _remove_from_parent(ast.body[1]))
         self.assertFalse(model.has_opaque_global_write())
 
     def test_a_catch_parameter_given_the_global_object_stays_its_holder_after_an_edit_elsewhere(self):
-        source = 'try { throw 0; } catch (G) { var G = globalThis; console.log(G.q); }\nf();'
+        source = '''
+            try { throw 0; } catch (G) { var G = globalThis; console.log(G.q); }
+            f();
+        '''
         model = _updated(source, lambda ast: set_value(_names(ast, 'f')[0], 'name', 'h'))
         self.assertTrue(model.names_the_global_object(_names(model.root, 'G')[-1]))
+
+
+class TestAKeptModelIsComparedWithAFreshOne(TestBase):
+
+    def test_models_built_for_different_entry_points_do_not_agree(self):
+        ast = _parse('function run() { return 1; }')
+        declared, undeclared = (assembly.build_semantic_model(ast, entrypoints=names) for names in [('run',), ()])
+        self.assertFalse(assembly.semantic_models_agree(declared, undeclared))
+
+
+class TestTheWorkOfAnUpdate(TestBase):
+
+    def test_an_edit_in_each_function_nested_in_one_wrapper_costs_work_growing_linearly_with_them(self):
+        def work(count: int) -> int:
+            functions = ' '.join(F'function f{index}() {{ a; }}' for index in range(count))
+            ast = _parse(F'(function () {{ {functions} }})();')
+            cache = ModelCache(ast)
+            cache.model
+            for name in _names(ast, 'a'):
+                set_value(name, 'name', 'b')
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False):
+                return lines_executed(lambda: cache.model)
+
+        self.assertWorkGrowsLinearly(work, 500)
 
 
 class TestWhatAKeptModelHandsOut(TestBase):
 
     def test_the_reads_a_pass_held_across_an_update_are_the_ones_it_took(self):
-        ast = _parse('var a = 1;\nfunction f() { return a; }\nf();')
+        ast = _parse('''
+            var a = 1;
+            function f() { return a; }
+            f();
+        ''')
         cache = ModelCache(ast)
         held = _bound(cache.model, 'a').reads
         _prepend(_body(ast, 'f'), 'a;')
@@ -263,7 +379,11 @@ class TestWhatAKeptModelHandsOut(TestBase):
         self.assertEqual(len(held), 1)
 
     def test_a_binding_read_again_through_the_cache_after_an_edit_describes_the_tree_as_it_stands(self):
-        ast = _parse('var a = 1;\nvar b = a;\nfunction f() { return b; }')
+        ast = _parse('''
+            var a = 1;
+            var b = a;
+            function f() { return b; }
+        ''')
         cache = ModelCache(ast)
         cache.model
         _prepend(_body(ast, 'f'), 'b;')
@@ -280,7 +400,10 @@ class TestWhatAKeptModelHandsOut(TestBase):
             block.bindings
 
     def test_an_undone_edit_leaves_the_model_as_it_was(self):
-        ast = _parse('var a = 1;\nfunction f() { return a; }')
+        ast = _parse('''
+            var a = 1;
+            function f() { return a; }
+        ''')
         cache = ModelCache(ast)
         cache.model
         with EditJournal() as journal:
@@ -308,7 +431,10 @@ class TestWhatAKeptModelHandsOut(TestBase):
         self.assertTrue(ModelCache(ast).model.read_may_throw(read))
 
     def test_a_block_that_holds_nothing_reads_models_of_the_tree_as_it_stands(self):
-        ast = _parse('var a = 1;\nvar b = 2;')
+        ast = _parse('''
+            var a = 1;
+            var b = 2;
+        ''')
         cache = ModelCache(ast)
         with mock.patch.object(ModelCacheBase, 'holding', False):
             with cache.pinned():
@@ -318,8 +444,24 @@ class TestWhatAKeptModelHandsOut(TestBase):
                 self.assertIsNotNone(_top(held, 'a'))
         self.assertIsNone(_top(cache.model, 'a'))
 
+    def test_a_model_a_block_that_holds_nothing_took_keeps_its_answers_when_another_cache_reads(self):
+        ast = _parse('''
+            var a = 1;
+            var b = 2;
+        ''')
+        first = ModelCache(ast)
+        with mock.patch.object(ModelCacheBase, 'holding', False):
+            with first.pinned():
+                taken = first.model
+                _remove_from_parent(ast.body[0])
+                self.assertIsNone(_top(ModelCache(ast).model, 'a'))
+                self.assertIsNotNone(_top(taken, 'a'))
+
     def test_an_update_that_raises_leaves_a_model_built_from_scratch_for_the_next_read(self):
-        ast = _parse('var a = 1;\nvar b = 2;')
+        ast = _parse('''
+            var a = 1;
+            var b = 2;
+        ''')
         cache = ModelCache(ast)
         cache.model
         _remove_from_parent(ast.body[0])

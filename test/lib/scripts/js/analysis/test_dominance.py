@@ -305,7 +305,7 @@ class TestDominance(TestBase):
                 dom = build_dominance(build_semantic_model(
                     ast,
                     file_kind=kind,
-                    host_entrypoint=lambda name: name == 'OnEvent',
+                    entrypoints=('OnEvent',),
                 ))
                 ordered = dom.runs_before_function(self._def(ast, 'c'), function_named(ast, 'OnEvent'))
                 self.assertEqual(ordered, expected)
@@ -421,7 +421,7 @@ class TestDominance(TestBase):
                 dom = build_dominance(build_semantic_model(
                     ast,
                     file_kind=kind,
-                    host_entrypoint=lambda name: name == 'handlers',
+                    entrypoints=('handlers',),
                 ))
                 method = self._method(ast, 'handlers', 'onload')
                 self.assertEqual(dom.runs_before_function(self._def(ast, 'c'), method), expected)

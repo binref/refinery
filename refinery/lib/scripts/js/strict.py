@@ -406,11 +406,11 @@ def strict_mode_at(node: Node) -> bool:
     and `function f(eval) {}` is a program. Neither stands inside the body, so the whole function is
     asked, not only the host.
 
-    Module code is strict throughout (§11.2.2), whatever any body in it declares, so the climb ends by
-    asking the script it arrives at. What it asks is the parser's observation of the source
-    (`names_module_syntax`), which only ever reports a module and never denies one: a program the host loads as a module while its
-    text names no import, export or `import.meta` is read here as a script, and the mode it is given is
-    the weaker of the two.
+    Module code is strict throughout (§11.2.2), whatever any body in it declares, so the climb ends
+    by asking the script it arrives at. What it asks is the parser's observation of the source
+    (`names_module_syntax`), which only ever reports a module and never denies one: a program the
+    host loads as a module while its text names no import, export or `import.meta` is read here as
+    a script, and the mode it is given is the weaker of the two.
     """
     cursor: Node | None = node
     while cursor is not None:

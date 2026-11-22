@@ -59,20 +59,17 @@ def _transform_root_builds(
 ) -> tuple[int, str]:
     script = JsParser(source).parse()
     count = {'n': 0}
-    real_model = cache_module.build_semantic_model
+    real_build = cache_module.ModelAssembler.build
 
-    def counting_model(root, *args, **kwargs):
-        if root is script:
+    def counting_build(assembler: cache_module.ModelAssembler):
+        if assembler.root is script:
             count['n'] += 1
-        return real_model(root, *args, **kwargs)
+        return real_build(assembler)
 
-    cache_module.build_semantic_model = counting_model
-    try:
+    with unittest.mock.patch.object(cache_module.ModelAssembler, 'build', counting_build):
         transformer = transform()
         transformer.options = options
         transformer.visit(script)
-    finally:
-        cache_module.build_semantic_model = real_model
     return count['n'], JsSynthesizer().convert(script)
 
 

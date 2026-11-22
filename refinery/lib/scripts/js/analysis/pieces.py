@@ -41,7 +41,7 @@ from refinery.lib.scripts.js.analysis.model import (
     pattern_identifiers,
     walk_skipping_functions,
 )
-from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
+from refinery.lib.scripts.js.analysis.units import MODEL_UNITS, stands_at_the_top
 from refinery.lib.scripts.js.model import (
     JsArrowFunctionExpression,
     JsAssignmentExpression,
@@ -140,8 +140,8 @@ class Growth:
 
     A build of a model that had scopes before takes them over (*reusable*): a scope opened for a
     node and of a kind one of them had is that scope, with every field set anew, and a binding
-    such a scope declares of a name it declared before is that binding (decision 1). `keep`
-    takes over the scopes of a piece that is kept whole. What no build takes over is `retired`.
+    such a scope declares of a name it declared before is that binding. `keep` takes over the
+    scopes of a piece that is kept whole.
     """
 
     def __init__(self, reusable: Iterable[Scope] = ()):
@@ -197,18 +197,6 @@ class Growth:
             declared[name] = binding
             self._bindings[binding] = GrowingBinding()
         return binding
-
-    def retired(self) -> list[Scope | Binding]:
-        """
-        The scopes and bindings the build had before and took over neither as they were nor anew.
-        """
-        retired: list[Scope | Binding] = []
-        for scope in self._reusable.values():
-            retired.append(scope)
-            retired.extend(scope.bindings.values())
-        for bindings in self._reusable_bindings.values():
-            retired.extend(bindings.values())
-        return retired
 
     def of(self, binding: Binding) -> GrowingBinding:
         """
@@ -455,8 +443,7 @@ def _source_order(unit: Node) -> tuple[Node | Region, ...]:
     code around it and are listed here.
     """
     rule = MODEL_UNITS
-    parent = unit.parent
-    if parent is not None and parent.is_program:
+    if stands_at_the_top(unit):
         start: list[Node] = [unit]
     else:
         start = [child for child in unit.children() if rule.covers(unit, child)]
@@ -595,13 +582,18 @@ class PieceWalk:
 
     def _keeps(self, unit: Node, standing: Scope) -> bool:
         """
-        Whether the piece *unit*, a unit nested in code being built, had is kept: it is not to be
-        built again, it stands in the scope *standing* it stood in, and the strictness around it
-        is the one it was built under.
+        Whether the piece *unit*, a unit nested in code being built, had is kept: it was built for a
+        unit nested in code as well, it is not to be built again, it stands in the scope *standing*
+        it stood in, and the strictness around it is the one it was built under. A statement at the
+        top of the file is no unit nested in code: it covers its own name and node besides, and
+        `keeps_at_the_top` decides for it, also where the visit building its piece meets it as a
+        function.
         """
         piece = self._old.get(unit)
         return (
             piece is not None
+            and piece.top is None
+            and not stands_at_the_top(unit)
             and unit not in self._renew
             and piece.standing is standing
             and piece.strict == strict_mode_at(unit)
@@ -609,10 +601,13 @@ class PieceWalk:
 
     def _nest(self, unit: Node, standing: Scope) -> None:
         """
-        Note in the piece being built where the code of *unit*, nested in it, lies.
+        Note in the piece being built where the code of *unit*, nested in it, lies. The piece of a
+        unit never lists its own code as nested: the regions would then expand without end.
         """
         if (piece := self._piece) is None:
             return
+        if piece.unit is unit:
+            raise RuntimeError(F'the piece of a {type(unit).__name__} would list its own code as nested in it')
         region = Region(unit)
         piece.entries.setdefault(standing, []).append(region)
         piece.copies.append(region)
@@ -676,8 +671,9 @@ class PieceWalk:
             old = self._old.get(unit)
             if old is None:
                 raise RuntimeError(F'{type(unit).__name__} is new and stands in code kept as it was')
+            start = len(self._pieces)
             self._run(self._visit_alone(unit, old.standing), None)
-            built.update(id(piece.unit) for piece in self._pieces)
+            built.update(id(piece.unit) for piece in self._pieces[start:])
         finished = {piece.unit: piece for piece in self._pieces}
         pieces: dict[Node, Piece] = {}
         for unit in units.units[1:]:
@@ -1011,7 +1007,9 @@ class PieceWalk:
         """
         Find the identifiers of a `var` declaration under a `catch` or `with` whose store lands in
         another binding than the `var` they declare, and note each one for the binding it declares
-        and for the def-use pass, which files it where it lands.
+        and for the def-use pass, which files it where it lands. The store resolves the name where
+        the declarator stands (B.3.5), whatever else declares the name in the scope of the `var`,
+        a function or a parameter among them.
         """
         cursor: Scope | None = scope
         between = False
@@ -1029,7 +1027,7 @@ class PieceWalk:
                 continue
             for ident in pattern_identifiers(declarator.id):
                 declared = self.model._binding_of.get(ident)
-                if declared is None or declared.kind is not BindingKind.VAR:
+                if declared is None:
                     continue
                 reached = self.model.lookup(ident.name, scope)
                 if reached is declared:

@@ -38,29 +38,36 @@ class UnitRule(NamedTuple):
     covers: Callable[[Node, Node], bool]
 
 
+def _climb(start: Node, stops: Callable[[Node, Node], bool], seen: dict[int, Node]) -> Node:
+    """
+    The first node above *start* that *stops*, asked of it and of the part of it the climb comes
+    from, accepts, or the root of the tree. *seen* holds the answer of every node an earlier climb
+    over the same tree passed with the same *stops*, which is the answer for each of them too: a
+    climb reaching one of them ends there, and notes the nodes it passed itself.
+    """
+    passed: list[Node] = []
+    cursor = start
+    found: Node | None = None
+    while found is None and (holder := cursor.parent) is not None:
+        if (found := seen.get(id(cursor))) is None:
+            passed.append(cursor)
+            if stops(holder, cursor):
+                found = holder
+            else:
+                cursor = holder
+    if found is None:
+        found = cursor
+    for node in passed:
+        seen[id(node)] = found
+    return found
+
+
 def covering_unit(rule: UnitRule, node: Node) -> Node:
     """
     The root of the unit that covers *node* under *rule*: the nearest node above it that covers the
     part holding *node*, or the root of the tree.
     """
-    cursor = node
-    while (holder := cursor.parent) is not None:
-        if rule.covers(holder, cursor):
-            return holder
-        cursor = holder
-    return cursor
-
-
-def _unit_above(rule: UnitRule, node: Node) -> Node:
-    """
-    The nearest unit root strictly above *node*, or the root of the tree.
-    """
-    cursor = node
-    while (holder := cursor.parent) is not None:
-        if rule.is_unit(holder):
-            return holder
-        cursor = holder
-    return cursor
+    return _climb(node, rule.covers, {})
 
 
 def _nested_units(rule: UnitRule, unit: Node) -> tuple[Node, ...]:
@@ -171,24 +178,30 @@ def reached_units(units: UnitTree, since: int) -> UnitUpdate:
     so a node built around edited code carries no mark of the edit, and the search from the root
     does not reach the edit through it; a unit *units* lists that a new listing meets and that is
     marked as edited below since the epoch is searched in turn. The units no listing reaches are
-    dropped.
+    dropped. A climb from a site ends where a climb from another site passed, so many edits in one
+    unit cost the paths to them once.
     """
     rule = units.rule
     root = units.root
     reached: set[int] = set()
     relisted: set[int] = set()
     sites: set[int] = set()
+    covering: dict[int, Node] = {}
+    above: dict[int, Node] = {}
+
+    def holds_a_unit(holder: Node, part: Node) -> bool:
+        return rule.is_unit(holder)
 
     def note(start: Node) -> None:
         for site in edited_since(start, since):
             if id(site) in sites:
                 continue
             sites.add(id(site))
-            reached.add(id(covering_unit(rule, site)))
+            reached.add(id(_climb(site, rule.covers, covering)))
             if rule.is_unit(site):
                 reached.add(id(site))
                 relisted.add(id(site))
-            relisted.add(id(_unit_above(rule, site)))
+            relisted.add(id(_climb(site, holds_a_unit, above)))
 
     note(root)
     nested: dict[int, tuple[Node, ...]] = {}

@@ -1078,12 +1078,12 @@ class JsReflectionInlining(ScriptLevelTransformer):
     def _note_retirement(self, site: Node, binding: Binding | None) -> None:
         """
         Record that inlining the reflective call at *site* would retire the single-use temporary
-        *binding* — the local whose sole value is the `Function` construction the call invokes. The note
-        is provisional: it is keyed by the site and only acted on once `_confirm_retirement` sees the
-        inlining committed, so a resolution the caller declines (a body that could not be reduced to an
-        expression, a statement `_sanitize_inlined_body` rejects) retires nothing. The note keeps the
-        one declaration of the temporary, taken before the inlining edits the tree; a temporary
-        declared more than once is not noted.
+        *binding* — the local whose sole value is the `Function` construction the call invokes.
+        The note is provisional: it is keyed by the site and only acted on once
+        `_confirm_retirement` sees the inlining committed, so a resolution the caller declines (a
+        body that could not be reduced to an expression, a statement `_sanitize_inlined_body`
+        rejects) retires nothing. The note keeps the one declaration of the temporary, taken before
+        the inlining edits the tree; a temporary declared more than once is not noted.
         """
         if binding is not None and len(binding.declarations) == 1:
             self._pending_retire[id(site)] = binding.declarations[0]

@@ -11,7 +11,7 @@ import types
 
 from dataclasses import replace
 from types import MappingProxyType
-from typing import AbstractSet, Callable, Mapping
+from typing import AbstractSet, Mapping
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.units import UnitTree, reached_units
@@ -108,7 +108,7 @@ def build_semantic_model(
     trust_eval: bool = False,
     file_kind: FileKind = FileKind.script,
     exports_read_outside: bool = True,
-    host_entrypoint: Callable[[str], bool] | None = None,
+    entrypoints: tuple[str, ...] = (),
 ) -> SemanticModel:
     """
     Build the `refinery.lib.scripts.js.analysis.model.SemanticModel` for a parsed script, resolving
@@ -120,8 +120,8 @@ def build_semantic_model(
     `refinery.lib.scripts.js.options.file_kind` decides for a run; text that runs as global code,
     such as the payload of a `Function` construction, is a script. *exports_read_outside* says
     whether code that loads the file may read what it exports; see
-    `refinery.lib.scripts.js.analysis.model.SemanticModel.module_exports_unread`. *host_entrypoint*
-    says whether the analyst declared a name one a host calls by name; see
+    `refinery.lib.scripts.js.analysis.model.SemanticModel.module_exports_unread`. *entrypoints*
+    holds the wildcard patterns of the names the analyst declared a host calls by name; see
     `refinery.lib.scripts.js.analysis.model.SemanticModel.called_by_name`. The default declares
     none, and a host then reaches only the properties *environment* reads
     (`refinery.lib.scripts.js.analysis.model.SemanticModel.host_reaches_global`).
@@ -131,7 +131,7 @@ def build_semantic_model(
         trust_eval,
         file_kind,
         exports_read_outside,
-        host_entrypoint,
+        entrypoints,
     )
     return ModelAssembler(root, options).build()
 
@@ -171,6 +171,15 @@ _NOT_DUMPED = frozenset({
     'root',
     'root_scope',
     '_growth',
+})
+
+_SCOPE_PARTS = frozenset({
+    'children',
+    'bindings',
+})
+
+_BINDING_SCOPE = frozenset({
+    'scope',
 })
 
 
@@ -226,12 +235,15 @@ class _Dumper:
             items = [(self.value(key), self.value(item)) for key, item in value.items()]
             if not all(isinstance(key, str) for key in value):
                 items.sort()
-            return '{' + ', '.join(F'{key}: {item}' for key, item in items) + '}'
+            entries = ', '.join(F'{key}: {item}' for key, item in items)
+            return F'{{{entries}}}'
         if isinstance(value, (list, tuple)):
             name = type(value).__name__ if hasattr(value, '_fields') else ''
-            return name + '[' + ', '.join(self.value(item) for item in value) + ']'
+            listed = ', '.join(self.value(item) for item in value)
+            return F'{name}[{listed}]'
         if isinstance(value, (set, frozenset)):
-            return '{' + ', '.join(sorted(self.value(item) for item in value)) + '}'
+            members = ', '.join(sorted(self.value(item) for item in value))
+            return F'{{{members}}}'
         return F'{type(value).__name__}({self.fields(value)})'
 
     def fields(self, record: object, skip: frozenset[str] = frozenset()) -> str:
@@ -247,10 +259,10 @@ class _Dumper:
             for name in SemanticModel.__annotations__ if name not in _NOT_DUMPED and name not in skip
         ]
         for index, scope in enumerate(self.order):
-            lines.append(F'S{index} {self.fields(scope, frozenset({"children", "bindings"}))}')
+            lines.append(F'S{index} {self.fields(scope, _SCOPE_PARTS)}')
             for name, binding in scope.bindings.items():
-                lines.append(F'  {name!r} {self.fields(binding, frozenset({"scope"}))}')
-        return '\n'.join(lines) + '\n'
+                lines.append(F'  {name!r} {self.fields(binding, _BINDING_SCOPE)}')
+        return ''.join(F'{line}\n' for line in lines)
 
 
 def dump_semantic_model(model: SemanticModel) -> str:

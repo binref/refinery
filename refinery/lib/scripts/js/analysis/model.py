@@ -31,6 +31,7 @@ from __future__ import annotations
 import enum
 
 from dataclasses import dataclass, field, replace
+from fnmatch import fnmatchcase
 from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
@@ -2762,17 +2763,27 @@ def _filed(sites: dict[Node, list[Node]]) -> Mapping[Node, tuple[Node, ...]]:
     return MappingProxyType({node: tuple(filed) for node, filed in sites.items()})
 
 
+def names_an_entrypoint(entrypoints: tuple[str, ...], name: str) -> bool:
+    """
+    Whether *name* matches one of the wildcard patterns *entrypoints*, by which an analyst declares
+    the names of the functions a host calls by name
+    (`refinery.lib.scripts.js.options.DeobfuscationOptions`).
+    """
+    return any(fnmatchcase(name, pattern) for pattern in entrypoints)
+
+
 @dataclass(frozen=True)
 class ModelOptions:
     """
     What a semantic model is built under besides its tree, as
-    `refinery.lib.scripts.js.analysis.assembly.build_semantic_model` takes it.
+    `refinery.lib.scripts.js.analysis.assembly.build_semantic_model` takes it; a model cache keeps
+    one model per value (`refinery.lib.scripts.js.analysis.cache.ModelCache.model_options`).
     """
     environment: HostEnvironment = HostEnvironment.universal
     trust_eval: bool = False
     file_kind: FileKind = FileKind.script
     exports_read_outside: bool = True
-    host_entrypoint: Callable[[str], bool] | None = None
+    entrypoints: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -4231,10 +4242,9 @@ class SemanticModel:
 
     def _names_an_entrypoint(self, name: str) -> bool:
         """
-        Whether the analyst declared *name* one a host calls by name (*host_entrypoint*).
+        Whether the analyst declared *name* one a host calls by name (*entrypoints*).
         """
-        entrypoint = self.options.host_entrypoint
-        return entrypoint is not None and entrypoint(name)
+        return names_an_entrypoint(self.options.entrypoints, name)
 
     def lands_on_the_host(self, name: str, scope: Scope) -> bool:
         """
@@ -5812,10 +5822,10 @@ class SemanticModel:
         Every binding the text gives the global object, directly or through any number of other
         names, read once per build from `binding_values` for each declared name that a value which
         may be the object is stored into (`refinery.lib.scripts.js.analysis.pieces.holder_store`);
-        no other value is the object or a name passing it on. A value is the object when it is spelled
-        as one, and `A || B` is it whenever `A` is: every spelling of the object is truthy, so the
-        guard a program writes to survive a host lacking the name it prefers evaluates to the object
-        wherever that name exists. A value that is a name passes on whatever that name holds.
+        no other value is the object or a name passing it on. A value is the object when it is
+        spelled as one, and `A || B` is it whenever `A` is: every spelling of the object is truthy,
+        so the guard a program writes to survive a host lacking the name it prefers evaluates to the
+        object wherever that name exists. A value that is a name passes on whatever that name holds.
         """
         holders: set[Binding] = set()
         copies: dict[Binding, list[Binding]] = {}

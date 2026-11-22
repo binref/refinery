@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
+from test.lib.scripts.js.node.oracle import completion_values, requires_node
 
 from refinery.lib.scripts.js.deobfuscation.argwrap import JsAssignmentsAsFunctionArgs
 from refinery.lib.scripts.js.options import DeobfuscationOptions
@@ -284,4 +285,15 @@ class TestOnlyAWrapperTheNameActuallyHoldsIsExpanded(TestJsDeobfuscator):
                 }
                 """
             ),
+        )
+
+
+@requires_node
+class TestAnExpandedCallEndsTheScriptOnTheValueItEndedOn(TestJsDeobfuscator):
+
+    def test_a_call_the_script_ends_on_is_expanded_to_code_ending_on_undefined(self):
+        source = 'function W() { W = function () {}; } W(console.log(1), 7);'
+        self.assertEqual(
+            completion_values([source]),
+            completion_values([self._deobfuscate(source, preserve_script_return=True)]),
         )

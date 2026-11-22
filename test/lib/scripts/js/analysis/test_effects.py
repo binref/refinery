@@ -171,7 +171,7 @@ class TestEffectModel(TestBase):
         for kind, expected in ((FileKind.script, True), (FileKind.commonjs, False)):
             with self.subTest(kind.name):
                 ast = JsParser('function f() {} f();').parse()
-                model = build_semantic_model(ast, file_kind=kind, host_entrypoint=lambda name: name == 'f')
+                model = build_semantic_model(ast, file_kind=kind, entrypoints=('f',))
                 self.assertEqual(build_effects(model).function_escapes(function_named(ast, 'f')), expected)
 
     def test_a_function_code_outside_the_file_reaches_by_name_is_no_object_the_file_alone_uses(self):
@@ -183,7 +183,7 @@ class TestEffectModel(TestBase):
         }.items():
             with self.subTest(label):
                 ast = JsParser(source).parse()
-                model = build_semantic_model(ast, file_kind=kind, host_entrypoint=declared.__contains__)
+                model = build_semantic_model(ast, file_kind=kind, entrypoints=declared)
                 untouched = build_effects(model).function_object_untouched(function_named(ast, 'f'))
                 self.assertEqual(untouched, expected)
 

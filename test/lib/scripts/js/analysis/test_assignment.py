@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import inspect
 
-from typing import Callable
-
 from test import TestBase, opportunity
 
 from refinery.lib.scripts.js.analysis.assignment import build_definite_assignment
@@ -20,10 +18,10 @@ class TestDefiniteAssignment(TestBase):
         source: str,
         *,
         file_kind: FileKind = FileKind.script,
-        host_entrypoint: Callable[[str], bool] | None = None,
+        entrypoints: tuple[str, ...] = (),
     ) -> bool:
         ast = JsParser(source).parse()
-        model = build_semantic_model(ast, file_kind=file_kind, host_entrypoint=host_entrypoint)
+        model = build_semantic_model(ast, file_kind=file_kind, entrypoints=entrypoints)
         assignment = build_definite_assignment(model)
         for node in ast.walk():
             if (
@@ -252,7 +250,7 @@ class TestDefiniteAssignment(TestBase):
             f();
         """)
         self.assertTrue(self._vouched(source))
-        self.assertFalse(self._vouched(source, host_entrypoint=lambda name: name == 'f'))
+        self.assertFalse(self._vouched(source, entrypoints=('f',)))
 
     @opportunity
     def test_a_host_entrypoint_gets_the_fact_of_a_write_before_the_host_runs(self):
@@ -261,7 +259,7 @@ class TestDefiniteAssignment(TestBase):
             function f() { probe(X); }
             f();
         """)
-        self.assertTrue(self._vouched(source, host_entrypoint=lambda name: name == 'f'))
+        self.assertTrue(self._vouched(source, entrypoints=('f',)))
 
     def test_a_function_a_second_name_reaches_gets_no_entry_fact(self):
         source = inspect.cleandoc("""

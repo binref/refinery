@@ -6,7 +6,6 @@ from __future__ import annotations
 import enum
 
 from dataclasses import dataclass
-from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING
 
 from refinery.lib.scripts.js.analysis.environment import (
@@ -16,7 +15,7 @@ from refinery.lib.scripts.js.analysis.environment import (
     FileKind,
     HostEnvironment,
 )
-from refinery.lib.scripts.js.analysis.model import lexically_declared_names
+from refinery.lib.scripts.js.analysis.model import lexically_declared_names, names_an_entrypoint
 
 if TYPE_CHECKING:
     from refinery.lib.scripts.js.model import JsScript
@@ -113,7 +112,7 @@ class DeobfuscationOptions:
     clock: ClockWindow | None = ASSUMED_CLOCK
 
     def names_entrypoint(self, name: str) -> bool:
-        return any(fnmatchcase(name, pattern) for pattern in self.entrypoints)
+        return names_an_entrypoint(self.entrypoints, name)
 
 
 def execution_model(options: object | None) -> ExecutionModel:

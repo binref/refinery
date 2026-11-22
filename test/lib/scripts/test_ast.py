@@ -11,8 +11,9 @@ import unittest
 import weakref
 
 from dataclasses import dataclass, field
+from typing import Callable
 
-from test import TestBase, backlog, lines_executed
+from test import TestBase, backlog, lines_executed, todo
 from test.lib.scripts import tree_state
 
 from refinery.lib.scripts import (
@@ -515,6 +516,45 @@ class TestEditMarks(unittest.TestCase):
         )
 
 
+def _deep_in_a_program(depth: int, bottom: _Holder) -> None:
+    top: Node = bottom
+    for _ in range(depth):
+        top = _Holder(child=top)
+    set_child_list(Script(), 'body', [top])
+
+
+class TestTheWorkOfANodeBuiltAroundAProgramSCode(unittest.TestCase):
+
+    @todo
+    def test_it_costs_no_more_to_build_deep_in_the_program_than_a_node_built_around_new_code(self):
+        def built(depth: int, held: bool) -> int:
+            leaf = _Leaf(name='a')
+            _deep_in_a_program(depth, _Holder(child=leaf))
+            child = leaf if held else _Leaf(name='b')
+            return lines_executed(lambda: _Holder(child=child))
+
+        self.assertEqual(built(80, True) - built(80, False), built(10, True) - built(10, False))
+
+    def test_it_costs_no_more_to_install_deep_in_the_program_than_a_node_built_around_new_code(self):
+        def installed(depth: int, held: bool, listed: bool, install: Callable[[_Holder, _Holder], object]) -> int:
+            leaf = _Leaf(name='a')
+            bottom = _Holder(items=[leaf]) if listed else _Holder(child=leaf)
+            _deep_in_a_program(depth, bottom)
+            wrapper = _Holder(child=leaf if held else _Leaf(name='b'))
+            return lines_executed(lambda: install(bottom, wrapper))
+
+        for label, listed, install in [
+            ('replacing a node', True, lambda bottom, wrapper: _replace_in_parent(bottom.items[0], wrapper)),
+            ('setting a child list', True, lambda bottom, wrapper: set_child_list(bottom, 'items', [wrapper])),
+            ('setting a child', False, lambda bottom, wrapper: set_child(bottom, 'child', wrapper)),
+        ]:
+            with self.subTest(label):
+                self.assertEqual(
+                    installed(80, True, listed, install) - installed(80, False, listed, install),
+                    installed(10, True, listed, install) - installed(10, False, listed, install),
+                )
+
+
 class TestEditJournal(unittest.TestCase):
 
     def _edit_everything(self, tree: _MarkedTree) -> None:
@@ -555,6 +595,17 @@ class TestEditJournal(unittest.TestCase):
             _Holder(child=tree.leaf, items=[tree.clauses])
         journal.undo()
         self.assertEqual(tree_state(tree.root), before)
+
+    def test_a_node_built_around_a_program_s_code_takes_it_when_installed_again_after_an_undo(self):
+        script = _script('a', 'b')
+        leaf = script.body[0]
+        with EditJournal() as journal:
+            wrapper = _Holder(child=leaf)
+            set_child_list(script, 'body', [wrapper, *script.body[1:]])
+        journal.undo()
+        self.assertIs(leaf.parent, script)
+        set_child_list(script, 'body', [wrapper, *script.body[1:]])
+        self.assertIs(leaf.parent, wrapper)
 
     def test_every_place_an_undo_writes_is_an_edit(self):
         tree = _MarkedTree()

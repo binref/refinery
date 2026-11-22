@@ -31,6 +31,7 @@ from refinery.lib.scripts.js.model import (
 __all__ = [
     'MODEL_UNITS',
     'RUN_UNITS',
+    'stands_at_the_top',
 ]
 
 _CLOSURE_HOMES = (
@@ -41,7 +42,11 @@ _CLOSURE_HOMES = (
 )
 
 
-def _stands_at_the_top(node: Node) -> bool:
+def stands_at_the_top(node: Node) -> bool:
+    """
+    Whether *node* is a statement at the top of its program, which `MODEL_UNITS` makes a unit that
+    covers all of itself.
+    """
     parent = node.parent
     return parent is not None and parent.is_program
 
@@ -51,11 +56,11 @@ def _is_model_unit(node: Node) -> bool:
         return True
     if isinstance(node, JsPropertyDefinition):
         return owns_a_run(node)
-    return _stands_at_the_top(node)
+    return stands_at_the_top(node)
 
 
 def _covers_in_the_model(holder: Node, part: Node) -> bool:
-    if _stands_at_the_top(holder):
+    if stands_at_the_top(holder):
         return True
     if isinstance(holder, JsFunctionDeclaration):
         return part is not holder.id

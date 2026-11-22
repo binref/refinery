@@ -24,6 +24,7 @@ from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     ScriptLevelTransformer,
     declares_a_self_disabling_wrapper,
+    reaches_script_completion,
     self_disabling_wrapper_calls,
 )
 from refinery.lib.scripts.js.model import (
@@ -36,6 +37,7 @@ from refinery.lib.scripts.js.model import (
     JsSpreadElement,
     JsUnaryExpression,
 )
+from refinery.lib.scripts.js.options import preserves_script_return
 
 
 class _Wrapper(NamedTuple):
@@ -105,7 +107,7 @@ class JsAssignmentsAsFunctionArgs(ScriptLevelTransformer):
             return void_0
         return JsSequenceExpression(expressions=[*arguments, void_0])
 
-    def _expand(self, call: JsCallExpression) -> bool:
+    def _expand(self, call: JsCallExpression, root: JsScript) -> bool:
         """
         Expand one call to the statements or the sequence it is worth, and report whether it was.
 
@@ -114,12 +116,18 @@ class JsAssignmentsAsFunctionArgs(ScriptLevelTransformer):
         reaches stays with it. Which list holds it is `refinery.lib.scripts.owning_list`'s answer,
         the same one `refinery.lib.scripts._remove_from_parent` would reach, so a statement position
         this pass can splice is exactly one a removal could take the statement from. A replacement
-        that finds no slot is the same answer.
+        that finds no slot is the same answer. A statement whose value may be the one the script
+        ends on, where that value is kept (`preserve_script_return`), becomes the sequence, which
+        ends on `undefined` as the call did.
         """
         if any(isinstance(arg, JsSpreadElement) for arg in call.arguments):
             return False
         parent = call.parent
-        if isinstance(parent, JsExpressionStatement) and (held := owning_list(parent)) is not None:
+        if (
+            isinstance(parent, JsExpressionStatement)
+            and (held := owning_list(parent)) is not None
+            and not (preserves_script_return(self.options) and reaches_script_completion(parent, root))
+        ):
             block, attribute = held
             body = getattr(block, attribute)
             index = next(i for i, item in enumerate(body) if item is parent)
@@ -137,7 +145,7 @@ class JsAssignmentsAsFunctionArgs(ScriptLevelTransformer):
         for ast_node in list(node.walk()):
             if not isinstance(ast_node, JsCallExpression) or id(ast_node) not in reached:
                 continue
-            if self._expand(ast_node):
+            if self._expand(ast_node, node):
                 expanded.add(id(ast_node))
         if not expanded:
             return

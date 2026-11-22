@@ -11,13 +11,12 @@ slots and their `build_*` wiring.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from functools import partial
-from typing import Generator, Hashable
+from typing import Generator
 
 from refinery.lib.scripts import Node, Transformer
 from refinery.lib.scripts.analysis.cycles import CycleModel
 from refinery.lib.scripts.js.analysis.assembly import (
-    build_semantic_model,
+    ModelAssembler,
     semantic_models_agree,
     update_semantic_model,
 )
@@ -42,7 +41,7 @@ from refinery.lib.scripts.js.analysis.intrinsics import (
     build_intrinsic_writes,
 )
 from refinery.lib.scripts.js.analysis.liveness import LivenessModel, build_liveness
-from refinery.lib.scripts.js.analysis.model import SemanticModel
+from refinery.lib.scripts.js.analysis.model import ModelOptions, SemanticModel
 from refinery.lib.scripts.js.analysis.reaching import ReachingModel, build_reaching
 from refinery.lib.scripts.js.analysis.tampering import TamperingModel, build_tampering
 from refinery.lib.scripts.js.model import JsCallExpression, JsIdentifier, JsNewExpression, JsScript
@@ -52,7 +51,6 @@ from refinery.lib.scripts.js.options import (
     exports_are_read_outside,
     file_kind,
     host_environment,
-    is_host_entrypoint,
 )
 from refinery.lib.scripts.modelcache import Input, KeptSlot, ModelCacheBase
 
@@ -181,20 +179,19 @@ class ModelCache(ModelCacheBase):
         self.file_kind = file_kind(self.options, self.root)
 
     @property
-    def model_options(self) -> Hashable:
+    def model_options(self) -> ModelOptions:
         """
         The options the semantic model is built under: the host, whether code given as data is
         trusted, what the file is, whether its exports are read outside, and the names of the
         functions a host calls by name. A cache under other ones is served another kept model.
         """
         options = self.options
-        entrypoints = options.entrypoints if isinstance(options, DeobfuscationOptions) else ()
-        return (
+        return ModelOptions(
             host_environment(options),
             eval_is_trusted(options),
             self.file_kind,
             exports_are_read_outside(options),
-            entrypoints,
+            options.entrypoints if isinstance(options, DeobfuscationOptions) else (),
         )
 
     @contextmanager
@@ -227,14 +224,7 @@ class ModelCache(ModelCacheBase):
         return model
 
     def _semantic_model(self) -> SemanticModel:
-        return self._lazy('_model', lambda: build_semantic_model(
-            self.root,
-            host_environment(self.options),
-            eval_is_trusted(self.options),
-            self.file_kind,
-            exports_are_read_outside(self.options),
-            partial(is_host_entrypoint, self.options),
-        ))
+        return self._lazy('_model', lambda: ModelAssembler(self.root, self.model_options).build())
 
     @property
     def intrinsic_writes(self) -> IntrinsicWrites:

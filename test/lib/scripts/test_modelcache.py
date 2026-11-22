@@ -304,6 +304,18 @@ class TestOneKeptValuePerTreeAndOptions(unittest.TestCase):
             with self.assertRaises(ForeignPin):
                 _NamesCache(script).names
 
+    def test_a_cache_that_served_a_kept_value_last_is_refused_it_while_another_cache_holds_it_under_its_pin(self):
+        script = _script('a')
+        holder = _NamesCache(script)
+        holder.names
+        reader = _NamesCache(script)
+        reader.names
+        with holder.pinned():
+            holder.names
+            set_value(script.body[0], 'name', 'x')
+            with self.assertRaises(ForeignPin):
+                reader.names
+
     def test_a_cache_reading_a_kept_value_after_the_pin_that_held_it_ended_is_served(self):
         script = _script('a')
         holder = _NamesCache(script)

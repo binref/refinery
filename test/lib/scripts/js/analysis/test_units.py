@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from test import TestBase
+from test import TestBase, lines_executed
 
 from refinery.lib.scripts import (
     Node,
@@ -24,6 +24,7 @@ from refinery.lib.scripts.js.model import (
     JsPropertyDefinition,
     JsScript,
     JsStaticBlock,
+    JsStringLiteral,
     JsWithStatement,
 )
 from refinery.lib.scripts.js.parser import JsParser
@@ -231,3 +232,18 @@ class TestWhatAnEditReaches(TestBase):
         update = self._reach(ast, lambda: _prepend(_body(ast, 'w'), _statement("'use strict';")))
         self.assertEqual(update.reached, (_named(ast, 'w'),))
         self.assertEqual(update.new, ())
+
+
+class TestTheWorkOfFindingWhatAnEditReached(TestBase):
+
+    def test_edits_throughout_one_long_expression_cost_work_growing_linearly_with_them(self):
+        def work(count: int) -> int:
+            terms = ' + '.join(F'"s{index}"' if index % 3 == 0 else F'a{index % 7}' for index in range(count))
+            ast = _parse(F'console.log({terms});')
+            units = UnitTree.of(ast, MODEL_UNITS)
+            since = tree_version(ast)
+            for literal in [node for node in ast.walk() if isinstance(node, JsStringLiteral)]:
+                set_value(literal, 'value', F'{literal.value}x')
+            return lines_executed(lambda: reached_units(units, since))
+
+        self.assertWorkGrowsLinearly(work, 250)

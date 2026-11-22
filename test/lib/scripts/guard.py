@@ -69,7 +69,8 @@ def _check(holder: object, name: str) -> None:
     if cache is not None and cache._pins and version == cache._pin_version:
         return
     raise HeldModelRead(
-        F'{type(holder).__name__}.{name} was read for the tree version {version} after the tree moved on')
+        F'{type(holder).__name__}.{name} was read for the tree version {version} after the tree moved on'
+    )
 
 
 @contextlib.contextmanager

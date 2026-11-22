@@ -2047,7 +2047,7 @@ class TestTheValuesAParameterReceivesThroughTheCallsShown(TestBase):
     @staticmethod
     def _received(source: str, declared: tuple[str, ...] = ()) -> tuple[list[str], bool]:
         ast = JsParser(source).parse()
-        model = build_semantic_model(ast, host_entrypoint=lambda name: name in declared)
+        model = build_semantic_model(ast, entrypoints=declared)
         parameter = next(
             node for node in ast.walk_in_order()
             if isinstance(node, JsIdentifier) and node.name == 'p' and model.binding_of(node) is not None
@@ -2386,7 +2386,7 @@ class TestWhatCodeOutsideTheFileReaches(TestBase):
     @staticmethod
     def _answers(source: str, kind: FileKind, declared: tuple[str, ...]) -> tuple[bool, bool, bool]:
         ast = JsParser(source).parse()
-        model = build_semantic_model(ast, file_kind=kind, host_entrypoint=lambda name: name in declared)
+        model = build_semantic_model(ast, file_kind=kind, entrypoints=declared)
         function = _function_named_f(ast)
         assert function.id is not None
         binding = model.binding_of(function.id)
@@ -2446,7 +2446,7 @@ class TestWhatCodeOutsideTheFileReaches(TestBase):
         }.items():
             with self.subTest(label):
                 ast = JsParser(source).parse()
-                model = build_semantic_model(ast, file_kind=kind, host_entrypoint=declared.__contains__)
+                model = build_semantic_model(ast, file_kind=kind, entrypoints=declared)
                 function = _function_named_f(ast)
                 assert function.id is not None
                 binding = model.binding_of(function.id)
@@ -2510,6 +2510,23 @@ class TestTheValueOfTheOneDeclarationABindingHas(TestBase):
             {source: _the_one_declaration_holds_a_value(source) for source in rows},
             rows,
         )
+
+
+class TestTheStoreOfAVarUnderACatchOfItsName(TestBase):
+
+    def test_it_lands_in_the_catch_parameter_whatever_else_declares_the_name(self):
+        for label, source in {
+            'nothing else'          : 'try { throw 0; } catch (e) { var e = 1; }',
+            'a function'            : 'function e() {} try { throw 0; } catch (e) { var e = 1; }',
+            'a function in a block' : 'if (0) { function e() {} } try { throw 0; } catch (e) { var e = 1; }',
+            'a parameter'           : 'function f(e) { try { throw 0; } catch (e) { var e = 1; } }',
+        }.items():
+            with self.subTest(label):
+                ast = JsParser(source).parse()
+                model = build_semantic_model(ast)
+                declarator = next(node for node in ast.walk_in_order() if isinstance(node, JsVariableDeclarator))
+                assert isinstance(declarator.id, JsIdentifier)
+                self.assertTrue(model.stores_elsewhere(declarator.id))
 
 
 class TestNoReaderCanChangeTheRecordsOfAModel(TestBase):

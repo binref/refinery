@@ -1909,8 +1909,8 @@ class ControlFlowModel:
     @property
     def locator(self) -> ElementLocator:
         """
-        The `ElementLocator` over the graphs, which a model made from this one by an update derives
-        its own from (`ElementLocator.updated`).
+        The `ElementLocator` over the graphs, which a model made from this one by an update takes
+        over and changes (`ElementLocator.update`), so that this one is not read again.
         """
         return self._locator
 
