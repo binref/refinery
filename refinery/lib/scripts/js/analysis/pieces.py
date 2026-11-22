@@ -84,6 +84,7 @@ __all__ = [
     'Piece',
     'PieceWalk',
     'Region',
+    'ScopeChanges',
     'copies_in_order',
     'settle_children',
     'TopDeclaration',
@@ -114,6 +115,14 @@ _LAYER_FLAGS = (
 )
 
 
+def _declared_names(bindings: Mapping[str, Binding]) -> frozenset[str]:
+    """
+    The names among *bindings* that a declaration or the host binds, which leaves out the implicit
+    globals a write of a name no declaration binds makes.
+    """
+    return frozenset(name for name, binding in bindings.items() if binding.kind is not BindingKind.IMPLICIT_GLOBAL)
+
+
 def _reset(record: Scope | Binding, **values) -> None:
     """
     Give every field of *record* the value in *values*, or its default.
@@ -128,6 +137,16 @@ def _reset(record: Scope | Binding, **values) -> None:
         else:
             raise TypeError(F'{type(record).__name__}.{item.name} has no default and was given no value')
         setattr(record, item.name, value)
+
+
+class ScopeChanges(NamedTuple):
+    """
+    What changed in the scopes a build took over, as far as a lookup of a name among the declared
+    bindings can tell: the names some scope declares now or declared before and no longer does
+    (*names*), and the scopes that got another parent or became dynamic or no longer are (*moved*).
+    """
+    names: frozenset[str]
+    moved: frozenset[Scope]
 
 
 class Growth:
@@ -152,6 +171,9 @@ class Growth:
         self._reusable = {(id(scope.node), scope.kind): scope for scope in reusable}
         self._reusable_bindings: dict[Scope, dict[str, Binding]] = {}
         self._names_before: dict[Scope, frozenset[str]] = {}
+        self._declared_before: dict[Scope, frozenset[str]] = {}
+        self._placed_before: dict[Scope, tuple[Scope | None, bool]] = {}
+        self._new_scopes: list[Scope] = []
         self._made: list[Binding] = []
         self.copies: list[AnnexBCopy] = []
 
@@ -164,9 +186,12 @@ class Growth:
         scope = self._reusable.pop((id(node), kind), None)
         if scope is None:
             scope = Scope(kind=kind, node=node, parent=parent, bindings=bindings)
+            self._new_scopes.append(scope)
         else:
             held = self._reusable_bindings[scope] = dict(scope.bindings)
             self._names_before[scope] = frozenset(held)
+            self._declared_before[scope] = _declared_names(held)
+            self._placed_before[scope] = scope.parent, scope.is_dynamic
             _reset(scope, kind=kind, node=node, parent=parent, bindings=bindings)
         self._declared[scope] = declared
         return scope
@@ -210,6 +235,23 @@ class Growth:
         The containers *binding* has while the build fills them.
         """
         return self._bindings[binding]
+
+    def scope_changes(self) -> ScopeChanges:
+        """
+        What changed in the scopes taken over so far (`ScopeChanges`), with the names of the scopes
+        made new and of those dropped, which were not taken over, among the names.
+        """
+        names: set[str] = set()
+        moved: list[Scope] = []
+        for scope, before in self._declared_before.items():
+            names.update(before ^ _declared_names(self._declared[scope]))
+            if self._placed_before[scope] != (scope.parent, scope.is_dynamic):
+                moved.append(scope)
+        for scope in self._new_scopes:
+            names.update(self._declared[scope])
+        for scope in self._reusable.values():
+            names.update(_declared_names(scope.bindings))
+        return ScopeChanges(frozenset(names), frozenset(moved))
 
     def bindings_published(self) -> frozenset[Binding]:
         """

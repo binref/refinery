@@ -151,7 +151,7 @@ from refinery.lib.scripts.js.strict import strict_mode_at
 from refinery.lib.scripts.js.token import RESERVED_WORD_NAMES
 
 if TYPE_CHECKING:
-    from refinery.lib.scripts.js.analysis.pieces import Growth, Piece, Region
+    from refinery.lib.scripts.js.analysis.pieces import Growth, Piece, Region, ScopeChanges
 
 # A class static block hoists its own `var`/function declarations, so it bounds the hoist walk like a
 # function body. It is deliberately absent from FUNCTION_NODES so the effect model stays transparent to
@@ -1974,6 +1974,17 @@ def opaque_global_write(member: JsMemberExpression, may_be_global: Callable[[Nod
     )
 
 
+class _Unresolved(enum.Enum):
+    """
+    How a lookup of a name among the declared bindings ended where it found none
+    (`SemanticModel._declared_lookup`): at the scope of the script (*FREE*), where an implicit
+    global of the name may stand, or at a scope whose bindings are not statically known
+    (*DYNAMIC*).
+    """
+    FREE = 'free'
+    DYNAMIC = 'dynamic'
+
+
 class _HandOver(NamedTuple):
     """
     What a site where the global object may be handed on does with it
@@ -2876,6 +2887,9 @@ class SemanticModel:
     _node_scope: dict[Node, Scope]
     _binding_of: dict[Node, Binding]
     _misdirected: dict[JsIdentifier, Binding | None]
+    _found: dict[JsIdentifier, Binding | _Unresolved]
+    _references_of: dict[Node, tuple[JsIdentifier, ...]]
+    _leaving: dict[str, dict[Node, list[JsIdentifier]]]
     _growth: Growth
     _recording_def_use: bool
     _built: bool
@@ -2891,6 +2905,9 @@ class SemanticModel:
         self._node_scope = {}
         self._binding_of = {}
         self._misdirected = {}
+        self._found = {}
+        self._references_of = {}
+        self._leaving = {}
         self._recording_def_use = False
         self._built = False
 
@@ -5606,7 +5623,7 @@ class SemanticModel:
             if not self.is_reference(node):
                 continue
             ref_scope = self._node_scope.get(node)
-            binding = self.lookup(node.name, ref_scope)
+            binding = self._reached(node)
             if binding is None:
                 self._attribute_dynamic_reference(node, ref_scope)
                 continue
@@ -5681,6 +5698,113 @@ class SemanticModel:
         if binding is not None:
             self._growth.of(binding).dynamic_refs.append(node)
 
+    def _declared_lookup(self, node: JsIdentifier) -> tuple[Binding | _Unresolved, Scope | None]:
+        """
+        The binding the reference *node* reaches among the declared bindings, where its lookup
+        ends, by `lookup` from the scope of the node, but with no implicit global standing: the
+        binding found or how the lookup ended without one (`_Unresolved`), and the scope it ended
+        at, `None` past the scope of the script.
+        """
+        name = node.name
+        scope = self._node_scope.get(node)
+        while scope is not None:
+            binding = scope.bindings.get(name)
+            if binding is not None and binding.kind is not BindingKind.IMPLICIT_GLOBAL:
+                return binding, scope
+            if scope.is_dynamic:
+                return _Unresolved.DYNAMIC, scope
+            scope = scope.parent
+        return _Unresolved.FREE, None
+
+    def _reached(self, node: JsIdentifier) -> Binding | None:
+        """
+        The binding the reference *node* reaches, `lookup` from its scope, from what its lookup
+        among the declared bindings found (`_look_up_references`): a free name reaches the implicit
+        global of its name, where one stands.
+        """
+        found = self._found[node]
+        if found is _Unresolved.FREE:
+            return self.root_scope.bindings.get(node.name)
+        if found is _Unresolved.DYNAMIC:
+            return None
+        return found
+
+    def _look_up_references(self, old: Mapping[Node, Piece], changes: ScopeChanges) -> None:
+        """
+        Find what the lookup of each reference of the program reaches among the declared bindings
+        (`_declared_lookup`), keeping what was found for the references of a piece kept from the
+        model before. The references of a piece built again or new are looked up. Of a kept piece,
+        only the lookups that leave the scopes it opens are looked up again: those of a name some
+        scope declares now and did not before, or the other way round, and all of them where a scope
+        its code stands below got another parent or became dynamic or no longer is (`changes`).
+        """
+        pieces = self._pieces
+        for unit, piece in old.items():
+            if pieces.get(unit) is not piece:
+                self._forget_lookups(unit)
+        moved = self._units_below(changes.moved, old)
+        for unit, piece in pieces.items():
+            if old.get(unit) is not piece or unit in moved:
+                self._forget_lookups(unit)
+                self._look_up_unit(unit, piece)
+        found = self._found
+        for name in changes.names:
+            for unit, nodes in self._leaving.get(name, {}).items():
+                if old.get(unit) is pieces[unit] and unit not in moved:
+                    for node in nodes:
+                        found[node] = self._declared_lookup(node)[0]
+
+    def _units_below(self, scopes: frozenset[Scope], old: Mapping[Node, Piece]) -> set[Node]:
+        """
+        The units of kept pieces whose code stands at or below one of *scopes*.
+        """
+        if not scopes:
+            return set()
+        below: set[Node] = set()
+        for unit, piece in self._pieces.items():
+            if old.get(unit) is not piece:
+                continue
+            cursor: Scope | None = piece.standing
+            while cursor is not None:
+                if cursor in scopes:
+                    below.add(unit)
+                    break
+                cursor = cursor.parent
+        return below
+
+    def _look_up_unit(self, unit: Node, piece: Piece) -> None:
+        """
+        Look up every reference of the piece *piece* of *unit* (`_look_up_references`), and file
+        the ones whose lookups leave the scopes it opens under their name.
+        """
+        found = self._found
+        opened = {id(scope) for scope in piece.scopes}
+        references: list[JsIdentifier] = []
+        for node in piece.identifiers:
+            if not isinstance(node, JsIdentifier) or node in found or not self.is_reference(node):
+                continue
+            reached, end = self._declared_lookup(node)
+            found[node] = reached
+            references.append(node)
+            if end is None or id(end) not in opened:
+                self._leaving.setdefault(node.name, {}).setdefault(unit, []).append(node)
+        self._references_of[unit] = tuple(references)
+
+    def _forget_lookups(self, unit: Node) -> None:
+        """
+        Forget what the lookups of the references of *unit* found.
+        """
+        references = self._references_of.pop(unit, ())
+        found = self._found
+        for node in references:
+            found.pop(node, None)
+        for name in {node.name for node in references}:
+            filed = self._leaving.get(name)
+            if filed is not None:
+                filed.pop(unit, None)
+                if not filed:
+                    del self._leaving[name]
+
     def _create_implicit_globals(self):
         """
         Give every implicitly-declared global a binding at script scope, so that the def-use pass that
@@ -5698,12 +5822,7 @@ class SemanticModel:
         so whether a spelling is bound to something else does not depend on which write comes first.
         """
         for node in self._in_source_order(lambda piece: piece.identifiers):
-            if not self.is_reference(node):
-                continue
-            scope = self._node_scope.get(node)
-            if reference_role(node) is Role.READ:
-                continue
-            if self.lookup(node.name, scope) is not None or crosses_dynamic_scope(scope):
+            if self._found.get(node) is not _Unresolved.FREE or reference_role(node) is Role.READ:
                 continue
             self._growth.binding(self.root_scope, node.name, BindingKind.IMPLICIT_GLOBAL)
         for member in self._member_sites():
