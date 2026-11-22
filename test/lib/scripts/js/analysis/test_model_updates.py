@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Callable
 from unittest import mock
 
-from test import TestBase, a_property_of_the_pin_itself, lines_executed
+from test import TestBase, a_property_of_the_pin_itself, lines_executed, todo
 from test.lib.scripts.guard import HeldModelRead
 
 from refinery.lib.scripts import EditJournal, Node, _remove_from_parent, set_child, set_child_list, set_value
@@ -402,6 +402,99 @@ class TestAKeptModelFollowsAnEdit(TestBase):
         self.assertTrue(model.names_the_global_object(_names(model.root, 'G')[-1]))
 
 
+class TestAReferenceOfACodeNoEditReachedResolvesAfterAnEditElsewhere(TestBase):
+
+    def test_a_var_removed_from_the_enclosing_function_leaves_the_name_to_the_script(self):
+        source = '''
+            var x = 0;
+            function outer() { var x = 5; function inner() { return x; } return inner(); }
+        '''
+        model = _updated(source, lambda ast: _remove_from_parent(_body(ast, 'outer').body[0]))
+        self.assertIs(_resolved(model, _names(model.root, 'x')[-1]), _top(model, 'x'))
+
+    def test_a_var_added_at_the_top_is_what_a_function_reading_a_free_name_reads(self):
+        model = _updated('function f() { return y; }', lambda ast: _prepend(ast, 'var y = 1;'))
+        self.assertIs(_resolved(model, _names(model.root, 'y')[-1]), _top(model, 'y'))
+
+    def test_a_var_of_a_name_the_host_passes_is_what_a_function_reads(self):
+        ast = _parse('function f() { return module.exports; }')
+        cache = ModelCache(ast, DeobfuscationOptions(execution=ExecutionModel.commonjs))
+        cache.model
+        _prepend(ast, 'var module = {exports: 1};')
+        model = cache.model
+        self.assertIs(model.binding_of(_names(ast, 'module')[0]), model.resolve(_names(ast, 'module')[-1]))
+
+    def test_a_block_put_around_a_block_declaring_a_function_gives_its_let_to_the_function(self):
+        def edit(ast: JsScript) -> None:
+            body = _body(ast, 'outer')
+            inner = body.body[0]
+            wrapper = _statement('{ let q = 2; }')
+            assert isinstance(wrapper, JsBlockStatement)
+            set_child_list(body, 'body', [wrapper])
+            set_child_list(wrapper, 'body', [*wrapper.body, inner])
+
+        source = '''
+            var q = 1;
+            function outer() { { function inner() { return q; } inner(); } }
+        '''
+        model = _updated(source, edit)
+        self.assertIs(_resolved(model, _names(model.root, 'q')[-1]).kind, BindingKind.LET)
+
+    def test_a_parameter_added_to_the_enclosing_function_is_what_a_function_in_it_reads(self):
+        def edit(ast: JsScript) -> None:
+            outer = _function(ast, 'outer')
+            set_child_list(outer, 'params', [*outer.params, JsIdentifier(name='p')])
+
+        source = '''
+            var p = 1;
+            function outer() { return function inner() { return p; }; }
+        '''
+        model = _updated(source, edit)
+        self.assertIs(_resolved(model, _names(model.root, 'p')[-1]).kind, BindingKind.PARAM)
+
+    def test_a_let_added_to_a_function_is_what_the_field_of_a_class_in_it_reads(self):
+        source = '''
+            let k = 1;
+            function outer() { class A { v = k; } return new A().v; }
+        '''
+        model = _updated(source, lambda ast: _prepend(_body(ast, 'outer'), 'let k = 2;'))
+        self.assertIs(_resolved(model, _names(model.root, 'k')[-1]).scope.kind, ScopeKind.FUNCTION)
+
+    def test_a_var_added_at_the_top_is_what_an_export_list_and_a_function_read(self):
+        ast = _parse('''
+            function f() { return a; }
+            export { a };
+        ''')
+        cache = ModelCache(ast, DeobfuscationOptions(execution=ExecutionModel.module))
+        cache.model
+        _prepend(ast, 'var a = 1;')
+        model = cache.model
+        binding = _top(model, 'a')
+        self.assertIsNotNone(binding)
+        self.assertIs(model.resolve(_names(ast, 'a')[1]), binding)
+
+    def test_a_let_added_to_the_enclosing_function_is_what_a_reader_of_a_block_function_name_reads(self):
+        source = '''
+            function outer() { function reader() { return typeof f; } { function f() {} } return reader(); }
+        '''
+        model = _updated(source, lambda ast: _prepend(_body(ast, 'outer'), 'let f = 1;'))
+        self.assertIs(_resolved(model, _names(model.root, 'f')[1]).kind, BindingKind.LET)
+
+    def test_two_functions_reading_one_name_swapped_in_place_list_the_reads_in_their_new_order(self):
+        def edit(ast: JsScript) -> None:
+            body = _body(ast, 'outer')
+            items = list(body.body)
+            items[0], items[1] = items[1], items[0]
+            set_child_list(body, 'body', items)
+
+        source = '''
+            var shared = 1;
+            function outer() { function a() { return shared + 1; } function b() { return shared + 2; } return a() + b(); }
+        '''
+        model = _updated(source, edit)
+        self.assertEqual(list(_bound(model, 'shared').reads), _names(model.root, 'shared')[1:])
+
+
 class TestAKeptModelIsComparedWithAFreshOne(TestBase):
 
     def test_models_built_for_different_entry_points_do_not_agree(self):
@@ -565,6 +658,18 @@ class TestTheWorkOfAnUpdate(TestBase):
                 return lines_executed(lambda: cache.model)
 
         self.assertWorkGrowsLinearly(work, 500)
+
+    @todo
+    def test_an_edit_inside_one_of_many_functions_costs_at_most_twenty_five_lines_for_each_other_function(self):
+        def work(count: int) -> int:
+            ast = _parse(' '.join(F'function f{index}() {{ a{index}(); }}' for index in range(count)))
+            cache = ModelCache(ast)
+            cache.model
+            set_value(_names(ast, F'a{count // 2}')[0], 'name', 'z')
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False):
+                return lines_executed(lambda: cache.model)
+
+        self.assertLess(work(400) - work(100), 25 * 300)
 
 
 class TestWhatAKeptModelHandsOut(TestBase):
