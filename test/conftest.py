@@ -23,12 +23,14 @@ Three differentials, each an option that runs a whole test selection under a cos
 Every run checks the models kept across edits: a kept model a cache updates is compared with one
 built from scratch (`refinery.lib.scripts.modelcache.ModelCacheBase.check_reuse`), and a difference
 fails the test that read it. A unit of a JavaScript analysis that reads outside itself other than
-through a read path fails the test as well (`test.lib.scripts.js.readguard`). The tests of the
-JavaScript analyses make both checks; of the other tests, the ones `_SAMPLED` picks by their name
-make them, which holds the model work the checks add to the JavaScript tests below a half. Every
-run also refuses a write to a field of a node a program holds that the shared edit functions did
-not make, at the write (`test.lib.scripts.writecheck`): such a write leaves no mark, and a model
-kept across it would describe a tree that no longer stands. And every run refuses a read of what a
+through a read path fails the test as well (`test.lib.scripts.js.readguard`), and so does an update
+of the records of the bindings that changes what a reader of a binding gets without reporting it
+(`test.lib.scripts.js.recordcheck`). The tests of the JavaScript analyses make these checks; of the
+other tests, the ones `_SAMPLED` picks by their name make them, which holds the model work the
+checks add to the JavaScript tests below a half. Every run also refuses a write to a field of a
+node a program holds that the shared edit functions did not make, at the write
+(`test.lib.scripts.writecheck`): such a write leaves no mark, and a model kept across it would
+describe a tree that no longer stands. And every run refuses a read of what a
 JavaScript model cache serves once the tree has moved past the version it describes, unless a pin
 holds that version (`test.lib.scripts.guard`): such a read answers for a tree that no longer
 stands.
@@ -48,7 +50,7 @@ from pathlib import Path
 
 _NODE_ANSWERS = ExitStack()
 _ALWAYS_CHECKED = Path(__file__).parent / 'lib' / 'scripts' / 'js' / 'analysis'
-_SAMPLED = 3
+_SAMPLED = 7
 
 
 def pytest_addoption(parser):
@@ -95,10 +97,11 @@ def pytest_configure(config):
     from refinery.lib.scripts.modelcache import ModelCacheBase
     ModelCacheBase.check_reuse = True
     from test.lib.scripts import guard, writecheck
-    from test.lib.scripts.js import readguard
+    from test.lib.scripts.js import readguard, recordcheck
     writecheck.install()
     guard.install()
     readguard.install()
+    recordcheck.install()
     if config.getoption('--no-pin'):
         os.environ['REFINERY_TEST_NO_PIN'] = '1'
         ModelCacheBase.holding = False
@@ -111,13 +114,14 @@ def pytest_configure(config):
 
 def pytest_runtest_setup(item):
     from refinery.lib.scripts.modelcache import ModelCacheBase
-    from test.lib.scripts.js import readguard
+    from test.lib.scripts.js import readguard, recordcheck
     checked = (
         _ALWAYS_CHECKED in Path(item.path).parents
         or zlib.crc32(item.nodeid.encode('utf8')) % _SAMPLED == 0
     )
     ModelCacheBase.check_reuse = checked
     readguard.checking[0] = checked
+    recordcheck.checking[0] = checked
 
 
 def pytest_sessionfinish():

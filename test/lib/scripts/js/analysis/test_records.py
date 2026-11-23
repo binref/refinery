@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import dataclasses
 import inspect
 
+from types import MappingProxyType
 from unittest import mock
 
 from test import TestBase, lines_executed
+from test.lib.scripts.js import recordcheck
+from test.lib.scripts.js.recordcheck import UnreportedRecordChange
 
 from refinery.lib.scripts import Node, _remove_from_parent, _replace_in_parent, set_child_list, set_value
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
-from refinery.lib.scripts.js.analysis.records import RecordGroup, ReferenceTest
+from refinery.lib.scripts.js.analysis.records import RecordGroup, RecordState, ReferenceTest, update_records
 from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,
     JsBlockStatement,
@@ -22,7 +26,7 @@ from refinery.lib.scripts.js.model import (
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
-from refinery.lib.scripts.modelcache import ModelCacheBase
+from refinery.lib.scripts.modelcache import ChangeSet, ModelCacheBase
 
 
 def _parse(source: str) -> JsScript:
@@ -287,6 +291,28 @@ class TestTheTestsOverTheReferencesOfAVariable(TestBase):
         self.assertFalse(cache.binding_records.holds(_declared(cache.model, 'a'), ReferenceTest.SPECIES_UNWRITTEN))
 
 
+class TestTheCheckOfTheReports(TestBase):
+
+    def test_an_update_of_the_records_that_reports_nothing_of_a_change_fails_the_read(self):
+        def silent(state: RecordState, changes: ChangeSet) -> RecordState:
+            state = update_records(state, changes)
+            state.change.groups = MappingProxyType({})
+            return state
+
+        ast = _parse('''
+            var m = 0;
+            var n = m;
+            function k() { return 1; }
+        ''')
+        slot = ModelCache._KEPT['_binding_records']
+        with mock.patch.dict(ModelCache._KEPT, {'_binding_records': dataclasses.replace(slot, update=silent)}):
+            cache = ModelCache(ast)
+            cache.binding_records
+            _prepend(_body(ast, 'k'), 'm = Math;')
+            with self.assertRaises(UnreportedRecordChange):
+                cache.binding_records
+
+
 class TestTheWorkOfTheLayer(TestBase):
 
     def test_a_reference_added_to_a_contained_variable_with_many_costs_the_layer_work_not_growing_with_them(self):
@@ -296,7 +322,7 @@ class TestTheWorkOfTheLayer(TestBase):
             cache = ModelCache(ast)
             self.assertTrue(cache.binding_records.holds(_bound(cache.model, 'o'), ReferenceTest.CONTAINED))
             _prepend(_body(ast, 'g'), 'o.z = 2;')
-            with mock.patch.object(ModelCacheBase, 'check_reuse', False):
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False), mock.patch.object(recordcheck, 'checking', [False]):
                 cache.model
                 return lines_executed(lambda: cache.binding_records)
 
