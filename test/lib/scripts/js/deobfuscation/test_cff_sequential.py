@@ -4,7 +4,7 @@ import inspect
 
 from unittest import mock
 
-from test import TestBase, lines_executed, opportunity, todo
+from test import TestBase, lines_executed, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 
 from refinery.lib.scripts.js.analysis.cache import ModelCache
@@ -385,7 +385,6 @@ class TestUnflatteningManyFunctions(TestBase):
             for m in range(count)
         )
 
-    @todo
     def test_functions_each_holding_a_flattened_switch_are_unflattened_with_work_growing_linearly_with_them(self):
         def work(count: int) -> int:
             ast = JsParser(self._functions(count)).parse()
