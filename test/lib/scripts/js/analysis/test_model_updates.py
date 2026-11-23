@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Callable
 from unittest import mock
 
-from test import TestBase, a_property_of_the_pin_itself, lines_executed, todo
+from test import TestBase, a_property_of_the_pin_itself, lines_executed
 from test.lib.scripts.guard import HeldModelRead
 
 from refinery.lib.scripts import EditJournal, Node, _remove_from_parent, set_child, set_child_list, set_value
@@ -209,6 +209,58 @@ class TestAKeptModelFollowsAnEdit(TestBase):
         cache.model
         set_child_list(ast, 'body', [_statement('var module = {};'), ast.body[1]])
         self.assertFalse(_bound(cache.model, 'module').may_be_absent)
+
+    def test_two_statements_at_the_top_declaring_one_var_swapped_list_its_declarations_in_their_new_order(self):
+        ast = _parse('''
+            var x = 1;
+            function f() { return x; }
+            var x = 2;
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        first, function, last = ast.body
+        set_child_list(ast, 'body', [last, function, first])
+        self.assertEqual(list(_bound(cache.model, 'x').declarations), _names(ast, 'x')[::2])
+
+    def test_a_let_of_arguments_added_at_the_top_of_a_commonjs_file_and_removed_again_settles_what_binds_the_name(self):
+        ast = _parse('function f() { return 1; }')
+        cache = ModelCache(ast, DeobfuscationOptions(execution=ExecutionModel.commonjs))
+        self.assertTrue(_bound(cache.model, 'arguments').supplied_by_host)
+        _prepend(ast, 'let arguments = 1;')
+        self.assertIs(_bound(cache.model, 'arguments').kind, BindingKind.LET)
+        self.assertFalse(_bound(cache.model, 'arguments').supplied_by_host)
+        _remove_from_parent(ast.body[0])
+        self.assertIs(_bound(cache.model, 'arguments').kind, BindingKind.ARGUMENTS)
+        self.assertTrue(_bound(cache.model, 'arguments').supplied_by_host)
+
+    def test_a_function_named_arguments_in_a_block_put_in_place_of_the_branch_holding_it_is_copied_into_the_wrapper_s(self):
+        source = '''
+            if (1) { function arguments() {} }
+            console.log(arguments[0]);
+        '''
+        model = _updated(
+            source,
+            lambda ast: set_child_list(ast, 'body', [getattr(ast.body[0], 'consequent'), ast.body[1]]),
+            lambda ast: ModelCache(ast, DeobfuscationOptions(execution=ExecutionModel.commonjs)),
+        )
+        copy, = _bound(model, 'arguments').copies_received
+        self.assertIs(copy.block, _declared_by_function(model, 'arguments'))
+
+    def test_a_free_write_added_before_the_first_write_of_another_global_lists_the_globals_in_their_new_order(self):
+        source = '''
+            function f() { b = 1; }
+            function g() { a = 1; }
+        '''
+        model = _updated(source, lambda ast: _prepend(_body(ast, 'f'), 'a = 2;'))
+        self.assertEqual([name for name in model.root_scope.bindings if name in 'ab'], ['a', 'b'])
+
+    def test_a_function_removed_from_the_top_leaves_its_name_to_no_binding(self):
+        model = _updated('''
+            function f() { return 1; }
+            function g() { return f; }
+        ''', lambda ast: _remove_from_parent(ast.body[0]))
+        self.assertIsNone(_top(model, 'f'))
+        self.assertIsNone(model.resolve(_names(model.root, 'f')[0]))
 
     def test_block_functions_of_a_function_and_of_one_nested_in_it_keep_their_copies_after_an_edit_elsewhere(self):
         source = '''
@@ -940,7 +992,6 @@ class TestTheWorkOfAnUpdate(TestBase):
 
         self.assertWorkGrowsLinearly(work, 500)
 
-    @todo
     def test_an_edit_inside_one_of_many_functions_costs_at_most_twenty_five_lines_for_each_other_function(self):
         def work(count: int) -> int:
             ast = _parse(' '.join(F'function f{index}() {{ a{index}(); }}' for index in range(count)))

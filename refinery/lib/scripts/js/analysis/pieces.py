@@ -11,11 +11,13 @@ then the pieces of the units it is asked to build, keeping the piece of every ot
 """
 from __future__ import annotations
 
+import itertools
+
 from dataclasses import MISSING, dataclass, field, fields
 from types import MappingProxyType
-from typing import AbstractSet, Iterable, Iterator, Mapping, NamedTuple, Sequence, TypeGuard
+from typing import AbstractSet, Callable, Iterable, Iterator, Mapping, NamedTuple, Sequence, TypeGuard
 
-from refinery.lib.scripts import Node
+from refinery.lib.scripts import Node, Statement
 from refinery.lib.scripts.analysis.units import UnitTree, UnitUpdate
 from refinery.lib.scripts.js.analysis.environment import COMMONJS_WRAPPER_PARAMETERS, FileKind
 from refinery.lib.scripts.js.analysis.evaluation import evaluated_later
@@ -83,6 +85,7 @@ from refinery.lib.scripts.js.strict import has_parameter_expressions, strict_mod
 
 __all__ = [
     'Growth',
+    'ScriptState',
     'Uses',
     'Piece',
     'PieceWalk',
@@ -190,6 +193,10 @@ class Growth:
     scopes of the pieces kept whole stay as they are, with their bindings, and the scopes of the
     pieces built again or dropped that no piece took over are dropped (`drop`).
 
+    The scope of the script is kept as it is and opened again (`reopen`): a name it declares is
+    declared again (`declare_again`) or withdrawn (`withdraw`) one by one, and every other binding
+    stays as it is.
+
     A binding the build makes or declares again is held for publication with what the build
     declares of it (`declared`), and so is every binding `hold` is given, with the state it had
     before; the model publishes the bindings held (`held`). The bindings the build made and those
@@ -214,6 +221,8 @@ class Growth:
         self._made: list[Binding] = []
         self._declared_again: list[Binding] = []
         self._dropped: frozenset[Binding] | None = None
+        self._reopened: dict[Scope, dict[str, bool]] = {}
+        self._appended: set[Scope] = set()
         self.copies: list[AnnexBCopy] = []
 
     def scope(self, kind: ScopeKind, node: Node, parent: Scope | None, before: Scope | None) -> Scope:
@@ -237,6 +246,56 @@ class Growth:
         self._declared[scope] = declared
         return scope
 
+    def reopen(self, scope: Scope, declared: dict[str, Binding]) -> None:
+        """
+        Take over *scope* as it is, whose bindings are those of *declared*, which the scope reads
+        through a view, to declare its names one by one (`declare_again`, `withdraw`).
+        """
+        self._declared[scope] = declared
+        self._names_before[scope] = frozenset(declared)
+        self._reusable_bindings[scope] = {}
+        self._reopened[scope] = {}
+
+    def _note(self, scope: Scope, name: str) -> None:
+        """
+        Note, for a scope opened again, whether it declared *name* before the build changed it.
+        """
+        if (status := self._reopened.get(scope)) is not None and name not in status:
+            binding = self._declared[scope].get(name)
+            status[name] = binding is not None and binding.kind is not BindingKind.IMPLICIT_GLOBAL
+
+    def declare_again(self, scope: Scope, name: str, kind: BindingKind) -> Binding:
+        """
+        The binding *scope*, opened again, has of *name*, declared again as one of *kind* in its
+        place among the others, or declared after them where the scope has none of the name.
+        """
+        binding = self._declared[scope].get(name)
+        if binding is None:
+            return self.binding(scope, name, kind)
+        if binding not in self._bindings:
+            self._note(scope, name)
+            self.hold(binding)
+            self._absent_before[binding] = binding.may_be_absent
+            _reset(binding, name=name, kind=kind, scope=scope)
+            self._declared_again.append(binding)
+            self._bindings[binding] = GrowingBinding()
+        return binding
+
+    def withdraw(self, scope: Scope, name: str) -> None:
+        """
+        Take the binding *scope*, opened again, has of *name* out of it: it is dropped unless the
+        build declares the name again.
+        """
+        self._note(scope, name)
+        if (binding := self._declared[scope].pop(name, None)) is not None:
+            self._reusable_bindings[scope][name] = binding
+
+    def appended(self, scope: Scope) -> bool:
+        """
+        Whether the build declared a name in *scope*, opened again, that it did not hold.
+        """
+        return scope in self._appended
+
     def drop(self, scopes: Iterable[Scope]) -> None:
         """
         Drop those of *scopes*, the scopes of the pieces built again or dropped, that no piece of
@@ -252,6 +311,9 @@ class Growth:
         declared = self._declared[scope]
         binding = declared.get(name)
         if binding is None:
+            self._note(scope, name)
+            if scope in self._reopened:
+                self._appended.add(scope)
             reusable = self._reusable_bindings.get(scope)
             binding = reusable.pop(name, None) if reusable is not None else None
             if binding is None:
@@ -303,6 +365,12 @@ class Growth:
             names.update(self._declared[scope])
         for scope in self._dropped_scopes:
             names.update(_declared_names(scope.bindings))
+        for scope, status in self._reopened.items():
+            declared = self._declared[scope]
+            for name, before in status.items():
+                binding = declared.get(name)
+                if before != (binding is not None and binding.kind is not BindingKind.IMPLICIT_GLOBAL):
+                    names.add(name)
         return ScopeChanges(frozenset(names), frozenset(moved))
 
     def names_changed(self, scope: Scope) -> frozenset[str]:
@@ -365,6 +433,89 @@ class Growth:
         return frozenset(
             scope for scope, before in self._names_before.items() if before != self._declared[scope].keys()
         )
+
+
+_HOST = 0
+_HOISTED = 1
+_INTO_ARGUMENTS = 2
+_IMPORTED = 3
+_LEXICAL = 4
+
+_HOST_NAMES = (*COMMONJS_WRAPPER_PARAMETERS, 'arguments')
+
+
+class _Entry(NamedTuple):
+    """
+    One declaration of a name of the script by a statement at the top (`TopDeclarations`): its
+    category, which orders the declarations of the script before the statements do (the hoisted
+    names, the copies into the file's own `arguments`, the imports and the lexical names), its
+    position in the list of its category, its kind, its identifier, and whether the identifier
+    names the binding (`TopDeclaration.copied`).
+    """
+    category: int
+    position: int
+    kind: BindingKind
+    identifier: JsIdentifier
+    names: bool
+
+
+@dataclass(eq=False)
+class ScriptState:
+    """
+    What the scope of a script is made from, which its model keeps across updates
+    (`PieceWalk.script_scope`): the map of the bindings the scope declares, which the scope reads
+    through a view; whether the script is strict; for each name the statements at the top declare
+    lexically, how many do; for each name the scope declares, the statements declaring it and what
+    stands first among its declarations (category, statement and index; the statement is `None`
+    for what the host binds), which places the binding among the others; for each name, the
+    statements at the top with a function declared in a block under it; the scopes each statement
+    opens in the scope of the script; and whether the bindings are to be put in order again.
+    """
+    bindings: dict[str, Binding] = field(default_factory=dict)
+    strict: bool = False
+    lexical: dict[str, int] = field(default_factory=dict)
+    declaring: dict[str, set[Node]] = field(default_factory=dict)
+    firsts: dict[str, tuple[int, Node | None, int]] = field(default_factory=dict)
+    block_functions: dict[str, set[Node]] = field(default_factory=dict)
+    children: dict[Node, tuple[Scope, ...]] = field(default_factory=dict)
+    unsorted: bool = False
+
+    def put_in_order(self, top: Mapping[int, int], implicit: Callable[[str], tuple[int, ...]]) -> None:
+        """
+        Put the bindings in the order a build from scratch declares them in: what the host binds
+        and what the statements at the top declare, by the first declaration of each (*firsts*,
+        the statements in the order *top* gives their places in), and then the globals the code
+        makes by writing their names, in the order *implicit* places those.
+        """
+        bindings = self.bindings
+        firsts = self.firsts
+
+        def place(name: str) -> tuple[int, ...]:
+            if bindings[name].kind is BindingKind.IMPLICIT_GLOBAL:
+                return (1, *implicit(name))
+            category, statement, index = firsts[name]
+            return (0, category, -1 if statement is None else top[id(statement)], index)
+
+        order = sorted(bindings, key=place)
+        held = list(map(bindings.__getitem__, order))
+        bindings.clear()
+        bindings.update(zip(order, held))
+
+
+def _entries_of(top: TopDeclarations) -> dict[str, list[_Entry]]:
+    """
+    The declarations of *top*, by the name they declare (`_Entry`).
+    """
+    entries: dict[str, list[_Entry]] = {}
+    for index, item in enumerate(top.hoisted):
+        entries.setdefault(item.name, []).append(_Entry(_HOISTED, index, item.kind, item.identifier, not item.copied))
+    for index, identifier in enumerate(top.into_arguments):
+        entries.setdefault('arguments', []).append(_Entry(_INTO_ARGUMENTS, index, BindingKind.ARGUMENTS, identifier, False))
+    for index, item in enumerate(top.imported):
+        entries.setdefault(item.name, []).append(_Entry(_IMPORTED, index, item.kind, item.identifier, True))
+    for index, item in enumerate(top.lexical):
+        entries.setdefault(item.name, []).append(_Entry(_LEXICAL, index, item.kind, item.identifier, True))
+    return entries
 
 
 class TopDeclaration(NamedTuple):
@@ -481,7 +632,7 @@ class _OpenPiece:
         self.misdirected: list[tuple[Binding, JsIdentifier]] = []
         self.copies: list[AnnexBCopy | Region] = []
 
-    def finished(self, script_names: frozenset[str]) -> Piece:
+    def finished(self, script_names: AbstractSet[str]) -> Piece:
         walk = _source_order(self.unit)
         block_functions: frozenset[str] = frozenset()
         if self.top is not None:
@@ -631,17 +782,28 @@ def settle_children(
     them.
     """
     for scope, entries in settled:
-        found: list[Scope] = []
-        stack: list[Iterator[Scope | Region]] = [iter(entries)]
-        while stack:
-            item = next(stack[-1], None)
-            if item is None:
-                stack.pop()
-            elif isinstance(item, Scope):
-                found.append(item)
-            else:
-                stack.append(iter(pieces[item.unit].entries.get(scope, ())))
-        scope.children = tuple(found)
+        scope.children = _opened_in(pieces, scope, entries)
+
+
+def _opened_in(
+    pieces: Mapping[Node, Piece],
+    scope: Scope,
+    entries: Iterable[Scope | Region],
+) -> tuple[Scope, ...]:
+    """
+    The scopes opened in *scope* that *entries* list (`settle_children`).
+    """
+    found: list[Scope] = []
+    stack: list[Iterator[Scope | Region]] = [iter(entries)]
+    while stack:
+        item = next(stack[-1], None)
+        if item is None:
+            stack.pop()
+        elif isinstance(item, Scope):
+            found.append(item)
+        else:
+            stack.append(iter(pieces[item.unit].entries.get(scope, ())))
+    return tuple(found)
 
 
 def _depth(units: UnitTree, unit: Node) -> int:
@@ -695,18 +857,22 @@ class PieceWalk:
         old: dict[Node, Piece],
         renew: AbstractSet[Node],
         script: Scope | None,
+        state: ScriptState,
     ):
         self.model = model
         self.growth = growth
         self._old = old
         self._renew = renew
         self._script = script
+        self._state = state
         self._scopes_before: dict[Node, dict[tuple[int, ScopeKind], Scope]] = {}
         self._lexical_names = LexicalNameCache()
-        self._script_names = lexically_declared_names(model.root.body)
+        self._script_names = state.lexical.keys()
+        self._lexical_flipped: set[str] = set()
+        self._entries: dict[Node, dict[str, list[_Entry]]] = {}
+        self._script_declared: set[str] = set()
         self._piece: _OpenPiece | None = None
         self._pieces: list[_OpenPiece] = []
-        self._script_copies: list[AnnexBCopy] = []
 
     def keeps_at_the_top(self, statement: Node) -> bool:
         """
@@ -759,38 +925,214 @@ class PieceWalk:
 
     def top_declarations(self, statement: Node) -> TopDeclarations:
         """
-        What *statement*, a statement at the top of the file, declares there.
+        What *statement*, a statement at the top of the file, declares there. A function declared
+        at the top is hoisted, whatever stands around it, and so no lexical name at the top is one,
+        which the scope of the script reads as given: it makes no copy.
         """
         root = self.model.root
         hoisted, into_arguments = self._hoisted([statement], root)
+        lexical = self._lexical([statement], True)
+        if any(item.declaration is not None for item in lexical):
+            raise RuntimeError('a function at the top of the file is declared lexically')
         return TopDeclarations(
             tuple(hoisted),
             tuple(into_arguments),
             tuple(self._imported([statement])),
-            tuple(self._lexical([statement], True)),
+            tuple(lexical),
         )
 
-    def script_scope(self, tops: Sequence[TopDeclarations]) -> Scope:
+    def top_statements(self, update: UnitUpdate) -> tuple[dict[Node, TopDeclarations], list[Node]]:
         """
-        The scope of the script, declaring what the host binds there and what the top-level
-        statements declare (*tops*, in the order of the statements): every hoisted name first, then
-        the copies into the file's own `arguments`, the imports and the lexical names.
+        The statements at the top whose pieces are built again, each with what it declares there
+        (`top_declarations`), in the order of the statements, and the statements the top held and
+        no longer holds. A statement is asked whether its piece is kept (`keeps_at_the_top`) where
+        *update* says an edit reached or made it, the relisting of the script put it at the top, it
+        holds a function declared in a block under a name the top came to declare lexically or
+        stopped declaring, or, every statement, where the strictness of the script changed. The
+        lexical names at the top are counted per statement (`ScriptState`), and a climb to the top
+        of the file reads them (`LexicalNameCache`).
         """
+        state = self._state
         root = self.model.root
-        scope = self.growth.scope(ScopeKind.SCRIPT, root, None, self._script)
-        self.model._node_scope[root] = scope
-        self._declare_host_parameters(scope)
-        self._declare_hoisted(
-            [item for top in tops for item in top.hoisted],
-            [identifier for top in tops for identifier in top.into_arguments],
-            scope,
+        units = update.units
+        statements = units.nested_in(root)
+        listed = update.relisted.get(root)
+        removed: list[Node] = []
+        strict = strict_mode_at(root)
+        if not self._old or strict != state.strict:
+            candidates = dict.fromkeys(statements)
+        else:
+            candidates = dict.fromkeys(unit for unit in self._renew if units.holding(unit) is root)
+            if listed is not None:
+                before = {id(statement) for statement in listed}
+                after = {id(statement) for statement in statements}
+                candidates.update(dict.fromkeys(statement for statement in statements if id(statement) not in before))
+                removed = [statement for statement in listed if id(statement) not in after]
+        state.strict = strict
+        lexical = state.lexical
+        present: dict[str, bool] = {}
+
+        def count(name: str, delta: int) -> None:
+            present.setdefault(name, name in lexical)
+            if total := lexical.get(name, 0) + delta:
+                lexical[name] = total
+            else:
+                del lexical[name]
+
+        for statement in (*candidates, *removed):
+            if (piece := self._old.get(statement)) is not None and piece.top is not None:
+                for name in {item.name for item in piece.top.lexical}:
+                    count(name, -1)
+        for statement in candidates:
+            if isinstance(statement, Statement):
+                for name in lexically_declared_names([statement]):
+                    count(name, 1)
+        flipped = self._lexical_flipped = {name for name, before in present.items() if before != (name in lexical)}
+        self._lexical_names.note(root, lexical)
+        for name in flipped:
+            candidates.update(dict.fromkeys(
+                statement for statement in state.block_functions.get(name, ()) if units.holding(statement) is root
+            ))
+        index = self.model._top_index
+        rebuilt = sorted(
+            (statement for statement in candidates if not self.keeps_at_the_top(statement)),
+            key=lambda statement: index[id(statement)],
         )
-        for top in tops:
-            for item in top.imported:
-                self._declare(scope, item.name, item.kind, item.identifier)
-        self._declare_lexical([item for top in tops for item in top.lexical], scope)
-        self._settle_absence(scope)
+        return {statement: self.top_declarations(statement) for statement in rebuilt}, removed
+
+    def script_scope(
+        self,
+        update: UnitUpdate,
+        tops: Mapping[Node, TopDeclarations],
+        removed: Sequence[Node],
+    ) -> Scope:
+        """
+        The scope of the script, declaring what the host binds there and what the statements at the
+        top declare, kept from the model before and opened again (`Growth.reopen`): the names that
+        the statements built again (*tops*) or no longer at the top (*removed*) declared or declare
+        are declared again (`_declare_script_name`), with `arguments` where the top came to declare
+        it lexically or stopped, and, where the statements at the top stand in another order among
+        each other, every name more than one of them declares.
+        """
+        state = self._state
+        root = self.model.root
+        scope = self._script
+        if scope is None:
+            scope = Scope(kind=ScopeKind.SCRIPT, node=root, parent=None, bindings=MappingProxyType(state.bindings))
+            self._script = scope
+        self.growth.reopen(scope, state.bindings)
+        self.model._node_scope[root] = scope
+        names: set[str] = set()
+        if self.model.file_kind.may_be_commonjs:
+            if not self._old:
+                names.update(_HOST_NAMES)
+            elif 'arguments' in self._lexical_flipped:
+                names.add('arguments')
+        declaring = state.declaring
+        for statement in (*tops, *removed):
+            if (piece := self._old.get(statement)) is not None and piece.top is not None:
+                for name in _entries_of(piece.top):
+                    names.add(name)
+                    declarers = declaring[name]
+                    declarers.discard(statement)
+                    if not declarers:
+                        del declaring[name]
+        for statement, top in tops.items():
+            entries = self._entries[statement] = _entries_of(top)
+            for name in entries:
+                names.add(name)
+                declaring.setdefault(name, set()).add(statement)
+        listed = update.relisted.get(root)
+        if listed is not None and self._old:
+            statements = update.units.nested_in(root)
+            after = {id(statement) for statement in statements}
+            before = {id(statement) for statement in listed}
+            first = [statement for statement in listed if id(statement) in after]
+            second = [statement for statement in statements if id(statement) in before]
+            if any(a is not b for a, b in zip(first, second)):
+                state.unsorted = True
+                for statement in second:
+                    for name in self._entries_at(statement):
+                        if len(declaring.get(name, ())) > 1:
+                            names.add(name)
+        for name in names:
+            self._declare_script_name(name)
         return scope
+
+    def _entries_at(self, statement: Node) -> dict[str, list[_Entry]]:
+        """
+        The declarations of *statement*, a statement at the top, by name (`_entries_of`).
+        """
+        if (entries := self._entries.get(statement)) is None:
+            top = self._old[statement].top
+            assert top is not None
+            entries = self._entries[statement] = _entries_of(top)
+        return entries
+
+    def _declare_script_name(self, name: str, stored: bool = False) -> None:
+        """
+        Declare *name* again in the scope of the script, from what the host binds of it and every
+        declaration of it by a statement at the top, in their order: the category first, then the
+        statement, then the place in the statement (`_Entry`). The copies Annex B makes into the
+        file's own `arguments` count only where the host or a hoisted declaration binds it; a name
+        nothing declares is withdrawn. A name whose kind, declarations and first declaration stay
+        what they were is left as it is, unless declarators store into it or copies are made into
+        it in a piece built again or dropped (*stored*), which its binding lists; a name declared
+        again or withdrawn is so once in a build.
+        """
+        if name in self._script_declared:
+            return
+        state = self._state
+        scope = self._script
+        assert scope is not None
+        file_kind = self.model.file_kind
+        host: tuple[int, BindingKind] | None = None
+        if file_kind.may_be_commonjs:
+            if name in COMMONJS_WRAPPER_PARAMETERS:
+                host = COMMONJS_WRAPPER_PARAMETERS.index(name), BindingKind.PARAM
+            elif name == 'arguments' and name not in state.lexical:
+                host = len(COMMONJS_WRAPPER_PARAMETERS), BindingKind.ARGUMENTS
+        index = self.model._top_index
+        placed: list[tuple[tuple[int, int, int], Node, _Entry]] = []
+        for statement in state.declaring.get(name, ()):
+            for entry in self._entries_at(statement).get(name, ()):
+                placed.append(((entry.category, index[id(statement)], entry.position), statement, entry))
+        placed.sort(key=lambda item: item[0])
+        if host is None and not any(entry.category == _HOISTED for _, _, entry in placed):
+            placed = [item for item in placed if item[2].category != _INTO_ARGUMENTS]
+        binding = scope.bindings.get(name)
+        if host is None and not placed:
+            self._script_declared.add(name)
+            if binding is not None and binding.kind is not BindingKind.IMPLICIT_GLOBAL:
+                self.growth.withdraw(scope, name)
+            state.firsts.pop(name, None)
+            return
+        if host is not None:
+            first: tuple[int, Node | None, int] = (_HOST, None, host[0])
+            kind = host[1]
+        else:
+            _, statement, entry = placed[0]
+            first = (entry.category, statement, entry.position)
+            kind = entry.kind
+        declarations = tuple(entry.identifier for _, _, entry in placed)
+        if (
+            not stored
+            and binding is not None
+            and binding.kind is kind
+            and binding.declarations == declarations
+            and state.firsts.get(name) == first
+        ):
+            return
+        self._script_declared.add(name)
+        if state.firsts.get(name) != first:
+            state.unsorted = True
+        state.firsts[name] = first
+        binding = self.growth.declare_again(scope, name, kind)
+        for _, _, entry in placed:
+            self._declare(scope, name, entry.kind, entry.identifier, entry.names)
+        if host is not None:
+            binding.supplied_by_host = True
+            binding.may_be_absent = file_kind is not FileKind.commonjs and not declarations
 
     def walk(
         self,
@@ -808,10 +1150,8 @@ class PieceWalk:
         before the units nested in it. Answers the pieces built, and the pieces the model had of
         the units built again or dropped.
         """
-        for statement in self.model.root.body:
-            if not self.keeps_at_the_top(statement):
-                piece = _OpenPiece(statement, script, tops[statement])
-                self._run(self._visit(statement, script), piece)
+        for statement, top in tops.items():
+            self._run(self._visit(statement, script), _OpenPiece(statement, script, top))
         built = {id(piece.unit) for piece in self._pieces}
         units = update.units
         root = self.model.root
@@ -833,6 +1173,7 @@ class PieceWalk:
         growth = self.growth
         growth.drop(scope for piece in gone.values() for scope in piece.scopes)
         self._forget(finished, gone, tops)
+        self._settle_the_top(update, script, finished, gone)
         for piece in finished.values():
             for binding, declaration in piece.declarations:
                 growth.of(binding).declarations.append(declaration)
@@ -840,7 +1181,6 @@ class PieceWalk:
             if (grown := growth.declared(binding)) is not None:
                 grown.stored_elsewhere.add(store)
         copies = growth.copies
-        copies.extend(self._script_copies)
         copies.extend(self.model._copies_in_order(finished, gone))
         for copy in copies:
             if (grown := growth.declared(copy.block)) is not None:
@@ -848,11 +1188,11 @@ class PieceWalk:
             if (grown := growth.declared(copy.var)) is not None:
                 grown.copies_received.append(copy)
         self._settle_conditional_copies()
-        settled: dict[Scope, Iterable[Scope | Region]] = {script: [Region(statement) for statement in root.body]}
+        settled: dict[Scope, Iterable[Scope | Region]] = {}
         for unit, piece in finished.items():
             settled.update((scope, piece.entries.get(scope, ())) for scope in piece.scopes)
             standing = piece.standing
-            if standing in settled:
+            if standing in settled or standing is script:
                 continue
             opener = units.holding(unit)
             while opener is not None and standing not in pieces[opener].scopes:
@@ -861,6 +1201,62 @@ class PieceWalk:
                 settled[standing] = pieces[opener].entries.get(standing, ())
         settle_children(pieces, settled.items())
         return finished, gone
+
+    def _settle_the_top(
+        self,
+        update: UnitUpdate,
+        script: Scope,
+        built: Mapping[Node, Piece],
+        gone: Mapping[Node, Piece],
+    ) -> None:
+        """
+        Keep the facts of the statements at the top up to date with the pieces *built* and *gone*:
+        the names a function declared in a block of each statement has, the scopes each statement
+        opens in the scope of the script, which are the children of that scope in the order of the
+        statements, joined again only where one changed or the statements did, and the names of
+        the bindings of the script declarators in such a piece store into or copies made in it
+        land in, which are declared again (`_declare_script_name`).
+        """
+        state = self._state
+        root = self.model.root
+        units = update.units
+        block_functions = state.block_functions
+        children = state.children
+        joined = root in update.relisted or not children
+        for unit, piece in gone.items():
+            if piece.top is None:
+                continue
+            if unit not in built:
+                children.pop(unit, None)
+            for name in piece.block_functions:
+                holders = block_functions[name]
+                holders.discard(unit)
+                if not holders:
+                    del block_functions[name]
+        for unit, piece in built.items():
+            if piece.top is not None:
+                for name in piece.block_functions:
+                    block_functions.setdefault(name, set()).add(unit)
+            if piece.standing is not script:
+                continue
+            statement = unit
+            while (holder := units.holding(statement)) is not None and holder is not root:
+                statement = holder
+            opened = _opened_in(self._old, script, [Region(statement)])
+            if children.get(statement) != opened:
+                children[statement] = opened
+                joined = True
+        if joined:
+            script.children = tuple(itertools.chain.from_iterable(map(children.__getitem__, units.nested_in(root))))
+        for piece in (*gone.values(), *built.values()):
+            if piece.top is None:
+                continue
+            for binding, _ in piece.misdirected:
+                if binding.scope is script:
+                    self._declare_script_name(binding.name, True)
+            for copy in piece.copies:
+                if isinstance(copy, AnnexBCopy) and copy.var.scope is script:
+                    self._declare_script_name(copy.var.name, True)
 
     def _run(self, first: Iterator[_Request], piece: _OpenPiece | None) -> None:
         """
@@ -932,40 +1328,6 @@ class PieceWalk:
             for _, store in old.misdirected:
                 if id(store) not in stores:
                     model._misdirected.pop(store, None)
-
-    def _declare_host_parameters(self, scope: Scope):
-        """
-        Declare in the top scope of a file that may be CommonJS what the function the host wraps
-        around its text binds there: its parameters, in their order, and its `arguments`. No
-        statement declares them, and they hold what the host passed. Where the file may be an ES
-        module as well, which binds none of them, each may be absent.
-
-        A `let`, `const` or class named `arguments` at the top of the file means the function gets
-        no `arguments` object (§10.2.11), and the name is that declaration's alone, with its dead
-        zone.
-        """
-        kind = self.model.file_kind
-        if not kind.may_be_commonjs:
-            return
-        supplied = [
-            self._declare(scope, name, BindingKind.PARAM, None)
-            for name in COMMONJS_WRAPPER_PARAMETERS
-        ]
-        if 'arguments' not in lexically_declared_names(self.model.root.body):
-            supplied.append(self._declare(scope, 'arguments', BindingKind.ARGUMENTS, None))
-        for binding in supplied:
-            binding.supplied_by_host = True
-            binding.may_be_absent = kind is not FileKind.commonjs
-
-    def _settle_absence(self, scope: Scope):
-        """
-        Clear `Binding.may_be_absent` for every binding the host supplies that a declaration of the
-        file joins: the ES-module reading binds that declaration where the CommonJS reading binds
-        the parameter, so the name is bound however the file runs.
-        """
-        for binding in scope.bindings.values():
-            if binding.supplied_by_host and self.growth.of(binding).declarations:
-                binding.may_be_absent = False
 
     def _settle_conditional_copies(self):
         """
@@ -1149,11 +1511,9 @@ class PieceWalk:
             if var is None:
                 continue
             conditional = self.model.file_kind is FileKind.commonjs_or_es_module
-            copy = AnnexBCopy(declaration, binding, var, conditional)
-            if (piece := self._piece) is not None:
-                piece.copies.append(copy)
-            else:
-                self._script_copies.append(copy)
+            if (piece := self._piece) is None:
+                raise RuntimeError('a copy Annex B makes is made outside the code of a unit')
+            piece.copies.append(AnnexBCopy(declaration, binding, var, conditional))
 
     def _collect_lexical(self, stmts: list, scope: Scope):
         self._declare_lexical(self._lexical(stmts, scope.is_var_scope), scope)

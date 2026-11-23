@@ -39,6 +39,7 @@ from typing import (
     TYPE_CHECKING,
     Callable,
     Collection,
+    Container,
     Generic,
     Hashable,
     Iterable,
@@ -156,7 +157,7 @@ from refinery.lib.scripts.js.strict import strict_mode_at
 from refinery.lib.scripts.js.token import RESERVED_WORD_NAMES
 
 if TYPE_CHECKING:
-    from refinery.lib.scripts.js.analysis.pieces import Growth, Piece, Region, ScopeChanges, Uses
+    from refinery.lib.scripts.js.analysis.pieces import Growth, Piece, Region, ScopeChanges, ScriptState, Uses
 
 # A class static block hoists its own `var`/function declarations, so it bounds the hoist walk like a
 # function body. It is deliberately absent from FUNCTION_NODES so the effect model stays transparent to
@@ -1288,7 +1289,14 @@ class LexicalNameCache:
     """
 
     def __init__(self):
-        self._names: dict[int, frozenset[str]] = {}
+        self._names: dict[int, Container[str]] = {}
+
+    def note(self, holder: Node, names: Container[str]) -> None:
+        """
+        Take *names* as the names the statement list *holder* holds declares lexically, which a
+        caller keeping them across edits knows already.
+        """
+        self._names[id(holder)] = names
 
     def declares(self, holder: Node, name: str) -> bool:
         """
@@ -2259,12 +2267,13 @@ class _Written:
     The names the units of a model write in one way that makes them globals
     (`SemanticModel._create_implicit_globals`), kept per unit across updates: for every name, the
     units writing it, each with the index of its first such write among the items of one list of
-    its piece (`_Placement`).
+    its piece (`_Placement`), and the first of them all (*first*).
     """
 
     def __init__(self):
         self.of: dict[Node, Mapping[str, int]] = {}
         self.writers: dict[str, dict[Node, int]] = {}
+        self.first: dict[str, tuple[Node, int]] = {}
         self._before: dict[str, bool] = {}
 
     def forget(self, unit: Node) -> None:
@@ -2297,25 +2306,32 @@ class _Written:
         if name not in self._before:
             self._before[name] = name in self.writers
 
-    def flipped(self) -> set[str]:
+    def settle(self, placement: _Placement, moved: Iterable[Node]) -> tuple[set[str], set[str]]:
         """
-        The names some unit writes now that none wrote before the update, or the other way round.
-        The update ends with this question.
+        The names some unit writes now that none wrote before the update, or the other way round,
+        and the other names whose first write (*first*) is another than before: the first of the
+        units standing first by *placement*, found again for every name the update changed the
+        writes of and every name a unit of *moved*, which stand in another order than they did,
+        writes. The update ends with this question.
         """
         writers = self.writers
+        touched = set(self._before)
+        for unit in moved:
+            touched.update(self.of.get(unit, ()))
         flipped = {name for name, before in self._before.items() if before != (name in writers)}
+        moved_first: set[str] = set()
+        for name in touched:
+            units = writers.get(name)
+            if units is None:
+                self.first.pop(name, None)
+                continue
+            first = min(units.items(), key=lambda item: (*placement(item[0]), item[1]))
+            if self.first.get(name) != first:
+                self.first[name] = first
+                if name not in flipped:
+                    moved_first.add(name)
         self._before = {}
-        return flipped
-
-    def in_order(self, placement: _Placement) -> list[str]:
-        """
-        The names written, in the order of the first write of each.
-        """
-        first = {
-            name: min((*placement(unit), index) for unit, index in units.items())
-            for name, units in self.writers.items()
-        }
-        return sorted(first, key=first.__getitem__)
+        return flipped, moved_first
 
 
 class _Holding(enum.Enum):
@@ -2493,7 +2509,8 @@ class _KeptParts:
     writes through a spelling of the global object make, with the spellings those go through; the
     part of every unit (`_UnitLayers`) and what is filed or counted from them; what each name given
     what may be the global object holds, and the names holding it; the `arguments` object the
-    code of each function and of the script reads; the references judged again as a whole at
+    code of each function and of the script reads, with the codes whose object each binding is
+    (*owning*); the references judged again as a whole at
     every update, through the global object handed on (*handed*) and of the copies Annex B makes
     (*copied*, `_JudgedReferences`); and the units whose pieces hold declarators storing into
     another binding (*storing*) or copies Annex B makes (*copying*).
@@ -2526,6 +2543,7 @@ class _KeptParts:
     arguments_units: set[Node] = field(default_factory=set)
     arguments_users: _Index[Node] = field(default_factory=_Index)
     receivers: dict[Node, tuple[Binding | None, tuple[Binding | None, ...] | None]] = field(default_factory=dict)
+    owning: dict[Binding, set[Node]] = field(default_factory=dict)
     facts: _FactParts = field(default_factory=_FactParts)
     handed: _JudgedReferences = field(default_factory=_JudgedReferences)
     copied: _JudgedReferences = field(default_factory=_JudgedReferences)
@@ -3485,6 +3503,7 @@ class SemanticModel:
     _pieces: dict[Node, Piece]
     _units: UnitTree
     _top_index: dict[int, int]
+    _script: ScriptState
     _layers: ProgramLayers
     _answers: StoredAnswers
     _node_scope: dict[Node, Scope]
@@ -6895,30 +6914,66 @@ class SemanticModel:
 
         What each unit writes is kept (`_Written`): the free writes of a unit are found again where
         its record is due, and its writes through an alias also where a spelling they go through
-        became the name of a free write or stopped being one. The globals are declared in the order
-        of their first write, the names of free writes first.
+        became the name of a free write or stopped being one. The scope of the script holds a global
+        while some unit writes its name that way, and its bindings are put in order again where a
+        global came or another write of a name is its first (`_order_the_script`).
         """
         pieces = self._pieces
-        free = self._kept.free_writes
-        for unit in self._update.gone:
-            free.forget(unit)
-        for unit in self._update.due:
-            free.record(unit, self._free_writes_in(pieces[unit]))
+        update = self._update
+        growth = self._growth
         root = self.root_scope
-        for name in free.in_order(_Placement(self, lambda piece: piece.identifiers)):
-            self._growth.binding(root, name, BindingKind.IMPLICIT_GLOBAL)
+        free = self._kept.free_writes
+        for unit in update.gone:
+            free.forget(unit)
+        for unit in update.due:
+            free.record(unit, self._free_writes_in(pieces[unit]))
+        freed, free_moved = free.settle(_Placement(self, lambda piece: piece.identifiers), update.reordered)
+        for name in freed:
+            if name in free.writers:
+                growth.binding(root, name, BindingKind.IMPLICIT_GLOBAL)
         created = self._kept.created_globals
         spellings = self._kept.creation_spellings
-        for unit in self._update.gone:
+        for unit in update.gone:
             created.forget(unit)
             spellings.forget(unit)
-        for unit in {*self._update.due, *spellings.naming(free.flipped())}:
+        for unit in {*update.due, *spellings.naming(freed)}:
             written, through = self._creations_in(pieces[unit])
             created.record(unit, written)
             spellings.record(unit, through)
-        created.flipped()
-        for name in created.in_order(_Placement(self, lambda piece: piece.members)):
-            self._growth.binding(root, name, BindingKind.IMPLICIT_GLOBAL)
+        made, made_moved = created.settle(_Placement(self, lambda piece: piece.members), update.reordered)
+        for name in made:
+            if name in created.writers:
+                growth.binding(root, name, BindingKind.IMPLICIT_GLOBAL)
+        for name in freed | made:
+            if name in free.writers or name in created.writers:
+                continue
+            binding = root.bindings.get(name)
+            if binding is not None and binding.kind is BindingKind.IMPLICIT_GLOBAL:
+                growth.withdraw(root, name)
+        script = self._script
+        if script.unsorted or free_moved or made_moved or growth.appended(root):
+            self._order_the_script()
+            script.unsorted = False
+
+    def _order_the_script(self) -> None:
+        """
+        Put the bindings of the scope of the script in the order a build from scratch declares them
+        in (`refinery.lib.scripts.js.analysis.pieces.ScriptState.put_in_order`): what the host binds
+        and what the statements at the top declare first, then the globals free writes make, by the
+        first of them, then those writes through a spelling of the global object make.
+        """
+        free = self._kept.free_writes.first
+        created = self._kept.created_globals.first
+        identifiers = _Placement(self, lambda piece: piece.identifiers)
+        members = _Placement(self, lambda piece: piece.members)
+
+        def implicit(name: str) -> tuple[int, ...]:
+            if (written := free.get(name)) is not None:
+                return (0, *identifiers(written[0]), written[1])
+            unit, index = created[name]
+            return (1, *members(unit), index)
+
+        self._script.put_in_order(self._top_index, implicit)
 
     def global_alias_member_name(self, member: JsMemberExpression) -> str | None:
         """
@@ -7288,26 +7343,35 @@ class SemanticModel:
         reads and the parameters it aliases (`_arguments_of`) are found again for a function whose
         record is due or whose `arguments` the update recorded something else for, and for the
         script, and the references of a unit again where its record is due or what its code reads
-        changed.
+        changed. A code no unit reads the object of any more is forgotten.
         """
         group = self._kept.arguments_refs
         users = self._kept.arguments_users
         receivers = self._kept.receivers
-        for unit in self._update.gone:
+        update = self._update
+        left: set[Node] = set()
+        for unit in update.gone:
+            left.update(users.of.get(unit, ()))
             group.forget(unit)
             users.forget(unit)
-        due = self._update.due
-        touched = self._update.touched
+        due = update.due
+        judged = {*left, *(unit for unit in due if unit in receivers)}
+        if self.root in receivers:
+            judged.add(self.root)
+        for binding in update.touched:
+            judged.update(self._kept.owning.get(binding, ()))
         redo = set(due)
-        for receiver, aliased in list(receivers.items()):
-            if receiver not in users.units:
-                del receivers[receiver]
+        for receiver in judged:
+            if (aliased := receivers.get(receiver)) is None:
                 continue
-            if receiver is self.root or receiver in due or aliased[0] in touched:
-                now = receivers[receiver] = self._arguments_of(receiver)
-                if now != aliased:
-                    redo.update(users.units[receiver])
+            if receiver not in users.units:
+                self._forget_receiver(receiver)
+                continue
+            if (now := self._arguments_of(receiver)) != aliased:
+                self._note_receiver(receiver, now)
+                redo.update(users.units[receiver])
         for unit in redo:
+            left.update(users.of.get(unit, ()))
             receiver = self._receiver_of_code(unit) if unit in self._kept.arguments_units else None
             if receiver is None:
                 group.forget(unit)
@@ -7315,7 +7379,7 @@ class SemanticModel:
                 continue
             users.record(unit, (receiver,))
             if (aliased := receivers.get(receiver)) is None:
-                aliased = receivers[receiver] = self._arguments_of(receiver)
+                aliased = self._note_receiver(receiver, self._arguments_of(receiver))
             own, params = aliased
             if own is None or params is None:
                 group.forget(unit)
@@ -7323,7 +7387,37 @@ class SemanticModel:
                 group.record(unit, self._arguments_uses_in(self._kept.parts[unit], own, params))
         for unit in self._update.reordered:
             group.touch(unit)
+        for receiver in left:
+            if receiver in receivers and receiver not in users.units:
+                self._forget_receiver(receiver)
         group.merge(_Placement(self, lambda piece: piece.identifiers), self._growth.hold)
+
+    def _note_receiver(
+        self,
+        receiver: Node,
+        aliased: tuple[Binding | None, tuple[Binding | None, ...] | None],
+    ) -> tuple[Binding | None, tuple[Binding | None, ...] | None]:
+        """
+        Keep *aliased* as what the `arguments` of *receiver* is and aliases (`_arguments_of`),
+        filed under the binding of the object.
+        """
+        self._forget_receiver(receiver)
+        self._kept.receivers[receiver] = aliased
+        if (own := aliased[0]) is not None:
+            self._kept.owning.setdefault(own, set()).add(receiver)
+        return aliased
+
+    def _forget_receiver(self, receiver: Node) -> None:
+        """
+        Forget what the `arguments` of *receiver* is and aliases.
+        """
+        aliased = self._kept.receivers.pop(receiver, None)
+        if aliased is None or (own := aliased[0]) is None:
+            return
+        owners = self._kept.owning[own]
+        owners.discard(receiver)
+        if not owners:
+            del self._kept.owning[own]
 
     def _receiver_of_code(self, unit: Node) -> Node | None:
         """

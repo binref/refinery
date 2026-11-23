@@ -24,7 +24,7 @@ from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
     StoredAnswers,
 )
-from refinery.lib.scripts.js.analysis.pieces import Growth, PieceWalk
+from refinery.lib.scripts.js.analysis.pieces import Growth, PieceWalk, ScriptState
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.model import JsScript
 from refinery.lib.scripts.modelcache import ChangeSet
@@ -57,6 +57,7 @@ class ModelAssembler:
         model = SemanticModel(self.root, self.options)
         units = UnitTree.of(self.root, MODEL_UNITS)
         model._units = units
+        model._script = ScriptState()
         self.assemble(model, UnitUpdate(units, (), units.units[1:], (), {}))
         return model
 
@@ -78,15 +79,10 @@ class ModelAssembler:
         if not old or root in update.relisted:
             model._top_index = {id(statement): index for index, statement in enumerate(update.units.nested_in(root))}
         growth = Growth()
-        walk = PieceWalk(model, growth, old, frozenset((*update.reached, *update.new)), model.root_scope if old else None)
-        tops = {}
-        for statement in root.body:
-            kept = old.get(statement)
-            if kept is not None and kept.top is not None and walk.keeps_at_the_top(statement):
-                tops[statement] = kept.top
-            else:
-                tops[statement] = walk.top_declarations(statement)
-        model.root_scope = walk.script_scope([tops[statement] for statement in root.body])
+        renew = frozenset((*update.reached, *update.new))
+        walk = PieceWalk(model, growth, old, renew, model.root_scope if old else None, model._script)
+        tops, removed = walk.top_statements(update)
+        model.root_scope = walk.script_scope(update, tops, removed)
         built, gone = walk.walk(update, model.root_scope, tops)
         for piece in gone.values():
             model.assumed_keys.forget(piece.walk)
@@ -170,6 +166,8 @@ _NOT_DUMPED = frozenset({
     'root',
     'root_scope',
     'change',
+    '_top_index',
+    '_script',
     '_leaving',
     '_kept',
     '_update',
