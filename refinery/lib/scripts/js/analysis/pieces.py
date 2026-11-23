@@ -184,10 +184,12 @@ def _reset(record: Scope | Binding, **values) -> None:
 class ScopeChanges(NamedTuple):
     """
     What changed in the scopes a build took over, as far as a lookup of a name among the declared
-    bindings can tell: the names some scope declares now or declared before and no longer does
-    (*names*), and the scopes that got another parent or became dynamic or no longer are (*moved*).
+    bindings can tell: each scope with a name it declares now and did not before (*gained*), each
+    scope with a name it declared before and no longer does (*lost*), and the scopes that got
+    another parent or became dynamic or no longer are (*moved*).
     """
-    names: frozenset[str]
+    gained: tuple[tuple[Scope, str], ...]
+    lost: tuple[tuple[Scope, str], ...]
     moved: frozenset[Scope]
 
 
@@ -369,26 +371,30 @@ class Growth:
 
     def scope_changes(self) -> ScopeChanges:
         """
-        What changed in the scopes taken over so far (`ScopeChanges`), with the names of the scopes
-        made new and of those dropped, which were not taken over, among the names.
+        What changed in the scopes taken over so far (`ScopeChanges`), where the scopes made new
+        gained every name they declare and those dropped, which were not taken over, lost every
+        name they declared.
         """
-        names: set[str] = set()
+        gained: list[tuple[Scope, str]] = []
+        lost: list[tuple[Scope, str]] = []
         moved: list[Scope] = []
         for scope, before in self._declared_before.items():
-            names.update(before ^ _declared_names(self._declared[scope]))
+            after = _declared_names(self._declared[scope])
+            gained.extend((scope, name) for name in after - before)
+            lost.extend((scope, name) for name in before - after)
             if self._placed_before[scope] != (scope.parent, scope.is_dynamic):
                 moved.append(scope)
         for scope in self._new_scopes:
-            names.update(self._declared[scope])
+            gained.extend((scope, name) for name in self._declared[scope])
         for scope in self._dropped_scopes:
-            names.update(_declared_names(scope.bindings))
+            lost.extend((scope, name) for name in _declared_names(scope.bindings))
         for scope, status in self._reopened.items():
             declared = self._declared[scope]
             for name, before in status.items():
                 binding = declared.get(name)
                 if before != (binding is not None and binding.kind is not BindingKind.IMPLICIT_GLOBAL):
-                    names.add(name)
-        return ScopeChanges(frozenset(names), frozenset(moved))
+                    (lost if before else gained).append((scope, name))
+        return ScopeChanges(tuple(gained), tuple(lost), frozenset(moved))
 
     def names_changed(self, scope: Scope) -> frozenset[str]:
         """

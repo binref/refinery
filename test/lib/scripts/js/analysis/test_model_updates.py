@@ -112,6 +112,12 @@ def _declared(model: SemanticModel, name: str) -> Binding:
     return binding
 
 
+def _declared_at(model: SemanticModel, node: JsIdentifier) -> Binding:
+    binding = model.binding_of(node)
+    assert binding is not None
+    return binding
+
+
 def _resolved(model: SemanticModel, node: JsIdentifier) -> Binding:
     binding = model.resolve(node)
     assert binding is not None
@@ -758,6 +764,60 @@ class TestAReferenceOfACodeNoEditReachedResolvesAfterAnEditElsewhere(TestBase):
         model = _updated(source, edit)
         self.assertEqual(list(_bound(model, 'shared').reads), _names(model.root, 'shared')[1:])
 
+    def test_a_var_removed_from_the_function_around_a_with_leaves_the_read_in_the_with_to_the_script(self):
+        source = '''
+            var x = 1;
+            function f() { var x = 2; function g(o) { with (o) { return x; } } return g; }
+        '''
+        model = _updated(source, lambda ast: _remove_from_parent(_body(ast, 'f').body[0]))
+        self.assertIn(_names(model.root, 'x')[-1], _bound(model, 'x').dynamic_refs)
+
+    def test_a_var_added_to_the_function_around_a_with_is_what_the_read_in_the_with_may_reach(self):
+        source = '''
+            var x = 1;
+            function f() { function g(o) { with (o) { return x; } } return g; }
+        '''
+        model = _updated(source, lambda ast: _prepend(_body(ast, 'f'), 'var x = 2;'))
+        top, var, read = _names(model.root, 'x')
+        self.assertIn(read, _declared_at(model, var).dynamic_refs)
+        self.assertNotIn(read, _declared_at(model, top).dynamic_refs)
+
+    def test_a_var_added_around_a_function_whose_block_function_may_not_be_copied_is_what_its_reader_may_reach(self):
+        source = '''
+            function f() {
+              function h(c) {
+                if (c) { function g() {} }
+                return function () { return g; };
+              }
+              return h;
+            }
+        '''
+        model = _updated(
+            source,
+            lambda ast: _prepend(_body(ast, 'f'), 'var g = 1;'),
+            lambda ast: ModelCache(ast, DeobfuscationOptions(execution=ExecutionModel.module)),
+        )
+        names = _names(model.root, 'g')
+        self.assertIn(names[-1], _declared_at(model, names[0]).dynamic_refs)
+
+    def test_a_call_of_a_helper_added_to_a_function_around_another_calling_it_lists_the_calls_in_source_order(self):
+        source = '''
+            function s() {}
+            function f() { s(); function g() { s(); } s(); }
+            function k() { s(); }
+        '''
+        model = _updated(source, lambda ast: _prepend(_body(ast, 'f'), 's();'))
+        self.assertEqual(list(_bound(model, 's').reads), _names(model.root, 's')[1:])
+
+    def test_a_call_of_a_helper_removed_after_a_function_calling_it_lists_the_calls_in_source_order(self):
+        source = '''
+            function s() {}
+            function f() { s(); function g() { s(); } s(); s(); }
+            function k() { s(); }
+        '''
+        model = _updated(source, lambda ast: _remove_from_parent(_body(ast, 'f').body[2]))
+        self.assertEqual(list(_bound(model, 's').reads), _names(model.root, 's')[1:])
+
 
 class TestWhatCodeNoEditReachedGivesTheProgramAfterAnEditElsewhere(TestBase):
 
@@ -1200,7 +1260,6 @@ class TestTheWorkOfAnUpdate(TestBase):
 
         self.assertLess(work(200) - work(50), 25 * 150)
 
-    @todo
     def test_a_parameter_named_like_the_reads_of_many_closures_added_beside_one_costs_at_most_25_lines_per_other_closure(self):
         def work(count: int) -> int:
             ast = _parse(' '.join(F'function f{index}(e) {{ return function () {{ return e; }}; }}' for index in range(count)))
@@ -1212,7 +1271,6 @@ class TestTheWorkOfAnUpdate(TestBase):
 
         self.assertLess(work(400) - work(100), 25 * 300)
 
-    @todo
     def test_a_call_removed_in_one_of_many_functions_calling_one_helper_costs_at_most_25_lines_per_other_function(self):
         def work(count: int) -> int:
             calls = ' '.join(F's({index});' for index in range(10))
