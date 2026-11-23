@@ -614,6 +614,14 @@ def tree_version(node: Node) -> int:
     return node._edited_below
 
 
+def written_since(node: Node, epoch: int) -> bool:
+    """
+    Whether an edit after *epoch* wrote a field of *node* itself, which `edited_since` finds such
+    nodes by.
+    """
+    return node._edited_here > epoch
+
+
 def edited_since(node: Node, epoch: int) -> list[Node]:
     """
     The nodes at or below *node* whose fields an edit wrote after *epoch*, in source order, each

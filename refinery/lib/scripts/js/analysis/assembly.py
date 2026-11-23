@@ -9,12 +9,12 @@ import dataclasses
 import enum
 import types
 
-from dataclasses import replace
+from dataclasses import fields, replace
 from typing import Mapping
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.units import UnitTree, UnitUpdate, reached_units
-from refinery.lib.scripts.js.analysis.changes import ModelChange
+from refinery.lib.scripts.js.analysis.changes import ModelChange, ProgramFact
 from refinery.lib.scripts.js.analysis.environment import FileKind, HostEnvironment
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
@@ -24,7 +24,7 @@ from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
     StoredAnswers,
 )
-from refinery.lib.scripts.js.analysis.pieces import Growth, PieceWalk, ScriptState
+from refinery.lib.scripts.js.analysis.pieces import Growth, PieceWalk, ScriptState, copied
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.model import JsScript
 from refinery.lib.scripts.modelcache import ChangeSet
@@ -61,7 +61,7 @@ class ModelAssembler:
         self.assemble(model, UnitUpdate(units, (), units.units[1:], (), {}))
         return model
 
-    def assemble(self, model: SemanticModel, update: UnitUpdate) -> ModelChange:
+    def assemble(self, model: SemanticModel, update: UnitUpdate, since: int | None = None) -> ModelChange:
         """
         Make *model* the model of the script whose units are those of *update*, from the pieces it
         holds: the piece of every unit *update* says an edit reached, or new, or standing under
@@ -69,8 +69,11 @@ class ModelAssembler:
         piece had, the pieces of the units *update* dropped go, and every other piece is kept. The
         keys the answers about the code of a piece built again or dropped assumed are forgotten,
         and the references and the facts that read the whole program are found again from what
-        each unit gives them. Answers what changed against the pieces and scopes the model had.
+        each unit gives them. Answers what changed against the pieces, scopes and facts the model
+        had, which the edits after the epoch *since* changed; *since* is `None` for a model built
+        from scratch.
         """
+        layers = model._layers
         model._built = False
         model._answers = StoredAnswers()
         model._layers = ProgramLayers()
@@ -87,23 +90,65 @@ class ModelAssembler:
         for piece in gone.values():
             model.assumed_keys.forget(piece.walk)
         model._layers = replace(model._layers, annex_b_copies=growth.copies)
-        model._look_up_references(update, built, gone, moved, growth.scope_changes(), growth.absence_changes())
+        model._look_up_references(update, built, gone, moved, growth.scope_changes(), growth.absence_changes(), since)
         model._growth = growth
         model._publish(0)
         model._build_def_use()
+        settled = model._settle_update()
         model._layers = replace(model._layers, deleted_host_globals=model._kept.deleted)
         del model._growth
         model._drop_stored_answers()
         model._built = True
         return ModelChange(
-            frozenset(unit for unit in built if unit in gone),
-            frozenset(unit for unit in built if unit not in gone),
-            frozenset(update.dropped),
-            growth.bindings_published(),
-            growth.bindings_made(),
-            growth.bindings_dropped(),
-            growth.scopes_renamed(),
+            rebuilt_units=frozenset(unit for unit in built if unit in gone),
+            new_units=frozenset(unit for unit in built if unit not in gone),
+            dropped_units=frozenset(update.dropped),
+            relooked_units=settled.relooked,
+            published_bindings=growth.bindings_published(),
+            new_bindings=growth.bindings_made(),
+            dropped_bindings=growth.bindings_dropped(),
+            renamed_scopes=growth.scopes_renamed(),
+            facts=_facts_changed(layers, model._layers) | settled.refiled,
         )
+
+
+_FILED_IN_PLACE = frozenset({
+    ProgramFact.DIRECT_EVAL_SITES,
+    ProgramFact.UNREAD_SOURCE_SITES,
+})
+"""
+The facts of the program the layers read through a view of what the model files in place, which
+two versions of the layers share; the update of the model notes where their sites changed.
+"""
+
+
+def _program_facts(layers: ProgramLayers) -> dict[ProgramFact, object]:
+    """
+    Every fact of the program *layers* hold (`refinery.lib.scripts.js.analysis.changes.ProgramFact`)
+    but those filed in place (`_FILED_IN_PLACE`), with its value: the copies Annex B makes taken by
+    what they copy, and the facts of `ProgramFacts` only where the layers hold them.
+    """
+    values: dict[ProgramFact, object] = {}
+    for item in fields(layers):
+        if item.name != 'facts':
+            values[ProgramFact(item.name)] = getattr(layers, item.name)
+    values[ProgramFact.ANNEX_B_COPIES] = copied(layers.annex_b_copies)
+    if (facts := layers.facts) is not None:
+        for item in fields(facts):
+            values[ProgramFact(item.name)] = getattr(facts, item.name)
+    for fact in _FILED_IN_PLACE:
+        del values[fact]
+    return values
+
+
+def _facts_changed(before: ProgramLayers, after: ProgramLayers) -> frozenset[ProgramFact]:
+    """
+    The facts of the program, but those filed in place, whose values the layers *before* and
+    *after* hold differ in, or that one of them holds and the other does not (`_program_facts`).
+    """
+    old = _program_facts(before)
+    new = _program_facts(after)
+    return frozenset(fact for fact in old.keys() | new.keys() if fact not in old or fact not in new or old[fact] != new[fact])
 
 
 def build_semantic_model(
@@ -151,7 +196,7 @@ def update_semantic_model(model: SemanticModel, changes: ChangeSet) -> SemanticM
     (`refinery.lib.scripts.js.analysis.changes.ModelChange`).
     """
     update = reached_units(model._units, changes.since)
-    report = ModelAssembler(model.root, model.options).assemble(model, update)
+    report = ModelAssembler(model.root, model.options).assemble(model, update, changes.since)
     model.change.later = report
     model.change = report
     return model

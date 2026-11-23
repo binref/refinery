@@ -8,24 +8,37 @@ from dataclasses import dataclass
 from typing import Callable
 from unittest import mock
 
-from test import TestBase, a_property_of_the_pin_itself, lines_executed, todo
+from test import TestBase, a_property_of_the_pin_itself, lines_executed, todo, wontfix
 from test.lib.scripts.guard import HeldModelRead
 
-from refinery.lib.scripts import EditJournal, Node, _remove_from_parent, set_child, set_child_list, set_value
+from refinery.lib.scripts import (
+    EditJournal,
+    Node,
+    _remove_from_parent,
+    _replace_in_parent,
+    set_child,
+    set_child_list,
+    set_value,
+)
 from refinery.lib.scripts.js.analysis import assembly
 from refinery.lib.scripts.js.analysis.cache import ModelCache
-from refinery.lib.scripts.js.analysis.changes import ModelChange
+from refinery.lib.scripts.js.analysis.changes import ModelChange, ProgramFact, Published
 from refinery.lib.scripts.js.analysis.environment import FileKind, HostEnvironment
 from refinery.lib.scripts.js.analysis.model import Binding, BindingKind, ScopeKind, SemanticModel
 from refinery.lib.scripts.js.model import (
+    JsAssignmentPattern,
+    JsBinaryExpression,
     JsBlockStatement,
+    JsForOfStatement,
     JsFunctionDeclaration,
     JsFunctionExpression,
     JsIdentifier,
     JsLabeledStatement,
     JsMemberExpression,
+    JsNumericLiteral,
     JsObjectExpression,
     JsScript,
+    JsVariableDeclaration,
     JsVariableDeclarator,
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
@@ -122,6 +135,10 @@ def _resolved(model: SemanticModel, node: JsIdentifier) -> Binding:
     binding = model.resolve(node)
     assert binding is not None
     return binding
+
+
+def _parts_reported(model: SemanticModel, binding: Binding) -> Published:
+    return model.change.published_bindings.get(binding, Published(0))
 
 
 def _move_g_to_the_end_of_k(ast: JsScript) -> None:
@@ -1111,6 +1128,186 @@ class TestWhatAnUpdateReports(TestBase):
         self.assertNotIn(_declared(model, 'b'), published)
         self.assertNotIn(_declared_by_function(model, 'h'), published)
 
+    def test_an_added_read_of_a_variable_read_elsewhere_reports_its_reads_and_nothing_else(self):
+        ast = _parse('''
+            var a = 1;
+            function f() { return 1; }
+            function g() { return a; }
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        _prepend(_body(ast, 'f'), 'a;')
+        model = cache.model
+        self.assertEqual(model.change.published_bindings, {_bound(model, 'a'): Published.READS})
+        self.assertEqual(model.change.facts, frozenset())
+
+    def test_the_first_read_of_a_variable_reports_that_it_is_read_at_all(self):
+        ast = _parse('''
+            var a = 1;
+            function f() { return 1; }
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        _append(ast, 'a;')
+        model = cache.model
+        self.assertEqual(_parts_reported(model, _bound(model, 'a')), Published.READS | Published.READ_AT_ALL)
+
+    def test_an_added_assignment_reports_the_writes_of_the_variable_and_what_they_store(self):
+        ast = _parse('''
+            var a = 1;
+            function f() { return 1; }
+            function g() { return a; }
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        _prepend(_body(ast, 'f'), 'a = 2;')
+        model = cache.model
+        self.assertEqual(_parts_reported(model, _bound(model, 'a')), Published.WRITES | Published.STORED)
+
+    def test_an_added_var_reports_the_declarations_of_the_variable_and_what_they_store(self):
+        ast = _parse('function f() { var a = 1; return a; }')
+        cache = ModelCache(ast)
+        cache.model
+        _prepend(_body(ast, 'f'), 'var a = 2;')
+        model = cache.model
+        self.assertEqual(_parts_reported(model, _declared(model, 'a')), Published.DECLARED | Published.STORED)
+
+    def test_an_added_direct_eval_reports_the_eval_sites_of_the_program(self):
+        ast = _parse('function f(x) { return x; }')
+        cache = ModelCache(ast)
+        cache.model
+        _prepend(_body(ast, 'f'), 'eval(x);')
+        self.assertIn(ProgramFact.DIRECT_EVAL_SITES, cache.model.change.facts)
+
+    def test_it_names_a_unit_whose_names_it_looked_up_again_without_building_it(self):
+        ast = _parse('''
+            function w() {
+              function g() { return f; }
+              return g;
+            }
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        _prepend(_body(ast, 'w'), 'var f;')
+        self.assertEqual(cache.model.change.relooked_units, {_function(ast, 'g')})
+
+    def test_an_edit_inside_a_function_reports_nothing_of_its_name(self):
+        ast = _parse('''
+            function s() { return 1; }
+            function r() { return s(); }
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        _prepend(_body(ast, 's'), 't;')
+        model = cache.model
+        self.assertNotIn(_bound(model, 's'), model.change.published_bindings)
+
+
+class TestWhatAnUpdateReportsOfWhatAWriteStores(TestBase):
+
+    _ASSIGNED_IN_ONE_FUNCTION = '''
+        var y;
+        function g() { t(); y = f(1 + 2); }
+        function r() { return y; }
+    '''
+
+    def test_a_statement_removed_beside_an_assignment_reports_nothing_of_the_variable_assigned(self):
+        ast = _parse(self._ASSIGNED_IN_ONE_FUNCTION)
+        cache = ModelCache(ast)
+        cache.model
+        _remove_from_parent(_body(ast, 'g').body[0])
+        model = cache.model
+        self.assertNotIn(_bound(model, 'y'), model.change.published_bindings)
+
+    def test_a_constant_folded_inside_an_assigned_value_reports_what_the_assignment_stores(self):
+        ast = _parse(self._ASSIGNED_IN_ONE_FUNCTION)
+        cache = ModelCache(ast)
+        cache.model
+        addition = next(node for node in ast.walk() if isinstance(node, JsBinaryExpression))
+        _replace_in_parent(addition, JsNumericLiteral(value=3, raw='3'))
+        model = cache.model
+        self.assertIn(Published.STORED, _parts_reported(model, _bound(model, 'y')))
+
+    def test_a_var_added_beside_an_assignment_that_a_name_in_its_value_resolves_to_reports_what_it_stores(self):
+        ast = _parse(self._ASSIGNED_IN_ONE_FUNCTION)
+        cache = ModelCache(ast)
+        cache.model
+        _prepend(_body(ast, 'g'), 'var f;')
+        model = cache.model
+        self.assertIn(Published.STORED, _parts_reported(model, _bound(model, 'y')))
+
+    def test_a_var_added_around_the_function_of_an_assignment_that_a_name_in_its_value_resolves_to_reports_what_it_stores(self):
+        ast = _parse('''
+            var y;
+            function w() {
+              function g() { y = f(1 + 2); }
+              return g;
+            }
+            function r() { return y; }
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        _prepend(_body(ast, 'w'), 'var f;')
+        model = cache.model
+        self.assertIn(Published.STORED, _parts_reported(model, _bound(model, 'y')))
+
+    def test_a_default_removed_from_a_parameter_reports_what_the_parameter_holds(self):
+        ast = _parse('function g(p = 1, q = 2) { return p + q; }')
+        cache = ModelCache(ast)
+        cache.model
+        function = _function(ast, 'g')
+        pattern, other = function.params
+        assert isinstance(pattern, JsAssignmentPattern) and pattern.left is not None
+        set_child_list(function, 'params', [pattern.left, other])
+        model = cache.model
+        self.assertIn(Published.STORED, _parts_reported(model, _declared(model, 'p')))
+
+    def test_a_loop_built_anew_around_its_target_reports_what_the_target_holds(self):
+        ast = _parse('''
+            var x;
+            function g(a, b) { for (x of a) {} }
+            function r() { return x; }
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        loop = next(node for node in ast.walk() if isinstance(node, JsForOfStatement))
+        _replace_in_parent(loop, JsForOfStatement(left=loop.left, right=JsIdentifier(name='b'), body=JsBlockStatement()))
+        model = cache.model
+        self.assertIn(Published.STORED, _parts_reported(model, _bound(model, 'x')))
+
+    def test_a_name_replaced_by_its_value_in_a_write_through_arguments_reports_what_the_parameter_holds(self):
+        ast = _parse('''
+            function g(p) {
+              var A = 1;
+              arguments[0] = A;
+              return p;
+            }
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        _replace_in_parent(_names(ast, 'A')[1], JsNumericLiteral(value=1, raw='1'))
+        model = cache.model
+        self.assertIn(Published.STORED, _parts_reported(model, _declared(model, 'p')))
+
+    @wontfix('no pass moves a declaration into a loop head without changing what the head wrote')
+    def test_a_declaration_moved_into_a_loop_head_reports_what_its_variable_holds(self):
+        ast = _parse('''
+            function g(list) {
+              var x;
+              for (y of list) {}
+              return x;
+            }
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        body = _body(ast, 'g')
+        declaration, loop = body.body[0], body.body[1]
+        assert isinstance(declaration, JsVariableDeclaration) and isinstance(loop, JsForOfStatement)
+        set_child_list(body, 'body', list(body.body[1:]))
+        set_child(loop, 'left', declaration)
+        model = cache.model
+        self.assertIn(Published.STORED, _parts_reported(model, _declared(model, 'x')))
+
 
 class TestWhatADerivedModelReadsOfTheUpdates(TestBase):
 
@@ -1163,6 +1360,31 @@ class TestWhatADerivedModelReadsOfTheUpdates(TestBase):
         self.assertIn(inner, read.rebuilt_units)
         self.assertNotIn(inner, read.new_units)
         self.assertNotIn(inner, read.dropped_units)
+
+    def test_what_two_updates_changed_of_one_variable_is_read_as_one_report(self):
+        ast = _parse('''
+            var a = 1;
+            function f() { return 1; }
+            function g() { return 2; }
+        ''')
+        _SeeingCache(ast).seen
+        _prepend(_body(ast, 'f'), 'a;')
+        ModelCache(ast).model
+        _prepend(_body(ast, 'g'), 'a = 2;')
+        a = _bound(ModelCache(ast).model, 'a')
+        changed = Published.READS | Published.READ_AT_ALL | Published.REACHED | Published.WRITES | Published.STORED
+        self.assertEqual(_read_since(ast).published_bindings, {a: changed})
+
+    def test_reading_what_many_updates_changed_costs_work_growing_linearly_with_what_they_name(self):
+        def work(count: int) -> int:
+            model = assembly.build_semantic_model(_parse(' '.join(F'var a{index};' for index in range(count))))
+            first = ModelChange()
+            reports = [ModelChange(published_bindings={binding: Published.READS}) for binding in model.root_scope.bindings.values()]
+            for earlier, later in zip([first, *reports], reports):
+                earlier.later = later
+            return lines_executed(first.since)
+
+        self.assertWorkGrowsLinearly(work, 250)
 
     def test_a_report_is_freed_once_no_derived_model_reads_from_one_before_it(self):
         ast = _parse('function f() { return 1; }')
@@ -1284,7 +1506,6 @@ class TestTheWorkOfAnUpdate(TestBase):
 
         self.assertLess(work(400) - work(100), 25 * 300)
 
-    @todo
     def test_an_edit_inside_one_of_many_functions_calling_require_costs_at_most_25_lines_per_other_function(self):
         def work(count: int) -> int:
             ast = _parse(' '.join(F"function f{index}() {{ require('m{index}'); }}" for index in range(count)))

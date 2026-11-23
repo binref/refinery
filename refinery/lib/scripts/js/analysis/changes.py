@@ -5,47 +5,90 @@ from the semantic model reads to find what it has to work out again.
 """
 from __future__ import annotations
 
+import enum
+
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, TypeVar
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Generic, Iterable, Mapping, TypeVar
 
 from refinery.lib.scripts import Node
 
 if TYPE_CHECKING:
     from refinery.lib.scripts.js.analysis.model import Binding, Scope
 
-__all__ = ['ModelChange']
+__all__ = [
+    'ModelChange',
+    'ProgramFact',
+    'Published',
+]
 
 _Item = TypeVar('_Item')
 
 
-def _in_sequence(
-    made: frozenset[_Item],
-    dropped: frozenset[_Item],
-    changed: frozenset[_Item],
-    made_later: frozenset[_Item],
-    dropped_later: frozenset[_Item],
-    changed_later: frozenset[_Item],
-) -> tuple[frozenset[_Item], frozenset[_Item], frozenset[_Item]]:
+class Published(enum.Flag):
     """
-    What an item made, dropped or changed by one update, and made, dropped or changed by a later
-    one, is to a reader of both: what is made and then dropped is neither, what is dropped and then
-    made again is changed, and what is made or dropped is not also changed.
+    A part of what a semantic model publishes of a binding (`ModelChange.published_bindings`):
+
+    - *DECLARED*: what declares it: its kind, its declarations, those whose store lands in another
+      binding, the copies Annex B makes of it and into it, and whether the call writes it before
+      its scope runs, whether the host supplies it and whether it may be absent;
+    - *READS*, *WRITES*, *INDEFINITE_WRITES* and *DYNAMIC_REFS*: its references of each kind;
+    - *READ_AT_ALL*: whether it has a read at all;
+    - *REACHED*: whether a reference captures it or reaches it through an object aliasing it,
+      whether it is exported, and whether a call may reach it through an object it is handed;
+    - *STORED*: that what one of its declarations or writes stores may be another than before
+      where the lists name the same nodes: something was edited in the value, or a name in it now
+      reaches another binding.
     """
-    both_made = (made - dropped_later) | (made_later - dropped)
-    both_dropped = (dropped - made_later) | (dropped_later - made)
-    both_changed = ((changed | changed_later) - both_made - both_dropped) | (dropped & made_later)
-    return both_made, both_dropped, both_changed
+    DECLARED = enum.auto()
+    READS = enum.auto()
+    WRITES = enum.auto()
+    INDEFINITE_WRITES = enum.auto()
+    DYNAMIC_REFS = enum.auto()
+    READ_AT_ALL = enum.auto()
+    REACHED = enum.auto()
+    STORED = enum.auto()
+
+
+class ProgramFact(enum.Enum):
+    """
+    A fact of a semantic model that reads the whole program: a field of
+    `refinery.lib.scripts.js.analysis.model.ProgramLayers` or of
+    `refinery.lib.scripts.js.analysis.model.ProgramFacts`, by its name.
+    """
+    ANNEX_B_COPIES = 'annex_b_copies'
+    GLOBAL_OBJECT_HOLDERS = 'global_object_holders'
+    OBSERVED_HAND_OVER = 'observed_hand_over'
+    DELETED_HOST_GLOBALS = 'deleted_host_globals'
+    DIRECT_EVAL_SITES = 'direct_eval_sites'
+    UNREAD_SOURCE_SITES = 'unread_source_sites'
+    MODULE_MAY_BE_REENTERED = 'module_may_be_reentered'
+    REFLECTION_SURFACES = 'reflection_surfaces'
+    READ_AS_GLOBAL_CODE = 'read_as_global_code'
+    WITH_STATEMENT = 'with_statement'
+    OPAQUE_GLOBAL_WRITES = 'opaque_global_writes'
+    DISPATCH_SURFACE = 'dispatch_surface'
+    SPELLS_CALLER = 'spells_caller'
+    CONSTRUCTORS_ESCAPE = 'constructors_escape'
+    CONSTRUCTS_UNSEEN = 'constructs_unseen'
+    CODE_LOADS = 'code_loads'
+    DECLARES_ONLY_FUNCTIONS = 'declares_only_functions'
+
+
+_NO_BINDINGS: Mapping = MappingProxyType({})
 
 
 @dataclass(eq=False)
 class ModelChange:
     """
     What one update of a semantic model changed: the units whose pieces it built again
-    (`rebuilt_units`), those it made a piece for that the model before had none of (`new_units`)
-    and those whose piece it dropped (`dropped_units`); the bindings whose published state changed
-    (`published_bindings`), those it made and those it dropped; and the scopes whose names changed.
-    A binding that one update drops stays dropped: one that a later update makes of the same scope
-    and name is another binding.
+    (`rebuilt_units`), those it made a piece for that the model before had none of (`new_units`),
+    those whose piece it dropped (`dropped_units`) and those whose references it looked up again
+    without building them (`relooked_units`); the bindings whose published state changed, each with
+    the parts that changed (`published_bindings`, `Published`), those it made and those it dropped;
+    the scopes whose names changed; and the facts of the program that changed (`facts`). A binding
+    that one update drops stays dropped: one that a later update makes of the same scope and name
+    is another binding.
 
     The model holds the report of the update that made it what it is, and each report refers to the
     report of the update after it, *later*. A reader that holds the report of the version it read
@@ -55,52 +98,116 @@ class ModelChange:
     rebuilt_units: frozenset[Node] = frozenset()
     new_units: frozenset[Node] = frozenset()
     dropped_units: frozenset[Node] = frozenset()
-    published_bindings: frozenset[Binding] = frozenset()
+    relooked_units: frozenset[Node] = frozenset()
+    published_bindings: Mapping[Binding, Published] = _NO_BINDINGS
     new_bindings: frozenset[Binding] = frozenset()
     dropped_bindings: frozenset[Binding] = frozenset()
     renamed_scopes: frozenset[Scope] = frozenset()
+    facts: frozenset[ProgramFact] = frozenset()
     later: ModelChange | None = None
 
     def then(self, after: ModelChange) -> ModelChange:
         """
-        This report and *after*, the report of a later update, as one report of what both changed.
-        A unit or binding the first update made and the second dropped is in neither list, a unit
-        the first dropped and the second made again was built again, and the scopes whose names
-        either changed are united.
+        This report and *after*, the report of a later update, as one report of what both changed
+        (`_Combined`).
         """
-        new_units, dropped_units, rebuilt_units = _in_sequence(
-            self.new_units,
-            self.dropped_units,
-            self.rebuilt_units,
-            after.new_units,
-            after.dropped_units,
-            after.rebuilt_units,
-        )
-        new_bindings, dropped_bindings, published_bindings = _in_sequence(
-            self.new_bindings,
-            self.dropped_bindings,
-            self.published_bindings,
-            after.new_bindings,
-            after.dropped_bindings,
-            after.published_bindings,
-        )
-        return ModelChange(
-            rebuilt_units,
-            new_units,
-            dropped_units,
-            published_bindings,
-            new_bindings,
-            dropped_bindings,
-            self.renamed_scopes | after.renamed_scopes,
-        )
+        combined = _Combined()
+        combined.follow(self)
+        combined.follow(after)
+        return combined.report()
 
     def since(self) -> ModelChange:
         """
-        What every update after the one this report describes changed, as one report.
+        What every update after the one this report describes changed, as one report, read in one
+        pass over what each of them names (`_Combined`).
         """
-        combined = ModelChange()
+        combined = _Combined()
         report = self.later
         while report is not None:
-            combined = combined.then(report)
+            combined.follow(report)
             report = report.later
-        return combined
+        return combined.report()
+
+
+class _Sequence(Generic[_Item]):
+    """
+    What a sequence of updates made, dropped and changed of some kind of item, to a reader of all
+    of them, as the updates are followed one after the other (`follow`): what is made and then
+    dropped is neither, what is dropped and then made again is changed, and what is made or dropped
+    is not also changed.
+    """
+
+    def __init__(self):
+        self.made: set[_Item] = set()
+        self.dropped: set[_Item] = set()
+        self.changed: set[_Item] = set()
+
+    def follow(self, made: Iterable[_Item], dropped: Iterable[_Item], changed: Iterable[_Item]) -> None:
+        """
+        Follow an update that made, dropped and changed the given items.
+        """
+        for item in dropped:
+            self.changed.discard(item)
+            if item in self.made:
+                self.made.discard(item)
+            else:
+                self.dropped.add(item)
+        for item in made:
+            if item in self.dropped:
+                self.dropped.discard(item)
+                self.changed.add(item)
+            else:
+                self.made.add(item)
+        for item in changed:
+            if item not in self.made:
+                self.changed.add(item)
+
+
+class _Combined:
+    """
+    What the updates of a sequence of reports changed, as the reports are followed one after the
+    other (`follow`), each in one pass over what it names: the units and the bindings as a
+    `_Sequence`, the parts of each binding whose published state changed united, and the units
+    looked up again, the scopes renamed and the facts changed united, where a unit looked up again
+    is left to the other lists that name it.
+    """
+
+    def __init__(self):
+        self.units: _Sequence[Node] = _Sequence()
+        self.bindings: _Sequence[Binding] = _Sequence()
+        self.parts: dict[Binding, Published] = {}
+        self.relooked: set[Node] = set()
+        self.renamed: set[Scope] = set()
+        self.facts: set[ProgramFact] = set()
+
+    def follow(self, report: ModelChange) -> None:
+        """
+        Follow the update *report* describes.
+        """
+        self.units.follow(report.new_units, report.dropped_units, report.rebuilt_units)
+        self.bindings.follow(report.new_bindings, report.dropped_bindings, report.published_bindings)
+        parts = self.parts
+        for binding, changed in report.published_bindings.items():
+            parts[binding] = parts.get(binding, Published(0)) | changed
+        self.relooked.update(report.relooked_units)
+        self.renamed.update(report.renamed_scopes)
+        self.facts.update(report.facts)
+
+    def report(self) -> ModelChange:
+        """
+        What the updates followed changed, as one report.
+        """
+        units = self.units
+        bindings = self.bindings
+        parts = self.parts
+        return ModelChange(
+            rebuilt_units=frozenset(units.changed),
+            new_units=frozenset(units.made),
+            dropped_units=frozenset(units.dropped),
+            relooked_units=frozenset(self.relooked - units.made - units.dropped - units.changed),
+            published_bindings=MappingProxyType({binding: parts[binding] for binding in bindings.changed}),
+            new_bindings=frozenset(bindings.made),
+            dropped_bindings=frozenset(bindings.dropped),
+            renamed_scopes=frozenset(self.renamed),
+            facts=frozenset(self.facts),
+        )

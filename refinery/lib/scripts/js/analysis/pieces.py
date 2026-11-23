@@ -29,6 +29,7 @@ from typing import (
 
 from refinery.lib.scripts import Node, Statement
 from refinery.lib.scripts.analysis.units import UnitTree, UnitUpdate
+from refinery.lib.scripts.js.analysis.changes import Published
 from refinery.lib.scripts.js.analysis.environment import COMMONJS_WRAPPER_PARAMETERS, FileKind
 from refinery.lib.scripts.js.analysis.evaluation import evaluated_later
 from refinery.lib.scripts.js.analysis.model import (
@@ -94,7 +95,10 @@ from refinery.lib.scripts.js.model import (
 from refinery.lib.scripts.js.strict import has_parameter_expressions, strict_mode_at
 
 __all__ = [
+    'copied',
     'Growth',
+    'parts_changed',
+    'published_state',
     'ScriptState',
     'Uses',
     'Piece',
@@ -139,22 +143,65 @@ _UNPUBLISHED = frozenset({
     'scope',
 })
 
+_PART_OF_FIELD = {
+    'kind'                              : Published.DECLARED,
+    'declarations'                      : Published.DECLARED,
+    'reads'                             : Published.READS,
+    'writes'                            : Published.WRITES,
+    'dynamic_refs'                      : Published.DYNAMIC_REFS,
+    'indefinite_writes'                 : Published.INDEFINITE_WRITES,
+    'captured'                          : Published.REACHED,
+    'written_at_entry'                  : Published.DECLARED,
+    'reachable_through_a_handed_object' : Published.REACHED,
+    'referenced_through_an_alias'       : Published.REACHED,
+    'exported'                          : Published.REACHED,
+    'copies_made'                       : Published.DECLARED,
+    'copies_received'                   : Published.DECLARED,
+    'supplied_by_host'                  : Published.DECLARED,
+    'may_be_absent'                     : Published.DECLARED,
+    'stored_elsewhere'                  : Published.DECLARED,
+}
+
+_PUBLISHED_FIELDS = tuple(item.name for item in fields(Binding) if item.name not in _UNPUBLISHED)
+_PUBLISHED_PARTS = tuple(_PART_OF_FIELD[name] for name in _PUBLISHED_FIELDS)
+_READS_AT = _PUBLISHED_FIELDS.index('reads')
+
+
+def copied(copies: Iterable[AnnexBCopy]) -> tuple[tuple[JsFunctionDeclaration, Binding, Binding, bool], ...]:
+    """
+    The copies Annex B makes, *copies*, each taken by what it copies, which two builds compare them
+    by: a piece built again makes its copies again.
+    """
+    return tuple((copy.declaration, copy.block, copy.var, copy.conditional) for copy in copies)
+
 
 def published_state(binding: Binding) -> tuple:
     """
     What a model publishes for *binding*, as a value two versions of the binding compare by: every
-    field but its name and scope, the copies Annex B makes and receives taken by what they copy,
-    since a piece built again makes its copies again.
+    field but its name and scope, the copies Annex B makes and receives taken by what they copy
+    (`copied`).
     """
     state: list[object] = []
-    for item in fields(binding):
-        if item.name in _UNPUBLISHED:
-            continue
-        value = getattr(binding, item.name)
-        if item.name in ('copies_made', 'copies_received'):
-            value = tuple((copy.declaration, copy.block, copy.var, copy.conditional) for copy in value)
+    for name in _PUBLISHED_FIELDS:
+        value = getattr(binding, name)
+        if name in ('copies_made', 'copies_received'):
+            value = copied(value)
         state.append(value)
     return tuple(state)
+
+
+def parts_changed(before: tuple, after: tuple) -> Published:
+    """
+    The parts (`refinery.lib.scripts.js.analysis.changes.Published`) in which two published states
+    of a binding (`published_state`) differ.
+    """
+    parts = Published(0)
+    for part, was, now in zip(_PUBLISHED_PARTS, before, after):
+        if was != now:
+            parts |= part
+    if bool(before[_READS_AT]) != bool(after[_READS_AT]):
+        parts |= Published.READ_AT_ALL
+    return parts
 
 
 def _declared_names(bindings: Mapping[str, Binding]) -> frozenset[str]:
@@ -212,9 +259,9 @@ class Growth:
     A binding the build makes or declares again is held for publication with what the build
     declares of it (`declared`), and so is every binding `hold` is given, with the state it had
     before; the model publishes the bindings held (`held`). The bindings the build made and those
-    it dropped, those whose published state it changed and the scopes it took over that declare
-    other names than they did, are `bindings_made`, `bindings_dropped`, `bindings_published` and
-    `scopes_renamed`.
+    it dropped, those whose published state it changed, with the parts that changed and the
+    bindings `store_again` was given, and the scopes it took over that declare other names than
+    they did, are `bindings_made`, `bindings_dropped`, `bindings_published` and `scopes_renamed`.
     """
 
     def __init__(self):
@@ -235,6 +282,7 @@ class Growth:
         self._dropped: frozenset[Binding] | None = None
         self._reopened: dict[Scope, dict[str, bool]] = {}
         self._appended: set[Scope] = set()
+        self._stored: set[Binding] = set()
         self.copies: tuple[AnnexBCopy, ...] = ()
 
     def scope(self, kind: ScopeKind, node: Node, parent: Scope | None, before: Scope | None) -> Scope:
@@ -369,6 +417,23 @@ class Growth:
             self._before[binding] = published_state(binding)
             self.held.append(binding)
 
+    def parts_changed(self, binding: Binding) -> Published:
+        """
+        The parts of the published state of *binding*, which the build holds, that differ from the
+        state it had before (`parts_changed`): all of them where the build made it.
+        """
+        before = self._before[binding]
+        if before is None:
+            return ~Published(0)
+        return parts_changed(before, published_state(binding))
+
+    def store_again(self, bindings: Iterable[Binding]) -> None:
+        """
+        Note that what a declaration or a write of each of *bindings* stores may be another than
+        before (`refinery.lib.scripts.js.analysis.changes.Published.STORED`).
+        """
+        self._stored.update(bindings)
+
     def scope_changes(self) -> ScopeChanges:
         """
         What changed in the scopes taken over so far (`ScopeChanges`), where the scopes made new
@@ -432,16 +497,25 @@ class Growth:
             raise RuntimeError('the bindings a build dropped were asked before every piece was in place')
         return self._dropped
 
-    def bindings_published(self) -> frozenset[Binding]:
+    def bindings_published(self) -> Mapping[Binding, Published]:
         """
-        The bindings the build held that it neither made nor dropped and whose published state
-        (`published_state`) is another than before.
+        The bindings the build neither made nor dropped of which it held one whose published state
+        (`published_state`) is another than before or noted that what a declaration or write of it
+        stores may be another (`store_again`), each with the parts that changed.
         """
         dropped = self.bindings_dropped()
-        return frozenset(
-            binding for binding, before in self._before.items()
-            if before is not None and binding not in dropped and before != published_state(binding)
-        )
+        published: dict[Binding, Published] = {}
+        for binding, before in self._before.items():
+            if before is None or binding in dropped:
+                continue
+            if before != (after := published_state(binding)):
+                published[binding] = parts_changed(before, after)
+        made = self.bindings_made()
+        for binding in self._stored:
+            if binding in dropped or binding in made:
+                continue
+            published[binding] = published.get(binding, Published(0)) | Published.STORED
+        return MappingProxyType(published)
 
     def bindings_made(self) -> frozenset[Binding]:
         """

@@ -53,9 +53,9 @@ from typing import (
     cast,
 )
 
-from refinery.lib.scripts import Node, Statement
+from refinery.lib.scripts import Node, Statement, tree_version, written_since
 from refinery.lib.scripts.analysis.units import UnitTree, UnitUpdate, covering_unit
-from refinery.lib.scripts.js.analysis.changes import ModelChange
+from refinery.lib.scripts.js.analysis.changes import ModelChange, ProgramFact, Published
 from refinery.lib.scripts.js.analysis.environment import (
     COMMONJS_WRAPPER_PARAMETERS,
     FileKind,
@@ -1639,6 +1639,48 @@ def stored_value(write: Node) -> Node | None:
     return None
 
 
+def _may_store_another_value(
+    site: Node,
+    unit: Node,
+    known: AbstractSet[Node] | None,
+    resolved_again: AbstractSet[Node],
+    since: int,
+) -> bool:
+    """
+    Whether what the declaration or write *site* in the code of *unit* stores may be another than
+    before the edits after the epoch *since*. *known* holds the nodes the unit had before where an
+    update built it again, and is `None` where it kept the unit and only recorded its references
+    again; *resolved_again* holds the nodes above a reference that reaches another binding than
+    before (`_UpdateState.resolved_again`).
+
+    The name of a function or class declaration stores the function or class, the same one where
+    the declaration was a node of the unit before. Otherwise the declarator, assignment or update
+    nearest above the site in the unit stores the same where it was a node of the unit before, no
+    edit lies at or below it and no reference below it reaches another binding. A site with none of
+    these above it, a parameter or the target of a loop, stores the same where the node holding it
+    in the unit meets these conditions and no field of the node of the unit was written.
+    """
+    def changed(node: Node) -> bool:
+        return (
+            known is not None and node not in known
+            or node in resolved_again
+            or tree_version(node) > since
+        )
+
+    parent = site.parent
+    if isinstance(parent, (JsFunctionDeclaration, JsClassDeclaration)) and parent.id is site:
+        return known is not None and parent not in known
+    holder = site
+    while parent is not unit:
+        if parent is None:
+            return True
+        if isinstance(parent, (JsVariableDeclarator, JsAssignmentExpression, JsUpdateExpression)):
+            return changed(parent)
+        holder = parent
+        parent = parent.parent
+    return changed(holder) or written_since(unit, since)
+
+
 def loop_head_assigns(declarator: JsVariableDeclarator) -> bool:
     """
     Whether *declarator* is the target a `for-in`/`for-of` head writes on each iteration — a value
@@ -1989,6 +2031,7 @@ def opaque_global_write(member: JsMemberExpression, may_be_global: Callable[[Nod
 
 
 _Key = TypeVar('_Key', bound=Hashable)
+_Item = TypeVar('_Item', bound=Hashable)
 
 
 class _Unresolved(enum.Enum):
@@ -2162,6 +2205,26 @@ def _as_uses(placed: Iterable[tuple[_UseList, ReferenceNode]]) -> Uses:
     )
 
 
+def _placed_into(
+    kept: Sequence[_Item],
+    leaving: AbstractSet[_Item],
+    placed: Iterable[tuple[tuple[int, ...], _Item]],
+    place_of: Callable[[_Item], tuple[int, ...]],
+) -> tuple[_Item, ...]:
+    """
+    The items *kept* holds, in the order of their places, but those *leaving*, with the items of
+    *placed*, each with its place and in their order, put where their places fall among the
+    others, whose places *place_of* finds.
+    """
+    items = list(itertools.filterfalse(leaving.__contains__, kept))
+    at = 0
+    for place, item in placed:
+        at = bisect.bisect_left(items, place, at, key=place_of)
+        items.insert(at, item)
+        at += 1
+    return tuple(items)
+
+
 def _placed_among(
     kept: Uses,
     leaving: AbstractSet[ReferenceNode],
@@ -2170,22 +2233,22 @@ def _placed_among(
 ) -> Uses:
     """
     The uses *kept* holds but those *leaving*, with the uses of *placed*, each with its place, put
-    where their places fall among the others, whose places *placement* finds (`_Placement.of_item`).
+    where their places fall among the others, whose places *placement* finds (`_Placement.of_item`,
+    `_placed_into`).
     """
     from refinery.lib.scripts.js.analysis.pieces import Uses
-    lists = {
-        kind: list(itertools.filterfalse(leaving.__contains__, getattr(kept, kind.value)))
+    return Uses(**{
+        kind.value: _placed_into(
+            getattr(kept, kind.value),
+            leaving,
+            [
+                (place, node) for place, listed, node in placed
+                if listed is kind and (kind is not _UseList.DYNAMIC_REFS or isinstance(node, JsIdentifier))
+            ],
+            placement.of_item,
+        )
         for kind in _UseList
-    }
-    at = dict.fromkeys(_UseList, 0)
-    for place, kind, node in placed:
-        if kind is _UseList.DYNAMIC_REFS and not isinstance(node, JsIdentifier):
-            continue
-        into = lists[kind]
-        index = at[kind] = bisect.bisect_left(into, place, at[kind], key=placement.of_item)
-        into.insert(index, node)
-        at[kind] += 1
-    return Uses(**{kind.value: tuple(lists[kind]) for kind in _UseList})
+    })
 
 
 class _ReferenceGroup:
@@ -2577,25 +2640,26 @@ class _UnitFacts(NamedTuple):
     What the code of one unit gives the facts of the program (`SemanticModel._facts_in`): the facts
     it gives (`_Fact`); its opaque reflective surfaces, the reads of a name as global code among
     them with the name each reads, its stores on the global object under a key only the runtime
-    resolves and its loads of code, each with its index among the items of `Piece.walk`; and the
-    bindings whose published state decides whether a call of it loads code.
+    resolves and its loads of code, each with its index among the items of `Piece.walk`, a load
+    with that of what it calls; and the bindings whose published state decides whether a call of
+    it loads code.
     """
     facts: frozenset[_Fact]
     surfaces: tuple[tuple[int, Node], ...]
     read_as_global_code: tuple[tuple[int, JsIdentifier, str], ...]
     opaque_writes: tuple[tuple[int, JsMemberExpression], ...]
-    code_loads: tuple[tuple[int, Node], ...]
+    code_loads: tuple[tuple[int, JsCallExpression], ...]
     host_names: frozenset[Binding]
 
 
 _NO_FACTS = _UnitFacts(frozenset(), (), (), (), (), frozenset())
 
-
-def _listed(part: _UnitFacts) -> tuple:
-    """
-    The items of *part* that the lists of the facts of the program are merged from.
-    """
-    return part.surfaces, part.read_as_global_code, part.opaque_writes, part.code_loads
+_HOST_PARTS = Published.DECLARED | Published.WRITES
+"""
+The parts of the published state of a binding that decide whether it holds what the host passed
+(`SemanticModel.may_hold_what_the_host_passed`): whether the host supplies it, which is part of
+what declares it, its declarations and its writes.
+"""
 
 
 class _FactParts:
@@ -2603,7 +2667,10 @@ class _FactParts:
     The parts the units of a model give the facts of the program (`_UnitFacts`), kept across
     updates: the part of each unit, how many units give each fact, the units whose part reads the
     published state of a binding, and the lists of the parts merged in the order the units stand
-    in, merged again only where a unit with items changed, was dropped or stands in another order.
+    in. The units whose items were recorded again or dropped, or that stand in another order, are
+    noted with the part they gave the lists before (*moving*, `None` where they gave none): the
+    merge takes the items of that part out of the lists and puts their items now in their places,
+    and keeps the others where they stand.
     """
 
     def __init__(self):
@@ -2613,9 +2680,9 @@ class _FactParts:
         self.surfaces: tuple[Node, ...] = ()
         self.read_as_global_code: tuple[tuple[JsIdentifier, str], ...] = ()
         self.opaque_writes: tuple[JsMemberExpression, ...] = ()
-        self.code_loads: tuple[Node, ...] = ()
+        self.code_loads: tuple[JsCallExpression, ...] = ()
         self._listing: set[Node] = set()
-        self._relist = False
+        self.moving: dict[Node, _UnitFacts | None] = {}
 
     def forget(self, unit: Node) -> None:
         """
@@ -2628,15 +2695,13 @@ class _FactParts:
             self.given[fact] -= 1
         if unit in self._listing:
             self._listing.discard(unit)
-            self._relist = True
+            self.moving.setdefault(unit, part)
         self.host_readers.forget(unit)
 
     def record(self, unit: Node, part: _UnitFacts) -> None:
         """
         Record *part* as the part of *unit*, in place of the one it gave before.
         """
-        before = self.of.get(unit)
-        relist = self._relist
         self.forget(unit)
         if part == _NO_FACTS:
             return
@@ -2645,7 +2710,7 @@ class _FactParts:
             self.given[fact] += 1
         if part.surfaces or part.opaque_writes or part.code_loads:
             self._listing.add(unit)
-            self._relist = relist or before is None or _listed(part) != _listed(before)
+            self.moving.setdefault(unit, None)
         self.host_readers.record(unit, part.host_names)
 
     def touch(self, unit: Node) -> None:
@@ -2653,7 +2718,7 @@ class _FactParts:
         Note that *unit* stands in another order among the others than it did.
         """
         if unit in self._listing:
-            self._relist = True
+            self.moving.setdefault(unit, self.of[unit])
 
     def holds(self, fact: _Fact) -> bool:
         """
@@ -2663,31 +2728,40 @@ class _FactParts:
 
     def merge(self, placement: _Placement) -> None:
         """
-        Merge the lists of the parts again where one of them changed, placed by *placement*.
+        Merge the lists of the parts again where a unit is moving, placed by *placement*: an item
+        by the place of the node it stands at, a read of a name as global code by that name and a
+        load of code by what it calls.
         """
-        if not self._relist:
+        moving = self.moving
+        if not moving:
             return
-        self._relist = False
+        self.moving = {}
         of = self.of
-        surfaces: list[tuple[tuple[int, ...], Node]] = []
-        named: list[tuple[tuple[int, ...], tuple[JsIdentifier, str]]] = []
-        writes: list[tuple[tuple[int, ...], JsMemberExpression]] = []
-        loads: list[tuple[tuple[int, ...], Node]] = []
-        for unit in self._listing:
-            part = of[unit]
-            place = placement(unit)
-            surfaces.extend(((*place, index), site) for index, site in part.surfaces)
-            named.extend(((*place, index), (site, name)) for index, site, name in part.read_as_global_code)
-            writes.extend(((*place, index), site) for index, site in part.opaque_writes)
-            loads.extend(((*place, index), site) for index, site in part.code_loads)
-        surfaces.sort(key=_BY_PLACE)
-        named.sort(key=_BY_PLACE)
-        writes.sort(key=_BY_PLACE)
-        loads.sort(key=_BY_PLACE)
-        self.surfaces = tuple(site for _, site in surfaces)
-        self.read_as_global_code = tuple(read for _, read in named)
-        self.opaque_writes = tuple(site for _, site in writes)
-        self.code_loads = tuple(site for _, site in loads)
+
+        def merged(
+            kept: Sequence[_Item],
+            items: Callable[[_UnitFacts], Iterable[tuple[int, _Item]]],
+            place_of: Callable[[_Item], tuple[int, ...]],
+        ) -> tuple[_Item, ...]:
+            leaving = {item for before in moving.values() if before is not None for _, item in items(before)}
+            placed = sorted(
+                (((*placement(unit), index), item) for unit in moving if (part := of.get(unit)) is not None for index, item in items(part)),
+                key=_BY_PLACE,
+            )
+            return _placed_into(kept, leaving, placed, place_of)
+
+        self.surfaces = merged(self.surfaces, lambda part: part.surfaces, placement.of_item)
+        self.read_as_global_code = merged(
+            self.read_as_global_code,
+            lambda part: ((index, (site, name)) for index, site, name in part.read_as_global_code),
+            lambda read: placement.of_item(read[0]),
+        )
+        self.opaque_writes = merged(self.opaque_writes, lambda part: part.opaque_writes, placement.of_item)
+        self.code_loads = merged(
+            self.code_loads,
+            lambda part: part.code_loads,
+            lambda load: placement.of_item(cast(Node, strip_parens(load.callee))),
+        )
 
 
 @dataclass(eq=False)
@@ -2752,7 +2826,11 @@ class _UpdateState:
     stopped binding, the names given what may be the global object whose holding it is judged again,
     the names that came to hold it or stopped holding it, and whether the names deleted off it are
     found again; and how many of the bindings the build holds are published, and up to which stage
-    (`SemanticModel._publish`).
+    (`SemanticModel._publish`). Where the update follows edits made after the epoch *since*,
+    *resolved_again* holds the nodes of the units whose record was due that stand at or above a
+    reference reaching another binding than before (`SemanticModel._note_resolved_again`); a model
+    built from scratch has no epoch. *refiled* holds the facts of the program filed in place whose
+    sites changed (`SemanticModel._file_reflective_sites`).
     """
     gone: list[Node] = field(default_factory=list)
     pieces_gone: list[Piece] = field(default_factory=list)
@@ -2760,13 +2838,26 @@ class _UpdateState:
     reordered: list[Node] = field(default_factory=list)
     due: set[Node] = field(default_factory=set)
     dropped: list[Node] = field(default_factory=list)
+    since: int | None = None
     touched: set[Binding] = field(default_factory=set)
+    resolved_again: set[Node] = field(default_factory=set)
+    refiled: set[ProgramFact] = field(default_factory=set)
     root_names: frozenset[str] = frozenset()
     holders_due: set[Binding] = field(default_factory=set)
     holders_flipped: frozenset[Binding] = frozenset()
     deletes_changed: bool = False
     published: int = 0
     stage: int = -1
+
+
+class _UpdateSettled(NamedTuple):
+    """
+    What an update of a semantic model found changed besides its pieces, scopes and bindings
+    (`SemanticModel._settle_update`): the units whose references it recorded again without building
+    them, and the facts of the program filed in place whose sites changed.
+    """
+    relooked: frozenset[Node]
+    refiled: frozenset[ProgramFact]
 
 
 class _HandOver(NamedTuple):
@@ -6049,7 +6140,7 @@ class SemanticModel:
             return node
         return None
 
-    def _loads_code_from_outside(self, node: JsIdentifier | JsMemberExpression, name: JsIdentifier) -> Node | None:
+    def _loads_code_from_outside(self, node: JsIdentifier | JsMemberExpression, name: JsIdentifier) -> JsCallExpression | None:
         """
         The call `require(m)` *node* is the callee of, where it calls the host's `require` and may
         load code the text does not hold: *m* is not a string naming a built-in module that runs no
@@ -6288,7 +6379,71 @@ class SemanticModel:
         self._record_copy_reads()
         self._publish(5)
         self._kept.deleted = self._scan_deleted_host_globals()
+
+    def _settle_update(self) -> _UpdateSettled:
+        """
+        End the update `_build_def_use` made: where it follows edits, note every binding a
+        declaration or write of which in a unit the update built or recorded again may store
+        another value than before (`_stores_again`) with the bindings the build publishes, forget
+        what the update found changed (`_UpdateState`), and answer what the report of the update
+        names of it besides (`_UpdateSettled`).
+        """
+        update = self._update
+        built = set(update.built)
+        if (since := update.since) is not None:
+            self._growth.store_again(self._stores_again(built, since))
         self._update = _UpdateState()
+        return _UpdateSettled(
+            frozenset(unit for unit in update.due if unit not in built),
+            frozenset(update.refiled),
+        )
+
+    def _stores_again(self, built: AbstractSet[Node], since: int) -> set[Binding]:
+        """
+        The bindings a declaration or write of which, in a unit the update following the edits
+        after the epoch *since* built (*built*) or recorded again, may store another value than
+        before (`_may_store_another_value`): every one of a new unit, and of another unit those
+        the rule finds, from the nodes the unit had before where it was built again.
+        """
+        from refinery.lib.scripts.js.analysis.pieces import Region
+        update = self._update
+        before = dict(zip(update.gone, update.pieces_gone))
+        stored: set[Binding] = set()
+        for unit in (*built, *(unit for unit in update.due if unit not in built)):
+            known: set[Node] | None = None
+            if unit in built:
+                if (old := before.get(unit)) is None:
+                    stored.update(binding for binding, _ in self._sites_in(unit))
+                    continue
+                known = {item.unit if isinstance(item, Region) else item for item in old.walk}
+                known.add(unit)
+            for binding, site in self._sites_in(unit):
+                if binding not in stored and _may_store_another_value(site, unit, known, update.resolved_again, since):
+                    stored.add(binding)
+        return stored
+
+    def _sites_in(self, unit: Node) -> Iterator[tuple[Binding, Node]]:
+        """
+        The declarations and writes of the code of *unit*, each with the binding it declares or
+        writes: the identifiers its piece declares, the declarators whose store lands in another
+        binding with the `var` they declare, what a statement at the top declares at the top of
+        the file, and the writes, with a value or without, that its identifiers, its member accesses
+        through the global object and its `arguments` objects record.
+        """
+        piece = self._pieces[unit]
+        yield from piece.declarations
+        yield from piece.misdirected
+        if (top := piece.top) is not None:
+            script = self.root_scope.bindings
+            for declared in (*top.hoisted, *top.imported, *top.lexical):
+                if (binding := script.get(declared.name)) is not None:
+                    yield binding, declared.identifier
+        kept = self._kept
+        for group in (kept.identifier_refs, kept.member_refs, kept.arguments_refs):
+            for binding, listed in group.of.get(unit, {}).items():
+                for _, kind, node in _uses_of(listed):
+                    if kind is _UseList.WRITES or kind is _UseList.INDEFINITE_WRITES:
+                        yield binding, node
 
     def _published_groups(self) -> tuple[_ReferenceGroup | _JudgedReferences, ...]:
         """
@@ -6360,14 +6515,21 @@ class SemanticModel:
         (`_facts_in`), kept from the model before for every unit whose part reads nothing that
         changed: the part of a unit is found again where its record is due, where a binding one of
         its references reaches came to hold the global object or stopped holding it, and where a
-        binding whose published state decides whether a call of it loads code was recorded again.
+        binding whose published state decides whether a call of it loads code changed in what that
+        decision reads (`_HOST_PARTS`).
         """
         parts = self._kept.facts
         update = self._update
         for unit in update.gone:
             parts.forget(unit)
         users = self._kept.identifier_refs.users
-        due = {*update.due, *parts.host_readers.naming(update.touched)}
+        growth = self._growth
+        readers = parts.host_readers
+        changed = [
+            binding for binding in update.touched
+            if binding in readers.units and growth.parts_changed(binding) & _HOST_PARTS
+        ]
+        due = {*update.due, *readers.naming(changed)}
         for binding in update.holders_flipped:
             due.update(users.get(binding))
         pieces = self._pieces
@@ -6404,7 +6566,7 @@ class SemanticModel:
         surfaces: list[tuple[int, Node]] = []
         read_as_global_code: list[tuple[int, JsIdentifier, str]] = []
         writes: list[tuple[int, JsMemberExpression]] = []
-        loads: list[tuple[int, Node]] = []
+        loads: list[tuple[int, JsCallExpression]] = []
         hosts: set[Binding] = set()
         concatenations: list[JsBinaryExpression] = []
         if piece.top is not None and not isinstance(piece.unit, JsFunctionDeclaration):
@@ -6649,10 +6811,14 @@ class SemanticModel:
         variables they stand below (`_direct_eval_sites`, `_unread_source_sites`), in source order:
         a site under the node of every such scope it stands in, and the script itself first where
         it is an unread span. Where no unit holding a site changed, moved among the others or was
-        dropped, and no such scope was opened or closed, what was filed stays.
+        dropped, and no such scope was opened or closed, what was filed stays. The facts of the
+        program whose sites filed under some scope changed are noted (`_UpdateState.refiled`): a
+        scope with none filed under it, opened or closed, changes neither.
         """
         eval_filed = self._kept.eval_filed
         unread_filed = self._kept.unread_filed
+        evals_before = {node: eval_filed[node] for node in self._kept.filed_sites if eval_filed[node]}
+        unread_before = {node: unread_filed[node] for node in self._kept.filed_sites if unread_filed[node]}
         closed = {scope.node for piece in self._update.pieces_gone for scope in piece.scopes if scope.is_var_scope}
         opened: set[Node] = {self.root}
         pieces = self._pieces
@@ -6699,6 +6865,11 @@ class SemanticModel:
         for node, found in unread_sites.items():
             unread_filed[node] = tuple(found)
         self._kept.filed_sites = {*eval_sites, *unread_sites}
+        refiled = self._update.refiled
+        if evals_before != {node: eval_filed[node] for node in eval_sites}:
+            refiled.add(ProgramFact.DIRECT_EVAL_SITES)
+        if unread_before != {node: unread_filed[node] for node in unread_sites}:
+            refiled.add(ProgramFact.UNREAD_SOURCE_SITES)
 
     def _scan_deleted_host_globals(self) -> frozenset[str]:
         """
@@ -6797,12 +6968,14 @@ class SemanticModel:
         reordered: list[Node],
         changes: ScopeChanges,
         absent: frozenset[Binding],
+        since: int | None,
     ) -> None:
         """
         Find what the lookup of each reference of the program reaches among the declared bindings
         (`_declared_lookup`), keeping what was found for the references of a piece kept from the
-        model before. The references of a piece built again or new (*built*) are looked up, and
-        those of a piece built again or dropped (*gone*, with the units *update* dropped) are
+        model before, which the edits after the epoch *since* changed (`None` where the model is
+        built from scratch). The references of a piece built again or new (*built*) are looked up,
+        and those of a piece built again or dropped (*gone*, with the units *update* dropped) are
         forgotten. Of a kept piece, only the lookups that leave the scopes it opens are looked up
         again (`_look_up_unit` files them): those of a name a scope its code stands below came to
         declare that ended above that scope, those that ended at a scope that stopped declaring
@@ -6852,6 +7025,7 @@ class SemanticModel:
             reordered,
             due,
             [unit for unit in gone if unit not in built],
+            since,
         )
 
     def _reordered(self, update: UnitUpdate, built: Mapping[Node, Piece], gone: Mapping[Node, Piece]) -> list[Node]:
@@ -7167,18 +7341,44 @@ class SemanticModel:
         """
         Record what the identifiers of every unit whose record is due record against bindings
         (`_uses_in`), and merge again the references of every binding a record that changed names
-        or whose units stand in another order, which are published again.
+        or whose units stand in another order, which are published again. Where the update
+        follows edits, the nodes above a reference that reaches another binding than before are
+        noted (`_note_resolved_again`).
         """
         group = self._kept.identifier_refs
         pieces = self._pieces
-        for unit in self._update.dropped:
+        update = self._update
+        for unit in update.dropped:
             group.forget(unit)
-        for unit in self._update.due:
-            group.record(unit, self._uses_in(pieces[unit]))
-        for unit in self._update.reordered:
+        for unit in update.due:
+            uses = self._uses_in(pieces[unit])
+            if update.since is not None:
+                self._note_resolved_again(unit, group.of.get(unit), uses)
+            group.record(unit, uses)
+        for unit in update.reordered:
             group.touch(unit)
         placement = _Placement(self, lambda piece: piece.identifiers)
-        self._update.touched.update(group.merge(placement, self._growth.hold))
+        update.touched.update(group.merge(placement, self._growth.hold))
+
+    def _note_resolved_again(self, unit: Node, before: _UnitUses | None, after: _UnitUses) -> None:
+        """
+        Note every node of *unit* at or above a reference of its identifiers that reaches another
+        binding than it did (`_UpdateState.resolved_again`), from what the unit recorded before
+        (*before*) and records now (*after*): a reference recorded against a binding in one of
+        them and not in the other. A node an edit put in or took out counts as well, and the nodes
+        above it hold an edit anyway.
+        """
+        def reaching(uses: _UnitUses | None) -> set[tuple[ReferenceNode, Binding]]:
+            if not uses:
+                return set()
+            return {(node, binding) for binding, listed in uses.items() for _, _, node in _uses_of(listed)}
+
+        noted = self._update.resolved_again
+        for node, _ in reaching(before) ^ reaching(after):
+            cursor: Node | None = node
+            while cursor is not None and cursor is not unit and cursor not in noted:
+                noted.add(cursor)
+                cursor = cursor.parent
 
     def _free_writes_in(self, piece: Piece) -> Mapping[str, int]:
         """
