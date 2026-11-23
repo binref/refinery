@@ -12,14 +12,18 @@ from __future__ import annotations
 
 import enum
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Iterable, Iterator, Mapping
+from typing import AbstractSet, Callable, Iterable, Iterator, Mapping
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.components import strongly_connected_components
 from refinery.lib.scripts.js.analysis.changes import ModelChange, ProgramFact, Published
-from refinery.lib.scripts.js.analysis.intrinsics import PURE_INTRINSIC_ROOTS, SPECIES_KEYS, binding_value_roots
+from refinery.lib.scripts.js.analysis.intrinsics import (
+    PURE_INTRINSIC_ROOTS,
+    SPECIES_KEYS,
+    binding_value_roots,
+)
 from refinery.lib.scripts.js.analysis.model import (
     AnnexBCopy,
     Binding,
@@ -51,9 +55,9 @@ class RecordGroup(enum.Flag):
     """
     A group of what a reader reads of a binding (`RecordChange`):
 
-    - *RESOLUTION*: its kind and scope, what its references say of it (`Binding.captured` and the
-      like), whether it is read at all, and whether every read is the operand of a `delete`
-      (`ReferenceTest.ONLY_DELETED`);
+    - *RESOLUTION*: its kind and scope, what its references say of it
+      (`refinery.lib.scripts.js.analysis.model.Binding.captured` and the like), whether it is read
+      at all, and whether every read is the operand of a `delete` (`ReferenceTest.ONLY_DELETED`);
     - *VALUES*: its declarations and writes, what they store and what the names in that reach, the
       built-in names it may hold, and whether a copy Annex B makes into it stores the function;
     - *OWNED*: the other tests over all its references (`ReferenceTest`).
@@ -138,6 +142,10 @@ where it is judged as a whole (`refinery.lib.scripts.js.analysis.model.SemanticM
 
 _NO_NAMES: frozenset[str] = frozenset()
 
+_NO_GROUPS: Mapping[Binding, RecordGroup] = MappingProxyType({})
+
+_NO_HOLDERS: frozenset[Binding] = frozenset()
+
 
 @dataclass(eq=False)
 class RecordChange:
@@ -149,7 +157,7 @@ class RecordChange:
     *later*; a reader holding the report of the version it read reads what changed since then
     (`since`). The report of records built from scratch names nothing.
     """
-    groups: Mapping[Binding, RecordGroup] = MappingProxyType({})
+    groups: Mapping[Binding, RecordGroup] = field(default_factory=lambda: _NO_GROUPS)
     facts: frozenset[ProgramFact] = frozenset()
     later: RecordChange | None = None
 
@@ -264,16 +272,24 @@ def _sources_of(model: SemanticModel, binding: Binding) -> tuple[frozenset[str],
     return frozenset(names), tuple(sources)
 
 
-def _hold(holders: dict[Binding, tuple[Binding, ...]], source: Binding, holder: Binding) -> None:
-    holders[source] = (*holders.get(source, ()), holder)
-
-
-def _release(holders: dict[Binding, tuple[Binding, ...]], source: Binding, holder: Binding) -> None:
-    rest = tuple(other for other in holders.get(source, ()) if other is not holder)
-    if rest:
-        holders[source] = rest
-    else:
-        holders.pop(source, None)
+def _rehold(
+    holders: dict[Binding, tuple[Binding, ...]],
+    released: Mapping[Binding, AbstractSet[Binding]],
+    held: Mapping[Binding, list[Binding]],
+) -> None:
+    """
+    Take out of the bindings *holders* keeps as holding each binding those *released* names for
+    it, and add those *held* names for it after the others. The holders of each binding are listed
+    again once, however many of them leave or join.
+    """
+    for source in released.keys() | held.keys():
+        gone = released.get(source, _NO_HOLDERS)
+        kept = [holder for holder in holders.get(source, ()) if holder not in gone]
+        kept.extend(held.get(source, ()))
+        if kept:
+            holders[source] = tuple(kept)
+        else:
+            holders.pop(source, None)
 
 
 def _answer_names(
@@ -349,13 +365,15 @@ def build_records(model: SemanticModel) -> RecordState:
     state = RecordState(model, model.change, {}, {}, {}, {}, _copy_answers(model), RecordChange())
     bindings = list(_every_binding(model))
     direct: dict[Binding, frozenset[str]] = {}
+    held: dict[Binding, list[Binding]] = {}
     for binding in bindings:
         names, sources = _sources_of(model, binding)
         direct[binding] = names
         if sources:
             state.sources[binding] = sources
             for source in sources:
-                _hold(state.holders, source, binding)
+                held.setdefault(source, []).append(binding)
+    _rehold(state.holders, {}, held)
     for binding, names in _answer_names(state, bindings, direct).items():
         if names:
             state.names[binding] = names
@@ -395,11 +413,13 @@ def update_records(state: RecordState, changes: ChangeSet) -> RecordState:
         if group:
             note(binding, group)
     dropped = report.dropped_bindings
+    released: dict[Binding, set[Binding]] = {}
     for binding in dropped:
         state.names.pop(binding, None)
-        for source in state.sources.pop(binding, ()):
-            _release(state.holders, source, binding)
         state.holders.pop(binding, None)
+        for source in state.sources.pop(binding, ()):
+            released.setdefault(source, set()).add(binding)
+    _rehold(state.holders, released, {})
     _update_names(state, report, note)
     copies = _copy_answers(model)
     for key, stores in copies.items():
@@ -414,7 +434,7 @@ def update_records(state: RecordState, changes: ChangeSet) -> RecordState:
     return state
 
 
-def _update_names(state: RecordState, report: ModelChange, note) -> None:
+def _update_names(state: RecordState, report: ModelChange, note: Callable[[Binding, RecordGroup], None]) -> None:
     """
     Answer again the names of every binding whose values changed or that the model made, and of
     every binding holding one of these, and note the values of each binding whose names changed.
@@ -423,15 +443,18 @@ def _update_names(state: RecordState, report: ModelChange, note) -> None:
     changed = [binding for binding, parts in report.published_bindings.items() if parts & _VALUE_PARTS]
     changed.extend(report.new_bindings)
     direct: dict[Binding, frozenset[str]] = {}
+    released: dict[Binding, set[Binding]] = {}
+    held: dict[Binding, list[Binding]] = {}
     for binding in changed:
         names, sources = _sources_of(model, binding)
         direct[binding] = names
         for source in state.sources.pop(binding, ()):
-            _release(state.holders, source, binding)
+            released.setdefault(source, set()).add(binding)
         if sources:
             state.sources[binding] = sources
             for source in sources:
-                _hold(state.holders, source, binding)
+                held.setdefault(source, []).append(binding)
+    _rehold(state.holders, released, held)
     asked = set(changed)
     pending = list(changed)
     while pending:
@@ -449,10 +472,11 @@ def _update_names(state: RecordState, report: ModelChange, note) -> None:
             state.names.pop(binding, None)
 
 
-def _update_tests(state: RecordState, report: ModelChange, note) -> None:
+def _update_tests(state: RecordState, report: ModelChange, note: Callable[[Binding, RecordGroup], None]) -> None:
     """
     Check again every test a reader asked of a binding a reference of which moved, stands in a unit
-    built again, or is judged as a whole and changed, and note the group of each test that flipped.
+    built again, or is judged as a whole and changed, and note the group of each test that flipped;
+    forget every test of a binding the model dropped. The tests of no other binding are looked at.
     """
     model = state.model
     dropped = report.dropped_bindings
@@ -462,7 +486,10 @@ def _update_tests(state: RecordState, report: ModelChange, note) -> None:
             for binding in model._bindings_referenced_in(unit):
                 built.setdefault(binding, set()).add(unit)
     tests = state.tests
-    for key in list(tests):
+    reached = {*dropped, *report.moved_units, *built, *report.rejudged_bindings}
+    for key in [(binding, test) for binding in reached for test in ReferenceTest]:
+        if key not in tests:
+            continue
         binding, test = key
         if binding in dropped:
             del tests[key]
@@ -494,9 +521,9 @@ def records_agree(kept: RecordState, fresh: RecordState) -> bool:
         return False
     if kept.sources != fresh.sources:
         return False
-    if {source: set(holders) for source, holders in kept.holders.items()} != {
-        source: set(holders) for source, holders in fresh.holders.items()
-    }:
+    kept_holders = {source: set(holders) for source, holders in kept.holders.items()}
+    fresh_holders = {source: set(holders) for source, holders in fresh.holders.items()}
+    if kept_holders != fresh_holders:
         return False
     records = BindingRecords(fresh)
     return all((failing is None) == records.holds(binding, test) for (binding, test), failing in kept.tests.items())

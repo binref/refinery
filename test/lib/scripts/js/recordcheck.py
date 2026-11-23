@@ -3,14 +3,16 @@ The check the test suite makes of the records of the bindings of a JavaScript se
 (`refinery.lib.scripts.js.analysis.records`): every time a cache serves records that an update
 changed, what a reader of each group of what a reader reads of a binding gets
 (`refinery.lib.scripts.js.analysis.records.RecordGroup`) is taken again for every binding and
-compared with what it got when the records were served before. A binding kept across the update
-whose group changed where the report of the update names neither that group of the binding nor, for
-what reads them, the facts of the program it reads, fails the read, while `checking` holds.
+compared with what it got when the records were served before, which the check keeps on the records
+themselves so that it lives no longer than they do, together with the answer of every test a
+reader asked of them since. A binding kept across the update whose group changed where the report
+of the update names neither that group of the binding nor, for what reads them, the facts of the
+program it reads, fails the read, while `checking` holds. A value is taken up to the code the units
+standing in it cover, which is a body the value lends and not the value.
 """
 from __future__ import annotations
 
 import typing
-import weakref
 
 from dataclasses import dataclass
 
@@ -27,8 +29,9 @@ from refinery.lib.scripts.js.analysis.model import (
 )
 from refinery.lib.scripts.js.analysis.pieces import copied
 from refinery.lib.scripts.js.analysis.records import RecordChange, RecordGroup, RecordState
+from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.keys import KeyAssumptions
-from refinery.lib.scripts.js.model import FUNCTION_NODES, JsIdentifier, JsRestElement, JsVariableDeclarator
+from refinery.lib.scripts.js.model import JsIdentifier, JsRestElement, JsVariableDeclarator
 
 
 class UnreportedRecordChange(AssertionError):
@@ -71,8 +74,9 @@ def _content(node: Node | None, model: SemanticModel) -> tuple:
     while stack:
         item = stack.pop()
         found.append(type(item).__name__)
-        if isinstance(item, FUNCTION_NODES):
+        if MODEL_UNITS.is_unit(item):
             found.append(id(item))
+            stack.extend(child for child in item.children() if not MODEL_UNITS.covers(item, child))
             continue
         for name, value in vars(item).items():
             if name[0] != '_' and name not in _SKIPPED and isinstance(value, (str, int, float, bool)):
@@ -193,24 +197,34 @@ def _compare(before: _Taken, after: _Taken, change: RecordChange) -> None:
             )
 
 
-_taken: weakref.WeakKeyDictionary[RecordState, _Taken] = weakref.WeakKeyDictionary()
+_TAKEN = '_recordcheck_taken'
 
 
 def _check(state: RecordState) -> None:
-    held = _taken.get(state)
+    kept = vars(state)
+    held: _Taken | None = kept.get(_TAKEN)
     if held is not None and held.change is state.change:
         return
     now = _take(state)
     if held is not None:
         later = held.change.since()
         _compare(held, now, later)
-    _taken[state] = now
+    kept[_TAKEN] = now
+
+
+def _note_asked(state: RecordState, binding: Binding, test: records_module.ReferenceTest, holds: bool) -> None:
+    held: _Taken | None = vars(state).get(_TAKEN)
+    if held is None or held.change is not state.change:
+        return
+    if (seen := held.seen.get(binding)) is not None:
+        seen.tests.setdefault(test, holds)
 
 
 def install() -> typing.Callable[[], None]:
     served: property = vars(ModelCache)['binding_records']
     serve = served.fget
     assert serve is not None
+    ask = records_module.BindingRecords.holds
 
     def checked(self: ModelCache):
         records = serve(self)
@@ -218,9 +232,19 @@ def install() -> typing.Callable[[], None]:
             _check(records._state)
         return records
 
+    def asked(self: records_module.BindingRecords, binding: Binding, test: records_module.ReferenceTest) -> bool:
+        state = self._state
+        new = (binding, test) not in state.tests
+        holds = ask(self, binding, test)
+        if new and checking[0]:
+            _note_asked(state, binding, test, holds)
+        return holds
+
     setattr(ModelCache, 'binding_records', property(checked, doc=served.__doc__))
+    setattr(records_module.BindingRecords, 'holds', asked)
 
     def restore() -> None:
         setattr(ModelCache, 'binding_records', served)
+        setattr(records_module.BindingRecords, 'holds', ask)
 
     return restore

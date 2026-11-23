@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import enum
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Generic, Iterable, Mapping, TypeVar
 
@@ -102,10 +102,10 @@ class ModelChange:
     new_units: frozenset[Node] = frozenset()
     dropped_units: frozenset[Node] = frozenset()
     relooked_units: frozenset[Node] = frozenset()
-    published_bindings: Mapping[Binding, Published] = _NO_BINDINGS
+    published_bindings: Mapping[Binding, Published] = field(default_factory=lambda: _NO_BINDINGS)
     new_bindings: frozenset[Binding] = frozenset()
     dropped_bindings: frozenset[Binding] = frozenset()
-    moved_units: Mapping[Binding, frozenset[Node]] = _NO_BINDINGS
+    moved_units: Mapping[Binding, frozenset[Node]] = field(default_factory=lambda: _NO_BINDINGS)
     rejudged_bindings: frozenset[Binding] = frozenset()
     renamed_scopes: frozenset[Scope] = frozenset()
     facts: frozenset[ProgramFact] = frozenset()

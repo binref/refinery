@@ -27,9 +27,12 @@ from refinery.lib.scripts.js.analysis.changes import ModelChange, ProgramFact, P
 from refinery.lib.scripts.js.analysis.environment import FileKind, HostEnvironment
 from refinery.lib.scripts.js.analysis.model import Binding, BindingKind, ScopeKind, SemanticModel
 from refinery.lib.scripts.js.model import (
+    JsArrowFunctionExpression,
     JsAssignmentPattern,
     JsBinaryExpression,
     JsBlockStatement,
+    JsCallExpression,
+    JsErrorNode,
     JsForOfStatement,
     JsFunctionDeclaration,
     JsFunctionExpression,
@@ -38,9 +41,11 @@ from refinery.lib.scripts.js.model import (
     JsMemberExpression,
     JsNumericLiteral,
     JsObjectExpression,
+    JsRestElement,
     JsScript,
     JsVariableDeclaration,
     JsVariableDeclarator,
+    JsWithStatement,
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
@@ -896,6 +901,32 @@ class TestWhatCodeNoEditReachedGivesTheProgramAfterAnEditElsewhere(TestBase):
         assert binding is not None
         self.assertEqual(list(binding.reads), _members_on(model.root, 'arguments'))
 
+    def test_a_function_and_an_arrow_in_it_reading_its_arguments_keep_their_reads_in_order_after_an_edit_in_the_arrow(self):
+        def edit(ast: JsScript) -> None:
+            arrow = next(node for node in ast.walk() if isinstance(node, JsArrowFunctionExpression))
+            assert isinstance(arrow.body, JsBlockStatement)
+            _prepend(arrow.body, 't();')
+
+        model = _updated('''
+            function f(a) {
+              var b = arguments[0];
+              var h = () => { return arguments[0]; };
+              return [b, h];
+            }
+        ''', edit)
+        parameter = _function(model.root, 'f').params[0]
+        assert isinstance(parameter, JsIdentifier)
+        self.assertEqual(list(_declared_at(model, parameter).reads), _members_on(model.root, 'arguments'))
+
+    def test_unreadable_text_at_the_top_stays_a_surface_after_an_edit_beside_a_surface_in_a_function(self):
+        model = _updated(
+            'function f() { t(); setTimeout("x()", 1); }\n#!@ ^^^ ;',
+            lambda ast: _remove_from_parent(_body(ast, 'f').body[0]),
+        )
+        timer = next(node for node in model.root.walk() if isinstance(node, JsCallExpression))
+        unread = [node for node in model.root.body if isinstance(node, JsErrorNode)]
+        self.assertEqual(model.opaque_reflection_sites(), [timer, *unread])
+
     def test_handing_the_global_object_to_a_function_that_starts_reading_it_reaches_every_script_binding(self):
         def edit(ast: JsScript) -> None:
             read = _statement('o.x;')
@@ -1216,6 +1247,17 @@ class TestWhatAnUpdateReports(TestBase):
         model = cache.model
         self.assertNotIn(_bound(model, 's'), model.change.published_bindings)
 
+    @wontfix('no pass makes a parameter a rest parameter, or the other way round, and keeps its name')
+    def test_a_parameter_made_a_rest_parameter_reports_what_declares_it(self):
+        ast = _parse('function f(p) { return p; }')
+        cache = ModelCache(ast)
+        cache.model
+        function = _function(ast, 'f')
+        parameter, = function.params
+        set_child_list(function, 'params', [JsRestElement(argument=parameter)])
+        model = cache.model
+        self.assertIn(Published.DECLARED, _parts_reported(model, _declared(model, 'p')))
+
 
 class TestWhatAnUpdateReportsOfWhatAWriteStores(TestBase):
 
@@ -1302,6 +1344,32 @@ class TestWhatAnUpdateReportsOfWhatAWriteStores(TestBase):
         _replace_in_parent(_names(ast, 'A')[1], JsNumericLiteral(value=1, raw='1'))
         model = cache.model
         self.assertIn(Published.STORED, _parts_reported(model, _declared(model, 'p')))
+
+    def test_a_function_moved_out_of_a_with_statement_reports_what_a_declaration_in_it_stores(self):
+        ast = _parse('''
+            var m = Math;
+            with (o) {
+              var f = function () { var x = m; return x; };
+            }
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        declaration, statement = ast.body
+        assert isinstance(statement, JsWithStatement) and isinstance(statement.body, JsBlockStatement)
+        moved, = statement.body.body
+        set_child_list(statement.body, 'body', [])
+        set_child_list(ast, 'body', [declaration, moved, statement])
+        model = cache.model
+        self.assertIn(Published.STORED, _parts_reported(model, _declared(model, 'x')))
+
+    @backlog
+    def test_another_array_iterated_by_a_loop_declaring_its_target_reports_what_the_target_holds(self):
+        ast = _parse('function g(a, b) { t(); for (var x of a) {} return x; }')
+        cache = ModelCache(ast)
+        cache.model
+        _replace_in_parent(_names(ast, 'a')[-1], JsIdentifier(name='b'))
+        model = cache.model
+        self.assertIn(Published.STORED, _parts_reported(model, _declared(model, 'x')))
 
     @wontfix('no pass moves a declaration into a loop head without changing what the head wrote')
     def test_a_declaration_moved_into_a_loop_head_reports_what_its_variable_holds(self):

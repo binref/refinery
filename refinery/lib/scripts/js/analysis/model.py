@@ -2160,6 +2160,7 @@ class _Placement:
         self._part = part
         self._order: dict[Node, tuple[int, ...]] = {}
         self._regions: dict[Node, dict[int, int]] = {}
+        self._items: dict[Node, dict[int, int]] = {}
 
     def __call__(self, unit: Node) -> tuple[int, ...]:
         known = self._order.get(unit)
@@ -2183,10 +2184,30 @@ class _Placement:
 
     def of_item(self, node: Node) -> tuple[int, ...]:
         """
-        The place of *node*, an item of the list of the unit covering it.
+        The place of *node*, an item of the list of the unit covering it, or of its own list where
+        it is a statement at the top, which the code of its unit holds as its first node
+        (`refinery.lib.scripts.js.analysis.pieces.Piece.walk`). The index of every item of a list
+        is found once, at the first place asked of an item of that list.
         """
-        unit = covering_unit(MODEL_UNITS, node)
-        return (*self(unit), self._part(self._model._pieces[unit]).index(node))
+        unit = node if stands_at_the_top(node) else covering_unit(MODEL_UNITS, node)
+        indices = self._items.get(unit)
+        if indices is None:
+            part = self._part(self._model._pieces[unit])
+            indices = self._items[unit] = dict(zip(map(id, part), range(len(part))))
+        return (*self(unit), indices[id(node)])
+
+
+class _ArgumentsPlacement(_Placement):
+    """
+    The places of the references made through the `arguments` objects
+    (`SemanticModel._arguments_uses_in`), counted among the identifiers of every piece: an element
+    access is recorded at the name `arguments` it is made through, and stands where that name does.
+    """
+
+    def of_item(self, node: Node) -> tuple[int, ...]:
+        if isinstance(node, JsMemberExpression):
+            node = cast(Node, strip_parens(node.object))
+        return super().of_item(node)
 
 
 def _as_uses(placed: Iterable[tuple[_UseList, ReferenceNode]]) -> Uses:
@@ -2919,11 +2940,12 @@ class _UpdateState:
     found again; and how many of the bindings the build holds are published, and up to which stage
     (`SemanticModel._publish`). Where the update follows edits made after the epoch *since*,
     *resolved_again* holds the nodes of the units whose record was due that stand at or above a
-    reference reaching another binding than before (`SemanticModel._note_resolved_again`); a model
-    built from scratch has no epoch. *refiled* holds the facts of the program filed in place whose
-    sites changed (`SemanticModel._file_reflective_sites`). *moved* holds, for each binding, the
-    units whose record of its references changed in a group kept per unit (`note_moved`), and
-    *rejudged* the bindings whose references judged as a whole changed.
+    reference reaching another binding than before, or reaching it another way
+    (`SemanticModel._note_resolved_again`); a model built from scratch has no epoch. *refiled*
+    holds the facts of the program filed in place whose sites changed
+    (`SemanticModel._file_reflective_sites`). *moved* holds, for each binding, the units whose
+    record of its references changed in a group kept per unit (`note_moved`), and *rejudged* the
+    bindings whose references judged as a whole changed.
     """
     gone: list[Node] = field(default_factory=list)
     pieces_gone: list[Piece] = field(default_factory=list)
@@ -7526,18 +7548,20 @@ class SemanticModel:
     def _note_resolved_again(self, unit: Node, before: _UnitUses | None, after: _UnitUses) -> None:
         """
         Note every node of *unit* at or above a reference of its identifiers that reaches another
-        binding than it did (`_UpdateState.resolved_again`), from what the unit recorded before
-        (*before*) and records now (*after*): a reference recorded against a binding in one of
-        them and not in the other. A node an edit put in or took out counts as well, and the nodes
-        above it hold an edit anyway.
+        binding than it did, or reaches it another way (`_UpdateState.resolved_again`), from what
+        the unit recorded before (*before*) and records now (*after*): a reference recorded against
+        a binding in a list in one of them and not in the other. A name a `with` statement came to
+        stand around or stopped standing around is recorded against the same binding in another
+        list, and resolves to none while the `with` stands (`resolve`). A node an edit put in or
+        took out counts as well, and the nodes above it hold an edit anyway.
         """
-        def reaching(uses: _UnitUses | None) -> set[tuple[ReferenceNode, Binding]]:
+        def reaching(uses: _UnitUses | None) -> set[tuple[ReferenceNode, Binding, _UseList]]:
             if not uses:
                 return set()
-            return {(node, binding) for binding, listed in uses.items() for _, _, node in _uses_of(listed)}
+            return {(node, binding, kind) for binding, listed in uses.items() for _, kind, node in _uses_of(listed)}
 
         noted = self._update.resolved_again
-        for node, _ in reaching(before) ^ reaching(after):
+        for node, _, _ in reaching(before) ^ reaching(after):
             cursor: Node | None = node
             while cursor is not None and cursor is not unit and cursor not in noted:
                 noted.add(cursor)
@@ -8120,7 +8144,7 @@ class SemanticModel:
         for receiver in left:
             if receiver in receivers and receiver not in users.units:
                 self._forget_receiver(receiver)
-        update.note_moved(group.merge(_Placement(self, lambda piece: piece.identifiers), self._growth.hold))
+        update.note_moved(group.merge(_ArgumentsPlacement(self, lambda piece: piece.identifiers), self._growth.hold))
 
     def _note_receiver(
         self,

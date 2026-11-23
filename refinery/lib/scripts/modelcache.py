@@ -446,7 +446,9 @@ class ModelCacheBase:
         A state the pin of another live cache took (`_took`) is not updated while that pin lasts.
         Where pins hold their models, reading it is refused (`ForeignPin`); where they hold
         nothing, a read past the edits since it was kept is answered by a state built from
-        scratch, which nobody keeps.
+        scratch, which nobody keeps. A state derived from a base model is read, inside a pin that
+        holds its models while the tree stands past the version of the pin, over the base the pin
+        holds, and is kept as of that version: the first read after the pin updates it again.
         """
         if self._pins and not self.holding and tree_version(self.root) != self._pin_version:
             return build()
@@ -454,6 +456,9 @@ class ModelCacheBase:
         key = self._kept_key(kept)
         epoch = mutation_epoch()
         base = None if kept.base is None else kept.base(self)
+        pinned = self._pin_version
+        if base is not None and self._pins and pinned is not None and tree_version(self.root) != pinned:
+            epoch = pinned
         held: _KeptEntry | None = store.get(key)
         if held is not None:
             moved = tree_version(self.root) > held.epoch

@@ -1,19 +1,28 @@
 from __future__ import annotations
 
 import dataclasses
+import gc
 import inspect
+import weakref
 
 from types import MappingProxyType
 from unittest import mock
 
-from test import TestBase, lines_executed
+from test import TestBase, a_property_of_the_pin_itself, lines_executed
 from test.lib.scripts.js import recordcheck
 from test.lib.scripts.js.recordcheck import UnreportedRecordChange
 
 from refinery.lib.scripts import Node, _remove_from_parent, _replace_in_parent, set_child_list, set_value
 from refinery.lib.scripts.js.analysis.cache import ModelCache
+from refinery.lib.scripts.js.analysis.changes import ModelChange
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
-from refinery.lib.scripts.js.analysis.records import RecordGroup, RecordState, ReferenceTest, update_records
+from refinery.lib.scripts.js.analysis.records import (
+    RecordChange,
+    RecordGroup,
+    RecordState,
+    ReferenceTest,
+    update_records,
+)
 from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,
     JsBlockStatement,
@@ -23,6 +32,7 @@ from refinery.lib.scripts.js.model import (
     JsIdentifier,
     JsNumericLiteral,
     JsScript,
+    JsWithStatement,
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
@@ -139,6 +149,22 @@ class TestTheBuiltInNamesAVariableMayHold(TestBase):
         _prepend(_body(ast, 'k'), 'm = JSON;')
         cache = ModelCache(ast)
         self.assertEqual(cache.binding_records.names_of(_bound(cache.model, 'n')), {'Math', 'JSON'})
+
+    def test_an_alias_in_a_function_moved_out_of_a_with_statement_holds_the_name_its_source_holds(self):
+        ast = _parse('''
+            var m = Math;
+            with (o) {
+              var f = function () { var x = m; return x; };
+            }
+        ''')
+        cache = ModelCache(ast)
+        cache.binding_records
+        declaration, statement = ast.body
+        assert isinstance(statement, JsWithStatement) and isinstance(statement.body, JsBlockStatement)
+        moved, = statement.body.body
+        set_child_list(statement.body, 'body', [])
+        set_child_list(ast, 'body', [declaration, moved, statement])
+        self.assertEqual(cache.binding_records.names_of(_declared(cache.model, 'x')), {'Math'})
 
 
 class TestWhatTheLayerReportsOfTheValuesOfAVariable(TestBase):
@@ -312,6 +338,90 @@ class TestTheCheckOfTheReports(TestBase):
             with self.assertRaises(UnreportedRecordChange):
                 cache.binding_records
 
+    def test_an_update_of_the_records_that_reports_nothing_of_a_test_asked_since_they_were_served_fails_the_read(self):
+        def silent(state: RecordState, changes: ChangeSet) -> RecordState:
+            state = update_records(state, changes)
+            state.change.groups = MappingProxyType({})
+            return state
+
+        ast = _parse('''
+            var o = {};
+            function f() { return o; }
+            function k() { o.k = 1; }
+        ''')
+        slot = ModelCache._KEPT['_binding_records']
+        with mock.patch.dict(ModelCache._KEPT, {'_binding_records': dataclasses.replace(slot, update=silent)}):
+            cache = ModelCache(ast)
+            self.assertFalse(cache.binding_records.holds(_bound(cache.model, 'o'), ReferenceTest.CONTAINED))
+            set_child_list(_body(ast, 'f'), 'body', [])
+            with self.assertRaises(UnreportedRecordChange):
+                cache.binding_records
+
+    def test_a_name_in_a_class_field_taken_over_by_a_var_added_around_the_class_is_no_unreported_change(self):
+        ast = _parse('''
+            var a = 1;
+            function w() {
+              var y = class { x = a; };
+              return y;
+            }
+        ''')
+        cache = ModelCache(ast)
+        cache.binding_records
+        _prepend(_body(ast, 'w'), 'var a;')
+        self.assertEqual(cache.binding_records.names_of(_declared(cache.model, 'y')), frozenset())
+
+    def test_a_tree_whose_records_the_check_took_is_freed_once_nothing_holds_it(self):
+        def checked() -> weakref.ref[JsScript]:
+            ast = _parse('''
+                var m = 0;
+                var n = m;
+                function k() { return 1; }
+            ''')
+            cache = ModelCache(ast)
+            cache.binding_records
+            _prepend(_body(ast, 'k'), 'm = Math;')
+            cache.binding_records
+            return weakref.ref(ast)
+
+        with mock.patch.object(recordcheck, 'checking', [True]):
+            tree = checked()
+        gc.collect()
+        self.assertIsNone(tree())
+
+
+class TestTheReportsUnderTheOldestSupportedPython(TestBase):
+
+    def test_every_default_of_a_report_is_hashable_as_python_3_11_requires_of_a_dataclass_default(self):
+        for report in (ModelChange, RecordChange):
+            for item in dataclasses.fields(report):
+                if item.default is dataclasses.MISSING:
+                    continue
+                with self.subTest(F'{report.__name__}.{item.name}'):
+                    self.assertIsInstance(hash(item.default), int)
+
+
+class TestTheLayerUnderAPin(TestBase):
+
+    @a_property_of_the_pin_itself
+    def test_records_first_read_under_a_pin_after_an_edit_follow_the_edit_once_an_error_left_the_pin(self):
+        ast = _parse('''
+            var m = 0;
+            var n = m;
+            function k() { return 1; }
+            function j() { return 2; }
+        ''')
+        cache = ModelCache(ast)
+        cache.binding_records
+        _prepend(_body(ast, 'k'), 'm = Math;')
+        cache.model
+        with self.assertRaises(LookupError):
+            with cache.pinned():
+                cache.model
+                _prepend(_body(ast, 'j'), 'm = JSON;')
+                cache.intrinsic_writes
+                raise LookupError
+        self.assertEqual(cache.binding_records.names_of(_bound(cache.model, 'n')), {'Math', 'JSON'})
+
 
 class TestTheWorkOfTheLayer(TestBase):
 
@@ -327,3 +437,34 @@ class TestTheWorkOfTheLayer(TestBase):
                 return lines_executed(lambda: cache.binding_records)
 
         self.assertLess(work(400) - work(100), 300)
+
+    def test_an_edit_reaching_none_of_many_variables_asked_about_costs_the_layer_work_not_growing_with_them(self):
+        def work(count: int) -> int:
+            objects = ' '.join(F'function f{index}() {{ var o{index} = {{}}; o{index}.k = 1; }}' for index in range(count))
+            ast = _parse(F'{objects} function g() {{ return 1; }}')
+            cache = ModelCache(ast)
+            model = cache.model
+            records = cache.binding_records
+            for node in ast.walk():
+                if isinstance(node, JsIdentifier) and (binding := model.binding_of(node)) is not None:
+                    records.holds(binding, ReferenceTest.CONTAINED)
+            _prepend(_body(ast, 'g'), 't;')
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False), mock.patch.object(recordcheck, 'checking', [False]):
+                cache.model
+                return lines_executed(lambda: cache.binding_records)
+
+        self.assertLess(work(400) - work(100), 300)
+
+    def test_renaming_the_function_many_variables_alias_costs_the_layer_work_growing_linearly_with_them(self):
+        def work(count: int) -> int:
+            aliases = ' '.join(F'function f{index}() {{ var a{index} = d; return a{index}(1); }}' for index in range(count))
+            ast = _parse(F'function d(i) {{ return i; }} function e(i) {{ return i; }} {aliases}')
+            cache = ModelCache(ast)
+            cache.binding_records
+            for name in _names(ast, 'd')[1:]:
+                set_value(name, 'name', 'e')
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False), mock.patch.object(recordcheck, 'checking', [False]):
+                cache.model
+                return lines_executed(lambda: cache.binding_records)
+
+        self.assertWorkGrowsLinearly(work, 100)

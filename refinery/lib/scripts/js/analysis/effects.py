@@ -2256,7 +2256,8 @@ class EffectModel:
         to one binding, so an ordinary `s[i] = v` element write on a *different* binding is untouched. It is
         also the direction that survives constant folding — a fold turns `a['const' + 'ructor']` into
         `a.constructor`, moving the answer from unsafe to unsafe rather than from safe to unsafe.
-        The records of the bindings keep the answer (`ReferenceTest.SPECIES_UNWRITTEN`).
+        The records of the bindings keep the answer
+        (`refinery.lib.scripts.js.analysis.records.ReferenceTest.SPECIES_UNWRITTEN`).
         """
         return not self.intrinsic_writes.binding_records.holds(binding, ReferenceTest.SPECIES_UNWRITTEN)
 
@@ -2354,7 +2355,7 @@ class EffectModel:
         container *goes*, that asks where it *came from*. Both are needed and neither implies the other — a
         fresh literal can escape, and a parameter that never escapes was still not built here.
         `_classify_member_write` is where the two compose. The records of the bindings keep the
-        answer (`ReferenceTest.CONTAINED`).
+        answer (`refinery.lib.scripts.js.analysis.records.ReferenceTest.CONTAINED`).
         """
         return self.intrinsic_writes.binding_records.holds(binding, ReferenceTest.CONTAINED)
 

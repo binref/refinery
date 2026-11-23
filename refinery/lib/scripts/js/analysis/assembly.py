@@ -128,7 +128,8 @@ def _program_facts(layers: ProgramLayers) -> dict[ProgramFact, object]:
     """
     Every fact of the program *layers* hold (`refinery.lib.scripts.js.analysis.changes.ProgramFact`)
     but those filed in place (`_FILED_IN_PLACE`), with its value: the copies Annex B makes taken by
-    what they copy, and the facts of `ProgramFacts` only where the layers hold them.
+    what they copy, and the facts of `refinery.lib.scripts.js.analysis.model.ProgramFacts` only
+    where the layers hold them.
     """
     values: dict[ProgramFact, object] = {}
     for item in fields(layers):
