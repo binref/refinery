@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Callable
 from unittest import mock
 
-from test import TestBase, a_property_of_the_pin_itself, lines_executed
+from test import TestBase, a_property_of_the_pin_itself, lines_executed, todo
 from test.lib.scripts.guard import HeldModelRead
 
 from refinery.lib.scripts import EditJournal, Node, _remove_from_parent, set_child, set_child_list, set_value
@@ -1183,6 +1183,56 @@ class TestTheWorkOfAnUpdate(TestBase):
             cache = ModelCache(ast)
             cache.model
             set_value(_names(ast, F'a{count // 2}')[0], 'name', 'z')
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False):
+                return lines_executed(lambda: cache.model)
+
+        self.assertLess(work(400) - work(100), 25 * 300)
+
+    @todo
+    def test_an_edit_inside_one_of_many_functions_handing_the_global_object_to_a_call_costs_at_most_25_lines_per_other_function(self):
+        def work(count: int) -> int:
+            ast = _parse(' '.join(F'function f{index}() {{ a{index}(); h(window); }}' for index in range(count)))
+            cache = ModelCache(ast)
+            cache.model
+            set_value(_names(ast, F'a{count // 2}')[0], 'name', 'z')
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False):
+                return lines_executed(lambda: cache.model)
+
+        self.assertLess(work(200) - work(50), 25 * 150)
+
+    @todo
+    def test_a_parameter_named_like_the_reads_of_many_closures_added_beside_one_costs_at_most_25_lines_per_other_closure(self):
+        def work(count: int) -> int:
+            ast = _parse(' '.join(F'function f{index}(e) {{ return function () {{ return e; }}; }}' for index in range(count)))
+            cache = ModelCache(ast)
+            cache.model
+            _prepend(_body(ast, F'f{count // 2}'), 'function z(e) {}')
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False):
+                return lines_executed(lambda: cache.model)
+
+        self.assertLess(work(400) - work(100), 25 * 300)
+
+    @todo
+    def test_a_call_removed_in_one_of_many_functions_calling_one_helper_costs_at_most_25_lines_per_other_function(self):
+        def work(count: int) -> int:
+            calls = ' '.join(F's({index});' for index in range(10))
+            functions = ' '.join(F'function f{index}() {{ {calls} }}' for index in range(count))
+            ast = _parse(F'function s(k) {{ return k; }} {functions}')
+            cache = ModelCache(ast)
+            cache.model
+            _remove_from_parent(_body(ast, F'f{count // 2}').body[0])
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False):
+                return lines_executed(lambda: cache.model)
+
+        self.assertLess(work(400) - work(100), 25 * 300)
+
+    @todo
+    def test_an_edit_inside_one_of_many_functions_calling_require_costs_at_most_25_lines_per_other_function(self):
+        def work(count: int) -> int:
+            ast = _parse(' '.join(F"function f{index}() {{ require('m{index}'); }}" for index in range(count)))
+            cache = ModelCache(ast, DeobfuscationOptions(execution=ExecutionModel.commonjs))
+            cache.model
+            _prepend(_body(ast, F'f{count // 2}'), 'q;')
             with mock.patch.object(ModelCacheBase, 'check_reuse', False):
                 return lines_executed(lambda: cache.model)
 
