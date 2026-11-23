@@ -2333,6 +2333,12 @@ class _ReferenceGroup:
         """
         return binding in self.users
 
+    def captured(self, binding: Binding) -> bool:
+        """
+        Whether a reference of *binding* in the group captures it.
+        """
+        return binding in self.captures
+
     def merge(self, placement: _Placement, hold: Callable[[Binding], None]) -> frozenset[Binding]:
         """
         Merge again the references of every binding with moving units (*moving*) two or more units
@@ -2369,73 +2375,146 @@ class _ReferenceGroup:
         return moved
 
 
-class _JudgedReferences:
+class _HandedReferences:
     """
-    One group of the references a model records against bindings that an update judges again as a
-    whole rather than per unit (`SemanticModel._build_def_use`): the references through the global
-    object a call is handed or whose names a use sees, or the reads the copies Annex B makes take
-    of block bindings. For every binding, its references in the order they were recorded, the
-    bindings a reference captures, and the bindings a call may reach through the object it is
-    handed (*reached*).
+    The references a model records against the bindings of the script through the global object
+    (`SemanticModel._record_global_object_alias_references`), judged again as a whole at every
+    update and held once for all the bindings they reach rather than once for each: the hand-overs
+    a call could read a property through, of which every binding of the script (*script*, the
+    scope) gets a read and a write that names no value (*observed*); the uses that see every name
+    the object carries, of which every binding it carries (*carried*) gets a read (*seeing*); and
+    the tests of one name, of which the binding of that name gets a read (*spelled*). Every binding
+    of the script is reached through the object a call is handed where one hand-over is observed.
+    The references of a binding are composed from these where it is published (`uses_of`), in the
+    order the hand-overs were judged in.
+    """
+
+    def __init__(self):
+        self.script: Scope | None = None
+        self.observed: tuple[ReferenceNode, ...] = ()
+        self.seeing: tuple[ReferenceNode, ...] = ()
+        self.carried: frozenset[Binding] = frozenset()
+        self.spelled: dict[Binding, tuple[ReferenceNode, ...]] = {}
+        self._observed_captures = False
+        self._seeing_captures = False
+        self._spelled_captures: frozenset[Binding] = frozenset()
+
+    def judged(
+        self,
+        script: Scope,
+        observed: tuple[ReferenceNode, ...],
+        seeing: tuple[ReferenceNode, ...],
+        carried: frozenset[Binding],
+        spelled: dict[Binding, tuple[ReferenceNode, ...]],
+        scope_of: Callable[[Node], Scope | None],
+    ) -> set[Binding]:
+        """
+        Make what an update judged the references of the group: the observed hand-overs, the uses
+        seeing every name the object carries with the bindings it carries, and the tests of one
+        name by the binding they test, where *script* is the scope of the script and *scope_of*
+        finds the scope a reference stands in. Answers the bindings whose references, captures or
+        reach that changed: every binding of the script where the observed hand-overs or whether
+        one captures changed; every binding carried before or now where the uses seeing every name
+        or whether one captures changed, and otherwise those carried before or now only; and every
+        binding whose tests changed or whether one captures.
+        """
+        home = script.closure_home
+
+        def captures(nodes: Iterable[ReferenceNode]) -> bool:
+            return any((scope := scope_of(node)) is None or scope.closure_home is not home for node in nodes)
+
+        observed_captures = captures(observed)
+        seeing_captures = captures(seeing)
+        spelled_captures = frozenset(binding for binding, nodes in spelled.items() if captures(nodes))
+        changed: set[Binding] = set()
+        if observed != self.observed or observed_captures != self._observed_captures:
+            changed.update(script.bindings.values())
+        if seeing != self.seeing or seeing_captures != self._seeing_captures:
+            changed.update(self.carried, carried)
+        else:
+            changed.update(self.carried ^ carried)
+        changed.update(
+            binding for binding in self.spelled.keys() | spelled.keys()
+            if self.spelled.get(binding) != spelled.get(binding)
+        )
+        changed.update(self._spelled_captures ^ spelled_captures)
+        self.script = script
+        self.observed = observed
+        self.seeing = seeing
+        self.carried = carried
+        self.spelled = spelled
+        self._observed_captures = observed_captures
+        self._seeing_captures = seeing_captures
+        self._spelled_captures = spelled_captures
+        return changed
+
+    def uses_of(self, binding: Binding) -> Uses | None:
+        """
+        The references of *binding* in the group, `None` where it has none: the observed
+        hand-overs, the uses seeing every name where the object carries it, and the tests of its
+        name, as reads, and the observed hand-overs as writes that name no value.
+        """
+        from refinery.lib.scripts.js.analysis.pieces import Uses
+        if binding.scope is not self.script:
+            return None
+        reads = self.observed
+        if self.seeing and binding in self.carried:
+            reads = (*reads, *self.seeing)
+        if (tests := self.spelled.get(binding)) is not None:
+            reads = (*reads, *tests)
+        if not reads:
+            return None
+        return Uses(reads, (), (), self.observed)
+
+    def has(self, binding: Binding) -> bool:
+        """
+        Whether the group holds references of *binding*.
+        """
+        return binding.scope is self.script and (
+            bool(self.observed)
+            or bool(self.seeing) and binding in self.carried
+            or binding in self.spelled
+        )
+
+    def captured(self, binding: Binding) -> bool:
+        """
+        Whether a reference of *binding* in the group captures it.
+        """
+        return binding.scope is self.script and (
+            bool(self.observed) and self._observed_captures
+            or bool(self.seeing) and self._seeing_captures and binding in self.carried
+            or binding in self._spelled_captures
+        )
+
+    def reaches(self, binding: Binding) -> bool:
+        """
+        Whether a call may reach *binding* through the object it is handed: an observed hand-over
+        reaches every binding of the script.
+        """
+        return bool(self.observed) and binding.scope is self.script
+
+    def holding(self) -> Iterable[Binding]:
+        """
+        The bindings the group holds references of.
+        """
+        script = self.script
+        if script is None:
+            return ()
+        if self.observed:
+            return script.bindings.values()
+        return (*(self.carried if self.seeing else ()), *self.spelled)
+
+
+class _CopyReads:
+    """
+    The reads the copies Annex B makes take of block bindings, which an update records again as a
+    whole rather than per unit (`SemanticModel._record_copy_reads`): for every block binding, its
+    reads, and the bindings a read captures.
     """
 
     def __init__(self):
         self.merged: dict[Binding, Uses] = {}
         self.captures: set[Binding] = set()
-        self.reached: set[Binding] = set()
-        self._reads: dict[Binding, list[ReferenceNode]] = {}
-        self._writes: dict[Binding, list[ReferenceNode]] = {}
-        self._captures: set[Binding] = set()
-        self._reached: set[Binding] = set()
-
-    def record(
-        self,
-        binding: Binding,
-        node: ReferenceNode,
-        role: Role,
-        scope: Scope | None,
-        reached: bool = False,
-    ) -> None:
-        """
-        Record against *binding* the reference *node*, standing in *scope*, makes through an object
-        that aliases it, or through the copy Annex B makes of a block binding, which hands its value
-        to a `var`. The read half is a definite read, and the write half never is: what an object
-        handed to a call writes through is decided by code the walk does not read, so it is a kill
-        that names no value (`Binding.indefinite_writes`). Where *reached*, the object is one a call
-        is handed.
-        """
-        if role is not Role.WRITE:
-            self._reads.setdefault(binding, []).append(node)
-        if role is not Role.READ:
-            self._writes.setdefault(binding, []).append(node)
-        if binding.captured_from(scope):
-            self._captures.add(binding)
-        if reached:
-            self._reached.add(binding)
-
-    def settle(self) -> set[Binding]:
-        """
-        Make what was recorded since this was last asked the references of the group, and answer
-        the bindings whose references, captures or reach that changed.
-        """
-        from refinery.lib.scripts.js.analysis.pieces import Uses
-        reads = self._reads
-        writes = self._writes
-        before = self.merged
-        merged = self.merged = {
-            binding: Uses(tuple(reads.get(binding, ())), (), (), tuple(writes.get(binding, ())))
-            for binding in {**reads, **writes}
-        }
-        changed = {binding for binding in merged.keys() | before.keys() if merged.get(binding) != before.get(binding)}
-        changed.update(self.captures ^ self._captures)
-        changed.update(self.reached ^ self._reached)
-        self.captures = self._captures
-        self.reached = self._reached
-        self._reads = {}
-        self._writes = {}
-        self._captures = set()
-        self._reached = set()
-        return changed
 
     def uses_of(self, binding: Binding) -> Uses | None:
         """
@@ -2448,6 +2527,18 @@ class _JudgedReferences:
         Whether the group holds references of *binding*.
         """
         return binding in self.merged
+
+    def captured(self, binding: Binding) -> bool:
+        """
+        Whether a reference of *binding* in the group captures it.
+        """
+        return binding in self.captures
+
+    def holding(self) -> Iterable[Binding]:
+        """
+        The bindings the group holds references of.
+        """
+        return self.merged.keys()
 
     def give(self, binding: Binding, reads: tuple[ReferenceNode, ...], captured: bool) -> bool:
         """
@@ -2775,10 +2866,10 @@ class _KeptParts:
     part of every unit (`_UnitLayers`) and what is filed or counted from them; what each name given
     what may be the global object holds, and the names holding it; the `arguments` object the
     code of each function and of the script reads, with the codes whose object each binding is
-    (*owning*); the references judged again as a whole at
-    every update, through the global object handed on (*handed*) and of the copies Annex B makes
-    (*copied*, `_JudgedReferences`); and the units whose pieces hold declarators storing into
-    another binding (*storing*) or copies Annex B makes (*copying*), and those copies in order.
+    (*owning*); the references judged again as a whole at every update, through the global object
+    handed on (*handed*, `_HandedReferences`) and of the copies Annex B makes (*copied*,
+    `_CopyReads`); and the units whose pieces hold declarators storing into another binding
+    (*storing*) or copies Annex B makes (*copying*), and those copies in order.
     """
     identifier_refs: _ReferenceGroup = field(default_factory=_ReferenceGroup)
     member_refs: _ReferenceGroup = field(default_factory=_ReferenceGroup)
@@ -2810,8 +2901,8 @@ class _KeptParts:
     receivers: dict[Node, tuple[Binding | None, tuple[Binding | None, ...] | None]] = field(default_factory=dict)
     owning: dict[Binding, set[Node]] = field(default_factory=dict)
     facts: _FactParts = field(default_factory=_FactParts)
-    handed: _JudgedReferences = field(default_factory=_JudgedReferences)
-    copied: _JudgedReferences = field(default_factory=_JudgedReferences)
+    handed: _HandedReferences = field(default_factory=_HandedReferences)
+    copied: _CopyReads = field(default_factory=_CopyReads)
 
 
 @dataclass(eq=False)
@@ -6371,7 +6462,7 @@ class SemanticModel:
         self._record_arguments_alias_references()
         sites = self._gated_hand_overs()
         if sites:
-            for binding in (*self._kept.handed.merged, *self._kept.copied.merged):
+            for binding in (*self._kept.handed.holding(), *self._kept.copied.holding()):
                 growth.hold(binding)
         self._publish(3)
         self._record_global_object_alias_references(sites)
@@ -6445,7 +6536,7 @@ class SemanticModel:
                     if kind is _UseList.WRITES or kind is _UseList.INDEFINITE_WRITES:
                         yield binding, node
 
-    def _published_groups(self) -> tuple[_ReferenceGroup | _JudgedReferences, ...]:
+    def _published_groups(self) -> tuple[_ReferenceGroup | _HandedReferences | _CopyReads, ...]:
         """
         The groups of the references of bindings in the order `_build_def_use` records them: the
         identifiers, the member accesses through the global object, the `arguments` objects, the
@@ -6485,7 +6576,7 @@ class SemanticModel:
                 bindings.extend(binding for binding in held[:update.published] if later.has(binding))
         dropped = growth.bindings_dropped() if stage else frozenset()
         exported = self._kept.exported.units if stage else {}
-        reached = self._kept.handed.reached if stage > 3 else frozenset()
+        handed = self._kept.handed
         for binding in bindings:
             if binding in dropped:
                 continue
@@ -6502,10 +6593,10 @@ class SemanticModel:
                 binding.writes = tuple(itertools.chain.from_iterable(uses.writes for uses in parts))
                 binding.dynamic_refs = tuple(itertools.chain.from_iterable(uses.dynamic_refs for uses in parts))
                 binding.indefinite_writes = tuple(itertools.chain.from_iterable(uses.indefinite_writes for uses in parts))
-            binding.captured = any(binding in group.captures for group in groups)
+            binding.captured = any(group.captured(binding) for group in groups)
             binding.referenced_through_an_alias = any(group.has(binding) for group in groups[1:])
             binding.exported = binding in exported
-            binding.reachable_through_a_handed_object = binding in reached
+            binding.reachable_through_a_handed_object = stage > 3 and handed.reaches(binding)
         update.published = len(held)
         update.stage = max(update.stage, stage)
 
@@ -8100,6 +8191,7 @@ class SemanticModel:
         is admitted, for the reason the argument list is admitted whole: a value only some of them
         can hold is not a definition of any of them. An unobserved hand-over records nothing, and
         the union is taken across hand-overs — a binding stays reachable if any one is observed.
+        The references are held once for every binding they reach (`_HandedReferences`).
 
         The gate runs in two phases because it reads `singular_value` to resolve a callee, and the
         record it is about to make is an indefinite write that would make that query decline. Every
@@ -8123,7 +8215,7 @@ class SemanticModel:
         obfuscated samples that use a finder at their original size.
 
         The same walk collects the uses that see which names the object carries
-        (`_record_names_seen`), because one of them is a hand-over: a listing of the object's keys
+        (`_names_seen`), because one of them is a hand-over: a listing of the object's keys
         is a call handed the object, and judging it a trusted builtin needs the answer about the
         other hand-overs first. A hand-over and a use that sees names are both recognized wherever
         the object stands wrapped in a value-preserving form (`call_whose_argument_may_be`,
@@ -8156,15 +8248,19 @@ class SemanticModel:
             # otherwise invisible to every consumer of `has_opaque_global_write`. The walk runs
             # even where no binding exists to record against, because the fact is not a binding's.
             self._layers = replace(self._layers, observed_hand_over=True)
-        handed = self._kept.handed
-        if observed:
-            bindings = list(self.root_scope.bindings.values())
-            for node in observed:
-                scope = self._node_scope.get(node)
-                for binding in bindings:
-                    handed.record(binding, node, Role.READWRITE, scope, reached=True)
-        self._record_names_seen(trusted, seen, spelled)
-        for binding in handed.settle():
+        seeing, carried = self._names_seen(trusted, seen)
+        tests: dict[Binding, list[ReferenceNode]] = {}
+        for binding, node in spelled:
+            tests.setdefault(binding, []).append(node)
+        changed = self._kept.handed.judged(
+            self.root_scope,
+            tuple(observed),
+            seeing,
+            carried,
+            {binding: tuple(nodes) for binding, nodes in tests.items()},
+            self._node_scope.get,
+        )
+        for binding in changed:
             self._growth.hold(binding)
 
     def _gated_hand_overs(self) -> list[Node]:
@@ -8372,51 +8468,34 @@ class SemanticModel:
         """
         self._answers = StoredAnswers()
 
-    def _record_names_seen(
+    def _names_seen(
         self,
         listings: list[tuple[JsIdentifier | JsThisExpression, JsIdentifier, str]],
         seen: list[JsIdentifier | JsThisExpression],
-        spelled: list[tuple[Binding, JsIdentifier | JsThisExpression]],
-    ) -> None:
+    ) -> tuple[tuple[ReferenceNode, ...], frozenset[Binding]]:
         """
-        Record the uses that see which names the global object carries without reading what any
-        of them holds: each of the trusted *listings* (`Object.keys(globalThis)`) naming the
-        string-keyed properties (`_STRING_KEY_LISTINGS`), each subject of a `for-in` and each
-        right side of an `in` holding the object or evaluating to it through a value-preserving
-        form (*seen*), and each spelled-key `in` naming one of the names it carries (*spelled*),
-        all collected by `_record_global_object_alias_references`. Each of the first two kinds
-        records a read of every binding the object carries (`reaches_global_object`), and the
-        last reads the one binding it names and no other. The node holding the object stands in
-        for the reference.
+        The uses that see every name the global object carries without reading what any of them
+        holds, collected by `_record_global_object_alias_references`, and the bindings the object
+        carries (`reaches_global_object`), each of which they read: the trusted *listings*
+        (`Object.keys(globalThis)`) naming the string-keyed properties (`_STRING_KEY_LISTINGS`),
+        and then each subject of a `for-in` and each right side of an `in` holding the object or
+        evaluating to it through a value-preserving form (*seen*). The node holding the object
+        stands in for the reference. A spelled-key `in` reads the one binding it names and no other
+        (`_HandedReferences`).
 
         A read and no write, because none of them can run a body or reach a value: a listing yields
         strings, `in` a boolean, `for-in` the keys, and the value under a key is reached through a
         member access that `has_reflection_surface` already answers for. A top-level `let`,
         `const` or `class` of a script is no property of the object, and none of them sees it.
         """
-        if seen or any(key in _STRING_KEY_LISTINGS for _, _, key in listings):
-            carried = [
-                binding for binding in self.root_scope.bindings.values()
-                if self.reaches_global_object(binding)
-            ]
-            for node, _, key in listings:
-                if key in _STRING_KEY_LISTINGS:
-                    self._record_every_name_seen(carried, node)
-            for node in seen:
-                self._record_every_name_seen(carried, node)
-        handed = self._kept.handed
-        for binding, node in spelled:
-            handed.record(binding, node, Role.READ, self._node_scope.get(node))
-
-    def _record_every_name_seen(
-        self,
-        carried: list[Binding],
-        node: JsIdentifier | JsThisExpression,
-    ) -> None:
-        handed = self._kept.handed
-        scope = self._node_scope.get(node)
-        for binding in carried:
-            handed.record(binding, node, Role.READ, scope)
+        seeing = (*(node for node, _, key in listings if key in _STRING_KEY_LISTINGS), *seen)
+        if not seeing:
+            return (), frozenset()
+        carried = frozenset(
+            binding for binding in self.root_scope.bindings.values()
+            if self.reaches_global_object(binding)
+        )
+        return seeing, carried
 
     def global_object_argument_is_observed(self, node: Node) -> bool:
         """

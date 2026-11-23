@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import gc
 import inspect
+import tracemalloc
 import weakref
 
 from dataclasses import dataclass
 from typing import Callable
 from unittest import mock
 
-from test import TestBase, a_property_of_the_pin_itself, lines_executed, todo, wontfix
+from test import TestBase, a_property_of_the_pin_itself, backlog, lines_executed, todo, wontfix
 from test.lib.scripts.guard import HeldModelRead
 
 from refinery.lib.scripts import (
@@ -927,6 +928,19 @@ class TestWhatCodeNoEditReachedGivesTheProgramAfterAnEditElsewhere(TestBase):
         model = _updated(source, lambda ast: _prepend(_body(ast, 'other'), '1;'))
         self.assertEqual(list(_bound(model, 'other').reads), _names(model.root, 'globalThis')[:1])
 
+    def test_two_hand_overs_of_the_global_object_swapped_list_the_reads_of_a_script_binding_in_their_new_order(self):
+        ast = _parse('''
+            var v = 1;
+            function f() { h(window); }
+            function g() { h(globalThis); }
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        declaration, f, g = ast.body
+        set_child_list(ast, 'body', [declaration, g, f])
+        model = cache.model
+        self.assertEqual(list(_bound(model, 'v').reads), [*_names(ast, 'globalThis'), *_names(ast, 'window')])
+
     def test_a_for_in_over_the_global_object_in_a_function_sees_a_var_added_at_the_top(self):
         model = _updated('function f() { for (var k in globalThis) {} }', lambda ast: _prepend(ast, 'var v = 1;'))
         self.assertEqual(list(_bound(model, 'v').reads), _names(model.root, 'globalThis'))
@@ -1481,6 +1495,32 @@ class TestTheWorkOfAnUpdate(TestBase):
                 return lines_executed(lambda: cache.model)
 
         self.assertLess(work(200) - work(50), 25 * 150)
+
+    def test_an_edit_inside_one_of_many_functions_handing_the_global_object_to_one_function_costs_work_growing_linearly_with_them(self):
+        def work(count: int) -> int:
+            calls = ' '.join(F'function f{index}() {{ a{index}(); h(window); }}' for index in range(count))
+            ast = _parse(F'function h(o) {{ return o.x; }} {calls}')
+            cache = ModelCache(ast)
+            cache.model
+            set_value(_names(ast, F'a{count // 2}')[0], 'name', 'z')
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False):
+                return lines_executed(lambda: cache.model)
+
+        self.assertWorkGrowsLinearly(work, 50)
+
+    @backlog
+    def test_the_memory_of_a_model_handing_the_global_object_from_each_of_many_called_functions_grows_linearly_with_them(self):
+        def memory(count: int) -> int:
+            ast = _parse(' '.join(F'function f{index}() {{ h(window); }} f{index}();' for index in range(count)))
+            tracemalloc.start()
+            try:
+                assembly.build_semantic_model(ast)
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            return peak
+
+        self.assertWorkGrowsLinearly(memory, 200)
 
     def test_a_parameter_named_like_the_reads_of_many_closures_added_beside_one_costs_at_most_25_lines_per_other_closure(self):
         def work(count: int) -> int:
