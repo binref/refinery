@@ -107,6 +107,8 @@ class ModelAssembler:
             published_bindings=growth.bindings_published(),
             new_bindings=growth.bindings_made(),
             dropped_bindings=growth.bindings_dropped(),
+            moved_units=settled.moved,
+            rejudged_bindings=settled.rejudged,
             renamed_scopes=growth.scopes_renamed(),
             facts=_facts_changed(layers, model._layers) | settled.refiled,
         )

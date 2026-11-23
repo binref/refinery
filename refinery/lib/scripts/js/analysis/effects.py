@@ -84,7 +84,6 @@ from refinery.lib.scripts.js.analysis.model import (
     container_reference_role,
     element_positions,
     enclosing_operator,
-    is_delete_operand,
     is_invocation_target,
     is_member_write_target,
     is_plain_store_target,
@@ -92,6 +91,7 @@ from refinery.lib.scripts.js.analysis.model import (
     reference_role,
 )
 from refinery.lib.scripts.js.analysis.reads import ReadKind, read_path
+from refinery.lib.scripts.js.analysis.records import ReferenceTest
 from refinery.lib.scripts.js.keys import (
     NO_IS_STRICTER,
     KeyAssumptions,
@@ -2075,7 +2075,7 @@ class EffectModel:
         """
         if not self.global_pristine:
             return False
-        if not all(is_delete_operand(read) for read in binding.reads):
+        if not self.intrinsic_writes.binding_records.holds(binding, ReferenceTest.ONLY_DELETED):
             return False
         return not self.model.reached_without_a_read(binding)
 
@@ -2256,16 +2256,9 @@ class EffectModel:
         to one binding, so an ordinary `s[i] = v` element write on a *different* binding is untouched. It is
         also the direction that survives constant folding — a fold turns `a['const' + 'ructor']` into
         `a.constructor`, moving the answer from unsafe to unsafe rather than from safe to unsafe.
+        The records of the bindings keep the answer (`ReferenceTest.SPECIES_UNWRITTEN`).
         """
-        for ref in self.model.references(binding):
-            parent = ref.parent
-            if not isinstance(parent, JsMemberExpression) or parent.object is not ref:
-                continue
-            if not is_member_write_target(parent):
-                continue
-            if key_may_be(parent, SPECIES_KEYS):
-                return True
-        return False
+        return not self.intrinsic_writes.binding_records.holds(binding, ReferenceTest.SPECIES_UNWRITTEN)
 
     def _fresh_kind(self, node: Node | None, func: Node, visiting: frozenset[int]) -> _FreshKind:
         """
@@ -2360,14 +2353,10 @@ class EffectModel:
         Orthogonal to freshness, and deliberately not merged with `_binding_fresh_kind`: this asks where a
         container *goes*, that asks where it *came from*. Both are needed and neither implies the other — a
         fresh literal can escape, and a parameter that never escapes was still not built here.
-        `_classify_member_write` is where the two compose.
+        `_classify_member_write` is where the two compose. The records of the bindings keep the
+        answer (`ReferenceTest.CONTAINED`).
         """
-        for ref in self.model.references(binding):
-            if container_reference_role(ref) not in (
-                ContainerRole.MEMBER_READ, ContainerRole.MEMBER_WRITE, ContainerRole.VERDICT_READ,
-            ):
-                return False
-        return True
+        return self.intrinsic_writes.binding_records.holds(binding, ReferenceTest.CONTAINED)
 
     def _account_call(
         self,

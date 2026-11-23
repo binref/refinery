@@ -1,0 +1,303 @@
+from __future__ import annotations
+
+import inspect
+
+from unittest import mock
+
+from test import TestBase, lines_executed
+
+from refinery.lib.scripts import Node, _remove_from_parent, _replace_in_parent, set_child_list, set_value
+from refinery.lib.scripts.js.analysis.cache import ModelCache
+from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
+from refinery.lib.scripts.js.analysis.records import RecordGroup, ReferenceTest
+from refinery.lib.scripts.js.model import (
+    JsAssignmentExpression,
+    JsBlockStatement,
+    JsCallExpression,
+    JsExpressionStatement,
+    JsFunctionDeclaration,
+    JsIdentifier,
+    JsNumericLiteral,
+    JsScript,
+)
+from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
+from refinery.lib.scripts.js.parser import JsParser
+from refinery.lib.scripts.modelcache import ModelCacheBase
+
+
+def _parse(source: str) -> JsScript:
+    return JsParser(inspect.cleandoc(source)).parse()
+
+
+def _statement(source: str) -> Node:
+    return JsParser(source).parse().body[0]
+
+
+def _body(root: Node, name: str) -> JsBlockStatement:
+    for node in root.walk():
+        if isinstance(node, JsFunctionDeclaration) and node.id is not None and node.id.name == name:
+            assert node.body is not None
+            return node.body
+    raise LookupError(name)
+
+
+def _prepend(body: JsBlockStatement | JsScript, source: str) -> None:
+    set_child_list(body, 'body', [_statement(source), *body.body])
+
+
+def _names(root: Node, name: str) -> list[JsIdentifier]:
+    return [node for node in root.walk_in_order() if isinstance(node, JsIdentifier) and node.name == name]
+
+
+def _bound(model: SemanticModel, name: str) -> Binding:
+    binding = model.root_scope.bindings.get(name)
+    assert binding is not None
+    return binding
+
+
+def _declared(model: SemanticModel, name: str) -> Binding:
+    binding = model.binding_of(_names(model.root, name)[0])
+    assert binding is not None
+    return binding
+
+
+def _groups(cache: ModelCache, binding: Binding) -> RecordGroup:
+    return cache.binding_records.change.groups.get(binding, RecordGroup(0))
+
+
+class TestTheBuiltInNamesAVariableMayHold(TestBase):
+
+    def test_an_alias_of_an_alias_holds_the_name_its_source_is_assigned_in_another_function(self):
+        ast = _parse('''
+            var m = 0;
+            var n = m;
+            function k() { return 1; }
+        ''')
+        cache = ModelCache(ast)
+        self.assertEqual(cache.binding_records.names_of(_bound(cache.model, 'n')), frozenset())
+        _prepend(_body(ast, 'k'), 'm = Math;')
+        n = _bound(cache.model, 'n')
+        self.assertEqual(cache.binding_records.names_of(n), {'Math'})
+        self.assertIn(RecordGroup.VALUES, _groups(cache, n))
+
+    def test_the_first_link_of_an_alias_chain_given_another_built_in_gives_the_chain_its_name(self):
+        ast = _parse('''
+            var m = Math;
+            var n = m;
+        ''')
+        cache = ModelCache(ast)
+        self.assertEqual(cache.binding_records.names_of(_bound(cache.model, 'n')), {'Math'})
+        set_value(_names(ast, 'Math')[0], 'name', 'JSON')
+        self.assertEqual(cache.binding_records.names_of(_bound(cache.model, 'n')), {'JSON'})
+
+    def test_two_aliases_of_each_other_lose_the_name_one_of_them_was_given(self):
+        ast = _parse('''
+            var a = b;
+            var b = a;
+            function f() { b = Math; }
+        ''')
+        cache = ModelCache(ast)
+        self.assertEqual(cache.binding_records.names_of(_bound(cache.model, 'a')), {'Math'})
+        set_child_list(_body(ast, 'f'), 'body', [])
+        model = cache.model
+        self.assertEqual(cache.binding_records.names_of(_bound(model, 'a')), frozenset())
+        self.assertEqual(cache.binding_records.names_of(_bound(model, 'b')), frozenset())
+
+    def test_an_alias_whose_source_resolves_to_an_outer_name_once_a_var_is_dropped_holds_its_name(self):
+        ast = _parse('''
+            var m = Math;
+            function g() {
+              var m = 0;
+              function f() { var n = m; n.floor = 1; }
+              f();
+            }
+            g();
+        ''')
+        cache = ModelCache(ast)
+        self.assertEqual(cache.binding_records.names_of(_declared(cache.model, 'n')), frozenset())
+        _remove_from_parent(_body(ast, 'g').body[0])
+        self.assertEqual(cache.binding_records.names_of(_declared(cache.model, 'n')), {'Math'})
+
+    def test_caches_under_other_options_are_served_the_names_their_models_hold(self):
+        ast = _parse('var r = require;')
+        script = ModelCache(ast)
+        commonjs = ModelCache(ast, DeobfuscationOptions(execution=ExecutionModel.commonjs))
+        self.assertEqual(script.binding_records.names_of(_bound(script.model, 'r')), {'require'})
+        self.assertEqual(commonjs.binding_records.names_of(_bound(commonjs.model, 'r')), frozenset())
+
+    def test_a_second_cache_over_the_same_tree_is_served_the_names_after_an_edit(self):
+        ast = _parse('''
+            var m = Math;
+            var n = m;
+            function k() { return 1; }
+        ''')
+        ModelCache(ast).binding_records
+        _prepend(_body(ast, 'k'), 'm = JSON;')
+        cache = ModelCache(ast)
+        self.assertEqual(cache.binding_records.names_of(_bound(cache.model, 'n')), {'Math', 'JSON'})
+
+
+class TestWhatTheLayerReportsOfTheValuesOfAVariable(TestBase):
+
+    def test_a_block_function_whose_call_becomes_a_plain_read_reports_the_values_of_the_var_it_is_copied_into(self):
+        ast = _parse('''
+            { function f(o) { return 1; } function g() { f(); } }
+            f(window);
+        ''')
+        cache = ModelCache(ast)
+        cache.binding_records
+        call = next(node for node in ast.walk() if isinstance(node, JsCallExpression) and not node.arguments)
+        _replace_in_parent(call, JsIdentifier(name='f'))
+        self.assertIn(RecordGroup.VALUES, _groups(cache, _bound(cache.model, 'f')))
+
+    def test_a_call_of_a_function_added_elsewhere_reports_no_change_of_its_values(self):
+        ast = _parse('''
+            function s() { return 1; }
+            function r() { return 2; }
+        ''')
+        cache = ModelCache(ast)
+        cache.binding_records
+        _prepend(_body(ast, 'r'), 's();')
+        self.assertNotIn(RecordGroup.VALUES, _groups(cache, _bound(cache.model, 's')))
+
+    def test_an_edit_inside_a_function_reports_no_change_of_its_values(self):
+        ast = _parse('''
+            function s() { return 1; }
+            function r() { return s(); }
+        ''')
+        cache = ModelCache(ast)
+        cache.binding_records
+        _prepend(_body(ast, 's'), 't;')
+        self.assertNotIn(RecordGroup.VALUES, _groups(cache, _bound(cache.model, 's')))
+
+
+class TestTheTestsOverTheReferencesOfAVariable(TestBase):
+
+    def test_a_global_read_nowhere_is_read_once_a_var_hiding_it_from_a_reader_is_dropped_around_the_reader(self):
+        ast = _parse('''
+            var g = 1;
+            function w() {
+              var g;
+              function f() { return g; }
+              return f;
+            }
+            function k() { g = 2; }
+        ''')
+        cache = ModelCache(ast)
+        self.assertTrue(cache.binding_records.holds(_bound(cache.model, 'g'), ReferenceTest.ONLY_DELETED))
+        _remove_from_parent(_body(ast, 'w').body[0])
+        g = _bound(cache.model, 'g')
+        self.assertFalse(cache.binding_records.holds(g, ReferenceTest.ONLY_DELETED))
+        self.assertIn(RecordGroup.RESOLUTION, _groups(cache, g))
+
+    def test_a_global_read_nowhere_is_read_once_a_name_holding_the_global_object_is_declared(self):
+        ast = _parse('''
+            var g = 1;
+            function f() { return G.g; }
+            function k() { g = 2; }
+        ''')
+        cache = ModelCache(ast)
+        self.assertTrue(cache.binding_records.holds(_bound(cache.model, 'g'), ReferenceTest.ONLY_DELETED))
+        _prepend(ast, 'var G = globalThis;')
+        self.assertFalse(cache.binding_records.holds(_bound(cache.model, 'g'), ReferenceTest.ONLY_DELETED))
+
+    def test_a_container_reached_through_a_var_dropped_around_an_escaping_reader_is_no_longer_contained(self):
+        ast = _parse('''
+            function w() {
+              var o = {};
+              o.k = 1;
+              function v() {
+                var o;
+                function h() { return o; }
+                return h;
+              }
+              return v;
+            }
+        ''')
+        cache = ModelCache(ast)
+        self.assertTrue(cache.binding_records.holds(_declared(cache.model, 'o'), ReferenceTest.CONTAINED))
+        _remove_from_parent(_body(ast, 'v').body[0])
+        o = _declared(cache.model, 'o')
+        self.assertFalse(cache.binding_records.holds(o, ReferenceTest.CONTAINED))
+        self.assertIn(RecordGroup.OWNED, _groups(cache, o))
+
+    def test_a_species_key_written_through_a_name_resolving_again_writes_the_species_of_the_container(self):
+        ast = _parse('''
+            function w() {
+              var o = [];
+              function v() {
+                var o;
+                function h() { o.constructor = 1; }
+                return h;
+              }
+              return [o.slice(), v];
+            }
+        ''')
+        cache = ModelCache(ast)
+        self.assertTrue(cache.binding_records.holds(_declared(cache.model, 'o'), ReferenceTest.SPECIES_UNWRITTEN))
+        _remove_from_parent(_body(ast, 'v').body[0])
+        self.assertFalse(cache.binding_records.holds(_declared(cache.model, 'o'), ReferenceTest.SPECIES_UNWRITTEN))
+
+    def test_a_species_key_written_through_a_new_name_of_the_global_object_writes_the_species_of_a_global(self):
+        ast = _parse('''
+            var t = [];
+            function f() { G.t.constructor = 1; }
+        ''')
+        cache = ModelCache(ast)
+        self.assertTrue(cache.binding_records.holds(_bound(cache.model, 't'), ReferenceTest.SPECIES_UNWRITTEN))
+        _prepend(ast, 'var G = globalThis;')
+        self.assertFalse(cache.binding_records.holds(_bound(cache.model, 't'), ReferenceTest.SPECIES_UNWRITTEN))
+
+    def test_a_container_whose_escaping_reference_is_removed_is_contained(self):
+        ast = _parse('''
+            var o = {};
+            function f() { return o; }
+            function k() { o.k = 1; }
+        ''')
+        cache = ModelCache(ast)
+        self.assertFalse(cache.binding_records.holds(_bound(cache.model, 'o'), ReferenceTest.CONTAINED))
+        set_child_list(_body(ast, 'f'), 'body', [])
+        self.assertTrue(cache.binding_records.holds(_bound(cache.model, 'o'), ReferenceTest.CONTAINED))
+
+    def test_a_container_whose_method_call_becomes_a_store_is_contained(self):
+        ast = _parse('''
+            var o = {};
+            function f() { o.m(); }
+        ''')
+        cache = ModelCache(ast)
+        self.assertFalse(cache.binding_records.holds(_bound(cache.model, 'o'), ReferenceTest.CONTAINED))
+        statement = _body(ast, 'f').body[0]
+        assert isinstance(statement, JsExpressionStatement) and isinstance(statement.expression, JsCallExpression)
+        call = statement.expression
+        _replace_in_parent(call, JsAssignmentExpression(left=call.callee, operator='=', right=JsNumericLiteral(value=1, raw='1')))
+        self.assertTrue(cache.binding_records.holds(_bound(cache.model, 'o'), ReferenceTest.CONTAINED))
+
+    def test_a_species_key_written_in_a_nested_function_writes_the_species_of_the_container(self):
+        ast = _parse('''
+            function w() {
+              var a = [];
+              function f() { return 1; }
+              f();
+              return a.slice();
+            }
+        ''')
+        cache = ModelCache(ast)
+        self.assertTrue(cache.binding_records.holds(_declared(cache.model, 'a'), ReferenceTest.SPECIES_UNWRITTEN))
+        _prepend(_body(ast, 'f'), 'a.constructor = 1;')
+        self.assertFalse(cache.binding_records.holds(_declared(cache.model, 'a'), ReferenceTest.SPECIES_UNWRITTEN))
+
+
+class TestTheWorkOfTheLayer(TestBase):
+
+    def test_a_reference_added_to_a_contained_variable_with_many_costs_the_layer_work_not_growing_with_them(self):
+        def work(count: int) -> int:
+            writes = ' '.join(F'function f{index}() {{ o.k{index} = 1; }}' for index in range(count))
+            ast = _parse(F'var o = {{}}; {writes} function g() {{ return 1; }}')
+            cache = ModelCache(ast)
+            self.assertTrue(cache.binding_records.holds(_bound(cache.model, 'o'), ReferenceTest.CONTAINED))
+            _prepend(_body(ast, 'g'), 'o.z = 2;')
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False):
+                cache.model
+                return lines_executed(lambda: cache.binding_records)
+
+        self.assertLess(work(400) - work(100), 300)

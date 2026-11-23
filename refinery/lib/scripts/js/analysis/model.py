@@ -2339,13 +2339,13 @@ class _ReferenceGroup:
         """
         return binding in self.captures
 
-    def merge(self, placement: _Placement, hold: Callable[[Binding], None]) -> frozenset[Binding]:
+    def merge(self, placement: _Placement, hold: Callable[[Binding], None]) -> Mapping[Binding, Collection[Node]]:
         """
         Merge again the references of every binding with moving units (*moving*) two or more units
-        record against, placed by *placement*, hand each such binding to *hold*, and answer them.
-        Where the binding had merged references, the references the moving units recorded before
-        leave them and those they record now are put in their places, the others kept where they
-        stand; otherwise the references of all its units are merged.
+        record against, placed by *placement*, hand each such binding to *hold*, and answer them,
+        each with its moving units. Where the binding had merged references, the references the
+        moving units recorded before leave them and those they record now are put in their places,
+        the others kept where they stand; otherwise the references of all its units are merged.
         """
         merged = self.merged
         for binding, units in self.moving.items():
@@ -2370,9 +2370,9 @@ class _ReferenceGroup:
                 continue
             leaving = {node for listed in units.values() if listed is not None for _, _, node in _uses_of(listed)}
             merged[binding] = _placed_among(kept, leaving, placed, placement)
-        moved = frozenset(self.moving)
+        moving = self.moving
         self.moving = {}
-        return moved
+        return moving
 
 
 class _HandedReferences:
@@ -2921,7 +2921,9 @@ class _UpdateState:
     *resolved_again* holds the nodes of the units whose record was due that stand at or above a
     reference reaching another binding than before (`SemanticModel._note_resolved_again`); a model
     built from scratch has no epoch. *refiled* holds the facts of the program filed in place whose
-    sites changed (`SemanticModel._file_reflective_sites`).
+    sites changed (`SemanticModel._file_reflective_sites`). *moved* holds, for each binding, the
+    units whose record of its references changed in a group kept per unit (`note_moved`), and
+    *rejudged* the bindings whose references judged as a whole changed.
     """
     gone: list[Node] = field(default_factory=list)
     pieces_gone: list[Piece] = field(default_factory=list)
@@ -2933,6 +2935,8 @@ class _UpdateState:
     touched: set[Binding] = field(default_factory=set)
     resolved_again: set[Node] = field(default_factory=set)
     refiled: set[ProgramFact] = field(default_factory=set)
+    moved: dict[Binding, set[Node]] = field(default_factory=dict)
+    rejudged: set[Binding] = field(default_factory=set)
     root_names: frozenset[str] = frozenset()
     holders_due: set[Binding] = field(default_factory=set)
     holders_flipped: frozenset[Binding] = frozenset()
@@ -2940,15 +2944,30 @@ class _UpdateState:
     published: int = 0
     stage: int = -1
 
+    def note_moved(self, moving: Mapping[Binding, Collection[Node]]) -> None:
+        """
+        Note, for each binding of *moving*, the units a merge of a group kept per unit
+        (`_ReferenceGroup.merge`) moved the references of, where the update follows edits.
+        """
+        if self.since is None:
+            return
+        moved = self.moved
+        for binding, units in moving.items():
+            moved.setdefault(binding, set()).update(units)
+
 
 class _UpdateSettled(NamedTuple):
     """
     What an update of a semantic model found changed besides its pieces, scopes and bindings
     (`SemanticModel._settle_update`): the units whose references it recorded again without building
-    them, and the facts of the program filed in place whose sites changed.
+    them, the facts of the program filed in place whose sites changed, for each binding the units
+    whose record of its references changed in a group kept per unit, and the bindings whose
+    references judged as a whole changed.
     """
     relooked: frozenset[Node]
     refiled: frozenset[ProgramFact]
+    moved: Mapping[Binding, frozenset[Node]]
+    rejudged: frozenset[Binding]
 
 
 class _HandOver(NamedTuple):
@@ -4112,6 +4131,54 @@ class SemanticModel:
             return nodes
         return [n for n in nodes if n is not exclude and not n.is_descendant_of(exclude)]
 
+    def _per_unit_groups(self) -> tuple[_ReferenceGroup, ...]:
+        """
+        The groups of references kept per unit: those of the identifiers, of the member accesses
+        through the global object and of the `arguments` objects.
+        """
+        kept = self._kept
+        return kept.identifier_refs, kept.member_refs, kept.arguments_refs
+
+    def _references_in(self, unit: Node, binding: Binding) -> Iterator[tuple[_UseList, ReferenceNode]]:
+        """
+        The references of *binding* the code of *unit* records in the groups kept per unit
+        (`_per_unit_groups`), each with the list it lands in.
+        """
+        for group in self._per_unit_groups():
+            if (listed := group.of.get(unit, {}).get(binding)) is not None:
+                for _, kind, node in _uses_of(listed):
+                    yield kind, node
+
+    def _units_referencing(self, binding: Binding) -> set[Node]:
+        """
+        The units whose code records references of *binding* in a group kept per unit.
+        """
+        units: set[Node] = set()
+        for group in self._per_unit_groups():
+            units.update(group.users.get(binding))
+        return units
+
+    def _bindings_referenced_in(self, unit: Node) -> set[Binding]:
+        """
+        The bindings the code of *unit* records references of in a group kept per unit.
+        """
+        bindings: set[Binding] = set()
+        for group in self._per_unit_groups():
+            bindings.update(group.of.get(unit, ()))
+        return bindings
+
+    def _judged_references(self, binding: Binding) -> Iterator[tuple[_UseList, ReferenceNode]]:
+        """
+        The references of *binding* judged as a whole: through the global object handed on and of
+        the copies Annex B makes, each with the list it lands in.
+        """
+        kept = self._kept
+        for group in (kept.handed, kept.copied):
+            if (uses := group.uses_of(binding)) is not None:
+                for kind in _UseList:
+                    for node in getattr(uses, kind.value):
+                        yield kind, node
+
     def dynamic_reference_may_store(self, ref: JsIdentifier) -> bool:
         """
         Whether the reference *ref* a `with` body resolves at runtime may store into the binding it
@@ -4549,7 +4616,7 @@ class SemanticModel:
         recognizer whose safe direction is admitting decides on ANY value and ignores completeness; a
         consumer whose rewrite needs the binding to hold nothing else requires completeness first, and
         must also require a value, since a complete empty list answers every universal question
-        vacuously. `refinery.lib.scripts.js.analysis.intrinsics._binding_value_roots` is the
+        vacuously. `refinery.lib.scripts.js.analysis.intrinsics.binding_value_roots` is the
         may-side sibling that over-approximates where this list refuses, and `Binding.store_sites`
         the one that lists where a value is stored rather than which.
         """
@@ -6487,6 +6554,8 @@ class SemanticModel:
         return _UpdateSettled(
             frozenset(unit for unit in update.due if unit not in built),
             frozenset(update.refiled),
+            MappingProxyType({binding: frozenset(units) for binding, units in update.moved.items()}),
+            frozenset(update.rejudged),
         )
 
     def _stores_again(self, built: AbstractSet[Node], since: int) -> set[Binding]:
@@ -6725,6 +6794,7 @@ class SemanticModel:
             captured = any(block.captured_from(node_scope.get(node)) for node in reads)
             if copied.give(block, reads, captured):
                 growth.hold(block)
+                self._update.rejudged.add(block)
 
     def _exported_by(self, declaration: JsExportNamedDeclaration | JsExportDefaultDeclaration) -> Iterator[Binding]:
         """
@@ -7449,7 +7519,9 @@ class SemanticModel:
         for unit in update.reordered:
             group.touch(unit)
         placement = _Placement(self, lambda piece: piece.identifiers)
-        update.touched.update(group.merge(placement, self._growth.hold))
+        moving = group.merge(placement, self._growth.hold)
+        update.touched.update(moving)
+        update.note_moved(moving)
 
     def _note_resolved_again(self, unit: Node, before: _UnitUses | None, after: _UnitUses) -> None:
         """
@@ -7894,7 +7966,9 @@ class SemanticModel:
         for unit in self._update.reordered:
             group.touch(unit)
         placement = _Placement(self, lambda piece: piece.members)
-        self._update.touched.update(group.merge(placement, self._growth.hold))
+        moving = group.merge(placement, self._growth.hold)
+        self._update.touched.update(moving)
+        self._update.note_moved(moving)
 
     def _member_uses_in(self, piece: Piece) -> tuple[_UnitUses, frozenset[str]]:
         """
@@ -8046,7 +8120,7 @@ class SemanticModel:
         for receiver in left:
             if receiver in receivers and receiver not in users.units:
                 self._forget_receiver(receiver)
-        group.merge(_Placement(self, lambda piece: piece.identifiers), self._growth.hold)
+        update.note_moved(group.merge(_Placement(self, lambda piece: piece.identifiers), self._growth.hold))
 
     def _note_receiver(
         self,
@@ -8260,6 +8334,7 @@ class SemanticModel:
             {binding: tuple(nodes) for binding, nodes in tests.items()},
             self._node_scope.get,
         )
+        self._update.rejudged.update(changed)
         for binding in changed:
             self._growth.hold(binding)
 

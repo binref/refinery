@@ -16,10 +16,9 @@ from __future__ import annotations
 import enum
 
 from dataclasses import dataclass, replace
-from typing import Iterator, NamedTuple, Sequence
+from typing import TYPE_CHECKING, Iterator, NamedTuple, Sequence
 
 from refinery.lib.scripts import Node
-from refinery.lib.scripts.analysis.components import strongly_connected_components
 from refinery.lib.scripts.js.analysis.model import (
     _TESTED_FORMS,
     FUNCTION_NODES,
@@ -71,6 +70,9 @@ from refinery.lib.scripts.js.model import (
     JsVariableDeclarator,
     strip_parens,
 )
+
+if TYPE_CHECKING:
+    from refinery.lib.scripts.js.analysis.records import BindingRecords
 
 PURE_INTRINSIC_METHODS = frozenset({
     'String.fromCharCode',
@@ -531,6 +533,15 @@ class IntrinsicWrites:
         keys = self.keys.get(name, frozenset())
         return keys is None or key in keys
 
+    @property
+    def binding_records(self) -> BindingRecords:
+        """
+        The records of the bindings of the model the scan read
+        (`refinery.lib.scripts.js.analysis.records.BindingRecords`), which a reader of the scan
+        asks of the model as the scan did.
+        """
+        return self.aliases.records
+
     def follows_only_through_bindings(self, value: Node) -> bool:
         """
         Whether a write through what *value* evaluates to is one this scan or the semantic model it
@@ -706,7 +717,7 @@ class UnfollowedWriteRefusals:
         self.refused = True
 
 
-def build_intrinsic_writes(model: SemanticModel) -> IntrinsicWrites:
+def build_intrinsic_writes(model: SemanticModel, records: BindingRecords | None = None) -> IntrinsicWrites:
     """
     The set of global names the program does anything with beyond reading them, and the property
     keys it writes on each of the names whose keys are watched.
@@ -752,9 +763,14 @@ def build_intrinsic_writes(model: SemanticModel) -> IntrinsicWrites:
     as unbounded.
 
     The scan is the union of what the code of each unit of the program writes
-    (`_written_part`), and of the names the scope of the script binds.
+    (`_written_part`), and of the names the scope of the script binds. It reads the names a binding
+    may hold off *records*, the records of the bindings of the model, which a scan built without
+    them builds on the spot (`refinery.lib.scripts.js.analysis.records.build_records`).
     """
-    aliases = _IntrinsicAliases(model)
+    if records is None:
+        from refinery.lib.scripts.js.analysis.records import BindingRecords, build_records
+        records = BindingRecords(build_records(model))
+    aliases = _IntrinsicAliases(model, records)
     reach = _BuiltinReach(model, aliases)
     parts = [_written_part(model, aliases, reach, None)]
     parts.extend(_written_part(model, aliases, reach, piece) for piece in model.pieces.values())
@@ -1282,10 +1298,9 @@ class _IntrinsicAliases:
     — `var n = Array.length` reports `Array` — which is sound and costs nothing.
     """
 
-    def __init__(self, model: SemanticModel):
+    def __init__(self, model: SemanticModel, records: BindingRecords):
         self.model = model
-        self._answers: dict[Binding, frozenset[str]] = {}
-        self._sources: dict[Binding, tuple[frozenset[str], tuple[Binding, ...]]] = {}
+        self.records = records
         self.write_free: dict[tuple[Node, int], bool] = {}
         """
         What `_callee_is_write_free` decided of each callee at each depth, during the scan that
@@ -1307,71 +1322,15 @@ class _IntrinsicAliases:
     @read_path(ReadKind.VALUES)
     def names_of(self, binding: Binding) -> frozenset[str]:
         """
-        Every name a value of *binding* may denote. The binding-level entry point, for a caller
-        holding a binding rather than a reference to it — resolving a *write* target, whose
-        declaration id is not a reference at all.
-
-        A name holding another name denotes everything that one does, through chains of any length
-        and through cycles (`a = b; b = a`). The bindings not yet answered that *binding* reaches
-        are split into strongly connected components: the members of one reach the same bindings and
-        share one answer, and each component comes after every component it reaches, whose answers
-        it takes over. A binding that holds no name still unanswered is a component of its own and
-        is answered without the search, which is how most bindings are asked about.
+        Every name a value of *binding* may denote, which the records of the bindings of the model
+        keep (`refinery.lib.scripts.js.analysis.records.BindingRecords.names_of`). The binding-level
+        entry point, for a caller holding a binding rather than a reference to it — resolving a
+        *write* target, whose declaration id is not a reference at all.
         """
-        answer = self._answers.get(binding)
-        if answer is not None:
-            return answer
-        if not self._unanswered_sources(binding):
-            self._answer([binding])
-        else:
-            for component in strongly_connected_components((binding,), self._unanswered_sources):
-                self._answer(component)
-        return self._answers[binding]
-
-    def _answer(self, component: list[Binding]):
-        """
-        Give every member of *component* the one answer they share: the names each of them denotes
-        directly, and the answer of every binding outside the component that one of them holds.
-        """
-        members = set(component)
-        found: set[str] = set()
-        for member in component:
-            names, sources = self._sources_of(member)
-            found.update(names)
-            for source in sources:
-                if source not in members:
-                    found.update(self._answers[source])
-        answer = frozenset(found)
-        for member in component:
-            self._answers[member] = answer
-
-    def _unanswered_sources(self, binding: Binding) -> list[Binding]:
-        return [source for source in self._sources_of(binding)[1] if source not in self._answers]
-
-    def _sources_of(self, binding: Binding) -> tuple[frozenset[str], tuple[Binding, ...]]:
-        """
-        The names a value of *binding* denotes directly, and the bindings of the names it holds,
-        memoized per binding. A root spelled as a pure intrinsic denotes it even where a local of
-        that name exists, and a root that resolves to no binding is a free global denoting itself.
-        """
-        known = self._sources.get(binding)
-        if known is None:
-            names: set[str] = set()
-            sources: list[Binding] = []
-            for root in _binding_value_roots(self.model, binding):
-                if root.name in PURE_INTRINSIC_ROOTS:
-                    names.add(root.name)
-                    continue
-                source = self.model.resolve(root)
-                if source is None:
-                    names.add(root.name)
-                else:
-                    sources.append(source)
-            known = self._sources[binding] = frozenset(names), tuple(sources)
-        return known
+        return self.records.names_of(binding)
 
 
-def _binding_value_roots(model: SemanticModel, binding: Binding) -> Iterator[JsIdentifier]:
+def binding_value_roots(model: SemanticModel, binding: Binding) -> Iterator[JsIdentifier]:
     """
     Every name a value of *binding* may denote, over its declarations' initializers and the right
     side of every plain assignment to it. Both are needed: a binding declared empty and assigned

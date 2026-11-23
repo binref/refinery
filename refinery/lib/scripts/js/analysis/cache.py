@@ -43,6 +43,13 @@ from refinery.lib.scripts.js.analysis.intrinsics import (
 from refinery.lib.scripts.js.analysis.liveness import LivenessModel, build_liveness
 from refinery.lib.scripts.js.analysis.model import ModelOptions, SemanticModel
 from refinery.lib.scripts.js.analysis.reaching import ReachingModel, build_reaching
+from refinery.lib.scripts.js.analysis.records import (
+    BindingRecords,
+    RecordState,
+    build_records,
+    records_agree,
+    update_records,
+)
 from refinery.lib.scripts.js.analysis.tampering import TamperingModel, build_tampering
 from refinery.lib.scripts.js.model import JsCallExpression, JsIdentifier, JsNewExpression, JsScript
 from refinery.lib.scripts.js.options import (
@@ -53,6 +60,14 @@ from refinery.lib.scripts.js.options import (
     host_environment,
 )
 from refinery.lib.scripts.modelcache import Input, KeptSlot, ModelCacheBase
+
+
+def _served_semantic_model(cache: ModelCache) -> SemanticModel:
+    return cache._semantic_model()
+
+
+def _served_records(state: RecordState, cache: ModelCache) -> BindingRecords:
+    return BindingRecords(state)
 
 
 class ModelCache(ModelCacheBase):
@@ -97,6 +112,7 @@ class ModelCache(ModelCacheBase):
 
     _SLOTS = (
         '_model',
+        '_binding_records',
         '_intrinsic_writes',
         '_control_flow',
         '_cycles',
@@ -111,12 +127,21 @@ class ModelCache(ModelCacheBase):
     # The semantic model is read off the pieces of its units, and an edit costs the pieces of the
     # units it reached and the facts that read the whole program (`update_semantic_model`). The
     # control-flow graphs read the tree alone, and one function's graph its own run alone, so an
-    # edit costs the graphs of the runs it touched (`update_control_flow_model`).
+    # edit costs the graphs of the runs it touched (`update_control_flow_model`). The records of
+    # the bindings are derived from the semantic model and follow the reports of its updates
+    # (`update_records`).
     _KEPT = {
         '_model': KeptSlot(
             frozenset({Input.TREE, Input.OPTIONS}),
             update_semantic_model,
             semantic_models_agree,
+        ),
+        '_binding_records': KeptSlot(
+            frozenset({Input.TREE, Input.OPTIONS}),
+            update_records,
+            records_agree,
+            base=_served_semantic_model,
+            serve=_served_records,
         ),
         '_control_flow': KeptSlot(
             frozenset({Input.TREE}),
@@ -126,15 +151,16 @@ class ModelCache(ModelCacheBase):
     }
 
     # The slots whose build walks the live tree — the guard refuses any of these built late over a
-    # moved tree: `model`/`control_flow` from `root`, `intrinsic_writes`/`effects`/`assignment`
-    # which re-walk `model.root` at build, and `liveness` which walks each graph's element subtrees
-    # at build.
+    # moved tree: `model`/`control_flow` from `root`, `binding_records`, which reads the values of
+    # every binding at build, `intrinsic_writes`/`effects`/`assignment` which re-walk `model.root`
+    # at build, and `liveness` which walks each graph's element subtrees at build.
     # `dominance` and `reaching` build purely from held base models — the former is built by
     # warming `effects` all the same, as the ordering base its summary computation reads.
     # Query-time tree reads — `tampering`'s site enumeration, `reaching`'s call walk — no warming
     # can force; a pass reading them across its edits owns that.
     _ROOT_SLOTS = (
         '_model',
+        '_binding_records',
         '_intrinsic_writes',
         '_control_flow',
         '_effects',
@@ -147,6 +173,7 @@ class ModelCache(ModelCacheBase):
     # warm build — warming it would solve liveness in pinned blocks that never ask.
     _WARM_SLOTS = (
         '_model',
+        '_binding_records',
         '_intrinsic_writes',
         '_control_flow',
         '_effects',
@@ -156,6 +183,7 @@ class ModelCache(ModelCacheBase):
     root: JsScript
     file_kind: FileKind
     _model: SemanticModel | None
+    _binding_records: BindingRecords | None
     _intrinsic_writes: IntrinsicWrites | None
     _control_flow: JsControlFlowModel | None
     _cycles: CycleModel | None
@@ -227,6 +255,14 @@ class ModelCache(ModelCacheBase):
         return self._lazy('_model', lambda: ModelAssembler(self.root, self.model_options).build())
 
     @property
+    def binding_records(self) -> BindingRecords:
+        """
+        The `refinery.lib.scripts.js.analysis.records.BindingRecords` of the semantic model: what
+        no reader can take from a binding itself, kept across edits.
+        """
+        return self._derived('_binding_records', lambda: build_records(self._semantic_model()))
+
+    @property
     def intrinsic_writes(self) -> IntrinsicWrites:
         return self._held_intrinsic_writes()
 
@@ -234,7 +270,7 @@ class ModelCache(ModelCacheBase):
         return self._lazy('_intrinsic_writes', self._observed_intrinsic_writes)
 
     def _observed_intrinsic_writes(self) -> IntrinsicWrites:
-        writes = build_intrinsic_writes(self._semantic_model())
+        writes = build_intrinsic_writes(self._semantic_model(), self.binding_records)
         speculation = self._speculation
         return writes if speculation is None else speculation.observe(writes)
 

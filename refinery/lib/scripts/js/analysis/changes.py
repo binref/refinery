@@ -86,9 +86,12 @@ class ModelChange:
     those whose piece it dropped (`dropped_units`) and those whose references it looked up again
     without building them (`relooked_units`); the bindings whose published state changed, each with
     the parts that changed (`published_bindings`, `Published`), those it made and those it dropped;
-    the scopes whose names changed; and the facts of the program that changed (`facts`). A binding
-    that one update drops stays dropped: one that a later update makes of the same scope and name
-    is another binding.
+    for each binding, the units whose record of its references changed in a group of references
+    kept per unit (`moved_units`), and the bindings whose references through the global object
+    handed on or the copies Annex B makes, judged as a whole, changed (`rejudged_bindings`); the
+    scopes whose names changed; and the facts of the program that changed (`facts`). A binding that
+    one update drops stays dropped: one that a later update makes of the same scope and name is
+    another binding.
 
     The model holds the report of the update that made it what it is, and each report refers to the
     report of the update after it, *later*. A reader that holds the report of the version it read
@@ -102,6 +105,8 @@ class ModelChange:
     published_bindings: Mapping[Binding, Published] = _NO_BINDINGS
     new_bindings: frozenset[Binding] = frozenset()
     dropped_bindings: frozenset[Binding] = frozenset()
+    moved_units: Mapping[Binding, frozenset[Node]] = _NO_BINDINGS
+    rejudged_bindings: frozenset[Binding] = frozenset()
     renamed_scopes: frozenset[Scope] = frozenset()
     facts: frozenset[ProgramFact] = frozenset()
     later: ModelChange | None = None
@@ -168,8 +173,9 @@ class _Combined:
     What the updates of a sequence of reports changed, as the reports are followed one after the
     other (`follow`), each in one pass over what it names: the units and the bindings as a
     `_Sequence`, the parts of each binding whose published state changed united, and the units
-    looked up again, the scopes renamed and the facts changed united, where a unit looked up again
-    is left to the other lists that name it.
+    looked up again, the units moving the references of each binding, the bindings judged again,
+    the scopes renamed and the facts changed united, where a unit looked up again is left to the
+    other lists that name it, and a binding made or dropped to those lists.
     """
 
     def __init__(self):
@@ -177,6 +183,8 @@ class _Combined:
         self.bindings: _Sequence[Binding] = _Sequence()
         self.parts: dict[Binding, Published] = {}
         self.relooked: set[Node] = set()
+        self.moved: dict[Binding, set[Node]] = {}
+        self.rejudged: set[Binding] = set()
         self.renamed: set[Scope] = set()
         self.facts: set[ProgramFact] = set()
 
@@ -189,7 +197,11 @@ class _Combined:
         parts = self.parts
         for binding, changed in report.published_bindings.items():
             parts[binding] = parts.get(binding, Published(0)) | changed
+        moved = self.moved
+        for binding, units in report.moved_units.items():
+            moved.setdefault(binding, set()).update(units)
         self.relooked.update(report.relooked_units)
+        self.rejudged.update(report.rejudged_bindings)
         self.renamed.update(report.renamed_scopes)
         self.facts.update(report.facts)
 
@@ -200,6 +212,7 @@ class _Combined:
         units = self.units
         bindings = self.bindings
         parts = self.parts
+        gone = bindings.made | bindings.dropped
         return ModelChange(
             rebuilt_units=frozenset(units.changed),
             new_units=frozenset(units.made),
@@ -208,6 +221,10 @@ class _Combined:
             published_bindings=MappingProxyType({binding: parts[binding] for binding in bindings.changed}),
             new_bindings=frozenset(bindings.made),
             dropped_bindings=frozenset(bindings.dropped),
+            moved_units=MappingProxyType({
+                binding: frozenset(moving) for binding, moving in self.moved.items() if binding not in gone
+            }),
+            rejudged_bindings=frozenset(self.rejudged - gone),
             renamed_scopes=frozenset(self.renamed),
             facts=frozenset(self.facts),
         )
