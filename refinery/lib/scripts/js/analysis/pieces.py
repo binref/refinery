@@ -223,7 +223,7 @@ class Growth:
         self._dropped: frozenset[Binding] | None = None
         self._reopened: dict[Scope, dict[str, bool]] = {}
         self._appended: set[Scope] = set()
-        self.copies: list[AnnexBCopy] = []
+        self.copies: tuple[AnnexBCopy, ...] = ()
 
     def scope(self, kind: ScopeKind, node: Node, parent: Scope | None, before: Scope | None) -> Scope:
         """
@@ -1180,14 +1180,24 @@ class PieceWalk:
         for binding, store in self.model._misdirected_stores(finished, gone):
             if (grown := growth.declared(binding)) is not None:
                 grown.stored_elsewhere.add(store)
-        copies = growth.copies
-        copies.extend(self.model._copies_in_order(finished, gone))
-        for copy in copies:
-            if (grown := growth.declared(copy.block)) is not None:
-                grown.copies_made.append(copy)
-            if (grown := growth.declared(copy.var)) is not None:
-                grown.copies_received.append(copy)
-        self._settle_conditional_copies()
+        model = self.model
+        growth.copies = model._copies_in_order(update, finished, gone)
+        received: list[AnnexBCopy] = []
+        for piece in finished.values():
+            for copy in piece.copies:
+                if not isinstance(copy, AnnexBCopy):
+                    continue
+                if (grown := growth.declared(copy.block)) is not None:
+                    grown.copies_made.append(copy)
+                if copy.var.scope is not script and (grown := growth.declared(copy.var)) is not None:
+                    grown.copies_received.append(copy)
+                    received.append(copy)
+        if self._script_declared:
+            for copy in model._copies_at_the_top():
+                if (grown := growth.declared(copy.var)) is not None:
+                    grown.copies_received.append(copy)
+                    received.append(copy)
+        self._settle_conditional_copies(received)
         settled: dict[Scope, Iterable[Scope | Region]] = {}
         for unit, piece in finished.items():
             settled.update((scope, piece.entries.get(scope, ())) for scope in piece.scopes)
@@ -1329,14 +1339,14 @@ class PieceWalk:
                 if id(store) not in stores:
                     model._misdirected.pop(store, None)
 
-    def _settle_conditional_copies(self):
+    def _settle_conditional_copies(self, copies: Iterable[AnnexBCopy]):
         """
-        Mark as `Binding.may_be_absent` the `var` declared in this build of every conditional copy
-        (`AnnexBCopy.conditional`) that nothing but such copies declares: the ES-module reading
-        makes no copy, so there the name means what it means outside the scope of the `var`. A
-        `var` not declared again keeps what it was given.
+        Mark as `Binding.may_be_absent` the `var` of every conditional copy of *copies*
+        (`AnnexBCopy.conditional`), which land in a `var` declared in this build, that nothing
+        but such copies declares: the ES-module reading makes no copy, so there the name means what
+        it means outside the scope of the `var`. A `var` not declared again keeps what it was given.
         """
-        for copy in self.growth.copies:
+        for copy in copies:
             var = copy.var
             if not copy.conditional or var.may_be_absent:
                 continue

@@ -48,6 +48,7 @@ from typing import (
     NamedTuple,
     Sequence,
     TypeVar,
+    cast,
 )
 
 from refinery.lib.scripts import Node, Statement
@@ -1978,6 +1979,9 @@ def opaque_global_write(member: JsMemberExpression, may_be_global: Callable[[Nod
     )
 
 
+_Key = TypeVar('_Key', bound=Hashable)
+
+
 class _Unresolved(enum.Enum):
     """
     How a lookup of a name among the declared bindings ended where it found none
@@ -1999,20 +2003,104 @@ class _UseList(enum.Enum):
     INDEFINITE_WRITES = 'indefinite_writes'
 
 
-@dataclass(frozen=True, eq=False)
-class _UnitUses:
+_UnitUses = Mapping[Binding, tuple[bool | int | _UseList | ReferenceNode, ...]]
+
+
+def _uses_of(listed: tuple[bool | int | _UseList | ReferenceNode, ...]) -> Iterator[tuple[int, _UseList, ReferenceNode]]:
     """
-    What one unit records against the bindings its code reaches in one group of references
-    (`_ReferenceGroup`): for each binding, its uses, each with the index of the item of the piece it
-    was found at, among the items of the list the group reads (`_Placement`), and the list it lands
-    in; and the bindings a reference reaches from another closure home than theirs, which it
-    captures.
+    The uses one unit records against one binding in one group of references (`_ReferenceGroup`,
+    `_UnitUses`), each as the index of the item of the piece it was found at, among the items of
+    the list the group reads (`_Placement`), the list it lands in and its node: *listed* holds
+    whether a reference of the unit reaches the binding from another closure home than the
+    binding's, which captures it, and then the three of every use one after the other.
     """
-    of: Mapping[Binding, tuple[tuple[int, _UseList, ReferenceNode], ...]]
-    captured: frozenset[Binding]
+    return cast(Iterator[tuple[int, _UseList, ReferenceNode]], zip(listed[1::3], listed[2::3], listed[3::3]))
+
+
+_NOTHING: frozenset = frozenset()
+
+
+def _frozen(items: Collection) -> frozenset:
+    """
+    *items* as a frozenset, the one empty frozenset where there are none, which the parts of the
+    units of a model hold many of.
+    """
+    return frozenset(items) if items else _NOTHING
+
+
+class _Units(Generic[_Key]):
+    """
+    For every key, the units filed under it, kept as the unit itself where there is one, as a tuple
+    where there are a few and as a set where there are more: most keys of the indices of a model
+    name one unit.
+    """
+
+    _FEW = 8
+
+    def __init__(self):
+        self._of: dict[_Key, Node | tuple[Node, ...] | set[Node]] = {}
+
+    def add(self, key: _Key, unit: Node) -> None:
+        """
+        File *unit* under *key*.
+        """
+        held = self._of.get(key)
+        if held is None:
+            self._of[key] = unit
+        elif isinstance(held, set):
+            held.add(unit)
+        elif isinstance(held, tuple):
+            if unit not in held:
+                self._of[key] = (*held, unit) if len(held) < self._FEW else {*held, unit}
+        elif held is not unit:
+            self._of[key] = (held, unit)
+
+    def discard(self, key: _Key, unit: Node) -> None:
+        """
+        Take *unit* out of those filed under *key*.
+        """
+        held = self._of.get(key)
+        if held is unit:
+            del self._of[key]
+        elif isinstance(held, tuple):
+            if unit in held:
+                rest = tuple(other for other in held if other is not unit)
+                self._of[key] = rest[0] if len(rest) == 1 else rest
+        elif isinstance(held, set):
+            held.discard(unit)
+            if len(held) <= self._FEW:
+                self._of[key] = tuple(held)
+
+    def get(self, key: _Key) -> Collection[Node]:
+        """
+        The units filed under *key*.
+        """
+        held = self._of.get(key)
+        if held is None:
+            return ()
+        return held if isinstance(held, (set, tuple)) else (held,)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._of
+
+    def __iter__(self) -> Iterator[_Key]:
+        return iter(self._of)
+
+    def __len__(self) -> int:
+        return len(self._of)
 
 
 _BY_PLACE = operator.itemgetter(0)
+
+
+def _listed_in_another_order(before: Sequence[Node], after: Sequence[Node]) -> bool:
+    """
+    Whether the units both *before* and *after* list stand in another order among each other.
+    """
+    kept = {id(unit) for unit in before} & {id(unit) for unit in after}
+    first = [unit for unit in before if id(unit) in kept]
+    second = [unit for unit in after if id(unit) in kept]
+    return any(a is not b for a, b in zip(first, second))
 
 
 class _Placement:
@@ -2052,19 +2140,37 @@ class _Placement:
         return known
 
 
+def _as_uses(placed: Iterable[tuple[_UseList, ReferenceNode]]) -> Uses:
+    """
+    The uses *placed* holds, in its order, sorted into the lists they land in (`Uses`).
+    """
+    from refinery.lib.scripts.js.analysis.pieces import Uses
+    lists: dict[_UseList, list[ReferenceNode]] = {kind: [] for kind in _UseList}
+    for kind, node in placed:
+        lists[kind].append(node)
+    return Uses(
+        tuple(lists[_UseList.READS]),
+        tuple(lists[_UseList.WRITES]),
+        tuple(node for node in lists[_UseList.DYNAMIC_REFS] if isinstance(node, JsIdentifier)),
+        tuple(lists[_UseList.INDEFINITE_WRITES]),
+    )
+
+
 class _ReferenceGroup:
     """
     One group of the references a model records against bindings (`SemanticModel._build_def_use`),
     kept per unit across updates: what each unit records (`_UnitUses`), the units recording against
-    each binding, how many of them capture it, and the references of every binding merged from
-    those of its units in the order the units stand in (`merged`). An update records again the
-    units whose record is due and merges again the references of the bindings whose records
-    changed or whose units stand in another order (*touched*).
+    each binding, how many of them capture it, and, for every binding two or more units record
+    against, its references merged from those of its units in the order the units stand in
+    (`merged`); the references of a binding one unit records against are that unit's
+    (`uses_of`). An update records again the units whose record is due and merges again the
+    references of the bindings whose records changed or whose units stand in another order
+    (*touched*).
     """
 
     def __init__(self):
         self.of: dict[Node, _UnitUses] = {}
-        self.users: dict[Binding, set[Node]] = {}
+        self.users: _Units[Binding] = _Units()
         self.captures: dict[Binding, int] = {}
         self.merged: dict[Binding, Uses] = {}
         self.touched: set[Binding] = set()
@@ -2073,81 +2179,83 @@ class _ReferenceGroup:
         """
         Forget what *unit* recorded.
         """
-        uses = self.of.pop(unit, None)
-        if uses is None:
-            return
-        for binding in uses.of:
-            self.touched.add(binding)
-            users = self.users[binding]
-            users.discard(unit)
-            if not users:
-                del self.users[binding]
-        for binding in uses.captured:
-            count = self.captures[binding] - 1
-            if count:
-                self.captures[binding] = count
-            else:
-                del self.captures[binding]
+        self.record(unit, {})
 
     def record(self, unit: Node, uses: _UnitUses) -> None:
         """
-        Record *uses* as what *unit* records, in place of what it recorded before.
+        Record *uses* as what *unit* records, in place of what it recorded before, and note every
+        binding whose record by the unit changed as touched.
         """
-        self.forget(unit)
-        if not uses.of:
+        before = self.of.pop(unit, None) or {}
+        for binding, listed in before.items():
+            self.users.discard(binding, unit)
+            if listed[0]:
+                if count := self.captures[binding] - 1:
+                    self.captures[binding] = count
+                else:
+                    del self.captures[binding]
+            if uses.get(binding) != listed:
+                self.touched.add(binding)
+        if not uses:
             return
         self.of[unit] = uses
-        for binding in uses.of:
-            self.touched.add(binding)
-            self.users.setdefault(binding, set()).add(unit)
-        for binding in uses.captured:
-            self.captures[binding] = self.captures.get(binding, 0) + 1
+        for binding, listed in uses.items():
+            self.users.add(binding, unit)
+            if listed[0]:
+                self.captures[binding] = self.captures.get(binding, 0) + 1
+            if binding not in before:
+                self.touched.add(binding)
 
     def touch(self, unit: Node) -> None:
         """
-        Note the bindings *unit* records against, whose references are merged again: the unit
-        stands in another order among the others than it did.
+        Note the bindings *unit* and another unit record against, whose references are merged
+        again: the unit stands in another order among the others than it did.
         """
         uses = self.of.get(unit)
         if uses is not None:
-            self.touched.update(uses.of)
+            self.touched.update(binding for binding in uses if len(self.users.get(binding)) > 1)
+
+    def uses_of(self, binding: Binding) -> Uses | None:
+        """
+        The references of *binding* in the group, `None` where it has none.
+        """
+        users = self.users.get(binding)
+        if not users:
+            return None
+        if len(users) > 1:
+            return self.merged[binding]
+        unit, = users
+        return _as_uses((kind, node) for _, kind, node in _uses_of(self.of[unit][binding]))
+
+    def has(self, binding: Binding) -> bool:
+        """
+        Whether the group holds references of *binding*.
+        """
+        return binding in self.users
 
     def merge(self, placement: _Placement, hold: Callable[[Binding], None]) -> frozenset[Binding]:
         """
-        Merge again the references of every touched binding from what its units record, placed by
-        *placement*, hand each touched binding to *hold*, and answer the bindings whose references
-        changed.
+        Merge again the references of every touched binding two or more units record against from
+        what its units record, placed by *placement*, hand each touched binding to *hold*, and
+        answer the touched bindings.
         """
-        from refinery.lib.scripts.js.analysis.pieces import Uses
         merged = self.merged
-        changed: list[Binding] = []
         for binding in self.touched:
             hold(binding)
             users = self.users.get(binding)
-            if users is None:
-                if merged.pop(binding, None) is not None:
-                    changed.append(binding)
+            if len(users) < 2:
+                merged.pop(binding, None)
                 continue
             placed = [
                 ((*placement(unit), index), kind, node)
                 for unit in users
-                for index, kind, node in self.of[unit].of[binding]
+                for index, kind, node in _uses_of(self.of[unit][binding])
             ]
             placed.sort(key=_BY_PLACE)
-            lists: dict[_UseList, list[ReferenceNode]] = {kind: [] for kind in _UseList}
-            for _, kind, node in placed:
-                lists[kind].append(node)
-            uses = Uses(
-                tuple(lists[_UseList.READS]),
-                tuple(lists[_UseList.WRITES]),
-                tuple(node for node in lists[_UseList.DYNAMIC_REFS] if isinstance(node, JsIdentifier)),
-                tuple(lists[_UseList.INDEFINITE_WRITES]),
-            )
-            if uses != merged.get(binding):
-                merged[binding] = uses
-                changed.append(binding)
+            merged[binding] = _as_uses((kind, node) for _, kind, node in placed)
+        touched = frozenset(self.touched)
         self.touched = set()
-        return frozenset(changed)
+        return touched
 
 
 class _JudgedReferences:
@@ -2162,8 +2270,8 @@ class _JudgedReferences:
 
     def __init__(self):
         self.merged: dict[Binding, Uses] = {}
-        self.captures: frozenset[Binding] = frozenset()
-        self.reached: frozenset[Binding] = frozenset()
+        self.captures: set[Binding] = set()
+        self.reached: set[Binding] = set()
         self._reads: dict[Binding, list[ReferenceNode]] = {}
         self._writes: dict[Binding, list[ReferenceNode]] = {}
         self._captures: set[Binding] = set()
@@ -2194,28 +2302,60 @@ class _JudgedReferences:
         if reached:
             self._reached.add(binding)
 
-    def settle(self) -> Iterable[Binding]:
+    def settle(self) -> set[Binding]:
         """
         Make what was recorded since this was last asked the references of the group, and answer
-        the bindings it gives references now.
+        the bindings whose references, captures or reach that changed.
         """
         from refinery.lib.scripts.js.analysis.pieces import Uses
         reads = self._reads
         writes = self._writes
-        self.merged = {
+        before = self.merged
+        merged = self.merged = {
             binding: Uses(tuple(reads.get(binding, ())), (), (), tuple(writes.get(binding, ())))
             for binding in {**reads, **writes}
         }
-        self.captures = frozenset(self._captures)
-        self.reached = frozenset(self._reached)
+        changed = {binding for binding in merged.keys() | before.keys() if merged.get(binding) != before.get(binding)}
+        changed.update(self.captures ^ self._captures)
+        changed.update(self.reached ^ self._reached)
+        self.captures = self._captures
+        self.reached = self._reached
         self._reads = {}
         self._writes = {}
         self._captures = set()
         self._reached = set()
-        return self.merged.keys()
+        return changed
 
+    def uses_of(self, binding: Binding) -> Uses | None:
+        """
+        The references of *binding* in the group, `None` where it has none.
+        """
+        return self.merged.get(binding)
 
-_Key = TypeVar('_Key', bound=Hashable)
+    def has(self, binding: Binding) -> bool:
+        """
+        Whether the group holds references of *binding*.
+        """
+        return binding in self.merged
+
+    def give(self, binding: Binding, reads: tuple[ReferenceNode, ...], captured: bool) -> bool:
+        """
+        Make *reads* the references of *binding* in the group, which *captured* says capture it, in
+        place of those it had, and answer whether that changed them.
+        """
+        from refinery.lib.scripts.js.analysis.pieces import Uses
+        before = self.merged.get(binding)
+        was = binding in self.captures
+        uses = Uses(reads) if reads else None
+        if uses is None:
+            self.merged.pop(binding, None)
+        else:
+            self.merged[binding] = uses
+        if captured:
+            self.captures.add(binding)
+        else:
+            self.captures.discard(binding)
+        return uses != before or captured != was
 
 
 class _Index(Generic[_Key]):
@@ -2225,7 +2365,7 @@ class _Index(Generic[_Key]):
 
     def __init__(self):
         self.of: dict[Node, frozenset[_Key]] = {}
-        self.units: dict[_Key, set[Node]] = {}
+        self.units: _Units[_Key] = _Units()
 
     def forget(self, unit: Node) -> None:
         """
@@ -2235,10 +2375,7 @@ class _Index(Generic[_Key]):
         if keys is None:
             return
         for key in keys:
-            units = self.units[key]
-            units.discard(unit)
-            if not units:
-                del self.units[key]
+            self.units.discard(key, unit)
 
     def record(self, unit: Node, keys: Iterable[_Key]) -> None:
         """
@@ -2250,7 +2387,7 @@ class _Index(Generic[_Key]):
             return
         self.of[unit] = named
         for key in named:
-            self.units.setdefault(key, set()).add(unit)
+            self.units.add(key, unit)
 
     def naming(self, keys: Iterable[_Key]) -> set[Node]:
         """
@@ -2258,7 +2395,7 @@ class _Index(Generic[_Key]):
         """
         units: set[Node] = set()
         for key in keys:
-            units.update(self.units.get(key, ()))
+            units.update(self.units.get(key))
         return units
 
 
@@ -2354,8 +2491,6 @@ class _UnitLayers(NamedTuple):
     - *deletes*: its deletions of a member of a spelling of the global object no declaration binds,
       each with that spelling, `None` where the name stands past a `with`;
     - *holders*: the bindings it stores what may be the global object into;
-    - *bases*: the bindings whose holding the global object decides whether a member access of it
-      names a global;
     - *held*: the bindings whose holding the global object decides whether a site of it may hand the
       object on (`SemanticModel._holding_needs`), and *held_always* whether a site does whatever
       the names holding it are;
@@ -2366,10 +2501,12 @@ class _UnitLayers(NamedTuple):
     reenters: bool
     deletes: tuple[tuple[JsMemberExpression, str | None], ...]
     holders: frozenset[Binding]
-    bases: frozenset[Binding]
     held: frozenset[Binding]
     held_always: bool
     arguments: tuple[tuple[int, JsIdentifier], ...]
+
+
+_NO_LAYERS = _UnitLayers((), frozenset(), False, (), frozenset(), frozenset(), False, ())
 
 
 class _Fact(enum.Enum):
@@ -2400,6 +2537,9 @@ class _UnitFacts(NamedTuple):
     opaque_writes: tuple[tuple[int, JsMemberExpression], ...]
     code_loads: tuple[tuple[int, Node], ...]
     host_names: frozenset[Binding]
+
+
+_NO_FACTS = _UnitFacts(frozenset(), (), (), (), (), frozenset())
 
 
 def _listed(part: _UnitFacts) -> tuple:
@@ -2449,6 +2589,8 @@ class _FactParts:
         before = self.of.get(unit)
         relist = self._relist
         self.forget(unit)
+        if part == _NO_FACTS:
+            return
         self.of[unit] = part
         for fact in part.facts:
             self.given[fact] += 1
@@ -2513,7 +2655,7 @@ class _KeptParts:
     (*owning*); the references judged again as a whole at
     every update, through the global object handed on (*handed*) and of the copies Annex B makes
     (*copied*, `_JudgedReferences`); and the units whose pieces hold declarators storing into
-    another binding (*storing*) or copies Annex B makes (*copying*).
+    another binding (*storing*) or copies Annex B makes (*copying*), and those copies in order.
     """
     identifier_refs: _ReferenceGroup = field(default_factory=_ReferenceGroup)
     member_refs: _ReferenceGroup = field(default_factory=_ReferenceGroup)
@@ -2534,12 +2676,12 @@ class _KeptParts:
     holder_targets: _Index[Binding] = field(default_factory=_Index)
     holder_results: dict[Binding, tuple[bool, tuple[Binding, ...]]] = field(default_factory=dict)
     holders: frozenset[Binding] = frozenset()
-    member_bases: _Index[Binding] = field(default_factory=_Index)
     member_names: _Index[str] = field(default_factory=_Index)
     hand_over_held: _Index[Binding] = field(default_factory=_Index)
     held_always: set[Node] = field(default_factory=set)
     storing: set[Node] = field(default_factory=set)
     copying: set[Node] = field(default_factory=set)
+    copies: tuple[AnnexBCopy, ...] = ()
     arguments_units: set[Node] = field(default_factory=set)
     arguments_users: _Index[Node] = field(default_factory=_Index)
     receivers: dict[Node, tuple[Binding | None, tuple[Binding | None, ...] | None]] = field(default_factory=dict)
@@ -3510,8 +3652,7 @@ class SemanticModel:
     _binding_of: dict[Node, Binding]
     _misdirected: dict[JsIdentifier, Binding | None]
     _found: dict[JsIdentifier, Binding | _Unresolved]
-    _references_of: dict[Node, tuple[JsIdentifier, ...]]
-    _leaving: dict[str, dict[Node, list[JsIdentifier]]]
+    _leaving: _Units[str]
     _kept: _KeptParts
     _update: _UpdateState
     _growth: Growth
@@ -3531,8 +3672,7 @@ class SemanticModel:
         self._binding_of = {}
         self._misdirected = {}
         self._found = {}
-        self._references_of = {}
-        self._leaving = {}
+        self._leaving = _Units()
         self._kept = _KeptParts()
         self._update = _UpdateState()
         self._recording_def_use = False
@@ -6066,9 +6206,9 @@ class SemanticModel:
         (`ProgramFacts`) are found once the references through the global object are published,
         before the steps that read them: a hand-over of the global object is judged with them.
 
-        The hand-overs are judged against the model as the steps before them leave it, and so every
-        binding the hand-overs or the copies Annex B makes gave references in the update before is
-        published without those before they are judged again.
+        The hand-overs are judged against the model as the steps before them leave it, and so where
+        there is one to judge, every binding the hand-overs or the copies Annex B makes gave
+        references in the update before is published without those before they are judged again.
         """
         growth = self._growth
         self._update.touched = {*growth.bindings_declared(), *growth.absence_changes()}
@@ -6084,10 +6224,12 @@ class SemanticModel:
         self._publish(2)
         self._record_program_facts()
         self._record_arguments_alias_references()
-        for binding in (*self._kept.handed.merged, *self._kept.copied.merged):
-            growth.hold(binding)
+        sites = self._gated_hand_overs()
+        if sites:
+            for binding in (*self._kept.handed.merged, *self._kept.copied.merged):
+                growth.hold(binding)
         self._publish(3)
-        self._record_global_object_alias_references()
+        self._record_global_object_alias_references(sites)
         self._publish(4)
         self._record_copy_reads()
         self._publish(5)
@@ -6130,8 +6272,8 @@ class SemanticModel:
         else:
             bindings = held[update.published:]
             if stage and update.stage < stage:
-                later = groups[-1].merged
-                bindings.extend(binding for binding in held[:update.published] if binding in later)
+                later = groups[-1]
+                bindings.extend(binding for binding in held[:update.published] if later.has(binding))
         dropped = growth.bindings_dropped() if stage else frozenset()
         exported = self._kept.exported.units if stage else {}
         reached = self._kept.handed.reached if stage > 3 else frozenset()
@@ -6142,8 +6284,8 @@ class SemanticModel:
                 binding.declarations = tuple(grown.declarations)
                 binding.copies_made = tuple(grown.copies_made)
                 binding.copies_received = tuple(grown.copies_received)
-                binding.stored_elsewhere = frozenset(grown.stored_elsewhere)
-            parts = [uses for group in groups if (uses := group.merged.get(binding)) is not None]
+                binding.stored_elsewhere = _frozen(grown.stored_elsewhere)
+            parts = [uses for group in groups if (uses := group.uses_of(binding)) is not None]
             if len(parts) == 1:
                 binding.reads, binding.writes, binding.dynamic_refs, binding.indefinite_writes = parts[0]
             else:
@@ -6152,7 +6294,7 @@ class SemanticModel:
                 binding.dynamic_refs = tuple(itertools.chain.from_iterable(uses.dynamic_refs for uses in parts))
                 binding.indefinite_writes = tuple(itertools.chain.from_iterable(uses.indefinite_writes for uses in parts))
             binding.captured = any(binding in group.captures for group in groups)
-            binding.referenced_through_an_alias = any(binding in group.merged for group in groups[1:])
+            binding.referenced_through_an_alias = any(group.has(binding) for group in groups[1:])
             binding.exported = binding in exported
             binding.reachable_through_a_handed_object = binding in reached
         update.published = len(held)
@@ -6173,7 +6315,7 @@ class SemanticModel:
         users = self._kept.identifier_refs.users
         due = {*update.due, *parts.host_readers.naming(update.touched)}
         for binding in update.holders_flipped:
-            due.update(users.get(binding, ()))
+            due.update(users.get(binding))
         pieces = self._pieces
         for unit in due:
             parts.record(unit, self._facts_in(pieces[unit]))
@@ -6243,12 +6385,12 @@ class SemanticModel:
         if _Fact.CONSTRUCTOR_ESCAPES not in facts and concatenation_spells(concatenations, 'constructor'):
             facts.add(_Fact.CONSTRUCTOR_ESCAPES)
         return _UnitFacts(
-            frozenset(facts),
+            _frozen(facts),
             tuple(surfaces),
             tuple(read_as_global_code),
             tuple(writes),
             tuple(loads),
-            frozenset(hosts),
+            _frozen(hosts),
         )
 
     def _record_copy_reads(self):
@@ -6256,14 +6398,26 @@ class SemanticModel:
         Record, against the block binding of each function declared in a block, the read the copy
         Annex B makes of it where the declaration runs, wherever something observes the copy. The
         declaration stands in for the read (`ReferenceNode`). It is recorded last because whether
-        the copy is observed is read off every other reference the `var` has.
+        the copy is observed is read off every other reference the `var` has. The reads are kept
+        and found again for the block bindings the build published again or dropped, and for those
+        whose copies land in a `var` it published again.
         """
         copied = self._kept.copied
-        for copy in self._layers.annex_b_copies:
-            if copy.observed:
-                copied.record(copy.block, copy.declaration, Role.READ, self._node_scope.get(copy.declaration))
-        for binding in copied.settle():
-            self._growth.hold(binding)
+        growth = self._growth
+        dropped = growth.bindings_dropped()
+        blocks: set[Binding] = {binding for binding in dropped if binding in copied.merged}
+        for binding in growth.held:
+            if binding.copies_made or binding in copied.merged:
+                blocks.add(binding)
+            blocks.update(copy.block for copy in binding.copies_received)
+        node_scope = self._node_scope
+        for block in blocks:
+            reads: tuple[ReferenceNode, ...] = ()
+            if block not in dropped:
+                reads = tuple(copy.declaration for copy in block.copies_made if copy.observed)
+            captured = any(block.captured_from(node_scope.get(node)) for node in reads)
+            if copied.give(block, reads, captured):
+                growth.hold(block)
 
     def _exported_by(self, declaration: JsExportNamedDeclaration | JsExportDefaultDeclaration) -> Iterator[Binding]:
         """
@@ -6320,7 +6474,7 @@ class SemanticModel:
         due = self._update.due
         names = self._update.root_names = self._growth.names_changed(self.root_scope)
         for name in names:
-            due.update(self._leaving.get(name, ()))
+            due.update(self._leaving.get(name))
         self._record_uses()
         pieces = self._pieces
         parts = self._kept.parts
@@ -6338,7 +6492,9 @@ class SemanticModel:
                 hold(binding)
             self._forget_layers(unit)
         for unit in due:
-            part = parts[unit] = self._layers_in(pieces[unit])
+            part = self._layers_in(pieces[unit])
+            if part != _NO_LAYERS:
+                parts[unit] = part
             refile = refile or bool(part.reflective)
             self._update.deletes_changed = self._update.deletes_changed or bool(part.deletes)
             holders_due.update(part.holders)
@@ -6359,7 +6515,6 @@ class SemanticModel:
         code of its unit and what the lookups of its references found.
         """
         found = self._found
-        node_scope = self._node_scope
         deletes: list[tuple[JsMemberExpression, str | None]] = []
         for node in piece.deletes:
             target = strip_parens(node.operand)
@@ -6378,13 +6533,6 @@ class SemanticModel:
             for binding in (self.declarator_store_binding(target), self.resolve(target)):
                 if binding is not None:
                     holders.add(binding)
-        bases: set[Binding] = set()
-        for member in piece.members:
-            if not isinstance(member, JsMemberExpression) or crosses_dynamic_scope(node_scope.get(member)):
-                continue
-            base = strip_parens(member.object)
-            if isinstance(base, JsIdentifier) and isinstance(reached := found.get(base), Binding):
-                bases.add(reached)
         held: set[Binding] = set()
         held_always = False
         for site in piece.hand_overs:
@@ -6397,12 +6545,11 @@ class SemanticModel:
                 held.update(needs)
         return _UnitLayers(
             tuple((index, site) for index, site in enumerate(piece.reflective) if isinstance(site, Node)),
-            frozenset(binding for declaration in piece.exports for binding in self._exported_by(declaration)),
+            _frozen([binding for declaration in piece.exports for binding in self._exported_by(declaration)]),
             piece.runs_another_module,
             tuple(deletes),
-            frozenset(holders),
-            frozenset(bases),
-            frozenset(held),
+            _frozen(holders),
+            _frozen(held),
             held_always,
             tuple(
                 (index, node) for index, node in enumerate(piece.identifiers)
@@ -6422,7 +6569,6 @@ class SemanticModel:
         if part.deletes:
             self._kept.deleting.add(unit)
         self._kept.holder_targets.record(unit, part.holders)
-        self._kept.member_bases.record(unit, part.bases)
         self._kept.hand_over_held.record(unit, part.held)
         if part.held_always:
             self._kept.held_always.add(unit)
@@ -6438,7 +6584,6 @@ class SemanticModel:
         self._kept.reentering.discard(unit)
         self._kept.deleting.discard(unit)
         self._kept.holder_targets.forget(unit)
-        self._kept.member_bases.forget(unit)
         self._kept.hand_over_held.forget(unit)
         self._kept.held_always.discard(unit)
         self._kept.arguments_units.discard(unit)
@@ -6614,27 +6759,28 @@ class SemanticModel:
         dropped gave is forgotten.
         """
         due: set[Node] = set()
-        for unit in gone:
-            self._forget_lookups(unit)
+        for unit, piece in gone.items():
+            self._forget_lookups(unit, piece)
         moved = self._units_below(update.units, changes.moved, built)
         for unit, piece in built.items():
             self._look_up_unit(unit, piece)
             due.add(unit)
         pieces = self._pieces
         for unit in moved:
-            self._forget_lookups(unit)
+            self._forget_lookups(unit, pieces[unit])
             self._look_up_unit(unit, pieces[unit])
             due.add(unit)
         found = self._found
         for name in changes.names:
-            for unit, nodes in self._leaving.get(name, {}).items():
+            for unit in self._leaving.get(name):
                 if unit not in built and unit not in moved:
                     due.add(unit)
-                    for node in nodes:
-                        found[node] = self._declared_lookup(node)[0]
+                    for node in pieces[unit].identifiers:
+                        if isinstance(node, JsIdentifier) and node.name == name and node in found:
+                            found[node] = self._declared_lookup(node)[0]
         users = self._kept.identifier_refs.users
         for binding in absent:
-            due.update(unit for unit in users.get(binding, ()) if unit in pieces)
+            due.update(unit for unit in users.get(binding) if unit in pieces)
         self._update = _UpdateState(
             list(gone),
             list(gone.values()),
@@ -6723,19 +6869,31 @@ class SemanticModel:
         for unit in storing:
             yield from pieces[unit].misdirected
 
-    def _copies_in_order(self, built: Mapping[Node, Piece], gone: Mapping[Node, Piece]) -> list[AnnexBCopy]:
+    def _copies_in_order(
+        self,
+        update: UnitUpdate,
+        built: Mapping[Node, Piece],
+        gone: Mapping[Node, Piece],
+    ) -> tuple[AnnexBCopy, ...]:
         """
         The copies Annex B makes in the units of the program, in the order a walk of the program
         makes them: a copy of a unit at the place of its unit among the others, where a nested unit
-        stands as a `Region` of the copies of the unit around it (`_Placement`). The units making
-        copies are kept across updates: those of a piece built again or dropped (*gone*) are
-        forgotten and those of a piece built (*built*) noted.
+        stands as a `Region` of the copies of the unit around it (`_Placement`). The copies and the
+        units making them are kept across updates and put in order again only where a piece making
+        copies was built or built again or dropped (*built*, *gone*), or a unit listed again the
+        units nested in it in another order (*update*).
         """
         copying = self._kept.copying
+        merge = not copying.isdisjoint(gone)
         copying.difference_update(gone)
-        copying.update(
-            unit for unit, piece in built.items() if any(isinstance(item, AnnexBCopy) for item in piece.copies)
-        )
+        for unit, piece in built.items():
+            if any(isinstance(item, AnnexBCopy) for item in piece.copies):
+                copying.add(unit)
+                merge = True
+        if not merge and copying:
+            merge = any(_listed_in_another_order(before, update.units.nested_in(unit)) for unit, before in update.relisted.items())
+        if not merge:
+            return self._kept.copies
         placement = _Placement(self, lambda piece: piece.copies)
         pieces = self._pieces
         placed = [
@@ -6745,7 +6903,21 @@ class SemanticModel:
             if isinstance(copy, AnnexBCopy)
         ]
         placed.sort(key=_BY_PLACE)
-        return [copy for _, copy in placed]
+        copies = self._kept.copies = tuple(copy for _, copy in placed)
+        return copies
+
+    def _copies_at_the_top(self) -> list[AnnexBCopy]:
+        """
+        The copies Annex B makes into the bindings of the script, which the statements at the top
+        make, in the order of the statements.
+        """
+        index = self._top_index
+        script = self.root_scope
+        statements = sorted((unit for unit in self._kept.copying if id(unit) in index), key=lambda unit: index[id(unit)])
+        return [
+            copy for statement in statements for copy in self._pieces[statement].copies
+            if isinstance(copy, AnnexBCopy) and copy.var.scope is script
+        ]
 
     def _look_up_unit(self, unit: Node, piece: Piece) -> None:
         """
@@ -6754,36 +6926,30 @@ class SemanticModel:
         """
         found = self._found
         opened = {id(scope) for scope in piece.scopes}
-        references: list[JsIdentifier] = []
         for node in piece.identifiers:
             if not isinstance(node, JsIdentifier) or node in found or not self.is_reference(node):
                 continue
             reached, end = self._declared_lookup(node)
             found[node] = reached
-            references.append(node)
             if (
                 end is None
                 or id(end) not in opened
                 or reached is _Unresolved.DYNAMIC
                 or isinstance(reached, Binding) and reached.may_be_absent
             ):
-                self._leaving.setdefault(node.name, {}).setdefault(unit, []).append(node)
-        self._references_of[unit] = tuple(references)
+                self._leaving.add(node.name, unit)
 
-    def _forget_lookups(self, unit: Node) -> None:
+    def _forget_lookups(self, unit: Node, piece: Piece) -> None:
         """
-        Forget what the lookups of the references of *unit* found.
+        Forget what the lookups of the references of *unit*, whose piece is *piece*, found.
         """
-        references = self._references_of.pop(unit, ())
         found = self._found
-        for node in references:
-            found.pop(node, None)
-        for name in {node.name for node in references}:
-            filed = self._leaving.get(name)
-            if filed is not None:
-                filed.pop(unit, None)
-                if not filed:
-                    del self._leaving[name]
+        names: set[str] = set()
+        for node in piece.identifiers:
+            if isinstance(node, JsIdentifier) and found.pop(node, None) is not None:
+                names.add(node.name)
+        for name in names:
+            self._leaving.discard(name, unit)
 
     def _uses_in(self, piece: Piece) -> _UnitUses:
         """
@@ -6795,13 +6961,13 @@ class SemanticModel:
         binding of its name records that store as a plain store in its place would. Each use is
         placed by the index of its identifier among the identifiers of the piece.
         """
-        of: dict[Binding, list[tuple[int, _UseList, ReferenceNode]]] = {}
+        of: dict[Binding, list[int | _UseList | ReferenceNode]] = {}
         captured: set[Binding] = set()
         seen: set[int] = set()
 
         def use(binding: Binding | None, index: int, kind: _UseList, node: ReferenceNode) -> None:
             if binding is not None:
-                of.setdefault(binding, []).append((index, kind, node))
+                of.setdefault(binding, []).extend((index, kind, node))
 
         for index, node in enumerate(piece.identifiers):
             if not isinstance(node, JsIdentifier) or id(node) in seen:
@@ -6832,7 +6998,7 @@ class SemanticModel:
                 captured.add(binding)
             if binding.may_be_absent:
                 use(self._reached_outside(node, binding), index, _UseList.DYNAMIC_REFS, node)
-        return _UnitUses({binding: tuple(uses) for binding, uses in of.items()}, frozenset(captured))
+        return {binding: (binding in captured, *uses) for binding, uses in of.items()}
 
     def _record_uses(self) -> None:
         """
@@ -6891,7 +7057,7 @@ class SemanticModel:
             name = self._global_an_alias_write_creates(member)
             if name is not None and name not in created:
                 created[name] = index
-        return created, frozenset(spellings)
+        return created, _frozen(spellings)
 
     def _create_implicit_globals(self):
         """
@@ -7224,14 +7390,13 @@ class SemanticModel:
         group = self._kept.member_refs
         named = self._kept.member_names
         pieces = self._pieces
+        users = self._kept.identifier_refs.users
         for unit in self._update.gone:
             group.forget(unit)
             named.forget(unit)
-        due = {
-            *self._update.due,
-            *self._kept.member_bases.naming(self._update.holders_flipped),
-            *named.naming(self._update.root_names),
-        }
+        due = {*self._update.due, *named.naming(self._update.root_names)}
+        for binding in self._update.holders_flipped:
+            due.update(users.get(binding))
         for unit in due:
             uses, names = self._member_uses_in(pieces[unit])
             group.record(unit, uses)
@@ -7257,7 +7422,7 @@ class SemanticModel:
         keep a declaration a reader never reaches.
         """
         root = self.root_scope.bindings
-        of: dict[Binding, list[tuple[int, _UseList, ReferenceNode]]] = {}
+        of: dict[Binding, list[int | _UseList | ReferenceNode]] = {}
         captured: set[Binding] = set()
         names: set[str] = set()
         for index, member in enumerate(piece.members):
@@ -7273,12 +7438,12 @@ class SemanticModel:
             role = reference_role(member)
             uses = of.setdefault(binding, [])
             if role is not Role.WRITE:
-                uses.append((index, _UseList.READS, member))
+                uses.extend((index, _UseList.READS, member))
             if role is not Role.READ:
-                uses.append((index, _UseList.WRITES, member))
+                uses.extend((index, _UseList.WRITES, member))
             if binding.captured_from(self._node_scope.get(member)):
                 captured.add(binding)
-        return _UnitUses({binding: tuple(uses) for binding, uses in of.items()}, frozenset(captured)), frozenset(names)
+        return {binding: (binding in captured, *uses) for binding, uses in of.items()}, _frozen(names)
 
     def _record_arguments_alias_references(self):
         """
@@ -7369,7 +7534,7 @@ class SemanticModel:
                 continue
             if (now := self._arguments_of(receiver)) != aliased:
                 self._note_receiver(receiver, now)
-                redo.update(users.units[receiver])
+                redo.update(users.units.get(receiver))
         for unit in redo:
             left.update(users.of.get(unit, ()))
             receiver = self._receiver_of_code(unit) if unit in self._kept.arguments_units else None
@@ -7474,7 +7639,7 @@ class SemanticModel:
         *params* through the object *own* whose elements alias them, by position
         (`_record_arguments_alias_references`).
         """
-        of: dict[Binding, list[tuple[int, _UseList, ReferenceNode]]] = {}
+        of: dict[Binding, list[int | _UseList | ReferenceNode]] = {}
         captured: set[Binding] = set()
 
         def record(binding: Binding | None, index: int, node: ReferenceNode, role: Role) -> None:
@@ -7482,9 +7647,9 @@ class SemanticModel:
                 return
             uses = of.setdefault(binding, [])
             if role is not Role.WRITE:
-                uses.append((index, _UseList.READS, node))
+                uses.extend((index, _UseList.READS, node))
             if role is not Role.READ:
-                uses.append((index, _UseList.INDEFINITE_WRITES, node))
+                uses.extend((index, _UseList.INDEFINITE_WRITES, node))
             if binding.captured_from(self._node_scope.get(node)):
                 captured.add(binding)
 
@@ -7514,9 +7679,9 @@ class SemanticModel:
                 record(binding, index, node, Role.READ)
                 if may_write:
                     record(binding, index, site, Role.WRITE)
-        return _UnitUses({binding: tuple(uses) for binding, uses in of.items()}, frozenset(captured))
+        return {binding: (binding in captured, *uses) for binding, uses in of.items()}
 
-    def _record_global_object_alias_references(self):
+    def _record_global_object_alias_references(self, sites: Iterable[Node]):
         """
         Record, against every binding a classic script's global object carries, the references a
         call may make through the object once it is handed one, but only for a hand-over the callee
@@ -7572,7 +7737,7 @@ class SemanticModel:
         listings: list[tuple[JsIdentifier | JsThisExpression, JsIdentifier, str]] = []
         seen: list[JsIdentifier | JsThisExpression] = []
         spelled: list[tuple[Binding, JsIdentifier | JsThisExpression]] = []
-        for node in self._gated_hand_overs():
+        for node in sites:
             judgment = self._hand_over_at(node)
             if judgment.observed is not None:
                 observed.append(judgment.observed)
