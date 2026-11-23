@@ -50,7 +50,7 @@ from typing import (
 )
 
 from refinery.lib.scripts import Node, Statement
-from refinery.lib.scripts.analysis.units import UnitTree, covering_unit
+from refinery.lib.scripts.analysis.units import UnitTree, UnitUpdate, covering_unit
 from refinery.lib.scripts.js.analysis.changes import ModelChange
 from refinery.lib.scripts.js.analysis.environment import (
     COMMONJS_WRAPPER_PARAMETERS,
@@ -2017,10 +2017,9 @@ class _Placement:
     place of the unit followed by its index there, which orders it where it stands in the code.
     """
 
-    def __init__(self, model: SemanticModel, part: Callable[[Piece], Sequence[Node | Region]]):
+    def __init__(self, model: SemanticModel, part: Callable[[Piece], Sequence[Node | Region | AnnexBCopy]]):
         self._model = model
         self._part = part
-        self._top: dict[int, int] | None = None
         self._order: dict[Node, tuple[int, ...]] = {}
         self._regions: dict[Node, dict[int, int]] = {}
 
@@ -2029,18 +2028,16 @@ class _Placement:
         if known is not None:
             return known
         if stands_at_the_top(unit):
-            top = self._top
-            if top is None:
-                top = self._top = {id(statement): index for index, statement in enumerate(self._model.root.body)}
-            known = (top[id(unit)],)
+            known = (self._model._top_index[id(unit)],)
         else:
+            from refinery.lib.scripts.js.analysis.pieces import Region
             holder = covering_unit(MODEL_UNITS, unit)
             places = self._regions.get(holder)
             if places is None:
                 places = self._regions[holder] = {
                     id(item.unit): index
                     for index, item in enumerate(self._part(self._model._pieces[holder]))
-                    if not isinstance(item, Node)
+                    if isinstance(item, Region)
                 }
             known = (*self(holder), places[id(unit)])
         self._order[unit] = known
@@ -2496,9 +2493,10 @@ class _KeptParts:
     writes through a spelling of the global object make, with the spellings those go through; the
     part of every unit (`_UnitLayers`) and what is filed or counted from them; what each name given
     what may be the global object holds, and the names holding it; the `arguments` object the
-    code of each function and of the script reads; and the references judged again as a whole at
+    code of each function and of the script reads; the references judged again as a whole at
     every update, through the global object handed on (*handed*) and of the copies Annex B makes
-    (*copied*, `_JudgedReferences`).
+    (*copied*, `_JudgedReferences`); and the units whose pieces hold declarators storing into
+    another binding (*storing*) or copies Annex B makes (*copying*).
     """
     identifier_refs: _ReferenceGroup = field(default_factory=_ReferenceGroup)
     member_refs: _ReferenceGroup = field(default_factory=_ReferenceGroup)
@@ -2523,6 +2521,8 @@ class _KeptParts:
     member_names: _Index[str] = field(default_factory=_Index)
     hand_over_held: _Index[Binding] = field(default_factory=_Index)
     held_always: set[Node] = field(default_factory=set)
+    storing: set[Node] = field(default_factory=set)
+    copying: set[Node] = field(default_factory=set)
     arguments_units: set[Node] = field(default_factory=set)
     arguments_users: _Index[Node] = field(default_factory=_Index)
     receivers: dict[Node, tuple[Binding | None, tuple[Binding | None, ...] | None]] = field(default_factory=dict)
@@ -3482,8 +3482,9 @@ class SemanticModel:
     assumed_keys: KeyAssumptions
     change: ModelChange
     root_scope: Scope
-    _pieces: Mapping[Node, Piece]
+    _pieces: dict[Node, Piece]
     _units: UnitTree
+    _top_index: dict[int, int]
     _layers: ProgramLayers
     _answers: StoredAnswers
     _node_scope: dict[Node, Scope]
@@ -3494,7 +3495,6 @@ class SemanticModel:
     _leaving: dict[str, dict[Node, list[JsIdentifier]]]
     _kept: _KeptParts
     _update: _UpdateState
-    _top_order: tuple[Node, ...]
     _growth: Growth
     _recording_def_use: bool
     _built: bool
@@ -3504,7 +3504,8 @@ class SemanticModel:
         self.options = options
         self.assumed_keys = KeyAssumptions()
         self.change = ModelChange()
-        self._pieces = MappingProxyType({})
+        self._pieces = {}
+        self._top_index = {}
         self._layers = ProgramLayers()
         self._answers = StoredAnswers()
         self._node_scope = {}
@@ -3515,7 +3516,6 @@ class SemanticModel:
         self._leaving = {}
         self._kept = _KeptParts()
         self._update = _UpdateState()
-        self._top_order = ()
         self._recording_def_use = False
         self._built = False
 
@@ -3529,12 +3529,11 @@ class SemanticModel:
     @property
     def pieces(self) -> Mapping[Node, Piece]:
         """
-        The piece of every unit of the program (`refinery.lib.scripts.js.analysis.units.MODEL_UNITS`),
-        in the order the units stand: what the model read off the code of each, which covers every
-        node of the program but the script itself once, and opens every scope but the scope of the
-        script once.
+        The piece of every unit of the program (`refinery.lib.scripts.js.analysis.units.MODEL_UNITS`):
+        what the model read off the code of each, which covers every node of the program but the
+        script itself once, and opens every scope but the scope of the script once.
         """
-        return self._pieces
+        return MappingProxyType(self._pieces)
 
     @property
     def trust_eval(self) -> bool:
@@ -6573,17 +6572,21 @@ class SemanticModel:
 
     def _look_up_references(
         self,
-        old: Mapping[Node, Piece],
+        update: UnitUpdate,
+        built: Mapping[Node, Piece],
+        gone: Mapping[Node, Piece],
         changes: ScopeChanges,
         absent: frozenset[Binding],
     ) -> None:
         """
         Find what the lookup of each reference of the program reaches among the declared bindings
         (`_declared_lookup`), keeping what was found for the references of a piece kept from the
-        model before. The references of a piece built again or new are looked up. Of a kept piece,
-        only the lookups that leave the scopes it opens are looked up again: those of a name some
-        scope declares now and did not before, or the other way round, and all of them where a scope
-        its code stands below got another parent or became dynamic or no longer is (`changes`).
+        model before. The references of a piece built again or new (*built*) are looked up, and
+        those of a piece built again or dropped (*gone*, with the units *update* dropped) are
+        forgotten. Of a kept piece, only the lookups that leave the scopes it opens are looked up
+        again: those of a name some scope declares now and did not before, or the other way round,
+        and all of them where a scope its code stands below got another parent or became dynamic or
+        no longer is (`changes`).
 
         What a unit gives the references and the facts of the whole program (`_build_def_use`) is
         due again where the unit was built again or new, where one of its references was looked up
@@ -6591,40 +6594,42 @@ class SemanticModel:
         before, or the other way round (*absent*); what a unit whose piece was built again or
         dropped gave is forgotten.
         """
-        pieces = self._pieces
         due: set[Node] = set()
-        gone: list[Node] = []
-        for unit, piece in old.items():
-            if pieces.get(unit) is not piece:
-                self._forget_lookups(unit)
-                gone.append(unit)
-        moved = self._units_below(changes.moved, old)
-        built: list[Node] = []
-        for unit, piece in pieces.items():
-            fresh = old.get(unit) is not piece
-            if fresh:
-                built.append(unit)
-            if fresh or unit in moved:
-                self._forget_lookups(unit)
-                self._look_up_unit(unit, piece)
-                due.add(unit)
+        for unit in gone:
+            self._forget_lookups(unit)
+        moved = self._units_below(update.units, changes.moved, built)
+        for unit, piece in built.items():
+            self._look_up_unit(unit, piece)
+            due.add(unit)
+        pieces = self._pieces
+        for unit in moved:
+            self._forget_lookups(unit)
+            self._look_up_unit(unit, pieces[unit])
+            due.add(unit)
         found = self._found
         for name in changes.names:
             for unit, nodes in self._leaving.get(name, {}).items():
-                if old.get(unit) is pieces[unit] and unit not in moved:
+                if unit not in built and unit not in moved:
                     due.add(unit)
                     for node in nodes:
                         found[node] = self._declared_lookup(node)[0]
         users = self._kept.identifier_refs.users
         for binding in absent:
             due.update(unit for unit in users.get(binding, ()) if unit in pieces)
-        self._update = _UpdateState(gone, [old[unit] for unit in gone], built, self._reordered(old), due)
+        self._update = _UpdateState(
+            list(gone),
+            list(gone.values()),
+            list(built),
+            self._reordered(update, built, gone),
+            due,
+        )
 
-    def _reordered(self, old: Mapping[Node, Piece]) -> list[Node]:
+    def _reordered(self, update: UnitUpdate, built: Mapping[Node, Piece], gone: Mapping[Node, Piece]) -> list[Node]:
         """
         The kept units that stand in another order among each other than they did, with the units
         nested in them, whose references are merged again in the order the code now has: the
-        statements at the top, and the units nested in a piece built again.
+        statements at the top where the script listed them again (*update*), and the units nested
+        in a piece built again.
         """
         pieces = self._pieces
         moved: list[Node] = []
@@ -6636,11 +6641,11 @@ class SemanticModel:
             if any(a is not b for a, b in zip(first, second)):
                 moved.extend(second)
 
-        compare(self._top_order, self.root.body)
-        self._top_order = tuple(self.root.body)
-        for unit, piece in pieces.items():
-            before = old.get(unit)
-            if before is None or before is piece:
+        root = self.root
+        if (statements := update.relisted.get(root)) is not None:
+            compare(statements, update.units.nested_in(root))
+        for unit, piece in built.items():
+            if (before := gone.get(unit)) is None:
                 continue
             compare(
                 [item.unit for item in before.identifiers if not isinstance(item, Node)],
@@ -6654,23 +6659,74 @@ class SemanticModel:
                 moved.extend(item.unit for item in piece.identifiers if not isinstance(item, Node))
         return reordered
 
-    def _units_below(self, scopes: frozenset[Scope], old: Mapping[Node, Piece]) -> set[Node]:
+    def _units_below(self, units: UnitTree, scopes: frozenset[Scope], built: Mapping[Node, Piece]) -> set[Node]:
         """
-        The units of kept pieces whose code stands at or below one of *scopes*.
+        The units of kept pieces whose code stands at or below one of *scopes*, each of which a
+        piece built again (*built*) opened: the units nested in the unit of that piece, looked
+        through the unit tree *units*, that stand below the scope.
         """
         if not scopes:
             return set()
+        pieces = self._pieces
         below: set[Node] = set()
-        for unit, piece in self._pieces.items():
-            if old.get(unit) is not piece:
+        for unit, piece in built.items():
+            if scopes.isdisjoint(piece.scopes):
                 continue
-            cursor: Scope | None = piece.standing
-            while cursor is not None:
-                if cursor in scopes:
-                    below.add(unit)
-                    break
-                cursor = cursor.parent
+            pending = list(units.nested_in(unit))
+            while pending:
+                inner = pending.pop()
+                pending.extend(units.nested_in(inner))
+                if inner in built:
+                    continue
+                cursor: Scope | None = pieces[inner].standing
+                while cursor is not None:
+                    if cursor in scopes:
+                        below.add(inner)
+                        break
+                    cursor = cursor.parent
         return below
+
+    def _misdirected_stores(
+        self,
+        built: Mapping[Node, Piece],
+        gone: Mapping[Node, Piece],
+    ) -> Iterator[tuple[Binding, JsIdentifier]]:
+        """
+        Every declarator of the program whose store lands in another binding than the `var` it
+        declares, with that `var` (`Piece.misdirected`), from the units whose pieces hold one, which
+        are kept across updates: those of a piece built again or dropped (*gone*) are forgotten and
+        those of a piece built (*built*) noted.
+        """
+        storing = self._kept.storing
+        storing.difference_update(gone)
+        storing.update(unit for unit, piece in built.items() if piece.misdirected)
+        pieces = self._pieces
+        for unit in storing:
+            yield from pieces[unit].misdirected
+
+    def _copies_in_order(self, built: Mapping[Node, Piece], gone: Mapping[Node, Piece]) -> list[AnnexBCopy]:
+        """
+        The copies Annex B makes in the units of the program, in the order a walk of the program
+        makes them: a copy of a unit at the place of its unit among the others, where a nested unit
+        stands as a `Region` of the copies of the unit around it (`_Placement`). The units making
+        copies are kept across updates: those of a piece built again or dropped (*gone*) are
+        forgotten and those of a piece built (*built*) noted.
+        """
+        copying = self._kept.copying
+        copying.difference_update(gone)
+        copying.update(
+            unit for unit, piece in built.items() if any(isinstance(item, AnnexBCopy) for item in piece.copies)
+        )
+        placement = _Placement(self, lambda piece: piece.copies)
+        pieces = self._pieces
+        placed = [
+            ((*placement(unit), index), copy)
+            for unit in copying
+            for index, copy in enumerate(pieces[unit].copies)
+            if isinstance(copy, AnnexBCopy)
+        ]
+        placed.sort(key=_BY_PLACE)
+        return [copy for _, copy in placed]
 
     def _look_up_unit(self, unit: Node, piece: Piece) -> None:
         """

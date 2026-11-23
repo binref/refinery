@@ -11,7 +11,7 @@ around the function.
 
 `UnitTree` lists the units of a tree with their nesting. `reached_units` finds the units an edit
 since an epoch reached, through the marks edits leave (`refinery.lib.scripts.edited_since`), and
-lists the units of the tree as it now stands.
+makes the tree list the units of the tree as it now stands.
 """
 from __future__ import annotations
 
@@ -90,8 +90,10 @@ class UnitTree:
     """
     The units of one tree under a `UnitRule`, with their nesting: for the program and for every
     unit, the units nested in it, which are the unit roots below it that no other unit root between
-    them holds. `units` lists the program and every unit in source order, each before the units
-    nested in it. The tree holds every node it lists, so no other node takes the identity of one.
+    them holds, and the unit each is nested in. `units` lists the program and every unit in source
+    order, each before the units nested in it. The tree holds every node it lists, so no other node
+    takes the identity of one. `reached_units` makes the tree that of the tree as it stands after
+    edits, in place.
     """
 
     def __init__(
@@ -99,13 +101,15 @@ class UnitTree:
         rule: UnitRule,
         root: Node,
         nested: dict[int, tuple[Node, ...]],
-        units: tuple[Node, ...],
+        holders: dict[int, Node],
     ):
         self.rule = rule
         self.root = root
-        self.units = units
         self._nested = nested
-        self._known = {id(unit): unit for unit in units}
+        self._holders = holders
+        self._known = {id(root): root}
+        for inner in nested.values():
+            self._known.update((id(unit), unit) for unit in inner)
 
     @classmethod
     def of(cls, root: Node, rule: UnitRule) -> UnitTree:
@@ -113,14 +117,29 @@ class UnitTree:
         The units of the tree at *root* under *rule*.
         """
         nested: dict[int, tuple[Node, ...]] = {}
-        units: list[Node] = []
+        holders: dict[int, Node] = {}
         stack = [root]
         while stack:
             unit = stack.pop()
-            units.append(unit)
             inner = nested[id(unit)] = _nested_units(rule, unit)
+            for node in inner:
+                holders[id(node)] = unit
             stack.extend(reversed(inner))
-        return cls(rule, root, nested, tuple(units))
+        return cls(rule, root, nested, holders)
+
+    @property
+    def units(self) -> tuple[Node, ...]:
+        """
+        The program and every unit, in source order, each before the units nested in it: a walk
+        of the whole tree of units.
+        """
+        found: list[Node] = []
+        stack = [self.root]
+        while stack:
+            unit = stack.pop()
+            found.append(unit)
+            stack.extend(reversed(self._nested[id(unit)]))
+        return tuple(found)
 
     def knows(self, node: Node) -> bool:
         """
@@ -134,16 +153,24 @@ class UnitTree:
         """
         return self._nested[id(unit)]
 
+    def holding(self, unit: Node) -> Node | None:
+        """
+        The unit *unit*, one this tree lists, is nested in, or `None` for the program.
+        """
+        return self._holders.get(id(unit))
+
     def same_as(self, other: UnitTree) -> bool:
         """
         Whether *other* lists the same units under the same rule, in the same order and with the
         same units nested in each.
         """
-        if self.rule is not other.rule or len(self.units) != len(other.units):
+        listed = self.units
+        listing = other.units
+        if self.rule is not other.rule or len(listed) != len(listing):
             return False
-        if any(a is not b for a, b in zip(self.units, other.units)):
+        if any(a is not b for a, b in zip(listed, listing)):
             return False
-        for unit in self.units:
+        for unit in listed:
             mine = self.nested_in(unit)
             theirs = other.nested_in(unit)
             if len(mine) != len(theirs) or any(a is not b for a, b in zip(mine, theirs)):
@@ -153,21 +180,25 @@ class UnitTree:
 
 class UnitUpdate(NamedTuple):
     """
-    The units of a tree after its edits since an epoch, against the `UnitTree` of the tree at that
-    epoch. *units* lists them as the tree now stands; *reached* holds the units of the earlier tree
-    that an edit reached, *new* the units the earlier tree does not list, and *dropped* the units it
-    lists that *units* does not. Each comes in the order of the tree listing it.
+    What edits since an epoch changed in the units of a tree (`reached_units`). *units* is the
+    `UnitTree` of the tree at that epoch, which now lists the units of the tree as it stands;
+    *reached* holds the units the earlier tree listed that an edit reached, *new* the units it did
+    not list, and *dropped* the units it listed that the tree no longer holds; *relisted* holds,
+    for every unit that listed its nested units again, the units it listed before. Each comes in
+    the order the search meets them, which is that of the tree but where code moved in from
+    elsewhere is searched in turn.
     """
     units: UnitTree
     reached: tuple[Node, ...]
     new: tuple[Node, ...]
     dropped: tuple[Node, ...]
+    relisted: dict[Node, tuple[Node, ...]]
 
 
 def reached_units(units: UnitTree, since: int) -> UnitUpdate:
     """
-    The units of the tree of *units* as it now stands, where *units* lists them as the tree stood at
-    the epoch *since*, and the units an edit since then reached.
+    Make *units*, which lists the units of a tree as it stood at the epoch *since*, list them as the
+    tree now stands, and answer what changed (`UnitUpdate`).
 
     An edit is found through its mark (`refinery.lib.scripts.edited_since`) at the node whose field
     it wrote, its site. It reaches the unit covering the site (`covering_unit`), and where the site
@@ -177,14 +208,18 @@ def reached_units(units: UnitTree, since: int) -> UnitUpdate:
     A unit that stood elsewhere is nested where such a listing meets it. Building a node is no edit,
     so a node built around edited code carries no mark of the edit, and the search from the root
     does not reach the edit through it; a unit *units* lists that a new listing meets and that is
-    marked as edited below since the epoch is searched in turn. The units no listing reaches are
-    dropped. A climb from a site ends where a climb from another site passed, so many edits in one
-    unit cost the paths to them once.
+    marked as edited below since the epoch is searched in turn. A unit that a listing no longer
+    holds and none holds now is dropped, with the units nested in it that no listing holds
+    elsewhere. A climb from a site ends where a climb from another site passed, so many edits in
+    one unit cost the paths to them once, and only the units that list again are listed.
     """
     rule = units.rule
-    root = units.root
-    reached: set[int] = set()
-    relisted: set[int] = set()
+    known = units._known
+    nested = units._nested
+    holders = units._holders
+    reached: dict[int, Node] = {}
+    relisting: set[int] = set()
+    pending: list[Node] = []
     sites: set[int] = set()
     covering: dict[int, Node] = {}
     above: dict[int, Node] = {}
@@ -192,37 +227,62 @@ def reached_units(units: UnitTree, since: int) -> UnitUpdate:
     def holds_a_unit(holder: Node, part: Node) -> bool:
         return rule.is_unit(holder)
 
+    def relist(unit: Node) -> None:
+        if id(unit) not in relisting:
+            relisting.add(id(unit))
+            pending.append(unit)
+
     def note(start: Node) -> None:
         for site in edited_since(start, since):
             if id(site) in sites:
                 continue
             sites.add(id(site))
-            reached.add(id(_climb(site, rule.covers, covering)))
+            unit = _climb(site, rule.covers, covering)
+            reached.setdefault(id(unit), unit)
             if rule.is_unit(site):
-                reached.add(id(site))
-                relisted.add(id(site))
-            relisted.add(id(_climb(site, holds_a_unit, above)))
+                reached.setdefault(id(site), site)
+                relist(site)
+            relist(_climb(site, holds_a_unit, above))
 
-    note(root)
-    nested: dict[int, tuple[Node, ...]] = {}
-    order: list[Node] = []
-    stack: list[Node] = [root]
-    while stack:
-        unit = stack.pop()
-        order.append(unit)
-        if id(unit) in relisted or not units.knows(unit):
-            inner = _nested_units(rule, unit)
+    note(units.root)
+    new: list[Node] = []
+    made: set[int] = set()
+    relisted: dict[Node, tuple[Node, ...]] = {}
+    cut: list[tuple[Node, Node]] = []
+    while pending:
+        unit = pending.pop(0)
+        if known.get(id(unit)) is not unit or id(unit) in made:
+            continue
+        before = relisted[unit] = nested[id(unit)]
+        stack: list[Node] = [unit]
+        while stack:
+            lister = stack.pop()
+            inner = nested[id(lister)] = _nested_units(rule, lister)
             for node in inner:
-                if units.knows(node) and tree_version(node) > since:
+                if known.get(id(node)) is not node:
+                    known[id(node)] = node
+                    made.add(id(node))
+                    new.append(node)
+                    stack.append(node)
+                elif id(node) not in made and tree_version(node) > since:
                     note(node)
-        else:
-            inner = units.nested_in(unit)
-        nested[id(unit)] = inner
-        stack.extend(reversed(inner))
-    tree = UnitTree(rule, root, nested, tuple(order))
+                holders[id(node)] = lister
+        listed = {id(node) for node in nested[id(unit)]}
+        cut.extend((node, unit) for node in before if id(node) not in listed)
+    dropped: list[Node] = []
+    while cut:
+        unit, holder = cut.pop()
+        if holders.get(id(unit)) is not holder:
+            continue
+        dropped.append(unit)
+        del known[id(unit)]
+        del holders[id(unit)]
+        relisted.pop(unit, None)
+        cut.extend((node, unit) for node in nested.pop(id(unit)))
     return UnitUpdate(
-        tree,
-        tuple(unit for unit in order if id(unit) in reached and units.knows(unit)),
-        tuple(unit for unit in order if not units.knows(unit)),
-        tuple(unit for unit in units.units if not tree.knows(unit)),
+        units,
+        tuple(unit for key, unit in reached.items() if key not in made and known.get(key) is unit),
+        tuple(unit for unit in new if known.get(id(unit)) is unit),
+        tuple(unit for unit in dropped if id(unit) not in made),
+        relisted,
     )

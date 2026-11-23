@@ -210,6 +210,17 @@ class TestAKeptModelFollowsAnEdit(TestBase):
         set_child_list(ast, 'body', [_statement('var module = {};'), ast.body[1]])
         self.assertFalse(_bound(cache.model, 'module').may_be_absent)
 
+    def test_block_functions_of_a_function_and_of_one_nested_in_it_keep_their_copies_after_an_edit_elsewhere(self):
+        source = '''
+            function f() { { function a() {} } function g() { { function b() {} } return b; } return a; }
+            function h() { return 1; }
+        '''
+        model = _updated(source, lambda ast: _prepend(_body(ast, 'h'), '1;'))
+        for name, home in (('a', 'f'), ('b', 'g')):
+            with self.subTest(name):
+                copy, = _declared_by_function(model, name).copies_made
+                self.assertIs(copy.var.scope.node, _function(model.root, home))
+
     def test_a_directive_added_to_a_function_stops_the_copy_of_a_block_function_in_it(self):
         model = _updated(
             'function f() { { function g() {} } return g; }',

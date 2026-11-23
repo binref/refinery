@@ -16,7 +16,7 @@ from types import MappingProxyType
 from typing import AbstractSet, Iterable, Iterator, Mapping, NamedTuple, Sequence, TypeGuard
 
 from refinery.lib.scripts import Node
-from refinery.lib.scripts.analysis.units import UnitTree
+from refinery.lib.scripts.analysis.units import UnitTree, UnitUpdate
 from refinery.lib.scripts.js.analysis.environment import COMMONJS_WRAPPER_PARAMETERS, FileKind
 from refinery.lib.scripts.js.analysis.evaluation import evaluated_later
 from refinery.lib.scripts.js.analysis.model import (
@@ -32,6 +32,7 @@ from refinery.lib.scripts.js.analysis.model import (
     annex_b_target,
     call_whose_argument_may_be,
     declaration_under_export,
+    hoists_its_functions,
     is_direct_eval_call,
     is_unread_source,
     lets_another_module_run,
@@ -39,6 +40,7 @@ from refinery.lib.scripts.js.analysis.model import (
     loop_head_assigns,
     pattern_binds_unread_names,
     pattern_identifiers,
+    statement_list_holding,
     walk_skipping_functions,
 )
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS, stands_at_the_top
@@ -86,7 +88,6 @@ __all__ = [
     'PieceWalk',
     'Region',
     'ScopeChanges',
-    'copies_in_order',
     'settle_children',
     'TopDeclaration',
     'TopDeclarations',
@@ -183,10 +184,11 @@ class Growth:
     The bindings of a scope are a read-only view of the map the build declares them in, so the
     build sees every binding as soon as it is declared.
 
-    A build of a model that had scopes before takes them over (*reusable*): a scope opened for a
-    node and of a kind one of them had is that scope, with every field set anew, and a binding
-    such a scope declares of a name it declared before is that binding, set anew. `keep` takes over
-    the scopes of a piece that is kept whole, whose bindings stay as they are.
+    A build of a model that had scopes before takes them over: a scope opened for a node and of a
+    kind the scope it had before was opened for (`scope`) is that scope, with every field set anew,
+    and a binding such a scope declares of a name it declared before is that binding, set anew. The
+    scopes of the pieces kept whole stay as they are, with their bindings, and the scopes of the
+    pieces built again or dropped that no piece took over are dropped (`drop`).
 
     A binding the build makes or declares again is held for publication with what the build
     declares of it (`declared`), and so is every binding `hold` is given, with the state it had
@@ -196,12 +198,13 @@ class Growth:
     `scopes_renamed`.
     """
 
-    def __init__(self, reusable: Iterable[Scope] = ()):
+    def __init__(self):
         self._bindings: dict[Binding, GrowingBinding] = {}
         self._before: dict[Binding, tuple | None] = {}
         self.held: list[Binding] = []
         self._declared: dict[Scope, dict[str, Binding]] = {}
-        self._reusable = {(id(scope.node), scope.kind): scope for scope in reusable}
+        self._taken: set[Scope] = set()
+        self._dropped_scopes: list[Scope] = []
         self._reusable_bindings: dict[Scope, dict[str, Binding]] = {}
         self._names_before: dict[Scope, frozenset[str]] = {}
         self._declared_before: dict[Scope, frozenset[str]] = {}
@@ -213,17 +216,19 @@ class Growth:
         self._dropped: frozenset[Binding] | None = None
         self.copies: list[AnnexBCopy] = []
 
-    def scope(self, kind: ScopeKind, node: Node, parent: Scope | None) -> Scope:
+    def scope(self, kind: ScopeKind, node: Node, parent: Scope | None, before: Scope | None) -> Scope:
         """
-        A scope of *kind* for *node* inside *parent*, the one it had where there was one.
+        A scope of *kind* for *node* inside *parent*: *before*, the scope the model had for them,
+        where there is one.
         """
         declared: dict[str, Binding] = {}
         bindings = MappingProxyType(declared)
-        scope = self._reusable.pop((id(node), kind), None)
-        if scope is None:
+        scope = before
+        if scope is None or scope in self._taken:
             scope = Scope(kind=kind, node=node, parent=parent, bindings=bindings)
             self._new_scopes.append(scope)
         else:
+            self._taken.add(scope)
             held = self._reusable_bindings[scope] = dict(scope.bindings)
             self._names_before[scope] = frozenset(held)
             self._declared_before[scope] = _declared_names(held)
@@ -232,11 +237,12 @@ class Growth:
         self._declared[scope] = declared
         return scope
 
-    def keep(self, scope: Scope) -> None:
+    def drop(self, scopes: Iterable[Scope]) -> None:
         """
-        Take over *scope* as it is, from a piece that is kept whole, with its bindings.
+        Drop those of *scopes*, the scopes of the pieces built again or dropped, that no piece of
+        the build took over.
         """
-        self._reusable.pop((id(scope.node), scope.kind), None)
+        self._dropped_scopes.extend(scope for scope in scopes if scope not in self._taken)
 
     def binding(self, scope: Scope, name: str, kind: BindingKind) -> Binding:
         """
@@ -295,7 +301,7 @@ class Growth:
                 moved.append(scope)
         for scope in self._new_scopes:
             names.update(self._declared[scope])
-        for scope in self._reusable.values():
+        for scope in self._dropped_scopes:
             names.update(_declared_names(scope.bindings))
         return ScopeChanges(frozenset(names), frozenset(moved))
 
@@ -321,10 +327,10 @@ class Growth:
     def settle(self) -> None:
         """
         Note that every piece is in place: the bindings of the scopes taken over that were not
-        declared again, and those of the scopes not opened again, are dropped from here on.
+        declared again, and those of the scopes dropped (`drop`), are dropped from here on.
         """
         dropped = [binding for held in self._reusable_bindings.values() for binding in held.values()]
-        dropped.extend(binding for scope in self._reusable.values() for binding in scope.bindings.values())
+        dropped.extend(binding for scope in self._dropped_scopes for binding in scope.bindings.values())
         self._dropped = frozenset(dropped)
 
     def bindings_dropped(self) -> frozenset[Binding]:
@@ -365,12 +371,15 @@ class TopDeclaration(NamedTuple):
     """
     One name a top-level statement declares at the top of the file. *declaration* is the function
     declaration of a lexical function name, and *target* where the copy Annex B makes of it lands.
+    A name is *copied* where it is the `var` Annex B gives a function declared in a block, whose
+    identifier names the binding of the block.
     """
     name: str
     kind: BindingKind
     identifier: JsIdentifier
     declaration: JsFunctionDeclaration | None = None
     target: AnnexBTarget | None = None
+    copied: bool = False
 
 
 @dataclass(frozen=True)
@@ -611,14 +620,17 @@ def _source_order(unit: Node) -> tuple[Node | Region, ...]:
     return tuple(found)
 
 
-def settle_children(pieces: Mapping[Node, Piece], script: Scope, statements: Iterable[Node]) -> None:
+def settle_children(
+    pieces: Mapping[Node, Piece],
+    settled: Iterable[tuple[Scope, Iterable[Scope | Region]]],
+) -> None:
     """
-    Give every scope of *pieces* its children: the scopes opened in it, in the order a walk of the
-    program opens them. The piece opening a scope lists them, and where a unit nested in it opens
-    its own, the piece of that unit lists those; the scope of the script, *script*, has the scopes
-    the top-level *statements* open.
+    Give each scope of *settled* its children from the entries listed with it, those its opener
+    lists for it (`Piece.entries`): the scopes opened in it, in the order a walk of the program
+    opens them, where a unit nested in the opener opens its own as the piece of that unit lists
+    them.
     """
-    def opened_in(scope: Scope, entries: Iterable[Scope | Region]) -> tuple[Scope, ...]:
+    for scope, entries in settled:
         found: list[Scope] = []
         stack: list[Iterator[Scope | Region]] = [iter(entries)]
         while stack:
@@ -629,31 +641,19 @@ def settle_children(pieces: Mapping[Node, Piece], script: Scope, statements: Ite
                 found.append(item)
             else:
                 stack.append(iter(pieces[item.unit].entries.get(scope, ())))
-        return tuple(found)
-
-    script.children = opened_in(script, [Region(statement) for statement in statements])
-    for piece in pieces.values():
-        for scope in piece.scopes:
-            scope.children = opened_in(scope, piece.entries.get(scope, ()))
+        scope.children = tuple(found)
 
 
-def copies_in_order(pieces: Mapping[Node, Piece], statements: Iterable[Node]) -> Iterator[AnnexBCopy]:
+def _depth(units: UnitTree, unit: Node) -> int:
     """
-    The copies Annex B makes in the units of *pieces*, in the order a walk of the program makes
-    them: the copies of each top-level statement among *statements*, a nested unit's own where
-    its `Region` stands.
+    How many units *unit*, one *units* lists, is nested in.
     """
-    stack: list[Iterator[AnnexBCopy | Region]] = [
-        iter(pieces[statement].copies) for statement in reversed(list(statements))
-    ]
-    while stack:
-        item = next(stack[-1], None)
-        if item is None:
-            stack.pop()
-        elif isinstance(item, Region):
-            stack.append(iter(pieces[item.unit].copies))
-        else:
-            yield item
+    depth = 0
+    holder = units.holding(unit)
+    while holder is not None:
+        depth += 1
+        holder = units.holding(holder)
+    return depth
 
 
 class _Enter(NamedTuple):
@@ -692,13 +692,16 @@ class PieceWalk:
         self,
         model: SemanticModel,
         growth: Growth,
-        old: Mapping[Node, Piece],
+        old: dict[Node, Piece],
         renew: AbstractSet[Node],
+        script: Scope | None,
     ):
         self.model = model
         self.growth = growth
         self._old = old
         self._renew = renew
+        self._script = script
+        self._scopes_before: dict[Node, dict[tuple[int, ScopeKind], Scope]] = {}
         self._lexical_names = LexicalNameCache()
         self._script_names = lexically_declared_names(model.root.body)
         self._piece: _OpenPiece | None = None
@@ -774,7 +777,7 @@ class PieceWalk:
         the copies into the file's own `arguments`, the imports and the lexical names.
         """
         root = self.model.root
-        scope = self.growth.scope(ScopeKind.SCRIPT, root, None)
+        scope = self.growth.scope(ScopeKind.SCRIPT, root, None, self._script)
         self.model._node_scope[root] = scope
         self._declare_host_parameters(scope)
         self._declare_hoisted(
@@ -791,24 +794,29 @@ class PieceWalk:
 
     def walk(
         self,
-        units: UnitTree,
+        update: UnitUpdate,
         script: Scope,
         tops: Mapping[Node, TopDeclarations],
-    ) -> dict[Node, Piece]:
+    ) -> tuple[dict[Node, Piece], dict[Node, Piece]]:
         """
-        The pieces of every unit of *units*, the units of the program, whose scope is *script*
-        and whose top-level statements declare *tops*, in the order of *units*. A top-level
-        statement whose piece is kept (`keeps_at_the_top`) keeps it; the piece of every other one
-        is built, and with it the piece of every unit nested in it that is not kept. A unit to be
-        built again that stands in code whose piece is kept is built alone, where it stands.
+        Build the pieces of the units of *update* that are to be built again, in a program whose
+        scope is *script* and whose top-level statements declare *tops*, and put them in place of
+        the pieces the model had, of which those of the units *update* dropped go. A top-level
+        statement whose piece is kept (`keeps_at_the_top`) keeps it; the piece of every other one is
+        built, and with it the piece of every unit nested in it that is not kept. A unit to be
+        built again that stands in code whose piece is kept is built alone, where it stands, a unit
+        before the units nested in it. Answers the pieces built, and the pieces the model had of
+        the units built again or dropped.
         """
         for statement in self.model.root.body:
             if not self.keeps_at_the_top(statement):
                 piece = _OpenPiece(statement, script, tops[statement])
                 self._run(self._visit(statement, script), piece)
         built = {id(piece.unit) for piece in self._pieces}
-        for unit in units.units[1:]:
-            if id(unit) in built or unit not in self._renew and unit in self._old:
+        units = update.units
+        root = self.model.root
+        for unit in sorted(self._renew, key=lambda unit: _depth(units, unit)):
+            if id(unit) in built or unit is root:
                 continue
             old = self._old.get(unit)
             if old is None:
@@ -816,36 +824,43 @@ class PieceWalk:
             start = len(self._pieces)
             self._run(self._visit_alone(unit, old.standing), None)
             built.update(id(piece.unit) for piece in self._pieces[start:])
-        finished = {piece.unit: piece for piece in self._pieces}
-        pieces: dict[Node, Piece] = {}
-        for unit in units.units[1:]:
-            if (opened := finished.get(unit)) is not None:
-                pieces[unit] = opened.finished(self._script_names)
-                continue
-            pieces[unit] = kept = self._old[unit]
-            for scope in kept.scopes:
-                self.growth.keep(scope)
-            for binding, declaration in kept.declarations:
-                self.model._binding_of[declaration] = binding
-        self._forget(pieces, tops)
+        finished = {piece.unit: piece.finished(self._script_names) for piece in self._pieces}
+        pieces = self._old
+        gone = {unit: pieces[unit] for unit in finished if unit in pieces}
+        for unit in update.dropped:
+            gone[unit] = pieces.pop(unit)
+        pieces.update(finished)
         growth = self.growth
-        for unit, piece in pieces.items():
-            if unit in finished:
-                for binding, declaration in piece.declarations:
-                    growth.of(binding).declarations.append(declaration)
-            for binding, store in piece.misdirected:
-                if (grown := growth.declared(binding)) is not None:
-                    grown.stored_elsewhere.add(store)
+        growth.drop(scope for piece in gone.values() for scope in piece.scopes)
+        self._forget(finished, gone, tops)
+        for piece in finished.values():
+            for binding, declaration in piece.declarations:
+                growth.of(binding).declarations.append(declaration)
+        for binding, store in self.model._misdirected_stores(finished, gone):
+            if (grown := growth.declared(binding)) is not None:
+                grown.stored_elsewhere.add(store)
         copies = growth.copies
         copies.extend(self._script_copies)
-        copies.extend(copies_in_order(pieces, self.model.root.body))
+        copies.extend(self.model._copies_in_order(finished, gone))
         for copy in copies:
             if (grown := growth.declared(copy.block)) is not None:
                 grown.copies_made.append(copy)
             if (grown := growth.declared(copy.var)) is not None:
                 grown.copies_received.append(copy)
         self._settle_conditional_copies()
-        return pieces
+        settled: dict[Scope, Iterable[Scope | Region]] = {script: [Region(statement) for statement in root.body]}
+        for unit, piece in finished.items():
+            settled.update((scope, piece.entries.get(scope, ())) for scope in piece.scopes)
+            standing = piece.standing
+            if standing in settled:
+                continue
+            opener = units.holding(unit)
+            while opener is not None and standing not in pieces[opener].scopes:
+                opener = units.holding(opener)
+            if opener is not None:
+                settled[standing] = pieces[opener].entries.get(standing, ())
+        settle_children(pieces, settled.items())
+        return finished, gone
 
     def _run(self, first: Iterator[_Request], piece: _OpenPiece | None) -> None:
         """
@@ -879,19 +894,23 @@ class PieceWalk:
                 stack.append((self._visit(child, scope), [pieces[-1]]))
         self._piece = None
 
-    def _forget(self, pieces: Mapping[Node, Piece], tops: Mapping[Node, TopDeclarations]) -> None:
+    def _forget(
+        self,
+        built: Mapping[Node, Piece],
+        gone: Mapping[Node, Piece],
+        tops: Mapping[Node, TopDeclarations],
+    ) -> None:
         """
-        Forget what the pieces that were built again or dropped filed in the maps of the model:
-        the nodes they gave a scope, the identifiers they declared and the stores they found
-        misdirected, except where a piece built now, or the scope of the script, filed them again.
+        Forget what the pieces that were built again or dropped (*gone*) filed in the maps of the
+        model: the nodes they gave a scope, the identifiers they declared and the stores they found
+        misdirected, except where a piece built now (*built*), or the scope of the script, filed
+        them again.
         """
         model = self.model
         nodes: set[int] = set()
         declarations: set[int] = set()
         stores: set[int] = set()
-        for unit, piece in pieces.items():
-            if self._old.get(unit) is piece:
-                continue
+        for piece in built.values():
             nodes.update(id(node) for node in piece.walk if isinstance(node, Node))
             declarations.update(id(declaration) for _, declaration in piece.declarations)
             stores.update(id(store) for _, store in piece.misdirected)
@@ -899,17 +918,15 @@ class PieceWalk:
             for item in (*top.hoisted, *top.imported, *top.lexical):
                 declarations.add(id(item.identifier))
             declarations.update(id(identifier) for identifier in top.into_arguments)
-        for unit, old in self._old.items():
-            if pieces.get(unit) is old:
-                continue
+        for old in gone.values():
             for node in old.walk:
                 if isinstance(node, Node) and id(node) not in nodes:
                     model._node_scope.pop(node, None)
-            gone = [declaration for _, declaration in old.declarations]
+            dropped = [declaration for _, declaration in old.declarations]
             if (top := old.top) is not None:
-                gone.extend(item.identifier for item in (*top.hoisted, *top.imported, *top.lexical))
-                gone.extend(top.into_arguments)
-            for declaration in gone:
+                dropped.extend(item.identifier for item in (*top.hoisted, *top.imported, *top.lexical))
+                dropped.extend(top.into_arguments)
+            for declaration in dropped:
                 if id(declaration) not in declarations:
                     model._binding_of.pop(declaration, None)
             for _, store in old.misdirected:
@@ -971,18 +988,39 @@ class PieceWalk:
         self.model._node_scope[node] = scope
 
     def _new_scope(self, kind: ScopeKind, node: Node, parent: Scope) -> Scope:
-        scope = self.growth.scope(kind, node, parent)
-        if (piece := self._piece) is not None:
+        """
+        A scope of *kind* for *node* inside *parent*, opened in the piece being built, which is the
+        one the piece the model had of its unit opened for them where it opened one.
+        """
+        before = None
+        if (piece := self._piece) is not None and (old := self._old.get(piece.unit)) is not None:
+            if (opened := self._scopes_before.get(piece.unit)) is None:
+                opened = self._scopes_before[piece.unit] = {(id(scope.node), scope.kind): scope for scope in old.scopes}
+            before = opened.get((id(node), kind))
+        scope = self.growth.scope(kind, node, parent, before)
+        if piece is not None:
             piece.scopes.append(scope)
             piece.entries.setdefault(parent, []).append(scope)
         return scope
 
     def _declare(
-        self, scope: Scope, name: str, kind: BindingKind, decl_id: JsIdentifier | None,
+        self,
+        scope: Scope,
+        name: str,
+        kind: BindingKind,
+        decl_id: JsIdentifier | None,
+        names: bool = True,
     ) -> Binding:
+        """
+        Declare in *scope* the binding of *name*, of *kind* where it has none yet, with *decl_id*
+        among its declarations, which *names* the binding unless it names a binding of a block
+        too: the identifier of a function declared in a block names its block binding, and the
+        `var` Annex B gives it lists the identifier and is not what it names.
+        """
         binding = self.growth.binding(scope, name, kind)
         if decl_id is not None:
-            self.model._binding_of[decl_id] = binding
+            if names:
+                self.model._binding_of[decl_id] = binding
             if (piece := self._piece) is not None:
                 piece.declarations.append((binding, decl_id))
             else:
@@ -996,8 +1034,9 @@ class PieceWalk:
         declarations whose Annex B copy writes the `arguments` *home* has of its own.
 
         A function declared inside a block and given a `var` outside it by Annex B is hoisted too,
-        and declared in its block as well (`_lexical`). The `var` holds the function only from the
-        point the copy runs, which is `binding_establishment_sites`' answer rather than this one's.
+        as a copied name (`TopDeclaration.copied`), and declared in its block as well (`_lexical`).
+        The `var` holds the function only from the point the copy runs, which is
+        `binding_establishment_sites`' answer rather than this one's.
         """
         hoisted: list[TopDeclaration] = []
         into_arguments: list[JsIdentifier] = []
@@ -1014,7 +1053,9 @@ class PieceWalk:
                 if target.own_arguments:
                     into_arguments.append(node.id)
                 else:
-                    hoisted.append(TopDeclaration(node.id.name, BindingKind.FUNCTION, node.id))
+                    held = statement_list_holding(node)
+                    copied = held is None or not hoists_its_functions(held)
+                    hoisted.append(TopDeclaration(node.id.name, BindingKind.FUNCTION, node.id, copied=copied))
         return hoisted, into_arguments
 
     def _declare_hoisted(
@@ -1029,12 +1070,12 @@ class PieceWalk:
         body is in place (`_own_arguments`), so the order of the statements decides nothing.
         """
         for item in hoisted:
-            self._declare(func_scope, item.name, item.kind, item.identifier)
+            self._declare(func_scope, item.name, item.kind, item.identifier, not item.copied)
         if not into_arguments:
             return
         if (own := self._own_arguments(func_scope, func_scope.node)) is not None:
             for name in into_arguments:
-                self._declare(own.scope, 'arguments', BindingKind.ARGUMENTS, name)
+                self._declare(own.scope, 'arguments', BindingKind.ARGUMENTS, name, False)
 
     def _hoist(self, stmts: list, func_scope: Scope):
         hoisted, into_arguments = self._hoisted(stmts, func_scope.node)

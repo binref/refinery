@@ -616,11 +616,12 @@ def tree_version(node: Node) -> int:
 
 def edited_since(node: Node, epoch: int) -> list[Node]:
     """
-    The nodes at or below *node* whose fields an edit wrote after *epoch*. The search enters only
-    the children whose `tree_version` is later than *epoch*, so it costs the paths to the edits
-    rather than the tree. Building a node is no edit, so a node built around code after that code
-    was edited carries no mark of the edit, and the search does not see the edit through it: a
-    reader keeping results per part of the tree searches a part it has not seen before on its own.
+    The nodes at or below *node* whose fields an edit wrote after *epoch*, in source order, each
+    before the nodes below it. The search enters only the children whose `tree_version` is later
+    than *epoch*, so it costs the paths to the edits rather than the tree. Building a node is no
+    edit, so a node built around code after that code was edited carries no mark of the edit, and
+    the search does not see the edit through it: a reader keeping results per part of the tree
+    searches a part it has not seen before on its own.
     """
     found: list[Node] = []
     if node._edited_below <= epoch:
@@ -634,7 +635,8 @@ def edited_since(node: Node, epoch: int) -> list[Node]:
         seen.add(id(current))
         if current._edited_here > epoch:
             found.append(current)
-        stack.extend(child for child in current.children() if child._edited_below > epoch)
+        marked = [child for child in current.children() if child._edited_below > epoch]
+        stack.extend(reversed(marked))
     return found
 
 

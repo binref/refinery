@@ -178,6 +178,30 @@ class TestWhatAnEditReaches(TestBase):
         self.assertEqual(update.new, ())
         self.assertEqual(update.dropped, (g,))
 
+    def test_a_function_removed_is_dropped_with_the_functions_in_it(self):
+        ast = _parse('function w() { function g() { function h() { c(); } } a(); }')
+        g = _named(ast, 'g')
+        h = _named(ast, 'h')
+        update = self._reach(ast, lambda: _remove_from_parent(g))
+        self.assertEqual(set(update.dropped), {g, h})
+        self.assertEqual(update.new, ())
+
+    def test_a_function_moved_out_of_a_function_that_is_removed_is_nested_where_it_now_stands(self):
+        ast = _parse('function f() { function g() { b(); } } function h() { c(); }')
+        f = _named(ast, 'f')
+        g = _named(ast, 'g')
+        h = _named(ast, 'h')
+
+        def move() -> None:
+            set_child_list(_body(ast, 'f'), 'body', [])
+            _prepend(_body(ast, 'h'), g)
+            _remove_from_parent(f)
+
+        update = self._reach(ast, move)
+        self.assertEqual(update.dropped, (f,))
+        self.assertEqual(update.units.nested_in(h), (g,))
+        self.assertEqual(update.new, ())
+
     def test_a_function_moved_into_another_is_nested_there_and_not_reached(self):
         ast = _parse('function f() { function g() { b(); } } function h() { c(); }')
         f = _named(ast, 'f')

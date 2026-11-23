@@ -7,15 +7,13 @@ from __future__ import annotations
 
 import dataclasses
 import enum
-import itertools
 import types
 
 from dataclasses import replace
-from types import MappingProxyType
-from typing import AbstractSet, Mapping
+from typing import Mapping
 
 from refinery.lib.scripts import Node
-from refinery.lib.scripts.analysis.units import UnitTree, reached_units
+from refinery.lib.scripts.analysis.units import UnitTree, UnitUpdate, reached_units
 from refinery.lib.scripts.js.analysis.changes import ModelChange
 from refinery.lib.scripts.js.analysis.environment import FileKind, HostEnvironment
 from refinery.lib.scripts.js.analysis.model import (
@@ -26,7 +24,7 @@ from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
     StoredAnswers,
 )
-from refinery.lib.scripts.js.analysis.pieces import Growth, PieceWalk, settle_children
+from refinery.lib.scripts.js.analysis.pieces import Growth, PieceWalk
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.model import JsScript
 from refinery.lib.scripts.modelcache import ChangeSet
@@ -57,49 +55,43 @@ class ModelAssembler:
         every unit is new.
         """
         model = SemanticModel(self.root, self.options)
-        self.assemble(model, UnitTree.of(self.root, MODEL_UNITS), frozenset(), ())
+        units = UnitTree.of(self.root, MODEL_UNITS)
+        model._units = units
+        self.assemble(model, UnitUpdate(units, (), units.units[1:], (), {}))
         return model
 
-    def assemble(
-        self,
-        model: SemanticModel,
-        units: UnitTree,
-        renew: AbstractSet[Node],
-        scopes: tuple[Scope, ...],
-    ) -> ModelChange:
+    def assemble(self, model: SemanticModel, update: UnitUpdate) -> ModelChange:
         """
-        Make *model* the model of the script whose units are *units*, from the pieces it holds:
-        the piece of every unit in *renew*, or new, or standing under other facts than its piece
-        was built under, is built again, every other piece is kept; *scopes* are the scopes the
-        model had, which the pieces built again take over. The keys the answers about the code of
-        a piece built again or dropped assumed are forgotten, and every fact that reads the whole
-        program is then found again. Answers what changed against the pieces and scopes the model
-        had.
+        Make *model* the model of the script whose units are those of *update*, from the pieces it
+        holds: the piece of every unit *update* says an edit reached, or new, or standing under
+        other facts than its piece was built under, is built again, taking over the scopes its
+        piece had, the pieces of the units *update* dropped go, and every other piece is kept. The
+        keys the answers about the code of a piece built again or dropped assumed are forgotten,
+        and the references and the facts that read the whole program are found again from what
+        each unit gives them. Answers what changed against the pieces and scopes the model had.
         """
         model._built = False
         model._answers = StoredAnswers()
         model._layers = ProgramLayers()
         old = model._pieces
-        growth = Growth(scopes)
-        walk = PieceWalk(model, growth, old, renew)
+        root = self.root
+        if not old or root in update.relisted:
+            model._top_index = {id(statement): index for index, statement in enumerate(update.units.nested_in(root))}
+        growth = Growth()
+        walk = PieceWalk(model, growth, old, frozenset((*update.reached, *update.new)), model.root_scope if old else None)
         tops = {}
-        for statement in self.root.body:
+        for statement in root.body:
             kept = old.get(statement)
             if kept is not None and kept.top is not None and walk.keeps_at_the_top(statement):
                 tops[statement] = kept.top
             else:
                 tops[statement] = walk.top_declarations(statement)
-        model.root_scope = walk.script_scope([tops[statement] for statement in self.root.body])
-        pieces = model._pieces = MappingProxyType(walk.walk(units, model.root_scope, tops))
-        rebuilt = frozenset(unit for unit, piece in pieces.items() if old.get(unit, piece) is not piece)
-        new = frozenset(unit for unit in pieces if unit not in old)
-        dropped = frozenset(unit for unit in old if unit not in pieces)
-        for unit in itertools.chain(rebuilt, dropped):
-            model.assumed_keys.forget(old[unit].walk)
-        model._units = units
-        settle_children(model._pieces, model.root_scope, self.root.body)
+        model.root_scope = walk.script_scope([tops[statement] for statement in root.body])
+        built, gone = walk.walk(update, model.root_scope, tops)
+        for piece in gone.values():
+            model.assumed_keys.forget(piece.walk)
         model._layers = replace(model._layers, annex_b_copies=tuple(growth.copies))
-        model._look_up_references(old, growth.scope_changes(), growth.absence_changes())
+        model._look_up_references(update, built, gone, growth.scope_changes(), growth.absence_changes())
         model._growth = growth
         model._publish(0)
         model._build_def_use()
@@ -108,9 +100,9 @@ class ModelAssembler:
         model._drop_stored_answers()
         model._built = True
         return ModelChange(
-            rebuilt,
-            new,
-            dropped,
+            frozenset(unit for unit in built if unit in gone),
+            frozenset(unit for unit in built if unit not in gone),
+            frozenset(update.dropped),
             growth.bindings_published(),
             growth.bindings_made(),
             growth.bindings_dropped(),
@@ -152,33 +144,18 @@ def build_semantic_model(
     return ModelAssembler(root, options).build()
 
 
-def _scopes_of(model: SemanticModel) -> tuple[Scope, ...]:
-    """
-    Every scope of *model*, the scope of the script first.
-    """
-    found: list[Scope] = []
-    pending = [model.root_scope]
-    while pending:
-        scope = pending.pop()
-        found.append(scope)
-        pending.extend(scope.children)
-    return tuple(found)
-
-
 def update_semantic_model(model: SemanticModel, changes: ChangeSet) -> SemanticModel:
     """
     The model of the tree as it stands, made from *model*, the one built at the epoch *changes*
-    names, which is updated in place: the piece of every unit an edit since then reached
-    (`refinery.lib.scripts.analysis.units.reached_units`) is built again, with every unit standing
-    under other facts than its piece was built under, every other piece is kept, and every fact
-    reading the whole program is found again (`ModelAssembler.assemble`). The report of what
+    names, which is updated in place: its units are those of the tree as it stands
+    (`refinery.lib.scripts.analysis.units.reached_units`), the piece of every unit an edit since
+    then reached is built again, with every unit standing under other facts than its piece was
+    built under, and every other piece is kept (`ModelAssembler.assemble`). The report of what
     changed follows the report the model held
     (`refinery.lib.scripts.js.analysis.changes.ModelChange`).
     """
     update = reached_units(model._units, changes.since)
-    renew = frozenset((*update.reached, *update.new))
-    assembler = ModelAssembler(model.root, model.options)
-    report = assembler.assemble(model, update.units, renew, _scopes_of(model))
+    report = ModelAssembler(model.root, model.options).assemble(model, update)
     model.change.later = report
     model.change = report
     return model
