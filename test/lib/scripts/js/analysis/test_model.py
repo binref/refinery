@@ -2567,6 +2567,19 @@ class TestNoReaderCanChangeTheRecordsOfAModel(TestBase):
                         changeable.append(F'{type(record).__name__}.{name}')
         self.assertEqual(sorted(set(changeable)), [])
 
+    def test_no_container_a_piece_of_the_model_holds_can_be_changed(self):
+        _, model = _model(inspect.cleandoc("""
+            let f = 1;
+            { function f() {} }
+            function h() { { function g() { return 1; } } return g; }
+        """))
+        changeable = []
+        for piece in model.pieces.values():
+            for name, value in vars(piece).items():
+                if isinstance(value, (MutableSequence, MutableMapping, MutableSet)):
+                    changeable.append(F'{type(piece).__name__}.{name}')
+        self.assertEqual(sorted(set(changeable)), [])
+
 
 class TestWhatAModelListsAroundANestedFunctionIsInSourceOrder(TestBase):
 

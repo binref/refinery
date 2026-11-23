@@ -13,9 +13,19 @@ from __future__ import annotations
 
 import itertools
 
+from collections import ChainMap
 from dataclasses import MISSING, dataclass, field, fields
 from types import MappingProxyType
-from typing import AbstractSet, Callable, Iterable, Iterator, Mapping, NamedTuple, Sequence, TypeGuard
+from typing import (
+    AbstractSet,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    NamedTuple,
+    Sequence,
+    TypeGuard,
+)
 
 from refinery.lib.scripts import Node, Statement
 from refinery.lib.scripts.analysis.units import UnitTree, UnitUpdate
@@ -296,6 +306,13 @@ class Growth:
         """
         return scope in self._appended
 
+    def undeclared(self, scope: Scope) -> list[str]:
+        """
+        The names *scope*, opened again, declared before the build and has no binding of now.
+        """
+        declared = self._declared[scope]
+        return [name for name, before in self._reopened.get(scope, {}).items() if before and name not in declared]
+
     def drop(self, scopes: Iterable[Scope]) -> None:
         """
         Drop those of *scopes*, the scopes of the pieces built again or dropped, that no piece of
@@ -388,7 +405,7 @@ class Growth:
     def bindings_declared(self) -> tuple[Binding, ...]:
         """
         The bindings the build declared, made or taken over and set anew, which leaves out the
-        bindings of the scopes it kept (`keep`).
+        bindings of the scopes of the pieces it kept whole.
         """
         return tuple(self._declared_again)
 
@@ -463,14 +480,16 @@ class _Entry(NamedTuple):
 class ScriptState:
     """
     What the scope of a script is made from, which its model keeps across updates
-    (`PieceWalk.script_scope`): the map of the bindings the scope declares, which the scope reads
-    through a view; whether the script is strict; for each name the statements at the top declare
-    lexically, how many do; for each name the scope declares, the statements declaring it and what
-    stands first among its declarations (category, statement and index; the statement is `None`
-    for what the host binds), which places the binding among the others; for each name, the
+    (`PieceWalk.script_scope`): the scope itself, `None` until the first build makes it, whatever
+    the script holds then or later; the map of the bindings the scope declares, which the scope
+    reads through a view; whether the script is strict; for each name the statements at the top
+    declare lexically, how many do; for each name the scope declares, the statements declaring it
+    and what stands first among its declarations (category, statement and index; the statement is
+    `None` for what the host binds), which places the binding among the others; for each name, the
     statements at the top with a function declared in a block under it; the scopes each statement
     opens in the scope of the script; and whether the bindings are to be put in order again.
     """
+    scope: Scope | None = None
     bindings: dict[str, Binding] = field(default_factory=dict)
     strict: bool = False
     lexical: dict[str, int] = field(default_factory=dict)
@@ -585,7 +604,7 @@ class Piece:
     - *misdirected*: the declarators whose store lands in another binding than the `var` they
       declare, each with that `var`;
     - *copies*: the copies Annex B makes in it, in the order they are made, with a `Region`
-      where a unit nested in it makes its own (`copies_in_order`);
+      where a unit nested in it makes its own;
     - *top*: what a top-level statement declares at the top of the file;
     - *strict*: whether the code around the unit is strict, which its piece reads where it asks
       where an Annex B copy lands;
@@ -673,7 +692,7 @@ class _OpenPiece:
             top=self.top,
             strict=strict_mode_at(self.unit),
             block_functions=block_functions,
-            script_names=block_functions & script_names,
+            script_names=block_functions.intersection(script_names),
         )
 
 
@@ -806,6 +825,24 @@ def _opened_in(
     return tuple(found)
 
 
+def _opens_as_before(
+    unit: Node,
+    standing: Scope,
+    pieces: dict[Node, Piece],
+    gone: dict[Node, Piece],
+) -> bool:
+    """
+    Whether the piece of *unit* in *pieces*, built again where its piece in *gone* stood
+    (*standing*), opens the scopes there that the piece it had opened, so that the children of
+    *standing* are what they were (`_opened_in`).
+    """
+    old = gone.get(unit)
+    if old is None or old.standing is not standing:
+        return False
+    region = [Region(unit)]
+    return _opened_in(ChainMap(gone, pieces), standing, region) == _opened_in(pieces, standing, region)
+
+
 def _depth(units: UnitTree, unit: Node) -> int:
     """
     How many units *unit*, one *units* lists, is nested in.
@@ -856,14 +893,13 @@ class PieceWalk:
         growth: Growth,
         old: dict[Node, Piece],
         renew: AbstractSet[Node],
-        script: Scope | None,
         state: ScriptState,
     ):
         self.model = model
         self.growth = growth
         self._old = old
         self._renew = renew
-        self._script = script
+        self._script = state.scope
         self._state = state
         self._scopes_before: dict[Node, dict[tuple[int, ScopeKind], Scope]] = {}
         self._lexical_names = LexicalNameCache()
@@ -958,6 +994,9 @@ class PieceWalk:
         statements = units.nested_in(root)
         listed = update.relisted.get(root)
         removed: list[Node] = []
+        if listed is not None:
+            after = {id(statement) for statement in statements}
+            removed = [statement for statement in listed if id(statement) not in after]
         strict = strict_mode_at(root)
         if not self._old or strict != state.strict:
             candidates = dict.fromkeys(statements)
@@ -965,9 +1004,7 @@ class PieceWalk:
             candidates = dict.fromkeys(unit for unit in self._renew if units.holding(unit) is root)
             if listed is not None:
                 before = {id(statement) for statement in listed}
-                after = {id(statement) for statement in statements}
                 candidates.update(dict.fromkeys(statement for statement in statements if id(statement) not in before))
-                removed = [statement for statement in listed if id(statement) not in after]
         state.strict = strict
         lexical = state.lexical
         present: dict[str, bool] = {}
@@ -1016,15 +1053,17 @@ class PieceWalk:
         """
         state = self._state
         root = self.model.root
-        scope = self._script
+        scope = state.scope
+        made = scope is None
         if scope is None:
-            scope = Scope(kind=ScopeKind.SCRIPT, node=root, parent=None, bindings=MappingProxyType(state.bindings))
-            self._script = scope
+            bindings = MappingProxyType(state.bindings)
+            scope = state.scope = Scope(kind=ScopeKind.SCRIPT, node=root, parent=None, bindings=bindings)
+        self._script = scope
         self.growth.reopen(scope, state.bindings)
         self.model._node_scope[root] = scope
         names: set[str] = set()
         if self.model.file_kind.may_be_commonjs:
-            if not self._old:
+            if made:
                 names.update(_HOST_NAMES)
             elif 'arguments' in self._lexical_flipped:
                 names.add('arguments')
@@ -1139,7 +1178,7 @@ class PieceWalk:
         update: UnitUpdate,
         script: Scope,
         tops: Mapping[Node, TopDeclarations],
-    ) -> tuple[dict[Node, Piece], dict[Node, Piece]]:
+    ) -> tuple[dict[Node, Piece], dict[Node, Piece], list[Node]]:
         """
         Build the pieces of the units of *update* that are to be built again, in a program whose
         scope is *script* and whose top-level statements declare *tops*, and put them in place of
@@ -1147,8 +1186,9 @@ class PieceWalk:
         statement whose piece is kept (`keeps_at_the_top`) keeps it; the piece of every other one is
         built, and with it the piece of every unit nested in it that is not kept. A unit to be
         built again that stands in code whose piece is kept is built alone, where it stands, a unit
-        before the units nested in it. Answers the pieces built, and the pieces the model had of
-        the units built again or dropped.
+        before the units nested in it. Answers the pieces built, the pieces the model had of the
+        units built again or dropped, and the units that stand elsewhere among the others than they
+        did (`refinery.lib.scripts.js.analysis.model.SemanticModel._reordered`).
         """
         for statement, top in tops.items():
             self._run(self._visit(statement, script), _OpenPiece(statement, script, top))
@@ -1181,7 +1221,8 @@ class PieceWalk:
             if (grown := growth.declared(binding)) is not None:
                 grown.stored_elsewhere.add(store)
         model = self.model
-        growth.copies = model._copies_in_order(update, finished, gone)
+        moved = model._reordered(update, finished, gone)
+        growth.copies = model._copies_in_order(finished, gone, moved)
         received: list[AnnexBCopy] = []
         for piece in finished.values():
             for copy in piece.copies:
@@ -1202,7 +1243,7 @@ class PieceWalk:
         for unit, piece in finished.items():
             settled.update((scope, piece.entries.get(scope, ())) for scope in piece.scopes)
             standing = piece.standing
-            if standing in settled or standing is script:
+            if standing in settled or standing is script or _opens_as_before(unit, standing, pieces, gone):
                 continue
             opener = units.holding(unit)
             while opener is not None and standing not in pieces[opener].scopes:
@@ -1210,14 +1251,14 @@ class PieceWalk:
             if opener is not None:
                 settled[standing] = pieces[opener].entries.get(standing, ())
         settle_children(pieces, settled.items())
-        return finished, gone
+        return finished, gone, moved
 
     def _settle_the_top(
         self,
         update: UnitUpdate,
         script: Scope,
         built: Mapping[Node, Piece],
-        gone: Mapping[Node, Piece],
+        gone: dict[Node, Piece],
     ) -> None:
         """
         Keep the facts of the statements at the top up to date with the pieces *built* and *gone*:
@@ -1236,13 +1277,14 @@ class PieceWalk:
         for unit, piece in gone.items():
             if piece.top is None:
                 continue
-            if unit not in built:
+            if unit not in built or built[unit].top is None:
                 children.pop(unit, None)
             for name in piece.block_functions:
                 holders = block_functions[name]
                 holders.discard(unit)
                 if not holders:
                     del block_functions[name]
+        statements: dict[Node, None] = {}
         for unit, piece in built.items():
             if piece.top is not None:
                 for name in piece.block_functions:
@@ -1252,6 +1294,10 @@ class PieceWalk:
             statement = unit
             while (holder := units.holding(statement)) is not None and holder is not root:
                 statement = holder
+            if statement in children and _opens_as_before(unit, script, self._old, gone):
+                continue
+            statements[statement] = None
+        for statement in statements:
             opened = _opened_in(self._old, script, [Region(statement)])
             if children.get(statement) != opened:
                 children[statement] = opened

@@ -15,6 +15,7 @@ makes the tree list the units of the tree as it now stands.
 """
 from __future__ import annotations
 
+from collections import deque
 from typing import Callable, NamedTuple
 
 from refinery.lib.scripts import Node, edited_since, tree_version
@@ -219,7 +220,7 @@ def reached_units(units: UnitTree, since: int) -> UnitUpdate:
     holders = units._holders
     reached: dict[int, Node] = {}
     relisting: set[int] = set()
-    pending: list[Node] = []
+    pending: deque[Node] = deque()
     sites: set[int] = set()
     covering: dict[int, Node] = {}
     above: dict[int, Node] = {}
@@ -250,7 +251,7 @@ def reached_units(units: UnitTree, since: int) -> UnitUpdate:
     relisted: dict[Node, tuple[Node, ...]] = {}
     cut: list[tuple[Node, Node]] = []
     while pending:
-        unit = pending.pop(0)
+        unit = pending.popleft()
         if known.get(id(unit)) is not unit or id(unit) in made:
             continue
         before = relisted[unit] = nested[id(unit)]

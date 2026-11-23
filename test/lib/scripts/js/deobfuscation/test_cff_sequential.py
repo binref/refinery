@@ -15,6 +15,7 @@ from refinery.lib.scripts.js.model import (
     JsContinueStatement,
     JsExpressionStatement,
     JsIdentifier,
+    JsSwitchStatement,
 )
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.modelcache import ModelCacheBase
@@ -378,10 +379,21 @@ class TestUnflatteningManyFunctions(TestBase):
 
     @staticmethod
     def _functions(count: int) -> str:
-        return ' '.join(
-            F"function f{m}() {{ var _0x1 = '1|0|2'['split']('|'); var _0x2 = 0;"
-            F" while (true) {{ switch (_0x1[_0x2++]) {{ case '0': console.log({m}, 0); continue;"
-            F" case '1': console.log({m}, 1); continue; case '2': console.log({m}, 2); continue; }} break; }} }}"
+        return '\n'.join(
+            inspect.cleandoc(F"""
+                function f{m}() {{
+                  var _0x1 = '1|0|2'['split']('|');
+                  var _0x2 = 0;
+                  while (true) {{
+                    switch (_0x1[_0x2++]) {{
+                      case '0': console.log({m}, 0); continue;
+                      case '1': console.log({m}, 1); continue;
+                      case '2': console.log({m}, 2); continue;
+                    }}
+                    break;
+                  }}
+                }}
+            """)
             for m in range(count)
         )
 
@@ -391,6 +403,8 @@ class TestUnflatteningManyFunctions(TestBase):
             transformer = JsControlFlowUnflattening()
             transformer.models = ModelCache(ast)
             with mock.patch.object(ModelCacheBase, 'check_reuse', False):
-                return lines_executed(lambda: transformer.visit(ast))
+                lines = lines_executed(lambda: transformer.visit(ast))
+            self.assertFalse(any(isinstance(node, JsSwitchStatement) for node in ast.walk()))
+            return lines
 
         self.assertWorkGrowsLinearly(work, 8)

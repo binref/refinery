@@ -80,14 +80,14 @@ class ModelAssembler:
             model._top_index = {id(statement): index for index, statement in enumerate(update.units.nested_in(root))}
         growth = Growth()
         renew = frozenset((*update.reached, *update.new))
-        walk = PieceWalk(model, growth, old, renew, model.root_scope if old else None, model._script)
+        walk = PieceWalk(model, growth, old, renew, model._script)
         tops, removed = walk.top_statements(update)
         model.root_scope = walk.script_scope(update, tops, removed)
-        built, gone = walk.walk(update, model.root_scope, tops)
+        built, gone, moved = walk.walk(update, model.root_scope, tops)
         for piece in gone.values():
             model.assumed_keys.forget(piece.walk)
         model._layers = replace(model._layers, annex_b_copies=growth.copies)
-        model._look_up_references(update, built, gone, growth.scope_changes(), growth.absence_changes())
+        model._look_up_references(update, built, gone, moved, growth.scope_changes(), growth.absence_changes())
         model._growth = growth
         model._publish(0)
         model._build_def_use()
@@ -169,6 +169,7 @@ _NOT_DUMPED = frozenset({
     '_top_index',
     '_script',
     '_leaving',
+    '_filed',
     '_kept',
     '_update',
     '_growth',

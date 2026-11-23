@@ -118,6 +118,12 @@ def _resolved(model: SemanticModel, node: JsIdentifier) -> Binding:
     return binding
 
 
+def _move_g_to_the_end_of_k(ast: JsScript) -> None:
+    g = _function(ast, 'g')
+    set_child_list(_body(ast, 'f'), 'body', [])
+    set_child_list(_body(ast, 'k'), 'body', [*_body(ast, 'k').body, g])
+
+
 @dataclass(frozen=True)
 class _Seen:
     model: SemanticModel
@@ -492,6 +498,172 @@ class TestAKeptModelFollowsAnEdit(TestBase):
         '''
         model = _updated(source, lambda ast: set_value(_names(ast, 'f')[0], 'name', 'h'))
         self.assertTrue(model.names_the_global_object(_names(model.root, 'G')[-1]))
+
+    def test_a_function_removed_from_the_top_together_with_the_directive_above_it_leaves_its_name_to_no_binding(self):
+        model = _updated('''
+            'use strict';
+            function f() { return 1; }
+            var b = 2;
+        ''', lambda ast: set_child_list(ast, 'body', [ast.body[2]]))
+        self.assertIsNone(_top(model, 'f'))
+
+    def test_a_function_replaced_at_the_top_by_a_directive_leaves_its_name_to_no_binding(self):
+        model = _updated('''
+            function f() { return 1; }
+            var b = 2;
+        ''', lambda ast: set_child_list(ast, 'body', [_statement('"use strict";'), ast.body[1]]))
+        self.assertIsNone(_top(model, 'f'))
+
+    def test_one_of_two_vars_of_a_name_removed_together_with_the_directive_above_them_leaves_the_other(self):
+        model = _updated('''
+            'use strict';
+            var a = 1;
+            var a = 2;
+        ''', lambda ast: set_child_list(ast, 'body', [ast.body[2]]))
+        self.assertEqual(list(_bound(model, 'a').declarations), _names(model.root, 'a'))
+
+    def test_a_function_whose_read_was_renamed_in_place_and_which_is_then_removed_leaves_the_var_of_the_old_name(self):
+        ast = _parse('''
+            var a = 1;
+            function u() { return a; }
+            function v() { var a = 2; return a; }
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        set_value(_names(_function(ast, 'u'), 'a')[0], 'name', 'b')
+        cache.model
+        _remove_from_parent(_function(ast, 'u'))
+        _remove_from_parent(_function(ast, 'v'))
+        self.assertEqual(list(_bound(cache.model, 'a').declarations), _names(ast, 'a'))
+
+    def test_a_function_moved_from_the_top_into_another_and_removed_is_held_by_the_model_no_longer(self):
+        ast = _parse('''
+            function f() { return 1; }
+            function h() { return 2; }
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        f, h = ast.body
+        set_child_list(ast, 'body', [h])
+        set_child_list(_body(ast, 'h'), 'body', [f, *_body(ast, 'h').body])
+        cache.model
+        _remove_from_parent(f)
+        cache.model
+        _prepend(_body(ast, 'h'), 'q;')
+        cache.model
+        removed = weakref.ref(f)
+        del f
+        gc.collect()
+        self.assertIsNone(removed())
+
+    def test_a_name_written_through_the_global_object_is_a_global_once_its_var_is_removed(self):
+        model = _updated('''
+            var g;
+            globalThis.g = 2;
+            h(g);
+        ''', lambda ast: _remove_from_parent(ast.body[0]))
+        self.assertIs(_bound(model, 'g').kind, BindingKind.IMPLICIT_GLOBAL)
+        self.assertIs(model.resolve(_names(model.root, 'g')[-1]), _bound(model, 'g'))
+
+    def test_a_write_through_window_judged_after_window_was_stored_on_the_global_object_creates_its_global(self):
+        cases = {
+            'added': ('globalThis.window = 1;', lambda ast: _append(ast, 'window.g = 1;')),
+            'edited': (
+                'globalThis.window = 1; function f() { window.g = 1; }',
+                lambda ast: _prepend(_body(ast, 'f'), 'q;'),
+            ),
+        }
+        for how, (source, edit) in cases.items():
+            with self.subTest(how):
+                self.assertIs(_bound(_updated(source, edit), 'g').kind, BindingKind.IMPLICIT_GLOBAL)
+
+    def test_a_write_through_window_creates_its_global_once_the_free_write_of_window_is_removed(self):
+        model = _updated('''
+            window = {};
+            window.g = 1;
+        ''', lambda ast: _remove_from_parent(ast.body[0]))
+        self.assertIs(_bound(model, 'g').kind, BindingKind.IMPLICIT_GLOBAL)
+
+    def test_a_commonjs_file_emptied_and_given_code_again_declares_the_wrapper_s_names_in_the_scope_of_the_script(self):
+        ast = _parse('x = 1;')
+        cache = ModelCache(ast, DeobfuscationOptions(execution=ExecutionModel.commonjs))
+        cache.model
+        _remove_from_parent(ast.body[0])
+        cache.model
+        _append(ast, 'module.exports = exports;')
+        model = cache.model
+        for name in ('module', 'exports'):
+            with self.subTest(name):
+                self.assertIs(_bound(model, name).scope, model.root_scope)
+
+    def test_a_function_moved_into_a_later_function_lists_the_reads_of_a_function_in_it_in_their_new_order(self):
+        model = _updated('''
+            var x;
+            function f() { function g() { function h() { return x; } } }
+            function k() { function m() { return x; } }
+        ''', _move_g_to_the_end_of_k)
+        self.assertEqual(list(_bound(model, 'x').reads), _names(model.root, 'x')[1:])
+
+    def test_a_function_expression_moved_past_a_read_lists_the_reads_in_their_new_order(self):
+        def inline(ast: JsScript) -> None:
+            source = _declarator(ast, 'decode')
+            function = source.init
+            set_child(source, 'init', None)
+            set_child(_declarator(ast, 'use'), 'init', function)
+            _remove_from_parent(ast.body[1])
+
+        model = _updated('''
+            var g = 0;
+            var decode = function () { return g; };
+            function z() { return g; }
+            var use = decode;
+        ''', inline)
+        self.assertEqual(list(_bound(model, 'g').reads), _names(model.root, 'g')[1:])
+
+    def test_a_function_moved_into_a_later_function_keeps_the_copies_of_the_block_functions_in_it(self):
+        model = _updated('''
+            function f() { function g() { function h() { { function p() {} } return p; } } }
+            function k() { function m() { { function q() {} } return q; } }
+        ''', _move_g_to_the_end_of_k)
+        for name, home in (('p', 'h'), ('q', 'm')):
+            with self.subTest(name):
+                copy, = _declared_by_function(model, name).copies_made
+                self.assertIs(copy.var.scope.node, _function(model.root, home))
+
+    def test_a_function_moved_into_a_later_function_lists_the_reflection_surfaces_of_a_function_in_it_in_their_new_order(self):
+        model = _updated('''
+            function f() { function g() { function h() { return eval; } } }
+            function k() { function m() { return eval; } }
+        ''', _move_g_to_the_end_of_k)
+        self.assertEqual(model.opaque_reflection_sites(), _names(model.root, 'eval'))
+
+    def test_two_functions_writing_free_names_swapped_list_the_globals_in_their_new_order(self):
+        def swap(ast: JsScript) -> None:
+            body = _body(ast, 'f')
+            set_child_list(body, 'body', body.body[::-1])
+
+        model = _updated('''
+            function f() {
+              function g() { a = 1; }
+              function h() { b = 1; }
+            }
+        ''', swap)
+        self.assertEqual([name for name in model.root_scope.bindings if name in 'ab'], ['b', 'a'])
+
+    def test_a_function_writing_a_free_name_moved_into_a_later_function_lists_the_globals_in_their_new_order(self):
+        model = _updated('''
+            function f() { function g() { a = 1; } }
+            function k() { function h() { b = 1; } }
+        ''', _move_g_to_the_end_of_k)
+        self.assertEqual([name for name in model.root_scope.bindings if name in 'ab'], ['b', 'a'])
+
+    def test_a_free_write_removed_beside_a_write_through_the_global_object_lists_the_globals_in_their_new_order(self):
+        model = _updated('''
+            a = 1;
+            b = 1;
+            globalThis.a = 2;
+        ''', lambda ast: _remove_from_parent(ast.body[0]))
+        self.assertEqual([name for name in model.root_scope.bindings if name in 'ab'], ['b', 'a'])
 
 
 class TestAReferenceOfACodeNoEditReachedResolvesAfterAnEditElsewhere(TestBase):
@@ -991,6 +1163,19 @@ class TestTheWorkOfAnUpdate(TestBase):
                 return lines_executed(lambda: cache.model)
 
         self.assertWorkGrowsLinearly(work, 500)
+
+    def test_an_edit_in_each_function_handed_to_one_call_at_the_top_costs_work_growing_linearly_with_them(self):
+        def work(count: int) -> int:
+            functions = ', '.join('function () { a; }' for _ in range(count))
+            ast = _parse(F'load([{functions}]);')
+            cache = ModelCache(ast)
+            cache.model
+            for name in _names(ast, 'a'):
+                set_value(name, 'name', 'b')
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False):
+                return lines_executed(lambda: cache.model)
+
+        self.assertWorkGrowsLinearly(work, 50)
 
     def test_an_edit_inside_one_of_many_functions_costs_at_most_twenty_five_lines_for_each_other_function(self):
         def work(count: int) -> int:

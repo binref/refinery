@@ -158,7 +158,14 @@ from refinery.lib.scripts.js.strict import strict_mode_at
 from refinery.lib.scripts.js.token import RESERVED_WORD_NAMES
 
 if TYPE_CHECKING:
-    from refinery.lib.scripts.js.analysis.pieces import Growth, Piece, Region, ScopeChanges, ScriptState, Uses
+    from refinery.lib.scripts.js.analysis.pieces import (
+        Growth,
+        Piece,
+        Region,
+        ScopeChanges,
+        ScriptState,
+        Uses,
+    )
 
 # A class static block hoists its own `var`/function declarations, so it bounds the hoist walk like a
 # function body. It is deliberately absent from FUNCTION_NODES so the effect model stays transparent to
@@ -2093,16 +2100,6 @@ class _Units(Generic[_Key]):
 _BY_PLACE = operator.itemgetter(0)
 
 
-def _listed_in_another_order(before: Sequence[Node], after: Sequence[Node]) -> bool:
-    """
-    Whether the units both *before* and *after* list stand in another order among each other.
-    """
-    kept = {id(unit) for unit in before} & {id(unit) for unit in after}
-    first = [unit for unit in before if id(unit) in kept]
-    second = [unit for unit in after if id(unit) in kept]
-    return any(a is not b for a, b in zip(first, second))
-
-
 class _Placement:
     """
     Where the units of a model stand in its program, as tuples of indices that order as the code
@@ -2446,14 +2443,15 @@ class _Written:
     def settle(self, placement: _Placement, moved: Iterable[Node]) -> tuple[set[str], set[str]]:
         """
         The names some unit writes now that none wrote before the update, or the other way round,
-        and the other names whose first write (*first*) is another than before: the first of the
-        units standing first by *placement*, found again for every name the update changed the
-        writes of and every name a unit of *moved*, which stand in another order than they did,
-        writes. The update ends with this question.
+        and the other names whose first write (*first*) is another than before or stands elsewhere
+        than before: the first of the units standing first by *placement*, found again for every
+        name the update changed the writes of and every name a unit of *moved*, which stand
+        elsewhere among the others than they did, writes. The update ends with this question.
         """
         writers = self.writers
         touched = set(self._before)
-        for unit in moved:
+        placed = set(moved)
+        for unit in placed:
             touched.update(self.of.get(unit, ()))
         flipped = {name for name, before in self._before.items() if before != (name in writers)}
         moved_first: set[str] = set()
@@ -2463,7 +2461,7 @@ class _Written:
                 self.first.pop(name, None)
                 continue
             first = min(units.items(), key=lambda item: (*placement(item[0]), item[1]))
-            if self.first.get(name) != first:
+            if self.first.get(name) != first or first[0] in placed:
                 self.first[name] = first
                 if name not in flipped:
                     moved_first.add(name)
@@ -2696,8 +2694,8 @@ class _UpdateState:
     """
     What one update of a semantic model found changed (`SemanticModel._look_up_references`), which
     the steps of `SemanticModel._build_def_use` read: the units whose pieces were built again or
-    dropped (*gone*) with those pieces, the units built again or new (*built*), the kept units that
-    stand in another order among the others (*reordered*), the units whose record is due, the
+    dropped (*gone*) with those pieces, the units built again or new (*built*), the units that
+    stand elsewhere among the others than they did (*reordered*), the units whose record is due, the
     bindings the update declared again or whose record it changed (*touched*), the names the scope
     of the script came to bind or stopped binding, the names given what may be the global object
     whose holding it is judged again, the names that came to hold it or stopped holding it, and
@@ -3653,6 +3651,7 @@ class SemanticModel:
     _misdirected: dict[JsIdentifier, Binding | None]
     _found: dict[JsIdentifier, Binding | _Unresolved]
     _leaving: _Units[str]
+    _filed: dict[Node, tuple[str, ...]]
     _kept: _KeptParts
     _update: _UpdateState
     _growth: Growth
@@ -3673,6 +3672,7 @@ class SemanticModel:
         self._misdirected = {}
         self._found = {}
         self._leaving = _Units()
+        self._filed = {}
         self._kept = _KeptParts()
         self._update = _UpdateState()
         self._recording_def_use = False
@@ -3688,9 +3688,10 @@ class SemanticModel:
     @property
     def pieces(self) -> Mapping[Node, Piece]:
         """
-        The piece of every unit of the program (`refinery.lib.scripts.js.analysis.units.MODEL_UNITS`):
-        what the model read off the code of each, which covers every node of the program but the
-        script itself once, and opens every scope but the scope of the script once.
+        The piece of every unit of the program
+        (`refinery.lib.scripts.js.analysis.units.MODEL_UNITS`): what the model read off the code of
+        each, which covers every node of the program but the script itself once, and opens every
+        scope but the scope of the script once.
         """
         return MappingProxyType(self._pieces)
 
@@ -6739,6 +6740,7 @@ class SemanticModel:
         update: UnitUpdate,
         built: Mapping[Node, Piece],
         gone: Mapping[Node, Piece],
+        reordered: list[Node],
         changes: ScopeChanges,
         absent: frozenset[Binding],
     ) -> None:
@@ -6756,7 +6758,8 @@ class SemanticModel:
         due again where the unit was built again or new, where one of its references was looked up
         again, and where a binding its identifiers reach may now be absent where it could not
         before, or the other way round (*absent*); what a unit whose piece was built again or
-        dropped gave is forgotten.
+        dropped gave is forgotten. The units that stand elsewhere among the others than they did
+        (*reordered*, `_reordered`) have what they give put in its new place.
         """
         due: set[Node] = set()
         for unit, piece in gone.items():
@@ -6785,40 +6788,52 @@ class SemanticModel:
             list(gone),
             list(gone.values()),
             list(built),
-            self._reordered(update, built, gone),
+            reordered,
             due,
         )
 
     def _reordered(self, update: UnitUpdate, built: Mapping[Node, Piece], gone: Mapping[Node, Piece]) -> list[Node]:
         """
-        The kept units that stand in another order among each other than they did, with the units
-        nested in them, whose references are merged again in the order the code now has: the
-        statements at the top where the script listed them again (*update*), and the units nested
-        in a piece built again.
+        The units that stand elsewhere among the others than they did, with the units nested in
+        them, whose references are merged again in the order the code now has: of the units a
+        listing holds now and held before, those that stand in another order among each other, and
+        the units a listing holds now that it did not hold before and that are not new, which an
+        edit moved there from elsewhere. The listings are the statements at the top where the
+        script listed them again (*update*) and the units nested in each piece built (*built*),
+        against those nested in the piece it had before (*gone*). Where no piece was built again
+        and the script listed nothing again, as in a first build, no unit stands elsewhere.
         """
+        if not gone and not update.relisted:
+            return []
         pieces = self._pieces
+        new = set(update.new)
         moved: list[Node] = []
 
         def compare(before: Sequence[Node], after: Sequence[Node]) -> None:
-            kept = {id(unit) for unit in before} & {id(unit) for unit in after}
+            listed = {id(unit) for unit in before}
+            kept = listed & {id(unit) for unit in after}
             first = [unit for unit in before if id(unit) in kept]
             second = [unit for unit in after if id(unit) in kept]
             if any(a is not b for a, b in zip(first, second)):
                 moved.extend(second)
+            moved.extend(unit for unit in after if id(unit) not in listed and unit not in new)
 
         root = self.root
         if (statements := update.relisted.get(root)) is not None:
             compare(statements, update.units.nested_in(root))
         for unit, piece in built.items():
-            if (before := gone.get(unit)) is None:
-                continue
+            before = () if (old := gone.get(unit)) is None else old.identifiers
             compare(
-                [item.unit for item in before.identifiers if not isinstance(item, Node)],
+                [item.unit for item in before if not isinstance(item, Node)],
                 [item.unit for item in piece.identifiers if not isinstance(item, Node)],
             )
         reordered: list[Node] = []
+        seen: set[Node] = set()
         while moved:
             unit = moved.pop()
+            if unit in seen:
+                continue
+            seen.add(unit)
             reordered.append(unit)
             if (piece := pieces.get(unit)) is not None:
                 moved.extend(item.unit for item in piece.identifiers if not isinstance(item, Node))
@@ -6871,17 +6886,17 @@ class SemanticModel:
 
     def _copies_in_order(
         self,
-        update: UnitUpdate,
         built: Mapping[Node, Piece],
         gone: Mapping[Node, Piece],
+        moved: Collection[Node],
     ) -> tuple[AnnexBCopy, ...]:
         """
         The copies Annex B makes in the units of the program, in the order a walk of the program
         makes them: a copy of a unit at the place of its unit among the others, where a nested unit
         stands as a `Region` of the copies of the unit around it (`_Placement`). The copies and the
         units making them are kept across updates and put in order again only where a piece making
-        copies was built or built again or dropped (*built*, *gone*), or a unit listed again the
-        units nested in it in another order (*update*).
+        copies was built or built again or dropped (*built*, *gone*), or a unit making copies stands
+        elsewhere among the others than it did (*moved*, `_reordered`).
         """
         copying = self._kept.copying
         merge = not copying.isdisjoint(gone)
@@ -6891,7 +6906,7 @@ class SemanticModel:
                 copying.add(unit)
                 merge = True
         if not merge and copying:
-            merge = any(_listed_in_another_order(before, update.units.nested_in(unit)) for unit, before in update.relisted.items())
+            merge = not copying.isdisjoint(moved)
         if not merge:
             return self._kept.copies
         placement = _Placement(self, lambda piece: piece.copies)
@@ -6922,10 +6937,13 @@ class SemanticModel:
     def _look_up_unit(self, unit: Node, piece: Piece) -> None:
         """
         Look up every reference of the piece *piece* of *unit* (`_look_up_references`), and file
-        the ones whose lookups leave the scopes it opens under their name.
+        the unit under the name of every one whose lookup leaves the scopes it opens, noting the
+        names it is filed under: an edit may rename an identifier in place before the unit is
+        forgotten.
         """
         found = self._found
         opened = {id(scope) for scope in piece.scopes}
+        leaving: set[str] = set()
         for node in piece.identifiers:
             if not isinstance(node, JsIdentifier) or node in found or not self.is_reference(node):
                 continue
@@ -6937,18 +6955,22 @@ class SemanticModel:
                 or reached is _Unresolved.DYNAMIC
                 or isinstance(reached, Binding) and reached.may_be_absent
             ):
-                self._leaving.add(node.name, unit)
+                leaving.add(node.name)
+        for name in leaving:
+            self._leaving.add(name, unit)
+        if leaving:
+            self._filed[unit] = tuple(leaving)
 
     def _forget_lookups(self, unit: Node, piece: Piece) -> None:
         """
-        Forget what the lookups of the references of *unit*, whose piece is *piece*, found.
+        Forget what the lookups of the references of *unit*, whose piece is *piece*, found, and
+        take the unit out of the names it is filed under.
         """
         found = self._found
-        names: set[str] = set()
         for node in piece.identifiers:
-            if isinstance(node, JsIdentifier) and found.pop(node, None) is not None:
-                names.add(node.name)
-        for name in names:
+            if isinstance(node, JsIdentifier):
+                found.pop(node, None)
+        for name in self._filed.pop(unit, ()):
             self._leaving.discard(name, unit)
 
     def _uses_in(self, piece: Piece) -> _UnitUses:
@@ -7081,8 +7103,10 @@ class SemanticModel:
         What each unit writes is kept (`_Written`): the free writes of a unit are found again where
         its record is due, and its writes through an alias also where a spelling they go through
         became the name of a free write or stopped being one. The scope of the script holds a global
-        while some unit writes its name that way, and its bindings are put in order again where a
-        global came or another write of a name is its first (`_order_the_script`).
+        while some unit writes its name that way and no declaration binds it, also where the
+        declaration is what went, and its bindings are put in order again where a global came, the
+        first write of a name is another or stands elsewhere, or a global came to be made by the
+        other kind of write alone (`_order_the_script`).
         """
         pieces = self._pieces
         update = self._update
@@ -7110,14 +7134,19 @@ class SemanticModel:
         for name in made:
             if name in created.writers:
                 growth.binding(root, name, BindingKind.IMPLICIT_GLOBAL)
-        for name in freed | made:
+        for name in growth.undeclared(root):
             if name in free.writers or name in created.writers:
-                continue
+                growth.binding(root, name, BindingKind.IMPLICIT_GLOBAL)
+        regrouped = False
+        for name in freed | made:
             binding = root.bindings.get(name)
-            if binding is not None and binding.kind is BindingKind.IMPLICIT_GLOBAL:
+            implicit = binding is not None and binding.kind is BindingKind.IMPLICIT_GLOBAL
+            if name in free.writers or name in created.writers:
+                regrouped = regrouped or implicit
+            elif implicit:
                 growth.withdraw(root, name)
         script = self._script
-        if script.unsorted or free_moved or made_moved or growth.appended(root):
+        if script.unsorted or free_moved or made_moved or regrouped or growth.appended(root):
             self._order_the_script()
             script.unsorted = False
 
@@ -7154,12 +7183,23 @@ class SemanticModel:
         script (`file_kind`): in an ES module it denotes nothing, and in a CommonJS file that file's
         exports.
         """
+        return self._global_alias_member_name(member, self._base_is_the_global_object)
+
+    def _global_alias_member_name(
+        self,
+        member: JsMemberExpression,
+        base_is_the_global_object: Callable[[Node | None], bool],
+    ) -> str | None:
+        """
+        The name `global_alias_member_name` answers, where *base_is_the_global_object* tells
+        whether the base of *member* is the global object.
+        """
         if (
             self.file_kind.scopes_declarations_to_the_file
             and isinstance(strip_parens(member.object), JsThisExpression)
         ):
             return None
-        return self._global_member_name(member, self._base_is_the_global_object)
+        return self._global_member_name(member, base_is_the_global_object)
 
     @read_path(ReadKind.PROGRAM)
     def may_name_a_global(self, member: JsMemberExpression) -> str | None:
@@ -7302,7 +7342,7 @@ class SemanticModel:
         the names a unit recorded again stores into, those whose record the update changed, and
         every one where a spelling of the global object became an implicit global or stopped being
         one; the names holding the object are found again from those where one changed. The names
-        that came to hold the object or stopped holding it are `_holders_flipped`.
+        that came to hold the object or stopped holding it are `_UpdateState.holders_flipped`.
         """
         candidates = self._kept.holder_targets.units
         results = self._kept.holder_results
@@ -7374,18 +7414,35 @@ class SemanticModel:
         to instead of standing free. A write through the `this` of a top level mints one where the
         file is a script; in a module of either kind that `this` is not the global object
         (`global_alias_member_name`).
+
+        The spelling is judged against the declarations and the globals plain writes create alone
+        (`_spelled_and_unbound`): a global another write through a spelling creates
+        (`globalThis.window = 1`) does not bind the spelling, whichever of the writes runs first and
+        whichever update judged them.
         """
         if not is_member_write_target(member):
             return None
-        return self.global_alias_member_name(member)
+        return self._global_alias_member_name(member, self._spelled_and_unbound)
+
+    def _spelled_and_unbound(self, base: Node | None) -> bool:
+        """
+        Whether *base* is spelled as the global object (`is_global_object_base`) under a name that
+        no declaration binds where it stands and no plain write makes a global of.
+        """
+        if not is_global_object_base(base):
+            return False
+        name = strip_parens(base)
+        if not isinstance(name, JsIdentifier):
+            return True
+        return self._found.get(name) is _Unresolved.FREE and name.name not in self._kept.free_writes.writers
 
     def _record_member_references(self) -> None:
         """
         Record the references performed through member accesses on the global object against the
         bindings of the globals they name (`_member_uses_in`), kept per unit: the accesses of a unit
         are judged again where its record is due, where the binding the base of one of them reaches
-        came to hold the global object or stopped holding it (`_holders_flipped`), and where the
-        scope of the script came to bind a name one of them names or stopped binding it.
+        came to hold the global object or stopped holding it (`_UpdateState.holders_flipped`), and
+        where the scope of the script came to bind a name one of them names or stopped binding it.
         """
         group = self._kept.member_refs
         named = self._kept.member_names
@@ -7793,9 +7850,9 @@ class SemanticModel:
         What decides whether *site*, a site of a hand-over of the global object
         (`hand_over_site`), holds the object for `_hand_over_at` to judge, as far as the code of its
         unit tells: `_Holding.ALWAYS` where it does whatever the names holding the object are, or
-        the bindings of which one holding the object makes it hold it, none where it never does. A name
-        or a `this` handed to a call is the one to hold it; for a `for-in` or an `in` test, any of
-        the values its object may evaluate to (`_global_object_subject`).
+        the bindings of which one holding the object makes it hold it, none where it never does. A
+        name or a `this` handed to a call is the one to hold it; for a `for-in` or an `in` test, any
+        of the values its object may evaluate to (`_global_object_subject`).
         """
         from refinery.lib.scripts.js.analysis.intrinsics import _is_member_object, denoting_leaves
         if isinstance(site, (JsIdentifier, JsThisExpression)):
