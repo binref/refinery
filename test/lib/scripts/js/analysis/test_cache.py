@@ -22,6 +22,7 @@ from test.lib.scripts.js.deobfuscation.cff_programs import (
     RECOVERED_FUNCTION_DECLARING_A_NAME_A_SIBLING_DECLARES_CFF,
 )
 from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 import refinery.lib.scripts.js.analysis.cache as cache_module
 from refinery.lib.scripts import Node, Transformer, _remove_from_parent, canonical, set_body, tree_version
@@ -77,7 +78,7 @@ def _declared(cache: ModelCache) -> set[str]:
     return set(cache.model.root_scope.bindings)
 
 
-class TestModelCache(TestBase):
+class TestModelCache(KeptAnalysisTest):
 
     @staticmethod
     def _script(source: str):
@@ -138,7 +139,7 @@ class TestModelCache(TestBase):
 
 
 @a_property_of_the_pin_itself
-class TestPinnedModels(TestBase):
+class TestPinnedModels(KeptAnalysisTest):
 
     @staticmethod
     def _script(source: str):
@@ -742,7 +743,7 @@ class TestGeneratorUnflatteningHoldsTheModelsForARun(TestBase):
         self.assertEqual(self._held(source)[1], self._released(source)[1])
 
 
-class TestObjectFoldingHoldsTheModelsForARun(TestBase):
+class TestObjectFoldingHoldsTheModelsForARun(KeptAnalysisTest):
 
     @staticmethod
     def _scopes(count: int, declaration: str, value: str) -> str:
@@ -1051,7 +1052,7 @@ _CORPUS = tuple(generate(seed) for seed in range(16)) + (
 )
 
 
-class TestPinnedAndUnpinnedRunsAgree(TestBase):
+class TestPinnedAndUnpinnedRunsAgree(KeptAnalysisTest):
 
     def _unpinned(self, source: str) -> str:
         with _without_the_pin():
@@ -1063,7 +1064,7 @@ class TestPinnedAndUnpinnedRunsAgree(TestBase):
                 self.assertEqual(deobfuscate_source(source), self._unpinned(source))
 
 
-class TestAnAnnouncedChangeMovesTheTree(TestBase):
+class TestAnAnnouncedChangeMovesTheTree(KeptAnalysisTest):
 
     class _Recorder(PipelineObserver):
 
@@ -1092,7 +1093,7 @@ class TestAnAnnouncedChangeMovesTheTree(TestBase):
 
 
 @a_property_of_the_pin_itself
-class TestAKeptModelDescribesTheProgramItOutlivedThePinOn(TestBase):
+class TestAKeptModelDescribesTheProgramItOutlivedThePinOn(KeptAnalysisTest):
 
     def _models_kept_past_a_changed_program(self, source: str) -> int:
         kept_stale = 0
@@ -1132,7 +1133,7 @@ class TestAKeptModelDescribesTheProgramItOutlivedThePinOn(TestBase):
 
 
 @a_property_of_the_pin_itself
-class TestAHeldModelPlacesEveryNodeWhereItWasBuilt(TestBase):
+class TestAHeldModelPlacesEveryNodeWhereItWasBuilt(KeptAnalysisTest):
 
     def _held_answers(self, source: str) -> tuple[int, list[str]]:
         entries: list[tuple[ModelCache, int, dict[int, tuple[Node, Node | None]]]] = []

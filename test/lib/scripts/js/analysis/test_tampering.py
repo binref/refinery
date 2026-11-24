@@ -28,6 +28,7 @@ from refinery.lib.scripts.js.model import (
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 from test import TestBase, a_property_of_the_pin_itself
+from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 _FROM_CHAR_CODE = 'fromCharCode'
 
@@ -528,7 +529,7 @@ class TestTheTrustQuestionsAtAnAnchor(TestBase):
         self.assertIsNone(cache.effects.program_trust().global_typeof('window'))
 
 
-class TestSingularValueAt(TestBase):
+class TestSingularValueAt(KeptAnalysisTest):
     """
     Each program keeps its variable inside an anonymous immediately-invoked function: the `eval`
     could call a named top-level function again, which alone refuses the value.

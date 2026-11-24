@@ -11,6 +11,7 @@ from unittest import mock
 from test import TestBase, a_property_of_the_pin_itself, lines_executed
 from test.lib.scripts.js import recordcheck
 from test.lib.scripts.js.recordcheck import UnreportedRecordChange
+from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 from refinery.lib.scripts import Node, _remove_from_parent, _replace_in_parent, set_child_list, set_value
 from refinery.lib.scripts.js.analysis.cache import ModelCache
@@ -79,7 +80,7 @@ def _groups(cache: ModelCache, binding: Binding) -> RecordGroup:
     return cache.binding_records.change.groups.get(binding, RecordGroup(0))
 
 
-class TestTheBuiltInNamesAVariableMayHold(TestBase):
+class TestTheBuiltInNamesAVariableMayHold(KeptAnalysisTest):
 
     def test_an_alias_of_an_alias_holds_the_name_its_source_is_assigned_in_another_function(self):
         ast = _parse('''
@@ -167,7 +168,7 @@ class TestTheBuiltInNamesAVariableMayHold(TestBase):
         self.assertEqual(cache.binding_records.names_of(_declared(cache.model, 'x')), {'Math'})
 
 
-class TestWhatTheLayerReportsOfTheValuesOfAVariable(TestBase):
+class TestWhatTheLayerReportsOfTheValuesOfAVariable(KeptAnalysisTest):
 
     def test_a_block_function_whose_call_becomes_a_plain_read_reports_the_values_of_the_var_it_is_copied_into(self):
         ast = _parse('''
@@ -201,7 +202,7 @@ class TestWhatTheLayerReportsOfTheValuesOfAVariable(TestBase):
         self.assertNotIn(RecordGroup.VALUES, _groups(cache, _bound(cache.model, 's')))
 
 
-class TestTheTestsOverTheReferencesOfAVariable(TestBase):
+class TestTheTestsOverTheReferencesOfAVariable(KeptAnalysisTest):
 
     def test_a_global_read_nowhere_is_read_once_a_var_hiding_it_from_a_reader_is_dropped_around_the_reader(self):
         ast = _parse('''
@@ -317,7 +318,7 @@ class TestTheTestsOverTheReferencesOfAVariable(TestBase):
         self.assertFalse(cache.binding_records.holds(_declared(cache.model, 'a'), ReferenceTest.SPECIES_UNWRITTEN))
 
 
-class TestTheCheckOfTheReports(TestBase):
+class TestTheCheckOfTheReports(KeptAnalysisTest):
 
     def test_an_update_of_the_records_that_reports_nothing_of_a_change_fails_the_read(self):
         def silent(state: RecordState, changes: ChangeSet) -> RecordState:
@@ -407,7 +408,7 @@ class TestTheReportsUnderTheOldestSupportedPython(TestBase):
                     self.assertIsInstance(hash(item.default), int)
 
 
-class TestTheLayerUnderAPin(TestBase):
+class TestTheLayerUnderAPin(KeptAnalysisTest):
 
     @a_property_of_the_pin_itself
     def test_records_first_read_under_a_pin_after_an_edit_follow_the_edit_once_an_error_left_the_pin(self):
@@ -430,7 +431,7 @@ class TestTheLayerUnderAPin(TestBase):
         self.assertEqual(cache.binding_records.names_of(_bound(cache.model, 'n')), {'Math', 'JSON'})
 
 
-class TestTheWorkOfTheLayer(TestBase):
+class TestTheWorkOfTheLayer(KeptAnalysisTest):
 
     def test_a_reference_added_to_a_contained_variable_with_many_costs_the_layer_work_not_growing_with_them(self):
         def work(count: int) -> int:

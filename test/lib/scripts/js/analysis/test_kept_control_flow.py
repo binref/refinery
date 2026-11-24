@@ -7,6 +7,7 @@ from typing import Callable
 from unittest import mock
 
 from test import TestBase, lines_executed
+from test.lib.scripts.keptcheck import KeptAnalysisTest
 from test.lib.scripts.writecheck import TreeWrittenDirectly
 
 from refinery.lib.scripts import (
@@ -129,7 +130,7 @@ class _RenameAndAnnounceTwice(Transformer):
             self.mark_changed()
 
 
-class TestKeptControlFlow(TestBase):
+class TestKeptControlFlow(KeptAnalysisTest):
 
     def test_an_edit_inside_one_function_keeps_the_graph_of_every_other_one(self):
         ast = _parse('function f() { a(); } function g() { b(); } c();')
@@ -204,7 +205,7 @@ class TestKeptControlFlow(TestBase):
         self.assertIsNotNone(alive())
 
 
-class TestMovedCode(TestBase):
+class TestMovedCode(KeptAnalysisTest):
 
     _SOURCE = 'var x = function y() { a(); }; b();'
 
@@ -266,9 +267,10 @@ class TestMovedCode(TestBase):
                 self.assertTrue(control_flow_models_agree(after, build_control_flow_model(ast)))
 
 
-class TestEditsUnderANodeTheTreeDoesNotHoldYet(TestBase):
+class TestEditsUnderANodeTheTreeDoesNotHoldYet(KeptAnalysisTest):
 
     def setUp(self):
+        super().setUp()
         patch = mock.patch.object(ModelCacheBase, 'check_reuse', False)
         patch.start()
         self.addCleanup(patch.stop)
@@ -316,7 +318,7 @@ class TestEditsUnderANodeTheTreeDoesNotHoldYet(TestBase):
         self.assertTrue(control_flow_models_agree(cache.control_flow, build_control_flow_model(ast)))
 
 
-class TestOwnersMadeAtTheEditedNode(TestBase):
+class TestOwnersMadeAtTheEditedNode(KeptAnalysisTest):
 
     def test_the_owners_are_those_of_a_build_from_scratch(self):
         cases = {
@@ -346,7 +348,7 @@ class TestOwnersMadeAtTheEditedNode(TestBase):
                 self.assertTrue(control_flow_models_agree(after, build_control_flow_model(ast)))
 
 
-class TestDrops(TestBase):
+class TestDrops(KeptAnalysisTest):
 
     def test_a_pass_writing_a_field_of_the_program_directly_is_refused_where_it_writes(self):
         ast = _parse('function f() { a(); } function g() { b(); }')
@@ -382,9 +384,10 @@ class TestDrops(TestBase):
         self.assertIs(cache.control_flow, before)
 
 
-class TestTheCostOfKeepingGraphs(TestBase):
+class TestTheCostOfKeepingGraphs(KeptAnalysisTest):
 
     def setUp(self):
+        super().setUp()
         patch = mock.patch.object(ModelCacheBase, 'check_reuse', False)
         patch.start()
         self.addCleanup(patch.stop)
@@ -443,7 +446,7 @@ class TestTheCostOfKeepingGraphs(TestBase):
         self.assertWorkGrowsLinearly(work, 100)
 
 
-class TestFactsKeptWithTheirGraph(TestBase):
+class TestFactsKeptWithTheirGraph(KeptAnalysisTest):
 
     _SOURCE = 'function f() { while (a()) { b(); } } function g() { c(); }'
 

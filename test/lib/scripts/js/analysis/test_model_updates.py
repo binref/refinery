@@ -11,6 +11,7 @@ from unittest import mock
 
 from test import TestBase, a_property_of_the_pin_itself, backlog, lines_executed, todo, wontfix
 from test.lib.scripts.guard import HeldModelRead
+from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 from refinery.lib.scripts import (
     EditJournal,
@@ -205,7 +206,7 @@ def _read_since(ast: JsScript) -> ModelChange:
     return read[0]
 
 
-class TestAKeptModelFollowsAnEdit(TestBase):
+class TestAKeptModelFollowsAnEdit(KeptAnalysisTest):
 
     def test_removing_a_var_of_a_function_s_name_makes_the_name_the_function_s(self):
         source = '''
@@ -695,7 +696,7 @@ class TestAKeptModelFollowsAnEdit(TestBase):
         self.assertEqual([name for name in model.root_scope.bindings if name in 'ab'], ['b', 'a'])
 
 
-class TestAReferenceOfACodeNoEditReachedResolvesAfterAnEditElsewhere(TestBase):
+class TestAReferenceOfACodeNoEditReachedResolvesAfterAnEditElsewhere(KeptAnalysisTest):
 
     def test_a_var_removed_from_the_enclosing_function_leaves_the_name_to_the_script(self):
         source = '''
@@ -842,7 +843,7 @@ class TestAReferenceOfACodeNoEditReachedResolvesAfterAnEditElsewhere(TestBase):
         self.assertEqual(list(_bound(model, 's').reads), _names(model.root, 's')[1:])
 
 
-class TestWhatCodeNoEditReachedGivesTheProgramAfterAnEditElsewhere(TestBase):
+class TestWhatCodeNoEditReachedGivesTheProgramAfterAnEditElsewhere(KeptAnalysisTest):
 
     def test_a_write_through_window_keeps_its_global_after_window_is_stored_on_the_global_object_before_or_after_it(self):
         edits = {
@@ -1114,7 +1115,7 @@ class TestAKeptModelIsComparedWithAFreshOne(TestBase):
         self.assertFalse(assembly.semantic_models_agree(declared, undeclared))
 
 
-class TestWhatAnUpdateReports(TestBase):
+class TestWhatAnUpdateReports(KeptAnalysisTest):
 
     def test_it_names_the_units_it_built_again_and_those_it_made_and_dropped(self):
         ast = _parse('''
@@ -1259,7 +1260,7 @@ class TestWhatAnUpdateReports(TestBase):
         self.assertIn(Published.DECLARED, _parts_reported(model, _declared(model, 'p')))
 
 
-class TestWhatAnUpdateReportsOfWhatAWriteStores(TestBase):
+class TestWhatAnUpdateReportsOfWhatAWriteStores(KeptAnalysisTest):
 
     _ASSIGNED_IN_ONE_FUNCTION = '''
         var y;
@@ -1391,7 +1392,7 @@ class TestWhatAnUpdateReportsOfWhatAWriteStores(TestBase):
         self.assertIn(Published.STORED, _parts_reported(model, _declared(model, 'x')))
 
 
-class TestWhatADerivedModelReadsOfTheUpdates(TestBase):
+class TestWhatADerivedModelReadsOfTheUpdates(KeptAnalysisTest):
 
     def test_one_update_after_two_reads_the_units_each_built_again(self):
         ast = _parse('''
@@ -1496,7 +1497,7 @@ class TestWhatADerivedModelReadsOfTheUpdates(TestBase):
         self.assertEqual(seen.read, ())
 
 
-class TestTheKeysAKeptModelsAnswersAssumed(TestBase):
+class TestTheKeysAKeptModelsAnswersAssumed(KeptAnalysisTest):
 
     def test_a_key_an_effect_answer_assumed_is_none_of_the_names_it_looked_for_stays_so_after_an_edit_elsewhere(self):
         ast = _parse('''
@@ -1513,7 +1514,7 @@ class TestTheKeysAKeptModelsAnswersAssumed(TestBase):
         self.assertTrue(cache.model.assumed_keys.revealed_by(key, 'caller'))
 
 
-class TestTheWorkOfAnUpdate(TestBase):
+class TestTheWorkOfAnUpdate(KeptAnalysisTest):
 
     def test_an_edit_in_each_function_nested_in_one_wrapper_costs_work_growing_linearly_with_them(self):
         def work(count: int) -> int:
@@ -1626,7 +1627,7 @@ class TestTheWorkOfAnUpdate(TestBase):
         self.assertLess(work(400) - work(100), 25 * 300)
 
 
-class TestWhatAKeptModelHandsOut(TestBase):
+class TestWhatAKeptModelHandsOut(KeptAnalysisTest):
 
     def test_the_reads_a_pass_held_across_an_update_are_the_ones_it_took(self):
         ast = _parse('''

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from test import TestBase
 from test.lib.scripts.guard import HeldModelRead, guarding
+from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 from refinery.lib.scripts import set_value
 from refinery.lib.scripts.js.analysis.cache import ModelCache
@@ -19,7 +19,7 @@ def _rename_the_call(ast: JsScript) -> None:
     set_value(callee, 'name', 'g')
 
 
-class TestAModelIsReadOnlyForTheTreeItDescribes(TestBase):
+class TestAModelIsReadOnlyForTheTreeItDescribes(KeptAnalysisTest):
 
     def test_a_model_read_after_an_edit_outside_a_pin_is_refused(self):
         with guarding():

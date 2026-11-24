@@ -1,0 +1,73 @@
+"""
+The checks the test suite makes of the analyses a cache keeps across edits, and the base class of
+the tests that state something about such an analysis. While the checks are on, a kept analysis a
+cache updates is compared with one built from scratch
+(`refinery.lib.scripts.modelcache.ModelCacheBase.check_reuse`), a unit of a JavaScript analysis that
+reads outside itself other than through a read path fails the read (`test.lib.scripts.js.readguard`),
+and so does an update of the records of the bindings that changes what a reader of a binding gets
+without reporting it (`test.lib.scripts.js.recordcheck`).
+
+The tests of a `KeptAnalysisTest` class run with the checks on, and every other test runs with them
+off: a test that runs the deobfuscator states what comes out, not that a kept analysis equals a
+fresh one. The option `--check-kept` of the suite turns them on in every test, to hunt for a kept
+analysis that differs from a fresh one on the edits a real run makes; each one it finds gets a test
+of its own on a `KeptAnalysisTest` class.
+"""
+from __future__ import annotations
+
+import contextlib
+import typing
+
+from typing import Generator
+
+from test import TestBase
+from test.lib.scripts.js import readguard, recordcheck
+
+from refinery.lib.scripts.modelcache import ModelCacheBase
+
+
+def _state() -> tuple[bool, bool, bool]:
+    return ModelCacheBase.check_reuse, readguard.checking[0], recordcheck.checking[0]
+
+
+def _set(reuse: bool, reads: bool, records: bool) -> None:
+    ModelCacheBase.check_reuse = reuse
+    readguard.checking[0] = reads
+    recordcheck.checking[0] = records
+
+
+def install() -> typing.Callable[[], None]:
+    """
+    Make the checks of the read guard and of the records available, turn every check off, and return
+    what undoes it.
+    """
+    before = _state()
+    restore_reads = readguard.install()
+    restore_records = recordcheck.install()
+    _set(False, False, False)
+
+    def restore() -> None:
+        restore_records()
+        restore_reads()
+        _set(*before)
+    return restore
+
+
+@contextlib.contextmanager
+def checks(on: bool = True) -> Generator[None, None, None]:
+    """
+    Turn every check on, or off, for the length of the block.
+    """
+    before = _state()
+    _set(on, on, on)
+    try:
+        yield
+    finally:
+        _set(*before)
+
+
+class KeptAnalysisTest(TestBase):
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(checks())

@@ -139,9 +139,12 @@ def guarding() -> Generator[None, None, None]:
     Check the units of the analyses for the length of the block.
     """
     restore = install()
+    before = checking[0]
+    checking[0] = True
     try:
         yield
     finally:
+        checking[0] = before
         restore()
 
 
