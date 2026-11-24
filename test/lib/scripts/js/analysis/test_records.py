@@ -370,6 +370,13 @@ class TestTheCheckOfTheReports(TestBase):
         _prepend(_body(ast, 'w'), 'var a;')
         self.assertEqual(cache.binding_records.names_of(_declared(cache.model, 'y')), frozenset())
 
+    def test_a_name_renamed_right_of_a_logical_that_hands_over_the_global_object_is_no_unreported_change(self):
+        ast = _parse('var n = 1; h(this || a);')
+        cache = ModelCache(ast)
+        cache.binding_records
+        set_value(_names(ast, 'a')[0], 'name', 'b')
+        self.assertEqual(cache.binding_records.names_of(_bound(cache.model, 'n')), frozenset())
+
     def test_a_tree_whose_records_the_check_took_is_freed_once_nothing_holds_it(self):
         def checked() -> weakref.ref[JsScript]:
             ast = _parse('''

@@ -31,7 +31,12 @@ from refinery.lib.scripts.js.analysis.pieces import copied
 from refinery.lib.scripts.js.analysis.records import RecordChange, RecordGroup, RecordState
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.keys import KeyAssumptions
-from refinery.lib.scripts.js.model import JsIdentifier, JsRestElement, JsVariableDeclarator
+from refinery.lib.scripts.js.model import (
+    JsAssignmentExpression,
+    JsIdentifier,
+    JsRestElement,
+    JsVariableDeclarator,
+)
 
 
 class UnreportedRecordChange(AssertionError):
@@ -120,7 +125,7 @@ def _seen(model: SemanticModel, state: RecordState, binding: Binding, asked: lis
         stores.append((write.parent, getattr(write.parent, 'operator', None), value, _content(value, model)))
     for write in binding.indefinite_writes:
         parent = write.parent
-        value = getattr(parent, 'right', None) if getattr(parent, 'left', None) is write else None
+        value = parent.right if isinstance(parent, JsAssignmentExpression) and parent.left is write else None
         stores.append((parent, getattr(parent, 'operator', None), value, _content(value, model)))
     values = (
         binding.declarations,
