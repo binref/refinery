@@ -24,7 +24,6 @@ from refinery.lib.scripts.js.analysis.model import (
     FUNCTION_NODES,
     Binding,
     Role,
-    Scope,
     SemanticModel,
     _governing_target,
     enclosing_function,
@@ -680,19 +679,19 @@ def build_intrinsic_writes(model: SemanticModel, records: BindingRecords | None 
     as unbounded.
 
     The scan is the union of what the code of each unit of the program writes
-    (`written_part`), and of the names the scope of the script binds. It reads the names a binding
+    (`written_part`), and of the names its scopes bind (`bound_names`). It reads the names a binding
     may hold off *records*, the records of the bindings of the model, which a scan built without
     them builds on the spot (`refinery.lib.scripts.js.analysis.records.build_records`).
     """
     aliases = _IntrinsicAliases(model, _records_of(model, records))
     parts = _parts_of(model, aliases)
-    return composed_writes(parts.values(), aliases)
+    return composed_writes(model, parts.values(), aliases)
 
 
-def written_parts(model: SemanticModel, records: BindingRecords | None = None) -> dict[Node | None, WrittenPart]:
+def written_parts(model: SemanticModel, records: BindingRecords | None = None) -> dict[Node, WrittenPart]:
     """
-    What the code of every unit of *model* writes (`WrittenPart`), with the part of what the scope
-    of the script binds under `None`: the parts `build_intrinsic_writes` composes.
+    What the code of every unit of *model* writes (`WrittenPart`): the parts
+    `build_intrinsic_writes` composes.
     """
     return _parts_of(model, _IntrinsicAliases(model, _records_of(model, records)))
 
@@ -704,21 +703,31 @@ def _records_of(model: SemanticModel, records: BindingRecords | None) -> Binding
     return records
 
 
-def _parts_of(model: SemanticModel, aliases: _IntrinsicAliases) -> dict[Node | None, WrittenPart]:
+def _parts_of(model: SemanticModel, aliases: _IntrinsicAliases) -> dict[Node, WrittenPart]:
     reach = _BuiltinReach(model, aliases)
-    parts: dict[Node | None, WrittenPart] = {None: written_part(model, aliases, reach, None)}
-    for unit, piece in model.pieces.items():
-        parts[unit] = written_part(model, aliases, reach, piece)
-    return parts
+    return {unit: written_part(model, aliases, reach, piece) for unit, piece in model.pieces.items()}
 
 
-def composed_writes(parts: Iterable[WrittenPart], aliases: _IntrinsicAliases) -> IntrinsicWrites:
+def bound_names(model: SemanticModel) -> Iterator[str]:
     """
-    The scan whose parts are *parts*, read through the relation *aliases*: the union of the names,
-    of the keys of each name, and whether every part follows every write it makes.
+    The name of every binding of *model*, once for each binding: a name a scope binds is one the
+    program does something with beyond reading it.
     """
-    names: set[str] = set()
-    keys: dict[str, set[str] | None] = {}
+    pending = [model.root_scope]
+    while pending:
+        scope = pending.pop()
+        yield from scope.bindings
+        pending.extend(scope.children)
+
+
+def composed_writes(model: SemanticModel, parts: Iterable[WrittenPart], aliases: _IntrinsicAliases) -> IntrinsicWrites:
+    """
+    The scan of *model* whose parts are *parts*, read through the relation *aliases*: the names its
+    scopes bind, whose keys a watched one of them leaves unbounded, and the union of the names, of
+    the keys of each name, and whether every part follows every write it makes.
+    """
+    names: set[str] = set(bound_names(model))
+    keys: dict[str, set[str] | None] = {name: None for name in names & KEYED_WRITE_ROOTS}
     followable = True
     for part in parts:
         names.update(part.names)
@@ -759,21 +768,21 @@ def written_part(
     model: SemanticModel,
     aliases: _IntrinsicAliases,
     reach: _BuiltinReach,
-    piece: Piece | None,
+    piece: Piece,
 ) -> WrittenPart:
     """
-    What the code of the unit of *piece* writes (`WrittenPart`): the names the scopes it opens
-    bind, and the writes and hand-offs among its nodes, read through the relation *aliases* and the
-    check *reach* that the whole scan shares. Without a piece, it is what the scope of the script
-    binds. The part is computed with notes of what it reads outside the unit
+    What the code of the unit of *piece* writes (`WrittenPart`): the writes and hand-offs among its
+    nodes, read through the relation *aliases* and the check *reach* that the whole scan shares. The
+    names its scopes bind are no part of it: the scan takes every name a scope binds
+    (`bound_names`). The part is computed with notes of what it reads outside the unit
     (`refinery.lib.scripts.js.analysis.reads.computing`), and leaves out of them what the model
     keeps for the bindings the code of the unit references: their built-in names and whether they
     may hold a built-in object no name leads to.
     """
     notes = ReadNotes()
-    with computing(model, None if piece is None else piece.unit, notes):
+    with computing(model, piece.unit, notes):
         part = _written_part(model, aliases, reach, piece)
-    if piece is not None and notes.bindings:
+    if notes.bindings:
         for binding in model._bindings_referenced_in(piece.unit):
             if (kinds := notes.bindings.get(binding)) is not None:
                 kinds -= _INDEXED
@@ -786,14 +795,9 @@ def _written_part(
     model: SemanticModel,
     aliases: _IntrinsicAliases,
     reach: _BuiltinReach,
-    piece: Piece | None,
+    piece: Piece,
 ) -> WrittenPart:
-    if piece is None:
-        scopes: Sequence[Scope] = (model.root_scope,)
-        nodes: list[Node] = []
-    else:
-        scopes = piece.scopes
-        nodes = [node for node in piece.walk if not isinstance(node, Region)]
+    nodes = [node for node in piece.walk if not isinstance(node, Region)]
     names: set[str] = set()
     keys: dict[str, set[str] | None] = {}
 
@@ -810,8 +814,6 @@ def _written_part(
         names.update(found)
         record_keys(found, key)
 
-    for scope in scopes:
-        record(frozenset(scope.bindings), None)
     followable = True
 
     def record_escape(watched: frozenset[str]) -> None:

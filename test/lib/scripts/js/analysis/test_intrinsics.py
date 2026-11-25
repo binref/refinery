@@ -745,7 +745,7 @@ def _declared_function(model, name: str) -> JsFunctionDeclaration:
 def _notes(parts, unit) -> ReadNotes:
     notes = parts[unit].notes
     assert notes is not None
-    return notes
+    return notes.flattened()
 
 
 class TestWhatEachPartOfTheScanNotesItReadOutsideItsUnit(TestBase):

@@ -38,7 +38,6 @@ from refinery.lib.scripts.js.analysis.intrinsics import (
     IntrinsicWrites,
     UnfollowedWriteRefusals,
     WriteSpeculation,
-    build_intrinsic_writes,
 )
 from refinery.lib.scripts.js.analysis.liveness import LivenessModel, build_liveness
 from refinery.lib.scripts.js.analysis.model import ModelOptions, SemanticModel
@@ -51,6 +50,13 @@ from refinery.lib.scripts.js.analysis.records import (
     update_records,
 )
 from refinery.lib.scripts.js.analysis.tampering import TamperingModel, build_tampering
+from refinery.lib.scripts.js.analysis.writescan import (
+    ScanState,
+    build_scan,
+    scans_agree,
+    served_scan,
+    update_scan,
+)
 from refinery.lib.scripts.js.model import JsCallExpression, JsIdentifier, JsNewExpression, JsScript
 from refinery.lib.scripts.js.options import (
     DeobfuscationOptions,
@@ -68,6 +74,16 @@ def _served_semantic_model(cache: ModelCache) -> SemanticModel:
 
 def _served_records(state: RecordState, cache: ModelCache) -> BindingRecords:
     return BindingRecords(state)
+
+
+def _served_record_state(cache: ModelCache) -> RecordState:
+    return cache.binding_records._state
+
+
+def _served_writes(state: ScanState, cache: ModelCache) -> IntrinsicWrites:
+    writes = served_scan(state, cache.binding_records)
+    speculation = cache._speculation
+    return writes if speculation is None else speculation.observe(writes)
 
 
 class ModelCache(ModelCacheBase):
@@ -142,6 +158,13 @@ class ModelCache(ModelCacheBase):
             records_agree,
             base=_served_semantic_model,
             serve=_served_records,
+        ),
+        '_intrinsic_writes': KeptSlot(
+            frozenset({Input.TREE, Input.OPTIONS}),
+            update_scan,
+            scans_agree,
+            base=_served_record_state,
+            serve=_served_writes,
         ),
         '_control_flow': KeptSlot(
             frozenset({Input.TREE}),
@@ -267,12 +290,7 @@ class ModelCache(ModelCacheBase):
         return self._held_intrinsic_writes()
 
     def _held_intrinsic_writes(self) -> IntrinsicWrites:
-        return self._lazy('_intrinsic_writes', self._observed_intrinsic_writes)
-
-    def _observed_intrinsic_writes(self) -> IntrinsicWrites:
-        writes = build_intrinsic_writes(self._semantic_model(), self.binding_records)
-        speculation = self._speculation
-        return writes if speculation is None else speculation.observe(writes)
+        return self._derived('_intrinsic_writes', lambda: build_scan(self.binding_records._state))
 
     @property
     def effects(self) -> EffectModel:

@@ -234,7 +234,7 @@ def _below(unit: Node, bodies: set[Node]) -> bool:
     return False
 
 
-def _noted(part: _Part, notes: ReadNotes, subject: object, kind: ReadKind) -> bool:
+def _noted(part: _Part, frame: ReadNotes, notes: ReadNotes, subject: object, kind: ReadKind) -> bool:
     if kind is ReadKind.CALLEE:
         return subject in notes.bodies
     if kind is ReadKind.STANDING:
@@ -242,7 +242,7 @@ def _noted(part: _Part, notes: ReadNotes, subject: object, kind: ReadKind) -> bo
     if kind in notes.bindings.get(typing.cast(Binding, subject), ()):
         return True
     return (
-        notes is part.notes
+        frame is part.notes
         and kind in _INDEXED
         and part.unit is not None
         and subject in part.model._bindings_referenced_in(part.unit)
@@ -250,13 +250,13 @@ def _noted(part: _Part, notes: ReadNotes, subject: object, kind: ReadKind) -> bo
 
 
 def _uncovered(part: _Part, read: _Read) -> list[str]:
-    notes = read.notes
+    notes = read.notes.flattened()
     if notes.whole:
         return []
     model = part.model
     found: list[str] = []
     for subject, kind in read.expected:
-        if not _noted(part, notes, subject, kind):
+        if not _noted(part, read.notes, notes, subject, kind):
             found.append(F'a read of the {kind.value} of {subject!r} that is not noted')
     for binding, name in read.lists:
         if _below(binding.scope.node, notes.bodies):
@@ -268,7 +268,7 @@ def _uncovered(part: _Part, read: _Read) -> list[str]:
         if fact not in notes.facts:
             found.append(F'the fact {fact.value}')
     for key, node in read.nodes.items():
-        if notes is part.notes and key in part.own:
+        if read.notes is part.notes and key in part.own:
             continue
         unit = model.unit_of(node)
         if unit is not None and (unit in notes.units or _below(unit, notes.bodies)):

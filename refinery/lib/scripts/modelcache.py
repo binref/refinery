@@ -441,7 +441,10 @@ class ModelCacheBase:
         keeps none or keeps one bound to another base model than the one this cache serves. Kept
         again with the epoch it describes, the caches serving it and its base model. Inside a pin
         that holds nothing, read while the tree stands past the version of the pin, it is built
-        from scratch and not kept: a model the block took at its version keeps its answers.
+        from scratch and not kept: a model the block took at its version keeps its answers. So is a
+        state derived from a base model whose build reads the tree (`_ROOT_SLOTS`), inside any pin
+        the tree has moved past: it would read the tree as it stands over a base the pin holds from
+        an earlier one, and the next read after the pin updates the kept state from where it stood.
 
         A state the pin of another live cache took (`_took`) is not updated while that pin lasts.
         Where pins hold their models, reading it is refused (`ForeignPin`); where they hold
@@ -450,7 +453,9 @@ class ModelCacheBase:
         holds its models while the tree stands past the version of the pin, over the base the pin
         holds, and is kept as of that version: the first read after the pin updates it again.
         """
-        if self._pins and not self.holding and tree_version(self.root) != self._pin_version:
+        if self._pins and tree_version(self.root) != self._pin_version and (
+            not self.holding or kept.base is not None and slot in self._root_slots()
+        ):
             return build()
         store = kept_results(self.root)
         key = self._kept_key(kept)

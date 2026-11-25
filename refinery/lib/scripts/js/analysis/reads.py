@@ -121,7 +121,7 @@ class ReadKind(enum.Enum):
     """
 
 
-@dataclass
+@dataclass(eq=False)
 class ReadNotes:
     """
     What the computation of one unit, or of one answer kept for many, read outside the unit and
@@ -133,7 +133,12 @@ class ReadNotes:
     - *standing*: the nodes the code around which was asked about (`ReadKind.STANDING`), which
       the unit holding each covers;
     - *facts*: the facts of the program read;
-    - *whole*: whether the whole program was read, which no note narrows.
+    - *whole*: whether the whole program was read, which no note narrows;
+    - *taken*: the notes of the answers kept for many that the computation took
+      (`NotedAnswers`), each held once however many computations take it, whose reads are read
+      here too (`flattened`).
+
+    Two notes are equal where they note the same reads, the notes they took counted as their own.
     """
     bindings: dict[Binding, set[ReadKind]] = field(default_factory=dict)
     bodies: set[Node] = field(default_factory=set)
@@ -141,6 +146,7 @@ class ReadNotes:
     standing: set[Node] = field(default_factory=set)
     facts: set[ProgramFact] = field(default_factory=set)
     whole: bool = False
+    taken: list[ReadNotes] = field(default_factory=list)
 
     def read(self, subject: Binding | Node, kind: ReadKind) -> None:
         """
@@ -155,20 +161,51 @@ class ReadNotes:
         else:
             self.bindings.setdefault(typing.cast('Binding', subject), set()).add(kind)
 
-    def take(self, other: ReadNotes) -> None:
+    def took(self, other: ReadNotes) -> None:
         """
-        Note everything *other* notes.
+        Note that the computation took an answer whose notes are *other*.
         """
-        for binding, kinds in other.bindings.items():
-            self.bindings.setdefault(binding, set()).update(kinds)
-        self.bodies.update(other.bodies)
-        self.units.update(other.units)
-        self.standing.update(other.standing)
-        self.facts.update(other.facts)
-        self.whole = self.whole or other.whole
+        if other is not self and not any(taken is other for taken in self.taken):
+            self.taken.append(other)
+
+    def flattened(self) -> ReadNotes:
+        """
+        Every read these notes and the notes they took note, as notes that took none.
+        """
+        flat = ReadNotes()
+        seen: set[int] = set()
+        pending: list[ReadNotes] = [self]
+        while pending:
+            notes = pending.pop()
+            if id(notes) in seen:
+                continue
+            seen.add(id(notes))
+            for binding, kinds in notes.bindings.items():
+                flat.bindings.setdefault(binding, set()).update(kinds)
+            flat.bodies.update(notes.bodies)
+            flat.units.update(notes.units)
+            flat.standing.update(notes.standing)
+            flat.facts.update(notes.facts)
+            flat.whole = flat.whole or notes.whole
+            pending.extend(notes.taken)
+        return flat
+
+    def _own(self) -> tuple:
+        return self.bindings, self.bodies, self.units, self.standing, self.facts, self.whole
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, ReadNotes) and self.flattened()._own() == other.flattened()._own()
 
     def __bool__(self) -> bool:
-        return bool(self.bindings or self.bodies or self.units or self.standing or self.facts or self.whole)
+        return bool(
+            self.bindings
+            or self.bodies
+            or self.units
+            or self.standing
+            or self.facts
+            or self.whole
+            or self.taken
+        )
 
 
 PARTS_READ: dict[ReadKind, Published] = {
@@ -226,7 +263,7 @@ def watching(
 
 def _hand_on(notes: ReadNotes) -> None:
     if _frames:
-        _frames[-1].take(notes)
+        _frames[-1].took(notes)
 
 
 class NotedAnswers(Generic[_Key, _Answer]):
