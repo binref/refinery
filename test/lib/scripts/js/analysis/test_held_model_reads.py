@@ -46,6 +46,29 @@ class TestAModelIsReadOnlyForTheTreeItDescribes(KeptAnalysisTest):
                 _rename_the_call(ast)
                 self.assertIn('f', model.root_scope.bindings)
 
+    def test_a_model_a_second_cache_over_the_tree_served_is_answered_inside_a_pin_of_the_first(self):
+        with guarding():
+            ast = _parse()
+            cache = ModelCache(ast)
+            cache.model
+            ModelCache(ast).model
+            with cache.pinned():
+                model = cache.model
+                _rename_the_call(ast)
+                self.assertIn('f', model.root_scope.bindings)
+
+    def test_a_model_read_after_an_edit_through_a_second_cache_outside_its_pin_is_refused(self):
+        with guarding():
+            ast = _parse()
+            cache = ModelCache(ast)
+            other = ModelCache(ast)
+            model = other.model
+            self.assertIs(cache.model, model)
+            with other.pinned():
+                _rename_the_call(ast)
+            with self.assertRaises(HeldModelRead):
+                model.root_scope
+
     def test_a_derived_model_built_before_a_renewal_is_refused_after_it(self):
         with guarding():
             ast = _parse()

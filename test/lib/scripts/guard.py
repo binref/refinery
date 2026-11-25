@@ -1,9 +1,10 @@
 """
 The check the test suite installs over the models a JavaScript cache serves: a model, and every
 scope and binding of a semantic model, answers only for the tree version it describes, and inside a
-pin also for the version the pin holds. A read of a public attribute past that raises where it is
-made. A kept slot's own update and its comparison with a build from scratch read the state they
-update, and are exempt.
+pin of a cache that served it also for the version the pin holds. The caches over one tree share
+what they keep across edits, so a model kept that way may be served by several of them. A read of a
+public attribute past that raises where it is made. A kept slot's own update and its comparison
+with a build from scratch read the state they update, and are exempt.
 """
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ import weakref
 
 from typing import Generator
 
-from refinery.lib.scripts import tree_version
+from refinery.lib.scripts import Node, tree_version
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.model import Binding, Scope, SemanticModel
 from refinery.lib.scripts.modelcache import ModelCacheBase
@@ -24,6 +25,7 @@ class HeldModelRead(AssertionError):
 
 
 _STAMP = '_guard_described'
+_Stamp = tuple['weakref.WeakSet[ModelCacheBase]', Node, int]
 _EXEMPT = [0]
 _INSTALLED = [False]
 
@@ -46,7 +48,10 @@ def _stamp(cache: ModelCacheBase, slot: str, value: object) -> None:
     version = cache._described
     if cache._holds() and slot in cache._root_slots() and tree_version(cache.root) != version:
         version = tree_version(cache.root)
-    stamp = state[_STAMP] = (weakref.ref(cache), cache.root, version)
+    stamp: _Stamp | None = state.get(_STAMP)
+    if stamp is None or stamp[1] is not cache.root or stamp[2] != version:
+        stamp = state[_STAMP] = (weakref.WeakSet(), cache.root, version)
+    stamp[0].add(cache)
     if isinstance(value, SemanticModel):
         pending = [value.root_scope]
         while pending:
@@ -62,11 +67,10 @@ def _check(holder: object, name: str) -> None:
     stamp = state.get(_STAMP)
     if stamp is None:
         return
-    served, root, version = stamp
+    servers, root, version = stamp
     if version == tree_version(root):
         return
-    cache = served()
-    if cache is not None and cache._pins and version == cache._pin_version:
+    if any(cache._pins and version == cache._pin_version for cache in servers):
         return
     raise HeldModelRead(
         F'{type(holder).__name__}.{name} was read for the tree version {version} after the tree moved on'
