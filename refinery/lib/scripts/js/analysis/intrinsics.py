@@ -16,7 +16,7 @@ from __future__ import annotations
 import enum
 
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Iterator, NamedTuple, Sequence
+from typing import TYPE_CHECKING, Iterable, Iterator, NamedTuple, Sequence
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.model import (
@@ -33,8 +33,14 @@ from refinery.lib.scripts.js.analysis.model import (
     reference_role,
 )
 from refinery.lib.scripts.js.analysis.pieces import Piece, Region
+from refinery.lib.scripts.js.analysis.reads import (
+    NotedAnswers,
+    ReadKind,
+    ReadNotes,
+    computing,
+    read_path,
+)
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
-from refinery.lib.scripts.js.analysis.reads import ReadKind, read_path
 from refinery.lib.scripts.js.builtins import (
     BUILTIN_MEMBER_NAMES,
     PROTOTYPE_CHAIN_PROPERTIES,
@@ -292,7 +298,6 @@ class _BuiltinReach:
         self.model = model
         self.aliases = aliases
 
-    @read_path(ReadKind.VALUES)
     def unattributed(self, node: Node) -> bool:
         """
         Whether *node* may evaluate to an unattributed value: one of the values it may take its
@@ -336,7 +341,6 @@ class _BuiltinReach:
             return False
         return self.unattributed(node) and self._handed_off(node)
 
-    @read_path(ReadKind.VALUES)
     def _may_be_a_builtin(self, node: Node) -> bool:
         """
         Whether *node* may evaluate to a built-in object: an unattributed value, or a value rooted
@@ -676,21 +680,49 @@ def build_intrinsic_writes(model: SemanticModel, records: BindingRecords | None 
     as unbounded.
 
     The scan is the union of what the code of each unit of the program writes
-    (`_written_part`), and of the names the scope of the script binds. It reads the names a binding
+    (`written_part`), and of the names the scope of the script binds. It reads the names a binding
     may hold off *records*, the records of the bindings of the model, which a scan built without
     them builds on the spot (`refinery.lib.scripts.js.analysis.records.build_records`).
     """
+    aliases = _IntrinsicAliases(model, _records_of(model, records))
+    parts = _parts_of(model, aliases)
+    return composed_writes(parts.values(), aliases)
+
+
+def written_parts(model: SemanticModel, records: BindingRecords | None = None) -> dict[Node | None, WrittenPart]:
+    """
+    What the code of every unit of *model* writes (`WrittenPart`), with the part of what the scope
+    of the script binds under `None`: the parts `build_intrinsic_writes` composes.
+    """
+    return _parts_of(model, _IntrinsicAliases(model, _records_of(model, records)))
+
+
+def _records_of(model: SemanticModel, records: BindingRecords | None) -> BindingRecords:
     if records is None:
         from refinery.lib.scripts.js.analysis.records import BindingRecords, build_records
         records = BindingRecords(build_records(model))
-    aliases = _IntrinsicAliases(model, records)
+    return records
+
+
+def _parts_of(model: SemanticModel, aliases: _IntrinsicAliases) -> dict[Node | None, WrittenPart]:
     reach = _BuiltinReach(model, aliases)
-    parts = [_written_part(model, aliases, reach, None)]
-    parts.extend(_written_part(model, aliases, reach, piece) for piece in model.pieces.values())
+    parts: dict[Node | None, WrittenPart] = {None: written_part(model, aliases, reach, None)}
+    for unit, piece in model.pieces.items():
+        parts[unit] = written_part(model, aliases, reach, piece)
+    return parts
+
+
+def composed_writes(parts: Iterable[WrittenPart], aliases: _IntrinsicAliases) -> IntrinsicWrites:
+    """
+    The scan whose parts are *parts*, read through the relation *aliases*: the union of the names,
+    of the keys of each name, and whether every part follows every write it makes.
+    """
     names: set[str] = set()
     keys: dict[str, set[str] | None] = {}
+    followable = True
     for part in parts:
         names.update(part.names)
+        followable = followable and part.followable
         for name, written in part.keys.items():
             if written is None:
                 keys[name] = None
@@ -700,20 +732,54 @@ def build_intrinsic_writes(model: SemanticModel, records: BindingRecords | None 
         frozenset(names),
         {name: None if written is None else frozenset(written) for name, written in keys.items()},
         aliases,
-        all(part.followable for part in parts),
+        followable,
     )
 
 
-class _WrittenPart(NamedTuple):
+class WrittenPart(NamedTuple):
     """
     What the code of one unit contributes to the write scan of its program
     (`build_intrinsic_writes`): the names it writes, the keys it writes on each watched name, or
-    `None` for a name whose keys it cannot bound, and whether the scan follows every write it makes
-    on a built-in object.
+    `None` for a name whose keys it cannot bound, whether the scan follows every write it makes on
+    a built-in object, and what its computation read outside the unit
+    (`refinery.lib.scripts.js.analysis.reads.ReadNotes`), or `None` where it read nothing beyond the
+    built-in names of the bindings the code of the unit references and whether they may hold a
+    built-in object no name leads to.
     """
     names: frozenset[str]
     keys: dict[str, frozenset[str] | None]
     followable: bool
+    notes: ReadNotes | None
+
+
+_INDEXED = frozenset({ReadKind.NAMES, ReadKind.UNATTRIBUTED})
+
+
+def written_part(
+    model: SemanticModel,
+    aliases: _IntrinsicAliases,
+    reach: _BuiltinReach,
+    piece: Piece | None,
+) -> WrittenPart:
+    """
+    What the code of the unit of *piece* writes (`WrittenPart`): the names the scopes it opens
+    bind, and the writes and hand-offs among its nodes, read through the relation *aliases* and the
+    check *reach* that the whole scan shares. Without a piece, it is what the scope of the script
+    binds. The part is computed with notes of what it reads outside the unit
+    (`refinery.lib.scripts.js.analysis.reads.computing`), and leaves out of them what the model
+    keeps for the bindings the code of the unit references: their built-in names and whether they
+    may hold a built-in object no name leads to.
+    """
+    notes = ReadNotes()
+    with computing(model, None if piece is None else piece.unit, notes):
+        part = _written_part(model, aliases, reach, piece)
+    if piece is not None and notes.bindings:
+        for binding in model._bindings_referenced_in(piece.unit):
+            if (kinds := notes.bindings.get(binding)) is not None:
+                kinds -= _INDEXED
+                if not kinds:
+                    del notes.bindings[binding]
+    return part._replace(notes=notes or None)
 
 
 def _written_part(
@@ -721,13 +787,7 @@ def _written_part(
     aliases: _IntrinsicAliases,
     reach: _BuiltinReach,
     piece: Piece | None,
-) -> _WrittenPart:
-    """
-    What the code of the unit of *piece* writes (`_WrittenPart`): the names the scopes it opens
-    bind, and the writes and hand-offs among its nodes, read through the relation *aliases* and the
-    check *reach* that the whole scan shares. Without a piece, it is what the scope of the script
-    binds.
-    """
+) -> WrittenPart:
     if piece is None:
         scopes: Sequence[Scope] = (model.root_scope,)
         nodes: list[Node] = []
@@ -794,10 +854,11 @@ def _written_part(
             written_global = model.may_name_a_global(member)
             if written_global is not None:
                 record(frozenset({written_global}), None)
-    return _WrittenPart(
+    return WrittenPart(
         frozenset(names),
         {name: None if written is None else frozenset(written) for name, written in keys.items()},
         followable,
+        None,
     )
 
 
@@ -1078,7 +1139,7 @@ def _names_bound_to(
     return aliases.names_of(binding)
 
 
-@read_path(ReadKind.CALLEE)
+@read_path(ReadKind.CALLEE, subject='func')
 def _callee_is_write_free(
     model: SemanticModel,
     aliases: _IntrinsicAliases,
@@ -1110,11 +1171,7 @@ def _callee_is_write_free(
     """
     if func is None or depth > _CALLEE_DEPTH_LIMIT:
         return False
-    key = func, depth
-    known = aliases.write_free.get(key)
-    if known is None:
-        known = aliases.write_free[key] = _parameters_stay_unwritten(model, aliases, func, depth)
-    return known
+    return aliases.write_free.answer((func, depth), lambda notes: _parameters_stay_unwritten(model, aliases, func, depth, notes))
 
 
 def _parameters_stay_unwritten(
@@ -1122,10 +1179,13 @@ def _parameters_stay_unwritten(
     aliases: _IntrinsicAliases,
     func: JsFunctionDeclaration | JsFunctionExpression | JsArrowFunctionExpression,
     depth: int,
+    notes: ReadNotes,
 ) -> bool:
     """
-    The answer `_callee_is_write_free` gives for *func* at *depth*, decided anew.
+    The answer `_callee_is_write_free` gives for *func* at *depth*, decided anew, which walks the
+    body of *func* and notes so in *notes*.
     """
+    notes.read(func, ReadKind.CALLEE)
     scope = model.parameter_scope(func)
     if scope is None:
         return False
@@ -1157,7 +1217,6 @@ def _parameters_stay_unwritten(
     return True
 
 
-@read_path(ReadKind.VALUES)
 def unambiguous_callee(
     model: SemanticModel, call: JsCallExpression
 ) -> JsFunctionDeclaration | JsFunctionExpression | JsArrowFunctionExpression | None:
@@ -1176,6 +1235,7 @@ def unambiguous_callee(
     return unambiguous_function(model, model.resolve(callee))
 
 
+@read_path(ReadKind.VALUES, subject='binding')
 def unambiguous_function(
     model: SemanticModel, binding: Binding | None
 ) -> JsFunctionDeclaration | JsFunctionExpression | JsArrowFunctionExpression | None:
@@ -1214,10 +1274,11 @@ class _IntrinsicAliases:
     def __init__(self, model: SemanticModel, records: BindingRecords):
         self.model = model
         self.records = records
-        self.write_free: dict[tuple[Node, int], bool] = {}
+        self.write_free: NotedAnswers[tuple[Node, int], bool] = NotedAnswers()
         """
         What `_callee_is_write_free` decided of each callee at each depth, during the scan that
-        built this relation and threads it through every question it asks.
+        built this relation and threads it through every question it asks, each with what deciding
+        it read (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`).
         """
 
     def names_denoted_by(self, node: JsIdentifier) -> frozenset[str]:
@@ -1232,7 +1293,6 @@ class _IntrinsicAliases:
             return frozenset({node.name})
         return self.names_of(binding)
 
-    @read_path(ReadKind.VALUES)
     def names_of(self, binding: Binding) -> frozenset[str]:
         """
         Every name a value of *binding* may denote, which the records of the bindings of the model

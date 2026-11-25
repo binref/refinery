@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import inspect
 
+from unittest import mock
+
 from test import TestBase
 from test.lib.scripts.js.readguard import UnitReadRefused, computing, guarding
 
@@ -9,6 +11,7 @@ from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.effects import build_effects
 from refinery.lib.scripts.js.analysis.evaluation import walk_run
 from refinery.lib.scripts.js.analysis.intrinsics import build_intrinsic_writes
+from refinery.lib.scripts.js.analysis.reads import ReadNotes
 from refinery.lib.scripts.js.model import JsFunctionDeclaration, JsScript
 from refinery.lib.scripts.js.parser import JsParser
 
@@ -83,6 +86,12 @@ class TestAUnitReadsOutsideItselfOnlyThroughAReadPath(TestBase):
         for source in _PROGRAMS:
             with self.subTest(source=source), guarding():
                 build_effects(build_semantic_model(_parse(source)))
+
+    def test_a_read_of_the_write_scan_inside_a_read_path_that_no_note_of_the_unit_covers_is_refused(self):
+        model = build_semantic_model(_parse('function g(o) { o.x = 1; } g(Math);'))
+        with guarding(), mock.patch.object(ReadNotes, 'read', lambda self, subject, kind: None):
+            with self.assertRaises(UnitReadRefused):
+                build_intrinsic_writes(model)
 
     def test_the_write_scan_of_each_unit_reads_outside_it_only_through_read_paths(self):
         for source in _PROGRAMS:

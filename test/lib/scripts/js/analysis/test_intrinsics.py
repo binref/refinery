@@ -16,9 +16,15 @@ from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 
 from refinery.lib.scripts.js.analysis.cache import ModelCache
-from refinery.lib.scripts.js.analysis.intrinsics import build_intrinsic_writes
+from refinery.lib.scripts.js.analysis.intrinsics import build_intrinsic_writes, written_parts
+from refinery.lib.scripts.js.analysis.reads import ReadKind, ReadNotes
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
-from refinery.lib.scripts.js.model import JsAssignmentExpression, JsExpressionStatement, JsIdentifier
+from refinery.lib.scripts.js.model import (
+    JsAssignmentExpression,
+    JsExpressionStatement,
+    JsFunctionDeclaration,
+    JsIdentifier,
+)
 from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 
@@ -722,3 +728,58 @@ class TestANumberKeyIsReadAsItsText(TestBase):
     def test_an_element_read_under_a_key_not_known_does_not(self):
         model = build_semantic_model(JsParser('var a = [1, 2]; f(a[g()]);').parse())
         self.assertFalse(model.intrinsic_dispatch_trusted())
+
+
+def _parts(source: str):
+    model = build_semantic_model(JsParser(inspect.cleandoc(source)).parse())
+    return model, written_parts(model)
+
+
+def _declared_function(model, name: str) -> JsFunctionDeclaration:
+    for node in model.root.walk():
+        if isinstance(node, JsFunctionDeclaration) and node.id is not None and node.id.name == name:
+            return node
+    raise LookupError(name)
+
+
+def _notes(parts, unit) -> ReadNotes:
+    notes = parts[unit].notes
+    assert notes is not None
+    return notes
+
+
+class TestWhatEachPartOfTheScanNotesItReadOutsideItsUnit(TestBase):
+
+    def test_two_functions_handing_a_built_in_to_one_callee_both_note_the_body_of_the_callee(self):
+        model, parts = _parts('''
+            function g(o) { return o.x; }
+            function a() { g(Math); }
+            function b() { g(Math); }
+        ''')
+        g = _declared_function(model, 'g')
+        for name in 'ab':
+            with self.subTest(name=name):
+                self.assertIn(g, _notes(parts, _declared_function(model, name)).bodies)
+
+    def test_a_part_following_the_calls_of_a_function_notes_its_name_and_the_units_its_calls_stand_in(self):
+        model, parts = _parts('''
+            function id(x) { return x; }
+            var m = id(Math);
+            function k() { id(1); }
+        ''')
+        notes = _notes(parts, model.root.body[1])
+        name = model.root_scope.bindings['id']
+        self.assertTrue({ReadKind.VALUES, ReadKind.REFERENCES} <= notes.bindings.get(name, set()))
+        self.assertIn(_declared_function(model, 'k'), notes.units)
+
+    def test_two_parts_following_the_calls_of_one_function_both_note_the_units_its_calls_stand_in(self):
+        model, parts = _parts('''
+            function id(x) { return x; }
+            var m = id(Math);
+            var n = id(Math);
+            function k() { id(1); }
+        ''')
+        k = _declared_function(model, 'k')
+        for index in (1, 2):
+            with self.subTest(statement=index):
+                self.assertIn(k, _notes(parts, model.root.body[index]).units)

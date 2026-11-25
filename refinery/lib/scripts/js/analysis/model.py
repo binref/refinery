@@ -63,7 +63,7 @@ from refinery.lib.scripts.js.analysis.environment import (
     node_require_runs_no_code,
 )
 from refinery.lib.scripts.js.analysis.evaluation import evaluated_later
-from refinery.lib.scripts.js.analysis.reads import ReadKind, read_path
+from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, ReadNotes, read_path
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS, stands_at_the_top
 from refinery.lib.scripts.js.builtins import OBJECT_PROTOTYPE_MEMBERS
 from refinery.lib.scripts.js.keys import (
@@ -1369,7 +1369,7 @@ def _annex_b_copy_home(
         declaration.generator
         or declaration.is_async
         or file_kind is FileKind.es_module
-        or (declaration.parent is not None and strict_mode_at(declaration.parent))
+        or (declaration.parent is not None and strict_at(declaration.parent))
     ):
         return None
     name = declaration.id.name if declaration.id is not None else None
@@ -1829,7 +1829,7 @@ def arguments_name_their_function(function: Node) -> bool:
     spread, or the second argument of `apply`. A strict body never does: its `arguments` has a
     `callee` that throws when read.
     """
-    if isinstance(function, JsArrowFunctionExpression) or strict_mode_at(function):
+    if isinstance(function, JsArrowFunctionExpression) or strict_at(function):
         return False
     for node in walk_receiver_scope(function):
         if not isinstance(node, JsIdentifier) or node.name != 'arguments' or not is_use_position(node):
@@ -3430,7 +3430,7 @@ def call_supplies_an_arguments_object(model: SemanticModel, fn: Node) -> bool:
         return False
     if not arguments_reads_only_elements(own):
         return False
-    if not strict_mode_at(fn) and fn.params:
+    if not strict_at(fn) and fn.params:
         for param in fn.params:
             binding = model.binding_of(param)
             if binding is None or binding.writes or binding.indefinite_writes:
@@ -3876,6 +3876,35 @@ class ProgramLayers:
     facts: ProgramFacts | None = None
 
 
+@read_path(ReadKind.STANDING, subject='node')
+def strict_at(node: Node) -> bool:
+    """
+    Whether the code at *node* runs in strict mode (`refinery.lib.scripts.js.strict.strict_mode_at`),
+    asked as what the code around *node* is: the model builds a unit again wherever the strictness
+    around it changed, so the unit holding *node* covers the answer.
+    """
+    return strict_mode_at(node)
+
+
+_FOLLOWED = (
+    ReadKind.VALUES,
+    ReadKind.RESOLUTION,
+    ReadKind.REFERENCES,
+)
+
+
+def _written_in_a_literal(held: Node) -> bool:
+    """
+    Whether *held* is written as the value of a property of an object literal.
+    """
+    entry = enclosing_operator(held)
+    return (
+        isinstance(entry, JsProperty)
+        and isinstance(entry.parent, JsObjectExpression)
+        and strip_parens(entry.value) is held
+    )
+
+
 @dataclass(eq=False)
 class StoredAnswers:
     """
@@ -3892,7 +3921,7 @@ class StoredAnswers:
     code_load_sites: list[Node] | None = None
     dynamic_rebind_sites: dict[Binding, list[Node] | None] = field(default_factory=dict)
     values_through_calls: dict[Binding, tuple[list[Node], bool]] = field(default_factory=dict)
-    shown_calls: dict[tuple[Node, bool], tuple[list[ShownCall], bool]] = field(default_factory=dict)
+    shown_calls: NotedAnswers[tuple[Node, bool], tuple[list[ShownCall], bool]] = field(default_factory=NotedAnswers)
     table_ways: dict[JsObjectExpression, _Way | None] = field(default_factory=dict)
     direct_eval_sites: dict[Node, list[Node]] = field(default_factory=dict)
     unread_source_sites: dict[Node, list[Node]] = field(default_factory=dict)
@@ -4290,6 +4319,7 @@ class SemanticModel:
             or binding.may_be_absent
         )
 
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.DELETED_HOST_GLOBALS,))
     def _certainly_resolves(self, name: str) -> bool:
         """
         Whether a bare read of *name* is guaranteed to find a global the host defines, so it cannot
@@ -4469,7 +4499,7 @@ class SemanticModel:
     def _stores_into_without_throwing(self, binding: Binding, store: Node) -> bool:
         if binding.kind not in _BINDINGS_A_STORE_CANNOT_REFUSE or binding.may_be_absent:
             return False
-        return binding.scope is not self.root_scope or not strict_mode_at(store)
+        return binding.scope is not self.root_scope or not strict_at(store)
 
     def _naming_binding(self, function: Node) -> Binding | None:
         """
@@ -4941,11 +4971,29 @@ class SemanticModel:
         only the run knows (`_Way.unkeyed`) may select what the table inherits, `valueOf` handing it
         back, so it is a way no call shows, unless *own_keys* has such a key taken for one of the
         literal's own: an assumption only a caller that has argued it may make. Memoized per
-        function and assumption.
+        function and assumption, with the notes of what finding the calls read
+        (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`, `_find_calls_shown`).
         """
-        cached = self._answers.shown_calls.get((function, own_keys))
-        if cached is not None:
-            return cached
+        return self._answers.shown_calls.answer(
+            (function, own_keys),
+            lambda notes: self._find_calls_shown(function, own_keys, notes),
+        )
+
+    def _find_calls_shown(
+        self,
+        function: JsFunctionNode,
+        own_keys: bool,
+        notes: ReadNotes,
+    ) -> tuple[list[ShownCall], bool]:
+        """
+        The answer of `_calls_shown`, found anew, noting in *notes* what the search followed besides
+        the read paths it asks: each name it follows, with its values, what it is and its
+        references, and the bindings a copy Annex B makes ties it to; the units its references and
+        its declarations stand in; the unit of the function and the one around it; and the function
+        as a body walked. A function written as the value of a property of an object literal, or
+        followed through a class, is reached through what the whole program does with the literal
+        or the class, so the search notes that it read the whole program.
+        """
         calls: list[ShownCall] = []
         complete = not self.reached_without_its_name(function)
         root = constructed_class(function) or function
@@ -4954,6 +5002,8 @@ class SemanticModel:
         while pending:
             held = pending.pop()
             cls = held if isinstance(held, (JsClassDeclaration, JsClassExpression)) else None
+            if cls is not None or _written_in_a_literal(held):
+                notes.whole = True
             forwards = held is root or (cls is not None and _super_calls(cls) is None)
             if cls is not None and (
                 _constructed_without_its_name(cls)
@@ -4967,6 +5017,7 @@ class SemanticModel:
                 if way is None:
                     complete = False
                     continue
+                self._note_followed(way, notes)
                 if self.reached_without_a_read(way.binding):
                     complete = False
                 if way.alone is not None and strip_parens(self.singular_value(way.binding)) is not way.alone:
@@ -4994,8 +5045,34 @@ class SemanticModel:
             and self.constructions_may_be_hidden()
         ):
             complete = False
-        cached = self._answers.shown_calls[function, own_keys] = calls, complete
-        return cached
+        for node in (function, function.parent):
+            if node is not None and (unit := self.unit_of(node)) is not None:
+                notes.units.add(unit)
+        notes.read(function, ReadKind.CALLEE)
+        return calls, complete
+
+    def _note_followed(self, way: _Way, notes: ReadNotes) -> None:
+        """
+        Note in *notes* that the name of *way* was followed (`_find_calls_shown`).
+        """
+        binding = way.binding
+        named = [binding]
+        for copy in (*binding.copies_made, *binding.copies_received):
+            named.extend((copy.block, copy.var))
+        for name in named:
+            for kind in _FOLLOWED:
+                notes.read(name, kind)
+        for node in (*way.nodes, *binding.declarations):
+            if (unit := self.unit_of(node)) is not None:
+                notes.units.add(unit)
+
+    def unit_of(self, node: Node) -> Node | None:
+        """
+        The unit whose code holds *node* (`refinery.lib.scripts.js.analysis.units.MODEL_UNITS`):
+        the node itself where it is one, or `None` where it stands in the script outside every unit.
+        """
+        unit = node if node in self._pieces else covering_unit(MODEL_UNITS, node)
+        return unit if unit in self._pieces else None
 
     def _binding_value_channels(
         self,
@@ -5097,6 +5174,7 @@ class SemanticModel:
             return None
         return binding.store_sites
 
+    @read_path(ReadKind.VALUES, subject='binding')
     def singular_value(self, binding: Binding | None) -> Node | None:
         """
         The single value node a *binding* provably holds: the sole entry of a complete
@@ -5175,7 +5253,7 @@ class SemanticModel:
         Whether the code at *node* may run as strict code: the file may be an ES module, which is
         strict code throughout whatever its text says, or the text makes it strict.
         """
-        return self.file_kind.may_be_an_es_module or strict_mode_at(node)
+        return self.file_kind.may_be_an_es_module or strict_at(node)
 
     def annex_b_copy_observed(self, declaration: JsFunctionDeclaration) -> bool:
         """
@@ -5272,6 +5350,7 @@ class SemanticModel:
             if binding is None or not scope.contains(binding.scope, strict=True):
                 yield node
 
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.WITH_STATEMENT,))
     def has_reflection_surface(self) -> bool:
         """
         Whether the program still contains a construct through which code could reference a global
@@ -5316,6 +5395,7 @@ class SemanticModel:
             )
         return cached
 
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.SPELLS_CALLER,))
     def spells_caller(self) -> bool:
         """
         Whether the program may read the `caller` of a function: it spells the name as a property
@@ -5556,6 +5636,7 @@ class SemanticModel:
             and self.module_may_be_reentered()
         )
 
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.DECLARES_ONLY_FUNCTIONS,))
     def declares_only_functions(self) -> bool:
         """
         Whether the top level of the file holds function declarations and nothing else. A fact of
@@ -5563,6 +5644,7 @@ class SemanticModel:
         """
         return self._facts().declares_only_functions
 
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.CONSTRUCTORS_ESCAPE, ProgramFact.CONSTRUCTS_UNSEEN,))
     def constructions_may_be_hidden(self) -> bool:
         """
         Whether a function the program constructs may be constructed with arguments no call the
@@ -5600,6 +5682,7 @@ class SemanticModel:
             cls = value
         return True
 
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.CONSTRUCTORS_ESCAPE,))
     def constructors_may_escape(self) -> bool:
         """
         Whether a constructor may run on a receiver or with arguments of the program's choice: the
@@ -5624,6 +5707,7 @@ class SemanticModel:
             unseen.add('caller')
         return frozenset(unseen)
 
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.OBSERVED_HAND_OVER, ProgramFact.OPAQUE_GLOBAL_WRITES,))
     def has_opaque_global_write(self) -> bool:
         """
         Whether the program stores a property on the global object under a key only the runtime
@@ -5655,12 +5739,14 @@ class SemanticModel:
             return True
         return self._layers.observed_hand_over or bool(self._facts().opaque_global_writes)
 
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.OPAQUE_GLOBAL_WRITES,))
     def _located_opaque_global_writes(self) -> list[JsMemberExpression]:
         answers = self._answers
         if answers.opaque_global_write_sites is None:
             answers.opaque_global_write_sites = list(self._facts().opaque_global_writes)
         return answers.opaque_global_write_sites
 
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.OBSERVED_HAND_OVER, ProgramFact.OPAQUE_GLOBAL_WRITES,))
     def opaque_global_write_sites(self) -> list[JsMemberExpression] | None:
         """
         The member expressions storing a property on the global object under a key only the runtime
@@ -6133,6 +6219,7 @@ class SemanticModel:
             return True
         return not self.file_kind.scopes_declarations_to_the_file
 
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.MODULE_MAY_BE_REENTERED,))
     def module_may_be_reentered(self) -> bool:
         """
         Whether code of another module can run after this module is linked and before its body has
@@ -6143,6 +6230,7 @@ class SemanticModel:
         """
         return self._layers.module_may_be_reentered
 
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.DIRECT_EVAL_SITES,))
     def _direct_eval_sites(self, function: Node) -> Sequence[Node]:
         """
         The direct `eval` call sites within *function* — every call whose callee, once parentheses are
@@ -6174,6 +6262,7 @@ class SemanticModel:
     def _function_has_direct_eval(self, function: Node) -> bool:
         return bool(self._direct_eval_sites(function))
 
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.UNREAD_SOURCE_SITES,))
     def _unread_source_sites(self, function: Node) -> Sequence[Node]:
         """
         The spans within *function* that this model never read — text the parser could not read, and
@@ -6263,6 +6352,7 @@ class SemanticModel:
             and all(isinstance(reference, JsIdentifier) for reference in self.references(binding))
         )
 
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.CODE_LOADS,))
     def code_load_sites(self) -> list[Node]:
         """
         The calls by which the program has Node's `require` load code its text does not hold
@@ -6493,6 +6583,7 @@ class SemanticModel:
         exposure = _pattern_reflective_exposure(pattern)
         return bool(exposure.named) or exposure.dynamic_key
 
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.REFLECTION_SURFACES, ProgramFact.READ_AS_GLOBAL_CODE,))
     def opaque_reflection_sites(self) -> list[Node]:
         """
         The AST nodes of the whole-program opaque reflective surfaces — a value-read of the
@@ -7831,6 +7922,7 @@ class SemanticModel:
             and self.lookup(node.name, self._node_scope.get(node)) is not None
         )
 
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.GLOBAL_OBJECT_HOLDERS,))
     def names_the_global_object(self, node: Node | None) -> bool:
         """
         Whether *node* is a name the file gives the global object, so a property read on it may be a
@@ -8196,7 +8288,7 @@ class SemanticModel:
         (`_record_arguments_alias_references`).
         """
         if isinstance(receiver, JsScript):
-            if not self.file_kind.may_be_commonjs or strict_mode_at(receiver):
+            if not self.file_kind.may_be_commonjs or strict_at(receiver):
                 return None, None
             own = self.root_scope.bindings.get('arguments')
             if own is None or not own.supplied_by_host or _displaces_arguments(own, receiver):
@@ -8204,7 +8296,7 @@ class SemanticModel:
             return own, tuple(self.root_scope.bindings.get(name) for name in COMMONJS_WRAPPER_PARAMETERS)
         if not isinstance(receiver, (JsFunctionExpression, JsFunctionDeclaration)):
             return None, None
-        if not has_mapped_arguments(receiver, strict=False) or strict_mode_at(receiver):
+        if not has_mapped_arguments(receiver, strict=False) or strict_at(receiver):
             return None, None
         own = self.lookup('arguments', self.function_scope(receiver))
         if own is None or own.kind not in (BindingKind.ARGUMENTS, BindingKind.FUNC_NAME):
@@ -8860,6 +8952,7 @@ class SemanticModel:
             return None
         return call
 
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.DISPATCH_SURFACE,))
     def _dispatch_surface_reachable(self) -> bool:
         """
         Whether text can obtain and then write through the prototype surface an `apply`/`call`

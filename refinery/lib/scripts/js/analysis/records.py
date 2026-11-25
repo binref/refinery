@@ -19,7 +19,7 @@ from typing import AbstractSet, Callable, Generic, Iterable, Iterator, Mapping, 
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.components import strongly_connected_components
-from refinery.lib.scripts.js.analysis.changes import ModelChange, ProgramFact, Published, ReportChain
+from refinery.lib.scripts.js.analysis.changes import ModelChange, ProgramFact, ReportChain
 from refinery.lib.scripts.js.analysis.intrinsics import (
     PURE_INTRINSIC_ROOTS,
     SPECIES_KEYS,
@@ -38,6 +38,7 @@ from refinery.lib.scripts.js.analysis.model import (
     is_delete_operand,
     is_member_write_target,
 )
+from refinery.lib.scripts.js.analysis.reads import PARTS_READ, ReadKind, read_path
 from refinery.lib.scripts.js.keys import key_may_be
 from refinery.lib.scripts.js.model import JsFunctionDeclaration, JsMemberExpression
 from refinery.lib.scripts.modelcache import ChangeSet
@@ -76,15 +77,9 @@ class RecordGroup(enum.Flag):
     UNATTRIBUTED = enum.auto()
 
 
-_RESOLUTION_PARTS = Published.DECLARED | Published.REACHED | Published.READ_AT_ALL
+_RESOLUTION_PARTS = PARTS_READ[ReadKind.RESOLUTION]
 
-_VALUE_PARTS = (
-    Published.DECLARED
-    | Published.WRITES
-    | Published.INDEFINITE_WRITES
-    | Published.DYNAMIC_REFS
-    | Published.STORED
-)
+_VALUE_PARTS = PARTS_READ[ReadKind.VALUES]
 
 _CONTAINED = frozenset({
     ContainerRole.MEMBER_READ,
@@ -264,6 +259,7 @@ class BindingRecords:
         """
         return self._state.change
 
+    @read_path(ReadKind.NAMES, subject='binding')
     def names_of(self, binding: Binding) -> frozenset[str]:
         """
         Every built-in name a value of *binding* may denote: the names its declarations and its
@@ -272,6 +268,7 @@ class BindingRecords:
         """
         return self._state.names.answers.get(binding, _NO_NAMES)
 
+    @read_path(ReadKind.UNATTRIBUTED, subject='binding')
     def may_hold_unattributed(self, binding: Binding) -> bool:
         """
         Whether a value of *binding* may be a built-in object no name leads to, which the write scan

@@ -7,25 +7,46 @@ reads, and the units the semantic model judges a hand-over of the global object 
 of the facts of the whole program off, reads the parts of the facts its answers about reflection,
 dispatch, constructors and loads of code read off, and records the references through member
 accesses on the global object of.
+
+A unit computed with notes of what it reads (`refinery.lib.scripts.js.analysis.reads.computing`)
+is checked further. Every read inside a read path that names what it reads of is covered by the
+note that read path makes, and the note has to be among the notes when the unit is done. Every other
+read inside a read path, of a list of a binding, of a node outside the unit or of a fact of the
+program, has to be covered by the notes when the unit is done: a list by a kind of read of that
+binding that reads the part the list belongs to (`refinery.lib.scripts.js.analysis.reads.PARTS_READ`),
+a node by the unit holding it being looked at or lying at or below a body walked, a fact by its
+note. Whether a node is the root of the tree, and that the root has no parent, is no part of the
+program. An answer kept with notes (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`) is checked
+the same way against its own notes. Every such unit is computed with the answers the semantic model
+keeps emptied, so that none of them hides a read.
 """
 from __future__ import annotations
 
 import contextlib
 import functools
+import inspect
 import sys
 import typing
 import weakref
 
+from dataclasses import dataclass, field
 from typing import Generator, Iterable
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.units import covering_unit
-from refinery.lib.scripts.js.analysis import intrinsics
+from refinery.lib.scripts.js.analysis import reads
+from refinery.lib.scripts.js.analysis.changes import ProgramFact, Published
 from refinery.lib.scripts.js.analysis.effects import EffectModel
 from refinery.lib.scripts.js.analysis.evaluation import walk_run
-from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
-from refinery.lib.scripts.js.analysis.pieces import Piece, Region
-from refinery.lib.scripts.js.analysis.reads import read_paths
+from refinery.lib.scripts.js.analysis.model import (
+    Binding,
+    ProgramFacts,
+    ProgramLayers,
+    SemanticModel,
+    StoredAnswers,
+)
+from refinery.lib.scripts.js.analysis.pieces import _PART_OF_FIELD, Piece, Region
+from refinery.lib.scripts.js.analysis.reads import PARTS_READ, ReadKind, ReadNotes, ReadPath, read_paths
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 
 
@@ -44,10 +65,43 @@ LISTS = frozenset({
     'copies_received',
 })
 
+_FACTS = {fact.value: fact for fact in ProgramFact}
+
+_INDEXED = frozenset({ReadKind.NAMES, ReadKind.UNATTRIBUTED})
+
+
 _units: list[set[int]] = []
 _inside = [0]
 checking = [True]
 _restore: list[typing.Callable[[], None]] = []
+
+
+@dataclass(eq=False)
+class _Read:
+    notes: ReadNotes
+    nodes: dict[int, Node] = field(default_factory=dict)
+    lists: set[tuple[Binding, str]] = field(default_factory=set)
+    facts: set[ProgramFact] = field(default_factory=set)
+    expected: set[tuple[object, ReadKind]] = field(default_factory=set)
+
+
+@dataclass(eq=False)
+class _Part:
+    model: SemanticModel
+    unit: Node | None
+    notes: ReadNotes
+    own: set[int]
+    seen: dict[int, _Read] = field(default_factory=dict)
+
+    def read_in(self, notes: ReadNotes) -> _Read:
+        held = self.seen.get(id(notes))
+        if held is None:
+            held = self.seen[id(notes)] = _Read(notes)
+        return held
+
+
+_parts: list[_Part] = []
+_covering: list[ReadNotes | None] = []
 
 
 def _read_by() -> str:
@@ -67,27 +121,65 @@ def refuse(read: str) -> None:
     raise UnitReadRefused(F'{read}, read by {_read_by()}')
 
 
+def _current() -> _Read | None:
+    if not _parts or not reads._frames:
+        return None
+    notes = reads._frames[-1]
+    if _covering and _covering[-1] is notes:
+        return None
+    return _parts[-1].read_in(notes)
+
+
 def _enter() -> None:
     node_saved = Node.__dict__.get('__getattribute__')
     binding_saved = Binding.__dict__.get('__getattribute__')
+    layers_saved = ProgramLayers.__dict__.get('__getattribute__')
+    facts_saved = ProgramFacts.__dict__.get('__getattribute__')
     node_read = Node.__getattribute__
     binding_read = Binding.__getattribute__
+    layers_read = ProgramLayers.__getattribute__
+    facts_read = ProgramFacts.__getattribute__
 
     def node_get(self, name: str):
-        if name[0] != '_' and not _inside[0] and id(self) not in _units[-1]:
-            refuse(F'{type(self).__name__}.{name} outside the unit')
+        if (
+            name[0] != '_'
+            and id(self) not in _units[-1]
+            and name != 'is_program'
+            and not (name == 'parent' and node_read(self, 'parent') is None)
+        ):
+            if not _inside[0]:
+                refuse(F'{type(self).__name__}.{name} outside the unit')
+            elif (read := _current()) is not None:
+                read.nodes[id(self)] = self
         return node_read(self, name)
 
     def binding_get(self, name: str):
-        if name in LISTS and not _inside[0]:
-            refuse(F'the {name} of a binding')
+        if name in LISTS:
+            if not _inside[0]:
+                refuse(F'the {name} of a binding')
+            elif (read := _current()) is not None:
+                read.lists.add((self, name))
         return binding_read(self, name)
+
+    def fact_reader(read: typing.Callable[..., object]):
+        def get(self, name: str):
+            if (fact := _FACTS.get(name)) is not None and _parts and reads._frames:
+                _parts[-1].read_in(reads._frames[-1]).facts.add(fact)
+            return read(self, name)
+        return get
 
     setattr(Node, '__getattribute__', node_get)
     setattr(Binding, '__getattribute__', binding_get)
+    setattr(ProgramLayers, '__getattribute__', fact_reader(layers_read))
+    setattr(ProgramFacts, '__getattribute__', fact_reader(facts_read))
 
     def leave() -> None:
-        for kind, saved in ((Node, node_saved), (Binding, binding_saved)):
+        for kind, saved in (
+            (Node, node_saved),
+            (Binding, binding_saved),
+            (ProgramLayers, layers_saved),
+            (ProgramFacts, facts_saved),
+        ):
             if saved is None:
                 delattr(kind, '__getattribute__')
             else:
@@ -133,6 +225,80 @@ def _unit_of(model: SemanticModel, node: Node) -> set[int]:
     return nodes
 
 
+def _below(unit: Node, bodies: set[Node]) -> bool:
+    cursor: Node | None = unit
+    while cursor is not None:
+        if cursor in bodies:
+            return True
+        cursor = cursor.parent
+    return False
+
+
+def _noted(part: _Part, notes: ReadNotes, subject: object, kind: ReadKind) -> bool:
+    if kind is ReadKind.CALLEE:
+        return subject in notes.bodies
+    if kind is ReadKind.STANDING:
+        return subject in notes.standing
+    if kind in notes.bindings.get(typing.cast(Binding, subject), ()):
+        return True
+    return (
+        notes is part.notes
+        and kind in _INDEXED
+        and part.unit is not None
+        and subject in part.model._bindings_referenced_in(part.unit)
+    )
+
+
+def _uncovered(part: _Part, read: _Read) -> list[str]:
+    notes = read.notes
+    if notes.whole:
+        return []
+    model = part.model
+    found: list[str] = []
+    for subject, kind in read.expected:
+        if not _noted(part, notes, subject, kind):
+            found.append(F'a read of the {kind.value} of {subject!r} that is not noted')
+    for binding, name in read.lists:
+        if _below(binding.scope.node, notes.bodies):
+            continue
+        listed = _PART_OF_FIELD[name]
+        if not any(PARTS_READ.get(kind, Published(0)) & listed for kind in notes.bindings.get(binding, ())):
+            found.append(F'the {name} of {binding.name!r}, noted as {sorted(kind.value for kind in notes.bindings.get(binding, ()))}')
+    for fact in read.facts:
+        if fact not in notes.facts:
+            found.append(F'the fact {fact.value}')
+    for key, node in read.nodes.items():
+        if notes is part.notes and key in part.own:
+            continue
+        unit = model.unit_of(node)
+        if unit is not None and (unit in notes.units or _below(unit, notes.bodies)):
+            continue
+        found.append(F'{type(node).__name__} in {"no unit" if unit is None else type(unit).__name__}')
+    return found
+
+
+@contextlib.contextmanager
+def _guarded_part(model: object, unit: Node | None, notes: ReadNotes) -> Generator[None, None, None]:
+    if not checking[0] or not isinstance(model, SemanticModel):
+        yield
+        return
+    own = set() if unit is None else _unit_of(model, unit)
+    part = _Part(model, unit, notes, own)
+    answers = model._answers
+    model._answers = StoredAnswers()
+    _parts.append(part)
+    try:
+        with _computing(own):
+            yield
+    finally:
+        _parts.pop()
+        model._answers = answers
+    problems = [problem for read in part.seen.values() for problem in _uncovered(part, read)]
+    if problems:
+        where = 'the script' if unit is None else type(unit).__name__
+        raise UnitReadRefused(F'reads of a part of {where} no note covers: {"; ".join(sorted(set(problems))[:8])}')
+
+
 @contextlib.contextmanager
 def guarding() -> Generator[None, None, None]:
     """
@@ -148,14 +314,27 @@ def guarding() -> Generator[None, None, None]:
         restore()
 
 
-def _exempting(function: typing.Callable) -> typing.Callable:
+def _exempting(path: ReadPath) -> typing.Callable:
+    function = path.function
+    subject = path.subject
+    position = list(inspect.signature(function).parameters).index(subject) if subject else -1
+
     @functools.wraps(function)
     def read_path(*args, **kwargs):
+        covering = position >= 0 and _parts and reads._frames
+        if covering:
+            item = args[position] if position < len(args) else kwargs.get(subject or '')
+            notes = reads._frames[-1]
+            if item is not None:
+                _parts[-1].read_in(notes).expected.add((item, path.kind))
+            _covering.append(notes)
         _inside[0] += 1
         try:
             return function(*args, **kwargs)
         finally:
             _inside[0] -= 1
+            if covering:
+                _covering.pop()
     return read_path
 
 
@@ -187,9 +366,9 @@ def _exempt_read_paths() -> typing.Callable[[], None]:
     and return what puts the originals back.
     """
     replaced: list[tuple[object, str, object]] = []
-    for function, _ in read_paths():
-        wrapper = _exempting(function)
-        for holder, name, held in list(_owners(function)):
+    for path in read_paths():
+        wrapper = _exempting(path)
+        for holder, name, held in list(_owners(path.function)):
             if isinstance(held, staticmethod):
                 replacement = staticmethod(wrapper)
             elif isinstance(held, property):
@@ -217,6 +396,7 @@ def install() -> typing.Callable[[], None]:
         return lambda: None
     _INSTALLED[0] = True
     restore_read_paths = _exempt_read_paths()
+    stop_watching = reads.watching(_guarded_part)
     scan = EffectModel._scan
 
     def scan_guarded(self, func, record_call=None):
@@ -226,15 +406,6 @@ def install() -> typing.Callable[[], None]:
             return scan(self, func, record_call)
 
     EffectModel._scan = scan_guarded
-    written_part = intrinsics._written_part
-
-    def written_part_guarded(model, aliases, reach, piece):
-        if piece is None or not checking[0]:
-            return written_part(model, aliases, reach, piece)
-        with _computing(_unit_of(model, piece.unit)):
-            return written_part(model, aliases, reach, piece)
-
-    intrinsics._written_part = written_part_guarded
     hand_over_at = SemanticModel._hand_over_at
 
     def hand_over_at_guarded(self, node):
@@ -273,8 +444,8 @@ def install() -> typing.Callable[[], None]:
     def restore() -> None:
         _INSTALLED[0] = False
         restore_read_paths()
+        stop_watching()
         EffectModel._scan = scan
-        intrinsics._written_part = written_part
         SemanticModel._hand_over_at = hand_over_at
         SemanticModel._layers_in = layers_in
         SemanticModel._facts_in = facts_in
