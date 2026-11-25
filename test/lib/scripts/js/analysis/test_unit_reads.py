@@ -1,16 +1,18 @@
 from __future__ import annotations
 
+import dataclasses
 import inspect
 
 from unittest import mock
 
-from test import TestBase
+from test import TestBase, lines_executed
 from test.lib.scripts.js.readguard import UnitReadRefused, computing, guarding
 
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.effects import build_effects
 from refinery.lib.scripts.js.analysis.evaluation import walk_run
 from refinery.lib.scripts.js.analysis.intrinsics import build_intrinsic_writes
+from refinery.lib.scripts.js.analysis.model import SemanticModel
 from refinery.lib.scripts.js.analysis.reads import ReadNotes
 from refinery.lib.scripts.js.model import JsFunctionDeclaration, JsScript
 from refinery.lib.scripts.js.parser import JsParser
@@ -93,6 +95,23 @@ class TestAUnitReadsOutsideItselfOnlyThroughAReadPath(TestBase):
             with self.assertRaises(UnitReadRefused):
                 build_intrinsic_writes(model)
 
+    def test_a_part_whose_notes_are_cut_below_what_the_index_of_its_references_covers_is_refused(self):
+        model = build_semantic_model(_parse('function g(o) { o.x = 1; } function h() { g(Math); }'))
+
+        def cut_every_binding(notes: ReadNotes, bindings, kinds) -> None:
+            notes.bindings = {}
+
+        with guarding(), mock.patch.object(ReadNotes, 'leave_out', cut_every_binding):
+            with self.assertRaises(UnitReadRefused):
+                build_intrinsic_writes(model)
+
+    def test_a_part_taking_a_stored_answer_whose_question_does_not_note_what_finding_it_read_is_refused(self):
+        model = build_semantic_model(_parse('function f() { return Array; } f().isArray(1);'))
+        undeclared = inspect.unwrap(SemanticModel.reached_without_its_name)
+        with guarding(), mock.patch.object(SemanticModel, 'reached_without_its_name', undeclared):
+            with self.assertRaises(UnitReadRefused):
+                build_intrinsic_writes(model)
+
     def test_the_write_scan_of_each_unit_reads_outside_it_only_through_read_paths(self):
         for source in _PROGRAMS:
             with self.subTest(source=source), guarding():
@@ -120,3 +139,24 @@ class TestAUnitReadsOutsideItselfOnlyThroughAReadPath(TestBase):
         '''
         with guarding():
             build_semantic_model(_parse(source))
+
+
+class TestTheWorkOfTheNotes(TestBase):
+
+    def test_noting_many_answers_taken_costs_work_linear_in_them(self):
+        def work(count: int) -> int:
+            notes = ReadNotes()
+            answers = [ReadNotes() for _ in range(count)]
+            return lines_executed(lambda: [notes.took(answer) for answer in answers])
+
+        self.assertWorkGrowsLinearly(work, 100)
+
+
+class TestTheNotesUnderTheOldestSupportedPython(TestBase):
+
+    def test_every_default_of_the_notes_is_hashable_as_python_3_11_requires_of_a_dataclass_default(self):
+        for item in dataclasses.fields(ReadNotes):
+            if item.default is dataclasses.MISSING:
+                continue
+            with self.subTest(item.name):
+                self.assertIsInstance(hash(item.default), int)

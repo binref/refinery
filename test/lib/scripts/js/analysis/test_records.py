@@ -8,7 +8,7 @@ import weakref
 from types import MappingProxyType
 from unittest import mock
 
-from test import TestBase, a_property_of_the_pin_itself, lines_executed
+from test import TestBase, a_property_of_the_pin_itself, backlog, lines_executed
 from test.lib.scripts.js import recordcheck
 from test.lib.scripts.js.recordcheck import UnreportedRecordChange
 from test.lib.scripts.keptcheck import KeptAnalysisTest
@@ -600,6 +600,22 @@ class TestTheLayerUnderAPin(KeptAnalysisTest):
 
 
 class TestTheWorkOfTheLayer(KeptAnalysisTest):
+
+    @backlog
+    def test_a_name_renamed_at_the_end_of_a_chain_of_assignments_costs_the_layer_work_linear_in_their_number(self):
+        def work(count: int) -> int:
+            names = [F'a{index}' for index in range(count)]
+            declared = ', '.join(names)
+            chained = ' = '.join(names)
+            ast = _parse(F'var {declared}; {chained} = g;')
+            cache = ModelCache(ast)
+            cache.binding_records
+            set_value(_names(ast, 'g')[0], 'name', 'h')
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False), mock.patch.object(recordcheck, 'checking', [False]):
+                cache.model
+                return lines_executed(lambda: cache.binding_records)
+
+        self.assertWorkGrowsLinearly(work, 100)
 
     def test_a_reference_added_to_a_contained_variable_with_many_costs_the_layer_work_not_growing_with_them(self):
         def work(count: int) -> int:

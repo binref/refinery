@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from test.lib.scripts.js.analysis.editgen import (
     BINDINGS_AND_THE_GLOBAL_OBJECT,
+    BLOCK_FUNCTIONS_IN_WITH_AND_EVAL,
     BUILT_INS_HANDED_AND_RETURNED,
     CLASSES_TABLES_AND_THE_HOST,
     EditRun,
@@ -82,3 +83,24 @@ class TestAnalysesKeptAcrossRandomEditsOfClassesTablesAndTheHost(KeptAnalysisTes
 
     def test_seeds_500_to_599_agree_with_analyses_built_from_scratch(self):
         _agree(CLASSES_TABLES_AND_THE_HOST, 500)
+
+
+class TestAnalysesKeptAcrossRandomEditsOfBlockFunctionsInWithAndEval(KeptAnalysisTest):
+
+    def test_seeds_0_to_99_agree_with_analyses_built_from_scratch(self):
+        _agree(BLOCK_FUNCTIONS_IN_WITH_AND_EVAL, 0)
+
+    def test_seeds_100_to_199_agree_with_analyses_built_from_scratch(self):
+        _agree(BLOCK_FUNCTIONS_IN_WITH_AND_EVAL, 100)
+
+    def test_seeds_200_to_299_agree_with_analyses_built_from_scratch(self):
+        _agree(BLOCK_FUNCTIONS_IN_WITH_AND_EVAL, 200)
+
+    def test_seeds_300_to_399_agree_with_analyses_built_from_scratch(self):
+        _agree(BLOCK_FUNCTIONS_IN_WITH_AND_EVAL, 300)
+
+    def test_seeds_400_to_499_agree_with_analyses_built_from_scratch(self):
+        _agree(BLOCK_FUNCTIONS_IN_WITH_AND_EVAL, 400)
+
+    def test_seeds_500_to_599_agree_with_analyses_built_from_scratch(self):
+        _agree(BLOCK_FUNCTIONS_IN_WITH_AND_EVAL, 500)

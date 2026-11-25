@@ -10,17 +10,24 @@ accesses on the global object of.
 
 A unit computed with notes of what it reads (`refinery.lib.scripts.js.analysis.reads.computing`)
 is checked further. Every read inside a read path that names what it reads of is covered by the
-note that read path makes, and the note has to be among the notes when the unit is done. Every other
-read inside a read path, of a list of a binding, of a node outside the unit or of a fact of the
-program, has to be covered by the notes when the unit is done: a list by a kind of read of that
-binding that reads the part the list belongs to (`refinery.lib.scripts.js.analysis.reads.PARTS_READ`),
-a node by the unit holding it being looked at or lying at or below a body walked, a fact by its
-note. The place of the root of a unit and the parts of it the unit does not cover, such as the name
-of a function declaration, are the code around the unit: reading only these is covered by the unit
-the root stands in as well. Whether a node is the root of the tree, and that the root has no
-parent, is no part of the program. An answer kept with notes (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`) is checked
-the same way against its own notes. Every such unit is computed with the answers the semantic model
-keeps emptied, so that none of them hides a read.
+note that read path makes, and the note has to be among the notes when the unit is done. Every
+other read inside a read path, of a list of a binding, of a node outside the unit or of a fact of
+the program, has to be covered by the notes when the unit is done: a list by a kind of read of
+that binding that reads the part the list belongs to
+(`refinery.lib.scripts.js.analysis.reads.PARTS_READ`), a node by the unit holding it being looked
+at or lying at or below a body walked, a fact by its note. The place of the root of a unit and the
+parts of it the unit does not cover, such as the name of a function declaration, are the code
+around the unit: reading only these is covered by the unit the root stands in as well. Whether a
+node is the root of the tree, and that the root has no parent, is no part of the program. An
+answer kept with notes (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`) is checked the same
+way against its own notes.
+
+Every such unit is computed with the answers the semantic model keeps emptied, so that none of
+them hides a read from these checks. An answer the model keeps without notes beside it notes
+nothing where it is taken again, so what finding it noted has to be noted by the innermost read
+path around the question at every call: the fact of its subject, a fact of the program it names,
+or a read at or below the body it names. Anything else would be noted only by the first unit to
+ask, and hidden from every unit taking the answer later.
 """
 from __future__ import annotations
 
@@ -31,7 +38,7 @@ import sys
 import typing
 import weakref
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Generator, Iterable
 
 from refinery.lib.scripts import Node
@@ -69,6 +76,8 @@ LISTS = frozenset({
 
 _FACTS = {fact.value: fact for fact in ProgramFact}
 
+_ONE_ANSWER = frozenset(item.name for item in fields(StoredAnswers) if item.default is None)
+
 _INDEXED = frozenset({ReadKind.NAMES, ReadKind.UNATTRIBUTED})
 
 
@@ -89,12 +98,22 @@ class _Read:
 
 
 @dataclass(eq=False)
+class _Fill:
+    answer: str
+    frame: ReadNotes
+    before: ReadNotes
+    asked: tuple[ReadPath, object] | None
+
+
+@dataclass(eq=False)
 class _Part:
     model: SemanticModel
     unit: Node | None
     notes: ReadNotes
     own: set[int]
     seen: dict[int, _Read] = field(default_factory=dict)
+    missed: dict[tuple[int, str, object], _Fill] = field(default_factory=dict)
+    stored: list[tuple[_Fill, ReadNotes]] = field(default_factory=list)
 
     def read_in(self, notes: ReadNotes) -> _Read:
         held = self.seen.get(id(notes))
@@ -105,6 +124,76 @@ class _Part:
 
 _parts: list[_Part] = []
 _covering: list[ReadNotes | None] = []
+_asked: list[tuple[ReadPath, object]] = []
+
+
+def _missing(answer: str, key: object) -> None:
+    if not _parts or not reads._frames:
+        return
+    frame = reads._frames[-1]
+    missed = _parts[-1].missed
+    token = (id(frame), answer, key)
+    if token not in missed:
+        missed[token] = _Fill(answer, frame, frame.flattened(), _asked[-1] if _asked else None)
+
+
+def _stored(answer: str, key: object) -> None:
+    if not _parts or not reads._frames:
+        return
+    part = _parts[-1]
+    fill = part.missed.get((id(reads._frames[-1]), answer, key))
+    if fill is not None:
+        part.stored.append((fill, fill.frame.flattened()))
+
+
+class _WatchedAnswerMap(dict):
+    """
+    A mapping of the answers the semantic model keeps (`StoredAnswers`) that tells the guard where
+    a question finds an answer missing and where the answer is stored (`_missing`, `_stored`).
+    """
+
+    def __init__(self, answer: str):
+        super().__init__()
+        self.answer = answer
+
+    def get(self, key, default=None):
+        if not dict.__contains__(self, key):
+            _missing(self.answer, key)
+        return dict.get(self, key, default)
+
+    def __contains__(self, key) -> bool:
+        if dict.__contains__(self, key):
+            return True
+        _missing(self.answer, key)
+        return False
+
+    def __setitem__(self, key, value) -> None:
+        dict.__setitem__(self, key, value)
+        _stored(self.answer, key)
+
+
+class _WatchedAnswers(StoredAnswers):
+    """
+    The answers the semantic model keeps (`StoredAnswers`), none yet, each mapping of them and each
+    field holding one answer watched as `_WatchedAnswerMap` watches a mapping.
+    """
+
+    def __init__(self):
+        super().__init__()
+        for item in fields(StoredAnswers):
+            if item.default_factory is dict:
+                object.__setattr__(self, item.name, _WatchedAnswerMap(item.name))
+
+    def __getattribute__(self, name: str):
+        value = object.__getattribute__(self, name)
+        if value is None and name in _ONE_ANSWER:
+            _missing(name, None)
+        return value
+
+    def __setattr__(self, name: str, value: object) -> None:
+        object.__setattr__(self, name, value)
+        if name in _ONE_ANSWER:
+            _stored(name, None)
 
 
 def _read_by() -> str:
@@ -253,6 +342,37 @@ def _noted(part: _Part, frame: ReadNotes, notes: ReadNotes, subject: object, kin
     )
 
 
+def _hidden(fill: _Fill, after: ReadNotes) -> list[str]:
+    if after.whole:
+        return []
+    before = fill.before
+    path, subject = fill.asked or (None, None)
+    facts: frozenset[ProgramFact] = frozenset() if path is None else path.facts
+    bodies: set[Node] = set()
+    standing: object = None
+    if path is not None and path.kind is ReadKind.CALLEE and subject is not None:
+        bodies.add(typing.cast(Node, subject))
+    if path is not None and path.kind is ReadKind.STANDING:
+        standing = subject
+    found: list[str] = []
+    for binding, kinds in after.bindings.items():
+        if _below(binding.scope.node, bodies):
+            continue
+        for kind in kinds - before.bindings.get(binding, frozenset()):
+            if path is None or subject is not binding or kind is not path.kind:
+                found.append(F'the {kind.value} of {binding.name!r}')
+    for what, now, then in (
+        ('the body of', after.bodies, before.bodies),
+        ('the code of', after.units, before.units),
+        ('the code around', after.standing, before.standing),
+    ):
+        for node in now - then:
+            if node is not standing and not _below(node, bodies):
+                found.append(F'{what} a {type(node).__name__}')
+    found.extend(F'the fact {fact.value}' for fact in after.facts - before.facts - facts)
+    return [F'{read}, which the kept answer {fill.answer} hides from a later question' for read in found]
+
+
 def _unit_around(model: SemanticModel, node: Node, names: set[str]) -> Node | None:
     if node not in model.pieces:
         return None
@@ -306,7 +426,7 @@ def _guarded_part(model: object, unit: Node | None, notes: ReadNotes) -> Generat
     own = set() if unit is None else _unit_of(model, unit)
     part = _Part(model, unit, notes, own)
     answers = model._answers
-    model._answers = StoredAnswers()
+    model._answers = _WatchedAnswers()
     _parts.append(part)
     try:
         with _computing(own):
@@ -315,6 +435,7 @@ def _guarded_part(model: object, unit: Node | None, notes: ReadNotes) -> Generat
         _parts.pop()
         model._answers = answers
     problems = [problem for read in part.seen.values() for problem in _uncovered(part, read)]
+    problems.extend(problem for fill, after in part.stored for problem in _hidden(fill, after))
     if problems:
         where = 'the script' if unit is None else type(unit).__name__
         raise UnitReadRefused(F'reads of a part of {where} no note covers: {"; ".join(sorted(set(problems))[:8])}')
@@ -342,18 +463,22 @@ def _exempting(path: ReadPath) -> typing.Callable:
 
     @functools.wraps(function)
     def read_path(*args, **kwargs):
+        item = None
+        if position >= 0:
+            item = args[position] if position < len(args) else kwargs.get(subject or '')
         covering = position >= 0 and _parts and reads._frames
         if covering:
-            item = args[position] if position < len(args) else kwargs.get(subject or '')
             notes = reads._frames[-1]
             if item is not None:
                 _parts[-1].read_in(notes).expected.add((item, path.kind))
             _covering.append(notes)
+        _asked.append((path, item))
         _inside[0] += 1
         try:
             return function(*args, **kwargs)
         finally:
             _inside[0] -= 1
+            _asked.pop()
             if covering:
                 _covering.pop()
     return read_path

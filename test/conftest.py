@@ -28,8 +28,8 @@ and one option that turns the checks of the kept analyses on in every test:
   which then gets a test of its own on that class.
 
 Every run refuses a write to a field of a node a program holds that the shared edit functions did
-not make, at the write (`test.lib.scripts.writecheck`): such a write leaves no mark, and a model kept
-across it would describe a tree that no longer stands. And every run refuses a read of what a
+not make, at the write (`test.lib.scripts.writecheck`): such a write leaves no mark, and a model
+kept across it would describe a tree that no longer stands. And every run refuses a read of what a
 JavaScript model cache serves once the tree has moved past the version it describes, unless a pin
 holds that version (`test.lib.scripts.guard`): such a read answers for a tree that no longer stands.
 

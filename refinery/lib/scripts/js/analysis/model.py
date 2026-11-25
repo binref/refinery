@@ -3879,9 +3879,10 @@ class ProgramLayers:
 @read_path(ReadKind.STANDING, subject='node')
 def strict_at(node: Node) -> bool:
     """
-    Whether the code at *node* runs in strict mode (`refinery.lib.scripts.js.strict.strict_mode_at`),
-    asked as what the code around *node* is: the model builds a unit again wherever the strictness
-    around it changed, so the unit holding *node* covers the answer.
+    Whether the code at *node* runs in strict mode
+    (`refinery.lib.scripts.js.strict.strict_mode_at`), asked as what the code around *node* is: the
+    model builds a unit again wherever the strictness around it changed, so the unit holding *node*
+    covers the answer.
     """
     return strict_mode_at(node)
 
@@ -4615,21 +4616,34 @@ class SemanticModel:
     def copy_stores_the_function(self, copy: AnnexBCopy) -> bool:
         """
         Whether *copy* stores the function its declaration declares, and nothing else can come of
-        the function through the block binding: the block binding has that one declaration, no write
-        of any kind and nothing that could rebind it at run time, so it holds the function wherever
-        the copy runs; and every other read of it calls or constructs it, so the one function object
-        the two names share is not handed on, stored or given properties through the name the `var`
-        cannot see.
+        the function through the block binding: the block binding holds the function wherever the
+        copy runs (`_holds_its_declared_function`), and every other read of it calls or constructs
+        it (`_only_invoked`), so the one function object the two names share is not handed on,
+        stored or given properties through the name the `var` cannot see. Both are read paths of
+        the block binding, so that a computation asking this notes what it read of that binding.
         """
         block = copy.block
-        if (
+        return self._holds_its_declared_function(block) and self._only_invoked(block)
+
+    @read_path(ReadKind.VALUES, subject='block')
+    def _holds_its_declared_function(self, block: Binding) -> bool:
+        """
+        Whether *block* has one declaration, no write of any kind and nothing that could rebind it
+        at run time, so that it holds the function its declaration declares wherever it is read.
+        """
+        return not (
             len(block.declarations) != 1
             or block.writes
             or block.has_indefinite_write
             or block.dynamic_refs
             or self.binding_maybe_reassigned_dynamically(block)
-        ):
-            return False
+        )
+
+    @read_path(ReadKind.REFERENCES, subject='block')
+    def _only_invoked(self, block: Binding) -> bool:
+        """
+        Whether every read of *block* but its declaration calls or constructs it.
+        """
         return all(
             isinstance(read, JsFunctionDeclaration) or is_constructed_or_invoked(read)
             for read in block.reads
@@ -5376,6 +5390,7 @@ class SemanticModel:
             raise RuntimeError('the facts of the program are read before the build found them')
         return facts
 
+    @read_path(ReadKind.CALLEE, subject='function', facts=(ProgramFact.SPELLS_CALLER,))
     def reached_without_its_name(self, function: Node) -> bool:
         """
         Whether *function* may be called, constructed or handed out where no reference of a name
@@ -6023,6 +6038,11 @@ class SemanticModel:
             and not self.free_name_reachable_by_direct_eval(at)
         )
 
+    @read_path(
+        ReadKind.VALUES,
+        subject='binding',
+        facts=(ProgramFact.DIRECT_EVAL_SITES, ProgramFact.UNREAD_SOURCE_SITES),
+    )
     def binding_dynamic_rebind_sites(self, binding: Binding) -> list[Node] | None:
         """
         The AST nodes at which a dynamic scope could rebind *binding*, or `None` for the one such

@@ -2,10 +2,10 @@
 The checks the test suite makes of the analyses a cache keeps across edits, and the base class of
 the tests that state something about such an analysis. While the checks are on, a kept analysis a
 cache updates is compared with one built from scratch
-(`refinery.lib.scripts.modelcache.ModelCacheBase.check_reuse`), a unit of a JavaScript analysis that
-reads outside itself other than through a read path fails the read (`test.lib.scripts.js.readguard`),
-and so does an update of the records of the bindings that changes what a reader of a binding gets
-without reporting it (`test.lib.scripts.js.recordcheck`).
+(`refinery.lib.scripts.modelcache.ModelCacheBase.check_reuse`), a unit of a JavaScript analysis
+that reads outside itself other than through a read path fails the read
+(`test.lib.scripts.js.readguard`), and so does an update of the records of the bindings that
+changes what a reader of a binding gets without reporting it (`test.lib.scripts.js.recordcheck`).
 
 The tests of a `KeptAnalysisTest` class run with the checks on, and every other test runs with them
 off: a test that runs the deobfuscator states what comes out, not that a kept analysis equals a

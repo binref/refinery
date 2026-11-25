@@ -453,8 +453,10 @@ class ModelCacheBase:
         holds its models while the tree stands past the version of the pin, over the base the pin
         holds, and is kept as of that version: the first read after the pin updates it again.
         """
-        if self._pins and tree_version(self.root) != self._pin_version and (
-            not self.holding or kept.base is not None and slot in self._root_slots()
+        if (
+            self._pins
+            and tree_version(self.root) != self._pin_version
+            and (not self.holding or kept.base is not None and slot in self._root_slots())
         ):
             return build()
         store = kept_results(self.root)

@@ -46,7 +46,13 @@ from refinery.lib.scripts.js.builtins import (
     PROTOTYPE_CHAIN_PROPERTIES,
     RECEIVER_WRITING_METHODS,
 )
-from refinery.lib.scripts.js.keys import KeyAssumptions, accessor_installs, key_is, key_may_be, key_text
+from refinery.lib.scripts.js.keys import (
+    KeyAssumptions,
+    accessor_installs,
+    key_is,
+    key_may_be,
+    key_text,
+)
 from refinery.lib.scripts.js.model import (
     ACCESSOR_INSTALL_METHODS,
     LOGICAL_ASSIGNMENT_OPERATORS,
@@ -291,32 +297,67 @@ class _BuiltinReach:
 
     Whether a binding may hold an unattributed value is a fact the records of the bindings of the
     model keep (`refinery.lib.scripts.js.analysis.records.BindingRecords.may_hold_unattributed`):
-    the search of a value stops at every name, and asks the records about its binding.
+    the search of a value stops at every name, and asks the records about its binding. The check
+    serves the part of one unit (`written_part`) and remembers what it found of each value for the
+    length of that part, so that the questions about the values of one chain of forwarding forms
+    cost one search between them.
     """
 
     def __init__(self, model: SemanticModel, aliases: _IntrinsicAliases):
         self.model = model
         self.aliases = aliases
+        self._answers: dict[Node, bool] = {}
 
     def unattributed(self, node: Node) -> bool:
         """
         Whether *node* may evaluate to an unattributed value: one of the values it may take its
         value from is unattributed by itself (`unattributed_sources`), or one of the bindings is
-        that the records say may hold one.
+        that the records say may hold one. The values are searched with a stack rather than by
+        recursion, so a chain of any length costs no depth. Every value searched without finding
+        an unattributed one is remembered as having none, and every one on the way from *node* to
+        one found is remembered as having one.
         """
+        known = self._answers.get(node)
+        if known is not None:
+            return known
         records = self.aliases.records
-        pending: list[Node | Binding] = [node]
-        while pending:
-            item = pending.pop()
+        searched: list[Node] = []
+        seen: set[Node] = set()
+        reached_from: dict[Node, Node] = {}
+        pending: list[tuple[Node | Binding, Node | None]] = [(node, None)]
+        found: Node | None = None
+        while pending and found is None:
+            item, origin = pending.pop()
             if isinstance(item, Binding):
                 if records.may_hold_unattributed(item):
-                    return True
+                    found = origin
                 continue
+            if item in seen:
+                continue
+            seen.add(item)
+            if origin is not None:
+                reached_from[item] = origin
+            known = self._answers.get(item)
+            if known is False:
+                continue
+            if known:
+                found = item
+                continue
+            searched.append(item)
             leaf, sources = unattributed_sources(self.model, item)
             if leaf:
-                return True
-            pending.extend(sources)
-        return False
+                found = item
+                continue
+            pending.extend((source, item) for source in sources)
+        if found is None:
+            for item in searched:
+                self._answers[item] = False
+            return False
+        cursor: Node | None = found
+        while cursor is not None:
+            self._answers[cursor] = True
+            cursor = reached_from.get(cursor)
+        return True
 
     def trips_at(self, node: Node) -> bool:
         """
@@ -718,8 +759,7 @@ def _records_of(model: SemanticModel, records: BindingRecords | None) -> Binding
 
 
 def _parts_of(model: SemanticModel, aliases: _IntrinsicAliases) -> dict[Node, WrittenPart]:
-    reach = _BuiltinReach(model, aliases)
-    return {unit: written_part(model, aliases, reach, piece) for unit, piece in model.pieces.items()}
+    return {unit: written_part(model, aliases, piece) for unit, piece in model.pieces.items()}
 
 
 def bound_names(model: SemanticModel) -> Iterator[str]:
@@ -792,23 +832,23 @@ _INDEXED = frozenset({ReadKind.NAMES, ReadKind.UNATTRIBUTED})
 def written_part(
     model: SemanticModel,
     aliases: _IntrinsicAliases,
-    reach: _BuiltinReach,
     piece: Piece,
 ) -> WrittenPart:
     """
     What the code of the unit of *piece* writes (`WrittenPart`): the writes and hand-offs among its
-    nodes, read through the relation *aliases* and the check *reach* that the whole scan shares. The
-    names its scopes bind are no part of it: the scan takes every name a scope binds
-    (`bound_names`). The part is computed with notes of what it reads outside the unit
-    (`refinery.lib.scripts.js.analysis.reads.computing`), and leaves out of them what the model
-    keeps for the bindings the code of the unit references: their built-in names and whether they
-    may hold a built-in object no name leads to.
+    nodes, read through the relation *aliases* that the whole scan shares, and through a check of
+    its own of which values may be a built-in object no name leads to (`_BuiltinReach`). The names
+    its scopes bind are no part of it: the scan takes every name a scope binds (`bound_names`). The
+    part is computed with notes of what it reads outside the unit
+    (`refinery.lib.scripts.js.analysis.reads.computing`), which leave out, before the computation
+    ends, what the model keeps for the bindings the code of the unit references: their built-in
+    names and whether they may hold a built-in object no name leads to.
     """
     notes = ReadNotes()
     with computing(model, piece.unit, notes):
-        part = _written_part(model, aliases, reach, piece)
-    if notes.bindings:
-        notes.leave_out(model._bindings_referenced_in(piece.unit), _INDEXED)
+        part = _written_part(model, aliases, _BuiltinReach(model, aliases), piece)
+        if notes.bindings:
+            notes.leave_out(model._bindings_referenced_in(piece.unit), _INDEXED)
     return part._replace(notes=notes) if notes else part
 
 
@@ -1031,13 +1071,15 @@ def _returned_value_escapes(
     depth: int,
 ) -> bool:
     """
-    Whether *value*, returned by the function whose code holds it (`MODEL_UNITS`), escapes where
-    that function returns it: every call and construction of the function is shown
-    (`SemanticModel.shown_calls`), the value escapes at none of them, and none is the foot of a
-    member chain written through or installed on (`_written_through`), a write the scan attributes
-    to the name at the foot of a chain and so never to a call. A generator or an async function
-    hands its value to an object, which escapes, and so does a value returned in code no function
-    holds, such as a static block of a class, where nothing returns it.
+    Whether *value*, returned by the function whose code holds it
+    (`refinery.lib.scripts.js.analysis.units.MODEL_UNITS`), escapes where that function returns it:
+    every call and construction of the function is shown
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.shown_calls`), the value escapes at none
+    of them, and none is the foot of a member chain written through or installed on
+    (`_written_through`), a write the scan attributes to the name at the foot of a chain and so
+    never to a call. A generator or an async function hands its value to an object, which escapes,
+    and so does a value returned in code no function holds, such as a static block of a class,
+    where nothing returns it.
     """
     function = covering_unit(MODEL_UNITS, value)
     if not isinstance(function, FUNCTION_NODES) or depth > _CALLEE_DEPTH_LIMIT or function.is_async:

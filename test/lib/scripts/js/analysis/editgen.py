@@ -89,7 +89,7 @@ BINDINGS_AND_THE_GLOBAL_OBJECT = Vocabulary(
         'h({x});',
         'h(window);',
         'for (var k in globalThis) {{}}',
-        "'{x}' in globalThis;",
+        '\'{x}\' in globalThis;',
         'var G = globalThis;',
         'G.{x} = 1;',
         'G.{x}.constructor = 1;',
@@ -225,7 +225,7 @@ CLASSES_TABLES_AND_THE_HOST = Vocabulary(
         'var {{ {x} }} = {B};',
         'var [{x}] = [{B}];',
         '({{ k: {x} }} = {{ k: {B} }});',
-        "'use strict';",
+        '\'use strict\';',
         'window.{x} = {B};',
         'self.{x}.floor = 1;',
         'document.{x} = 1;',
@@ -239,7 +239,7 @@ CLASSES_TABLES_AND_THE_HOST = Vocabulary(
     ),
     blocks=(
         'function {f}({p}) {{ {S} }}',
-        "function {f}({p}) {{ 'use strict'; {S} }}",
+        'function {f}({p}) {{ \'use strict\'; {S} }}',
         'class K{f} {{ static {{ {S} }} }}',
         'with ({x}) {{ {S} }}',
         '{{ {S} }}',
@@ -270,6 +270,57 @@ CLASSES_TABLES_AND_THE_HOST = Vocabulary(
 Classes with methods and static blocks, calls through `call`, `apply` and `bind`, destructuring,
 strict code, the names the host gives the global object, functions declared in blocks, getters, and
 tables written under computed keys.
+"""
+
+BLOCK_FUNCTIONS_IN_WITH_AND_EVAL = Vocabulary(
+    names=('a', 'b', 'o', 'p'),
+    builtins=('Math', 'Array', 'String'),
+    functions=('f', 'g', 'h'),
+    statements=(
+        'var {f} = function ({p}) {{ return {p}; }};',
+        'var {f} = function ({p}) {{ {p}.k = 1; }};',
+        '{{ function {f}({p}) {{ return {p}; }} }}',
+        'if ({x}) {{ function {f}({p}) {{ {p}.k = 1; }} }}',
+        'if ({x}) {{ function {f}({p}) {{ with (o) {{ return {f}({p}); }} }} }}',
+        '{f}({B}).k = 1;',
+        '{f}({B});',
+        'var {x} = {f}({B});',
+        '{x}.k = 1;',
+        'with ({x}) {{ {f} = {y}; }}',
+        'with ({x}) {{ {f}({B}); }}',
+        'eval({x});',
+        'if ({x}) {{ eval({y}); }}',
+        '{f} = {y};',
+        'function {f}({p}) {{ return {p}; }}',
+        '{f}.caller;',
+        'h({f});',
+    ),
+    blocks=(
+        'function {f}({p}) {{ {S} }}',
+        'if ({x}) {{ {S} }}',
+        'with ({x}) {{ {S} }}',
+        '{{ {S} }}',
+    ),
+    endings=(
+        '',
+        'foo(1, 2',
+    ),
+    expressions=(
+        '{x}',
+        '{B}',
+        '{f}({B})',
+        '{f}',
+    ),
+    keys=(
+        'k',
+        'caller',
+        'constructor',
+    ),
+)
+"""
+Functions declared in blocks, whose names Annex B copies into variables that other functions call
+built-in objects through, calling themselves inside `with`, beside `eval` and assignments to the
+variables they are copied into, and programs cut off before their end.
 """
 
 

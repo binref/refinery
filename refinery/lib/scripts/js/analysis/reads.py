@@ -25,7 +25,7 @@ import functools
 import inspect
 import typing
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
@@ -129,6 +129,7 @@ _Item = TypeVar('_Item', bound=Hashable)
 _NO_BINDINGS: Mapping[Binding, frozenset[ReadKind]] = MappingProxyType({})
 _NO_NODES: frozenset[Node] = frozenset()
 _NO_FACTS: frozenset[ProgramFact] = frozenset()
+_NO_TAKEN: Mapping[int, ReadNotes] = MappingProxyType({})
 _KINDS: dict[frozenset[ReadKind], frozenset[ReadKind]] = {}
 
 
@@ -170,21 +171,21 @@ class ReadNotes:
     - *facts*: the facts of the program read;
     - *whole*: whether the whole program was read, which no note narrows;
     - *taken*: the notes of the answers kept for many that the computation took
-      (`NotedAnswers`), each held once however many computations take it, whose reads are read
-      here too (`flattened`).
+      (`NotedAnswers`), by their identity, each held once however many computations take it, whose
+      reads are read here too (`flattened`).
 
     Notes are written through their methods only. Notes that read nothing of a part share one
     empty collection for it, and the kinds read of a binding are a set shared by every note of the
     same kinds, so that notes kept for every unit of a large program take little memory. Two notes
     are equal where they note the same reads, the notes they took counted as their own.
     """
-    bindings: Mapping[Binding, frozenset[ReadKind]] = _NO_BINDINGS
+    bindings: Mapping[Binding, frozenset[ReadKind]] = field(default_factory=lambda: _NO_BINDINGS)
     bodies: AbstractSet[Node] = _NO_NODES
     units: AbstractSet[Node] = _NO_NODES
     standing: AbstractSet[Node] = _NO_NODES
     facts: AbstractSet[ProgramFact] = _NO_FACTS
     whole: bool = False
-    taken: tuple[ReadNotes, ...] = ()
+    taken: Mapping[int, ReadNotes] = field(default_factory=lambda: _NO_TAKEN)
 
     def read(self, subject: Binding | Node, kind: ReadKind) -> None:
         """
@@ -219,8 +220,12 @@ class ReadNotes:
         """
         Note that the computation took an answer whose notes are *other*.
         """
-        if other is not self and not any(taken is other for taken in self.taken):
-            self.taken = (*self.taken, other)
+        if other is self or id(other) in self.taken:
+            return
+        taken = self.taken
+        if not isinstance(taken, dict):
+            taken = self.taken = {}
+        taken[id(other)] = other
 
     def leave_out(self, bindings: Iterable[Binding], kinds: AbstractSet[ReadKind]) -> None:
         """
@@ -279,7 +284,7 @@ class ReadNotes:
             standing.update(notes.standing)
             facts.update(notes.facts)
             whole = whole or notes.whole
-            pending.extend(notes.taken)
+            pending.extend(notes.taken.values())
         return ReadNotes(bindings, bodies, units, standing, facts, whole)
 
     def _own(self) -> tuple:

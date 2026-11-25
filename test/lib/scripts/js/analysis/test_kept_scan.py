@@ -5,7 +5,7 @@ import inspect
 from typing import Callable, NamedTuple
 from unittest import mock
 
-from test import a_property_of_the_pin_itself, lines_executed
+from test import TestBase, a_property_of_the_pin_itself, lines_executed
 from test.lib.scripts.js import readguard, recordcheck
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
@@ -86,14 +86,14 @@ def _wrap_in_with(root: JsScript, index: int) -> None:
     set_child_list(wrapper.body, 'body', [held])
 
 
-def _unwrap_with(root: JsScript, index: int) -> None:
-    items = list(root.body)
+def _unwrap_with(holder: JsBlockStatement | JsScript, index: int) -> None:
+    items = list(holder.body)
     wrapper = items[index]
     assert isinstance(wrapper, JsWithStatement) and isinstance(wrapper.body, JsBlockStatement)
     held = list(wrapper.body.body)
     set_child_list(wrapper.body, 'body', [])
     items[index:index + 1] = held
-    set_child_list(root, 'body', items)
+    set_child_list(holder, 'body', items)
 
 
 def _first(root: Node, kind: type, test: Callable[[Node], bool] = lambda node: True) -> Node:
@@ -125,7 +125,7 @@ def _drop_the_parameters(root: Node, name: str) -> None:
 def _replace_the_first_key(root: Node) -> None:
     member = _first(root, JsMemberExpression)
     assert isinstance(member, JsMemberExpression) and member.property is not None
-    _replace_in_parent(member.property, _expression("'Math'"))
+    _replace_in_parent(member.property, _expression('"Math"'))
 
 
 class _Edit(NamedTuple):
@@ -384,11 +384,11 @@ _EDITS_ELSEWHERE = {
         function log(o) { var c = 0; return o.PI; }
         function one() { log(Math); }
         ''',
-        lambda root: set_child_list(_body(root, 'log'), 'body', [
-            _statement('var c = o;'),
-            _statement('c.floor = 1;'),
-            *_body(root, 'log').body[1:],
-        ]),
+        lambda root: set_child_list(
+            _body(root, 'log'),
+            'body',
+            [_statement('var c = o;'), _statement('c.floor = 1;'), *_body(root, 'log').body[1:]],
+        ),
         True,
         True,
     ),
@@ -432,7 +432,7 @@ _EDITS_ELSEWHERE = {
         function f() { Math[k] = 1; }
         function h() { Object[k] = 1; }
         ''',
-        lambda root: _replace_statement(root, 2, "function h() { Object['keys'] = 1; }"),
+        lambda root: _replace_statement(root, 2, 'function h() { Object["keys"] = 1; }'),
         True,
         False,
     ),
@@ -642,7 +642,7 @@ _EDITS_ELSEWHERE = {
 }
 
 
-_RETURNED ='function f() { return Array; } f().isArray(1); function G(o, k, s) { return 0; }'
+_RETURNED = 'function f() { return Array; } f().isArray(1); function G(o, k, s) { return 0; }'
 
 _CONSTRUCTED = 'function C() { return Array; } new C().isArray(1); function G(o, k, s) { return 0; }'
 
@@ -743,6 +743,48 @@ class TestTheScanAfterAnEditElsewhere(KeptAnalysisTest):
                 writes = cache.intrinsic_writes
                 written = None if case.watched is None else case.watched in writes.names
                 self.assertEqual((written, writes.followable), (case.written, case.followable))
+
+
+class TestTheScanAfterAnEditOfACopyAnnexBMakes(KeptAnalysisTest):
+
+    def test_a_with_unwrapped_in_a_block_function_copied_into_a_callee_leaves_the_scan_what_a_scan_built_from_scratch_says(self):
+        ast = _parse('''
+            var h = function (q) {};
+            { function g(p) { h(String).k = 1; } }
+            if (q) { function h(p) { with (o) { return h(p); } } }
+            if (b) { eval(a); }
+        ''')
+        cache = ModelCache(ast)
+        cache.intrinsic_writes
+        _unwrap_with(_body(ast, 'h'), 0)
+        self.assertIn('String', cache.intrinsic_writes.names)
+
+
+class TestTheScanOfARunAfterAnEditElsewhere(TestBase):
+
+    def test_a_caller_read_elsewhere_writes_a_built_in_returned_by_a_function_a_pass_asked_about(self):
+        ast = _parse(_RETURNED)
+        cache = ModelCache(ast)
+        cache.model.reached_only_by_shown_calls(_function(ast, 'f'), own_keys=True)
+        self.assertNotIn('Array', cache.intrinsic_writes.names)
+        _prepend(_body(ast, 'G'), 'G.caller;')
+        self.assertIn('Array', cache.intrinsic_writes.names)
+
+    def test_an_eval_beside_a_callee_writes_the_built_ins_each_of_two_functions_hands_to_it(self):
+        ast = _parse('''
+            function F(s) {
+                var g = (o) => o.PI;
+                function U1() { g(Math); }
+                function U2() { g(String); }
+                U1();
+                U2();
+            }
+            F(1);
+        ''')
+        cache = ModelCache(ast)
+        self.assertFalse({'Math', 'String'} & cache.intrinsic_writes.names)
+        _prepend(_body(ast, 'F'), 'eval(s);')
+        self.assertLessEqual({'Math', 'String'}, cache.intrinsic_writes.names)
 
 
 class TestTheScanUnderAPin(KeptAnalysisTest):
@@ -876,3 +918,17 @@ class TestTheWorkOfTheScan(KeptAnalysisTest):
             lambda ast: _prepend(_body(ast, 'f0'), 'x = 1;'),
         )
         self.assertLess(work(400) - work(100), 300)
+
+    def test_an_edit_in_a_function_testing_a_chain_of_conditions_costs_the_scan_work_linear_in_its_length(self):
+        work = self._work(
+            lambda count: 'function F() { if (' + ' || '.join(F'a === {index}' for index in range(count)) + ') { f(); } }',
+            lambda ast: _prepend(_body(ast, 'F'), 'x = 1;'),
+        )
+        self.assertWorkGrowsLinearly(work, 100)
+
+    def test_an_edit_in_a_function_chaining_assignments_costs_the_scan_work_linear_in_their_number(self):
+        work = self._work(
+            lambda count: 'function F() { ' + ' = '.join(F'a{index}' for index in range(count)) + ' = 0; }',
+            lambda ast: _prepend(_body(ast, 'F'), 'x = 1;'),
+        )
+        self.assertWorkGrowsLinearly(work, 100)

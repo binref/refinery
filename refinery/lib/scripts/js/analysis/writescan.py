@@ -27,7 +27,6 @@ from refinery.lib.scripts.js.analysis.intrinsics import (
     KEYED_WRITE_ROOTS,
     IntrinsicWrites,
     WrittenPart,
-    _BuiltinReach,
     _IntrinsicAliases,
     bound_names,
     record_assumptions,
@@ -210,7 +209,7 @@ class _NoteIndex:
             self.facts.setdefault(fact, set()).add(owner)
         if notes.whole:
             self.whole.add(owner)
-        for taken in notes.taken:
+        for taken in notes.taken.values():
             key = id(taken)
             takers = self.takers.get(key)
             if takers is None:
@@ -236,7 +235,7 @@ class _NoteIndex:
         for fact in notes.facts:
             _discard(self.facts, fact, owner)
         self.whole.discard(owner)
-        for taken in notes.taken:
+        for taken in notes.taken.values():
             key = id(taken)
             takers = self.takers.get(key)
             if takers is None:
@@ -291,7 +290,7 @@ def _normalize(model: SemanticModel, notes: ReadNotes | None) -> None:
             continue
         seen.add(id(item))
         item.settle_standing(model.unit_of)
-        pending.extend(item.taken)
+        pending.extend(item.taken.values())
 
 
 @dataclass(eq=False)
@@ -328,7 +327,6 @@ def build_scan(records: RecordState) -> ScanState:
     """
     model = records.model
     aliases = _IntrinsicAliases(model, BindingRecords(records))
-    reach = _BuiltinReach(model, aliases)
     parts: dict[Node, WrittenPart] = {}
     index = _NoteIndex()
     counts = _Counts()
@@ -336,7 +334,7 @@ def build_scan(records: RecordState) -> ScanState:
     for name in bound_names(model):
         counts.bind(name, 1, touched)
     for unit, piece in model.pieces.items():
-        part = written_part(model, aliases, reach, piece)
+        part = written_part(model, aliases, piece)
         _normalize(model, part.notes)
         parts[unit] = part
         index.take(unit, part.notes)
@@ -419,9 +417,8 @@ def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
     due = [unit for unit in _due(state, model, report, layer) if unit in model.pieces]
     if due:
         aliases = _IntrinsicAliases(model, BindingRecords(records))
-        reach = _BuiltinReach(model, aliases)
         for unit in due:
-            part = written_part(model, aliases, reach, model.pieces[unit])
+            part = written_part(model, aliases, model.pieces[unit])
             _normalize(model, part.notes)
             old = state.parts.get(unit)
             if old is not None:
