@@ -143,6 +143,135 @@ global object on; `with`, `eval`, `arguments` written in arrows, functions decla
 programs cut off before their end.
 """
 
+BUILT_INS_HANDED_AND_RETURNED = Vocabulary(
+    names=('a', 'b', 'm', 'n', 'o', 't'),
+    builtins=('Math', 'JSON', 'Array', 'Object', 'String'),
+    functions=('f', 'g', 'w'),
+    statements=(
+        'var {x} = {B};',
+        '{x} = {B};',
+        'var {x} = {y};',
+        '{x}.floor = 1;',
+        '{x}.prototype.k = 1;',
+        '{f}({B});',
+        '{f}({x});',
+        'var {x} = {f}({B});',
+        '{f}({B}).floor = 1;',
+        '{f}({x}).k = 1;',
+        'var {x} = [].constructor;',
+        'var {x} = "".constructor.prototype;',
+        'var {x} = {{ k: function ({p}) {{ return {B}; }} }};',
+        '{x}.k().floor = 1;',
+        'var {x} = {y}.k();',
+        '{x}.valueOf;',
+        'box({x});',
+        'function {f}() {{ return {B}; }}',
+        'function {f}({p}) {{ return {p}; }}',
+        'function {f}({p}) {{ {p}.floor = 1; }}',
+        'function {f}({p}) {{ return {p}.PI; }}',
+        'Object.defineProperty({x}, "k", {{ value: 1 }});',
+        '{B}.prototype.push(5);',
+        'var {x} = arguments;',
+        '{f}.caller;',
+        'eval({x});',
+    ),
+    blocks=(
+        'function {f}({p}) {{ {S} }}',
+        'var {f} = function ({p}) {{ {S} }};',
+        'var {f} = ({p}) => {{ {S} }};',
+        'if ({x}) {{ {S} }}',
+    ),
+    endings=(
+        '',
+        '{ a();',
+        'foo(1, 2',
+    ),
+    expressions=(
+        '{x}',
+        '{B}',
+        '{x}.k',
+        '{B}.prototype',
+        '{f}({B})',
+        '[].constructor',
+        'this',
+    ),
+    keys=(
+        'k',
+        'floor',
+        'constructor',
+        'prototype',
+        'valueOf',
+        'push',
+    ),
+)
+"""
+Built-in objects handed to functions and returned from them, written through what a call returns
+and through parameters, reached through constructors and prototypes and through the methods of
+object literals; `arguments`, `caller`, `eval`, a descriptor installed, and programs cut off before
+their end.
+"""
+
+CLASSES_TABLES_AND_THE_HOST = Vocabulary(
+    names=('a', 'b', 'm', 'n', 'window', 'self'),
+    builtins=('Math', 'Object', 'Array', 'Function', 'globalThis'),
+    functions=('f', 'g', 'w'),
+    statements=(
+        'class {f} {{ m() {{ return {B}; }} }}',
+        'class C extends {f} {{ }}',
+        'new {f}({B});',
+        '{f}.call(null, {B});',
+        '{f}.apply(null, [{B}]);',
+        'var {x} = {f}.bind(null, {B});',
+        'var {{ {x} }} = {B};',
+        'var [{x}] = [{B}];',
+        '({{ k: {x} }} = {{ k: {B} }});',
+        "'use strict';",
+        'window.{x} = {B};',
+        'self.{x}.floor = 1;',
+        'document.{x} = 1;',
+        '{{ function {f}() {{ return {B}; }} }}',
+        'if ({x}) {{ function {f}() {{ }} }}',
+        'var {x} = {{ get k() {{ return {B}; }} }};',
+        '{x}[{y}] = {B};',
+        'var {x} = {{ [{y}]: {B} }};',
+        '{x}.floor = 1;',
+        'var {x} = {y};',
+    ),
+    blocks=(
+        'function {f}({p}) {{ {S} }}',
+        "function {f}({p}) {{ 'use strict'; {S} }}",
+        'class K{f} {{ static {{ {S} }} }}',
+        'with ({x}) {{ {S} }}',
+        '{{ {S} }}',
+    ),
+    endings=(
+        '',
+        '{ a();',
+    ),
+    expressions=(
+        '{x}',
+        '{B}',
+        '{x}.k',
+        '{B}.prototype',
+        '{f}.call(null, {B})',
+        'this',
+        'window',
+    ),
+    keys=(
+        'k',
+        'floor',
+        'constructor',
+        'prototype',
+        'call',
+        'apply',
+    ),
+)
+"""
+Classes with methods and static blocks, calls through `call`, `apply` and `bind`, destructuring,
+strict code, the names the host gives the global object, functions declared in blocks, getters, and
+tables written under computed keys.
+"""
+
 
 class Read(str, enum.Enum):
     """

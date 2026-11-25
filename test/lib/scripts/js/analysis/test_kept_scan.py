@@ -628,7 +628,96 @@ _EDITS_ELSEWHERE = {
 }
 
 
+_RETURNED = 'function f() { return Array; } f().isArray(1); function G(o, k, s) { return 0; }'
+
+_CONSTRUCTED = 'function C() { return Array; } new C().isArray(1); function G(o, k, s) { return 0; }'
+
+_EDITS_OF_A_FACT_ELSEWHERE = {
+    'a with appears in another function': _Edit(
+        'Array',
+        _RETURNED,
+        lambda root: _prepend(_body(root, 'G'), 'with (o) { }'),
+        True,
+        True,
+    ),
+    'the caller of a function is read in another function': _Edit(
+        'Array',
+        _RETURNED,
+        lambda root: _prepend(_body(root, 'G'), 'G.caller;'),
+        True,
+        True,
+    ),
+    'Function is called in another function': _Edit(
+        'Array',
+        _RETURNED,
+        lambda root: _prepend(_body(root, 'G'), 'Function(s);'),
+        True,
+        True,
+    ),
+    'a write on the global object under a key not known appears in another function': _Edit(
+        'Array',
+        _RETURNED,
+        lambda root: _prepend(_body(root, 'G'), 'window[k] = 1;'),
+        True,
+        False,
+    ),
+    'the global object is handed to a call in another function': _Edit(
+        'Array',
+        _RETURNED,
+        lambda root: _prepend(_body(root, 'G'), 'h(window);'),
+        True,
+        True,
+    ),
+    'a span of source never read in another function goes': _Edit(
+        'Array',
+        'function f() { return Array; } f().isArray(1); function G() { if (a) { b(; } return 0; }',
+        lambda root: _drop_first(_body(root, 'G')),
+        False,
+        True,
+    ),
+    'a variable written through comes to hold the global object in another function': _Edit(
+        'floor',
+        'var w = 1; function U() { w.floor = 1; } function G() { return 0; }',
+        lambda root: _prepend(_body(root, 'G'), 'w = window;'),
+        True,
+        True,
+    ),
+    'an eval appears in the function declaring a function that returns a built-in': _Edit(
+        'Array',
+        'function F(s) { var g = function () { return Array; }; g().isArray(1); return 0; } F(1);',
+        lambda root: _prepend(_body(root, 'F'), 'eval(s);'),
+        True,
+        True,
+    ),
+    'the constructor of a value is read in another function': _Edit(
+        'Array',
+        _CONSTRUCTED,
+        lambda root: _prepend(_body(root, 'G'), 'o.constructor;'),
+        True,
+        True,
+    ),
+    'a value is constructed through its constructor in another function': _Edit(
+        'Array',
+        _CONSTRUCTED,
+        lambda root: _prepend(_body(root, 'G'), 'new o.constructor();'),
+        True,
+        False,
+    ),
+}
+
+
 class TestTheScanAfterAnEditElsewhere(KeptAnalysisTest):
+
+    def test_each_edit_of_a_fact_of_the_program_gives_the_scan_what_a_scan_built_from_scratch_says(self):
+        for label, case in _EDITS_OF_A_FACT_ELSEWHERE.items():
+            with self.subTest(label):
+                ast = _parse(case.source)
+                cache = ModelCache(ast)
+                before = cache.intrinsic_writes
+                self.assertNotEqual(case.watched in before.names, case.written)
+                case.edit(ast)
+                writes = cache.intrinsic_writes
+                self.assertEqual((case.watched in writes.names, writes.followable), (case.written, case.followable))
 
     def test_each_edit_gives_the_scan_what_a_scan_built_from_scratch_says(self):
         for label, case in _EDITS_ELSEWHERE.items():

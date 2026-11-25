@@ -98,6 +98,14 @@ class TestAUnitReadsOutsideItselfOnlyThroughAReadPath(TestBase):
             with self.subTest(source=source), guarding():
                 build_intrinsic_writes(build_semantic_model(_parse(source)))
 
+    def test_the_write_scan_of_a_static_block_returning_a_built_in_reads_outside_its_unit_only_through_read_paths(self):
+        with guarding():
+            build_intrinsic_writes(build_semantic_model(_parse('class K { static { return Math; } }')))
+
+    def test_the_write_scan_following_a_function_declared_twice_in_a_block_reads_outside_its_unit_only_through_read_paths(self):
+        with guarding():
+            build_intrinsic_writes(build_semantic_model(_parse('{ function g() { return String; } function g() {} }')))
+
     def test_each_hand_over_of_the_global_object_is_judged_reading_outside_its_unit_only_through_read_paths(self):
         source = '''
             function reader(o) { return o.x; }

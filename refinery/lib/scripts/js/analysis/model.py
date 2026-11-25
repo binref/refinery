@@ -6700,8 +6700,10 @@ class SemanticModel:
         The declarations and writes of the code of *unit*, each with the binding it declares or
         writes: the identifiers its piece declares, the declarators whose store lands in another
         binding with the `var` they declare, what a statement at the top declares at the top of
-        the file, and the writes, with a value or without, that its identifiers, its member accesses
-        through the global object and its `arguments` objects record.
+        the file, the writes, with a value or without, that its identifiers, its member accesses
+        through the global object and its `arguments` objects record, and its dynamic references:
+        one past a `with` stores where it is a target (`dynamic_reference_may_store`), which an edit
+        around it can make it or stop it being while the lists name the same nodes.
         """
         piece = self._pieces[unit]
         yield from piece.declarations
@@ -6715,7 +6717,7 @@ class SemanticModel:
         for group in (kept.identifier_refs, kept.member_refs, kept.arguments_refs):
             for binding, listed in group.of.get(unit, {}).items():
                 for _, kind, node in _uses_of(listed):
-                    if kind is _UseList.WRITES or kind is _UseList.INDEFINITE_WRITES:
+                    if kind is not _UseList.READS:
                         yield binding, node
 
     def _published_groups(self) -> tuple[_ReferenceGroup | _HandedReferences | _CopyReads, ...]:

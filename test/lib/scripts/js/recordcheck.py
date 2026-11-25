@@ -8,7 +8,10 @@ themselves so that it lives no longer than they do, together with the answer of 
 reader asked of them since. A binding kept across the update whose group changed where the report
 of the update names neither that group of the binding nor, for what reads them, the facts of the
 program it reads, fails the read, while `checking` holds. A value is taken up to the code the units
-standing in it cover, which is a body the value lends and not the value.
+standing in it cover, which is a body the value lends and not the value. A write that names no value
+and is the target of no assignment or declarator, such as the global object handed to a call,
+stores what the keys say that a destructuring around it reads on its way to the write, and nothing
+of the code around it otherwise.
 """
 from __future__ import annotations
 
@@ -25,15 +28,17 @@ from refinery.lib.scripts.js.analysis.model import (
     BindingKind,
     SemanticModel,
     StoredAnswers,
+    _governing_target,
     stored_value,
 )
 from refinery.lib.scripts.js.analysis.pieces import copied
 from refinery.lib.scripts.js.analysis.records import RecordChange, RecordGroup, RecordState
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
-from refinery.lib.scripts.js.keys import KeyAssumptions
+from refinery.lib.scripts.js.keys import KeyAssumptions, key_text
 from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,
     JsIdentifier,
+    JsProperty,
     JsRestElement,
     JsVariableDeclarator,
 )
@@ -91,6 +96,21 @@ def _content(node: Node | None, model: SemanticModel) -> tuple:
     return tuple(found)
 
 
+def _stored_indefinitely(write: Node, model: SemanticModel) -> tuple:
+    parent = write.parent
+    if isinstance(parent, JsAssignmentExpression) and parent.left is write:
+        return (parent, parent.operator, parent.right, _content(parent.right, model))
+    if isinstance(parent, JsVariableDeclarator) and parent.id is write:
+        return (parent, parent.init, _content(parent.init, model))
+    _, outermost = _governing_target(write)
+    passed: list[tuple[str, str | None]] = []
+    cursor = write
+    while cursor is not outermost and (holder := cursor.parent) is not None:
+        passed.append((type(holder).__name__, key_text(holder) if isinstance(holder, JsProperty) else None))
+        cursor = holder
+    return (write, tuple(passed))
+
+
 @dataclass(frozen=True)
 class _Seen:
     resolution: tuple
@@ -125,9 +145,7 @@ def _seen(model: SemanticModel, state: RecordState, binding: Binding, asked: lis
         value = stored_value(write)
         stores.append((write.parent, getattr(write.parent, 'operator', None), value, _content(value, model)))
     for write in binding.indefinite_writes:
-        parent = write.parent
-        value = parent.right if isinstance(parent, JsAssignmentExpression) and parent.left is write else None
-        stores.append((parent, getattr(parent, 'operator', None), value, _content(value, model)))
+        stores.append(_stored_indefinitely(write, model))
     values = (
         binding.declarations,
         binding.writes,

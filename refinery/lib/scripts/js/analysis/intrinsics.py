@@ -19,6 +19,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Iterable, Iterator, NamedTuple, Sequence
 
 from refinery.lib.scripts import Node
+from refinery.lib.scripts.analysis.units import covering_unit
 from refinery.lib.scripts.js.analysis.model import (
     _TESTED_FORMS,
     FUNCTION_NODES,
@@ -26,7 +27,6 @@ from refinery.lib.scripts.js.analysis.model import (
     Role,
     SemanticModel,
     _governing_target,
-    enclosing_function,
     is_invocation_target,
     is_member_write_target,
     reference_role,
@@ -1024,13 +1024,15 @@ def _returned_value_escapes(
     depth: int,
 ) -> bool:
     """
-    Whether *value*, returned by the function enclosing it, escapes where that function returns it:
-    every call and construction of the function is shown (`SemanticModel.shown_calls`), the value
-    escapes at none of them, and none is the foot of a member chain written through or installed on
-    (`_written_through`), a write the scan attributes to the name at the foot of a chain and so
-    never to a call. A generator or an async function hands its value to an object, which escapes.
+    Whether *value*, returned by the function whose code holds it (`MODEL_UNITS`), escapes where
+    that function returns it: every call and construction of the function is shown
+    (`SemanticModel.shown_calls`), the value escapes at none of them, and none is the foot of a
+    member chain written through or installed on (`_written_through`), a write the scan attributes
+    to the name at the foot of a chain and so never to a call. A generator or an async function
+    hands its value to an object, which escapes, and so does a value returned in code no function
+    holds, such as a static block of a class, where nothing returns it.
     """
-    function = enclosing_function(value)
+    function = covering_unit(MODEL_UNITS, value)
     if not isinstance(function, FUNCTION_NODES) or depth > _CALLEE_DEPTH_LIMIT or function.is_async:
         return True
     if isinstance(function, (JsFunctionDeclaration, JsFunctionExpression)) and function.generator:

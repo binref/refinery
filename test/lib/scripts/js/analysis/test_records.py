@@ -13,7 +13,7 @@ from test.lib.scripts.js import recordcheck
 from test.lib.scripts.js.recordcheck import UnreportedRecordChange
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
-from refinery.lib.scripts import Node, _remove_from_parent, _replace_in_parent, set_child_list, set_value
+from refinery.lib.scripts import Node, _remove_from_parent, _replace_in_parent, set_child, set_child_list, set_value
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.changes import ModelChange
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
@@ -28,11 +28,13 @@ from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,
     JsBlockStatement,
     JsCallExpression,
+    JsConditionalExpression,
     JsExpressionStatement,
     JsFunctionDeclaration,
     JsIdentifier,
     JsNumericLiteral,
     JsScript,
+    JsThisExpression,
     JsWithStatement,
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
@@ -285,6 +287,28 @@ class TestWhatTheLayerReportsOfTheValuesOfAVariable(KeptAnalysisTest):
         _replace_in_parent(call, JsIdentifier(name='f'))
         self.assertIn(RecordGroup.VALUES, _groups(cache, _bound(cache.model, 'f')))
 
+    def test_a_name_in_a_with_block_whose_assignment_becomes_a_plain_read_reports_its_values(self):
+        ast = _parse('with (o) { var n = 1; n = 2; }')
+        cache = ModelCache(ast)
+        cache.binding_records
+        assignment = next(node for node in ast.walk() if isinstance(node, JsAssignmentExpression))
+        assert assignment.left is not None
+        _replace_in_parent(assignment, assignment.left)
+        self.assertIn(RecordGroup.VALUES, _groups(cache, _bound(cache.model, 'n')))
+
+    def test_a_name_in_a_with_block_whose_plain_read_becomes_an_assignment_reports_its_values(self):
+        ast = _parse('with (o) { var n = 1; n; }')
+        cache = ModelCache(ast)
+        cache.binding_records
+        read = _names(ast, 'n')[-1]
+        statement = _statement('x = 2;')
+        assert isinstance(statement, JsExpressionStatement)
+        assignment = statement.expression
+        assert isinstance(assignment, JsAssignmentExpression)
+        _replace_in_parent(read, assignment)
+        set_child(assignment, 'left', read)
+        self.assertIn(RecordGroup.VALUES, _groups(cache, _bound(cache.model, 'n')))
+
     def test_a_call_of_a_function_added_elsewhere_reports_no_change_of_its_values(self):
         ast = _parse('''
             function s() { return 1; }
@@ -507,6 +531,19 @@ class TestTheCheckOfTheReports(KeptAnalysisTest):
         cache = ModelCache(ast)
         cache.binding_records
         set_value(_names(ast, 'a')[0], 'name', 'b')
+        self.assertEqual(cache.binding_records.names_of(_bound(cache.model, 'n')), frozenset())
+
+    def test_the_global_object_handed_to_a_call_wrapped_in_a_conditional_is_no_unreported_change(self):
+        ast = _parse('var n = 1; h(this);')
+        cache = ModelCache(ast)
+        cache.binding_records
+        this = next(node for node in ast.walk() if isinstance(node, JsThisExpression))
+        statement = _statement('c ? 0 : 0;')
+        assert isinstance(statement, JsExpressionStatement)
+        conditional = statement.expression
+        assert isinstance(conditional, JsConditionalExpression)
+        _replace_in_parent(this, conditional)
+        set_child(conditional, 'consequent', this)
         self.assertEqual(cache.binding_records.names_of(_bound(cache.model, 'n')), frozenset())
 
     def test_a_tree_whose_records_the_check_took_is_freed_once_nothing_holds_it(self):

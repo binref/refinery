@@ -15,8 +15,10 @@ read inside a read path, of a list of a binding, of a node outside the unit or o
 program, has to be covered by the notes when the unit is done: a list by a kind of read of that
 binding that reads the part the list belongs to (`refinery.lib.scripts.js.analysis.reads.PARTS_READ`),
 a node by the unit holding it being looked at or lying at or below a body walked, a fact by its
-note. Whether a node is the root of the tree, and that the root has no parent, is no part of the
-program. An answer kept with notes (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`) is checked
+note. The place of the root of a unit and the parts of it the unit does not cover, such as the name
+of a function declaration, are the code around the unit: reading only these is covered by the unit
+the root stands in as well. Whether a node is the root of the tree, and that the root has no
+parent, is no part of the program. An answer kept with notes (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`) is checked
 the same way against its own notes. Every such unit is computed with the answers the semantic model
 keeps emptied, so that none of them hides a read.
 """
@@ -80,6 +82,7 @@ _restore: list[typing.Callable[[], None]] = []
 class _Read:
     notes: ReadNotes
     nodes: dict[int, Node] = field(default_factory=dict)
+    names: dict[int, set[str]] = field(default_factory=dict)
     lists: set[tuple[Binding, str]] = field(default_factory=set)
     facts: set[ProgramFact] = field(default_factory=set)
     expected: set[tuple[object, ReadKind]] = field(default_factory=set)
@@ -151,6 +154,7 @@ def _enter() -> None:
                 refuse(F'{type(self).__name__}.{name} outside the unit')
             elif (read := _current()) is not None:
                 read.nodes[id(self)] = self
+                read.names.setdefault(id(self), set()).add(name)
         return node_read(self, name)
 
     def binding_get(self, name: str):
@@ -249,6 +253,23 @@ def _noted(part: _Part, frame: ReadNotes, notes: ReadNotes, subject: object, kin
     )
 
 
+def _unit_around(model: SemanticModel, node: Node, names: set[str]) -> Node | None:
+    if node not in model.pieces:
+        return None
+    for name in names:
+        if name == 'parent':
+            continue
+        child = getattr(node, name, None)
+        if not isinstance(child, Node) or MODEL_UNITS.covers(node, child):
+            return None
+    unit = covering_unit(MODEL_UNITS, node)
+    return unit if unit in model.pieces else None
+
+
+def _looked_at(unit: Node | None, notes: ReadNotes) -> bool:
+    return unit is not None and (unit in notes.units or _below(unit, notes.bodies))
+
+
 def _uncovered(part: _Part, read: _Read) -> list[str]:
     notes = read.notes.flattened()
     if notes.whole:
@@ -271,7 +292,7 @@ def _uncovered(part: _Part, read: _Read) -> list[str]:
         if read.notes is part.notes and key in part.own:
             continue
         unit = model.unit_of(node)
-        if unit is not None and (unit in notes.units or _below(unit, notes.bodies)):
+        if _looked_at(unit, notes) or _looked_at(_unit_around(model, node, read.names[key]), notes):
             continue
         found.append(F'{type(node).__name__} in {"no unit" if unit is None else type(unit).__name__}')
     return found
