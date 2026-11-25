@@ -625,10 +625,24 @@ _EDITS_ELSEWHERE = {
         True,
         True,
     ),
+    'a function a built-in is handed to is assigned another function in a third function': _Edit(
+        'Math',
+        'function f(o) { return o.PI; } function U() { f(Math); } U(); function G() { return 0; }',
+        lambda root: _prepend(_body(root, 'G'), 'f = function (o) { o.floor = 1; };'),
+        True,
+        True,
+    ),
+    'a function returning a built-in is handed to a call in another function': _Edit(
+        'String',
+        'function w() { return String; } w().fromCharCode(1); function G() { return 0; }',
+        lambda root: _prepend(_body(root, 'G'), 'h(w);'),
+        True,
+        True,
+    ),
 }
 
 
-_RETURNED = 'function f() { return Array; } f().isArray(1); function G(o, k, s) { return 0; }'
+_RETURNED ='function f() { return Array; } f().isArray(1); function G(o, k, s) { return 0; }'
 
 _CONSTRUCTED = 'function C() { return Array; } new C().isArray(1); function G(o, k, s) { return 0; }'
 

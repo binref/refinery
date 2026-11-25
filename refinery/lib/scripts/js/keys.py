@@ -149,15 +149,19 @@ class KeyAssumptions:
         if known is not None:
             self._names[key] = None if names is None else known | names
 
-    def take(self, other: KeyAssumptions) -> None:
+    def take(self, assumptions: Iterable[tuple[Node, frozenset[str] | None]]) -> None:
         """
-        Record every assumption *other* records.
+        Record every assumption among *assumptions*, each a key and the names it is none of
+        (`assume`).
         """
-        for key, names in other._names.items():
+        for key, names in assumptions:
             self.assume(key, names)
 
-    def __bool__(self) -> bool:
-        return bool(self._names)
+    def items(self) -> tuple[tuple[Node, frozenset[str] | None], ...]:
+        """
+        Every assumption recorded, as the key and the names it is none of (`assume`).
+        """
+        return tuple(self._names.items())
 
     def revealed_by(self, key: Node, text: str) -> bool:
         """
@@ -182,8 +186,15 @@ class KeyAssumptions:
         Whether this record holds every assumption *other* holds: each key *other* records, with
         every name *other* records for it.
         """
+        return self.holds(other._names.items())
+
+    def holds(self, assumptions: Iterable[tuple[Node, frozenset[str] | None]]) -> bool:
+        """
+        Whether this record holds every assumption among *assumptions*, each a key and the names it
+        is none of: each key, with every one of those names.
+        """
         mine = self._names
-        for key, names in other._names.items():
+        for key, names in assumptions:
             if key not in mine:
                 return False
             known = mine[key]

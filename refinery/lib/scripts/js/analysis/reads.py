@@ -25,14 +25,17 @@ import functools
 import inspect
 import typing
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
+    AbstractSet,
     Callable,
     Generator,
     Generic,
     Hashable,
     Iterable,
+    Mapping,
     NamedTuple,
     TypeVar,
 )
@@ -121,7 +124,39 @@ class ReadKind(enum.Enum):
     """
 
 
-@dataclass(eq=False)
+_Item = TypeVar('_Item', bound=Hashable)
+
+_NO_BINDINGS: Mapping[Binding, frozenset[ReadKind]] = MappingProxyType({})
+_NO_NODES: frozenset[Node] = frozenset()
+_NO_FACTS: frozenset[ProgramFact] = frozenset()
+_KINDS: dict[frozenset[ReadKind], frozenset[ReadKind]] = {}
+
+
+def _kinds(kinds: frozenset[ReadKind]) -> frozenset[ReadKind]:
+    return _KINDS.setdefault(kinds, kinds)
+
+
+def _added(held: AbstractSet[_Item], item: _Item) -> AbstractSet[_Item]:
+    if item in held:
+        return held
+    if isinstance(held, set):
+        held.add(item)
+        return held
+    return {*held, item}
+
+
+def _joined(held: AbstractSet[_Item], more: AbstractSet[_Item]) -> AbstractSet[_Item]:
+    if more <= held:
+        return held
+    if not held:
+        return more
+    if isinstance(held, set):
+        held |= more
+        return held
+    return {*held, *more}
+
+
+@dataclass(eq=False, slots=True)
 class ReadNotes:
     """
     What the computation of one unit, or of one answer kept for many, read outside the unit and
@@ -138,15 +173,18 @@ class ReadNotes:
       (`NotedAnswers`), each held once however many computations take it, whose reads are read
       here too (`flattened`).
 
-    Two notes are equal where they note the same reads, the notes they took counted as their own.
+    Notes are written through their methods only. Notes that read nothing of a part share one
+    empty collection for it, and the kinds read of a binding are a set shared by every note of the
+    same kinds, so that notes kept for every unit of a large program take little memory. Two notes
+    are equal where they note the same reads, the notes they took counted as their own.
     """
-    bindings: dict[Binding, set[ReadKind]] = field(default_factory=dict)
-    bodies: set[Node] = field(default_factory=set)
-    units: set[Node] = field(default_factory=set)
-    standing: set[Node] = field(default_factory=set)
-    facts: set[ProgramFact] = field(default_factory=set)
+    bindings: Mapping[Binding, frozenset[ReadKind]] = _NO_BINDINGS
+    bodies: AbstractSet[Node] = _NO_NODES
+    units: AbstractSet[Node] = _NO_NODES
+    standing: AbstractSet[Node] = _NO_NODES
+    facts: AbstractSet[ProgramFact] = _NO_FACTS
     whole: bool = False
-    taken: list[ReadNotes] = field(default_factory=list)
+    taken: tuple[ReadNotes, ...] = ()
 
     def read(self, subject: Binding | Node, kind: ReadKind) -> None:
         """
@@ -155,24 +193,78 @@ class ReadNotes:
         otherwise.
         """
         if kind is ReadKind.CALLEE:
-            self.bodies.add(typing.cast('Node', subject))
+            self.bodies = _added(self.bodies, typing.cast('Node', subject))
         elif kind is ReadKind.STANDING:
-            self.standing.add(typing.cast('Node', subject))
+            self.standing = _added(self.standing, typing.cast('Node', subject))
         else:
-            self.bindings.setdefault(typing.cast('Binding', subject), set()).add(kind)
+            binding = typing.cast('Binding', subject)
+            bindings = self._bindings()
+            kinds = bindings.get(binding, frozenset())
+            if kind not in kinds:
+                bindings[binding] = _kinds(kinds | {kind})
+
+    def looked_at(self, unit: Node) -> None:
+        """
+        Note that the code of *unit* was looked at.
+        """
+        self.units = _added(self.units, unit)
+
+    def read_facts(self, facts: frozenset[ProgramFact]) -> None:
+        """
+        Note that the facts of the program *facts* were read.
+        """
+        self.facts = _joined(self.facts, facts)
 
     def took(self, other: ReadNotes) -> None:
         """
         Note that the computation took an answer whose notes are *other*.
         """
         if other is not self and not any(taken is other for taken in self.taken):
-            self.taken.append(other)
+            self.taken = (*self.taken, other)
+
+    def leave_out(self, bindings: Iterable[Binding], kinds: AbstractSet[ReadKind]) -> None:
+        """
+        Forget the reads of the kinds *kinds* of each of *bindings*.
+        """
+        if not self.bindings:
+            return
+        noted = self._bindings()
+        for binding in bindings:
+            if (held := noted.get(binding)) is None:
+                continue
+            if rest := held - kinds:
+                noted[binding] = _kinds(rest)
+            else:
+                del noted[binding]
+        if not noted:
+            self.bindings = _NO_BINDINGS
+
+    def settle_standing(self, unit_of: Callable[[Node], Node | None]) -> None:
+        """
+        Note, for every node the code around which was asked about, that the code of the unit
+        *unit_of* gives for it was looked at, and forget the nodes.
+        """
+        for node in self.standing:
+            if (unit := unit_of(node)) is not None:
+                self.looked_at(unit)
+        self.standing = _NO_NODES
+
+    def _bindings(self) -> dict[Binding, frozenset[ReadKind]]:
+        bindings = self.bindings
+        if not isinstance(bindings, dict):
+            bindings = self.bindings = {}
+        return bindings
 
     def flattened(self) -> ReadNotes:
         """
         Every read these notes and the notes they took note, as notes that took none.
         """
-        flat = ReadNotes()
+        bindings: dict[Binding, frozenset[ReadKind]] = {}
+        bodies: set[Node] = set()
+        units: set[Node] = set()
+        standing: set[Node] = set()
+        facts: set[ProgramFact] = set()
+        whole = False
         seen: set[int] = set()
         pending: list[ReadNotes] = [self]
         while pending:
@@ -181,14 +273,14 @@ class ReadNotes:
                 continue
             seen.add(id(notes))
             for binding, kinds in notes.bindings.items():
-                flat.bindings.setdefault(binding, set()).update(kinds)
-            flat.bodies.update(notes.bodies)
-            flat.units.update(notes.units)
-            flat.standing.update(notes.standing)
-            flat.facts.update(notes.facts)
-            flat.whole = flat.whole or notes.whole
+                bindings[binding] = bindings.get(binding, frozenset()) | kinds
+            bodies.update(notes.bodies)
+            units.update(notes.units)
+            standing.update(notes.standing)
+            facts.update(notes.facts)
+            whole = whole or notes.whole
             pending.extend(notes.taken)
-        return flat
+        return ReadNotes(bindings, bodies, units, standing, facts, whole)
 
     def _own(self) -> tuple:
         return self.bindings, self.bodies, self.units, self.standing, self.facts, self.whole
@@ -349,7 +441,7 @@ def read_path(
                     if item is not None:
                         notes.read(item, kind)
                 if noted_facts:
-                    notes.facts.update(noted_facts)
+                    notes.read_facts(noted_facts)
             return function(*args, **kwargs)
 
         _READ_PATHS.append(ReadPath(noted, kind, subject, noted_facts))

@@ -16,7 +16,8 @@ from __future__ import annotations
 import enum
 
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Iterable, Iterator, NamedTuple, Sequence
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Iterable, Iterator, Mapping, NamedTuple, Sequence
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.units import covering_unit
@@ -706,8 +707,7 @@ def record_assumptions(model: SemanticModel, parts: Iterable[WrittenPart]) -> No
     """
     record = model.assumed_keys
     for part in parts:
-        if part.assumed is not None:
-            record.take(part.assumed)
+        record.take(part.assumed)
 
 
 def _records_of(model: SemanticModel, records: BindingRecords | None) -> BindingRecords:
@@ -768,15 +768,23 @@ class WrittenPart(NamedTuple):
     (`refinery.lib.scripts.js.analysis.reads.ReadNotes`), or `None` where it read nothing beyond the
     built-in names of the bindings the code of the unit references and whether they may hold a
     built-in object no name leads to. It also holds what it assumed of each key among its nodes it
-    could not read (`refinery.lib.scripts.js.keys.KeyAssumptions`), or `None` where it assumed
-    nothing; the model records it where the part is served (`record_assumptions`).
+    could not read, as the key and the names it is none of
+    (`refinery.lib.scripts.js.keys.KeyAssumptions.items`); the model records them where the part
+    is served (`record_assumptions`). The parts of the units that write nothing, follow every
+    write and read and assumed nothing are one part (`_UNWRITTEN`).
     """
     names: frozenset[str]
-    keys: dict[str, frozenset[str] | None]
+    keys: Mapping[str, frozenset[str] | None]
     followable: bool
     notes: ReadNotes | None
-    assumed: KeyAssumptions | None
+    assumed: tuple[tuple[Node, frozenset[str] | None], ...]
 
+
+_NO_NAMES: frozenset[str] = frozenset()
+
+_NO_KEYS: Mapping[str, frozenset[str] | None] = MappingProxyType({})
+
+_UNWRITTEN = WrittenPart(_NO_NAMES, _NO_KEYS, True, None, ())
 
 _INDEXED = frozenset({ReadKind.NAMES, ReadKind.UNATTRIBUTED})
 
@@ -800,12 +808,8 @@ def written_part(
     with computing(model, piece.unit, notes):
         part = _written_part(model, aliases, reach, piece)
     if notes.bindings:
-        for binding in model._bindings_referenced_in(piece.unit):
-            if (kinds := notes.bindings.get(binding)) is not None:
-                kinds -= _INDEXED
-                if not kinds:
-                    del notes.bindings[binding]
-    return part._replace(notes=notes or None)
+        notes.leave_out(model._bindings_referenced_in(piece.unit), _INDEXED)
+    return part._replace(notes=notes) if notes else part
 
 
 def _written_part(
@@ -874,12 +878,15 @@ def _written_part(
             written_global = model.may_name_a_global(member, assumed)
             if written_global is not None:
                 record(frozenset({written_global}), None)
+    held = assumed.items()
+    if not names and not keys and followable and not held:
+        return _UNWRITTEN
     return WrittenPart(
-        frozenset(names),
-        {name: None if written is None else frozenset(written) for name, written in keys.items()},
+        frozenset(names) if names else _NO_NAMES,
+        {name: None if written is None else frozenset(written) for name, written in keys.items()} if keys else _NO_KEYS,
         followable,
         None,
-        assumed or None,
+        held,
     )
 
 

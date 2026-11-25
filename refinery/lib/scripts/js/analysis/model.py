@@ -5047,7 +5047,7 @@ class SemanticModel:
             complete = False
         for node in (function, function.parent):
             if node is not None and (unit := self.unit_of(node)) is not None:
-                notes.units.add(unit)
+                notes.looked_at(unit)
         notes.read(function, ReadKind.CALLEE)
         return calls, complete
 
@@ -5064,7 +5064,7 @@ class SemanticModel:
                 notes.read(name, kind)
         for node in (*way.nodes, *binding.declarations):
             if (unit := self.unit_of(node)) is not None:
-                notes.units.add(unit)
+                notes.looked_at(unit)
 
     def unit_of(self, node: Node) -> Node | None:
         """

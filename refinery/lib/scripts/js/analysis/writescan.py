@@ -181,13 +181,14 @@ class _NoteIndex:
     name, so that an update finds the parts a change reaches: per binding the owners whose notes
     name a kind of read of it, per function the owners that walked its body, per unit the owners
     that looked at its code, per fact the owners that read it, and the owners that read the whole
-    program. An owner is the unit of a part, or the notes of an answer kept for many that parts
-    took (`refinery.lib.scripts.js.analysis.reads.ReadNotes.taken`), indexed once with the owners
-    that took them (*takers*), however many parts take the answer.
+    program. An owner is the unit of a part, whose notes the part holds, or the notes of an answer
+    kept for many that parts took (`refinery.lib.scripts.js.analysis.reads.ReadNotes.taken`),
+    indexed once with the owners that took them (*takers*), however many parts take the answer,
+    and held here (*taken*) while one does.
     """
-    notes: dict[_Owner, ReadNotes] = field(default_factory=dict)
+    taken: dict[int, ReadNotes] = field(default_factory=dict)
     takers: dict[int, set[_Owner]] = field(default_factory=dict)
-    bindings: dict[Binding, dict[_Owner, set[ReadKind]]] = field(default_factory=dict)
+    bindings: dict[Binding, dict[_Owner, frozenset[ReadKind]]] = field(default_factory=dict)
     bodies: dict[Node, set[_Owner]] = field(default_factory=dict)
     units: dict[Node, set[_Owner]] = field(default_factory=dict)
     facts: dict[ProgramFact, set[_Owner]] = field(default_factory=dict)
@@ -199,7 +200,6 @@ class _NoteIndex:
         """
         if notes is None:
             return
-        self.notes[owner] = notes
         for binding, kinds in notes.bindings.items():
             self.bindings.setdefault(binding, {})[owner] = kinds
         for body in notes.bodies:
@@ -215,15 +215,16 @@ class _NoteIndex:
             takers = self.takers.get(key)
             if takers is None:
                 self.takers[key] = {owner}
+                self.taken[key] = taken
                 self.take(key, taken)
             else:
                 takers.add(owner)
 
-    def drop(self, owner: _Owner) -> None:
+    def drop(self, owner: _Owner, notes: ReadNotes | None) -> None:
         """
-        Forget the notes *owner* holds, and the notes of an answer no owner takes any more.
+        Forget the notes *notes* that *owner* holds, and the notes of an answer no owner takes any
+        more.
         """
-        notes = self.notes.pop(owner, None)
         if notes is None:
             return
         for binding in notes.bindings:
@@ -243,7 +244,7 @@ class _NoteIndex:
             takers.discard(owner)
             if not takers:
                 del self.takers[key]
-                self.drop(key)
+                self.drop(key, self.taken.pop(key))
 
     def units_of(self, owners: Iterable[_Owner]) -> set[Node]:
         """
@@ -275,13 +276,13 @@ def _discard(index: dict, key: object, owner: _Owner) -> None:
         del index[key]
 
 
-def _normalized(model: SemanticModel, notes: ReadNotes | None) -> ReadNotes | None:
+def _normalize(model: SemanticModel, notes: ReadNotes | None) -> None:
     """
-    *notes*, and every note they took, with the nodes whose standing was read taken as the units
-    holding them.
+    Take, in *notes* and every note they took, the nodes whose standing was read as the units
+    holding them (`refinery.lib.scripts.js.analysis.reads.ReadNotes.settle_standing`).
     """
     if notes is None:
-        return notes
+        return
     seen: set[int] = set()
     pending = [notes]
     while pending:
@@ -289,12 +290,8 @@ def _normalized(model: SemanticModel, notes: ReadNotes | None) -> ReadNotes | No
         if id(item) in seen:
             continue
         seen.add(id(item))
-        for node in item.standing:
-            if (unit := model.unit_of(node)) is not None:
-                item.units.add(unit)
-        item.standing = set()
+        item.settle_standing(model.unit_of)
         pending.extend(item.taken)
-    return notes
 
 
 @dataclass(eq=False)
@@ -340,7 +337,7 @@ def build_scan(records: RecordState) -> ScanState:
         counts.bind(name, 1, touched)
     for unit, piece in model.pieces.items():
         part = written_part(model, aliases, reach, piece)
-        part = part._replace(notes=_normalized(model, part.notes))
+        _normalize(model, part.notes)
         parts[unit] = part
         index.take(unit, part.notes)
         counts.add(part, 1, touched)
@@ -414,7 +411,7 @@ def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
         part = state.parts.pop(unit, None)
         if part is not None:
             counts.add(part, -1, touched)
-            state.index.drop(unit)
+            state.index.drop(unit, part.notes)
     for binding in report.new_bindings:
         counts.bind(binding.name, 1, touched)
     for binding in report.dropped_bindings:
@@ -425,11 +422,11 @@ def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
         reach = _BuiltinReach(model, aliases)
         for unit in due:
             part = written_part(model, aliases, reach, model.pieces[unit])
-            part = part._replace(notes=_normalized(model, part.notes))
+            _normalize(model, part.notes)
             old = state.parts.get(unit)
             if old is not None:
                 counts.add(old, -1, touched)
-                state.index.drop(unit)
+                state.index.drop(unit, old.notes)
             state.parts[unit] = part
             state.index.take(unit, part.notes)
             counts.add(part, 1, touched)
@@ -468,7 +465,7 @@ def scans_agree(kept: ScanState, fresh: ScanState) -> bool:
             return False
         if (part.notes or ReadNotes()) != (other.notes or ReadNotes()):
             return False
-        if kept.recorded and other.assumed is not None and not record.covers(other.assumed):
+        if kept.recorded and not record.holds(other.assumed):
             return False
     return kept.composed[:1] == fresh.composed[:1] and dict(kept.composed[1]) == dict(fresh.composed[1])
 

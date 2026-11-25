@@ -229,7 +229,7 @@ def _unit_of(model: SemanticModel, node: Node) -> set[int]:
     return nodes
 
 
-def _below(unit: Node, bodies: set[Node]) -> bool:
+def _below(unit: Node, bodies: typing.AbstractSet[Node]) -> bool:
     cursor: Node | None = unit
     while cursor is not None:
         if cursor in bodies:
