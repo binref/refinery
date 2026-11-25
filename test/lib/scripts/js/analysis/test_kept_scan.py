@@ -25,7 +25,7 @@ from refinery.lib.scripts.js.model import (
     JsWithStatement,
 )
 from refinery.lib.scripts.js.parser import JsParser
-from refinery.lib.scripts.modelcache import ModelCacheBase
+from refinery.lib.scripts.modelcache import KeptResultDisagrees, ModelCacheBase
 
 
 def _parse(source: str) -> JsScript:
@@ -692,6 +692,45 @@ class TestTheScanUnderASpeculation(KeptAnalysisTest):
                 _prepend(_body(ast, 'h'), 'Object.prototype.b = 1;')
                 cache.intrinsic_writes
         self.assertEqual(served, [{'Object': frozenset({'a'})}])
+
+
+def _computed_key(root: Node) -> Node:
+    for node in root.walk():
+        if isinstance(node, JsMemberExpression) and node.computed and node.property is not None:
+            return node.property
+    raise LookupError
+
+
+class TestTheKeysTheScanAssumed(KeptAnalysisTest):
+
+    def test_a_key_of_a_member_written_through_is_recorded_as_naming_no_watched_built_in_once_the_scan_is_read(self):
+        ast = _parse('function f(k) { var o = {}; o[k].x = 1; }')
+        cache = ModelCache(ast)
+        cache.intrinsic_writes
+        self.assertTrue(cache.model.assumed_keys.revealed_by(_computed_key(ast), 'Math'))
+
+    def test_a_key_of_a_member_written_through_stays_recorded_as_naming_no_watched_built_in_after_an_edit_beside_it(self):
+        ast = _parse('''
+            function f(k) { var o = {}; o[k].x = 1; }
+            function g() { return 0; }
+        ''')
+        cache = ModelCache(ast)
+        cache.intrinsic_writes
+        _prepend(_body(ast, 'f'), 'x = 1;')
+        cache.intrinsic_writes
+        self.assertTrue(cache.model.assumed_keys.revealed_by(_computed_key(ast), 'Math'))
+
+    def test_the_check_refuses_a_kept_scan_whose_key_assumption_the_model_no_longer_records(self):
+        ast = _parse('''
+            function f(k) { var o = {}; o[k].x = 1; }
+            function g() { return 0; }
+        ''')
+        cache = ModelCache(ast)
+        cache.intrinsic_writes
+        _prepend(_body(ast, 'g'), 'x = 1;')
+        cache.model.assumed_keys.forget([_computed_key(ast)])
+        with self.assertRaises(KeptResultDisagrees):
+            cache.intrinsic_writes
 
 
 class TestTheWorkOfTheScan(KeptAnalysisTest):

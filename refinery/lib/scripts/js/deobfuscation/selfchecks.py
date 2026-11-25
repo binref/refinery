@@ -469,7 +469,7 @@ def _regexp_statics_observable(model: SemanticModel, root: JsScript) -> bool:
         if isinstance(node, JsIdentifier):
             if node.name != 'RegExp' or not model.is_reference(node) or model.resolve(node) is not None:
                 continue
-        elif not isinstance(node, JsMemberExpression) or model.may_name_a_global(node) != 'RegExp':
+        elif not isinstance(node, JsMemberExpression) or model.may_name_a_global(node, model.assumed_keys) != 'RegExp':
             continue
         if not is_constructed_or_invoked(node):
             return True

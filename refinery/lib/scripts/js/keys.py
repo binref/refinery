@@ -149,6 +149,16 @@ class KeyAssumptions:
         if known is not None:
             self._names[key] = None if names is None else known | names
 
+    def take(self, other: KeyAssumptions) -> None:
+        """
+        Record every assumption *other* records.
+        """
+        for key, names in other._names.items():
+            self.assume(key, names)
+
+    def __bool__(self) -> bool:
+        return bool(self._names)
+
     def revealed_by(self, key: Node, text: str) -> bool:
         """
         Whether *text*, written at the key *key*, is a name an answer assumed it is not.

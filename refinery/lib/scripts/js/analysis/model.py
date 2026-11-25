@@ -7818,13 +7818,15 @@ class SemanticModel:
             and isinstance(strip_parens(member.object), JsThisExpression)
         ):
             return None
-        return self._global_member_name(member, base_is_the_global_object)
+        return self._global_member_name(member, base_is_the_global_object, self.assumed_keys)
 
     @read_path(ReadKind.PROGRAM)
-    def may_name_a_global(self, member: JsMemberExpression) -> str | None:
+    def may_name_a_global(self, member: JsMemberExpression, assumptions: KeyAssumptions) -> str | None:
         """
         The name of the global that a member access *may* reference once the program runs, read
-        through `may_be_global_object_base` rather than through the spelling alone, or `None`.
+        through `may_be_global_object_base` rather than through the spelling alone, or `None`. A
+        key read as naming nothing is recorded in *assumptions*, the record of whoever holds the
+        answer (`refinery.lib.scripts.js.keys.key_named`).
 
         The reading half of `global_alias_member_name`, and separate from it because the two answers
         are spent on opposite things. This one is recorded as a reference, where admitting an access
@@ -7838,19 +7840,20 @@ class SemanticModel:
         reader then sees, and one minted from a receiver that was some other object withdraws trust
         the file never gave up.
         """
-        return self._global_member_name(member, self._base_may_be_the_global_object)
+        return self._global_member_name(member, self._base_may_be_the_global_object, assumptions)
 
     def _global_member_name(
         self,
         member: JsMemberExpression,
         base_is_the_global_object: Callable[[Node | None], bool],
+        assumptions: KeyAssumptions,
     ) -> str | None:
         base = strip_parens(member.object)
         if not base_is_the_global_object(base):
             return None
         if crosses_dynamic_scope(self._node_scope.get(member)):
             return None
-        return key_named(member, self.assumed_keys)
+        return key_named(member, assumptions)
 
     def _base_is_the_global_object(self, base: Node | None) -> bool:
         """
@@ -8108,7 +8111,7 @@ class SemanticModel:
         for index, member in enumerate(piece.members):
             if not isinstance(member, JsMemberExpression):
                 continue
-            name = self.may_name_a_global(member)
+            name = self.may_name_a_global(member, self.assumed_keys)
             if name is None:
                 continue
             names.add(name)

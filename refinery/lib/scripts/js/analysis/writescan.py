@@ -30,6 +30,7 @@ from refinery.lib.scripts.js.analysis.intrinsics import (
     _BuiltinReach,
     _IntrinsicAliases,
     bound_names,
+    record_assumptions,
     written_part,
 )
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
@@ -302,8 +303,10 @@ class ScanState:
     The write scan kept for the records of the bindings *records*, the base it is bound to, as of
     the reports of the semantic model (*model_report*) and of the records (*records_report*) it
     stands at: the part of every unit, the index of their notes, the counts the scan is composed
-    from, the scan composed last (*composed*, made again where a count crossed zero), and the
-    report of the update that made the state what it is (*change*).
+    from, the scan composed last (*composed*, made again where a count crossed zero), the report
+    of the update that made the state what it is (*change*), and whether the model records what
+    every part assumed of a key (*recorded*): from the first time the state is served, and for
+    each part an update computes again.
     """
     records: RecordState
     model_report: ModelChange
@@ -313,6 +316,7 @@ class ScanState:
     counts: _Counts
     composed: tuple[frozenset[str], Mapping[str, frozenset[str] | None], bool]
     change: ScanChange
+    recorded: bool
 
 
 def _composed(counts: _Counts) -> tuple[frozenset[str], Mapping[str, frozenset[str] | None], bool]:
@@ -321,7 +325,9 @@ def _composed(counts: _Counts) -> tuple[frozenset[str], Mapping[str, frozenset[s
 
 def build_scan(records: RecordState) -> ScanState:
     """
-    The write scan of the model of *records*, built from scratch.
+    The write scan of the model of *records*, built from scratch. What its parts assume of a key
+    is recorded in the model only once it is served (`served_scan`): a scan built to be compared
+    with a kept one leaves the model as it was.
     """
     model = records.model
     aliases = _IntrinsicAliases(model, BindingRecords(records))
@@ -338,7 +344,7 @@ def build_scan(records: RecordState) -> ScanState:
         parts[unit] = part
         index.take(unit, part.notes)
         counts.add(part, 1, touched)
-    return ScanState(records, model.change, records.change, parts, index, counts, _composed(counts), ScanChange())
+    return ScanState(records, model.change, records.change, parts, index, counts, _composed(counts), ScanChange(), False)
 
 
 def _due(state: ScanState, model: SemanticModel, report: ModelChange, layer: RecordChange) -> set[Node]:
@@ -393,8 +399,10 @@ def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
     - it noted that it read the whole program.
 
     The part of a unit the model dropped is forgotten. The counts of the names bound follow the
-    bindings the model made and dropped. The names whose being written or whose keys changed, and
-    whether the scan stopped or started to follow every write, are reported (`ScanChange`).
+    bindings the model made and dropped. What a part computed again assumed of a key is recorded
+    in the model where the state was served before (`ScanState.recorded`). The names whose being
+    written or whose keys changed, and whether the scan stopped or started to follow every write,
+    are reported (`ScanChange`).
     """
     records = state.records
     model = records.model
@@ -425,6 +433,8 @@ def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
             state.parts[unit] = part
             state.index.take(unit, part.notes)
             counts.add(part, 1, touched)
+        if state.recorded:
+            record_assumptions(model, (state.parts[unit] for unit in due))
     names, keys, followable = state.composed
     if touched or followable != (counts.unfollowed == 0):
         state.composed = _composed(counts)
@@ -445,15 +455,20 @@ def scans_agree(kept: ScanState, fresh: ScanState) -> bool:
     """
     Whether *kept*, a scan updated in place, holds what *fresh*, built from scratch over the same
     records, holds: the same units, each with a part that writes the same, follows the same and
-    noted the same reads, and the same counts.
+    noted the same reads, and the same counts. Where *kept* was served, the model records every
+    key assumption of the fresh parts: *fresh* recorded none in the model (`build_scan`), so none
+    hides one the model lost.
     """
     if kept.parts.keys() != fresh.parts.keys() or kept.counts != fresh.counts:
         return False
+    record = kept.records.model.assumed_keys
     for unit, part in kept.parts.items():
         other = fresh.parts[unit]
         if (part.names, part.keys, part.followable) != (other.names, other.keys, other.followable):
             return False
         if (part.notes or ReadNotes()) != (other.notes or ReadNotes()):
+            return False
+        if kept.recorded and other.assumed is not None and not record.covers(other.assumed):
             return False
     return kept.composed[:1] == fresh.composed[:1] and dict(kept.composed[1]) == dict(fresh.composed[1])
 
@@ -462,7 +477,11 @@ def served_scan(state: ScanState, records: BindingRecords) -> IntrinsicWrites:
     """
     The scan a cache serving *records* is served from *state*: the names and keys composed last
     and whether every part follows every write, read through an alias relation of its own, so that
-    no answer stored for the cache that was served the state before reaches it.
+    no answer stored for the cache that was served the state before reaches it. A state served for
+    the first time has the model record what its parts assumed of a key (`ScanState.recorded`).
     """
+    if not state.recorded:
+        record_assumptions(state.records.model, state.parts.values())
+        state.recorded = True
     names, keys, followable = state.composed
     return IntrinsicWrites(names, dict(keys), _IntrinsicAliases(records.model, records), followable)

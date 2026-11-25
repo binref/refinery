@@ -24,6 +24,7 @@ from refinery.lib.scripts.js.model import (
     JsExpressionStatement,
     JsFunctionDeclaration,
     JsIdentifier,
+    JsMemberExpression,
 )
 from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
@@ -783,3 +784,13 @@ class TestWhatEachPartOfTheScanNotesItReadOutsideItsUnit(TestBase):
         for index in (1, 2):
             with self.subTest(statement=index):
                 self.assertIn(k, _notes(parts, model.root.body[index]).units)
+
+
+class TestTheModelRecordsTheKeysTheScanAssumed(TestBase):
+
+    def test_a_key_of_a_member_written_through_is_recorded_as_naming_no_watched_built_in(self):
+        model = build_semantic_model(JsParser('function f(k) { var o = {}; o[k].x = 1; }').parse())
+        build_intrinsic_writes(model)
+        key = next(node.property for node in model.root.walk() if isinstance(node, JsMemberExpression) and node.computed)
+        assert key is not None
+        self.assertTrue(model.assumed_keys.revealed_by(key, 'Math'))

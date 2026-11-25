@@ -45,7 +45,7 @@ from refinery.lib.scripts.js.builtins import (
     PROTOTYPE_CHAIN_PROPERTIES,
     RECEIVER_WRITING_METHODS,
 )
-from refinery.lib.scripts.js.keys import accessor_installs, key_is, key_may_be, key_text
+from refinery.lib.scripts.js.keys import KeyAssumptions, accessor_installs, key_is, key_may_be, key_text
 from refinery.lib.scripts.js.model import (
     ACCESSOR_INSTALL_METHODS,
     LOGICAL_ASSIGNMENT_OPERATORS,
@@ -685,15 +685,29 @@ def build_intrinsic_writes(model: SemanticModel, records: BindingRecords | None 
     """
     aliases = _IntrinsicAliases(model, _records_of(model, records))
     parts = _parts_of(model, aliases)
+    record_assumptions(model, parts.values())
     return composed_writes(model, parts.values(), aliases)
 
 
 def written_parts(model: SemanticModel, records: BindingRecords | None = None) -> dict[Node, WrittenPart]:
     """
     What the code of every unit of *model* writes (`WrittenPart`): the parts
-    `build_intrinsic_writes` composes.
+    `build_intrinsic_writes` composes. The keys they assumed are not recorded in the model
+    (`record_assumptions`).
     """
     return _parts_of(model, _IntrinsicAliases(model, _records_of(model, records)))
+
+
+def record_assumptions(model: SemanticModel, parts: Iterable[WrittenPart]) -> None:
+    """
+    Record in the key assumptions of *model* what each of *parts* assumed of a key it could not
+    read, so that a fold spelling such a key renews the model and the scan served with it
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.assumed_keys`).
+    """
+    record = model.assumed_keys
+    for part in parts:
+        if part.assumed is not None:
+            record.take(part.assumed)
 
 
 def _records_of(model: SemanticModel, records: BindingRecords | None) -> BindingRecords:
@@ -753,12 +767,15 @@ class WrittenPart(NamedTuple):
     a built-in object, and what its computation read outside the unit
     (`refinery.lib.scripts.js.analysis.reads.ReadNotes`), or `None` where it read nothing beyond the
     built-in names of the bindings the code of the unit references and whether they may hold a
-    built-in object no name leads to.
+    built-in object no name leads to. It also holds what it assumed of each key among its nodes it
+    could not read (`refinery.lib.scripts.js.keys.KeyAssumptions`), or `None` where it assumed
+    nothing; the model records it where the part is served (`record_assumptions`).
     """
     names: frozenset[str]
     keys: dict[str, frozenset[str] | None]
     followable: bool
     notes: ReadNotes | None
+    assumed: KeyAssumptions | None
 
 
 _INDEXED = frozenset({ReadKind.NAMES, ReadKind.UNATTRIBUTED})
@@ -800,6 +817,7 @@ def _written_part(
     nodes = [node for node in piece.walk if not isinstance(node, Region)]
     names: set[str] = set()
     keys: dict[str, set[str] | None] = {}
+    assumed = KeyAssumptions()
 
     def record_keys(found: frozenset[str], key: str | None) -> None:
         for name in found & KEYED_WRITE_ROOTS:
@@ -839,7 +857,7 @@ def _written_part(
             watched = ESCAPE_WATCHED_ROOTS if key is None else frozenset({key})
             if (
                 _records_a_watched_read(model, aliases, node, watched)
-                and key_is(node, ESCAPE_WATCHED_ROOTS, model.assumed_keys)
+                and key_is(node, ESCAPE_WATCHED_ROOTS, assumed)
             ):
                 record_escape(watched)
             continue
@@ -853,7 +871,7 @@ def _written_part(
         for member in _written_members(_write_target(node)):
             for base in _member_chain_roots(member):
                 record(aliases.names_denoted_by(base), key_text(member))
-            written_global = model.may_name_a_global(member)
+            written_global = model.may_name_a_global(member, assumed)
             if written_global is not None:
                 record(frozenset({written_global}), None)
     return WrittenPart(
@@ -861,6 +879,7 @@ def _written_part(
         {name: None if written is None else frozenset(written) for name, written in keys.items()},
         followable,
         None,
+        assumed or None,
     )
 
 
