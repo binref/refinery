@@ -93,7 +93,19 @@ class TestTheBuiltInNamesAVariableMayHold(KeptAnalysisTest):
         _prepend(_body(ast, 'k'), 'm = Math;')
         n = _bound(cache.model, 'n')
         self.assertEqual(cache.binding_records.names_of(n), {'Math'})
-        self.assertIn(RecordGroup.VALUES, _groups(cache, n))
+        self.assertIn(RecordGroup.NAMES, _groups(cache, n))
+
+    def test_a_built_in_renamed_in_the_value_of_an_alias_reports_its_names_and_not_its_values(self):
+        ast = _parse('''
+            var m = Math;
+            var n = m;
+        ''')
+        cache = ModelCache(ast)
+        cache.binding_records
+        set_value(_names(ast, 'Math')[0], 'name', 'JSON')
+        groups = _groups(cache, _bound(cache.model, 'n'))
+        self.assertIn(RecordGroup.NAMES, groups)
+        self.assertNotIn(RecordGroup.VALUES, groups)
 
     def test_the_first_link_of_an_alias_chain_given_another_built_in_gives_the_chain_its_name(self):
         ast = _parse('''
@@ -166,6 +178,98 @@ class TestTheBuiltInNamesAVariableMayHold(KeptAnalysisTest):
         set_child_list(statement.body, 'body', [])
         set_child_list(ast, 'body', [declaration, moved, statement])
         self.assertEqual(cache.binding_records.names_of(_declared(cache.model, 'x')), {'Math'})
+
+
+class TestWhetherAVariableMayHoldABuiltInObjectNoNameLeadsTo(KeptAnalysisTest):
+
+    def test_aliases_one_and_two_names_away_from_a_value_that_becomes_one_may_hold_one(self):
+        ast = _parse('''
+            var m = 0;
+            var n = m;
+            var q = n;
+            function k() { return 1; }
+        ''')
+        cache = ModelCache(ast)
+        for name in 'nq':
+            self.assertFalse(cache.binding_records.may_hold_unattributed(_bound(cache.model, name)))
+        _prepend(_body(ast, 'k'), 'm = [].constructor;')
+        for name in 'nq':
+            binding = _bound(cache.model, name)
+            with self.subTest(name=name):
+                self.assertTrue(cache.binding_records.may_hold_unattributed(binding))
+                self.assertIn(RecordGroup.UNATTRIBUTED, _groups(cache, binding))
+
+    def test_an_alias_of_a_value_that_stops_being_one_no_longer_may_hold_one(self):
+        ast = _parse('''
+            var m = 0;
+            var n = m;
+            function k() { m = [].constructor; }
+        ''')
+        cache = ModelCache(ast)
+        self.assertTrue(cache.binding_records.may_hold_unattributed(_bound(cache.model, 'n')))
+        set_child_list(_body(ast, 'k'), 'body', [])
+        n = _bound(cache.model, 'n')
+        self.assertFalse(cache.binding_records.may_hold_unattributed(n))
+        self.assertIn(RecordGroup.UNATTRIBUTED, _groups(cache, n))
+
+    def test_two_variables_holding_each_other_lose_one_that_one_of_them_was_given(self):
+        ast = _parse('''
+            var a = b;
+            var b = a;
+            function f() { b = [].constructor; }
+        ''')
+        cache = ModelCache(ast)
+        self.assertTrue(cache.binding_records.may_hold_unattributed(_bound(cache.model, 'a')))
+        set_child_list(_body(ast, 'f'), 'body', [])
+        model = cache.model
+        self.assertFalse(cache.binding_records.may_hold_unattributed(_bound(model, 'a')))
+        self.assertFalse(cache.binding_records.may_hold_unattributed(_bound(model, 'b')))
+
+    def test_a_variable_destructured_under_a_key_renamed_to_one_a_built_in_supplies_may_hold_one(self):
+        ast = _parse('''
+            var {k: s} = '';
+            var n = s;
+        ''')
+        cache = ModelCache(ast)
+        self.assertFalse(cache.binding_records.may_hold_unattributed(_bound(cache.model, 'n')))
+        set_value(_names(ast, 'k')[0], 'name', 'constructor')
+        self.assertTrue(cache.binding_records.may_hold_unattributed(_bound(cache.model, 'n')))
+
+    def test_an_edit_inside_an_initializer_that_leaves_the_answer_alone_reports_neither_it_nor_names(self):
+        ast = _parse('''
+            var m = [].constructor || h(x);
+            var n = m;
+        ''')
+        cache = ModelCache(ast)
+        cache.binding_records
+        set_value(_names(ast, 'x')[0], 'name', 'y')
+        model = cache.model
+        self.assertTrue(cache.binding_records.may_hold_unattributed(_bound(model, 'm')))
+        for name in 'mn':
+            with self.subTest(name=name):
+                groups = _groups(cache, _bound(model, name))
+                self.assertNotIn(RecordGroup.UNATTRIBUTED, groups)
+                self.assertNotIn(RecordGroup.NAMES, groups)
+
+    def test_the_reports_of_two_updates_read_together_name_what_each_of_them_changed(self):
+        ast = _parse('''
+            var m = 0;
+            var n = m;
+            var p = 0;
+            var q = p;
+            function k() { return 1; }
+            function j() { return 2; }
+        ''')
+        cache = ModelCache(ast)
+        first = cache.binding_records.change
+        _prepend(_body(ast, 'k'), 'm = Math;')
+        cache.binding_records
+        _prepend(_body(ast, 'j'), 'p = [].constructor;')
+        cache.binding_records
+        model = cache.model
+        groups = first.since().groups
+        self.assertIn(RecordGroup.NAMES, groups[_bound(model, 'n')])
+        self.assertIn(RecordGroup.UNATTRIBUTED, groups[_bound(model, 'q')])
 
 
 class TestWhatTheLayerReportsOfTheValuesOfAVariable(KeptAnalysisTest):
@@ -336,6 +440,33 @@ class TestTheCheckOfTheReports(KeptAnalysisTest):
             cache = ModelCache(ast)
             cache.binding_records
             _prepend(_body(ast, 'k'), 'm = Math;')
+            with self.assertRaises(UnreportedRecordChange):
+                cache.binding_records
+
+    def test_an_update_of_the_records_that_reports_no_change_of_names_fails_the_read(self):
+        self._assert_a_silent_group_fails_the_read(RecordGroup.NAMES, 'm = Math;')
+
+    def test_an_update_of_the_records_that_reports_no_change_of_a_built_in_no_name_leads_to_fails_the_read(self):
+        self._assert_a_silent_group_fails_the_read(RecordGroup.UNATTRIBUTED, 'm = [].constructor;')
+
+    def _assert_a_silent_group_fails_the_read(self, silenced: RecordGroup, statement: str) -> None:
+        def silent(state: RecordState, changes: ChangeSet) -> RecordState:
+            state = update_records(state, changes)
+            state.change.groups = MappingProxyType({
+                binding: groups & ~silenced for binding, groups in state.change.groups.items()
+            })
+            return state
+
+        ast = _parse('''
+            var m = 0;
+            var n = m;
+            function k() { return 1; }
+        ''')
+        slot = ModelCache._KEPT['_binding_records']
+        with mock.patch.dict(ModelCache._KEPT, {'_binding_records': dataclasses.replace(slot, update=silent)}):
+            cache = ModelCache(ast)
+            cache.binding_records
+            _prepend(_body(ast, 'k'), statement)
             with self.assertRaises(UnreportedRecordChange):
                 cache.binding_records
 

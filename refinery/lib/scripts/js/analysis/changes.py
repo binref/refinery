@@ -20,9 +20,40 @@ __all__ = [
     'ModelChange',
     'ProgramFact',
     'Published',
+    'ReportChain',
 ]
 
 _Item = TypeVar('_Item')
+_Report = TypeVar('_Report', bound='ReportChain')
+
+
+class ReportChain(Generic[_Report]):
+    """
+    The report of one update of a state kept across edits, which refers to the report of the
+    update after it, *later*. The state holds the report of the update that made it what it is. A
+    reader that holds the report of the version it read reads what changed since then (`since`),
+    and a report is freed once no reader holds it or a report before it. The report of a state
+    built from scratch names nothing.
+    """
+    later: _Report | None
+
+    def since(self) -> _Report:
+        """
+        What every update after the one this report describes changed, as one report.
+        """
+        reports: list[_Report] = []
+        report = self.later
+        while report is not None:
+            reports.append(report)
+            report = report.later
+        return self.folded(reports)
+
+    @classmethod
+    def folded(cls, reports: Iterable[_Report]) -> _Report:
+        """
+        What the updates *reports* describe, one after the other, changed, as one report.
+        """
+        raise NotImplementedError
 
 
 class Published(enum.Flag):
@@ -79,7 +110,7 @@ _NO_BINDINGS: Mapping = MappingProxyType({})
 
 
 @dataclass(eq=False)
-class ModelChange:
+class ModelChange(ReportChain['ModelChange']):
     """
     What one update of a semantic model changed: the units whose pieces it built again
     (`rebuilt_units`), those it made a piece for that the model before had none of (`new_units`),
@@ -91,12 +122,7 @@ class ModelChange:
     handed on or the copies Annex B makes, judged as a whole, changed (`rejudged_bindings`); the
     scopes whose names changed; and the facts of the program that changed (`facts`). A binding that
     one update drops stays dropped: one that a later update makes of the same scope and name is
-    another binding.
-
-    The model holds the report of the update that made it what it is, and each report refers to the
-    report of the update after it, *later*. A reader that holds the report of the version it read
-    reads what changed since then (`since`), and a report is freed once no reader holds it or a
-    report before it. The report of a model built from scratch names nothing.
+    another binding. The reports of the updates of a model form a chain (`ReportChain`).
     """
     rebuilt_units: frozenset[Node] = frozenset()
     new_units: frozenset[Node] = frozenset()
@@ -113,24 +139,19 @@ class ModelChange:
 
     def then(self, after: ModelChange) -> ModelChange:
         """
-        This report and *after*, the report of a later update, as one report of what both changed
+        This report and *after*, the report of a later update, as one report of what both changed.
+        """
+        return self.folded((self, after))
+
+    @classmethod
+    def folded(cls, reports: Iterable[ModelChange]) -> ModelChange:
+        """
+        What the updates *reports* describe changed, read in one pass over what each of them names
         (`_Combined`).
         """
         combined = _Combined()
-        combined.follow(self)
-        combined.follow(after)
-        return combined.report()
-
-    def since(self) -> ModelChange:
-        """
-        What every update after the one this report describes changed, as one report, read in one
-        pass over what each of them names (`_Combined`).
-        """
-        combined = _Combined()
-        report = self.later
-        while report is not None:
+        for report in reports:
             combined.follow(report)
-            report = report.later
         return combined.report()
 
 

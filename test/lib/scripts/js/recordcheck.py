@@ -59,7 +59,6 @@ _VALUE_PARTS = (
     'copies made',
     'copies received',
     'what is stored',
-    'built-in names',
     'what the copies store',
 )
 
@@ -96,6 +95,8 @@ def _content(node: Node | None, model: SemanticModel) -> tuple:
 class _Seen:
     resolution: tuple
     values: tuple
+    names: frozenset[str]
+    unattributed: bool
     sites: tuple
     tests: dict[records_module.ReferenceTest, bool]
 
@@ -136,13 +137,14 @@ def _seen(model: SemanticModel, state: RecordState, binding: Binding, asked: lis
         copied(binding.copies_made),
         copied(binding.copies_received),
         tuple(stores),
-        state.names.get(binding, frozenset()),
         tuple(model.copy_stores_the_function(copy) for copy in binding.copies_received),
     )
+    names = state.names.answers.get(binding, frozenset())
+    unattributed = state.unattributed.answers.get(binding, False)
     _, complete = model._binding_value_channels(binding)
     rebinds = model._dynamic_rebind_sites_of(binding)
     sites = (complete, model.singular_value(binding), None if rebinds is None else tuple(rebinds))
-    return _Seen(resolution, values, sites, tests)
+    return _Seen(resolution, values, names, unattributed, sites, tests)
 
 
 def _every_binding(model: SemanticModel) -> typing.Iterator[Binding]:
@@ -191,6 +193,10 @@ def _compare(before: _Taken, after: _Taken, change: RecordChange) -> None:
         if was.values != now.values and RecordGroup.VALUES not in groups:
             parts = [name for name, old, new in zip(_VALUE_PARTS, was.values, now.values) if old != new]
             missed.append(F'values ({", ".join(parts)})')
+        if was.names != now.names and RecordGroup.NAMES not in groups:
+            missed.append('built-in names')
+        if was.unattributed != now.unattributed and RecordGroup.UNATTRIBUTED not in groups:
+            missed.append('whether it may hold a built-in object no name leads to')
         if was.sites != now.sites and RecordGroup.VALUES not in groups and not sited:
             missed.append('values through the sites of the program')
         for test, holds in now.tests.items():

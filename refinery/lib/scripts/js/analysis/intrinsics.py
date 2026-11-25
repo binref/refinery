@@ -282,123 +282,36 @@ class _BuiltinReach:
     A fold leaves the set of unattributed values as it was or smaller: a key it collapses to a
     string the first arm does not count takes a value out, and a forwarding form it removes is one
     the search looked through.
+
+    Whether a binding may hold an unattributed value is a fact the records of the bindings of the
+    model keep (`refinery.lib.scripts.js.analysis.records.BindingRecords.may_hold_unattributed`):
+    the search of a value stops at every name, and asks the records about its binding.
     """
 
     def __init__(self, model: SemanticModel, aliases: _IntrinsicAliases):
         self.model = model
         self.aliases = aliases
-        self._answers: dict[Node | Binding, bool] = {}
 
     @read_path(ReadKind.VALUES)
     def unattributed(self, node: Node) -> bool:
         """
-        Whether *node* may evaluate to an unattributed value. The values and bindings *node* may
-        take its value from are searched with a stack rather than by recursion, so a chain of names
-        of any length costs no depth. Every one searched without finding an unattributed value is
-        remembered as having none, and every one on the way from *node* to one found is remembered
-        as having one, so the many reads of one name cost one search between them.
+        Whether *node* may evaluate to an unattributed value: one of the values it may take its
+        value from is unattributed by itself (`unattributed_sources`), or one of the bindings is
+        that the records say may hold one.
         """
-        known = self._answers.get(node)
-        if known is not None:
-            return known
-        leaf, sources = self._sources(node)
-        if leaf or not sources:
-            self._answers[node] = leaf
-            return leaf
-        searched: list[Node | Binding] = [node]
-        seen: set[Node | Binding] = {node}
-        reached_from: dict[Node | Binding, Node | Binding] = {}
-        pending: list[tuple[Node | Binding, Node | Binding]] = [(source, node) for source in sources]
-        found: Node | Binding | None = None
+        records = self.aliases.records
+        pending: list[Node | Binding] = [node]
         while pending:
-            item, origin = pending.pop()
-            if item in seen:
+            item = pending.pop()
+            if isinstance(item, Binding):
+                if records.may_hold_unattributed(item):
+                    return True
                 continue
-            seen.add(item)
-            reached_from[item] = origin
-            known = self._answers.get(item)
-            if known is False:
-                continue
-            if known is True:
-                found = item
-                break
-            searched.append(item)
-            leaf, sources = self._sources(item)
+            leaf, sources = unattributed_sources(self.model, item)
             if leaf:
-                found = item
-                break
-            pending.extend((source, item) for source in sources)
-        if found is None:
-            for item in searched:
-                self._answers[item] = False
-            return False
-        cursor = found
-        while cursor is not node:
-            self._answers[cursor] = True
-            cursor = reached_from[cursor]
-        self._answers[node] = True
-        return True
-
-    def _sources(self, item: Node | Binding) -> tuple[bool, list[Node | Binding]]:
-        """
-        Whether *item* is unattributed by itself, and otherwise the values and bindings it may take
-        its value from.
-        """
-        if isinstance(item, Binding):
-            return self._binding_sources(item)
-        node = strip_parens(item)
-        if isinstance(node, JsIdentifier):
-            binding = self.model.resolve(node)
-            return False, [] if binding is None else [binding]
-        if isinstance(node, JsMemberExpression):
-            if key_may_be(node, BUILTIN_MEMBER_NAMES):
-                return True, []
-            if key_may_be(node, _PROTOTYPE_KEY) and node.object is not None:
-                return False, [node.object]
-            return False, []
-        if isinstance(node, JsCallExpression):
-            callee = strip_parens(node.callee)
-            reads_a_prototype = isinstance(callee, JsMemberExpression) and key_may_be(callee, _PROTOTYPE_READERS)
-            return reads_a_prototype, []
-        sources: Sequence[Node | None] = ()
-        if isinstance(node, JsLogicalExpression):
-            sources = [node.left, node.right]
-        elif isinstance(node, JsConditionalExpression):
-            sources = [node.consequent, node.alternate]
-        elif isinstance(node, JsSequenceExpression):
-            sources = node.expressions[-1:]
-        elif isinstance(node, JsAssignmentExpression):
-            if node.operator == '=':
-                sources = [node.right]
-            elif node.operator in LOGICAL_ASSIGNMENT_OPERATORS:
-                sources = [node.left, node.right]
-        return False, [source for source in sources if source is not None]
-
-    def _binding_sources(self, binding: Binding) -> tuple[bool, list[Node | Binding]]:
-        """
-        Whether *binding* takes an unattributed value from a destructuring by itself
-        (`_destructured_under_a_builtin_key`), and otherwise the values its declarators and the
-        assignments to it store. A declaration and an assignment destructure alike.
-        """
-        sources: list[Node | Binding] = []
-        for declaration in binding.declarations:
-            parent = declaration.parent
-            if isinstance(parent, JsVariableDeclarator) and parent.id is declaration:
-                if parent.init is not None and not self.model.stores_elsewhere(declaration):
-                    sources.append(parent.init)
-            elif _destructured_under_a_builtin_key(declaration):
-                return True, []
-        for reference in (*binding.writes, *binding.indefinite_writes):
-            parent = reference.parent
-            if isinstance(parent, JsAssignmentExpression) and parent.left is reference:
-                if parent.right is not None:
-                    sources.append(parent.right)
-            elif isinstance(parent, JsVariableDeclarator) and parent.id is reference:
-                if parent.init is not None:
-                    sources.append(parent.init)
-            elif _destructured_under_a_builtin_key(reference):
-                return True, []
-        return False, sources
+                return True
+            pending.extend(sources)
+        return False
 
     def trips_at(self, node: Node) -> bool:
         """
@@ -1328,6 +1241,68 @@ class _IntrinsicAliases:
         *write* target, whose declaration id is not a reference at all.
         """
         return self.records.names_of(binding)
+
+
+def unattributed_sources(model: SemanticModel, value: Node) -> tuple[bool, list[Node | Binding]]:
+    """
+    Whether *value* is unattributed by itself (`_BuiltinReach`), and otherwise the values and the
+    bindings it may take its value from: the binding a name resolves to, the value `prototype` is
+    read off, and the operands a forwarding form hands on.
+    """
+    node = strip_parens(value)
+    if isinstance(node, JsIdentifier):
+        binding = model.resolve(node)
+        return False, [] if binding is None else [binding]
+    if isinstance(node, JsMemberExpression):
+        if key_may_be(node, BUILTIN_MEMBER_NAMES):
+            return True, []
+        if key_may_be(node, _PROTOTYPE_KEY) and node.object is not None:
+            return False, [node.object]
+        return False, []
+    if isinstance(node, JsCallExpression):
+        callee = strip_parens(node.callee)
+        reads_a_prototype = isinstance(callee, JsMemberExpression) and key_may_be(callee, _PROTOTYPE_READERS)
+        return reads_a_prototype, []
+    sources: Sequence[Node | None] = ()
+    if isinstance(node, JsLogicalExpression):
+        sources = [node.left, node.right]
+    elif isinstance(node, JsConditionalExpression):
+        sources = [node.consequent, node.alternate]
+    elif isinstance(node, JsSequenceExpression):
+        sources = node.expressions[-1:]
+    elif isinstance(node, JsAssignmentExpression):
+        if node.operator == '=':
+            sources = [node.right]
+        elif node.operator in LOGICAL_ASSIGNMENT_OPERATORS:
+            sources = [node.left, node.right]
+    return False, [source for source in sources if source is not None]
+
+
+def binding_unattributed_sources(model: SemanticModel, binding: Binding) -> tuple[bool, list[Node]]:
+    """
+    Whether *binding* takes an unattributed value (`_BuiltinReach`) from a destructuring by itself
+    (`_destructured_under_a_builtin_key`), and otherwise the values its declarators and the
+    assignments to it store. A declaration and an assignment destructure alike.
+    """
+    sources: list[Node] = []
+    for declaration in binding.declarations:
+        parent = declaration.parent
+        if isinstance(parent, JsVariableDeclarator) and parent.id is declaration:
+            if parent.init is not None and not model.stores_elsewhere(declaration):
+                sources.append(parent.init)
+        elif _destructured_under_a_builtin_key(declaration):
+            return True, []
+    for reference in (*binding.writes, *binding.indefinite_writes):
+        parent = reference.parent
+        if isinstance(parent, JsAssignmentExpression) and parent.left is reference:
+            if parent.right is not None:
+                sources.append(parent.right)
+        elif isinstance(parent, JsVariableDeclarator) and parent.id is reference:
+            if parent.init is not None:
+                sources.append(parent.init)
+        elif _destructured_under_a_builtin_key(reference):
+            return True, []
+    return False, sources
 
 
 def binding_value_roots(model: SemanticModel, binding: Binding) -> Iterator[JsIdentifier]:
