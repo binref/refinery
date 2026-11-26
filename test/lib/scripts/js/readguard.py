@@ -2,11 +2,11 @@
 The check the test suite makes of the units of the JavaScript analyses: while a unit is computed, a
 read of a list of a binding, or of a node outside the unit, raises where it is made, unless it
 happens inside a read path (`refinery.lib.scripts.js.analysis.reads.read_path`), while `checking`
-holds. The units checked are the runs an effect model scans, the units whose writes the write scan
-reads, and the units the semantic model judges a hand-over of the global object in, reads the parts
-of the facts of the whole program off, reads the parts of the facts its answers about reflection,
-dispatch, constructors and loads of code read off, and records the references through member
-accesses on the global object of.
+holds. The units checked are the units whose writes the write scan reads, and the units the
+semantic model judges a hand-over of the global object in, reads the parts of the facts of the
+whole program off, reads the parts of the facts its answers about reflection, dispatch,
+constructors and loads of code read off, and records the references through member accesses on
+the global object of.
 
 A unit computed with notes of what it reads (`refinery.lib.scripts.js.analysis.reads.computing`)
 is checked further. Every read inside a read path that names what it reads of is covered by the
@@ -45,8 +45,6 @@ from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.units import covering_unit
 from refinery.lib.scripts.js.analysis import reads
 from refinery.lib.scripts.js.analysis.changes import ProgramFact, Published
-from refinery.lib.scripts.js.analysis.effects import EffectModel
-from refinery.lib.scripts.js.analysis.evaluation import walk_run
 from refinery.lib.scripts.js.analysis.intrinsics import INDEXED_KINDS
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
@@ -300,10 +298,6 @@ def _computing(allowed: set[int]) -> Generator[None, None, None]:
             _restore.pop()()
 
 
-def _run_of(owner: Node) -> list[Node]:
-    return [owner, *walk_run(owner)]
-
-
 _PIECE_NODES: weakref.WeakKeyDictionary[Piece, set[int]] = weakref.WeakKeyDictionary()
 
 
@@ -543,15 +537,6 @@ def install() -> typing.Callable[[], None]:
     _INSTALLED[0] = True
     restore_read_paths = _exempt_read_paths()
     stop_watching = reads.watching(_guarded_part)
-    scan = EffectModel._scan
-
-    def scan_guarded(self, func, record_call=None):
-        if not checking[0]:
-            return scan(self, func, record_call)
-        with computing(_run_of(func)):
-            return scan(self, func, record_call)
-
-    EffectModel._scan = scan_guarded
     hand_over_at = SemanticModel._hand_over_at
 
     def hand_over_at_guarded(self, node):
@@ -591,7 +576,6 @@ def install() -> typing.Callable[[], None]:
         _INSTALLED[0] = False
         restore_read_paths()
         stop_watching()
-        EffectModel._scan = scan
         SemanticModel._hand_over_at = hand_over_at
         SemanticModel._layers_in = layers_in
         SemanticModel._facts_in = facts_in

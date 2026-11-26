@@ -541,13 +541,12 @@ class _EffectAnswers:
     """
     The answers an effect model gave to the questions asked of it, each kept for the model that
     gave it: whether a binding's dead zone ends before every read the model orders, whether a value
-    is immutable, how a member write is classed, whether a function reads its own `arguments`,
-    whether a writer of a binding escapes, whether a function escapes or keeps its closures, how a
-    function or a name is used, and whether the program may run code it does not hold.
+    is immutable, whether a function reads its own `arguments`, whether a writer of a binding
+    escapes, whether a function escapes or keeps its closures, how a function or a name is used,
+    and whether the program may run code it does not hold.
     """
     dead_zone_safe: dict[int, bool] = field(default_factory=dict)
     immutable: dict[tuple[int, frozenset[str] | None, bool], bool] = field(default_factory=dict)
-    member_writes: dict[int, _WriteClass] = field(default_factory=dict)
     uses_arguments: dict[int, bool] = field(default_factory=dict)
     mutators_escape: dict[Binding, bool] = field(default_factory=dict)
     escapes: dict[Node, bool] = field(default_factory=dict)
@@ -1185,10 +1184,10 @@ class EffectJudgments:
         installs a custom prototype through `__proto__:`, which may carry an inherited setter — does NOT
         qualify, since the write then runs an accessor a caller can observe. A plain parameter does NOT
         qualify either: it aliases the caller's object, so `function modify(a){ a[0] = 9; }` mutates the
-        argument observably — the soundness boundary this rests on. Ownership is the exact test
-        `_account_write` uses for a plain-identifier write (`func_scope.contains(binding.scope)` and not
-        global), so a binding captured *from an enclosing scope* is not owned and its mutation stays
-        `OBSERVABLE`, matching that a call mutating an outer local is a visible effect.
+        argument observably — the soundness boundary this rests on. Ownership is the exact test a
+        plain-identifier write is accounted by (`_owns_binding`), so a binding captured *from an
+        enclosing scope* is not owned and its mutation stays `OBSERVABLE`, matching that a call
+        mutating an outer local is a visible effect.
 
         For an owned fresh container the outcome splits on how it escapes. When no reference lets it out
         (`_container_non_escaping`) and no nested function captures it, the write is `UNOBSERVABLE` — the
@@ -1206,17 +1205,11 @@ class EffectJudgments:
         write this deems unobservable, and freezing on it would refuse the obfuscator idioms this is meant
         to see through, so it is left to that boundary.
 
-        The judgment is structural — fixed by the binding's declarations and reference set — so it is
-        invariant across the fixpoint passes that recompute the summaries, and is memoized per member.
-        Whether a binding only ever holds a container built inside *func* is kept in *fresh* for the
-        length of one scan of *func*, which asks it of every write through the binding, and asked
-        anew each time costs every reference of the binding.
+        The part of a unit asks this once of each of its member writes, and keeps in *fresh*, for its
+        length, whether a binding only ever holds a container built inside *func*: asked anew for
+        each write through the binding, that costs every reference of the binding each time.
         """
-        cached = self._answers.member_writes.get(id(member))
-        if cached is None:
-            cached = self._classify_member_write(member, func, fresh)
-            self._answers.member_writes[id(member)] = cached
-        return cached
+        return self._classify_member_write(member, func, fresh)
 
     def _classify_member_write(self, member: JsMemberExpression, func: Node, fresh: dict[Binding, bool]) -> _WriteClass:
         if self.store_unobserved(member):
@@ -1265,9 +1258,10 @@ class EffectJudgments:
     def _owns_binding(self, binding: Binding, func: Node) -> bool:
         """
         Whether *binding* is declared within *func* rather than reaching in from an enclosing scope or the
-        global object — the exact ownership test `_account_write` applies to a plain-identifier write, so a
-        mutation of an owned local and a mutation of its name agree on observability. A binding *func* owns
-        has all its references inside *func*'s subtree, so the summary scan sees every one of its escapes.
+        global object — the exact ownership test a plain-identifier write is accounted by
+        (`refinery.lib.scripts.js.analysis.summaries.part_of`), so a mutation of an owned local and a
+        mutation of its name agree on observability. A binding *func* owns has all its references
+        inside *func*'s subtree, so the parts of the units of *func* see every one of its escapes.
 
         A function whose parameter list holds an expression introduces its parameters and its own
         name in scopes standing *outside* its body's, so containment alone would read a write to its

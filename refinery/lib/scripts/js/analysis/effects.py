@@ -42,14 +42,12 @@ the base of the model.
 from __future__ import annotations
 
 
-from collections import deque
 from typing import Callable
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.environment import typeof_of_global
-from refinery.lib.scripts.js.analysis.evaluation import owns_a_run, walk_run
 from refinery.lib.scripts.js.analysis.intrinsics import (
     IntrinsicWrites,
     UnfollowedWriteRefusals,
@@ -61,7 +59,6 @@ from refinery.lib.scripts.js.analysis.judgments import (
     EffectJudgments,
     RunRecords,
     _is_poison_pill_property,
-    _WriteClass,
 )
 from refinery.lib.scripts.js.analysis.model import (
     ANY_INSTALL,
@@ -69,10 +66,7 @@ from refinery.lib.scripts.js.analysis.model import (
     Binding,
     BindingKind,
     GlobalInstalls,
-    Role,
     SemanticModel,
-    is_member_write_target,
-    reference_role,
 )
 from refinery.lib.scripts.js.analysis.summaries import EffectState, EffectSummary, build_summaries
 from refinery.lib.scripts.js.builtins import PURE_INTRINSIC_ROOTS
@@ -92,7 +86,6 @@ from refinery.lib.scripts.js.model import (
     JsConditionalExpression,
     JsFunctionExpression,
     JsIdentifier,
-    JsImportExpression,
     JsLogicalExpression,
     JsMemberExpression,
     JsNewExpression,
@@ -103,15 +96,11 @@ from refinery.lib.scripts.js.model import (
     JsProperty,
     JsSequenceExpression,
     JsStringLiteral,
-    JsTaggedTemplateExpression,
     JsTemplateLiteral,
-    JsThrowStatement,
     JsUnaryExpression,
     JsUpdateExpression,
     JsYieldExpression,
-    is_generator_function,
     strip_parens,
-    wraps_return,
 )
 from refinery.lib.scripts.js.values import (
     COERCING_BINARY_OPERATORS,
@@ -433,27 +422,6 @@ def side_effect_free(
     ).free(node, discarded)
 
 
-class _CallEdges:
-    """
-    The reverse call-edge index the worklist in `EffectModel._compute` schedules from: for every
-    function, the set of functions that call it. One instance per compute; `caller` names the
-    function whose scan is in progress, and `record` is the edge sink handed to `_scan`.
-    """
-
-    def __init__(self):
-        self.callers: dict[int, set[int]] = {}
-        self.caller: int | None = None
-
-    def record(self, callee: Node):
-        if self.caller is None:
-            raise RuntimeError('an edge was recorded outside a scan')
-        callers = self.callers.get(id(callee))
-        if callers is None:
-            self.callers[id(callee)] = {self.caller}
-        else:
-            callers.add(self.caller)
-
-
 class EffectModel(EffectJudgments):
     """
     Per-function effect summaries for one script, built over a
@@ -487,12 +455,10 @@ class EffectModel(EffectJudgments):
         super().__init__(model, dominance, intrinsic_writes, records, state.intrinsics_pristine, state.installs)
         self._state = state
         if built:
-            state.functions = self._collect_functions()
-            self._compute()
-            state.writers = self._index_writers()
             composed = build_summaries(self)
-            if composed.summaries != state.summaries:
-                raise RuntimeError('the summaries put together from the parts differ from those of the worklist')
+            state.functions = composed.runs
+            state.summaries = composed.summaries
+            state.writers = self._index_writers()
 
     @property
     def state(self) -> EffectState:
@@ -509,8 +475,8 @@ class EffectModel(EffectJudgments):
 
     def summarizes(self, func: Node) -> bool:
         """
-        Whether `summary_of` answers for *func* with what the scan found, rather than with the summary
-        of an unknown node, which records no write.
+        Whether `summary_of` answers for *func* with the summary of a run of the program, rather than
+        with the summary of an unknown node, which records no write.
         """
         return id(func) in self._state.summaries
 
@@ -553,9 +519,10 @@ class EffectModel(EffectJudgments):
     def _index_writers(self) -> dict[Binding, list[Node]]:
         """
         The functions other than the script whose call may write each binding, itself or through a
-        transitive callee, in the order of `_functions`: the summaries `_compute` has settled, read
-        the other way round. Asked per binding of every function instead, a file with as many
-        written names as functions costs the square of its size.
+        transitive callee, in the order of the runs: the summaries
+        (`refinery.lib.scripts.js.analysis.summaries.build_summaries`), read the other way round.
+        Asked per binding of every function instead, a file with as many written names as functions
+        costs the square of its size.
         """
         writers: dict[Binding, list[Node]] = {}
         root = self.model.root
@@ -729,157 +696,6 @@ class EffectModel(EffectJudgments):
             self.calls_a_pure_intrinsic,
             assumptions=self.assumed_keys,
         )
-
-    def _collect_functions(self) -> list[Node]:
-        functions: list[Node] = [self.model.root]
-        for node in self.model.root.walk():
-            if owns_a_run(node):
-                functions.append(node)
-        return functions
-
-    def _compute(self):
-        """
-        The least fixpoint of the function summaries, by worklist: every function is scanned once, and a
-        scan that changes a summary re-queues only the functions that call the changed one. An edge is
-        recorded on every scan, including one that changes no summary, so the edge exists by the time its
-        callee first changes even when the caller was scanned before it.
-        """
-        functions: dict[int, Node] = {}
-        for func in self._state.functions:
-            fid = id(func)
-            functions[fid] = func
-            self._state.summaries[fid] = EffectSummary()
-        edges = _CallEdges()
-        queue = deque(functions.values())
-        queued = set(functions)
-        while queue:
-            func = queue.popleft()
-            queued.discard(id(func))
-            edges.caller = id(func)
-            summary = self._scan(func, edges.record)
-            if summary == self._state.summaries[id(func)]:
-                continue
-            self._state.summaries[id(func)] = summary
-            for caller in edges.callers.get(id(func), ()):
-                if caller not in queued:
-                    queued.add(caller)
-                    queue.append(functions[caller])
-
-    def _scan(
-        self,
-        func: Node,
-        record_call: Callable[[Node], None] | None = None,
-    ) -> EffectSummary:
-        summary = EffectSummary()
-        if isinstance(func, FUNCTION_NODES) and wraps_return(func):
-            summary.wraps_return = True
-        fresh: dict[Binding, bool] = {}
-        for node in walk_run(func):
-            if isinstance(node, JsThrowStatement):
-                summary.throws = True
-            elif isinstance(node, JsIdentifier):
-                if not summary.throws and self.model.read_may_throw(node):
-                    summary.throws = True
-                lexical_read = self.model.lexical_binding_read(node)
-                if lexical_read is not None:
-                    summary.dead_zone_reads.add(lexical_read)
-                if reference_role(node) is not Role.READ:
-                    self._account_write(summary, node, func)
-                elif self.model.stores_elsewhere(node):
-                    self._account_declarator_store(summary, node, func)
-            elif isinstance(node, JsMemberExpression):
-                base = node.object
-                if base is not None and not self._base_is_safe(base):
-                    summary.throws = True
-                if is_member_write_target(node):
-                    write_class = self._member_write_class(node, func, fresh)
-                    if write_class is _WriteClass.OBSERVABLE:
-                        summary.writes_global = True
-                    elif write_class is _WriteClass.VIA_RESULT:
-                        summary.mutates_returned_local = True
-                elif base is not None and not self._getter_free_read(node):
-                    summary.calls_unknown = True
-            elif isinstance(node, (JsCallExpression, JsNewExpression, JsTaggedTemplateExpression)):
-                self._account_call(summary, node, record_call)
-            elif isinstance(node, JsImportExpression):
-                summary.calls_unknown = True
-        if func is not self.model.root and not (
-            isinstance(func, FUNCTION_NODES) and is_generator_function(func)
-        ):
-            for binding in summary.dead_zone_reads:
-                if (
-                    self._owns_binding(binding, func)
-                    and not self._binding_reads_past_dead_zone(binding)
-                ):
-                    summary.throws = True
-            summary.dead_zone_reads = {
-                binding
-                for binding in summary.dead_zone_reads
-                if not self._owns_binding(binding, func)
-            }
-        else:
-            summary.dead_zone_reads = set()
-        if func is not self.model.root:
-            owned = {
-                binding
-                for binding in summary.captured_writes | summary.written_bindings
-                if self._owns_binding(binding, func)
-            }
-            if owned and self._keeps_its_closures(func):
-                summary.captured_writes = summary.captured_writes - owned
-                summary.written_bindings = summary.written_bindings - owned
-        return summary
-
-    def _account_declarator_store(self, summary: EffectSummary, target: JsIdentifier, func: Node):
-        """
-        Account the store of a `var` declarator that lands in another binding of its name, as the
-        plain store `name = value` in the same place is accounted: where a `with` object may take
-        it, it writes a global as an unresolved name does.
-        """
-        binding = self.model.declarator_store_binding(target)
-        if binding is None:
-            summary.writes_global = True
-            return
-        self._account_binding_write(summary, binding, func)
-
-    def _account_write(self, summary: EffectSummary, target: JsIdentifier, func: Node):
-        binding = self.model.resolve(target)
-        if binding is None:
-            summary.writes_global = True
-            return
-        self._account_binding_write(summary, binding, func)
-
-    def _account_binding_write(self, summary: EffectSummary, binding: Binding, func: Node):
-        if self._owns_binding(binding, func):
-            return
-        if binding.is_read:
-            summary.written_bindings.add(binding)
-        if self._write_unobservable(binding):
-            return
-        if binding.kind is BindingKind.IMPLICIT_GLOBAL or binding.scope is self.model.root_scope:
-            summary.writes_global = True
-        else:
-            summary.captured_writes.add(binding)
-
-    def _account_call(
-        self,
-        summary: EffectSummary,
-        call: JsCallExpression | JsNewExpression | JsTaggedTemplateExpression,
-        record_call: Callable[[Node], None] | None = None,
-    ):
-        """
-        Absorb into *summary* what *call* runs: a call, a construction, or a tagged template, which
-        calls its tag with the template's parts.
-        """
-        callee = self._resolve_callee(call)
-        if callee is _PURE:
-            return
-        if isinstance(callee, Node):
-            if record_call is not None:
-                record_call(callee)
-            summary.absorb(self.summary_of(callee))
-        else:
-            summary.calls_unknown = True
 
     def program_trust(self) -> AnchoredTrust:
         """

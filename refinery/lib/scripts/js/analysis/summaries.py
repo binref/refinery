@@ -96,7 +96,7 @@ class EffectSummary:
     The flow-insensitive summary cannot collapse this to `throws` — that flag fires at *every*
     call, but this read throws only inside the dead zone and is safe after the declaration — so it
     is deferred per binding to the call site, which owns the ordering judgment. A binding the
-    function itself owns is decided at the summary instead (see `_scan`): the call site cannot
+    function itself owns is decided at the summary instead (see `last_step`): the call site cannot
     order it, since the read and its declaration both run inside the call, so the summary asks the
     dominance model whether every read of it runs past its declaration and a read that may land in
     the zone sets `throws`, the same ReferenceError the call would raise itself.
@@ -236,11 +236,11 @@ class EffectState:
     """
     What an effect model works out of its program, which is all of it that outlives the cache
     serving it: the runs it summarizes (*functions*, the script first and then every run in the
-    order of the program), the summary of each by the identity of its node, the runs other than the
-    script whose call may write each binding (*writers*), whether the program leaves the intrinsics
-    alone (`_intrinsics_pristine`), and what it installs on the global object (`_global_installs`).
-    It reads the semantic model and the write scan, and no record of a run and no answer to a
-    question asked of the model.
+    order of the units of the semantic model), the summary of each by the identity of its node, the
+    runs other than the script whose call may write each binding (*writers*), whether the program
+    leaves the intrinsics alone (`_intrinsics_pristine`), and what it installs on the global object
+    (`_global_installs`). It reads the semantic model and the write scan, and no record of a run and
+    no answer to a question asked of the model.
     """
     intrinsics_pristine: bool
     installs: GlobalInstalls
