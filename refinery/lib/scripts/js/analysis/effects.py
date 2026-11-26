@@ -61,15 +61,18 @@ from refinery.lib.scripts.js.analysis.judgments import (
     _is_poison_pill_property,
 )
 from refinery.lib.scripts.js.analysis.model import (
-    ANY_INSTALL,
     FUNCTION_NODES,
     Binding,
-    BindingKind,
-    GlobalInstalls,
     SemanticModel,
 )
-from refinery.lib.scripts.js.analysis.summaries import EffectState, EffectSummary, build_summaries
-from refinery.lib.scripts.js.builtins import PURE_INTRINSIC_ROOTS
+from refinery.lib.scripts.js.analysis.summaries import (
+    EffectState,
+    EffectSummary,
+    build_summaries,
+    effect_state,
+    global_installs,
+    intrinsics_pristine,
+)
 from refinery.lib.scripts.js.keys import (
     NO_IS_STRICTER,
     KeyAssumptions,
@@ -451,14 +454,14 @@ class EffectModel(EffectJudgments):
             records = RunRecords()
         built = state is None
         if state is None:
-            state = EffectState(_intrinsics_pristine(model), _global_installs(model))
+            state = EffectState(intrinsics_pristine(model), global_installs(model))
         super().__init__(model, dominance, intrinsic_writes, records, state.intrinsics_pristine, state.installs)
-        self._state = state
         if built:
             composed = build_summaries(self)
-            state.functions = composed.runs
-            state.summaries = composed.summaries
-            state.writers = self._index_writers()
+            for part in composed.parts.values():
+                model.assumed_keys.take(part.assumed)
+            state = effect_state(state.intrinsics_pristine, state.installs, composed)
+        self._state = state
 
     @property
     def state(self) -> EffectState:
@@ -515,23 +518,6 @@ class EffectModel(EffectJudgments):
         which one runs, it has to reckon with every one that could.
         """
         return binding in self._state.writers
-
-    def _index_writers(self) -> dict[Binding, list[Node]]:
-        """
-        The functions other than the script whose call may write each binding, itself or through a
-        transitive callee, in the order of the runs: the summaries
-        (`refinery.lib.scripts.js.analysis.summaries.build_summaries`), read the other way round.
-        Asked per binding of every function instead, a file with as many written names as functions
-        costs the square of its size.
-        """
-        writers: dict[Binding, list[Node]] = {}
-        root = self.model.root
-        for func in self._state.functions:
-            if func is root:
-                continue
-            for written in self.summary_of(func).written_bindings:
-                writers.setdefault(written, []).append(func)
-        return writers
 
     def is_pure_call(self, call: JsCallExpression | JsNewExpression) -> bool:
         """
@@ -864,43 +850,6 @@ class EffectModel(EffectJudgments):
                     return False
             pending.extend(current.children())
         return True
-
-
-def _intrinsics_pristine(model: SemanticModel) -> bool:
-    """
-    Whether the program leaves every trusted intrinsic untouched: it neither reassigns an intrinsic
-    root nor writes a property on one
-    (`refinery.lib.scripts.js.analysis.model.SemanticModel.writes_a_trusted_root`), nor shadows one
-    with a binding of its own, nor contains a reflection surface through which an intrinsic could
-    be replaced at runtime, nor stores a property on the global object under a runtime key, which
-    may replace an intrinsic the same way. Only then may a call to a registry intrinsic be trusted
-    to behave as specified.
-    """
-    if model.has_reflection_surface() or model.has_opaque_global_write():
-        return False
-    if any(name in model.root_scope.bindings for name in PURE_INTRINSIC_ROOTS):
-        return False
-    return not model.writes_a_trusted_root()
-
-
-def _global_installs(model: SemanticModel) -> GlobalInstalls:
-    """
-    What the program installs that a read or a store of a global name may run. A property read on
-    the global object is free of user getters where it is pristine: the program exposes no
-    reflective surface through which an accessor could be installed at runtime, stores nothing on
-    the global object under a runtime key, which may give the read property a new value or setter,
-    writes no bare `__proto__` no declaration binds, which swaps the prototype of the global object,
-    and its code installs none (`refinery.lib.scripts.js.analysis.model.SemanticModel.installs_in_code`).
-    Only under this precondition may a read of a trusted global data property be treated as
-    effect-free. An accessor installed under one key is found by a name of that key alone, so the
-    keys of the installs are listed.
-    """
-    if model.has_reflection_surface() or model.has_opaque_global_write():
-        return ANY_INSTALL
-    proto = model.root_scope.bindings.get('__proto__')
-    if proto is not None and proto.kind is BindingKind.IMPLICIT_GLOBAL and proto.writes:
-        return ANY_INSTALL
-    return model.installs_in_code()
 
 
 class AnchoredTrust:

@@ -50,6 +50,13 @@ from refinery.lib.scripts.js.analysis.records import (
     records_agree,
     update_records,
 )
+from refinery.lib.scripts.js.analysis.summaries import (
+    KeptEffects,
+    build_kept_effects,
+    kept_effects_agree,
+    record_assumed_keys,
+    update_kept_effects,
+)
 from refinery.lib.scripts.js.analysis.tampering import TamperingModel, build_tampering
 from refinery.lib.scripts.js.analysis.writescan import (
     ScanState,
@@ -85,6 +92,18 @@ def _served_writes(state: ScanState, cache: ModelCache) -> IntrinsicWrites:
     writes = served_scan(state, cache.binding_records)
     speculation = cache._speculation
     return writes if speculation is None else speculation.observe(writes)
+
+
+def _served_scan_state(cache: ModelCache) -> ScanState:
+    state = cache._held_intrinsic_writes().state
+    if state is None:
+        raise RuntimeError('the write scan a cache serves carries no state')
+    return state
+
+
+def _served_effects(kept: KeptEffects, cache: ModelCache) -> EffectModel:
+    record_assumed_keys(kept)
+    return EffectModel(cache.model, cache.dominance, cache.intrinsic_writes, cache.records, kept.state)
 
 
 class ModelCache(ModelCacheBase):
@@ -146,7 +165,8 @@ class ModelCache(ModelCacheBase):
     # control-flow graphs read the tree alone, and one function's graph its own run alone, so an
     # edit costs the graphs of the runs it touched (`update_control_flow_model`). The records of
     # the bindings are derived from the semantic model and follow the reports of its updates
-    # (`update_records`).
+    # (`update_records`), the write scan those of the records, and the effect model those of all
+    # three (`update_kept_effects`).
     _KEPT = {
         '_model': KeptSlot(
             frozenset({Input.TREE, Input.OPTIONS}),
@@ -171,6 +191,13 @@ class ModelCache(ModelCacheBase):
             frozenset({Input.TREE}),
             update_control_flow_model,
             control_flow_models_agree,
+        ),
+        '_effects': KeptSlot(
+            frozenset({Input.TREE, Input.OPTIONS}),
+            update_kept_effects,
+            kept_effects_agree,
+            base=_served_scan_state,
+            serve=_served_effects,
         ),
     }
 
@@ -295,11 +322,10 @@ class ModelCache(ModelCacheBase):
 
     @property
     def effects(self) -> EffectModel:
-        return self._lazy('_effects', lambda: EffectModel(
-            self.model,
-            self.dominance,
+        return self._derived('_effects', lambda: build_kept_effects(
+            _served_scan_state(self),
             self.intrinsic_writes,
-            self.records,
+            self.dominance,
         ))
 
     @property

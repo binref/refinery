@@ -10,11 +10,12 @@ and the questions of the passes read both.
 """
 from __future__ import annotations
 
+import contextlib
 import enum
 import functools
 
 from dataclasses import dataclass, field
-from typing import Callable, Sequence
+from typing import Callable, Generator, Sequence
 
 from refinery.lib.scripts import Expression, Node, tree_root, tree_version
 from refinery.lib.scripts.js.analysis.changes import EffectFact
@@ -167,12 +168,13 @@ Unlike `_FRESH_ARRAY_RESULT_METHODS`, membership says nothing about the result.
 _PURE_CONSTRUCTOR_ROOTS = frozenset({'Array'})
 """
 Intrinsic roots whose `new`-construction has no observable effect when its arguments are safe. Only
-`Array` here: it is already guarded against reassignment/shadowing by `refinery.lib.scripts.js.analysis.effects._intrinsics_pristine` (it is
-a `refinery.lib.scripts.js.builtins.PURE_INTRINSIC_ROOTS` member via `Array.isArray`),
-and its sole throw is a bad single numeric length. Adding a root not already in
-`refinery.lib.scripts.js.builtins.PURE_INTRINSIC_ROOTS` (e.g. `Object`) requires first
-extending the `refinery.lib.scripts.js.analysis.effects._intrinsics_pristine` guard to it, or trusting `new Object()` while `Object` was
-monkeypatched would be unsound.
+`Array` here: it is already guarded against reassignment and shadowing by
+`refinery.lib.scripts.js.analysis.summaries.intrinsics_pristine` (it is a
+`refinery.lib.scripts.js.builtins.PURE_INTRINSIC_ROOTS` member via `Array.isArray`), and its sole
+throw is a bad single numeric length. Adding a root not already in
+`refinery.lib.scripts.js.builtins.PURE_INTRINSIC_ROOTS` (e.g. `Object`) requires first extending
+the `refinery.lib.scripts.js.analysis.summaries.intrinsics_pristine` guard to it, or trusting
+`new Object()` while `Object` was monkeypatched would be unsound.
 """
 
 _SPEC_GLOBAL_INTRINSICS = frozenset({
@@ -589,9 +591,9 @@ class EffectJudgments:
     semantic model *model*, the ordering model *dominance*, which is built when a judgment first
     needs it where none is handed in, the write scan *intrinsic_writes*, the records of the run a
     cache serves (*records*), and two facts of the program: whether it leaves every trusted
-    built-in alone (*pristine*, `refinery.lib.scripts.js.analysis.effects._intrinsics_pristine`)
+    built-in alone (*pristine*, `refinery.lib.scripts.js.analysis.summaries.intrinsics_pristine`)
     and what it installs that a read or a store of a global name may run (*installs*,
-    `refinery.lib.scripts.js.analysis.effects._global_installs`). The answers they give are kept
+    `refinery.lib.scripts.js.analysis.summaries.global_installs`). The answers they give are kept
     for as long as the judgments live (`_EffectAnswers`).
     """
 
@@ -614,6 +616,20 @@ class EffectJudgments:
         self._version = tree_version(model.root)
         self._answers = _EffectAnswers()
 
+    @contextlib.contextmanager
+    def assuming(self, record: KeyAssumptions) -> Generator[KeyAssumptions, None, None]:
+        """
+        Record in *record*, for the length of the block, what the judgments assume of a key they
+        cannot read, instead of in the model: the part of a unit holds what it assumed, which the
+        model records once the part is served.
+        """
+        held = self.assumed_keys
+        self.assumed_keys = record
+        try:
+            yield record
+        finally:
+            self.assumed_keys = held
+
     @functools.cached_property
     def conversion_installs(self) -> ConversionInstalls | None:
         """
@@ -634,7 +650,7 @@ class EffectJudgments:
         """
         Whether the program leaves every intrinsic the registry trusts alone and holds no reflection
         surface through which one could be replaced
-        (`refinery.lib.scripts.js.analysis.effects._intrinsics_pristine`).
+        (`refinery.lib.scripts.js.analysis.summaries.intrinsics_pristine`).
         """
         return self._pristine
 
@@ -644,7 +660,7 @@ class EffectJudgments:
         """
         Whether no reflective surface stands and the program installs no accessor on the global
         object, so a read of a property of the global object runs no code of the program
-        (`refinery.lib.scripts.js.analysis.effects._global_installs`).
+        (`refinery.lib.scripts.js.analysis.summaries.global_installs`).
         """
         return self._installs.pristine
 
@@ -1695,7 +1711,7 @@ class EffectJudgments:
         from, or on any other object, since the analysis does not follow which objects those are.
         It answers yes for every name where the program swaps the prototype of the global object or
         installs under a key it cannot bound
-        (`refinery.lib.scripts.js.analysis.effects._global_installs`), and no for every name where
+        (`refinery.lib.scripts.js.analysis.summaries.global_installs`), and no for every name where
         `global_pristine` answers yes.
         """
         keys = self._installs.keys

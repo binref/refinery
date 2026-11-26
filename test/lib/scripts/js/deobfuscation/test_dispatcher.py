@@ -3,7 +3,7 @@ from __future__ import annotations
 import inspect
 import time
 
-from test import TestBase, backlog, opportunity, todo, wontfix
+from test import TestBase, backlog, opportunity, wontfix
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.deobfuscation.dispatcher_programs import (
     A_LENGTH_HELPER,
@@ -1423,7 +1423,6 @@ class TestUnwrappingTakesTimeThatGrowsWithTheProgram(TestBase):
             times.append(time.perf_counter() - start)
         return min(times)
 
-    @todo
     def test_functions_each_holding_a_router_are_unwrapped_in_time_that_grows_with_the_program(self):
         small_time = self._fastest_of_three(5)
         large_time = self._fastest_of_three(40)

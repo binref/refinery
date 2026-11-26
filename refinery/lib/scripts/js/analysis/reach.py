@@ -49,6 +49,7 @@ for many that results took.
 """
 
 _GROUPS_OF_KIND = {
+    ReadKind.RESOLUTION   : RecordGroup.RESOLUTION,
     ReadKind.NAMES        : RecordGroup.NAMES,
     ReadKind.UNATTRIBUTED : RecordGroup.UNATTRIBUTED,
     ReadKind.VALUES       : RecordGroup.VALUES,

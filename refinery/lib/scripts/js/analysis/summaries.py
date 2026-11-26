@@ -16,24 +16,36 @@ of its notes what the model's index of the bindings each unit references finds
 """
 from __future__ import annotations
 
+import typing
+
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import TYPE_CHECKING, Collection, Mapping, NamedTuple
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.components import strongly_connected_components
+from refinery.lib.scripts.js.analysis.changes import EffectFact, ModelChange, ScanChange
+from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.evaluation import enclosing_run, evaluated_later, owns_a_run
-from refinery.lib.scripts.js.analysis.judgments import _PURE, EffectJudgments, _WriteClass
+from refinery.lib.scripts.js.analysis.intrinsics import IntrinsicWrites
+from refinery.lib.scripts.js.analysis.judgments import _PURE, EffectJudgments, RunRecords, _WriteClass
 from refinery.lib.scripts.js.analysis.model import (
+    ANY_INSTALL,
     FUNCTION_NODES,
     Binding,
     BindingKind,
     GlobalInstalls,
     Role,
+    SemanticModel,
     is_member_write_target,
     reference_role,
 )
 from refinery.lib.scripts.js.analysis.pieces import Piece, Region
-from refinery.lib.scripts.js.analysis.reads import ReadKind, ReadNotes, computing
+from refinery.lib.scripts.js.analysis.reach import Holder, NoteIndex, Owner, reached
+from refinery.lib.scripts.js.analysis.reads import ReadKind, ReadNotes, computing, settle_every_standing
+from refinery.lib.scripts.js.analysis.records import RecordChange
+from refinery.lib.scripts.js.analysis.writescan import ScanState
+from refinery.lib.scripts.js.builtins import PURE_INTRINSIC_ROOTS
+from refinery.lib.scripts.js.keys import KeyAssumptions
 from refinery.lib.scripts.js.model import (
     JsCallExpression,
     JsIdentifier,
@@ -45,6 +57,10 @@ from refinery.lib.scripts.js.model import (
     is_generator_function,
     wraps_return,
 )
+from refinery.lib.scripts.modelcache import ChangeSet
+
+if TYPE_CHECKING:
+    from refinery.lib.scripts.js.analysis.cache import ModelCache
 
 __all__ = [
     'Contribution',
@@ -52,12 +68,21 @@ __all__ = [
     'EffectState',
     'EffectSummary',
     'INDEXED_KINDS',
+    'KeptEffects',
     'Summaries',
     'UnitRuns',
+    'build_kept_effects',
     'build_summaries',
+    'effect_state',
+    'global_installs',
+    'intrinsics_pristine',
+    'kept_effects_agree',
     'last_step',
     'part_of',
+    'record_assumed_keys',
     'runs_of_unit',
+    'update_kept_effects',
+    'update_summaries',
 ]
 
 INDEXED_KINDS = frozenset({ReadKind.RESOLUTION})
@@ -245,18 +270,18 @@ class EffectSummary:
 class EffectState:
     """
     What an effect model works out of its program, which is all of it that outlives the cache
-    serving it: the runs it summarizes (*functions*, the script first and then every run in the
-    order of the units of the semantic model), the summary of each by the identity of its node, the
-    runs other than the script whose call may write each binding (*writers*), whether the program
-    leaves the intrinsics alone (`_intrinsics_pristine`), and what it installs on the global object
-    (`_global_installs`). It reads the semantic model and the write scan, and no record of a run and
-    no answer to a question asked of the model.
+    serving it: whether the program leaves the intrinsics alone (`intrinsics_pristine`), what it
+    installs on the global object (`global_installs`), the runs it summarizes (*functions*, the
+    script first), the summary of each by the identity of its node, and the runs other than the
+    script whose call may write each binding (*writers*). It reads the semantic model and the write
+    scan, and no record of a run and no answer to a question asked of the model. A state kept across
+    edits (`KeptEffects`) holds the runs of what its summaries are put together from.
     """
     intrinsics_pristine: bool
     installs: GlobalInstalls
-    functions: list[Node] = field(default_factory=list)
+    functions: Collection[Node] = field(default_factory=list)
     summaries: dict[int, EffectSummary] = field(default_factory=dict)
-    writers: dict[Binding, list[Node]] = field(default_factory=dict)
+    writers: dict[Binding, dict[Node, None]] = field(default_factory=dict)
 
 
 class Contribution(NamedTuple):
@@ -270,28 +295,45 @@ class Contribution(NamedTuple):
     callees: tuple[Node, ...]
 
 
+_Assumed = tuple[tuple[Node, 'frozenset[str] | None'], ...]
+
+
 class EffectPart(NamedTuple):
     """
     What the code of one unit gives the summaries of the runs (`part_of`): what it gives the run
     evaluating its nodes, and where the unit owns a run, first what it gives the run around it
-    (*given*); and the notes of what computing it read outside the unit
-    (`refinery.lib.scripts.js.analysis.reads.ReadNotes`), `None` where it read nothing.
+    (*given*); the notes of what computing it read outside the unit
+    (`refinery.lib.scripts.js.analysis.reads.ReadNotes`), `None` where it read nothing; and what
+    computing it assumed of a key it could not read (*assumed*), which the model records once the
+    part is served (`record_assumed_keys`).
     """
     given: tuple[Contribution, ...]
     notes: ReadNotes | None
+    assumed: _Assumed = ()
 
 
-class Summaries(NamedTuple):
+@dataclass(eq=False)
+class Summaries:
     """
-    The summaries of the runs of a program put together from scratch (`build_summaries`): the runs
-    (*runs*, the script first), the part of every unit (*parts*), the summary of each run by the
-    identity of its node (*summaries*), and the notes of what the last step of each run read
-    (*steps*), where it read anything.
+    The summaries of the runs of a program and what they are put together from (`build_summaries`,
+    `update_summaries`): the runs (*runs*, the script first), the part of every unit (*parts*), per
+    run what each unit gives it (*given*) and the functions the calls of those units reach
+    (*callees*), per function the runs whose units call it (*callers*), the summary of each run
+    (*summaries*), the notes of what the last step of each run read, where it read anything
+    (*steps*), the index of the notes of the parts and the last steps (*index*), the runs whose code
+    holds each unit, innermost first (*around*), and the answers about dead zones the last steps
+    took (*dead_zones*), which an update asks again.
     """
-    runs: list[Node]
-    parts: dict[Node, EffectPart]
-    summaries: dict[int, EffectSummary]
-    steps: dict[Node, ReadNotes]
+    runs: dict[Node, None] = field(default_factory=dict)
+    parts: dict[Node, EffectPart] = field(default_factory=dict)
+    given: dict[Node, dict[Node, Contribution]] = field(default_factory=dict)
+    callees: dict[Node, tuple[Node, ...]] = field(default_factory=dict)
+    callers: dict[Node, set[Node]] = field(default_factory=dict)
+    summaries: dict[Node, EffectSummary] = field(default_factory=dict)
+    steps: dict[Node, ReadNotes] = field(default_factory=dict)
+    index: NoteIndex = field(default_factory=NoteIndex)
+    around: dict[Node, tuple[Node, ...]] = field(default_factory=dict)
+    dead_zones: dict[Binding, bool] = field(default_factory=dict)
 
 
 class UnitRuns(NamedTuple):
@@ -319,8 +361,8 @@ def part_of(judgments: EffectJudgments, piece: Piece, runs: UnitRuns) -> EffectP
     What the code of the unit of *piece* gives the summaries of the runs (`EffectPart`), where
     *runs* are the runs its nodes are evaluated by (`runs_of_unit`), computed with notes of what it
     reads outside the unit, which leave out what a binding its code references is
-    (`INDEXED_KINDS`). Whether a binding only holds containers built in the run is asked once for
-    the part.
+    (`INDEXED_KINDS`), and with a record of its own of what it assumes of a key. Whether a binding
+    only holds containers built in the run is asked once for the part.
     """
     model = judgments.model
     unit = piece.unit
@@ -338,7 +380,8 @@ def part_of(judgments: EffectJudgments, piece: Piece, runs: UnitRuns) -> EffectP
     fresh: dict[Binding, bool] = {}
     around_fresh: dict[Binding, bool] = {}
     notes = ReadNotes()
-    with computing(judgments, unit, notes, INDEXED_KINDS):
+    record = KeyAssumptions()
+    with judgments.assuming(record), computing(judgments, unit, notes, INDEXED_KINDS):
         for node in piece.walk:
             if isinstance(node, Region):
                 continue
@@ -351,7 +394,7 @@ def part_of(judgments: EffectJudgments, piece: Piece, runs: UnitRuns) -> EffectP
     given = [Contribution(own, effects, tuple(callees.values()))]
     if around is not None:
         given.insert(0, Contribution(around, around_effects, tuple(around_callees.values())))
-    return EffectPart(tuple(given), notes if notes else None)
+    return EffectPart(tuple(given), notes if notes else None, record.items())
 
 
 def _account_node(
@@ -472,58 +515,543 @@ def last_step(judgments: EffectJudgments, func: Node, merged: EffectSummary) -> 
     return summary, notes if notes else None
 
 
+def intrinsics_pristine(model: SemanticModel) -> bool:
+    """
+    Whether the program leaves every trusted intrinsic untouched: it neither reassigns an intrinsic
+    root nor writes a property on one
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.writes_a_trusted_root`), nor shadows one
+    with a binding of its own, nor contains a reflection surface through which an intrinsic could
+    be replaced at runtime, nor stores a property on the global object under a runtime key, which
+    may replace an intrinsic the same way. Only then may a call to a registry intrinsic be trusted
+    to behave as specified.
+    """
+    if model.has_reflection_surface() or model.has_opaque_global_write():
+        return False
+    if any(name in model.root_scope.bindings for name in PURE_INTRINSIC_ROOTS):
+        return False
+    return not model.writes_a_trusted_root()
+
+
+def global_installs(model: SemanticModel) -> GlobalInstalls:
+    """
+    What the program installs that a read or a store of a global name may run. A property read on
+    the global object is free of user getters where it is pristine: the program exposes no
+    reflective surface through which an accessor could be installed at runtime, stores nothing on
+    the global object under a runtime key, which may give the read property a new value or setter,
+    writes no bare `__proto__` no declaration binds, which swaps the prototype of the global object,
+    and its code installs none (`refinery.lib.scripts.js.analysis.model.SemanticModel.installs_in_code`).
+    Only under this precondition may a read of a trusted global data property be treated as
+    effect-free. An accessor installed under one key is found by a name of that key alone, so the
+    keys of the installs are listed.
+    """
+    if model.has_reflection_surface() or model.has_opaque_global_write():
+        return ANY_INSTALL
+    proto = model.root_scope.bindings.get('__proto__')
+    if proto is not None and proto.kind is BindingKind.IMPLICIT_GLOBAL and proto.writes:
+        return ANY_INSTALL
+    return model.installs_in_code()
+
+
+_UNKNOWN = EffectSummary(calls_unknown=True)
+
+
+def _runs_around(unit: Node, runs: Mapping[Node, None]) -> tuple[Node, ...]:
+    """
+    The runs among *runs* whose code holds *unit*, innermost first.
+    """
+    chain: list[Node] = []
+    cursor = unit.parent
+    while cursor is not None:
+        if cursor in runs:
+            chain.append(cursor)
+        cursor = cursor.parent
+    return tuple(chain)
+
+
+def _take_part(composed: Summaries, model: SemanticModel, unit: Node, part: EffectPart) -> set[Node]:
+    """
+    Hold *part* as the part of *unit* in *composed*, with its notes in the index, and return the
+    runs whose input it changed.
+    """
+    settle_every_standing(part.notes, model.unit_of)
+    touched: set[Node] = set()
+    old = composed.parts.get(unit)
+    if old is not None:
+        composed.index.drop((Holder.PART, unit), old.notes)
+    if old is None or old.given != part.given:
+        for contribution in () if old is None else old.given:
+            composed.given.get(contribution.run, {}).pop(unit, None)
+            touched.add(contribution.run)
+        for contribution in part.given:
+            composed.given.setdefault(contribution.run, {})[unit] = contribution
+            touched.add(contribution.run)
+    composed.parts[unit] = part
+    composed.index.take((Holder.PART, unit), part.notes)
+    return touched
+
+
+def _drop_part(composed: Summaries, unit: Node) -> set[Node]:
+    """
+    Forget the part of *unit*, and return the runs it gave something to.
+    """
+    part = composed.parts.pop(unit, None)
+    if part is None:
+        return set()
+    composed.index.drop((Holder.PART, unit), part.notes)
+    for contribution in part.given:
+        composed.given.get(contribution.run, {}).pop(unit, None)
+    return {contribution.run for contribution in part.given}
+
+
+def _drop_run(composed: Summaries, run: Node) -> set[Node]:
+    """
+    Forget the run *run*, and return the runs whose units call it, which now call a function that
+    is no run of the program.
+    """
+    del composed.runs[run]
+    composed.summaries.pop(run, None)
+    composed.index.drop((Holder.LAST_STEP, run), composed.steps.pop(run, None))
+    composed.given.pop(run, None)
+    _set_callees(composed, run, ())
+    return set(composed.callers.get(run, ()))
+
+
+def _set_callees(composed: Summaries, run: Node, callees: tuple[Node, ...]) -> None:
+    for callee in composed.callees.pop(run, ()):
+        callers = composed.callers.get(callee)
+        if callers is not None:
+            callers.discard(run)
+            if not callers:
+                del composed.callers[callee]
+    if callees:
+        composed.callees[run] = callees
+    for callee in callees:
+        composed.callers.setdefault(callee, set()).add(run)
+
+
+def _take_input(composed: Summaries, run: Node) -> None:
+    """
+    Gather the functions the calls the units give *run* reach, and hold *run* among their callers.
+    """
+    callees: dict[Node, None] = {}
+    for contribution in composed.given.get(run, {}).values():
+        for callee in contribution.callees:
+            callees.setdefault(callee, None)
+    _set_callees(composed, run, tuple(callees))
+
+
+def _step(judgments: EffectJudgments, composed: Summaries, run: Node) -> EffectSummary:
+    """
+    The summary of *run* from what its units give it and the summaries of its callees as they stand
+    (`last_step`), whose notes replace the ones of the step before.
+    """
+    merged = EffectSummary()
+    for contribution in composed.given.get(run, {}).values():
+        merged.absorb(contribution.effects)
+    for callee in composed.callees.get(run, ()):
+        merged.absorb(composed.summaries.get(callee, _UNKNOWN) if callee in composed.runs else _UNKNOWN)
+    summary, notes = last_step(judgments, run, merged)
+    composed.index.drop((Holder.LAST_STEP, run), composed.steps.pop(run, None))
+    if notes is not None:
+        settle_every_standing(notes, judgments.model.unit_of)
+        composed.steps[run] = notes
+        composed.index.take((Holder.LAST_STEP, run), notes)
+        for binding, kinds in notes.flattened().bindings.items():
+            if ReadKind.VERSION in kinds:
+                composed.dead_zones[binding] = judgments._binding_reads_past_dead_zone(binding)
+    return summary
+
+
+def _compute(judgments: EffectJudgments, composed: Summaries, visit: list[Node], marked: set[Node]) -> set[Node]:
+    """
+    Visit the runs *visit* by cycles of calls, callees first, and compute the summaries of a cycle
+    again where it holds a run of *marked* or calls a run whose summary this visit changed. A cycle
+    starts from empty summaries and computes its runs in turn until none changes. The runs whose
+    summary changed are returned.
+    """
+    visiting = set(visit)
+    changed: set[Node] = set()
+
+    def inside(run: Node) -> list[Node]:
+        return [callee for callee in composed.callees.get(run, ()) if callee in visiting]
+
+    for component in strongly_connected_components(visit, inside):
+        if not any(run in marked for run in component) and not any(
+            callee in changed for run in component for callee in composed.callees.get(run, ())
+        ):
+            continue
+        before = {run: composed.summaries.get(run) for run in component}
+        if len(component) == 1 and component[0] not in inside(component[0]):
+            composed.summaries[component[0]] = _step(judgments, composed, component[0])
+        else:
+            for run in component:
+                composed.summaries[run] = EffectSummary()
+            moving = True
+            while moving:
+                moving = False
+                for run in component:
+                    summary = _step(judgments, composed, run)
+                    if summary != composed.summaries[run]:
+                        composed.summaries[run] = summary
+                        moving = True
+        changed.update(run for run in component if composed.summaries[run] != before[run])
+    return changed
+
+
 def build_summaries(judgments: EffectJudgments) -> Summaries:
     """
     The summaries of the runs of the model of *judgments*, from scratch: the part of every unit
     (`part_of`), and then the summary of every run from the effects its units give it and the
     summaries of the runs their calls reach, a cycle of calls at a time, callees first. A cycle
     starts from empty summaries and computes its runs in turn until none changes; a callee that is
-    no run of the program may do anything.
+    no run of the program may do anything. What the parts assume of a key is held by each part.
     """
     model = judgments.model
     root = model.root
-    parts = {unit: part_of(judgments, piece, runs_of_unit(root, unit)) for unit, piece in model.pieces.items()}
-    runs: list[Node] = [root, *(unit for unit in model.pieces if unit is not root and owns_a_run(unit))]
-    merged: dict[int, EffectSummary] = {id(run): EffectSummary() for run in runs}
-    callees: dict[int, dict[int, Node]] = {id(run): {} for run in runs}
-    for part in parts.values():
-        for contribution in part.given:
-            merged[id(contribution.run)].absorb(contribution.effects)
-            reached = callees[id(contribution.run)]
-            for callee in contribution.callees:
-                reached.setdefault(id(callee), callee)
-    summaries: dict[int, EffectSummary] = {}
-    steps: dict[Node, ReadNotes] = {}
-    unknown = EffectSummary(calls_unknown=True)
+    composed = Summaries()
+    composed.runs[root] = None
+    for unit in model.pieces:
+        if unit is not root and owns_a_run(unit):
+            composed.runs[unit] = None
+    for unit, piece in model.pieces.items():
+        _take_part(composed, model, unit, part_of(judgments, piece, runs_of_unit(root, unit)))
+        composed.around[unit] = _runs_around(unit, composed.runs)
+    for run in composed.runs:
+        _take_input(composed, run)
+    _compute(judgments, composed, list(composed.runs), set(composed.runs))
+    return composed
 
-    def inside(run: Node) -> list[Node]:
-        return [callee for callee in callees[id(run)].values() if id(callee) in merged]
 
-    def step(run: Node) -> EffectSummary:
-        effects = EffectSummary()
-        effects.absorb(merged[id(run)])
-        for callee in callees[id(run)].values():
-            effects.absorb(summaries.get(id(callee), unknown) if id(callee) in merged else unknown)
-        summary, notes = last_step(judgments, run, effects)
-        if notes is not None:
-            steps[run] = notes
-        else:
-            steps.pop(run, None)
-        return summary
+class SummaryChange(NamedTuple):
+    """
+    What one update of the summaries changed (`update_summaries`): the runs whose summary changed
+    (*runs*), the runs it dropped (*dropped*), and the units whose part it computed again (*parts*).
+    """
+    runs: set[Node]
+    dropped: list[Node]
+    parts: list[Node]
 
-    for component in strongly_connected_components(runs, inside):
-        if len(component) == 1 and not any(callee is component[0] for callee in inside(component[0])):
-            run = component[0]
-            summaries[id(run)] = step(run)
+
+def update_summaries(
+    judgments: EffectJudgments,
+    composed: Summaries,
+    report: ModelChange,
+    layer: RecordChange,
+    facts: set[EffectFact],
+    names: frozenset[str],
+) -> SummaryChange:
+    """
+    Make *composed* the summaries of the model of *judgments* as it now stands, from the report
+    *report* of the updates of the model and the report *layer* of the updates of the records of its
+    bindings since the summaries were put together, the facts of the effect model that changed since
+    then (*facts*), and the global names the write scan finds written otherwise (*names*). The part
+    of a unit is computed again where the rules of the shared index of notes reach it
+    (`refinery.lib.scripts.js.analysis.reach.reached`); the part of a dropped unit is forgotten. The
+    last step of a run is due where those rules reach its notes, where a dead-zone answer it took
+    differs when asked again, and where a unit below it is new, was dropped, or stands under other
+    runs than before; the script owns nothing and is never due for that. The runs whose input
+    changed, the new runs, the runs whose last step is due, and every run that calls one of them,
+    directly or not, are visited by cycles of calls, callees first; a cycle is computed again where
+    it holds one of the first three or calls a run whose summary changed (`_compute`).
+    """
+    model = judgments.model
+    root = model.root
+    marked: set[Node] = set()
+    moved: set[Node] = set()
+    dropped: list[Node] = []
+    for unit in report.dropped_units:
+        marked |= _drop_part(composed, unit)
+        moved.update(composed.around.pop(unit, ()))
+        if unit in composed.runs:
+            marked |= _drop_run(composed, unit)
+            dropped.append(unit)
+    for unit in report.new_units:
+        if unit is not root and owns_a_run(unit) and unit in model.pieces:
+            composed.runs[unit] = None
+            marked.add(unit)
+    gone = set(report.dropped_bindings)
+    for binding, answer in list(composed.dead_zones.items()):
+        holders = composed.index.bindings.get(binding)
+        if binding in gone or not holders or not any(ReadKind.VERSION in kinds for kinds in holders.values()):
+            del composed.dead_zones[binding]
             continue
-        for run in component:
-            summaries[id(run)] = EffectSummary()
-        changed = True
-        while changed:
-            changed = False
-            for run in component:
-                summary = step(run)
-                if summary != summaries[id(run)]:
-                    summaries[id(run)] = summary
-                    changed = True
-    return Summaries(runs, parts, summaries, steps)
+        if judgments._binding_reads_past_dead_zone(binding) != answer:
+            composed.dead_zones[binding] = not answer
+            marked.update(node for holder, node in composed.index.owners_of(holders) if holder is Holder.LAST_STEP)
+    due: list[Node] = []
+    for holder, node in reached(composed.index, model, report, layer, INDEXED_KINDS, facts, names):
+        if holder is Holder.PART:
+            if node in model.pieces:
+                due.append(node)
+        elif node in composed.runs:
+            marked.add(node)
+    for unit in due:
+        marked |= _take_part(composed, model, unit, part_of(judgments, model.pieces[unit], runs_of_unit(root, unit)))
+    for unit in (*report.rebuilt_units, *report.relooked_units, *report.new_units):
+        if unit not in model.pieces:
+            continue
+        now = _runs_around(unit, composed.runs)
+        before = composed.around.get(unit)
+        if before != now:
+            moved.update(before or ())
+            moved.update(now)
+            composed.around[unit] = now
+    moved.discard(root)
+    marked |= moved
+    marked &= composed.runs.keys()
+    for run in marked:
+        _take_input(composed, run)
+    visit: dict[Node, None] = {}
+    pending = list(marked)
+    while pending:
+        run = pending.pop()
+        if run in visit or run not in composed.runs:
+            continue
+        visit[run] = None
+        pending.extend(composed.callers.get(run, ()))
+    changed = _compute(judgments, composed, list(visit), marked)
+    return SummaryChange(changed, dropped, due)
+
+
+def _writers(composed: Summaries) -> dict[Binding, dict[Node, None]]:
+    writers: dict[Binding, dict[Node, None]] = {}
+    root = next(iter(composed.runs))
+    for run, summary in composed.summaries.items():
+        if run is root:
+            continue
+        for binding in summary.written_bindings:
+            writers.setdefault(binding, {})[run] = None
+    return writers
+
+
+def effect_state(pristine: bool, installs: GlobalInstalls, composed: Summaries) -> EffectState:
+    """
+    What an effect model reads of the summaries *composed* (`EffectState`), for a program that
+    leaves the intrinsics alone where *pristine* holds and installs *installs*.
+    """
+    summaries = {id(run): summary for run, summary in composed.summaries.items()}
+    return EffectState(pristine, installs, composed.runs, summaries, _writers(composed))
+
+
+def _publish(state: EffectState, composed: Summaries, change: SummaryChange) -> None:
+    """
+    Carry the runs *change* dropped and the summaries it changed over to *state*, and the writers
+    of each binding with them.
+    """
+    root = next(iter(composed.runs))
+    for run in change.dropped:
+        old = state.summaries.pop(id(run), None)
+        if old is not None:
+            _unwrite(state, run, old)
+    for run in change.runs:
+        old = state.summaries.get(id(run))
+        new = composed.summaries[run]
+        state.summaries[id(run)] = new
+        if run is root:
+            continue
+        if old is not None:
+            _unwrite(state, run, old)
+        for binding in new.written_bindings:
+            state.writers.setdefault(binding, {})[run] = None
+
+
+def _unwrite(state: EffectState, run: Node, summary: EffectSummary) -> None:
+    for binding in summary.written_bindings:
+        writers = state.writers.get(binding)
+        if writers is not None:
+            writers.pop(run, None)
+            if not writers:
+                del state.writers[binding]
+
+
+@dataclass(eq=False)
+class KeptEffects:
+    """
+    The effect model kept across edits for the write scan *scan*, the base it is bound to, as of the
+    reports of the semantic model (*model_report*), of the records (*records_report*) and of the
+    scan (*scan_report*) it stands at: what its summaries are put together from (*composed*), what
+    a served effect model reads (*state*), and whether the model records what every part assumed of
+    a key (*recorded*): from the first time the state is served, and for each part an update
+    computes again.
+    """
+    scan: ScanState
+    model_report: ModelChange
+    records_report: RecordChange
+    scan_report: ScanChange
+    composed: Summaries
+    state: EffectState
+    recorded: bool
+
+
+def _judgments(model: SemanticModel, writes: IntrinsicWrites, dominance: DominanceModel | None, state: EffectState) -> EffectJudgments:
+    return EffectJudgments(model, dominance, writes, RunRecords(), state.intrinsics_pristine, state.installs)
+
+
+def build_kept_effects(scan: ScanState, writes: IntrinsicWrites, dominance: DominanceModel | None) -> KeptEffects:
+    """
+    The effect model of the program of the write scan *scan*, served as *writes*, built from scratch
+    with the ordering model *dominance*. What its parts assume of a key is recorded in the model only
+    once it is served (`record_assumed_keys`): a state built to be compared with a kept one leaves the
+    model as it was.
+    """
+    records = scan.records
+    model = records.model
+    state = EffectState(intrinsics_pristine(model), global_installs(model))
+    composed = build_summaries(_judgments(model, writes, dominance, state))
+    state = effect_state(state.intrinsics_pristine, state.installs, composed)
+    return KeptEffects(scan, model.change, records.change, scan.change, composed, state, False)
+
+
+def update_kept_effects(kept: KeptEffects, changes: ChangeSet) -> KeptEffects:
+    """
+    Make *kept* the effect model of its program as it now stands, from the reports of the updates of
+    the semantic model, the records and the write scan since the ones it stands at, reading the scan
+    and the ordering model through the cache serving the update (*changes*). The three facts of the
+    effect model are read anew, a fixed number of lookups, and the ones that changed are reported to
+    the summaries (`update_summaries`).
+    """
+    models = typing.cast('ModelCache', changes.models)
+    records = kept.scan.records
+    model = records.model
+    state = kept.state
+    pristine = intrinsics_pristine(model)
+    installs = global_installs(model)
+    facts: set[EffectFact] = set()
+    if pristine != state.intrinsics_pristine:
+        facts.add(EffectFact.INTRINSICS_PRISTINE)
+    if installs.pristine != state.installs.pristine:
+        facts.add(EffectFact.GLOBAL_PRISTINE)
+    if installs != state.installs:
+        facts.add(EffectFact.INSTALL_KEYS)
+    state.intrinsics_pristine = pristine
+    state.installs = installs
+    judgments = _judgments(model, models.intrinsic_writes, models.dominance, state)
+    change = update_summaries(
+        judgments,
+        kept.composed,
+        kept.model_report.since(),
+        kept.records_report.since(),
+        facts,
+        kept.scan_report.since().names,
+    )
+    _publish(state, kept.composed, change)
+    if kept.recorded:
+        for unit in change.parts:
+            model.assumed_keys.take(kept.composed.parts[unit].assumed)
+    kept.model_report = model.change
+    kept.records_report = records.change
+    kept.scan_report = kept.scan.change
+    return kept
+
+
+def record_assumed_keys(kept: KeptEffects) -> None:
+    """
+    Have the model record what every part of *kept* assumed of a key, the first time the state is
+    served (`KeptEffects.recorded`).
+    """
+    if kept.recorded:
+        return
+    record = kept.scan.records.model.assumed_keys
+    for part in kept.composed.parts.values():
+        record.take(part.assumed)
+    kept.recorded = True
+
+
+def _index_owned(index: NoteIndex) -> dict[tuple[str, object], dict[object, frozenset[ReadKind]]]:
+    """
+    What the index holds, each holder taken to the results it stands for, so that two indexes built
+    over the same notes compare equal however their answers kept for many are held.
+    """
+    owned: dict[tuple[str, object], dict[object, frozenset[ReadKind]]] = {}
+
+    def add(where: tuple[str, object], holder: Owner | int, kinds: frozenset[ReadKind]) -> None:
+        entry = owned.setdefault(where, {})
+        for owner in index.owners_of([holder]):
+            entry[owner] = entry.get(owner, frozenset()) | kinds
+
+    for binding, holders in index.bindings.items():
+        for holder, kinds in holders.items():
+            add(('binding', binding), holder, kinds)
+    for category, held in (('body', index.bodies), ('unit', index.units), ('name', index.names), ('fact', index.facts)):
+        for key, holders in held.items():
+            for holder in holders:
+                add((category, key), holder, frozenset())
+    for holder in index.whole:
+        add(('whole', None), holder, frozenset())
+    return owned
+
+
+def _covered(notes: ReadNotes | None) -> tuple:
+    """
+    What *notes* and every note they took cover: a unit looked at, and a binding whose scope lies,
+    at or below a function whose body was walked is covered by that walk, so two notes of the same
+    reads are alike whether an answer kept for many hid such a read or not.
+    """
+    flat = (notes or ReadNotes()).flattened()
+    bodies = flat.bodies
+
+    def below(node: Node | None) -> bool:
+        while node is not None:
+            if node in bodies:
+                return True
+            node = node.parent
+        return False
+
+    bindings = {binding: kinds for binding, kinds in flat.bindings.items() if not below(binding.scope.node)}
+    units = frozenset(unit for unit in flat.units if not below(unit))
+    return bindings, frozenset(bodies), units, frozenset(flat.standing), frozenset(flat.names), frozenset(flat.facts), flat.whole
+
+
+def _index_of(composed: Summaries) -> NoteIndex:
+    index = NoteIndex()
+    for unit, part in composed.parts.items():
+        index.take((Holder.PART, unit), part.notes)
+    for run, notes in composed.steps.items():
+        index.take((Holder.LAST_STEP, run), notes)
+    return index
+
+
+def kept_effects_agree(kept: KeptEffects, fresh: KeptEffects) -> bool:
+    """
+    Whether *kept*, an effect model updated in place, holds what *fresh*, built from scratch over the
+    same scan, holds: the same runs, the same parts with notes that cover the same reads
+    (`_covered`), the same input and callers of every run, the same summaries, last steps whose
+    notes cover the same reads, the same runs around every unit, the dead-zone answers the fresh
+    steps took, and the same state served; and whether the index of the notes of *kept* is the one
+    its notes make. Where *kept* was served, the model records every key assumption of the fresh
+    parts: *fresh* recorded none in the model (`build_kept_effects`), so none hides one the model
+    lost.
+    """
+    mine, other = kept.composed, fresh.composed
+    if mine.runs.keys() != other.runs.keys():
+        return False
+    if mine.parts.keys() != other.parts.keys():
+        return False
+    record = kept.scan.records.model.assumed_keys
+    for unit, part in mine.parts.items():
+        theirs = other.parts[unit]
+        if part.given != theirs.given or _covered(part.notes) != _covered(theirs.notes):
+            return False
+        if kept.recorded and not record.holds(theirs.assumed):
+            return False
+    if {run: given for run, given in mine.given.items() if given} != {run: given for run, given in other.given.items() if given}:
+        return False
+    if {run: set(callees) for run, callees in mine.callees.items()} != {run: set(callees) for run, callees in other.callees.items()}:
+        return False
+    if mine.callers != other.callers or mine.summaries != other.summaries or mine.around != other.around:
+        return False
+    if mine.steps.keys() != other.steps.keys():
+        return False
+    if any(_covered(notes) != _covered(other.steps[run]) for run, notes in mine.steps.items()):
+        return False
+    if any(mine.dead_zones.get(binding) != answer for binding, answer in other.dead_zones.items()):
+        return False
+    if _index_owned(mine.index) != _index_owned(_index_of(mine)):
+        return False
+    a, b = kept.state, fresh.state
+    return (
+        a.intrinsics_pristine == b.intrinsics_pristine
+        and a.installs == b.installs
+        and a.summaries == b.summaries
+        and a.writers == b.writers
+    )

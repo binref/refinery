@@ -16,7 +16,7 @@ from refinery.lib.scripts.js.analysis.evaluation import walk_run
 from refinery.lib.scripts.js.analysis.intrinsics import build_intrinsic_writes
 from refinery.lib.scripts.js.analysis.judgments import EffectJudgments
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
-from refinery.lib.scripts.js.analysis.reads import ReadKind, ReadNotes
+from refinery.lib.scripts.js.analysis.reads import ReadKind, ReadNotes, settle_every_standing
 from refinery.lib.scripts.js.analysis.summaries import build_summaries, last_step
 from refinery.lib.scripts.js.model import JsFunctionDeclaration, JsScript
 from refinery.lib.scripts.js.parser import JsParser
@@ -282,6 +282,7 @@ class TestAnAnswerTakenByManyLastSteps(TestBase):
         outer = _function(ast, 'a')
         kept = build_summaries(effects).steps.get(outer)
         _, anew = last_step(EffectModel(model, state=effects.state), outer, effects.summary_of(outer))
+        settle_every_standing(anew, model.unit_of)
         kept = kept or ReadNotes()
         both = ReadNotes()
         both.took(kept)

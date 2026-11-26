@@ -27,7 +27,7 @@ path: which names its own code resolves to is what the model looks up again. A p
 of the effect model reads a fact of the effect model under its note
 (`refinery.lib.scripts.js.analysis.changes.EffectFact`), asks the write scan about a global name
 only inside a read path that names the name (`refinery.lib.scripts.js.analysis.reads.ReadKind`
-`WRITTEN`) or inside an answer of a model built for every version, and never reads whether the scan
+`WRITTEN`), and never reads whether the scan
 follows every write: only the questions of a pass ask that.
 
 Every such unit is computed with the answers the semantic model and the effect model keep emptied,
@@ -37,7 +37,8 @@ innermost read path around the question at every call: the fact of its subject, 
 program it names, or a read at or below the body it names. Anything else would be noted only by
 the first unit to ask, and hidden from every unit taking the answer later. An answer of a model
 built for every version of the tree (`refinery.lib.scripts.js.analysis.reads.ReadKind.VERSION`)
-hides nothing: a unit that noted it asks it again at every update.
+hides nothing: a unit that noted it asks it again at every update, and nothing read inside the
+read path of such an answer is noted or checked.
 """
 from __future__ import annotations
 
@@ -95,10 +96,9 @@ _INSTALL_FACTS = {
     'keys'     : EffectFact.INSTALL_KEYS,
 }
 
-_ASKED_OF_THE_SCAN = frozenset({ReadKind.WRITTEN, ReadKind.VERSION})
-
 _units: list[set[int]] = []
 _inside = [0]
+_unchecked = [0]
 _looking_up = [0]
 checking = [True]
 _restore: list[typing.Callable[[], None]] = []
@@ -146,8 +146,12 @@ _covering: list[ReadNotes | None] = []
 _asked: list[tuple[ReadPath, object]] = []
 
 
+def _checked() -> bool:
+    return bool(_parts) and bool(reads._frames) and not _unchecked[0]
+
+
 def _missing(answer: str, key: object) -> None:
-    if not _parts or not reads._frames:
+    if not _checked():
         return
     frame = reads._frames[-1]
     missed = _parts[-1].missed
@@ -157,7 +161,7 @@ def _missing(answer: str, key: object) -> None:
 
 
 def _stored(answer: str, key: object) -> None:
-    if not _parts or not reads._frames:
+    if not _checked():
         return
     part = _parts[-1]
     fill = part.missed.get((id(reads._frames[-1]), answer, key))
@@ -242,7 +246,7 @@ def refuse(read: str) -> None:
 
 
 def _current() -> _Read | None:
-    if not _parts or not reads._frames:
+    if not _checked():
         return None
     notes = reads._frames[-1]
     if _covering and _covering[-1] is notes:
@@ -251,7 +255,7 @@ def _current() -> _Read | None:
 
 
 def _effect_part() -> _Part | None:
-    if not _parts or not reads._frames or _parts[-1].judgments is None:
+    if not _checked() or _parts[-1].judgments is None:
         return None
     return _parts[-1]
 
@@ -318,7 +322,7 @@ def _enter() -> None:
 
     def fact_reader(read: typing.Callable[..., object]):
         def get(self, name: str):
-            if (fact := _FACTS.get(name)) is not None and _parts and reads._frames:
+            if (fact := _FACTS.get(name)) is not None and _checked():
                 _parts[-1].read_in(reads._frames[-1]).facts.add(fact)
             return read(self, name)
         return get
@@ -343,7 +347,7 @@ def _enter() -> None:
         if _effect_part() is not None:
             if name == 'followable':
                 refuse('whether the write scan follows every write, in an effect part')
-            if name in ('names', 'keys') and (not _asked or _asked[-1][0].kind not in _ASKED_OF_THE_SCAN):
+            if name in ('names', 'keys') and (not _asked or _asked[-1][0].kind is not ReadKind.WRITTEN):
                 refuse(F'the {name} of the write scan outside a read path naming the name')
         return scan_read(self, name)
 
@@ -582,17 +586,20 @@ def _exempting(path: ReadPath) -> typing.Callable:
         item = None
         if position >= 0:
             item = args[position] if position < len(args) else kwargs.get(subject or '')
-        covering = position >= 0 and _parts and reads._frames
+        covering = position >= 0 and _checked()
         if covering:
             notes = reads._frames[-1]
             if item is not None:
                 _parts[-1].read_in(notes).expected.add((item, path.kind))
             _covering.append(notes)
+        unchecked = path.kind is ReadKind.VERSION
         _asked.append((path, item))
         _inside[0] += 1
+        _unchecked[0] += unchecked
         try:
             return function(*args, **kwargs)
         finally:
+            _unchecked[0] -= unchecked
             _inside[0] -= 1
             _asked.pop()
             if covering:

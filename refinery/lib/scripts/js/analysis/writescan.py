@@ -29,9 +29,8 @@ from refinery.lib.scripts.js.analysis.intrinsics import (
     record_assumptions,
     written_part,
 )
-from refinery.lib.scripts.js.analysis.model import SemanticModel
 from refinery.lib.scripts.js.analysis.reach import Holder, NoteIndex, reached
-from refinery.lib.scripts.js.analysis.reads import ReadNotes
+from refinery.lib.scripts.js.analysis.reads import ReadNotes, settle_every_standing
 from refinery.lib.scripts.js.analysis.records import BindingRecords, RecordChange, RecordState
 from refinery.lib.scripts.modelcache import ChangeSet
 
@@ -124,24 +123,6 @@ def _move(counts: Counter[str], item: str, sign: int, touched: set[str], name: s
         touched.add(item if name is None else name)
 
 
-def _normalize(model: SemanticModel, notes: ReadNotes | None) -> None:
-    """
-    Take, in *notes* and every note they took, the nodes whose standing was read as the units
-    holding them (`refinery.lib.scripts.js.analysis.reads.ReadNotes.settle_standing`).
-    """
-    if notes is None:
-        return
-    seen: set[int] = set()
-    pending = [notes]
-    while pending:
-        item = pending.pop()
-        if id(item) in seen:
-            continue
-        seen.add(id(item))
-        item.settle_standing(model.unit_of)
-        pending.extend(item.taken.values())
-
-
 @dataclass(eq=False)
 class ScanState:
     """
@@ -184,7 +165,7 @@ def build_scan(records: RecordState) -> ScanState:
         counts.bind(name, 1, touched)
     for unit, piece in model.pieces.items():
         part = written_part(model, aliases, piece)
-        _normalize(model, part.notes)
+        settle_every_standing(part.notes, model.unit_of)
         parts[unit] = part
         index.take((Holder.PART, unit), part.notes)
         counts.add(part, 1, touched)
@@ -234,7 +215,7 @@ def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
         aliases = _IntrinsicAliases(model, BindingRecords(records))
         for unit in due:
             part = written_part(model, aliases, model.pieces[unit])
-            _normalize(model, part.notes)
+            settle_every_standing(part.notes, model.unit_of)
             old = state.parts.get(unit)
             if old is not None:
                 counts.add(old, -1, touched)
@@ -286,11 +267,12 @@ def served_scan(state: ScanState, records: BindingRecords) -> IntrinsicWrites:
     """
     The scan a cache serving *records* is served from *state*: the names and keys composed last
     and whether every part follows every write, read through an alias relation of its own, so that
-    no answer stored for the cache that was served the state before reaches it. A state served for
-    the first time has the model record what its parts assumed of a key (`ScanState.recorded`).
+    no answer stored for the cache that was served the state before reaches it, carrying the state
+    it was served from. A state served for the first time has the model record what its parts
+    assumed of a key (`ScanState.recorded`).
     """
     if not state.recorded:
         record_assumptions(state.records.model, state.parts.values())
         state.recorded = True
     names, keys, followable = state.composed
-    return IntrinsicWrites(names, dict(keys), _IntrinsicAliases(records.model, records), followable)
+    return IntrinsicWrites(names, dict(keys), _IntrinsicAliases(records.model, records), followable, state)

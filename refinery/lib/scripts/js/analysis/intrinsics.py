@@ -85,6 +85,7 @@ from refinery.lib.scripts.js.model import (
 )
 
 if TYPE_CHECKING:
+    from refinery.lib.scripts.js.analysis.writescan import ScanState
     from refinery.lib.scripts.js.analysis.records import BindingRecords
 
 SPECIES_KEYS = PROTOTYPE_CHAIN_PROPERTIES
@@ -432,11 +433,16 @@ class IntrinsicWrites:
     a name recorded in one for a reason the other cannot express is a name one caller refuses and
     the other clears. Where a write cannot be pinned to a key, *keys* records the name unbounded
     rather than omitting it, so `keys` never reports less about a name than `names` does.
+
+    A scan a cache serves from the state it keeps across edits carries that state (*state*,
+    `refinery.lib.scripts.js.analysis.writescan.ScanState`), which the analyses kept over the scan
+    are bound to.
     """
     names: frozenset[str]
     keys: dict[str, frozenset[str] | None]
     aliases: _IntrinsicAliases
     followable: bool
+    state: ScanState | None = None
 
     def key_written(self, name: str, key: str) -> bool:
         """
@@ -647,7 +653,7 @@ def build_intrinsic_writes(model: SemanticModel, records: BindingRecords | None 
     code whose writes this analysis cannot enumerate.
 
     This is the per-name counterpart of
-    `refinery.lib.scripts.js.analysis.effects._intrinsics_pristine`, which answers the same question
+    `refinery.lib.scripts.js.analysis.summaries.intrinsics_pristine`, which answers the same question
     for a fixed root set but collapses it to one program-wide flag. Keeping the answer per name is
     what lets a program that patches `Object.prototype` still have its `Math.floor` calls folded;
     the flag cannot express that, because one disturbed root disables every other one.

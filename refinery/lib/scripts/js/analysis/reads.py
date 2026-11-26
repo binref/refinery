@@ -56,6 +56,7 @@ __all__ = [
     'noting',
     'read_path',
     'read_paths',
+    'settle_every_standing',
     'watching',
 ]
 
@@ -113,7 +114,8 @@ class ReadKind(enum.Enum):
     """
     VERSION = 'version'
     """
-    The answer of a model built for every version of the tree.
+    The answer of a model built for every version of the tree. A unit that reads one asks it again
+    at every update, so what finding the answer reads is noted nowhere: only the read itself is.
     """
     STANDING = 'standing'
     """
@@ -316,6 +318,25 @@ class ReadNotes:
         )
 
 
+def settle_every_standing(notes: ReadNotes | None, unit_of: Callable[[Node], Node | None]) -> None:
+    """
+    Take, in *notes* and every note they took, the nodes whose standing was read as the units
+    *unit_of* gives for them (`ReadNotes.settle_standing`), which is what a result kept across edits
+    holds.
+    """
+    if notes is None:
+        return
+    seen: set[int] = set()
+    pending = [notes]
+    while pending:
+        item = pending.pop()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        item.settle_standing(unit_of)
+        pending.extend(item.taken.values())
+
+
 PARTS_READ: dict[ReadKind, Published] = {
     ReadKind.RESOLUTION : Published.DECLARED | Published.REACHED | Published.READ_AT_ALL,
     ReadKind.VALUES     : Published.DECLARED | Published.WRITES | Published.INDEFINITE_WRITES | Published.DYNAMIC_REFS | Published.STORED,
@@ -444,8 +465,9 @@ def read_path(
     Declare the decorated function a read path for facts of *kind*: what it reads while a unit is
     computed is read by that unit as a fact of that kind. Where *subject* names the parameter
     holding the binding, function or name it reads of, or *facts* names the facts of the program it
-    reads, every call made while a unit is computed with notes (`computing`) notes them. A read
-    path that notes nothing is returned as it is.
+    reads, every call made while a unit is computed with notes (`computing`) notes them; a read
+    path of the answers of a model built for every version (`ReadKind.VERSION`) notes nothing of
+    what it reads itself. A read path that notes nothing is returned as it is.
     """
     noted_facts = frozenset(facts)
 
@@ -458,15 +480,19 @@ def read_path(
 
         @functools.wraps(function)
         def noted(*args, **kwargs):
-            if _frames:
-                notes = _frames[-1]
-                if position >= 0:
-                    item = args[position] if position < len(args) else kwargs.get(name)
-                    if item is not None:
-                        notes.read(item, kind)
-                if noted_facts:
-                    notes.read_facts(noted_facts)
-            return function(*args, **kwargs)
+            if not _frames:
+                return function(*args, **kwargs)
+            notes = _frames[-1]
+            if position >= 0:
+                item = args[position] if position < len(args) else kwargs.get(name)
+                if item is not None:
+                    notes.read(item, kind)
+            if noted_facts:
+                notes.read_facts(noted_facts)
+            if kind is not ReadKind.VERSION:
+                return function(*args, **kwargs)
+            with noting(ReadNotes()):
+                return function(*args, **kwargs)
 
         _READ_PATHS.append(ReadPath(noted, kind, subject, noted_facts))
         return typing.cast(_Function, noted)
