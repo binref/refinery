@@ -3609,6 +3609,17 @@ class TestTheKeptEffectModelAnswersAPass(KeptAnalysisTest):
         self.assertEqual((first.refused, second.refused), (True, False))
 
 
+class TestTheKeptEffectModelAfterAFunctionIsUnwrapped(KeptAnalysisTest):
+
+    def test_a_function_nested_in_an_unwrapped_function_writes_what_it_wrote(self):
+        ast, cache = _kept('var x; function F() { function g() { x = 1; } g(); } F(); x;')
+        self.assertTrue(cache.effects.summary_of(function_named(ast, 'g')).writes_global)
+        outer = function_named(ast, 'F')
+        assert outer.body is not None
+        set_child_list(ast, 'body', [statement for item in ast.body for statement in (outer.body.body if item is outer else [item])])
+        self.assertTrue(cache.effects.summary_of(function_named(ast, 'g')).writes_global)
+
+
 class TestTheKeptEffectModelUnderAPin(KeptAnalysisTest):
 
     @a_property_of_the_pin_itself

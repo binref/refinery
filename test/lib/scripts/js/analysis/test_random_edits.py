@@ -131,3 +131,9 @@ class TestAnalysesKeptAcrossRandomEditsOfCallsWritesAndClosures(KeptAnalysisTest
 
     def test_seeds_500_to_599_agree_with_analyses_built_from_scratch_and_with_a_round_robin(self):
         _agree(CALLS_WRITES_AND_CLOSURES, 500, summaries_settle_by_round_robin)
+
+
+class TestAnalysesKeptAcrossTheRandomEditsThatFoundADefect(KeptAnalysisTest):
+
+    def test_removing_a_function_reported_before_the_static_block_it_holds_agrees_with_analyses_built_from_scratch(self):
+        EditRun(CLASSES_TABLES_AND_THE_HOST, 1282).play(_STEPS)

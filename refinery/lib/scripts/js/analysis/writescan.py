@@ -42,6 +42,7 @@ __all__ = [
     'update_scan',
 ]
 
+
 @dataclass(eq=False)
 class _Counts:
     """

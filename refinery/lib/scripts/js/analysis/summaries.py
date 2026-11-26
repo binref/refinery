@@ -636,13 +636,22 @@ def _runs_around(unit: Node, runs: Mapping[Node, None]) -> tuple[Node, ...]:
 def _give(composed: Summaries, contributions: tuple[Contribution, ...], sign: int) -> set[Node]:
     """
     Count *contributions* into the input of the runs they give to, with *sign* one, or out of it,
-    with *sign* minus one, keep the callers of every function they call, and return those runs.
+    with *sign* minus one, keep the callers of every function they call, and return those runs. A
+    run an update forgot took its input with it, so what a part kept elsewhere gave it is not
+    counted out of it; an update takes the parts of every dropped unit out before it forgets a
+    dropped run.
     """
     touched: set[Node] = set()
     for contribution in contributions:
         run = contribution.run
         held = composed.inputs.get(run)
         if held is None:
+            if run not in composed.runs:
+                if sign > 0:
+                    raise RuntimeError('a contribution is given to a function that is no run')
+                continue
+            if sign < 0:
+                raise RuntimeError('a contribution is taken out of a run that holds none')
             held = composed.inputs[run] = _Input()
         for callee in held.add(contribution, sign):
             if sign > 0:
@@ -826,6 +835,7 @@ def update_summaries(
     for unit in report.dropped_units:
         marked |= _drop_part(composed, unit)
         moved.update(composed.around.pop(unit, ()))
+    for unit in report.dropped_units:
         if unit in composed.runs:
             marked |= _drop_run(composed, unit)
             dropped.append(unit)

@@ -106,6 +106,7 @@ number `Math.PI` or of the function `Math.floor` cannot change what `Math.floor(
 patching one of `Array.prototype` decides what `[1, 2].join()` means.
 """
 
+
 class _GlobalObject:
     """
     Sentinel denoting the global object as the value an expression evaluates to, distinct from a
