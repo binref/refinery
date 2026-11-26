@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from test import TestBase
+from test import TestBase, lines_executed
 from test.lib.scripts.js.printing import function_named
 
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
@@ -50,3 +50,19 @@ class TestTheNotesOfThePartAndOfTheLastStepOfOneFunction(TestBase):
         index.drop((Holder.PART, f), part)
         self.assertEqual(_written(model, index, a), set())
         self.assertEqual(_written(model, index, b), {(Holder.LAST_STEP, f)})
+
+
+class TestTheWorkOfFindingWhatAChangeReaches(TestBase):
+
+    def test_a_change_of_a_binding_many_results_read_another_part_of_costs_work_not_growing_with_them(self):
+        model = _model()
+        a = model.root_scope.bindings['a']
+        report = ModelChange(published_bindings={a: Published.READS})
+
+        def work(count: int) -> int:
+            index = NoteIndex()
+            for number in range(count):
+                index.take(number, _notes(a))
+            return lines_executed(lambda: reached(index, model, report, RecordChange(), frozenset()))
+
+        self.assertLess(work(400) - work(100), 100)

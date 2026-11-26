@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import typing
 
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Collection, Mapping, NamedTuple
 
@@ -312,22 +313,86 @@ class EffectPart(NamedTuple):
     assumed: _Assumed = ()
 
 
+_FLAGS = ('writes_global', 'throws', 'calls_unknown', 'mutates_returned_local')
+
+_SETS = ('captured_writes', 'written_bindings', 'dead_zone_reads')
+
+
+def _count(counts: Counter, item: object, sign: int) -> bool:
+    value = counts[item] + sign
+    if value:
+        counts[item] = value
+    else:
+        del counts[item]
+    return value == 0 or value == sign
+
+
+@dataclass(eq=False)
+class _Input:
+    """
+    What the units give one run (`Contribution`), counted, so that the part of a unit computed again
+    takes its old contribution out and puts its new one in: per flag of a summary the contributions
+    setting it (*flags*), per set of bindings of a summary the contributions naming each binding
+    (*bindings*), and per function the contributions whose calls reach it (*callees*).
+    """
+    flags: Counter[str] = field(default_factory=Counter)
+    bindings: dict[str, Counter[Binding]] = field(default_factory=lambda: {name: Counter() for name in _SETS})
+    callees: Counter[Node] = field(default_factory=Counter)
+
+    def add(self, contribution: Contribution, sign: int) -> list[Node]:
+        """
+        Count *contribution* in, with *sign* one, or out, with *sign* minus one, and return the
+        functions that started or stopped being called.
+        """
+        effects = contribution.effects
+        for name in _FLAGS:
+            if getattr(effects, name):
+                _count(self.flags, name, sign)
+        for name in _SETS:
+            counts = self.bindings[name]
+            for binding in getattr(effects, name):
+                _count(counts, binding, sign)
+        return [callee for callee in contribution.callees if _count(self.callees, callee, sign)]
+
+    def merged(self) -> EffectSummary:
+        """
+        The effects all contributions give the run together.
+        """
+        flags = self.flags
+        bindings = self.bindings
+        return EffectSummary(
+            writes_global='writes_global' in flags,
+            throws='throws' in flags,
+            calls_unknown='calls_unknown' in flags,
+            mutates_returned_local='mutates_returned_local' in flags,
+            captured_writes=set(bindings['captured_writes']),
+            written_bindings=set(bindings['written_bindings']),
+            dead_zone_reads=set(bindings['dead_zone_reads']),
+        )
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, _Input)
+            and self.flags == other.flags
+            and self.bindings == other.bindings
+            and self.callees.keys() == other.callees.keys()
+        )
+
+
 @dataclass(eq=False)
 class Summaries:
     """
     The summaries of the runs of a program and what they are put together from (`build_summaries`,
     `update_summaries`): the runs (*runs*, the script first), the part of every unit (*parts*), per
-    run what each unit gives it (*given*) and the functions the calls of those units reach
-    (*callees*), per function the runs whose units call it (*callers*), the summary of each run
-    (*summaries*), the notes of what the last step of each run read, where it read anything
-    (*steps*), the index of the notes of the parts and the last steps (*index*), the runs whose code
-    holds each unit, innermost first (*around*), and the answers about dead zones the last steps
-    took (*dead_zones*), which an update asks again.
+    run what its units give it, counted (*inputs*), per function the runs whose units call it
+    (*callers*), the summary of each run (*summaries*), the notes of what the last step of each run
+    read, where it read anything (*steps*), the index of the notes of the parts and the last steps
+    (*index*), the runs whose code holds each unit, innermost first (*around*), and the answers
+    about dead zones the last steps took (*dead_zones*), which an update asks again.
     """
     runs: dict[Node, None] = field(default_factory=dict)
     parts: dict[Node, EffectPart] = field(default_factory=dict)
-    given: dict[Node, dict[Node, Contribution]] = field(default_factory=dict)
-    callees: dict[Node, tuple[Node, ...]] = field(default_factory=dict)
+    inputs: dict[Node, _Input] = field(default_factory=dict)
     callers: dict[Node, set[Node]] = field(default_factory=dict)
     summaries: dict[Node, EffectSummary] = field(default_factory=dict)
     steps: dict[Node, ReadNotes] = field(default_factory=dict)
@@ -568,6 +633,28 @@ def _runs_around(unit: Node, runs: Mapping[Node, None]) -> tuple[Node, ...]:
     return tuple(chain)
 
 
+def _give(composed: Summaries, contributions: tuple[Contribution, ...], sign: int) -> set[Node]:
+    """
+    Count *contributions* into the input of the runs they give to, with *sign* one, or out of it,
+    with *sign* minus one, keep the callers of every function they call, and return those runs.
+    """
+    touched: set[Node] = set()
+    for contribution in contributions:
+        run = contribution.run
+        held = composed.inputs.get(run)
+        if held is None:
+            held = composed.inputs[run] = _Input()
+        for callee in held.add(contribution, sign):
+            if sign > 0:
+                composed.callers.setdefault(callee, set()).add(run)
+            elif (callers := composed.callers.get(callee)) is not None:
+                callers.discard(run)
+                if not callers:
+                    del composed.callers[callee]
+        touched.add(run)
+    return touched
+
+
 def _take_part(composed: Summaries, model: SemanticModel, unit: Node, part: EffectPart) -> set[Node]:
     """
     Hold *part* as the part of *unit* in *composed*, with its notes in the index, and return the
@@ -579,12 +666,9 @@ def _take_part(composed: Summaries, model: SemanticModel, unit: Node, part: Effe
     if old is not None:
         composed.index.drop((Holder.PART, unit), old.notes)
     if old is None or old.given != part.given:
-        for contribution in () if old is None else old.given:
-            composed.given.get(contribution.run, {}).pop(unit, None)
-            touched.add(contribution.run)
-        for contribution in part.given:
-            composed.given.setdefault(contribution.run, {})[unit] = contribution
-            touched.add(contribution.run)
+        if old is not None:
+            touched |= _give(composed, old.given, -1)
+        touched |= _give(composed, part.given, 1)
     composed.parts[unit] = part
     composed.index.take((Holder.PART, unit), part.notes)
     return touched
@@ -598,9 +682,7 @@ def _drop_part(composed: Summaries, unit: Node) -> set[Node]:
     if part is None:
         return set()
     composed.index.drop((Holder.PART, unit), part.notes)
-    for contribution in part.given:
-        composed.given.get(contribution.run, {}).pop(unit, None)
-    return {contribution.run for contribution in part.given}
+    return _give(composed, part.given, -1)
 
 
 def _drop_run(composed: Summaries, run: Node) -> set[Node]:
@@ -611,33 +693,18 @@ def _drop_run(composed: Summaries, run: Node) -> set[Node]:
     del composed.runs[run]
     composed.summaries.pop(run, None)
     composed.index.drop((Holder.LAST_STEP, run), composed.steps.pop(run, None))
-    composed.given.pop(run, None)
-    _set_callees(composed, run, ())
-    return set(composed.callers.get(run, ()))
-
-
-def _set_callees(composed: Summaries, run: Node, callees: tuple[Node, ...]) -> None:
-    for callee in composed.callees.pop(run, ()):
-        callers = composed.callers.get(callee)
-        if callers is not None:
+    held = composed.inputs.pop(run, None)
+    for callee in () if held is None else held.callees:
+        if (callers := composed.callers.get(callee)) is not None:
             callers.discard(run)
             if not callers:
                 del composed.callers[callee]
-    if callees:
-        composed.callees[run] = callees
-    for callee in callees:
-        composed.callers.setdefault(callee, set()).add(run)
+    return set(composed.callers.get(run, ()))
 
 
-def _take_input(composed: Summaries, run: Node) -> None:
-    """
-    Gather the functions the calls the units give *run* reach, and hold *run* among their callers.
-    """
-    callees: dict[Node, None] = {}
-    for contribution in composed.given.get(run, {}).values():
-        for callee in contribution.callees:
-            callees.setdefault(callee, None)
-    _set_callees(composed, run, tuple(callees))
+def _callees(composed: Summaries, run: Node) -> Collection[Node]:
+    held = composed.inputs.get(run)
+    return () if held is None else held.callees.keys()
 
 
 def _step(judgments: EffectJudgments, composed: Summaries, run: Node) -> EffectSummary:
@@ -645,10 +712,9 @@ def _step(judgments: EffectJudgments, composed: Summaries, run: Node) -> EffectS
     The summary of *run* from what its units give it and the summaries of its callees as they stand
     (`last_step`), whose notes replace the ones of the step before.
     """
-    merged = EffectSummary()
-    for contribution in composed.given.get(run, {}).values():
-        merged.absorb(contribution.effects)
-    for callee in composed.callees.get(run, ()):
+    held = composed.inputs.get(run)
+    merged = EffectSummary() if held is None else held.merged()
+    for callee in _callees(composed, run):
         merged.absorb(composed.summaries.get(callee, _UNKNOWN) if callee in composed.runs else _UNKNOWN)
     summary, notes = last_step(judgments, run, merged)
     composed.index.drop((Holder.LAST_STEP, run), composed.steps.pop(run, None))
@@ -673,11 +739,11 @@ def _compute(judgments: EffectJudgments, composed: Summaries, visit: list[Node],
     changed: set[Node] = set()
 
     def inside(run: Node) -> list[Node]:
-        return [callee for callee in composed.callees.get(run, ()) if callee in visiting]
+        return [callee for callee in _callees(composed, run) if callee in visiting]
 
     for component in strongly_connected_components(visit, inside):
         if not any(run in marked for run in component) and not any(
-            callee in changed for run in component for callee in composed.callees.get(run, ())
+            callee in changed for run in component for callee in _callees(composed, run)
         ):
             continue
         before = {run: composed.summaries.get(run) for run in component}
@@ -716,8 +782,6 @@ def build_summaries(judgments: EffectJudgments) -> Summaries:
     for unit, piece in model.pieces.items():
         _take_part(composed, model, unit, part_of(judgments, piece, runs_of_unit(root, unit)))
         composed.around[unit] = _runs_around(unit, composed.runs)
-    for run in composed.runs:
-        _take_input(composed, run)
     _compute(judgments, composed, list(composed.runs), set(composed.runs))
     return composed
 
@@ -771,8 +835,8 @@ def update_summaries(
             marked.add(unit)
     gone = set(report.dropped_bindings)
     for binding, answer in list(composed.dead_zones.items()):
-        holders = composed.index.bindings.get(binding)
-        if binding in gone or not holders or not any(ReadKind.VERSION in kinds for kinds in holders.values()):
+        holders = composed.index.bindings.get(binding, {}).get(ReadKind.VERSION)
+        if binding in gone or not holders:
             del composed.dead_zones[binding]
             continue
         if judgments._binding_reads_past_dead_zone(binding) != answer:
@@ -799,8 +863,6 @@ def update_summaries(
     moved.discard(root)
     marked |= moved
     marked &= composed.runs.keys()
-    for run in marked:
-        _take_input(composed, run)
     visit: dict[Node, None] = {}
     pending = list(marked)
     while pending:
@@ -969,9 +1031,10 @@ def _index_owned(index: NoteIndex) -> dict[tuple[str, object], dict[object, froz
         for owner in index.owners_of([holder]):
             entry[owner] = entry.get(owner, frozenset()) | kinds
 
-    for binding, holders in index.bindings.items():
-        for holder, kinds in holders.items():
-            add(('binding', binding), holder, kinds)
+    for binding, held in index.bindings.items():
+        for kind, holders in held.items():
+            for holder in holders:
+                add(('binding', binding), holder, frozenset({kind}))
     for category, held in (('body', index.bodies), ('unit', index.units), ('name', index.names), ('fact', index.facts)):
         for key, holders in held.items():
             for holder in holders:
@@ -1015,7 +1078,7 @@ def kept_effects_agree(kept: KeptEffects, fresh: KeptEffects) -> bool:
     """
     Whether *kept*, an effect model updated in place, holds what *fresh*, built from scratch over the
     same scan, holds: the same runs, the same parts with notes that cover the same reads
-    (`_covered`), the same input and callers of every run, the same summaries, last steps whose
+    (`_covered`), the same counted input and callers of every run, the same summaries, last steps whose
     notes cover the same reads, the same runs around every unit, the dead-zone answers the fresh
     steps took, and the same state served; and whether the index of the notes of *kept* is the one
     its notes make. Where *kept* was served, the model records every key assumption of the fresh
@@ -1034,9 +1097,9 @@ def kept_effects_agree(kept: KeptEffects, fresh: KeptEffects) -> bool:
             return False
         if kept.recorded and not record.holds(theirs.assumed):
             return False
-    if {run: given for run, given in mine.given.items() if given} != {run: given for run, given in other.given.items() if given}:
-        return False
-    if {run: set(callees) for run, callees in mine.callees.items()} != {run: set(callees) for run, callees in other.callees.items()}:
+    if {run: held for run, held in mine.inputs.items() if held.callees or held.flags or any(held.bindings.values())} != {
+        run: held for run, held in other.inputs.items() if held.callees or held.flags or any(held.bindings.values())
+    }:
         return False
     if mine.callers != other.callers or mine.summaries != other.summaries or mine.around != other.around:
         return False

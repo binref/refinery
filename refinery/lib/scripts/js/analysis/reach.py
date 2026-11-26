@@ -60,8 +60,9 @@ _GROUPS_OF_KIND = {
 class NoteIndex:
     """
     The notes of every result (`refinery.lib.scripts.js.analysis.reads.ReadNotes`) taken by what
-    they name, so that an update finds the results a change reaches: per binding the holders whose
-    notes name a kind of read of it, per function the holders that walked its body, per unit the
+    they name, so that an update finds the results a change reaches: per binding and kind of read
+    the holders whose notes name that read of it, so that a change of one part of a binding costs
+    the holders that read that part, per function the holders that walked its body, per unit the
     holders that looked at its code, per global name the holders that asked the write scan about
     it, per fact the holders that read it, and the holders that read the whole program. A holder is
     a result (`Owner`), whose notes the result holds, or the notes of an answer kept for many that
@@ -71,7 +72,7 @@ class NoteIndex:
     """
     taken: dict[int, ReadNotes] = field(default_factory=dict)
     takers: dict[int, set[_Key]] = field(default_factory=dict)
-    bindings: dict[Binding, dict[_Key, frozenset[ReadKind]]] = field(default_factory=dict)
+    bindings: dict[Binding, dict[ReadKind, set[_Key]]] = field(default_factory=dict)
     bodies: dict[Node, set[_Key]] = field(default_factory=dict)
     units: dict[Node, set[_Key]] = field(default_factory=dict)
     names: dict[str, set[_Key]] = field(default_factory=dict)
@@ -85,7 +86,9 @@ class NoteIndex:
         if notes is None:
             return
         for binding, kinds in notes.bindings.items():
-            self.bindings.setdefault(binding, {})[holder] = kinds
+            held = self.bindings.setdefault(binding, {})
+            for kind in kinds:
+                held.setdefault(kind, set()).add(holder)
         for body in notes.bodies:
             self.bodies.setdefault(body, set()).add(holder)
         for looked in notes.units:
@@ -113,8 +116,14 @@ class NoteIndex:
         """
         if notes is None:
             return
-        for binding in notes.bindings:
-            _discard(self.bindings, binding, holder)
+        for binding, kinds in notes.bindings.items():
+            held = self.bindings.get(binding)
+            if held is None:
+                continue
+            for kind in kinds:
+                _discard(held, kind, holder)
+            if not held:
+                del self.bindings[binding]
         for body in notes.bodies:
             _discard(self.bodies, body, holder)
         for looked in notes.units:
@@ -156,10 +165,7 @@ def _discard(index: dict, key: object, holder: _Key) -> None:
     held = index.get(key)
     if held is None:
         return
-    if isinstance(held, dict):
-        held.pop(holder, None)
-    else:
-        held.discard(holder)
+    held.discard(holder)
     if not held:
         del index[key]
 
@@ -198,19 +204,20 @@ def reached(
     for binding, groups in layer.groups.items():
         if groups & unnoted:
             due.update((Holder.PART, unit) for unit in model.units_referencing(binding))
-        for holder, kinds in index.bindings.get(binding, {}).items():
-            if any(groups & _GROUPS_OF_KIND.get(kind, RecordGroup(0)) for kind in kinds):
-                due.add(holder)
+        for kind, holders in index.bindings.get(binding, {}).items():
+            if groups & _GROUPS_OF_KIND.get(kind, RecordGroup(0)):
+                due.update(holders)
     for binding, parts in report.published_bindings.items():
-        for holder, kinds in index.bindings.get(binding, {}).items():
-            if any(parts & PARTS_READ.get(kind, Published(0)) for kind in kinds):
-                due.add(holder)
+        for kind, holders in index.bindings.get(binding, {}).items():
+            if parts & PARTS_READ.get(kind, Published(0)):
+                due.update(holders)
     for binding in (*report.moved_units, *report.rejudged_bindings):
-        for holder, kinds in index.bindings.get(binding, {}).items():
-            if ReadKind.REFERENCES in kinds or ReadKind.OWNED in kinds:
-                due.add(holder)
+        held = index.bindings.get(binding, {})
+        due.update(held.get(ReadKind.REFERENCES, ()))
+        due.update(held.get(ReadKind.OWNED, ()))
     for binding in report.dropped_bindings:
-        due.update(index.bindings.get(binding, ()))
+        for holders in index.bindings.get(binding, {}).values():
+            due.update(holders)
     for unit in (*changed, *report.dropped_units):
         due.update(index.units.get(unit, ()))
         cursor: Node | None = unit

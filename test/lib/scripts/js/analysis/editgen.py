@@ -14,6 +14,7 @@ import enum
 import random
 
 from dataclasses import dataclass, field
+from typing import Callable
 
 from refinery.lib.scripts import (
     Node,
@@ -23,9 +24,11 @@ from refinery.lib.scripts import (
     set_value,
 )
 from refinery.lib.scripts.js.analysis.cache import ModelCache
+from refinery.lib.scripts.js.analysis.effects import EffectModel
 from refinery.lib.scripts.js.analysis.intrinsics import SpeculationRefuted
 from refinery.lib.scripts.js.analysis.model import SemanticModel
 from refinery.lib.scripts.js.analysis.records import ReferenceTest
+from refinery.lib.scripts.js.analysis.summaries import EffectSummary, last_step, part_of, runs_of_unit
 from refinery.lib.scripts.js.model import (
     JsArrayExpression,
     JsAssignmentExpression,
@@ -322,6 +325,101 @@ Functions declared in blocks, whose names Annex B copies into variables that oth
 built-in objects through, calling themselves inside `with`, beside `eval` and assignments to the
 variables they are copied into, and programs cut off before their end.
 """
+
+CALLS_WRITES_AND_CLOSURES = Vocabulary(
+    names=('a', 'b', 's', 't', 'u'),
+    builtins=('Math', 'Array', 'String'),
+    functions=('f', 'g', 'h'),
+    statements=(
+        '{x} = 1;',
+        '{x}++;',
+        'var {x} = [];',
+        'var {x} = {f}();',
+        '{x}[0] = 1;',
+        '{x}.k = {y};',
+        'return {x};',
+        'return [];',
+        '{f}();',
+        'saved = {f};',
+        'let {x} = 1;',
+        'const {x} = {y};',
+        '{B}.floor = {f};',
+        '{B}.prototype.k = 1;',
+        'var {x} = {y}.slice();',
+        '{x}.constructor = Object;',
+        'if ({x}) {{ {f}(); }}',
+        '{f}.caller;',
+    ),
+    blocks=(
+        'function {f}({p}) {{ {S} }}',
+        'var {f} = function ({p}) {{ {S} }};',
+        'function* {f}() {{ {S} }}',
+        'var {f} = ({p}) => {{ {S} }};',
+        'if ({x}) {{ {S} }}',
+    ),
+    endings=(
+        '',
+        'f();',
+        '{ a();',
+    ),
+    expressions=(
+        '{x}',
+        '{f}()',
+        '{f}',
+        '[]',
+        '{B}',
+    ),
+    keys=(
+        'k',
+        'constructor',
+        'floor',
+    ),
+)
+"""
+Functions that write variables of the functions they are nested in, call each other in cycles,
+build the containers their callers write into, are stored where a later run calls them, read a
+`let` of their caller, or become generators; built-ins patched beside them, and programs cut off
+before their end.
+"""
+
+
+def summaries_by_round_robin(effects: EffectModel) -> dict[int, EffectSummary]:
+    """
+    The summaries of the runs of *effects* worked out a second way: every run computed in turn from
+    the parts of all units and the summaries of its callees as they stand, starting from empty
+    summaries, until none changes.
+    """
+    root = effects.model.root
+    parts = [part_of(effects, piece, runs_of_unit(root, unit)) for unit, piece in effects.model.pieces.items()]
+    runs = effects.state.functions
+    summaries = {id(run): EffectSummary() for run in runs}
+    changed = True
+    while changed:
+        changed = False
+        for run in runs:
+            merged = EffectSummary()
+            for part in parts:
+                for contribution in part.given:
+                    if contribution.run is not run:
+                        continue
+                    merged.absorb(contribution.effects)
+                    for callee in contribution.callees:
+                        merged.absorb(summaries.get(id(callee), EffectSummary(calls_unknown=True)))
+            summary, _ = last_step(effects, run, merged)
+            if summary != summaries[id(run)]:
+                summaries[id(run)] = summary
+                changed = True
+    return summaries
+
+
+def summaries_settle_by_round_robin(cache: ModelCache) -> None:
+    """
+    Raise where the summaries of the effect model *cache* serves are not the ones a round robin over
+    its parts settles on (`summaries_by_round_robin`).
+    """
+    effects = cache.effects
+    if dict(effects.state.summaries) != summaries_by_round_robin(effects):
+        raise AssertionError('the summaries differ from those of a round robin over the parts')
 
 
 class Read(str, enum.Enum):
@@ -669,12 +767,20 @@ def read_every_analysis(cache: ModelCache) -> None:
 @dataclass
 class EditRun:
     """
-    One seeded run: a program of *vocabulary* and the steps made on it, each an edit and a read.
+    One seeded run: a program of *vocabulary* and the steps made on it, each an edit and a read,
+    after every read of every analysis outside a pin also checked by *check*, where there is one: a
+    pin holds the analyses of the tree it was taken over, and the check reads the tree as it stands.
     """
     vocabulary: Vocabulary
     seed: int
     source: str = ''
     steps: list[str] = field(default_factory=list)
+    check: Callable[[ModelCache], None] | None = None
+
+    def _read(self, cache: ModelCache) -> None:
+        read_every_analysis(cache)
+        if self.check is not None and not cache._pins:
+            self.check(cache)
 
     def play(self, count: int) -> None:
         """
@@ -684,32 +790,32 @@ class EditRun:
         self.source = program(self.vocabulary, rng)
         ast = JsParser(self.source).parse()
         cache = ModelCache(ast)
-        read_every_analysis(cache)
+        self._read(cache)
         for _ in range(count):
             read = rng.choice(list(Read))
             if read is Read.PINNED:
                 with cache.pinned():
-                    read_every_analysis(cache)
+                    self._read(cache)
                     self.steps.append(edit(ast, self.vocabulary, rng))
-                    read_every_analysis(cache)
+                    self._read(cache)
             elif read is Read.SPECULATING:
                 try:
                     with cache.speculating():
-                        read_every_analysis(cache)
+                        self._read(cache)
                         self.steps.append(edit(ast, self.vocabulary, rng))
-                        read_every_analysis(cache)
+                        self._read(cache)
                 except SpeculationRefuted:
                     pass
             else:
                 self.steps.append(edit(ast, self.vocabulary, rng))
                 if read is Read.EVERY_ANALYSIS:
-                    read_every_analysis(cache)
+                    self._read(cache)
                 elif read is Read.MODEL:
                     cache.model
                 elif read is Read.SECOND_CACHE:
-                    read_every_analysis(ModelCache(ast))
+                    self._read(ModelCache(ast))
             self.steps[-1] = F'{self.steps[-1]}; read {read.value}'
-        read_every_analysis(cache)
+        self._read(cache)
 
     def report(self) -> str:
         """

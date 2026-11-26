@@ -5,22 +5,34 @@ import inspect
 
 from dataclasses import replace
 from typing import Callable, NamedTuple
+from unittest import mock
 
-from test import TestBase, backlog, fastest_processor_time, lines_executed, opportunity, processor_time_ratio, todo
+from test import (
+    TestBase,
+    a_property_of_the_pin_itself,
+    backlog,
+    fastest_processor_time,
+    lines_executed,
+    opportunity,
+    processor_time_ratio,
+    todo,
+)
+from test.lib.scripts.js import readguard, recordcheck
+from test.lib.scripts.js.analysis.editgen import summaries_by_round_robin
 from test.lib.scripts.js.analysis.jsgen import generate
 from test.lib.scripts.js.printing import function_named
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 from refinery.lib.scripts import Node, set_child, set_child_list, tree_version
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
-from refinery.lib.scripts.js.analysis.effects import EffectModel, build_effects
+from refinery.lib.scripts.js.analysis.effects import build_effects
 from refinery.lib.scripts.js.analysis.environment import FileKind, HostEnvironment
-from refinery.lib.scripts.js.analysis.intrinsics import GLOBAL_OBJECT
+from refinery.lib.scripts.js.analysis.intrinsics import GLOBAL_OBJECT, UnfollowedWriteRefusals
 from refinery.lib.scripts.js.analysis.judgments import container_literal_access_is_plain
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.model import SemanticModel
-from refinery.lib.scripts.js.analysis.summaries import EffectSummary, last_step, part_of, runs_of_unit
+from refinery.lib.scripts.js.analysis.summaries import EffectSummary
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
 from refinery.lib.scripts.js.model import (
     JsArrayExpression,
@@ -42,6 +54,7 @@ from refinery.lib.scripts.js.model import (
 from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
+from refinery.lib.scripts.modelcache import KeptResultDisagrees, ModelCacheBase
 
 
 _GLOBALS_THE_SPECIFICATION_MANDATES = (
@@ -1539,33 +1552,9 @@ class TestEffectModel(TestBase):
     def test_value_of_unknown_kind_read_by_slice_is_mutable(self):
         self.assertFalse(self._container('var a = make(); SINK(a.slice(0)); SINK(a[0]);'))
 
-    @staticmethod
-    def _summaries_by_round_robin(effects: EffectModel) -> dict[int, EffectSummary]:
-        root = effects.model.root
-        parts = [part_of(effects, piece, runs_of_unit(root, unit)) for unit, piece in effects.model.pieces.items()]
-        runs = effects.state.functions
-        summaries = {id(run): EffectSummary() for run in runs}
-        changed = True
-        while changed:
-            changed = False
-            for run in runs:
-                merged = EffectSummary()
-                for part in parts:
-                    for contribution in part.given:
-                        if contribution.run is not run:
-                            continue
-                        merged.absorb(contribution.effects)
-                        for callee in contribution.callees:
-                            merged.absorb(summaries.get(id(callee), EffectSummary(calls_unknown=True)))
-                summary, _ = last_step(effects, run, merged)
-                if summary != summaries[id(run)]:
-                    summaries[id(run)] = summary
-                    changed = True
-        return summaries
-
     def _assert_summaries_settle_where_round_robin_settles(self, source: str):
         ast, effects = self._effects(source)
-        self.assertEqual(dict(effects.state.summaries), self._summaries_by_round_robin(effects))
+        self.assertEqual(dict(effects.state.summaries), summaries_by_round_robin(effects))
 
     def test_the_summaries_settle_where_a_round_robin_over_the_parts_settles(self):
         for seed in range(64):
@@ -3271,6 +3260,16 @@ def _drop_top(index: int) -> Callable[[JsScript], None]:
     return edit
 
 
+def _made_a_generator(outer: str, name: str, source: str) -> Callable[[JsScript], None]:
+    def edit(root: JsScript) -> None:
+        nested = function_named(root, name)
+        body = function_named(root, outer).body
+        assert body is not None
+        generator = JsParser(source).parse().body[0]
+        set_child_list(body, 'body', [generator if statement is nested else statement for statement in body.body])
+    return edit
+
+
 def _move_into(moved: str, target: str) -> Callable[[JsScript], None]:
     def edit(root: JsScript) -> None:
         node = function_named(root, moved)
@@ -3467,6 +3466,27 @@ _EDITS_ELSEWHERE = {
         _said(),
         _said('calls_unknown'),
     ),
+    'the global object is handed to a function reading a name a function writes': _EditElsewhere(
+        'f',
+        'var w; function f() { w = 1; } function g(o) { return o.w; } function h() { } f();',
+        _body_of('h', 'g(globalThis);'),
+        _said(),
+        _said('writes_global', written='w'),
+    ),
+    'a function is reached through the caller of another': _EditElsewhere(
+        'f',
+        'var saved; function f() { var t = 0; function inc() { t++; } inc(); return t; } function h() { } f();',
+        _body_of('h', 'saved = h.caller;'),
+        _said(),
+        _said(written='t', captured='t'),
+    ),
+    'a nested function becomes a generator': _EditElsewhere(
+        'f',
+        'function f() { var t = 0; function k() { t++; } k(); return t; } f();',
+        _made_a_generator('f', 'k', 'function* k() { t++; }'),
+        _said(),
+        _said(written='t', captured='t'),
+    ),
     'a host name a callee reads is deleted elsewhere': _EditElsewhere(
         'f',
         'function g() { return window; } function f() { g(); } function h() { } f();',
@@ -3488,3 +3508,153 @@ class TestWhatAFunctionMayDoAfterAnEditElsewhere(KeptAnalysisTest):
                 self.assertEqual(_what_is_said(cache.effects.summary_of(function_named(ast, case.focus))), case.before)
                 case.edit(ast)
                 self.assertEqual(_what_is_said(cache.effects.summary_of(function_named(ast, case.focus))), case.after)
+
+
+class TestTheWorkOfTheKeptEffectModel(KeptAnalysisTest):
+
+    @staticmethod
+    def _work(source: Callable[[int], str], edit: Callable[[JsScript], None]) -> Callable[[int], int]:
+        def work(count: int) -> int:
+            ast = JsParser(source(count)).parse()
+            cache = ModelCache(ast)
+            cache.effects
+            edit(ast)
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False), \
+                    mock.patch.object(recordcheck, 'checking', [False]), \
+                    mock.patch.object(readguard, 'checking', [False]):
+                cache.intrinsic_writes
+                cache.dominance
+                return lines_executed(lambda: cache.effects)
+        return work
+
+    def test_an_edit_in_one_of_many_functions_costs_work_not_growing_with_them(self):
+        work = self._work(
+            lambda count: ' '.join(F'function f{index}() {{ return Math.floor({index}); }}' for index in range(count)),
+            _body_of('f0', 'x = 1;'),
+        )
+        self.assertLess(work(400) - work(100), 300)
+
+    def test_an_edit_in_one_of_many_top_level_statements_costs_work_not_growing_with_them(self):
+        def edit(root: JsScript) -> None:
+            statements = list(root.body)
+            statements[0] = JsParser('var v0 = Math.ceil(0);').parse().body[0]
+            set_child_list(root, 'body', statements)
+        work = self._work(
+            lambda count: ' '.join(F'var v{index} = Math.floor({index});' for index in range(count)),
+            edit,
+        )
+        self.assertLess(work(400) - work(100), 300)
+
+    def test_an_edit_in_one_of_many_functions_nested_in_one_function_costs_work_not_growing_with_them(self):
+        work = self._work(
+            lambda count: 'function F() { ' + ' '.join(
+                F'function g{index}() {{ return {index}; }}' for index in range(count)
+            ) + ' } F();',
+            _body_of('g0', 'x = 1;'),
+        )
+        self.assertLess(work(400) - work(100), 300)
+
+    def test_an_edit_in_one_of_many_callers_of_one_helper_costs_work_not_growing_with_them(self):
+        work = self._work(
+            lambda count: 'function h() { return 1; } ' + ' '.join(
+                F'function f{index}() {{ return h(); }}' for index in range(count)
+            ),
+            _body_of('f0', 'x = 1;'),
+        )
+        self.assertLess(work(400) - work(100), 300)
+
+    def test_removing_one_call_of_a_helper_many_functions_call_costs_work_not_growing_with_them(self):
+        work = self._work(
+            lambda count: 'var x; function h() { x = 1; } ' + ' '.join(
+                F'function f{index}() {{ h(); }}' for index in range(count)
+            ) + ' x;',
+            _body_of('f0', ''),
+        )
+        self.assertLess(work(400) - work(100), 300)
+
+    def test_a_write_the_last_callee_of_a_chain_of_calls_gains_costs_work_linear_in_its_length(self):
+        def source(count: int) -> str:
+            chain = ' '.join(F'function f{index}() {{ f{index + 1}(); }}' for index in range(count))
+            return F'var x; {chain} function f{count}() {{ }} f0(); x;'
+
+        def work(count: int) -> int:
+            return self._work(source, _body_of(F'f{count}', 'x = 1;'))(count)
+        self.assertWorkGrowsLinearly(work, 50)
+
+
+def _computed_key(root: Node) -> Node:
+    for node in root.walk():
+        if isinstance(node, JsMemberExpression) and node.computed and node.property is not None:
+            return node.property
+    raise LookupError
+
+
+class TestTheKeptEffectModelAnswersAPass(KeptAnalysisTest):
+
+    def test_a_key_installed_under_beside_an_install_is_one_a_store_may_find_after_the_edit(self):
+        ast, cache = _kept('''
+            var o = {};
+            Object.defineProperty(o, "q", {});
+            function h() {}
+        ''')
+        self.assertFalse(cache.effects.installed_under('NaN'))
+        _prepend_to(ast, 'h', 'Object.defineProperty(o, "NaN", {});')
+        self.assertTrue(cache.effects.installed_under('NaN'))
+
+    def test_a_second_cache_over_the_same_tree_notes_only_the_refusals_its_own_run_makes(self):
+        ast = JsParser('var p = [].constructor; function f() { p.x = 1; }').parse()
+        first, second = UnfollowedWriteRefusals(), UnfollowedWriteRefusals()
+        self.assertFalse(ModelCache(ast, refusals=first).effects.builtin_writes_followed())
+        ModelCache(ast, refusals=second).effects
+        self.assertEqual((first.refused, second.refused), (True, False))
+
+
+class TestTheKeptEffectModelUnderAPin(KeptAnalysisTest):
+
+    @a_property_of_the_pin_itself
+    def test_an_effect_model_first_read_under_a_pin_after_an_edit_follows_the_edit_once_an_error_left_the_pin(self):
+        ast, cache = _kept('''
+            var x;
+            function g() { }
+            function f() { g(); }
+            function h() { return 0; }
+            f();
+            x;
+        ''')
+        cache.effects
+        _prepend_to(ast, 'h', 'm = 1;')
+        cache.binding_records
+        with self.assertRaises(LookupError):
+            with cache.pinned():
+                cache.binding_records
+                _prepend_to(ast, 'g', 'x = 1;')
+                cache.effects
+                raise LookupError
+        self.assertTrue(cache.effects.summary_of(function_named(ast, 'f')).writes_global)
+
+
+class TestTheKeysTheKeptEffectModelAssumed(KeptAnalysisTest):
+
+    def test_a_key_read_on_a_function_is_recorded_as_naming_no_poison_pill_once_the_effect_model_is_read(self):
+        ast, cache = _kept('function g() { } function f(k) { return g[k]; } f("x");')
+        cache.intrinsic_writes
+        self.assertFalse(cache.model.assumed_keys.revealed_by(_computed_key(ast), 'caller'))
+        cache.effects
+        self.assertTrue(cache.model.assumed_keys.revealed_by(_computed_key(ast), 'caller'))
+
+    def test_a_key_read_on_a_function_stays_recorded_after_an_edit_beside_it(self):
+        ast, cache = _kept('function g() { } function f(k) { return g[k]; } function h() { return 0; } f("x");')
+        cache.effects
+        _prepend_to(ast, 'h', 'x = 1;')
+        cache.effects
+        self.assertTrue(cache.model.assumed_keys.revealed_by(_computed_key(ast), 'caller'))
+
+    def test_the_check_refuses_a_kept_effect_model_whose_key_assumption_the_model_no_longer_records(self):
+        ast, cache = _kept('function g() { } function f(k) { return g[k]; } function h() { return 0; } f("x");')
+        cache.effects
+        _prepend_to(ast, 'h', 'x = 1;')
+        cache.model.assumed_keys.forget([_computed_key(ast)])
+        with mock.patch.object(ModelCacheBase, 'check_reuse', False):
+            cache.intrinsic_writes
+        with self.assertRaisesRegex(KeptResultDisagrees, '_effects'):
+            cache.effects
