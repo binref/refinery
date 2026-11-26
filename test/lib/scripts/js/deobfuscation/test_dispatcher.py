@@ -13,6 +13,7 @@ from test.lib.scripts.js.deobfuscation.dispatcher_programs import (
 from test.lib.scripts.js.differential import Reading, before_and_after, each_program_still_prints
 from test.lib.scripts.js.node.oracle import host_behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.keptcheck import checks
 
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.deobfuscation.dispatcher import (
@@ -1414,13 +1415,14 @@ class TestUnwrappingTakesTimeThatGrowsWithTheProgram(TestBase):
         lines.append(F'console.log({calls});')
         source = '\n'.join(lines)
         times: list[float] = []
-        for _ in range(3):
-            ast = JsParser(source).parse()
-            transformer = JsDispatcherUnwrapper()
-            transformer.models = ModelCache(ast)
-            start = time.perf_counter()
-            transformer.visit(ast)
-            times.append(time.perf_counter() - start)
+        with checks(on=False):
+            for _ in range(3):
+                ast = JsParser(source).parse()
+                transformer = JsDispatcherUnwrapper()
+                transformer.models = ModelCache(ast)
+                start = time.perf_counter()
+                transformer.visit(ast)
+                times.append(time.perf_counter() - start)
         return min(times)
 
     def test_functions_each_holding_a_router_are_unwrapped_in_time_that_grows_with_the_program(self):
