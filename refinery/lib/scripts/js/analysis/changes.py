@@ -104,6 +104,8 @@ class ProgramFact(enum.Enum):
     CONSTRUCTS_UNSEEN = 'constructs_unseen'
     CODE_LOADS = 'code_loads'
     DECLARES_ONLY_FUNCTIONS = 'declares_only_functions'
+    TRUSTED_ROOTS_WRITTEN = 'trusted_roots_written'
+    INSTALLS = 'installs'
 
 
 _NO_BINDINGS: Mapping = MappingProxyType({})

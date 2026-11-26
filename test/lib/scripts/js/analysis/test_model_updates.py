@@ -26,7 +26,7 @@ from refinery.lib.scripts.js.analysis import assembly
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.changes import ModelChange, ProgramFact, Published
 from refinery.lib.scripts.js.analysis.environment import FileKind, HostEnvironment
-from refinery.lib.scripts.js.analysis.model import Binding, BindingKind, ScopeKind, SemanticModel
+from refinery.lib.scripts.js.analysis.model import Binding, BindingKind, GlobalInstalls, ScopeKind, SemanticModel
 from refinery.lib.scripts.js.model import (
     JsArrowFunctionExpression,
     JsAssignmentPattern,
@@ -1088,6 +1088,8 @@ class TestWhatCodeNoEditReachedGivesTheProgramAfterAnEditElsewhere(KeptAnalysisT
             'escaping constructor': ('return k.constructor;', SemanticModel.constructors_may_escape),
             'hidden construction': ('return new.target;', SemanticModel.constructions_may_be_hidden),
             'dispatch surface': ('return Object.getPrototypeOf(k);', lambda model: not model.intrinsic_dispatch_trusted()),
+            'trusted root written': ('Math.floor = k;', SemanticModel.writes_a_trusted_root),
+            'install': ('Object.defineProperty(k, "b", {});', lambda model: not model.installs_in_code().pristine),
         }
         for name, (body, fact) in facts.items():
             with self.subTest(name):
@@ -1096,6 +1098,38 @@ class TestWhatCodeNoEditReachedGivesTheProgramAfterAnEditElsewhere(KeptAnalysisT
                 self.assertTrue(fact(cache.model))
                 _remove_from_parent(ast.body[0])
                 self.assertFalse(fact(cache.model))
+
+    def test_an_installer_called_in_another_function_installs_under_its_key_beside_the_others(self):
+        ast = _parse('''
+            var o = {};
+            function a() { Object.defineProperty(o, "a", {}); }
+            function h() {}
+        ''')
+        cache = ModelCache(ast)
+        self.assertEqual(cache.model.installs_in_code(), GlobalInstalls(False, frozenset({'a'})))
+        _prepend(_body(ast, 'h'), 'Object.defineProperty(o, "b", {});')
+        self.assertEqual(cache.model.installs_in_code(), GlobalInstalls(False, frozenset({'a', 'b'})))
+
+    def test_a_built_in_assigned_in_another_function_writes_a_trusted_root(self):
+        ast = _parse('''
+            function h() {}
+            function k() { return Math.floor(1.5); }
+        ''')
+        cache = ModelCache(ast)
+        self.assertFalse(cache.model.writes_a_trusted_root())
+        _prepend(_body(ast, 'h'), 'Math.floor = function () { return 7; };')
+        self.assertTrue(cache.model.writes_a_trusted_root())
+
+    def test_a_write_of_proto_through_a_name_another_function_gives_the_global_object_installs_under_every_key(self):
+        ast = _parse('''
+            var g = {};
+            function z() { g.__proto__ = null; }
+            function h() {}
+        ''')
+        cache = ModelCache(ast)
+        self.assertEqual(cache.model.installs_in_code(), GlobalInstalls(True, frozenset()))
+        _prepend(_body(ast, 'h'), 'g = globalThis;')
+        self.assertEqual(cache.model.installs_in_code(), GlobalInstalls(False, None))
 
     def test_a_statement_added_at_the_top_beside_functions_and_removed_again_settles_whether_only_functions_are_declared(self):
         ast = _parse('function a() {} function b() {}')
@@ -1224,6 +1258,18 @@ class TestWhatAnUpdateReports(KeptAnalysisTest):
         cache.model
         _prepend(_body(ast, 'f'), 'eval(x);')
         self.assertIn(ProgramFact.DIRECT_EVAL_SITES, cache.model.change.facts)
+
+    def test_an_installer_called_or_a_built_in_assigned_in_a_function_reports_what_the_code_installs_or_writes(self):
+        for statement, fact in (
+            ('Object.defineProperty(o, "b", {});', ProgramFact.INSTALLS),
+            ('Math.floor = f;', ProgramFact.TRUSTED_ROOTS_WRITTEN),
+        ):
+            with self.subTest(fact.name):
+                ast = _parse('var o = {}; function h() {} function k() {}')
+                cache = ModelCache(ast)
+                cache.model
+                _prepend(_body(ast, 'h'), statement)
+                self.assertIn(fact, cache.model.change.facts)
 
     def test_it_names_a_unit_whose_names_it_looked_up_again_without_building_it(self):
         ast = _parse('''

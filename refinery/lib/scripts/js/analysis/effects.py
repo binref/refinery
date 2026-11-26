@@ -43,7 +43,7 @@ import enum
 
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Callable, NamedTuple, Sequence
+from typing import Callable, Sequence
 
 from refinery.lib.scripts import Expression, Node, tree_root, tree_version
 from refinery.lib.scripts.js.analysis.conversions import (
@@ -60,9 +60,6 @@ from refinery.lib.scripts.js.analysis.intrinsics import (
     GLOBAL_OBJECT,
     INHERITED_CHAIN_ROOTS,
     PROTOTYPE_OWNERS,
-    PURE_GLOBAL_FUNCTIONS,
-    PURE_INTRINSIC_METHODS,
-    PURE_INTRINSIC_ROOTS,
     SPECIES_KEYS,
     IntrinsicWrites,
     UnfollowedWriteRefusals,
@@ -73,11 +70,13 @@ from refinery.lib.scripts.js.analysis.intrinsics import (
 )
 from refinery.lib.scripts.js.analysis.model import (
     _TESTED_FORMS,
+    ANY_INSTALL,
     FUNCTION_NODES,
     GLOBAL_OBJECT_ALIASES,
     Binding,
     BindingKind,
     ContainerRole,
+    GlobalInstalls,
     Role,
     SemanticModel,
     arguments_reads_only_elements,
@@ -92,18 +91,15 @@ from refinery.lib.scripts.js.analysis.model import (
 )
 from refinery.lib.scripts.js.analysis.reads import ReadKind, read_path
 from refinery.lib.scripts.js.analysis.records import ReferenceTest
+from refinery.lib.scripts.js.builtins import PURE_GLOBAL_FUNCTIONS, PURE_INTRINSIC_METHODS, PURE_INTRINSIC_ROOTS
 from refinery.lib.scripts.js.keys import (
     NO_IS_STRICTER,
     KeyAssumptions,
-    accessor_install_method,
-    accessor_installs,
-    call_argument,
     key_is,
     key_may_be,
     key_text,
 )
 from refinery.lib.scripts.js.model import (
-    ACCESSOR_INSTALL_METHODS,
     JsArrayExpression,
     JsArrowFunctionExpression,
     JsAssignmentExpression,
@@ -122,7 +118,6 @@ from refinery.lib.scripts.js.model import (
     JsNullLiteral,
     JsNumericLiteral,
     JsObjectExpression,
-    JsObjectPattern,
     JsParenthesizedExpression,
     JsProperty,
     JsPropertyKind,
@@ -212,9 +207,9 @@ _PURE_CONSTRUCTOR_ROOTS = frozenset({'Array'})
 """
 Intrinsic roots whose `new`-construction has no observable effect when its arguments are safe. Only
 `Array` here: it is already guarded against reassignment/shadowing by `_intrinsics_pristine` (it is
-a `refinery.lib.scripts.js.analysis.intrinsics.PURE_INTRINSIC_ROOTS` member via `Array.isArray`),
+a `refinery.lib.scripts.js.builtins.PURE_INTRINSIC_ROOTS` member via `Array.isArray`),
 and its sole throw is a bad single numeric length. Adding a root not already in
-`refinery.lib.scripts.js.analysis.intrinsics.PURE_INTRINSIC_ROOTS` (e.g. `Object`) requires first
+`refinery.lib.scripts.js.builtins.PURE_INTRINSIC_ROOTS` (e.g. `Object`) requires first
 extending the `_intrinsics_pristine` guard to it, or trusting `new Object()` while `Object` was
 monkeypatched would be unsound.
 """
@@ -288,7 +283,6 @@ rule would otherwise clear.
 """
 
 _EXPORTS = frozenset({'exports'})
-_PROTO = frozenset({'__proto__'})
 _CALL = frozenset({'call'})
 _NOW = frozenset({'now'})
 _GET_TIME = frozenset({'getTime'})
@@ -1099,7 +1093,7 @@ class EffectState:
     question asked of the model.
     """
     intrinsics_pristine: bool
-    installs: _GlobalInstalls
+    installs: GlobalInstalls
     functions: list[Node] = field(default_factory=list)
     summaries: dict[int, EffectSummary] = field(default_factory=dict)
     writers: dict[Binding, list[Node]] = field(default_factory=dict)
@@ -1160,7 +1154,7 @@ class EffectModel:
         if state is None:
             state = self._state = EffectState(
                 _intrinsics_pristine(model),
-                _global_installs(model, self.assumed_keys),
+                _global_installs(model),
             )
             state.functions = self._collect_functions()
             self._compute()
@@ -2483,7 +2477,7 @@ class EffectModel:
         is returned only under `intrinsics_pristine` and where the identifier is unshadowed at this
         use site, so the result may be *value-trusted* — used to construct, to clear a getter-free
         static read, or to fold `A || B`. Every value it can return — `globalThis` and every
-        `refinery.lib.scripts.js.analysis.intrinsics.PURE_INTRINSIC_ROOTS` member — is truthy, so
+        `refinery.lib.scripts.js.builtins.PURE_INTRINSIC_ROOTS` member — is truthy, so
         `A || B` evaluates to `A` whenever `intrinsic_of(A)` is not `None`; a contributor extending
         this must preserve that truthiness invariant and never return a falsy name such as
         `NaN`/`undefined`.
@@ -3576,133 +3570,38 @@ def _returns_on_every_path(func: Node) -> bool:
 def _intrinsics_pristine(model: SemanticModel) -> bool:
     """
     Whether the program leaves every trusted intrinsic untouched: it neither reassigns an intrinsic
-    root nor writes a property on one, nor shadows one with a binding of its own, nor contains a
-    reflection surface through which an intrinsic could be replaced at runtime, nor stores a
-    property on the global object under a runtime key, which may replace an intrinsic the same
-    way. Only then may a call to a registry intrinsic be trusted to behave as specified.
+    root nor writes a property on one
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.writes_a_trusted_root`), nor shadows one
+    with a binding of its own, nor contains a reflection surface through which an intrinsic could
+    be replaced at runtime, nor stores a property on the global object under a runtime key, which
+    may replace an intrinsic the same way. Only then may a call to a registry intrinsic be trusted
+    to behave as specified.
     """
     if model.has_reflection_surface() or model.has_opaque_global_write():
         return False
     if any(name in model.root_scope.bindings for name in PURE_INTRINSIC_ROOTS):
         return False
-    for node in model.root.walk():
-        if isinstance(node, JsIdentifier) and node.name in PURE_INTRINSIC_ROOTS:
-            if reference_role(node) is not Role.READ:
-                return False
-        elif isinstance(node, JsAssignmentExpression):
-            left = node.left
-            if (
-                isinstance(left, JsMemberExpression)
-                and isinstance(left.object, JsIdentifier)
-                and left.object.name in PURE_INTRINSIC_ROOTS
-            ):
-                return False
-        elif isinstance(node, JsUpdateExpression):
-            target = node.argument
-            if (
-                isinstance(target, JsMemberExpression)
-                and isinstance(target.object, JsIdentifier)
-                and target.object.name in PURE_INTRINSIC_ROOTS
-            ):
-                return False
-    return True
+    return not model.writes_a_trusted_root()
 
 
-def _writes_the_global_prototype(model: SemanticModel, member: JsMemberExpression, assumptions: KeyAssumptions) -> bool:
-    """
-    Whether *member* assigns to `__proto__` on a base that may be the global object
-    (`globalThis.__proto__ = p`), replacing the global object's prototype with one that may carry
-    an inherited setter. `accessor_install_method` catches a setter installed through
-    `Object.defineProperty`; a prototype swapped in through the `__proto__` setter reaches the same
-    result by a member write that names no method, so the pristine question must refuse it too. A
-    runtime key names no property statically and reaches `has_opaque_global_write` instead.
-    """
-    return (
-        is_member_write_target(member)
-        and model.may_be_the_global_object(member.object)
-        and key_is(member, _PROTO, assumptions)
-    )
-
-
-class _GlobalInstalls(NamedTuple):
-    """
-    What the program installs that a read or a store of a global name may run
-    (`_global_installs`): *pristine* says that it installs nothing, and *keys* are the names it
-    installs under, `None` where they cannot be bounded.
-    """
-    pristine: bool
-    keys: frozenset[str] | None
-
-
-_ANY_INSTALL = _GlobalInstalls(False, None)
-
-
-def _global_installs(model: SemanticModel, assumptions: KeyAssumptions) -> _GlobalInstalls:
+def _global_installs(model: SemanticModel) -> GlobalInstalls:
     """
     What the program installs that a read or a store of a global name may run. A property read on
     the global object is free of user getters where it is pristine: the program exposes no
-    reflective surface through which an accessor could be installed at runtime, and installs none
-    statically through `Object.defineProperty`, `defineProperties`, the legacy
-    `__define[GS]etter__`, or a prototype swap onto the global object through `__proto__`, spelled
-    as a member or as the bare name no declaration binds. Only under this precondition may a read
-    of a trusted global data property be treated as effect-free. An accessor installed under one
-    key is found by a name of that key alone, so the keys of the installs are listed; a swapped
-    prototype, a call of an installer that is not the call of its member, an installer bound out
-    of an object by a pattern (`_destructures_an_installer`), a call that spreads its arguments
-    from the first one on, which names no object the install is made on, and an install without
-    a key bound them by none.
-
-    A computed key counts as an install, since `Object['define' + 'Property']` reaches the same method as
-    the dotted form; reading the property name alone would let a fold of the key withdraw this trust after
-    a consumer had already relied on it.
-
-    A key whose value is *not* statically known — `Object[k]` — is deliberately not treated as an install.
-    It would deny this trust to nearly every dynamic call; *assumptions* records it instead, and a fold
-    that reveals an installer there renews the models. The global object carrying one —
-    `globalThis[k] = v` — is the one computed key that *is* an install for this question: it may give
-    the read property a new value or setter, so `has_opaque_global_write` refuses here.
+    reflective surface through which an accessor could be installed at runtime, stores nothing on
+    the global object under a runtime key, which may give the read property a new value or setter,
+    writes no bare `__proto__` no declaration binds, which swaps the prototype of the global object,
+    and its code installs none (`refinery.lib.scripts.js.analysis.model.SemanticModel.installs_in_code`).
+    Only under this precondition may a read of a trusted global data property be treated as
+    effect-free. An accessor installed under one key is found by a name of that key alone, so the
+    keys of the installs are listed.
     """
     if model.has_reflection_surface() or model.has_opaque_global_write():
-        return _ANY_INSTALL
+        return ANY_INSTALL
     proto = model.root_scope.bindings.get('__proto__')
     if proto is not None and proto.kind is BindingKind.IMPLICIT_GLOBAL and proto.writes:
-        return _ANY_INSTALL
-    keys: set[str] = set()
-    pristine = True
-    for node in model.root.walk():
-        if _destructures_an_installer(node, assumptions):
-            return _ANY_INSTALL
-        if not isinstance(node, JsMemberExpression):
-            continue
-        if accessor_install_method(node, assumptions) is not None:
-            pristine = False
-            call = enclosing_operator(node)
-            if not isinstance(call, JsCallExpression) or strip_parens(call.callee) is not node:
-                return _ANY_INSTALL
-            if isinstance(call_argument(call, 0), JsSpreadElement):
-                return _ANY_INSTALL
-            for install in accessor_installs(call):
-                if install.key is None:
-                    return _ANY_INSTALL
-                keys.add(install.key)
-            continue
-        if _writes_the_global_prototype(model, node, assumptions):
-            return _ANY_INSTALL
-    return _GlobalInstalls(pristine, frozenset(keys))
-
-
-def _destructures_an_installer(node: Node, assumptions: KeyAssumptions) -> bool:
-    """
-    Whether *node* is a property of an object pattern that binds an accessor installer
-    (`refinery.lib.scripts.js.model.ACCESSOR_INSTALL_METHODS`) out of the object it reads, as
-    `const { defineProperty } = Object` does: the name it binds is the installer, and a call of
-    that name installs on whatever it is handed.
-    """
-    return (
-        isinstance(node, JsProperty)
-        and isinstance(node.parent, JsObjectPattern)
-        and key_is(node, ACCESSOR_INSTALL_METHODS, assumptions)
-    )
+        return ANY_INSTALL
+    return model.installs_in_code()
 
 
 class AnchoredTrust:

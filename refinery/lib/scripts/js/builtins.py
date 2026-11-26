@@ -4,7 +4,9 @@ constructors owning those prototypes. `PROTOTYPE_METHODS` is the one table of th
 read on a string, an array, a number, a boolean or a function is answered by where the value does
 not own the key, which keys such a read can never find, and which reads hand out an object the
 program may write a built-in through. The analysis that guards a fold and the fold itself both read
-it here, so neither states a second answer.
+it here, so neither states a second answer. The built-ins whose methods a fold runs are listed
+here too (`PURE_INTRINSIC_ROOTS`), below the semantic model, which finds whether the code of a
+unit writes one.
 """
 from __future__ import annotations
 
@@ -243,3 +245,40 @@ The methods in `PROTOTYPE_METHODS` that write a property of the object they are 
 accessor installers of `Object.prototype` and the mutators of `Array.prototype`. Called on a
 prototype, `[].__proto__.push(5)` stores an element every array then inherits.
 """
+
+PURE_INTRINSIC_METHODS = frozenset({
+    'String.fromCharCode',
+    'Array.isArray',
+    'Math.abs',
+    'Math.ceil',
+    'Math.floor',
+    'Math.round',
+    'Math.trunc',
+    'Math.sign',
+    'Math.max',
+    'Math.min',
+    'Math.pow',
+    'Math.sqrt',
+    'Math.cbrt',
+    'Math.log',
+    'Math.log2',
+    'Math.log10',
+    'Math.exp',
+    'Number.isNaN',
+    'Number.isFinite',
+    'Number.isInteger',
+    'Number.isSafeInteger',
+    'Number.parseInt',
+    'Number.parseFloat',
+})
+
+PURE_GLOBAL_FUNCTIONS = frozenset({
+    'parseInt',
+    'parseFloat',
+    'isNaN',
+    'isFinite',
+})
+
+PURE_INTRINSIC_ROOTS = (
+    frozenset(name.split('.', 1)[0] for name in PURE_INTRINSIC_METHODS) | PURE_GLOBAL_FUNCTIONS
+)

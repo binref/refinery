@@ -21,7 +21,6 @@ from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.components import strongly_connected_components
 from refinery.lib.scripts.js.analysis.changes import ModelChange, ProgramFact, ReportChain
 from refinery.lib.scripts.js.analysis.intrinsics import (
-    PURE_INTRINSIC_ROOTS,
     SPECIES_KEYS,
     binding_unattributed_sources,
     binding_value_roots,
@@ -39,6 +38,7 @@ from refinery.lib.scripts.js.analysis.model import (
     is_member_write_target,
 )
 from refinery.lib.scripts.js.analysis.reads import PARTS_READ, ReadKind, read_path
+from refinery.lib.scripts.js.builtins import PURE_INTRINSIC_ROOTS
 from refinery.lib.scripts.js.keys import key_may_be
 from refinery.lib.scripts.js.model import JsFunctionDeclaration, JsMemberExpression
 from refinery.lib.scripts.modelcache import ChangeSet

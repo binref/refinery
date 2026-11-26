@@ -8,8 +8,9 @@ from dataclasses import replace
 from test import TestBase, backlog, fastest_processor_time, lines_executed, opportunity, processor_time_ratio
 from test.lib.scripts.js.analysis.jsgen import generate
 from test.lib.scripts.js.printing import function_named
+from test.lib.scripts.keptcheck import KeptAnalysisTest
 
-from refinery.lib.scripts import set_child, tree_version
+from refinery.lib.scripts import set_child, set_child_list, tree_version
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
 from refinery.lib.scripts.js.analysis.effects import (
     GLOBAL_OBJECT,
@@ -21,6 +22,7 @@ from refinery.lib.scripts.js.analysis.effects import (
 )
 from refinery.lib.scripts.js.analysis.environment import FileKind
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
+from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.model import SemanticModel
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
 from refinery.lib.scripts.js.model import (
@@ -2993,3 +2995,121 @@ class TestTheFunctionsWritingANameAreThoseWhoseCallWritesIt(TestBase):
                     effects.some_function_can_mutate(binding)
             return lines_executed(ask)
         self.assertWorkGrowsLinearly(work, 100)
+
+
+def _prepend_to(ast: JsScript, name: str, source: str) -> None:
+    body = function_named(ast, name).body
+    assert body is not None
+    set_child_list(body, 'body', [JsParser(source).parse().body[0], *body.body])
+
+
+def _kept(source: str) -> tuple[JsScript, ModelCache]:
+    ast = JsParser(inspect.cleandoc(source)).parse()
+    return ast, ModelCache(ast)
+
+
+class TestWhatTheProgramDoesToTheBuiltInsAfterAnEditElsewhere(KeptAnalysisTest):
+
+    def test_an_installer_called_in_another_function_installs_under_its_key(self):
+        ast, cache = _kept('''
+            var o = {};
+            function h() {}
+            function k() { return globalThis.b; }
+            k();
+        ''')
+        self.assertTrue(cache.effects.global_pristine)
+        _prepend_to(ast, 'h', 'Object.defineProperty(o, "b", {});')
+        effects = cache.effects
+        self.assertFalse(effects.global_pristine)
+        self.assertEqual((effects.installed_under('b'), effects.installed_under('c')), (True, False))
+
+    def test_an_installer_called_in_another_function_under_a_second_key_installs_under_both(self):
+        ast, cache = _kept('''
+            var o = {};
+            function a() { Object.defineProperty(o, "a", {}); }
+            function h() {}
+            function k() { return globalThis.b; }
+            k();
+        ''')
+        self.assertEqual((cache.effects.installed_under('a'), cache.effects.installed_under('b')), (True, False))
+        _prepend_to(ast, 'h', 'Object.defineProperty(o, "b", {});')
+        self.assertEqual((cache.effects.installed_under('a'), cache.effects.installed_under('b')), (True, True))
+
+    def test_a_built_in_assigned_in_another_function_is_touched(self):
+        ast, cache = _kept('''
+            function h() {}
+            function k() { return Math.floor(1.5); }
+            k();
+        ''')
+        self.assertTrue(cache.effects.intrinsics_pristine)
+        _prepend_to(ast, 'h', 'Math.floor = function () { return 7; };')
+        self.assertFalse(cache.effects.intrinsics_pristine)
+
+    def test_a_built_in_replaced_through_the_global_object_in_another_function_is_touched(self):
+        ast, cache = _kept('''
+            function k() { return String.fromCharCode(65); }
+            function h() {}
+            k();
+            h();
+        ''')
+        self.assertTrue(cache.effects.intrinsics_pristine)
+        _prepend_to(ast, 'h', 'window.Math = 1;')
+        self.assertFalse(cache.effects.intrinsics_pristine)
+
+    def test_a_built_in_replaced_at_the_top_is_touched(self):
+        ast, cache = _kept('''
+            function k() { return String.fromCharCode(65); }
+            k();
+        ''')
+        self.assertTrue(cache.effects.intrinsics_pristine)
+        set_child_list(ast, 'body', [*ast.body, JsParser('var Math = {};').parse().body[0]])
+        self.assertFalse(cache.effects.intrinsics_pristine)
+
+    def test_the_prototype_of_the_global_object_swapped_in_another_function_installs_under_every_key(self):
+        for label, source, edit in (
+            (
+                'through a name another function gives the global object',
+                '''
+                    var g = {};
+                    function z() { g.__proto__ = null; }
+                    function h() {}
+                    function k() { return globalThis.NaN; }
+                    k();
+                ''',
+                'g = globalThis;',
+            ),
+            (
+                'through the bare name __proto__',
+                '''
+                    function h() {}
+                    function k() { return globalThis.NaN; }
+                    k();
+                ''',
+                '__proto__ = null;',
+            ),
+        ):
+            with self.subTest(label):
+                ast, cache = _kept(source)
+                self.assertTrue(cache.effects.global_pristine)
+                _prepend_to(ast, 'h', edit)
+                effects = cache.effects
+                self.assertFalse(effects.global_pristine)
+                self.assertTrue(effects.installed_under('NaN'))
+
+    def test_removing_the_last_statement_that_touches_a_built_in_or_installs_leaves_the_program_pristine(self):
+        for label, statement, pristine in (
+            ('a built-in assigned', 'Math.floor = function () { return 7; };', lambda effects: effects.intrinsics_pristine),
+            ('an installer called', 'Object.defineProperty(o, "b", {});', lambda effects: effects.global_pristine),
+        ):
+            with self.subTest(label):
+                ast, cache = _kept(F'''
+                    var o = {{}};
+                    function h() {{ {statement} }}
+                    function k() {{ return Math.floor(globalThis.b); }}
+                    k();
+                ''')
+                self.assertFalse(pristine(cache.effects))
+                body = function_named(ast, 'h').body
+                assert body is not None
+                set_child_list(body, 'body', [])
+                self.assertTrue(pristine(cache.effects))

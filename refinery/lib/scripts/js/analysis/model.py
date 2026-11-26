@@ -65,11 +65,13 @@ from refinery.lib.scripts.js.analysis.environment import (
 from refinery.lib.scripts.js.analysis.evaluation import evaluated_later
 from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, ReadNotes, read_path
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS, stands_at_the_top
-from refinery.lib.scripts.js.builtins import OBJECT_PROTOTYPE_MEMBERS
+from refinery.lib.scripts.js.builtins import OBJECT_PROTOTYPE_MEMBERS, PURE_INTRINSIC_ROOTS
 from refinery.lib.scripts.js.keys import (
     NO_IS_STRICTER,
     KeyAssumptions,
+    accessor_install_method,
     accessor_installs,
+    call_argument,
     concatenation_spells,
     expression_key,
     key_is,
@@ -81,6 +83,7 @@ from refinery.lib.scripts.js.keys import (
 )
 from refinery.lib.scripts.js.lexer import is_identifier_name
 from refinery.lib.scripts.js.model import (
+    ACCESSOR_INSTALL_METHODS,
     FUNCTION_NODES,
     JsArrayExpression,
     JsArrayPattern,
@@ -1903,6 +1906,44 @@ def _constructs_unseen(node: Node, assumptions: KeyAssumptions) -> bool:
     return key_is(node, _CONSTRUCTOR, assumptions)
 
 
+def _writes_a_trusted_root(node: Node) -> bool:
+    """
+    Whether *node* writes a built-in whose methods a fold runs by its name
+    (`SemanticModel.writes_a_trusted_root`): it is the name in another role than a read, or it
+    assigns to or updates a property read directly off the name.
+    """
+    if isinstance(node, JsIdentifier):
+        return node.name in PURE_INTRINSIC_ROOTS and reference_role(node) is not Role.READ
+    if isinstance(node, JsAssignmentExpression):
+        target = node.left
+    elif isinstance(node, JsUpdateExpression):
+        target = node.argument
+    else:
+        return False
+    return (
+        isinstance(target, JsMemberExpression)
+        and isinstance(target.object, JsIdentifier)
+        and target.object.name in PURE_INTRINSIC_ROOTS
+    )
+
+
+def _destructures_an_installer(node: Node, assumptions: KeyAssumptions) -> bool:
+    """
+    Whether *node* is a property of an object pattern that binds an accessor installer
+    (`refinery.lib.scripts.js.model.ACCESSOR_INSTALL_METHODS`) out of the object it reads, as
+    `const { defineProperty } = Object` does: the name it binds is the installer, and a call of
+    that name installs on whatever it is handed.
+    """
+    return (
+        isinstance(node, JsProperty)
+        and isinstance(node.parent, JsObjectPattern)
+        and key_is(node, ACCESSOR_INSTALL_METHODS, assumptions)
+    )
+
+
+_PROTO_KEY = frozenset({'__proto__'})
+
+
 _TESTED_FORMS = (
     JsIfStatement,
     JsWhileStatement,
@@ -2737,7 +2778,10 @@ class _Fact(enum.Enum):
     """
     A fact of the program (`ProgramFacts`) that holds wherever one unit gives it, or, for
     `NOT_A_FUNCTION`, that every unit giving it denies: a statement at the top of the file that is
-    no function declaration.
+    no function declaration. `WRITES_A_TRUSTED_ROOT`, `INSTALLS` and `INSTALLS_UNBOUNDED` are what
+    a unit gives what the program writes of the built-ins and installs (`_writes_a_trusted_root`,
+    `SemanticModel._install_at`): it writes a trusted built-in by its name, it calls an installer
+    under keys it names, or it installs under keys it does not bound.
     """
     WITH_STATEMENT = 'with_statement'
     DISPATCH_SURFACE = 'dispatch_surface'
@@ -2745,6 +2789,9 @@ class _Fact(enum.Enum):
     CONSTRUCTOR_ESCAPES = 'constructor_escapes'
     CONSTRUCTS_UNSEEN = 'constructs_unseen'
     NOT_A_FUNCTION = 'not_a_function'
+    WRITES_A_TRUSTED_ROOT = 'writes_a_trusted_root'
+    INSTALLS = 'installs'
+    INSTALLS_UNBOUNDED = 'installs_unbounded'
 
 
 class _UnitFacts(NamedTuple):
@@ -2753,8 +2800,11 @@ class _UnitFacts(NamedTuple):
     it gives (`_Fact`); its opaque reflective surfaces, the reads of a name as global code among
     them with the name each reads, its stores on the global object under a key only the runtime
     resolves and its loads of code, each with its index among the items of `Piece.walk`, a load
-    with that of what it calls; and the bindings whose published state decides whether a call of
-    it loads code.
+    with that of what it calls; the bindings whose published state decides whether a call of it
+    loads code; the keys its calls of an installer install under; and what the tests of what it
+    installs assumed of each key among its nodes they could not read, as the key and the names it
+    is none of (`refinery.lib.scripts.js.keys.KeyAssumptions.items`), which the model records where
+    a reader asks what the code installs (`SemanticModel.installs_in_code`).
     """
     facts: frozenset[_Fact]
     surfaces: tuple[tuple[int, Node], ...]
@@ -2762,9 +2812,11 @@ class _UnitFacts(NamedTuple):
     opaque_writes: tuple[tuple[int, JsMemberExpression], ...]
     code_loads: tuple[tuple[int, JsCallExpression], ...]
     host_names: frozenset[Binding]
+    install_keys: frozenset[str]
+    install_assumed: tuple[tuple[Node, frozenset[str] | None], ...]
 
 
-_NO_FACTS = _UnitFacts(frozenset(), (), (), (), (), frozenset())
+_NO_FACTS = _UnitFacts(frozenset(), (), (), (), (), frozenset(), frozenset(), ())
 
 _HOST_PARTS = Published.DECLARED | Published.WRITES
 """
@@ -2777,17 +2829,20 @@ what declares it, its declarations and its writes.
 class _FactParts:
     """
     The parts the units of a model give the facts of the program (`_UnitFacts`), kept across
-    updates: the part of each unit, how many units give each fact, the units whose part reads the
-    published state of a binding, and the lists of the parts merged in the order the units stand
-    in. The units whose items were recorded again or dropped, or that stand in another order, are
-    noted with the part they gave the lists before (*moving*, `None` where they gave none): the
-    merge takes the items of that part out of the lists and puts their items now in their places,
-    and keeps the others where they stand.
+    updates: the part of each unit, how many units give each fact and each key installed under,
+    the units whose part reads the published state of a binding, the units whose part assumed
+    something of a key, and the lists of the parts merged in the order the units stand in. The
+    units whose items were recorded again or dropped, or that stand in another order, are noted
+    with the part they gave the lists before (*moving*, `None` where they gave none): the merge
+    takes the items of that part out of the lists and puts their items now in their places, and
+    keeps the others where they stand.
     """
 
     def __init__(self):
         self.of: dict[Node, _UnitFacts] = {}
         self.given: dict[_Fact, int] = dict.fromkeys(_Fact, 0)
+        self.keys: dict[str, int] = {}
+        self.assuming: set[Node] = set()
         self.host_readers: _Index[Binding] = _Index()
         self.surfaces: tuple[Node, ...] = ()
         self.read_as_global_code: tuple[tuple[JsIdentifier, str], ...] = ()
@@ -2805,6 +2860,13 @@ class _FactParts:
             return
         for fact in part.facts:
             self.given[fact] -= 1
+        keys = self.keys
+        for key in part.install_keys:
+            if keys[key] > 1:
+                keys[key] -= 1
+            else:
+                del keys[key]
+        self.assuming.discard(unit)
         if unit in self._listing:
             self._listing.discard(unit)
             self.moving.setdefault(unit, part)
@@ -2820,6 +2882,11 @@ class _FactParts:
         self.of[unit] = part
         for fact in part.facts:
             self.given[fact] += 1
+        keys = self.keys
+        for key in part.install_keys:
+            keys[key] = keys.get(key, 0) + 1
+        if part.install_assumed:
+            self.assuming.add(unit)
         if part.surfaces or part.opaque_writes or part.code_loads:
             self._listing.add(unit)
             self.moving.setdefault(unit, None)
@@ -2837,6 +2904,24 @@ class _FactParts:
         Whether some unit gives *fact*.
         """
         return self.given[fact] > 0
+
+    def installs(self) -> GlobalInstalls:
+        """
+        What the units install (`SemanticModel.installs_in_code`): under every key where one of them
+        installs under keys it does not bound, and otherwise under the keys they give, where any
+        calls an installer.
+        """
+        if self.holds(_Fact.INSTALLS_UNBOUNDED):
+            return ANY_INSTALL
+        return GlobalInstalls(not self.holds(_Fact.INSTALLS), frozenset(self.keys))
+
+    def install_assumptions(self) -> Iterator[tuple[Node, frozenset[str] | None]]:
+        """
+        What the tests of what each unit installs assumed of the keys they could not read.
+        """
+        of = self.of
+        for unit in self.assuming:
+            yield from of[unit].install_assumed
 
     def merge(self, placement: _Placement) -> None:
         """
@@ -3824,6 +3909,22 @@ class ModelOptions:
     entrypoints: tuple[str, ...] = ()
 
 
+class GlobalInstalls(NamedTuple):
+    """
+    What a program installs that a read or a store of a global name may run: *pristine* says that
+    it installs nothing, and *keys* are the names it installs under, `None` where they cannot be
+    bounded.
+    """
+    pristine: bool
+    keys: frozenset[str] | None
+
+
+ANY_INSTALL = GlobalInstalls(False, None)
+"""
+What a program installs where the names it installs under cannot be bounded.
+"""
+
+
 @dataclass(frozen=True)
 class ProgramFacts:
     """
@@ -3843,7 +3944,10 @@ class ProgramFacts:
     - *constructors_escape*: whether a constructor may escape;
     - *constructs_unseen*: whether the program constructs a function without naming it;
     - *code_loads*: the calls by which `require` may load code the text does not hold;
-    - *declares_only_functions*: whether the top level holds function declarations and nothing else.
+    - *declares_only_functions*: whether the top level holds function declarations and nothing else;
+    - *trusted_roots_written*: whether the code writes a trusted built-in by its name
+      (`SemanticModel.writes_a_trusted_root`);
+    - *installs*: what the code installs (`SemanticModel.installs_in_code`).
     """
     reflection_surfaces: tuple[Node, ...]
     read_as_global_code: tuple[tuple[JsIdentifier, str], ...]
@@ -3855,6 +3959,8 @@ class ProgramFacts:
     constructs_unseen: bool
     code_loads: tuple[Node, ...]
     declares_only_functions: bool
+    trusted_roots_written: bool
+    installs: GlobalInstalls
 
 
 @dataclass(frozen=True)
@@ -5651,6 +5757,35 @@ class SemanticModel:
             and self.module_may_be_reentered()
         )
 
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.TRUSTED_ROOTS_WRITTEN,))
+    def writes_a_trusted_root(self) -> bool:
+        """
+        Whether the code writes a built-in whose methods a fold runs
+        (`refinery.lib.scripts.js.builtins.PURE_INTRINSIC_ROOTS`) by its name: the name stands in
+        another role than a read, as the target of an assignment, an update or a pattern, or the
+        code assigns to or updates a property read directly off the name. A fact of the program
+        (`ProgramFacts`); what reads the whole program, such as a declaration of the name, a
+        reflection surface or a store on the global object under a key only the runtime resolves,
+        is for its readers to add.
+        """
+        return self._facts().trusted_roots_written
+
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.INSTALLS,))
+    def installs_in_code(self) -> GlobalInstalls:
+        """
+        What the code installs that a read or a store of a global name may run, as far as the code
+        of each unit tells (`_install_at`): whether it calls an installer, and the keys it installs
+        under, `None` where an install bounds them by none. A fact of the program
+        (`ProgramFacts`); what reads the whole program, such as a reflection surface, a store on
+        the global object under a key only the runtime resolves or a write of the bare name
+        `__proto__`, is for its readers to add. What the tests of each unit assumed of a key they
+        could not read is recorded in `assumed_keys` where this is asked, since an answer that rests
+        on it is wrong once a fold spells such a key as an installer.
+        """
+        facts = self._facts()
+        self.assumed_keys.take(self._kept.facts.install_assumptions())
+        return facts.installs
+
     @read_path(ReadKind.PROGRAM, facts=(ProgramFact.DECLARES_ONLY_FUNCTIONS,))
     def declares_only_functions(self) -> bool:
         """
@@ -6848,6 +6983,8 @@ class SemanticModel:
             parts.holds(_Fact.CONSTRUCTS_UNSEEN),
             parts.code_loads,
             bool(root.body) and not parts.holds(_Fact.NOT_A_FUNCTION),
+            parts.holds(_Fact.WRITES_A_TRUSTED_ROOT),
+            parts.installs(),
         )
         self._layers = replace(self._layers, facts=facts)
 
@@ -6864,6 +7001,8 @@ class SemanticModel:
         loads: list[tuple[int, JsCallExpression]] = []
         hosts: set[Binding] = set()
         concatenations: list[JsBinaryExpression] = []
+        keys: set[str] = set()
+        assumed = KeyAssumptions()
         if piece.top is not None and not isinstance(piece.unit, JsFunctionDeclaration):
             facts.add(_Fact.NOT_A_FUNCTION)
         for index, node in enumerate(piece.walk):
@@ -6888,6 +7027,14 @@ class SemanticModel:
                 facts.add(_Fact.CONSTRUCTOR_ESCAPES)
             if _constructs_unseen(node, self.assumed_keys):
                 facts.add(_Fact.CONSTRUCTS_UNSEEN)
+            if _writes_a_trusted_root(node):
+                facts.add(_Fact.WRITES_A_TRUSTED_ROOT)
+            if (install := self._install_at(node, assumed)) is not None:
+                if install.keys is None:
+                    facts.add(_Fact.INSTALLS_UNBOUNDED)
+                else:
+                    facts.add(_Fact.INSTALLS)
+                    keys.update(install.keys)
             if isinstance(node, (JsIdentifier, JsMemberExpression)) and (name := self._host_require_name(node)) is not None:
                 if (binding := self.resolve(name)) is not None:
                     hosts.add(binding)
@@ -6902,7 +7049,46 @@ class SemanticModel:
             tuple(writes),
             tuple(loads),
             _frozen(hosts),
+            _frozen(keys),
+            assumed.items(),
         )
+
+    def _install_at(self, node: Node, assumed: KeyAssumptions) -> GlobalInstalls | None:
+        """
+        What *node* installs that a read or a store of a global name may run, as far as its code
+        tells (`installs_in_code`), recording what it assumes of a key it cannot read in *assumed*,
+        or `None` where it installs nothing. A member naming an installer
+        (`refinery.lib.scripts.js.keys.accessor_install_method`) installs under the keys of its
+        call; a computed key that names no installer statically is not one. The installer called
+        otherwise than as the callee of its member, a call spreading its arguments from the first
+        on, which names no object the install is made on, an install without a key, a pattern
+        binding an installer out of an object (`_destructures_an_installer`), and a write of
+        `__proto__` on what may be the global object, which swaps in a prototype that may carry an
+        inherited setter, install under keys no one bounds.
+        """
+        if _destructures_an_installer(node, assumed):
+            return ANY_INSTALL
+        if not isinstance(node, JsMemberExpression):
+            return None
+        if accessor_install_method(node, assumed) is not None:
+            call = enclosing_operator(node)
+            if not isinstance(call, JsCallExpression) or strip_parens(call.callee) is not node:
+                return ANY_INSTALL
+            if isinstance(call_argument(call, 0), JsSpreadElement):
+                return ANY_INSTALL
+            keys: set[str] = set()
+            for install in accessor_installs(call):
+                if install.key is None:
+                    return ANY_INSTALL
+                keys.add(install.key)
+            return GlobalInstalls(False, frozenset(keys))
+        if (
+            is_member_write_target(node)
+            and self.may_be_the_global_object(node.object)
+            and key_is(node, _PROTO_KEY, assumed)
+        ):
+            return ANY_INSTALL
+        return None
 
     def _record_copy_reads(self):
         """

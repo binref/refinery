@@ -44,6 +44,7 @@ from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.builtins import (
     BUILTIN_MEMBER_NAMES,
     PROTOTYPE_CHAIN_PROPERTIES,
+    PURE_INTRINSIC_ROOTS,
     RECEIVER_WRITING_METHODS,
 )
 from refinery.lib.scripts.js.keys import (
@@ -86,39 +87,6 @@ from refinery.lib.scripts.js.model import (
 if TYPE_CHECKING:
     from refinery.lib.scripts.js.analysis.records import BindingRecords
 
-PURE_INTRINSIC_METHODS = frozenset({
-    'String.fromCharCode',
-    'Array.isArray',
-    'Math.abs',
-    'Math.ceil',
-    'Math.floor',
-    'Math.round',
-    'Math.trunc',
-    'Math.sign',
-    'Math.max',
-    'Math.min',
-    'Math.pow',
-    'Math.sqrt',
-    'Math.cbrt',
-    'Math.log',
-    'Math.log2',
-    'Math.log10',
-    'Math.exp',
-    'Number.isNaN',
-    'Number.isFinite',
-    'Number.isInteger',
-    'Number.isSafeInteger',
-    'Number.parseInt',
-    'Number.parseFloat',
-})
-
-PURE_GLOBAL_FUNCTIONS = frozenset({
-    'parseInt',
-    'parseFloat',
-    'isNaN',
-    'isFinite',
-})
-
 SPECIES_KEYS = PROTOTYPE_CHAIN_PROPERTIES
 """
 The two property names that decide what an allocating `Array.prototype` method returns.
@@ -136,11 +104,6 @@ something whose properties nobody consults when the intrinsic is used: patching 
 number `Math.PI` or of the function `Math.floor` cannot change what `Math.floor(1.7)` returns, while
 patching one of `Array.prototype` decides what `[1, 2].join()` means.
 """
-
-PURE_INTRINSIC_ROOTS = (
-    frozenset(name.split('.', 1)[0] for name in PURE_INTRINSIC_METHODS) | PURE_GLOBAL_FUNCTIONS
-)
-
 
 class _GlobalObject:
     """

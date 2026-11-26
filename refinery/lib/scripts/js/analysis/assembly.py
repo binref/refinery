@@ -330,7 +330,8 @@ def dump_semantic_model(model: SemanticModel) -> str:
 def semantic_models_agree(kept: SemanticModel, fresh: SemanticModel) -> bool:
     """
     Whether *kept*, a model updated in place, holds what *fresh*, one built from scratch over the
-    same tree, holds (`dump_semantic_model`), which the reuse check of the kept slot asks
+    same tree, holds (`dump_semantic_model`), with what the code of each unit gives the facts of the
+    program, which a kept model keeps across updates. The reuse check of the kept slot asks it
     (`refinery.lib.scripts.modelcache.ModelCacheBase.check_reuse`). The answers a model stores and
     the key assumptions they record grow as the model is asked, and the check is made of a kept
     model that was asked questions before: the answers are left out, and of the assumptions the
@@ -338,6 +339,7 @@ def semantic_models_agree(kept: SemanticModel, fresh: SemanticModel) -> bool:
     behind makes a fold that spells its key renew the models, and no answer wrong.
     """
     def dump(model: SemanticModel) -> str:
-        return _Dumper(model).dump(model, _ASKED)
+        dumper = _Dumper(model)
+        return dumper.dump(model, _ASKED) + dumper.value(model._kept.facts.of)
 
     return dump(kept) == dump(fresh) and kept.assumed_keys.covers(fresh.assumed_keys)
