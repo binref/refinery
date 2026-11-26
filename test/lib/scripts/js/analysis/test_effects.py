@@ -3113,3 +3113,17 @@ class TestWhatTheProgramDoesToTheBuiltInsAfterAnEditElsewhere(KeptAnalysisTest):
                 assert body is not None
                 set_child_list(body, 'body', [])
                 self.assertTrue(pristine(cache.effects))
+
+
+class TestTheEffectModelBuildsForAFunctionWritingOneContainerManyTimes(TestBase):
+
+    def test_writes_into_one_local_container_cost_work_linear_in_their_number(self):
+        for container in ('[]', '{}'):
+            with self.subTest(container=container):
+                def work(count: int) -> int:
+                    writes = ' '.join(F'o[{index}] = {index};' for index in range(count))
+                    source = F'function f() {{ var o = {container}; {writes} return 1; }} f();'
+                    model = build_semantic_model(JsParser(source).parse())
+                    return lines_executed(lambda: build_effects(model))
+
+                self.assertWorkGrowsLinearly(work, 100)

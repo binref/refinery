@@ -1873,6 +1873,7 @@ class EffectModel:
         summary = EffectSummary()
         if isinstance(func, FUNCTION_NODES) and wraps_return(func):
             summary.wraps_return = True
+        fresh: dict[Binding, bool] = {}
         for node in walk_run(func):
             if isinstance(node, JsThrowStatement):
                 summary.throws = True
@@ -1891,7 +1892,7 @@ class EffectModel:
                 if base is not None and not self._base_is_safe(base):
                     summary.throws = True
                 if is_member_write_target(node):
-                    write_class = self._member_write_class(node, func)
+                    write_class = self._member_write_class(node, func, fresh)
                     if write_class is _WriteClass.OBSERVABLE:
                         summary.writes_global = True
                     elif write_class is _WriteClass.VIA_RESULT:
@@ -2073,7 +2074,7 @@ class EffectModel:
             return False
         return not self.model.reached_without_a_read(binding)
 
-    def _member_write_class(self, member: JsMemberExpression, func: Node) -> _WriteClass:
+    def _member_write_class(self, member: JsMemberExpression, func: Node, fresh: dict[Binding, bool]) -> _WriteClass:
         """
         How observable the container written by *member* (`base.k = v`, `base[i]++`, `delete base[i]`) is
         to code outside *func* — the distinction that lets a mutation of an obfuscator's scratch container
@@ -2107,14 +2108,17 @@ class EffectModel:
 
         The judgment is structural — fixed by the binding's declarations and reference set — so it is
         invariant across the fixpoint passes that recompute the summaries, and is memoized per member.
+        Whether a binding only ever holds a container built inside *func* is kept in *fresh* for the
+        length of one scan of *func*, which asks it of every write through the binding, and asked
+        anew each time costs every reference of the binding.
         """
         cached = self._answers.member_writes.get(id(member))
         if cached is None:
-            cached = self._classify_member_write(member, func)
+            cached = self._classify_member_write(member, func, fresh)
             self._answers.member_writes[id(member)] = cached
         return cached
 
-    def _classify_member_write(self, member: JsMemberExpression, func: Node) -> _WriteClass:
+    def _classify_member_write(self, member: JsMemberExpression, func: Node, fresh: dict[Binding, bool]) -> _WriteClass:
         if self.store_unobserved(member):
             return _WriteClass.UNOBSERVABLE
         base = member.object
@@ -2129,7 +2133,9 @@ class EffectModel:
         binding = self.model.resolve(base)
         if binding is None or not self._owns_binding(binding, func):
             return _WriteClass.OBSERVABLE
-        if not self._fresh_container_origin(binding, func):
+        if (origin := fresh.get(binding)) is None:
+            origin = fresh[binding] = self._fresh_container_origin(binding, func)
+        if not origin:
             return _WriteClass.OBSERVABLE
         if not binding.captured and self._container_non_escaping(binding):
             return _WriteClass.UNOBSERVABLE
