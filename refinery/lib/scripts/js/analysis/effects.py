@@ -43,7 +43,6 @@ from __future__ import annotations
 
 
 from collections import deque
-from dataclasses import dataclass, field
 from typing import Callable
 
 from refinery.lib.scripts import Node
@@ -75,6 +74,7 @@ from refinery.lib.scripts.js.analysis.model import (
     is_member_write_target,
     reference_role,
 )
+from refinery.lib.scripts.js.analysis.summaries import EffectState, EffectSummary, build_summaries
 from refinery.lib.scripts.js.builtins import PURE_INTRINSIC_ROOTS
 from refinery.lib.scripts.js.keys import (
     NO_IS_STRICTER,
@@ -123,179 +123,6 @@ _CALL = frozenset({'call'})
 _NOW = frozenset({'now'})
 _GET_TIME = frozenset({'getTime'})
 _PROTOTYPE = frozenset({'prototype'})
-
-
-@dataclass
-class EffectSummary:
-    """
-    The observable effects one call of a function may have, each field a conservative over-estimate.
-    `writes_global` covers assignment to a global or to a property of an object reached through one;
-    `captured_writes` names each binding owned by an enclosing function that a call may assign, a
-    closure mutation visible after the call returns, and `writes_captured` says whether there is
-    one; `throws` covers a `throw`, an operation that may throw on a value the analysis cannot prove
-    safe, or a read of a name that is not certain to denote a binding
-    (`SemanticModel.read_may_throw`); `calls_unknown` covers invoking a callee that cannot be
-    resolved and summarized. A summary with none of these set is `is_pure`. `mutates_returned_local` is
-    held apart from those four: it records a write to a fresh local the function owns whose sole route to
-    the caller is the value the call returns. Such a write is a real mutation baked into the returned
-    value, so it blocks `is_pure` and `is_expression_replaceable`, but not
-    `is_effect_free_when_discarded` — a call whose result is thrown away can never expose it — and not
-    `is_literal_replaceable`, whose replacement is a fresh object at every site. `wraps_return` is separate:
-    it does not bear on purity but records that a call to the function yields a wrapper (a promise from
-    an `async` function, an iterator from a generator) rather than the value of its return expression,
-    so the call cannot be replaced by that expression. `written_bindings` names, by identity, the outer
-    bindings — captured locals and globals — a call may write where the write resolves to one, so a
-    caller can ask which binding a call mutates rather than only whether it mutates some. A binding
-    written but never read anywhere adds nothing, as no read can observe the change; likewise a
-    coarse write with no resolvable binding (a dynamic-scope or `globalThis.x =` member write) sets
-    `writes_global` but adds nothing here.
-
-    A write the summarized function makes to a binding it owns itself is in neither
-    `captured_writes` nor `written_bindings`. A write a callee makes to such a binding is left out
-    of both as well where every function written inside the summarized one runs only within the
-    run that made it (`EffectModel._keeps_its_closures`): it is then part of the run under way, and
-    no caller sees it once the call returns.
-
-    `dead_zone_reads` mirrors `written_bindings` for a read that throws only at some call sites: it
-    names, by identity, the outer `let`/`const`/`class` bindings a call to this function may read
-    (directly or through a transitive callee) before that binding is initialized, which is a
-    `ReferenceError` the function raises iff the call lands in the binding's temporal dead zone.
-    The flow-insensitive summary cannot collapse this to `throws` — that flag fires at *every*
-    call, but this read throws only inside the dead zone and is safe after the declaration — so it
-    is deferred per binding to the call site, which owns the ordering judgment. A binding the
-    function itself owns is decided at the summary instead (see `_scan`): the call site cannot
-    order it, since the read and its declaration both run inside the call, so the summary asks the
-    dominance model whether every read of it runs past its declaration and a read that may land in
-    the zone sets `throws`, the same ReferenceError the call would raise itself.
-
-    Four properties read these flags, and they are not a scale from strict to permissive — each answers a
-    different question about a *different rewrite*, so a consumer picks by naming the rewrite it is about to
-    perform rather than by how many flags a property excludes:
-
-    - `is_pure` — may the call be deleted outright, result and all? Nothing may be lost, so every flag blocks.
-    - `is_effect_free_when_discarded` — may the call be deleted when its result is already unused? A mutation
-      confined to the returned value is then unreachable, so only that flag is forgiven.
-    - `is_literal_replaceable` — may the call become a literal denoting its value? Throwing and unknown reads
-      are reproduced by actually evaluating it, and `mutates_returned_local` is forgiven because a literal is a
-      fresh object at every site. A rewrite that yields something other than a literal may not use this.
-    - `is_expression_replaceable` — may the call become one expression lifted out of its body, with the rest of
-      the body discarded? Everything the literal case needs, plus a refusal of `mutates_returned_local`, since
-      a lifted expression yields no fresh object.
-    """
-    writes_global: bool = False
-    throws: bool = False
-    calls_unknown: bool = False
-    mutates_returned_local: bool = False
-    wraps_return: bool = False
-    captured_writes: set[Binding] = field(default_factory=set)
-    written_bindings: set[Binding] = field(default_factory=set)
-    dead_zone_reads: set[Binding] = field(default_factory=set)
-
-    @property
-    def writes_captured(self) -> bool:
-        """
-        Whether a call may assign a binding an enclosing function owns, which outlives the call.
-        """
-        return bool(self.captured_writes)
-
-    @property
-    def is_pure(self) -> bool:
-        """
-        Whether a call to the summarized function produces no observable effect, so it carries no
-        consequence the program can detect (termination aside) whether or not its result is used. A
-        mutation the function confines to its returned value (`mutates_returned_local`) disqualifies it
-        here, since a caller that uses the result observes that mutation; `is_effect_free_when_discarded`
-        is the companion test for a call whose result is thrown away, which tolerates it.
-
-        A `dead_zone_reads` throw is NOT reflected here: it fires only inside a binding's dead
-        zone, not at every call, so it cannot set `throws`. A consumer that EVALUATES the call (a
-        value fold, a HOF fold) needs no extra guard — the dead-zone read manifests as the
-        evaluation throwing, which aborts the rewrite exactly as reading the binding would. A
-        consumer that DELETES the call without evaluating it (the dead-store and orphan sweeps, via
-        `call_clearable`) must gate on the call-site establishment of every `dead_zone_reads`
-        binding; reading `is_pure` alone would drop the throw. A binding the function itself owns
-        is the exception the summary decides itself: its dead zone runs inside the call, so a read
-        that may land in it sets `throws` and blocks every property alike.
-        """
-        return not (
-            self.writes_global
-            or self.writes_captured
-            or self.throws
-            or self.calls_unknown
-            or self.mutates_returned_local
-        )
-
-    @property
-    def is_effect_free_when_discarded(self) -> bool:
-        """
-        Whether a call to the summarized function, its result discarded, produces no observable effect.
-        Identical to `is_pure` except it tolerates `mutates_returned_local`: a write to a fresh local the
-        function owns is observable only through the value the call returns, so once that value is thrown
-        away the write can never be seen and the call is free to drop. Every other way such a local — or a
-        closure over it — reaches the caller is a distinct effect that independently sets a blocking flag
-        (a store to a global, a store to an enclosing capture, a leak into an unknown callee, a throw), so
-        excluding only `mutates_returned_local` here stays sound.
-
-        As with `is_pure`, a `dead_zone_reads` throw is not reflected here — the read raises
-        regardless of whether the result is used — so a consumer that deletes the call on the
-        strength of this property must additionally gate on call-site establishment of every
-        `dead_zone_reads` binding.
-        """
-        return not (self.writes_global or self.writes_captured or self.throws or self.calls_unknown)
-
-    @property
-    def is_literal_replaceable(self) -> bool:
-        """
-        Whether a call to the summarized function may be replaced by a *literal* denoting its computed return
-        value. This holds when the call writes no state visible after it returns — neither a global nor a
-        captured binding — and returns its value directly rather than wrapped: an `async` function's call is a
-        promise and a generator's is an iterator, neither equal to the return expression, so `wraps_return`
-        disqualifies it. Unlike `is_pure`, a call that may throw or read unknown state still qualifies: an
-        evaluator that actually executes the call to a value reproduces those, and only a *write* would be
-        silently lost.
-
-        `mutates_returned_local` is tolerated, and the name of this property is what licenses that. Such a
-        mutation is baked into a container the call returns, so the substituted value must be a distinct
-        object per call — which a literal is, because `value_to_node` builds a new array or object literal at
-        every site it fills. A replacement that is *not* a literal has no such guarantee and must not consult
-        this property; see the family note on `EffectSummary`.
-        """
-        return not (
-            self.writes_global
-            or self.writes_captured
-            or self.wraps_return
-        )
-
-    @property
-    def is_expression_replaceable(self) -> bool:
-        """
-        Whether a call to the summarized function may be replaced by a single expression lifted out of its
-        body, with everything else the body would have done discarded.
-
-        Everything `is_literal_replaceable` requires is required here, for the same reasons: a write to a
-        global or a capture would be lost, and a wrapped return is not the return expression. Throwing and
-        unknown reads are tolerated identically — the lifted expression sits at the call site and still
-        performs them, so they are reproduced rather than dropped, which is why the discard question is *not*
-        the right one to ask even though statements are being discarded.
-
-        What this additionally forbids is `mutates_returned_local`. The literal case tolerates it because
-        `value_to_node` builds a new array or object at every site it fills, so the distinct container the
-        mutation is baked into survives. A lifted expression is spliced from the body and names whatever the
-        body named, guaranteeing nothing about identity, so a mutated container must not travel this way.
-        """
-        return self.is_literal_replaceable and not self.mutates_returned_local
-
-    def absorb(self, other: EffectSummary):
-        """
-        Union *other*'s effects into this summary, used to fold a callee's effects into its caller.
-        """
-        self.writes_global = self.writes_global or other.writes_global
-        self.captured_writes |= other.captured_writes
-        self.throws = self.throws or other.throws
-        self.calls_unknown = self.calls_unknown or other.calls_unknown
-        self.mutates_returned_local = self.mutates_returned_local or other.mutates_returned_local
-        self.written_bindings |= other.written_bindings
-        self.dead_zone_reads |= other.dead_zone_reads
 
 
 def _is_safe_property_base(node: Node, defunct: set[str] | None = None) -> bool:
@@ -627,24 +454,6 @@ class _CallEdges:
             callers.add(self.caller)
 
 
-@dataclass(eq=False)
-class EffectState:
-    """
-    What an effect model works out of its program, which is all of it that outlives the cache
-    serving it: the runs it summarizes (*functions*, the script first and then every run in the
-    order of the program), the summary of each by the identity of its node, the runs other than the
-    script whose call may write each binding (*writers*), whether the program leaves the intrinsics
-    alone (`_intrinsics_pristine`), and what it installs on the global object (`_global_installs`).
-    It reads the semantic model and the write scan, and no record of a run and no answer to a
-    question asked of the model.
-    """
-    intrinsics_pristine: bool
-    installs: GlobalInstalls
-    functions: list[Node] = field(default_factory=list)
-    summaries: dict[int, EffectSummary] = field(default_factory=dict)
-    writers: dict[Binding, list[Node]] = field(default_factory=dict)
-
-
 class EffectModel(EffectJudgments):
     """
     Per-function effect summaries for one script, built over a
@@ -681,6 +490,9 @@ class EffectModel(EffectJudgments):
             state.functions = self._collect_functions()
             self._compute()
             state.writers = self._index_writers()
+            composed = build_summaries(self)
+            if composed.summaries != state.summaries:
+                raise RuntimeError('the summaries put together from the parts differ from those of the worklist')
 
     @property
     def state(self) -> EffectState:

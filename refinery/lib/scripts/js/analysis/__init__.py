@@ -16,11 +16,7 @@ from refinery.lib.scripts.js.analysis.cfg import (
     build_cfg,
     build_control_flow,
 )
-from refinery.lib.scripts.js.analysis.effects import (
-    EffectModel,
-    EffectSummary,
-    build_effects,
-)
+from refinery.lib.scripts.js.analysis.effects import EffectModel, build_effects
 from refinery.lib.scripts.js.analysis.liveness import (
     LivenessModel,
     build_liveness,
@@ -36,6 +32,7 @@ from refinery.lib.scripts.js.analysis.model import (
     pattern_identifiers,
     reference_role,
 )
+from refinery.lib.scripts.js.analysis.summaries import EffectSummary
 
 __all__ = [
     'Binding',

@@ -4,21 +4,23 @@ import functools
 import inspect
 
 from dataclasses import replace
+from typing import Callable
 
 from test import TestBase, backlog, fastest_processor_time, lines_executed, opportunity, processor_time_ratio
 from test.lib.scripts.js.analysis.jsgen import generate
 from test.lib.scripts.js.printing import function_named
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
-from refinery.lib.scripts import set_child, set_child_list, tree_version
+from refinery.lib.scripts import Node, set_child, set_child_list, tree_version
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
-from refinery.lib.scripts.js.analysis.effects import EffectModel, EffectSummary, build_effects
+from refinery.lib.scripts.js.analysis.effects import EffectModel, build_effects
 from refinery.lib.scripts.js.analysis.environment import FileKind
 from refinery.lib.scripts.js.analysis.intrinsics import GLOBAL_OBJECT
 from refinery.lib.scripts.js.analysis.judgments import container_literal_access_is_plain
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.model import SemanticModel
+from refinery.lib.scripts.js.analysis.summaries import EffectSummary, last_step, part_of, runs_of_unit
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
 from refinery.lib.scripts.js.model import (
     JsArrayExpression,
@@ -1538,26 +1540,36 @@ class TestEffectModel(TestBase):
 
     @staticmethod
     def _summaries_by_round_robin(effects: EffectModel) -> dict[int, EffectSummary]:
-        state = effects.state
-        state.summaries = {id(func): EffectSummary() for func in state.functions}
+        root = effects.model.root
+        parts = [part_of(effects, piece, runs_of_unit(root, unit)) for unit, piece in effects.model.pieces.items()]
+        runs = effects.state.functions
+        summaries = {id(run): EffectSummary() for run in runs}
         changed = True
         while changed:
             changed = False
-            for func in state.functions:
-                summary = effects._scan(func)
-                if summary != state.summaries[id(func)]:
-                    state.summaries[id(func)] = summary
+            for run in runs:
+                merged = EffectSummary()
+                for part in parts:
+                    for contribution in part.given:
+                        if contribution.run is not run:
+                            continue
+                        merged.absorb(contribution.effects)
+                        for callee in contribution.callees:
+                            merged.absorb(summaries.get(id(callee), EffectSummary(calls_unknown=True)))
+                summary, _ = last_step(effects, run, merged)
+                if summary != summaries[id(run)]:
+                    summaries[id(run)] = summary
                     changed = True
-        return dict(state.summaries)
+        return summaries
 
-    def _assert_worklist_settles_where_round_robin_settles(self, source: str):
+    def _assert_summaries_settle_where_round_robin_settles(self, source: str):
         ast, effects = self._effects(source)
         self.assertEqual(dict(effects.state.summaries), self._summaries_by_round_robin(effects))
 
-    def test_worklist_settles_where_round_robin_settles(self):
+    def test_the_summaries_settle_where_a_round_robin_over_the_parts_settles(self):
         for seed in range(64):
             with self.subTest(seed=seed):
-                self._assert_worklist_settles_where_round_robin_settles(generate(seed))
+                self._assert_summaries_settle_where_round_robin_settles(generate(seed))
         shapes = (
             'function f(n){ return n <= 1 ? 1 : f(n - 1); }',
             'function a(){ b(); } function b(){ leaked = 1; a(); } function r(){ return leaked; }',
@@ -1567,7 +1579,7 @@ class TestEffectModel(TestBase):
         )
         for index, source in enumerate(shapes):
             with self.subTest(shape=index):
-                self._assert_worklist_settles_where_round_robin_settles(source)
+                self._assert_summaries_settle_where_round_robin_settles(source)
 
     def test_call_chain_propagates_the_innermost_summary_to_the_outermost_function(self):
         source = (
@@ -3147,3 +3159,62 @@ class TestAConversionQuestionAskedUnderAPin(KeptAnalysisTest):
             _prepend_to(ast, 'h', 'x = 1;')
             self.assertFalse(effects.function_conversion_untouched(function_named(ast, 'W')))
         self.assertTrue(settlement.waits_on(tree_version(ast)))
+
+
+def _run_of(ast: JsScript, kind: type) -> Node:
+    return next(node for node in ast.walk_in_order() if isinstance(node, kind))
+
+
+class TestWhatACallOfEachKindOfRunMayDo(TestBase):
+
+    @staticmethod
+    def _summary_of(source: str, find: Callable[[JsScript], Node]) -> EffectSummary:
+        ast = JsParser(source).parse()
+        return build_effects(build_semantic_model(ast)).summary_of(find(ast))
+
+    def test_a_function_declared_at_the_top_writes_a_global_it_assigns(self):
+        summary = self._summary_of('var g; function f() { g = 1; } f(); console.log(g);', lambda ast: function_named(ast, 'f'))
+        self.assertTrue(summary.writes_global)
+        self.assertEqual({binding.name for binding in summary.written_bindings}, {'g'})
+
+    def test_a_function_declared_at_the_top_returning_a_constant_is_pure(self):
+        self.assertTrue(self._summary_of('function f() { return 1; } f();', lambda ast: function_named(ast, 'f')).is_pure)
+
+    def test_a_named_function_expression_reading_its_own_name_is_pure(self):
+        source = 'var h = function k() { return k; }; console.log(h());'
+        self.assertTrue(self._summary_of(source, lambda ast: _run_of(ast, JsFunctionExpression)).is_pure)
+
+    @opportunity
+    def test_a_named_function_expression_calling_itself_by_its_own_name_is_pure(self):
+        source = 'var h = function k(n) { return n ? k(n - 1) : 0; }; console.log(h(3));'
+        self.assertTrue(self._summary_of(source, lambda ast: _run_of(ast, JsFunctionExpression)).is_pure)
+
+    def test_a_static_block_writes_a_global_for_the_run_that_defines_its_class(self):
+        source = 'var x; function f() { class C { static { x = 1; } } } f(); console.log(x);'
+        summary = self._summary_of(source, lambda ast: function_named(ast, 'f'))
+        self.assertTrue(summary.writes_global)
+        self.assertEqual({binding.name for binding in summary.written_bindings}, {'x'})
+
+    def test_a_static_block_writing_only_its_own_variables_leaves_the_run_that_defines_its_class_pure(self):
+        source = 'function f() { class C { static { var y = 1; y++; } } } f();'
+        self.assertTrue(self._summary_of(source, lambda ast: function_named(ast, 'f')).is_pure)
+
+    def test_a_field_initializer_writes_a_global_it_updates(self):
+        source = 'var n = 0; class C { f = n++; } new C(); console.log(n);'
+        summary = self._summary_of(source, lambda ast: _run_of(ast, JsPropertyDefinition))
+        self.assertTrue(summary.writes_global)
+        self.assertEqual({binding.name for binding in summary.written_bindings}, {'n'})
+
+    def test_a_field_initializer_building_an_array_is_pure(self):
+        self.assertTrue(self._summary_of('class C { f = [1, 2]; } new C();', lambda ast: _run_of(ast, JsPropertyDefinition)).is_pure)
+
+    def test_the_heritage_of_a_class_is_evaluated_by_the_run_that_defines_the_class(self):
+        for source, written, throws in (
+            ('var n = 0; function f() { class D extends (n++, Object) {} return D; } f(); console.log(n);', {'n'}, False),
+            ('function f() { class D extends Object {} return D; } f();', set(), False),
+            ('function f() { class D extends B {} return D; } f();', set(), True),
+        ):
+            with self.subTest(source=source):
+                summary = self._summary_of(source, lambda ast: function_named(ast, 'f'))
+                self.assertEqual({binding.name for binding in summary.written_bindings}, written)
+                self.assertEqual(summary.throws, throws)
