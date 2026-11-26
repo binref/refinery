@@ -1,21 +1,27 @@
 from __future__ import annotations
 
+from typing import Callable
+
 from test.lib.scripts.js.analysis.editgen import (
     BINDINGS_AND_THE_GLOBAL_OBJECT,
     BLOCK_FUNCTIONS_IN_WITH_AND_EVAL,
     BUILT_INS_HANDED_AND_RETURNED,
+    CALLS_WRITES_AND_CLOSURES,
     CLASSES_TABLES_AND_THE_HOST,
     EditRun,
     Vocabulary,
+    summaries_settle_by_round_robin,
 )
 from test.lib.scripts.keptcheck import KeptAnalysisTest
+
+from refinery.lib.scripts.js.analysis.cache import ModelCache
 
 _STEPS = 8
 
 
-def _agree(vocabulary: Vocabulary, first: int) -> None:
+def _agree(vocabulary: Vocabulary, first: int, check: Callable[[ModelCache], None] | None = None) -> None:
     for seed in range(first, first + 100):
-        run = EditRun(vocabulary, seed)
+        run = EditRun(vocabulary, seed, check=check)
         try:
             run.play(_STEPS)
         except Exception as error:
@@ -104,3 +110,24 @@ class TestAnalysesKeptAcrossRandomEditsOfBlockFunctionsInWithAndEval(KeptAnalysi
 
     def test_seeds_500_to_599_agree_with_analyses_built_from_scratch(self):
         _agree(BLOCK_FUNCTIONS_IN_WITH_AND_EVAL, 500)
+
+
+class TestAnalysesKeptAcrossRandomEditsOfCallsWritesAndClosures(KeptAnalysisTest):
+
+    def test_seeds_0_to_99_agree_with_analyses_built_from_scratch_and_with_a_round_robin(self):
+        _agree(CALLS_WRITES_AND_CLOSURES, 0, summaries_settle_by_round_robin)
+
+    def test_seeds_100_to_199_agree_with_analyses_built_from_scratch_and_with_a_round_robin(self):
+        _agree(CALLS_WRITES_AND_CLOSURES, 100, summaries_settle_by_round_robin)
+
+    def test_seeds_200_to_299_agree_with_analyses_built_from_scratch_and_with_a_round_robin(self):
+        _agree(CALLS_WRITES_AND_CLOSURES, 200, summaries_settle_by_round_robin)
+
+    def test_seeds_300_to_399_agree_with_analyses_built_from_scratch_and_with_a_round_robin(self):
+        _agree(CALLS_WRITES_AND_CLOSURES, 300, summaries_settle_by_round_robin)
+
+    def test_seeds_400_to_499_agree_with_analyses_built_from_scratch_and_with_a_round_robin(self):
+        _agree(CALLS_WRITES_AND_CLOSURES, 400, summaries_settle_by_round_robin)
+
+    def test_seeds_500_to_599_agree_with_analyses_built_from_scratch_and_with_a_round_robin(self):
+        _agree(CALLS_WRITES_AND_CLOSURES, 500, summaries_settle_by_round_robin)
