@@ -40,6 +40,7 @@ contract so a later control-flow layer can sharpen the same answers without chan
 from __future__ import annotations
 
 import enum
+import functools
 
 from collections import deque
 from dataclasses import dataclass, field
@@ -1150,6 +1151,7 @@ class EffectModel:
         self.intrinsic_writes = intrinsic_writes
         self._globals_written = intrinsic_writes.names
         self._records = RunRecords() if records is None else records
+        self._version = tree_version(model.root)
         self._answers = _EffectAnswers()
         if state is None:
             state = self._state = EffectState(
@@ -1161,7 +1163,20 @@ class EffectModel:
             state.writers = self._index_writers()
         else:
             self._state = state
-        self.conversion_installs = ConversionInstalls(self)
+
+    @functools.cached_property
+    def conversion_installs(self) -> ConversionInstalls | None:
+        """
+        The conversion installs of the program
+        (`refinery.lib.scripts.js.analysis.conversions.ConversionInstalls`), scanned when first
+        asked for: most models are asked no question that needs them. The scan reads the tree as it
+        stands, so asked for the first time once the tree has moved past the version the model was
+        built for, as a pass holding the model across its own edits may ask, it scans nothing: this
+        is `None`, and every question needing the scan refuses.
+        """
+        if tree_version(self.model.root) != self._version:
+            return None
+        return ConversionInstalls(self)
 
     @property
     def state(self) -> EffectState:
@@ -2853,22 +2868,25 @@ class EffectModel:
         scan never read that tree.
 
         The run record and the tree are read on every question; only the grade and the scan are
-        remembered.
+        remembered. Where the scan was first asked for on a moved tree (`conversion_installs`), every
+        use that needs it may be a conversion, and the question is refused and waits on the tree as
+        it would on any tree the run has not settled.
         """
         use = self._function_use(function, frozenset(exempt))
         if use is FunctionUse.IN_PLACE:
             return True
-        if use is FunctionUse.CONVERSION:
-            return False
         if tree_root(function) is not self.model.root:
             return False
-        if self.conversion_installs.may_reach(function):
+        installs = self.conversion_installs
+        if installs is not None and use is FunctionUse.CONVERSION:
+            return False
+        if installs is not None and installs.may_reach(function):
             return False
         settlement = self._records.settlement
         if settlement is None:
             return False
         version = tree_version(self.model.root)
-        if settlement.settled(version):
+        if installs is not None and settlement.settled(version):
             return True
         settlement.defer(version)
         return False
@@ -3011,7 +3029,9 @@ class EffectModel:
             return FunctionUse.IN_PLACE
         if isinstance(callee, JsMemberExpression) and key_text(callee) is None:
             return FunctionUse.CONVERSION
-        installer = self.conversion_installs.installer_of_call(call)
+        if (installs := self.conversion_installs) is None:
+            return FunctionUse.CONVERSION
+        installer = installs.installer_of_call(call)
         if installer is not None:
             for target, argument in enumerate(call.arguments):
                 argument = strip_parens(argument)
@@ -3037,7 +3057,8 @@ class EffectModel:
             governor = enclosing_operator(member)
             if isinstance(governor, JsUnaryExpression) and governor.operator == 'delete':
                 return FunctionUse.TOUCHED
-            if self.conversion_installs.spells_member_key(member.property, member.computed) is False:
+            installs = self.conversion_installs
+            if installs is not None and installs.spells_member_key(member.property, member.computed) is False:
                 return FunctionUse.TOUCHED
             return FunctionUse.CONVERSION
         key = key_text(member)
@@ -3056,7 +3077,8 @@ class EffectModel:
         The use the installer call *call* makes of the value at argument *target*, or of its
         receiver when *target* is -1: a `CONVERSION` unless it certainly installs no conversion.
         """
-        if self.conversion_installs.install_spelled(call, installer, target) is False:
+        installs = self.conversion_installs
+        if installs is not None and installs.install_spelled(call, installer, target) is False:
             return FunctionUse.TOUCHED
         return FunctionUse.CONVERSION
 

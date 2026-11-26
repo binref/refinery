@@ -288,8 +288,10 @@ def _entry_position(binding: Binding) -> tuple[JsArrayPattern, int] | None:
 class ConversionInstalls:
     """
     The conversion installs of one script, scanned when its
-    `refinery.lib.scripts.js.analysis.effects.EffectModel` is built: every place that may give a
-    function a `toString`, `valueOf` or `Symbol.toPrimitive` of its own, or a new prototype.
+    `refinery.lib.scripts.js.analysis.effects.EffectModel` is first asked a question that needs
+    them (`refinery.lib.scripts.js.analysis.effects.EffectModel.conversion_installs`): every place
+    that may give a function a `toString`, `valueOf` or `Symbol.toPrimitive` of its own, or a new
+    prototype.
     `reach` holds the function literals one of them may reach, or `None` when one may reach any
     function. An install counts when the program certainly makes it:
 

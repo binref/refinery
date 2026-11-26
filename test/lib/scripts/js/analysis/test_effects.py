@@ -3127,3 +3127,27 @@ class TestTheEffectModelBuildsForAFunctionWritingOneContainerManyTimes(TestBase)
                     return lines_executed(lambda: build_effects(model))
 
                 self.assertWorkGrowsLinearly(work, 100)
+
+
+class TestAConversionQuestionAskedUnderAPin(KeptAnalysisTest):
+
+    SOURCE = 'function W(a) { return a + 1; } var g = [W]; console.log(g.length, String(W)); function h() {}'
+
+    def test_a_function_handed_on_converts_where_the_question_is_asked_before_the_pass_edits(self):
+        ast = JsParser(self.SOURCE).parse()
+        settlement = ConversionSettlement()
+        cache = ModelCache(ast, settlement=settlement)
+        settlement.settle(tree_version(ast))
+        with cache.pinned():
+            self.assertTrue(cache.effects.function_conversion_untouched(function_named(ast, 'W')))
+
+    def test_a_function_handed_on_first_asked_about_after_the_pass_edits_is_refused_and_waits_on_the_tree(self):
+        ast = JsParser(self.SOURCE).parse()
+        settlement = ConversionSettlement()
+        cache = ModelCache(ast, settlement=settlement)
+        settlement.settle(tree_version(ast))
+        with cache.pinned():
+            effects = cache.effects
+            _prepend_to(ast, 'h', 'x = 1;')
+            self.assertFalse(effects.function_conversion_untouched(function_named(ast, 'W')))
+        self.assertTrue(settlement.waits_on(tree_version(ast)))
