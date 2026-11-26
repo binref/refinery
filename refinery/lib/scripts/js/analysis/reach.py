@@ -49,16 +49,16 @@ What holds notes in the index: the part of a unit, as its node; the last step of
 `Owner`; or the identity of the notes of an answer kept for many that results took.
 """
 
+_Held = Union[_Key, set[_Key]]
+"""
+The holders of one entry of the index: one holder as it is, several in a set.
+"""
+
 
 def _stored(holder: Owner | int) -> _Key:
     if isinstance(holder, tuple) and holder[0] is Holder.PART:
         return holder[1]
     return holder
-
-_Held = Union[_Key, set[_Key]]
-"""
-The holders of one entry of the index: one holder as it is, several in a set.
-"""
 
 
 def _put(index: dict, key: object, holder: _Key) -> None:

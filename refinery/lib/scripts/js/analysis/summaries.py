@@ -502,7 +502,6 @@ class _Input(Counter):
         return summary
 
 
-
 @dataclass(eq=False)
 class Summaries:
     """
