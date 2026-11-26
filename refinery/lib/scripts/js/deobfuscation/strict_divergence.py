@@ -30,7 +30,7 @@ the complete runtime divergence taxonomy for code that parses in both modes:
 from __future__ import annotations
 
 from refinery.lib.scripts import Node
-from refinery.lib.scripts.js.analysis.effects import container_literal_access_is_plain
+from refinery.lib.scripts.js.analysis.judgments import container_literal_access_is_plain
 from refinery.lib.scripts.js.analysis.model import (
     FUNCTION_NODES,
     BindingKind,

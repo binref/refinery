@@ -73,7 +73,7 @@ from refinery.lib.scripts.js.model import (
 )
 
 if TYPE_CHECKING:
-    from refinery.lib.scripts.js.analysis.effects import EffectModel
+    from refinery.lib.scripts.js.analysis.judgments import EffectJudgments
 
 _T = TypeVar('_T')
 
@@ -289,7 +289,7 @@ class ConversionInstalls:
     """
     The conversion installs of one script, scanned when its
     `refinery.lib.scripts.js.analysis.effects.EffectModel` is first asked a question that needs
-    them (`refinery.lib.scripts.js.analysis.effects.EffectModel.conversion_installs`): every place
+    them (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.conversion_installs`): every place
     that may give a function a `toString`, `valueOf` or `Symbol.toPrimitive` of its own, or a new
     prototype.
     `reach` holds the function literals one of them may reach, or `None` when one may reach any
@@ -320,8 +320,8 @@ class ConversionInstalls:
     weakly, so the two leave memory together.
     """
 
-    def __init__(self, effects: EffectModel):
-        self._effects = cast('EffectModel', weakref.proxy(effects))
+    def __init__(self, effects: EffectJudgments):
+        self._effects = cast('EffectJudgments', weakref.proxy(effects))
         self._model = effects.model
         self._keys: dict[Binding | _ArgumentAt, bool | None] = {}
         self._sources: dict[tuple[Binding, int], bool | None] = {}

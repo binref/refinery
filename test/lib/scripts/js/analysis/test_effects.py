@@ -12,15 +12,10 @@ from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 from refinery.lib.scripts import set_child, set_child_list, tree_version
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
-from refinery.lib.scripts.js.analysis.effects import (
-    GLOBAL_OBJECT,
-    EffectModel,
-    EffectSummary,
-    build_effects,
-    container_literal_access_is_plain,
-    object_member_access_runs_accessor,
-)
+from refinery.lib.scripts.js.analysis.effects import EffectModel, EffectSummary, build_effects
 from refinery.lib.scripts.js.analysis.environment import FileKind
+from refinery.lib.scripts.js.analysis.intrinsics import GLOBAL_OBJECT
+from refinery.lib.scripts.js.analysis.judgments import container_literal_access_is_plain
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.model import SemanticModel
@@ -40,6 +35,7 @@ from refinery.lib.scripts.js.model import (
     JsPropertyDefinition,
     JsScript,
     JsVariableDeclarator,
+    object_member_access_runs_accessor,
 )
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer

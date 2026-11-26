@@ -25,8 +25,9 @@ from typing import Sequence
 from refinery.lib.scripts import Node, _replace_in_parent
 from refinery.lib.scripts.js.analysis.cache import model_cache
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
-from refinery.lib.scripts.js.analysis.effects import GLOBAL_OBJECT, EffectModel
+from refinery.lib.scripts.js.analysis.effects import EffectModel
 from refinery.lib.scripts.js.analysis.evaluation import walk_run
+from refinery.lib.scripts.js.analysis.intrinsics import GLOBAL_OBJECT
 from refinery.lib.scripts.js.analysis.model import (
     FUNCTION_NODES,
     GLOBAL_OBJECT_ALIASES,

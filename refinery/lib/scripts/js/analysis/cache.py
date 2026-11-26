@@ -32,13 +32,14 @@ from refinery.lib.scripts.js.analysis.cfg import (
 )
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel, build_dominance
-from refinery.lib.scripts.js.analysis.effects import AnchoredTrust, EffectModel, RunRecords
+from refinery.lib.scripts.js.analysis.effects import AnchoredTrust, EffectModel
 from refinery.lib.scripts.js.analysis.environment import FileKind
 from refinery.lib.scripts.js.analysis.intrinsics import (
     IntrinsicWrites,
     UnfollowedWriteRefusals,
     WriteSpeculation,
 )
+from refinery.lib.scripts.js.analysis.judgments import RunRecords
 from refinery.lib.scripts.js.analysis.liveness import LivenessModel, build_liveness
 from refinery.lib.scripts.js.analysis.model import ModelOptions, SemanticModel
 from refinery.lib.scripts.js.analysis.reaching import ReachingModel, build_reaching
