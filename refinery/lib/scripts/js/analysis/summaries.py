@@ -10,7 +10,9 @@ name and the keys computed with it. The summary of a run is its last step (`last
 effects of its units and of the summaries of its callees. Parts and last steps are computed with
 notes of what they read outside their unit
 (`refinery.lib.scripts.js.analysis.reads.computing`), with the judgments of the effect model that
-read no summary (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments`).
+read no summary (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments`). A part leaves out
+of its notes what the model's index of the bindings each unit references finds
+(`INDEXED_KINDS`); a last step leaves out nothing.
 """
 from __future__ import annotations
 
@@ -31,7 +33,7 @@ from refinery.lib.scripts.js.analysis.model import (
     reference_role,
 )
 from refinery.lib.scripts.js.analysis.pieces import Piece, Region
-from refinery.lib.scripts.js.analysis.reads import ReadNotes
+from refinery.lib.scripts.js.analysis.reads import ReadKind, ReadNotes, computing
 from refinery.lib.scripts.js.model import (
     JsCallExpression,
     JsIdentifier,
@@ -49,6 +51,7 @@ __all__ = [
     'EffectPart',
     'EffectState',
     'EffectSummary',
+    'INDEXED_KINDS',
     'Summaries',
     'UnitRuns',
     'build_summaries',
@@ -56,6 +59,13 @@ __all__ = [
     'part_of',
     'runs_of_unit',
 ]
+
+INDEXED_KINDS = frozenset({ReadKind.RESOLUTION})
+"""
+The kinds of read of a binding the code of a unit references that the part of the unit leaves out
+of its notes (`part_of`): the index the model keeps of the bindings each unit references finds the
+parts that read them (`refinery.lib.scripts.js.analysis.reach.reached`).
+"""
 
 
 @dataclass
@@ -307,9 +317,12 @@ def runs_of_unit(root: Node, unit: Node) -> UnitRuns:
 def part_of(judgments: EffectJudgments, piece: Piece, runs: UnitRuns) -> EffectPart:
     """
     What the code of the unit of *piece* gives the summaries of the runs (`EffectPart`), where
-    *runs* are the runs its nodes are evaluated by (`runs_of_unit`). Whether a binding only holds
-    containers built in the run is asked once for the part.
+    *runs* are the runs its nodes are evaluated by (`runs_of_unit`), computed with notes of what it
+    reads outside the unit, which leave out what a binding its code references is
+    (`INDEXED_KINDS`). Whether a binding only holds containers built in the run is asked once for
+    the part.
     """
+    model = judgments.model
     unit = piece.unit
     own, around = runs
     outside: set[int] = set()
@@ -324,17 +337,21 @@ def part_of(judgments: EffectJudgments, piece: Piece, runs: UnitRuns) -> EffectP
     around_callees: dict[int, Node] = {}
     fresh: dict[Binding, bool] = {}
     around_fresh: dict[Binding, bool] = {}
-    for node in piece.walk:
-        if isinstance(node, Region):
-            continue
-        if around is not None and id(node) in outside:
-            _account_node(judgments, around_effects, around_callees, node, around, around_fresh)
-        else:
-            _account_node(judgments, effects, callees, node, own, fresh)
+    notes = ReadNotes()
+    with computing(judgments, unit, notes, INDEXED_KINDS):
+        for node in piece.walk:
+            if isinstance(node, Region):
+                continue
+            if around is not None and id(node) in outside:
+                _account_node(judgments, around_effects, around_callees, node, around, around_fresh)
+            else:
+                _account_node(judgments, effects, callees, node, own, fresh)
+        if notes.bindings:
+            notes.leave_out(model._bindings_referenced_in(unit), INDEXED_KINDS)
     given = [Contribution(own, effects, tuple(callees.values()))]
     if around is not None:
         given.insert(0, Contribution(around, around_effects, tuple(around_callees.values())))
-    return EffectPart(tuple(given), None)
+    return EffectPart(tuple(given), notes if notes else None)
 
 
 def _account_node(
@@ -430,27 +447,29 @@ def last_step(judgments: EffectJudgments, func: Node, merged: EffectSummary) -> 
         written_bindings=set(merged.written_bindings),
         dead_zone_reads=set(merged.dead_zone_reads),
     )
-    if isinstance(func, FUNCTION_NODES) and wraps_return(func):
-        summary.wraps_return = True
-    if func is not model.root and not (isinstance(func, FUNCTION_NODES) and is_generator_function(func)):
-        for binding in summary.dead_zone_reads:
-            if judgments._owns_binding(binding, func) and not judgments._binding_reads_past_dead_zone(binding):
-                summary.throws = True
-        summary.dead_zone_reads = {
-            binding for binding in summary.dead_zone_reads if not judgments._owns_binding(binding, func)
-        }
-    else:
-        summary.dead_zone_reads = set()
-    if func is not model.root:
-        owned = {
-            binding
-            for binding in summary.captured_writes | summary.written_bindings
-            if judgments._owns_binding(binding, func)
-        }
-        if owned and judgments._keeps_its_closures(func):
-            summary.captured_writes = summary.captured_writes - owned
-            summary.written_bindings = summary.written_bindings - owned
-    return summary, None
+    notes = ReadNotes()
+    with computing(judgments, None if func is model.root else func, notes):
+        if isinstance(func, FUNCTION_NODES) and wraps_return(func):
+            summary.wraps_return = True
+        if func is not model.root and not (isinstance(func, FUNCTION_NODES) and is_generator_function(func)):
+            for binding in summary.dead_zone_reads:
+                if judgments._owns_binding(binding, func) and not judgments._binding_reads_past_dead_zone(binding):
+                    summary.throws = True
+            summary.dead_zone_reads = {
+                binding for binding in summary.dead_zone_reads if not judgments._owns_binding(binding, func)
+            }
+        else:
+            summary.dead_zone_reads = set()
+        if func is not model.root:
+            owned = {
+                binding
+                for binding in summary.captured_writes | summary.written_bindings
+                if judgments._owns_binding(binding, func)
+            }
+            if owned and judgments._keeps_its_closures(func):
+                summary.captured_writes = summary.captured_writes - owned
+                summary.written_bindings = summary.written_bindings - owned
+    return summary, notes if notes else None
 
 
 def build_summaries(judgments: EffectJudgments) -> Summaries:

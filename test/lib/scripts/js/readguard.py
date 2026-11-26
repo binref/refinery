@@ -2,32 +2,37 @@
 The check the test suite makes of the units of the JavaScript analyses: while a unit is computed, a
 read of a list of a binding, or of a node outside the unit, raises where it is made, unless it
 happens inside a read path (`refinery.lib.scripts.js.analysis.reads.read_path`), while `checking`
-holds. The units checked are the units whose writes the write scan reads, and the units the
-semantic model judges a hand-over of the global object in, reads the parts of the facts of the
-whole program off, reads the parts of the facts its answers about reflection, dispatch,
-constructors and loads of code read off, and records the references through member accesses on
-the global object of.
+holds. The units checked are the units whose writes the write scan reads, the parts of the units
+and the last steps of the runs the effect model sums up, and the units the semantic model judges a
+hand-over of the global object in, reads the parts of the facts of the whole program off, reads
+the parts of the facts its answers about reflection, dispatch, constructors and loads of code read
+off, and records the references through member accesses on the global object of.
 
 A unit computed with notes of what it reads (`refinery.lib.scripts.js.analysis.reads.computing`)
 is checked further. Every read inside a read path that names what it reads of is covered by the
 note that read path makes, and the note has to be among the notes when the unit is done. Every
 other read inside a read path, of a list of a binding, of a node outside the unit or of a fact of
-the program, has to be covered by the notes when the unit is done: a list by a kind of read of
-that binding that reads the part the list belongs to
-(`refinery.lib.scripts.js.analysis.reads.PARTS_READ`), a node by the unit holding it being looked
-at or lying at or below a body walked, a fact by its note. The place of the root of a unit and the
-parts of it the unit does not cover, such as the name of a function declaration, are the code
-around the unit: reading only these is covered by the unit the root stands in as well. Whether a
-node is the root of the tree, and that the root has no parent, is no part of the program. An
-answer kept with notes (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`) is checked the same
-way against its own notes.
+the program, and every read of another field of a binding, has to be covered by the notes when the
+unit is done: a field by a kind of read of that binding that reads the part the field belongs to
+(`refinery.lib.scripts.js.analysis.reads.PARTS_READ`), or, for a binding the code of the unit
+references, by such a kind the computation leaves to the index the model keeps of those bindings;
+a node by the unit holding it being looked at or lying at or below a body walked; a fact by its
+note. The place of the root of a unit and the parts of it the unit does not cover, such as the
+name of a function declaration, are the code around the unit: reading only these is covered by the
+unit the root stands in as well. Whether a node is the root of the tree, and that the root has no
+parent, is no part of the program. An answer kept with notes
+(`refinery.lib.scripts.js.analysis.reads.NotedAnswers`) is checked the same way against its own
+notes. Such a unit reads the names a scope binds only through a lookup of a name or inside a read
+path: which names its own code resolves to is what the model looks up again.
 
-Every such unit is computed with the answers the semantic model keeps emptied, so that none of
-them hides a read from these checks. An answer the model keeps without notes beside it notes
-nothing where it is taken again, so what finding it noted has to be noted by the innermost read
-path around the question at every call: the fact of its subject, a fact of the program it names,
-or a read at or below the body it names. Anything else would be noted only by the first unit to
-ask, and hidden from every unit taking the answer later.
+Every such unit is computed with the answers the semantic model and the effect model keep emptied,
+so that none of them hides a read from these checks. An answer a model keeps without notes beside
+it notes nothing where it is taken again, so what finding it noted has to be noted by the
+innermost read path around the question at every call: the fact of its subject, a fact of the
+program it names, or a read at or below the body it names. Anything else would be noted only by
+the first unit to ask, and hidden from every unit taking the answer later. An answer of a model
+built for every version of the tree (`refinery.lib.scripts.js.analysis.reads.ReadKind.VERSION`)
+hides nothing: a unit that noted it asks it again at every update.
 """
 from __future__ import annotations
 
@@ -45,11 +50,12 @@ from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.units import covering_unit
 from refinery.lib.scripts.js.analysis import reads
 from refinery.lib.scripts.js.analysis.changes import ProgramFact, Published
-from refinery.lib.scripts.js.analysis.intrinsics import INDEXED_KINDS
+from refinery.lib.scripts.js.analysis.judgments import EffectJudgments, _EffectAnswers
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
     ProgramFacts,
     ProgramLayers,
+    Scope,
     SemanticModel,
     StoredAnswers,
 )
@@ -73,14 +79,13 @@ LISTS = frozenset({
     'copies_received',
 })
 
+FIELDS = frozenset(_PART_OF_FIELD) - LISTS
+
 _FACTS = {fact.value: fact for fact in ProgramFact}
-
-_ONE_ANSWER = frozenset(item.name for item in fields(StoredAnswers) if item.default is None)
-
-
 
 _units: list[set[int]] = []
 _inside = [0]
+_looking_up = [0]
 checking = [True]
 _restore: list[typing.Callable[[], None]] = []
 
@@ -90,7 +95,7 @@ class _Read:
     notes: ReadNotes
     nodes: dict[int, Node] = field(default_factory=dict)
     names: dict[int, set[str]] = field(default_factory=dict)
-    lists: set[tuple[Binding, str]] = field(default_factory=set)
+    fields: set[tuple[Binding, str]] = field(default_factory=set)
     facts: set[ProgramFact] = field(default_factory=set)
     expected: set[tuple[object, ReadKind]] = field(default_factory=set)
 
@@ -109,6 +114,7 @@ class _Part:
     unit: Node | None
     notes: ReadNotes
     own: set[int]
+    left_out: typing.AbstractSet[ReadKind]
     seen: dict[int, _Read] = field(default_factory=dict)
     missed: dict[tuple[int, str, object], _Fill] = field(default_factory=dict)
     stored: list[tuple[_Fill, ReadNotes]] = field(default_factory=list)
@@ -170,28 +176,37 @@ class _WatchedAnswerMap(dict):
         _stored(self.answer, key)
 
 
-class _WatchedAnswers(StoredAnswers):
+def _watched(answers: type) -> type:
     """
-    The answers the semantic model keeps (`StoredAnswers`), none yet, each mapping of them and each
+    The answers a model keeps, of the dataclass *answers*, none yet, each mapping of them and each
     field holding one answer watched as `_WatchedAnswerMap` watches a mapping.
     """
+    one_answer = frozenset(item.name for item in fields(answers) if item.default is None)
 
-    def __init__(self):
-        super().__init__()
-        for item in fields(StoredAnswers):
-            if item.default_factory is dict:
-                object.__setattr__(self, item.name, _WatchedAnswerMap(item.name))
+    class Watched(answers):
 
-    def __getattribute__(self, name: str):
-        value = object.__getattribute__(self, name)
-        if value is None and name in _ONE_ANSWER:
-            _missing(name, None)
-        return value
+        def __init__(self):
+            super().__init__()
+            for item in fields(answers):
+                if item.default_factory is dict:
+                    object.__setattr__(self, item.name, _WatchedAnswerMap(item.name))
 
-    def __setattr__(self, name: str, value: object) -> None:
-        object.__setattr__(self, name, value)
-        if name in _ONE_ANSWER:
-            _stored(name, None)
+        def __getattribute__(self, name: str):
+            value = object.__getattribute__(self, name)
+            if value is None and name in one_answer:
+                _missing(name, None)
+            return value
+
+        def __setattr__(self, name: str, value: object) -> None:
+            object.__setattr__(self, name, value)
+            if name in one_answer:
+                _stored(name, None)
+
+    return Watched
+
+
+_WatchedAnswers = _watched(StoredAnswers)
+_WatchedEffectAnswers = _watched(_EffectAnswers)
 
 
 def _read_by() -> str:
@@ -223,10 +238,12 @@ def _current() -> _Read | None:
 def _enter() -> None:
     node_saved = Node.__dict__.get('__getattribute__')
     binding_saved = Binding.__dict__.get('__getattribute__')
+    scope_saved = Scope.__dict__.get('__getattribute__')
     layers_saved = ProgramLayers.__dict__.get('__getattribute__')
     facts_saved = ProgramFacts.__dict__.get('__getattribute__')
     node_read = Node.__getattribute__
     binding_read = Binding.__getattribute__
+    scope_read = Scope.__getattribute__
     layers_read = ProgramLayers.__getattribute__
     facts_read = ProgramFacts.__getattribute__
 
@@ -249,8 +266,15 @@ def _enter() -> None:
             if not _inside[0]:
                 refuse(F'the {name} of a binding')
             elif (read := _current()) is not None:
-                read.lists.add((self, name))
+                read.fields.add((self, name))
+        elif name in FIELDS and (read := _current()) is not None:
+            read.fields.add((self, name))
         return binding_read(self, name)
+
+    def scope_get(self, name: str):
+        if name == 'bindings' and _parts and reads._frames and not _inside[0] and not _looking_up[0]:
+            refuse('the names of a scope outside a lookup')
+        return scope_read(self, name)
 
     def fact_reader(read: typing.Callable[..., object]):
         def get(self, name: str):
@@ -261,6 +285,7 @@ def _enter() -> None:
 
     setattr(Node, '__getattribute__', node_get)
     setattr(Binding, '__getattribute__', binding_get)
+    setattr(Scope, '__getattribute__', scope_get)
     setattr(ProgramLayers, '__getattribute__', fact_reader(layers_read))
     setattr(ProgramFacts, '__getattribute__', fact_reader(facts_read))
 
@@ -268,6 +293,7 @@ def _enter() -> None:
         for kind, saved in (
             (Node, node_saved),
             (Binding, binding_saved),
+            (Scope, scope_saved),
             (ProgramLayers, layers_saved),
             (ProgramFacts, facts_saved),
         ):
@@ -330,10 +356,14 @@ def _noted(part: _Part, frame: ReadNotes, notes: ReadNotes, subject: object, kin
         return True
     return (
         frame is part.notes
-        and kind in INDEXED_KINDS
+        and kind in part.left_out
         and part.unit is not None
         and subject in part.model._bindings_referenced_in(part.unit)
     )
+
+
+def _reads_part(kinds: Iterable[ReadKind], published: Published) -> bool:
+    return any(PARTS_READ.get(kind, Published(0)) & published for kind in kinds)
 
 
 def _hidden(fill: _Fill, after: ReadNotes) -> list[str]:
@@ -341,6 +371,8 @@ def _hidden(fill: _Fill, after: ReadNotes) -> list[str]:
         return []
     before = fill.before
     path, subject = fill.asked or (None, None)
+    if path is not None and path.kind is ReadKind.VERSION:
+        return []
     facts: frozenset[ProgramFact] = frozenset() if path is None else path.facts
     bodies: set[Node] = set()
     standing: object = None
@@ -393,12 +425,20 @@ def _uncovered(part: _Part, read: _Read) -> list[str]:
     for subject, kind in read.expected:
         if not _noted(part, read.notes, notes, subject, kind):
             found.append(F'a read of the {kind.value} of {subject!r} that is not noted')
-    for binding, name in read.lists:
+    for binding, name in read.fields:
         if _below(binding.scope.node, notes.bodies):
             continue
-        listed = _PART_OF_FIELD[name]
-        if not any(PARTS_READ.get(kind, Published(0)) & listed for kind in notes.bindings.get(binding, ())):
-            found.append(F'the {name} of {binding.name!r}, noted as {sorted(kind.value for kind in notes.bindings.get(binding, ()))}')
+        published = _PART_OF_FIELD[name]
+        if _reads_part(notes.bindings.get(binding, ()), published):
+            continue
+        if (
+            read.notes is part.notes
+            and part.unit is not None
+            and _reads_part(part.left_out, published)
+            and binding in model._bindings_referenced_in(part.unit)
+        ):
+            continue
+        found.append(F'the {name} of {binding.name!r}, noted as {sorted(kind.value for kind in notes.bindings.get(binding, ()))}')
     for fact in read.facts:
         if fact not in notes.facts:
             found.append(F'the fact {fact.value}')
@@ -413,14 +453,28 @@ def _uncovered(part: _Part, read: _Read) -> list[str]:
 
 
 @contextlib.contextmanager
-def _guarded_part(model: object, unit: Node | None, notes: ReadNotes) -> Generator[None, None, None]:
+def _guarded_part(
+    analysis: object,
+    unit: Node | None,
+    notes: ReadNotes,
+    left_out: typing.AbstractSet[ReadKind],
+) -> Generator[None, None, None]:
+    judgments: EffectJudgments | None = None
+    model = analysis
+    if isinstance(analysis, EffectJudgments):
+        judgments = analysis
+        model = analysis.model
     if not checking[0] or not isinstance(model, SemanticModel):
         yield
         return
     own = set() if unit is None else _unit_of(model, unit)
-    part = _Part(model, unit, notes, own)
+    part = _Part(model, unit, notes, own, left_out)
     answers = model._answers
     model._answers = _WatchedAnswers()
+    effect_answers = None
+    if judgments is not None:
+        effect_answers = judgments._answers
+        judgments._answers = _WatchedEffectAnswers()
     _parts.append(part)
     try:
         with _computing(own):
@@ -428,6 +482,8 @@ def _guarded_part(model: object, unit: Node | None, notes: ReadNotes) -> Generat
     finally:
         _parts.pop()
         model._answers = answers
+        if judgments is not None and effect_answers is not None:
+            judgments._answers = effect_answers
     problems = [problem for read in part.seen.values() for problem in _uncovered(part, read)]
     problems.extend(problem for fill, after in part.stored for problem in _hidden(fill, after))
     if problems:
@@ -546,6 +602,17 @@ def install() -> typing.Callable[[], None]:
             return hand_over_at(self, node)
 
     SemanticModel._hand_over_at = hand_over_at_guarded
+    lookup = SemanticModel.lookup
+
+    @functools.wraps(lookup)
+    def lookup_watched(self, *args, **kwargs):
+        _looking_up[0] += 1
+        try:
+            return lookup(self, *args, **kwargs)
+        finally:
+            _looking_up[0] -= 1
+
+    SemanticModel.lookup = lookup_watched
     layers_in = SemanticModel._layers_in
     facts_in = SemanticModel._facts_in
     member_uses_in = SemanticModel._member_uses_in
@@ -577,6 +644,7 @@ def install() -> typing.Callable[[], None]:
         restore_read_paths()
         stop_watching()
         SemanticModel._hand_over_at = hand_over_at
+        SemanticModel.lookup = lookup
         SemanticModel._layers_in = layers_in
         SemanticModel._facts_in = facts_in
         SemanticModel._member_uses_in = member_uses_in

@@ -57,7 +57,7 @@ from refinery.lib.scripts.js.analysis.model import (
     own_arguments_binding,
     reference_role,
 )
-from refinery.lib.scripts.js.analysis.reads import ReadKind, read_path
+from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, ReadNotes, read_path
 from refinery.lib.scripts.js.analysis.records import ReferenceTest
 from refinery.lib.scripts.js.builtins import PURE_GLOBAL_FUNCTIONS, PURE_INTRINSIC_METHODS, PURE_INTRINSIC_ROOTS
 from refinery.lib.scripts.js.keys import (
@@ -542,15 +542,15 @@ class _EffectAnswers:
     The answers an effect model gave to the questions asked of it, each kept for the model that
     gave it: whether a binding's dead zone ends before every read the model orders, whether a value
     is immutable, whether a function reads its own `arguments`, whether a writer of a binding
-    escapes, whether a function escapes or keeps its closures, how a function or a name is used,
-    and whether the program may run code it does not hold.
+    escapes, whether a function escapes, kept with the notes of what deciding it read
+    (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`), since the last steps of many runs take
+    it, how a function or a name is used, and whether the program may run code it does not hold.
     """
     dead_zone_safe: dict[int, bool] = field(default_factory=dict)
     immutable: dict[tuple[int, frozenset[str] | None, bool], bool] = field(default_factory=dict)
     uses_arguments: dict[int, bool] = field(default_factory=dict)
     mutators_escape: dict[Binding, bool] = field(default_factory=dict)
-    escapes: dict[Node, bool] = field(default_factory=dict)
-    keeps_closures: dict[Node, bool] = field(default_factory=dict)
+    escapes: NotedAnswers[Node, bool] = field(default_factory=NotedAnswers)
     function_uses: dict[tuple[Node, frozenset[Node]], FunctionUse] = field(default_factory=dict)
     name_uses: dict[tuple[Binding, int, frozenset[Node]], FunctionUse] = field(default_factory=dict)
     runs_code_it_does_not_hold: bool | None = None
@@ -646,6 +646,7 @@ class EffectJudgments:
         """
         return self._installs.pristine
 
+    @read_path(ReadKind.REFERENCES)
     def function_escapes(self, func: Node) -> bool:
         """
         Whether the body of *func* may run at a point the surrounding scope cannot enumerate as a
@@ -669,20 +670,27 @@ class EffectJudgments:
         calls its functions once the file has run, as an importer calls an export.
 
         A call to such a function can land at a point no call site pins down; a function only ever
-        called directly by name has all its invocations enumerated by those call sites. Memoized
-        per function.
+        called directly by name has all its invocations enumerated by those call sites. The answer
+        is kept per function with the notes of what deciding it read: the code of *func* and of the
+        unit it stands in, what each of its names is and where it is referenced, the `var` of every
+        copy Annex B makes of it, and the code of the units holding the references, which every
+        computation taking the answer takes with it
+        (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`).
         """
-        cached = self._answers.escapes.get(func)
-        if cached is None:
-            cached = self._answers.escapes[func] = self._compute_function_escapes(func)
-        return cached
+        return self._answers.escapes.answer(func, lambda notes: self._compute_function_escapes(func, notes))
 
-    def _compute_function_escapes(self, func: Node) -> bool:
+    def _compute_function_escapes(self, func: Node, notes: ReadNotes) -> bool:
+        notes.read(func, ReadKind.CALLEE)
         if not isinstance(func, FUNCTION_NODES):
             return True
+        if (parent := func.parent) is not None and (around := self.model.unit_of(parent)) is not None:
+            notes.looked_at(around)
         names = self.model.function_names(func)
         if names is None:
             return True
+        for binding in (names.own, *(copy.var for copy in names.own.copies_made)):
+            notes.read(binding, ReadKind.RESOLUTION)
+            notes.read(binding, ReadKind.REFERENCES)
         if is_generator_function(func) or self.model.reached_without_its_name(func):
             return True
         for binding in names.bindings:
@@ -696,7 +704,11 @@ class EffectJudgments:
                 return True
             if not self.model.binding_pinned_to(binding, func):
                 return True
-            if not all(_is_called_by_name(ref) for ref in names.references_of(binding)):
+            references = names.references_of(binding)
+            for ref in references:
+                if (unit := self.model.unit_of(ref)) is not None:
+                    notes.looked_at(unit)
+            if not all(_is_called_by_name(ref) for ref in references):
                 return True
         return False
 
@@ -1060,7 +1072,7 @@ class EffectJudgments:
         """
         return unambiguous_callee(self.model, call)
 
-    @read_path(ReadKind.MAINTAINED)
+    @read_path(ReadKind.CALLEE, subject='func')
     def _keeps_its_closures(self, func: Node) -> bool:
         """
         Whether no code outside the run of *func* that made a function written inside it can call
@@ -1073,16 +1085,14 @@ class EffectJudgments:
 
             var saved; function f(n) { var t = 0; if (n) saved = function () { t++; }; ... }
 
-        Memoized per function.
+        It reads the code of *func* and of every function written inside it; the last step of the
+        run of *func* asks it once.
         """
-        cached = self._answers.keeps_closures.get(func)
-        if cached is None:
-            cached = self._answers.keeps_closures[func] = all(
-                self._runs_where_it_stands(nested) or not self.function_escapes(nested)
-                for nested in func.walk()
-                if nested is not func and owns_a_run(nested)
-            )
-        return cached
+        return all(
+            self._runs_where_it_stands(nested) or not self.function_escapes(nested)
+            for nested in func.walk()
+            if nested is not func and owns_a_run(nested)
+        )
 
     def _runs_where_it_stands(self, func: Node) -> bool:
         """
@@ -1106,7 +1116,7 @@ class EffectJudgments:
         own = self.model.binding_of(func.id)
         return own is not None and not own.dynamic_refs and all(_is_called_by_name(read) for read in own.reads)
 
-    @read_path(ReadKind.VERSION)
+    @read_path(ReadKind.VERSION, subject='binding')
     def _binding_reads_past_dead_zone(self, binding: Binding) -> bool:
         """
         Whether every read of *binding* is guaranteed to run past its temporal dead zone, so no call
@@ -1142,7 +1152,7 @@ class EffectJudgments:
             self._dominance = build_dominance(self.model, intrinsic_writes=self.intrinsic_writes)
         return self._dominance
 
-    @read_path(ReadKind.RESOLUTION)
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def _write_unobservable(self, binding: Binding) -> bool:
         """
         Whether assigning *binding* has no observable consumer, so the assignment is not counted as
@@ -1251,10 +1261,11 @@ class EffectJudgments:
         if not key_is(member, _EXPORTS, NO_IS_STRICTER):
             return False
         binding = self.model.resolve(base)
-        if binding is None or binding is not self.model.root_scope.bindings.get('module'):
+        if binding is None or binding.scope is not self.model.root_scope:
             return False
         return self.model.module_exports_unread()
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def _owns_binding(self, binding: Binding, func: Node) -> bool:
         """
         Whether *binding* is declared within *func* rather than reaching in from an enclosing scope or the
@@ -1282,7 +1293,7 @@ class EffectJudgments:
         """
         return self._binding_fresh_kind(binding, func, frozenset()).is_fresh
 
-    @read_path(ReadKind.OWNED)
+    @read_path(ReadKind.OWNED, subject='binding')
     def _binding_fresh_kind(
         self, binding: Binding, func: Node, visiting: frozenset[int]
     ) -> _FreshKind:
@@ -1411,21 +1422,27 @@ class EffectJudgments:
             callee_func = self.unambiguous_function(self.model.resolve(callee))
             if callee_func is None or id(callee_func) in visiting:
                 return _FreshKind.NOT_FRESH
-            visiting = visiting | {id(callee_func)}
-            returns = [n for n in walk_run(callee_func) if isinstance(n, JsReturnStatement)]
-            if not returns or not _returns_on_every_path(callee_func):
-                return _FreshKind.NOT_FRESH
-            kind = _FreshKind.ARRAY
-            for statement in returns:
-                kind = _weakest(kind, self._fresh_kind(statement.argument, callee_func, visiting))
-                if not kind.is_fresh:
-                    return _FreshKind.NOT_FRESH
-            return kind
-
+            return self._returned_fresh_kind(callee_func, visiting | {id(callee_func)})
         return _FreshKind.NOT_FRESH
 
+    @read_path(ReadKind.CALLEE, subject='callee')
+    def _returned_fresh_kind(self, callee: Node, visiting: frozenset[int]) -> _FreshKind:
+        """
+        The kind of container every call of *callee* returns, read off the returns in its body
+        (`_fresh_kind`): none where a path of the body returns no value.
+        """
+        returns = [n for n in walk_run(callee) if isinstance(n, JsReturnStatement)]
+        if not returns or not _returns_on_every_path(callee):
+            return _FreshKind.NOT_FRESH
+        kind = _FreshKind.ARRAY
+        for statement in returns:
+            kind = _weakest(kind, self._fresh_kind(statement.argument, callee, visiting))
+            if not kind.is_fresh:
+                return _FreshKind.NOT_FRESH
+        return kind
+
     @staticmethod
-    @read_path(ReadKind.RESOLUTION)
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def _is_rest_param(binding: Binding) -> bool:
         """
         Whether *binding* is a function's rest parameter (`function f(...xs)`), whose value the language
@@ -1435,7 +1452,7 @@ class EffectJudgments:
             isinstance(decl.parent, JsRestElement) for decl in binding.declarations
         )
 
-    @read_path(ReadKind.OWNED)
+    @read_path(ReadKind.OWNED, subject='binding')
     def _container_non_escaping(self, binding: Binding) -> bool:
         """
         Whether every reference to *binding* keeps its container contained: each is a member read or
@@ -1526,7 +1543,7 @@ class EffectJudgments:
             return value
         return None
 
-    @read_path(ReadKind.VALUES)
+    @read_path(ReadKind.VALUES, subject='binding')
     def unambiguous_function(
         self, binding: Binding | None
     ) -> JsFunctionDeclaration | JsFunctionExpression | JsArrowFunctionExpression | None:
@@ -2386,7 +2403,7 @@ class EffectJudgments:
             return self._holds_its_rest_array(binding)
         return False
 
-    @read_path(ReadKind.VALUES)
+    @read_path(ReadKind.VALUES, subject='binding')
     def _holds_its_rest_array(self, binding: Binding) -> bool:
         """
         Whether *binding* is a rest parameter that nothing writes, so that it holds the fresh array

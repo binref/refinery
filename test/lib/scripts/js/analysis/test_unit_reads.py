@@ -8,12 +8,15 @@ from unittest import mock
 from test import TestBase, lines_executed
 from test.lib.scripts.js.readguard import UnitReadRefused, computing, guarding
 
+from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
-from refinery.lib.scripts.js.analysis.effects import build_effects
+from refinery.lib.scripts.js.analysis.effects import EffectModel, build_effects
+from refinery.lib.scripts.js.analysis.environment import FileKind
 from refinery.lib.scripts.js.analysis.evaluation import walk_run
 from refinery.lib.scripts.js.analysis.intrinsics import build_intrinsic_writes
-from refinery.lib.scripts.js.analysis.model import SemanticModel
-from refinery.lib.scripts.js.analysis.reads import ReadNotes
+from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
+from refinery.lib.scripts.js.analysis.reads import ReadKind, ReadNotes
+from refinery.lib.scripts.js.analysis.summaries import build_summaries, last_step
 from refinery.lib.scripts.js.model import JsFunctionDeclaration, JsScript
 from refinery.lib.scripts.js.parser import JsParser
 
@@ -48,11 +51,24 @@ def _parse(source: str) -> JsScript:
     return JsParser(inspect.cleandoc(source)).parse()
 
 
-def _run(ast: JsScript, name: str) -> list:
-    function = next(
+def _function(ast: JsScript, name: str) -> JsFunctionDeclaration:
+    return next(
         node for node in ast.walk() if isinstance(node, JsFunctionDeclaration) and node.id is not None and node.id.name == name
     )
+
+
+def _run(ast: JsScript, name: str) -> list:
+    function = _function(ast, name)
     return [function, *walk_run(function)]
+
+
+def _forgetting(name: str):
+    read = ReadNotes.read
+
+    def forget(notes: ReadNotes, subject: Binding | Node, kind: ReadKind) -> None:
+        if not isinstance(subject, Binding) or subject.name != name:
+            read(notes, subject, kind)
+    return forget
 
 
 class TestAUnitReadsOutsideItselfOnlyThroughAReadPath(TestBase):
@@ -88,6 +104,64 @@ class TestAUnitReadsOutsideItselfOnlyThroughAReadPath(TestBase):
         for source in _PROGRAMS:
             with self.subTest(source=source), guarding():
                 build_effects(build_semantic_model(_parse(source)))
+
+    def test_an_effect_part_that_reads_which_function_a_name_holds_without_noting_it_is_refused(self):
+        model = build_semantic_model(_parse('var g = function () { return 1; }; function f() { return g(); } f();'))
+        writes = build_intrinsic_writes(model)
+        with guarding(), mock.patch.object(ReadNotes, 'read', _forgetting('g')):
+            with self.assertRaises(UnitReadRefused):
+                EffectModel(model, intrinsic_writes=writes)
+
+    def test_the_last_step_of_a_run_that_reads_the_kind_of_a_variable_its_callee_writes_without_noting_it_is_refused(self):
+        model = build_semantic_model(_parse('var x; function w() { x = 1; } function f() { w(); } f(); console.log(x);'))
+        writes = build_intrinsic_writes(model)
+        with guarding(), mock.patch.object(ReadNotes, 'read', _forgetting('x')):
+            with self.assertRaises(UnitReadRefused):
+                EffectModel(model, intrinsic_writes=writes)
+
+    def test_the_effect_parts_and_last_steps_of_nested_runs_writing_each_others_locals_read_outside_only_through_read_paths(self):
+        source = '''
+            var saved;
+            function a() {
+                let t = 0;
+                function b() {
+                    var u = [];
+                    function c() { t++; u[0] = 1; return u; }
+                    c();
+                    saved = c;
+                }
+                b();
+                return t;
+            }
+            a();
+        '''
+        with guarding():
+            build_effects(build_semantic_model(_parse(source)))
+
+    def test_the_last_steps_asking_whether_functions_named_in_other_units_escape_read_outside_only_through_read_paths(self):
+        source = '''
+            function outer() {
+                var t = 0;
+                { function gen() { t++; } gen(); }
+                function inner() { var f; f = function () { t++; }; f(); }
+                inner();
+                return t;
+            }
+            outer();
+        '''
+        with guarding():
+            build_effects(build_semantic_model(_parse(source)))
+
+    def test_the_effect_part_of_a_store_replacing_the_exports_reads_outside_only_through_read_paths(self):
+        source = 'function f() { return 1; } module.exports = f; console.log(typeof module);'
+        model = build_semantic_model(_parse(source), file_kind=FileKind.commonjs, exports_read_outside=False)
+        with guarding():
+            build_effects(model)
+
+    def test_an_effect_part_reading_a_member_beside_an_eval_reading_a_wrapper_name_reads_outside_only_through_read_paths(self):
+        source = 'var t = (0, eval)("__dirname"); function f() { return [1, 2].length; } console.log(t, f());'
+        with guarding():
+            build_effects(build_semantic_model(_parse(source), file_kind=FileKind.commonjs))
 
     def test_a_read_of_the_write_scan_inside_a_read_path_that_no_note_of_the_unit_covers_is_refused(self):
         model = build_semantic_model(_parse('function g(o) { o.x = 1; } g(Math);'))
@@ -139,6 +213,36 @@ class TestAUnitReadsOutsideItselfOnlyThroughAReadPath(TestBase):
         '''
         with guarding():
             build_semantic_model(_parse(source))
+
+
+class TestAnAnswerTakenByManyLastSteps(TestBase):
+
+    def test_a_last_step_taking_whether_a_function_escapes_from_an_earlier_one_notes_all_that_asking_it_anew_notes(self):
+        ast = _parse('''
+            var saved;
+            function a() {
+                var t = 0;
+                function b() {
+                    var u = 0;
+                    function c() { t++; u++; }
+                    c();
+                    saved = c;
+                }
+                b();
+            }
+            a();
+        ''')
+        model = build_semantic_model(ast)
+        effects = EffectModel(model)
+        outer = _function(ast, 'a')
+        kept = build_summaries(effects).steps.get(outer)
+        _, anew = last_step(EffectModel(model, state=effects.state), outer, effects.summary_of(outer))
+        kept = kept or ReadNotes()
+        both = ReadNotes()
+        both.took(kept)
+        both.took(anew or ReadNotes())
+        self.assertIn('c', {binding.name for binding in kept.flattened().bindings})
+        self.assertEqual(both, kept)
 
 
 class TestTheWorkOfTheNotes(TestBase):

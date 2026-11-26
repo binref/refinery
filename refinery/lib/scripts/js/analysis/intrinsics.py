@@ -811,7 +811,7 @@ def written_part(
     names and whether they may hold a built-in object no name leads to.
     """
     notes = ReadNotes()
-    with computing(model, piece.unit, notes):
+    with computing(model, piece.unit, notes, INDEXED_KINDS):
         part = _written_part(model, aliases, _BuiltinReach(model, aliases), piece)
         if notes.bindings:
             notes.leave_out(model._bindings_referenced_in(piece.unit), INDEXED_KINDS)

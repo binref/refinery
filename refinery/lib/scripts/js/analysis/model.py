@@ -397,12 +397,20 @@ class Binding:
         return owner is node or owner.is_descendant_of(node)
 
     @property
-    @read_path(ReadKind.RESOLUTION)
+    @read_path(ReadKind.RESOLUTION, subject='self')
     def is_read(self) -> bool:
         """
         Whether the binding's value is ever read.
         """
         return bool(self.reads)
+
+    @property
+    @read_path(ReadKind.RESOLUTION, subject='self')
+    def is_implicit_global(self) -> bool:
+        """
+        Whether no declaration of the file binds the name, and a store to it made the binding.
+        """
+        return self.kind is BindingKind.IMPLICIT_GLOBAL
 
     @property
     def seen_without_a_spelling(self) -> bool:
@@ -4012,6 +4020,13 @@ def _written_in_a_literal(held: Node) -> bool:
     )
 
 
+_OPAQUE_SURFACE_FACTS = frozenset({ProgramFact.REFLECTION_SURFACES, ProgramFact.READ_AS_GLOBAL_CODE})
+"""
+The facts of the program the opaque reflective surfaces are read off
+(`SemanticModel.opaque_reflection_sites`).
+"""
+
+
 @dataclass(eq=False)
 class StoredAnswers:
     """
@@ -4021,10 +4036,10 @@ class StoredAnswers:
     hand-overs of the global object are judged, and when the build ends. A field left at `None`, or
     a key missing from a mapping, is a question not asked yet.
     """
-    opaque_surface_sites: list[Node] | None = None
+    opaque_surface_sites: NotedAnswers[None, list[Node]] = field(default_factory=NotedAnswers)
     opaque_global_write_sites: list[JsMemberExpression] | None = None
     reached_unnamed: dict[Node, bool] = field(default_factory=dict)
-    module_exports_unread: bool | None = None
+    module_exports_unread: NotedAnswers[None, bool] = field(default_factory=NotedAnswers)
     code_load_sites: list[Node] | None = None
     dynamic_rebind_sites: dict[Binding, list[Node] | None] = field(default_factory=dict)
     values_through_calls: dict[Binding, tuple[list[Node], bool]] = field(default_factory=dict)
@@ -6297,32 +6312,41 @@ class SemanticModel:
         replaces is read through the `module` the host passed, which is therefore named only as the
         target of a store `module.exports = v`, as the operand of `typeof`, or compared with `null`,
         and through the `arguments` of the function the host wraps around the file, which the file
-        does not name, nor reaches through a function's `caller`. Memoized.
+        does not name, nor reaches through a function's `caller`. The answer is kept with the notes
+        of what deciding it read (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`): what
+        `module` and the `arguments` of the wrapper are, the values and references of `module`, the
+        code of the units holding those references, and the facts of the program the questions
+        about them read.
         """
-        answers = self._answers
-        if answers.module_exports_unread is None:
-            answers.module_exports_unread = self._compute_module_exports_unread()
-        return answers.module_exports_unread
+        return self._answers.module_exports_unread.answer(None, self._compute_module_exports_unread)
 
-    def _compute_module_exports_unread(self) -> bool:
+    def _compute_module_exports_unread(self, notes: ReadNotes) -> bool:
         if self.exports_read_outside or not self.file_kind.may_be_commonjs:
             return False
         bindings = self.root_scope.bindings
         module = bindings.get('module')
-        if module is None or not self.holds_what_the_host_passed(module):
+        if module is None:
+            return False
+        for kind in (ReadKind.RESOLUTION, ReadKind.VALUES, ReadKind.REFERENCES):
+            notes.read(module, kind)
+        if not self.holds_what_the_host_passed(module):
             return False
         if self.reflection_can_reach(module) or self.local_reachable_by_direct_eval(module):
             return False
         if self.dynamic_references(module):
             return False
-        if not all(
-            _tests_or_replaces_the_exports(reference)
-            for reference in self.references(module)
-        ):
+        references = self.references(module)
+        for reference in references:
+            if (unit := self.unit_of(reference)) is not None:
+                notes.looked_at(unit)
+        if not all(_tests_or_replaces_the_exports(reference) for reference in references):
             return False
         arguments = bindings.get('arguments')
-        if arguments is not None and arguments.supplied_by_host and any(True for _ in self.references(arguments)):
-            return False
+        if arguments is not None:
+            notes.read(arguments, ReadKind.RESOLUTION)
+            notes.read(arguments, ReadKind.REFERENCES)
+            if arguments.supplied_by_host and any(True for _ in self.references(arguments)):
+                return False
         return not self.spells_caller()
 
     def supplied_from_outside(self, binding: Binding | None) -> bool:
@@ -6485,7 +6509,7 @@ class SemanticModel:
             return None
         return name
 
-    def _reads_a_wrapper_name_as_global_code(self, name: str) -> bool:
+    def _reads_a_wrapper_name_as_global_code(self, name: str, notes: ReadNotes) -> bool:
         """
         Whether an indirect `eval` reading *name* as global code (`_name_read_as_global_code`)
         reads a name the CommonJS wrapper binds, so that the call does nothing else, reaches nothing
@@ -6495,12 +6519,16 @@ class SemanticModel:
         `globalThis.name = v` is recorded against the file's binding of the name, and the call would
         read what it stored. Any other name read this way may be the global object or an intrinsic,
         whose value goes on unseen. Read off the binding as published where the question is asked,
-        which a hand-over of the global object recorded later in the build changes.
+        which a hand-over of the global object recorded later in the build changes; *notes* note
+        what it read of the binding.
         """
         binding = self.root_scope.bindings.get(name)
+        if binding is None:
+            return False
+        for kind in (ReadKind.RESOLUTION, ReadKind.VALUES, ReadKind.REFERENCES):
+            notes.read(binding, kind)
         return (
-            binding is not None
-            and binding.supplied_by_host
+            binding.supplied_by_host
             and not self.reaches_global_object(binding)
             and not binding.indefinite_writes
             and not binding.reachable_through_a_handed_object
@@ -6738,7 +6766,7 @@ class SemanticModel:
         exposure = _pattern_reflective_exposure(pattern)
         return bool(exposure.named) or exposure.dynamic_key
 
-    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.REFLECTION_SURFACES, ProgramFact.READ_AS_GLOBAL_CODE,))
+    @read_path(ReadKind.PROGRAM, facts=_OPAQUE_SURFACE_FACTS)
     def opaque_reflection_sites(self) -> list[Node]:
         """
         The AST nodes of the whole-program opaque reflective surfaces — a value-read of the
@@ -6749,17 +6777,20 @@ class SemanticModel:
         left out where the name is one the wrapper binds (`_reads_a_wrapper_name_as_global_code`),
         which is asked of the bindings as published when the question is first asked of this
         version; empty exactly when the program has no opaque surface, which
-        `_has_opaque_reflection_surface` reports as its non-emptiness.
+        `_has_opaque_reflection_surface` reports as its non-emptiness. The answer is kept with the
+        notes of what deciding it read of the bindings of those names
+        (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`).
         """
-        answers = self._answers
-        if answers.opaque_surface_sites is None:
-            facts = self._facts()
-            exempt = {
-                site for site, name in facts.read_as_global_code
-                if self._reads_a_wrapper_name_as_global_code(name)
-            }
-            answers.opaque_surface_sites = [site for site in facts.reflection_surfaces if site not in exempt]
-        return answers.opaque_surface_sites
+        return self._answers.opaque_surface_sites.answer(None, self._find_opaque_reflection_sites)
+
+    def _find_opaque_reflection_sites(self, notes: ReadNotes) -> list[Node]:
+        notes.read_facts(_OPAQUE_SURFACE_FACTS)
+        facts = self._facts()
+        exempt = {
+            site for site, name in facts.read_as_global_code
+            if self._reads_a_wrapper_name_as_global_code(name, notes)
+        }
+        return [site for site in facts.reflection_surfaces if site not in exempt]
 
     def _has_opaque_reflection_surface(self) -> bool:
         return bool(self.opaque_reflection_sites())
@@ -8113,7 +8144,7 @@ class SemanticModel:
         if not isinstance(node, JsIdentifier) or node.name not in GLOBAL_OBJECT_ALIASES:
             return False
         binding = self.lookup(node.name, self._node_scope.get(node))
-        return binding is not None and binding.kind is BindingKind.IMPLICIT_GLOBAL
+        return binding is not None and binding.is_implicit_global
 
     def may_be_the_global_object(self, node: Node | None) -> bool:
         """

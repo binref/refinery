@@ -99,7 +99,9 @@ class ReadKind(enum.Enum):
     """
     CALLEE = 'callee'
     """
-    The body of a function a call reaches, read where the unit follows the call into it.
+    The code of a function and of every unit at or below it, read where the unit follows a call
+    into the function or judges the function by its code, such as whether a function written in it
+    may be called elsewhere.
     """
     CALLS = 'calls'
     """
@@ -112,11 +114,6 @@ class ReadKind(enum.Enum):
     VERSION = 'version'
     """
     The answer of a model built for every version of the tree.
-    """
-    MAINTAINED = 'maintained'
-    """
-    A fact kept about a run from the units nested in it: whether a function made in it may run
-    elsewhere.
     """
     STANDING = 'standing'
     """
@@ -318,7 +315,9 @@ The parts of what a semantic model publishes of a binding
 
 _frames: list[ReadNotes] = []
 
-_watchers: list[Callable[[object, Node | None, ReadNotes], contextlib.AbstractContextManager]] = []
+_Watcher = Callable[[object, 'Node | None', ReadNotes, AbstractSet[ReadKind]], contextlib.AbstractContextManager]
+
+_watchers: list[_Watcher] = []
 
 
 @contextlib.contextmanager
@@ -334,22 +333,28 @@ def noting(notes: ReadNotes) -> Generator[ReadNotes, None, None]:
 
 
 @contextlib.contextmanager
-def computing(model: object, unit: Node | None, notes: ReadNotes) -> Generator[ReadNotes, None, None]:
+def computing(
+    model: object,
+    unit: Node | None,
+    notes: ReadNotes,
+    left_out: AbstractSet[ReadKind] = frozenset(),
+) -> Generator[ReadNotes, None, None]:
     """
     Compute the result of *unit* of the analysis of *model*, or of what the analysis reads of the
-    whole of it where *unit* is `None`, in the block, noting in *notes* what it reads. Every watcher
+    whole of it where *unit* is `None`, in the block, noting in *notes* what it reads. The reads of
+    the kinds *left_out* of the bindings the code of *unit* references are left out of the notes
+    before the block ends: the index the model keeps of the bindings each unit references finds
+    the results that read them (`refinery.lib.scripts.js.analysis.reach.reached`). Every watcher
     (`watching`) sees the block.
     """
     with contextlib.ExitStack() as stack:
         for watcher in list(_watchers):
-            stack.enter_context(watcher(model, unit, notes))
+            stack.enter_context(watcher(model, unit, notes, left_out))
         stack.enter_context(noting(notes))
         yield notes
 
 
-def watching(
-    watcher: Callable[[object, Node | None, ReadNotes], contextlib.AbstractContextManager],
-) -> Callable[[], None]:
+def watching(watcher: _Watcher) -> Callable[[], None]:
     """
     Enter *watcher* around every computation of a unit (`computing`) from now on, and return what
     stops it.
