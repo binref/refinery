@@ -47,6 +47,7 @@ from refinery.lib.scripts.js.analysis import reads
 from refinery.lib.scripts.js.analysis.changes import ProgramFact, Published
 from refinery.lib.scripts.js.analysis.effects import EffectModel
 from refinery.lib.scripts.js.analysis.evaluation import walk_run
+from refinery.lib.scripts.js.analysis.intrinsics import INDEXED_KINDS
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
     ProgramFacts,
@@ -78,7 +79,6 @@ _FACTS = {fact.value: fact for fact in ProgramFact}
 
 _ONE_ANSWER = frozenset(item.name for item in fields(StoredAnswers) if item.default is None)
 
-_INDEXED = frozenset({ReadKind.NAMES, ReadKind.UNATTRIBUTED})
 
 
 _units: list[set[int]] = []
@@ -336,7 +336,7 @@ def _noted(part: _Part, frame: ReadNotes, notes: ReadNotes, subject: object, kin
         return True
     return (
         frame is part.notes
-        and kind in _INDEXED
+        and kind in INDEXED_KINDS
         and part.unit is not None
         and subject in part.model._bindings_referenced_in(part.unit)
     )

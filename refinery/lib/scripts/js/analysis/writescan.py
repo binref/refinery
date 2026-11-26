@@ -7,23 +7,20 @@ served is composed from. An update computes again only the part of a unit the se
 again, made or looked up again, and the parts whose notes name something the reports of the model
 and of the records of its bindings name as changed (`update_scan`). Each update reports which names
 changed in being written or in their keys and whether the scan stopped or started to follow every
-write (`ScanChange`).
+write (`refinery.lib.scripts.js.analysis.changes.ScanChange`). The notes are kept in an index shared
+with the effect model (`refinery.lib.scripts.js.analysis.reach.NoteIndex`).
 """
 from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Iterable, Mapping
+from typing import Mapping
 
 from refinery.lib.scripts import Node
-from refinery.lib.scripts.js.analysis.changes import (
-    ModelChange,
-    ProgramFact,
-    Published,
-    ReportChain,
-)
+from refinery.lib.scripts.js.analysis.changes import ModelChange, ScanChange
 from refinery.lib.scripts.js.analysis.intrinsics import (
+    INDEXED_KINDS,
     KEYED_WRITE_ROOTS,
     IntrinsicWrites,
     WrittenPart,
@@ -32,58 +29,19 @@ from refinery.lib.scripts.js.analysis.intrinsics import (
     record_assumptions,
     written_part,
 )
-from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
-from refinery.lib.scripts.js.analysis.reads import PARTS_READ, ReadKind, ReadNotes
-from refinery.lib.scripts.js.analysis.records import (
-    BindingRecords,
-    RecordChange,
-    RecordGroup,
-    RecordState,
-)
+from refinery.lib.scripts.js.analysis.model import SemanticModel
+from refinery.lib.scripts.js.analysis.reach import Holder, NoteIndex, reached
+from refinery.lib.scripts.js.analysis.reads import ReadNotes
+from refinery.lib.scripts.js.analysis.records import BindingRecords, RecordChange, RecordState
 from refinery.lib.scripts.modelcache import ChangeSet
 
 __all__ = [
-    'ScanChange',
     'ScanState',
     'build_scan',
     'scans_agree',
     'served_scan',
     'update_scan',
 ]
-
-_GROUPS_OF_KIND = {
-    ReadKind.NAMES        : RecordGroup.NAMES,
-    ReadKind.UNATTRIBUTED : RecordGroup.UNATTRIBUTED,
-    ReadKind.VALUES       : RecordGroup.VALUES,
-}
-
-_REFERENCED_GROUPS = RecordGroup.NAMES | RecordGroup.UNATTRIBUTED
-
-
-@dataclass(eq=False)
-class ScanChange(ReportChain['ScanChange']):
-    """
-    What one update of a kept write scan changed: the names that started or stopped being written
-    or whose written keys changed (`names`), and whether the scan stopped or started to follow
-    every write on a built-in object (`followable`). The reports of the updates of a scan form a
-    chain (`refinery.lib.scripts.js.analysis.changes.ReportChain`).
-    """
-    names: frozenset[str] = frozenset()
-    followable: bool = False
-    later: ScanChange | None = None
-
-    @classmethod
-    def folded(cls, reports: Iterable[ScanChange]) -> ScanChange:
-        """
-        The names and the flag any of *reports* names as changed.
-        """
-        names: set[str] = set()
-        followable = False
-        for report in reports:
-            names.update(report.names)
-            followable = followable or report.followable
-        return ScanChange(frozenset(names), followable)
-
 
 @dataclass(eq=False)
 class _Counts:
@@ -166,115 +124,6 @@ def _move(counts: Counter[str], item: str, sign: int, touched: set[str], name: s
         touched.add(item if name is None else name)
 
 
-_Owner = Node | int
-"""
-What holds notes in the index (`_NoteIndex`): the unit of a part, or the identity of the notes of
-an answer kept for many that parts took.
-"""
-
-
-@dataclass(eq=False)
-class _NoteIndex:
-    """
-    The notes of every part (`refinery.lib.scripts.js.analysis.reads.ReadNotes`) taken by what they
-    name, so that an update finds the parts a change reaches: per binding the owners whose notes
-    name a kind of read of it, per function the owners that walked its body, per unit the owners
-    that looked at its code, per fact the owners that read it, and the owners that read the whole
-    program. An owner is the unit of a part, whose notes the part holds, or the notes of an answer
-    kept for many that parts took (`refinery.lib.scripts.js.analysis.reads.ReadNotes.taken`),
-    indexed once with the owners that took them (*takers*), however many parts take the answer,
-    and held here (*taken*) while one does.
-    """
-    taken: dict[int, ReadNotes] = field(default_factory=dict)
-    takers: dict[int, set[_Owner]] = field(default_factory=dict)
-    bindings: dict[Binding, dict[_Owner, frozenset[ReadKind]]] = field(default_factory=dict)
-    bodies: dict[Node, set[_Owner]] = field(default_factory=dict)
-    units: dict[Node, set[_Owner]] = field(default_factory=dict)
-    facts: dict[ProgramFact, set[_Owner]] = field(default_factory=dict)
-    whole: set[_Owner] = field(default_factory=set)
-
-    def take(self, owner: _Owner, notes: ReadNotes | None) -> None:
-        """
-        Index *notes*, held by *owner*, which has none indexed.
-        """
-        if notes is None:
-            return
-        for binding, kinds in notes.bindings.items():
-            self.bindings.setdefault(binding, {})[owner] = kinds
-        for body in notes.bodies:
-            self.bodies.setdefault(body, set()).add(owner)
-        for looked in notes.units:
-            self.units.setdefault(looked, set()).add(owner)
-        for fact in notes.facts:
-            self.facts.setdefault(fact, set()).add(owner)
-        if notes.whole:
-            self.whole.add(owner)
-        for taken in notes.taken.values():
-            key = id(taken)
-            takers = self.takers.get(key)
-            if takers is None:
-                self.takers[key] = {owner}
-                self.taken[key] = taken
-                self.take(key, taken)
-            else:
-                takers.add(owner)
-
-    def drop(self, owner: _Owner, notes: ReadNotes | None) -> None:
-        """
-        Forget the notes *notes* that *owner* holds, and the notes of an answer no owner takes any
-        more.
-        """
-        if notes is None:
-            return
-        for binding in notes.bindings:
-            _discard(self.bindings, binding, owner)
-        for body in notes.bodies:
-            _discard(self.bodies, body, owner)
-        for looked in notes.units:
-            _discard(self.units, looked, owner)
-        for fact in notes.facts:
-            _discard(self.facts, fact, owner)
-        self.whole.discard(owner)
-        for taken in notes.taken.values():
-            key = id(taken)
-            takers = self.takers.get(key)
-            if takers is None:
-                continue
-            takers.discard(owner)
-            if not takers:
-                del self.takers[key]
-                self.drop(key, self.taken.pop(key))
-
-    def units_of(self, owners: Iterable[_Owner]) -> set[Node]:
-        """
-        The units of the parts *owners* are, or took notes from, through any number of answers.
-        """
-        found: set[Node] = set()
-        seen: set[int] = set()
-        pending = list(owners)
-        while pending:
-            owner = pending.pop()
-            if isinstance(owner, int):
-                if owner not in seen:
-                    seen.add(owner)
-                    pending.extend(self.takers.get(owner, ()))
-            else:
-                found.add(owner)
-        return found
-
-
-def _discard(index: dict, key: object, owner: _Owner) -> None:
-    held = index.get(key)
-    if held is None:
-        return
-    if isinstance(held, dict):
-        held.pop(owner, None)
-    else:
-        held.discard(owner)
-    if not held:
-        del index[key]
-
-
 def _normalize(model: SemanticModel, notes: ReadNotes | None) -> None:
     """
     Take, in *notes* and every note they took, the nodes whose standing was read as the units
@@ -308,7 +157,7 @@ class ScanState:
     model_report: ModelChange
     records_report: RecordChange
     parts: dict[Node, WrittenPart]
-    index: _NoteIndex
+    index: NoteIndex
     counts: _Counts
     composed: tuple[frozenset[str], Mapping[str, frozenset[str] | None], bool]
     change: ScanChange
@@ -328,7 +177,7 @@ def build_scan(records: RecordState) -> ScanState:
     model = records.model
     aliases = _IntrinsicAliases(model, BindingRecords(records))
     parts: dict[Node, WrittenPart] = {}
-    index = _NoteIndex()
+    index = NoteIndex()
     counts = _Counts()
     touched: set[str] = set()
     for name in bound_names(model):
@@ -337,44 +186,9 @@ def build_scan(records: RecordState) -> ScanState:
         part = written_part(model, aliases, piece)
         _normalize(model, part.notes)
         parts[unit] = part
-        index.take(unit, part.notes)
+        index.take((Holder.PART, unit), part.notes)
         counts.add(part, 1, touched)
     return ScanState(records, model.change, records.change, parts, index, counts, _composed(counts), ScanChange(), False)
-
-
-def _due(state: ScanState, model: SemanticModel, report: ModelChange, layer: RecordChange) -> set[Node]:
-    """
-    The units whose part an update computes again (`update_scan`).
-    """
-    index = state.index
-    changed = {*report.rebuilt_units, *report.new_units, *report.relooked_units}
-    due: set[_Owner] = set(changed)
-    for binding, groups in layer.groups.items():
-        if groups & _REFERENCED_GROUPS:
-            due.update(model._units_referencing(binding))
-        for unit, kinds in index.bindings.get(binding, {}).items():
-            if any(groups & _GROUPS_OF_KIND.get(kind, RecordGroup(0)) for kind in kinds):
-                due.add(unit)
-    for binding, parts in report.published_bindings.items():
-        for unit, kinds in index.bindings.get(binding, {}).items():
-            if any(parts & PARTS_READ.get(kind, Published(0)) for kind in kinds):
-                due.add(unit)
-    for binding in (*report.moved_units, *report.rejudged_bindings):
-        for unit, kinds in index.bindings.get(binding, {}).items():
-            if ReadKind.REFERENCES in kinds or ReadKind.OWNED in kinds:
-                due.add(unit)
-    for binding in report.dropped_bindings:
-        due.update(index.bindings.get(binding, ()))
-    for unit in (*changed, *report.dropped_units):
-        due.update(index.units.get(unit, ()))
-        cursor: Node | None = unit
-        while cursor is not None:
-            due.update(index.bodies.get(cursor, ()))
-            cursor = cursor.parent
-    for fact in report.facts:
-        due.update(index.facts.get(fact, ()))
-    due.update(index.whole)
-    return index.units_of(due)
 
 
 def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
@@ -397,7 +211,8 @@ def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
     bindings the model made and dropped. What a part computed again assumed of a key is recorded
     in the model where the state was served before (`ScanState.recorded`). The names whose being
     written or whose keys changed, and whether the scan stopped or started to follow every write,
-    are reported (`ScanChange`).
+    are reported (`refinery.lib.scripts.js.analysis.changes.ScanChange`). The parts these rules
+    reach are found through the index of their notes (`refinery.lib.scripts.js.analysis.reach.reached`).
     """
     records = state.records
     model = records.model
@@ -409,12 +224,12 @@ def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
         part = state.parts.pop(unit, None)
         if part is not None:
             counts.add(part, -1, touched)
-            state.index.drop(unit, part.notes)
+            state.index.drop((Holder.PART, unit), part.notes)
     for binding in report.new_bindings:
         counts.bind(binding.name, 1, touched)
     for binding in report.dropped_bindings:
         counts.bind(binding.name, -1, touched)
-    due = [unit for unit in _due(state, model, report, layer) if unit in model.pieces]
+    due = [unit for _, unit in reached(state.index, model, report, layer, INDEXED_KINDS) if unit in model.pieces]
     if due:
         aliases = _IntrinsicAliases(model, BindingRecords(records))
         for unit in due:
@@ -423,9 +238,9 @@ def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
             old = state.parts.get(unit)
             if old is not None:
                 counts.add(old, -1, touched)
-                state.index.drop(unit, old.notes)
+                state.index.drop((Holder.PART, unit), old.notes)
             state.parts[unit] = part
-            state.index.take(unit, part.notes)
+            state.index.take((Holder.PART, unit), part.notes)
             counts.add(part, 1, touched)
         if state.recorded:
             record_assumptions(model, (state.parts[unit] for unit in due))

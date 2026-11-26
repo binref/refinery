@@ -787,7 +787,12 @@ _NO_KEYS: Mapping[str, frozenset[str] | None] = MappingProxyType({})
 
 _UNWRITTEN = WrittenPart(_NO_NAMES, _NO_KEYS, True, None, ())
 
-_INDEXED = frozenset({ReadKind.NAMES, ReadKind.UNATTRIBUTED})
+INDEXED_KINDS = frozenset({ReadKind.NAMES, ReadKind.UNATTRIBUTED})
+"""
+The kinds of read of a binding the code of a unit references that a part of the write scan leaves
+out of its notes (`written_part`): the index the model keeps of the bindings each unit references
+finds the parts that read them (`refinery.lib.scripts.js.analysis.reach.reached`).
+"""
 
 
 def written_part(
@@ -809,7 +814,7 @@ def written_part(
     with computing(model, piece.unit, notes):
         part = _written_part(model, aliases, _BuiltinReach(model, aliases), piece)
         if notes.bindings:
-            notes.leave_out(model._bindings_referenced_in(piece.unit), _INDEXED)
+            notes.leave_out(model._bindings_referenced_in(piece.unit), INDEXED_KINDS)
     return part._replace(notes=notes) if notes else part
 
 

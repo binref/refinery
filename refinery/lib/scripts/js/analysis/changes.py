@@ -21,6 +21,7 @@ __all__ = [
     'ProgramFact',
     'Published',
     'ReportChain',
+    'ScanChange',
 ]
 
 _Item = TypeVar('_Item')
@@ -251,3 +252,28 @@ class _Combined:
             renamed_scopes=frozenset(self.renamed),
             facts=frozenset(self.facts),
         )
+
+
+@dataclass(eq=False)
+class ScanChange(ReportChain['ScanChange']):
+    """
+    What one update of a kept write scan (`refinery.lib.scripts.js.analysis.writescan.update_scan`)
+    changed: the names that started or stopped being written or whose written keys changed
+    (`names`), and whether the scan stopped or started to follow every write on a built-in object
+    (`followable`). The reports of the updates of a scan form a chain (`ReportChain`).
+    """
+    names: frozenset[str] = frozenset()
+    followable: bool = False
+    later: ScanChange | None = None
+
+    @classmethod
+    def folded(cls, reports: Iterable[ScanChange]) -> ScanChange:
+        """
+        The names and the flag any of *reports* names as changed.
+        """
+        names: set[str] = set()
+        followable = False
+        for report in reports:
+            names.update(report.names)
+            followable = followable or report.followable
+        return ScanChange(frozenset(names), followable)

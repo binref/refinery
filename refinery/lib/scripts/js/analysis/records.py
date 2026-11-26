@@ -504,7 +504,7 @@ def _failing(
     code of each of *units* records, or of every unit where *units* is `None`, and among those
     judged as a whole where *judged*.
     """
-    for unit in model._units_referencing(binding) if units is None else units:
+    for unit in model.units_referencing(binding) if units is None else units:
         for kind, reference in model._references_in(unit, binding):
             if test.ranges_over(kind) and test.fails(reference):
                 return reference, unit

@@ -4307,7 +4307,7 @@ class SemanticModel:
                 for _, kind, node in _uses_of(listed):
                     yield kind, node
 
-    def _units_referencing(self, binding: Binding) -> set[Node]:
+    def units_referencing(self, binding: Binding) -> set[Node]:
         """
         The units whose code records references of *binding* in a group kept per unit.
         """
