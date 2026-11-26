@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import AbstractSet, Iterable
 
 from refinery.lib.scripts import Node
-from refinery.lib.scripts.js.analysis.changes import ModelChange, ProgramFact, Published
+from refinery.lib.scripts.js.analysis.changes import EffectFact, ModelChange, ProgramFact, Published
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
 from refinery.lib.scripts.js.analysis.reads import PARTS_READ, ReadKind, ReadNotes
 from refinery.lib.scripts.js.analysis.records import RecordChange, RecordGroup
@@ -61,19 +61,20 @@ class NoteIndex:
     The notes of every result (`refinery.lib.scripts.js.analysis.reads.ReadNotes`) taken by what
     they name, so that an update finds the results a change reaches: per binding the holders whose
     notes name a kind of read of it, per function the holders that walked its body, per unit the
-    holders that looked at its code, per fact the holders that read it, and the holders that read
-    the whole program. A holder is a result (`Owner`), whose notes the result holds, or the notes
-    of an answer kept for many that results took
-    (`refinery.lib.scripts.js.analysis.reads.ReadNotes.taken`), indexed once with the holders that
-    took them (*takers*), however many results take the answer, and held here (*taken*) while one
-    does.
+    holders that looked at its code, per global name the holders that asked the write scan about
+    it, per fact the holders that read it, and the holders that read the whole program. A holder is
+    a result (`Owner`), whose notes the result holds, or the notes of an answer kept for many that
+    results took (`refinery.lib.scripts.js.analysis.reads.ReadNotes.taken`), indexed once with the
+    holders that took them (*takers*), however many results take the answer, and held here
+    (*taken*) while one does.
     """
     taken: dict[int, ReadNotes] = field(default_factory=dict)
     takers: dict[int, set[_Key]] = field(default_factory=dict)
     bindings: dict[Binding, dict[_Key, frozenset[ReadKind]]] = field(default_factory=dict)
     bodies: dict[Node, set[_Key]] = field(default_factory=dict)
     units: dict[Node, set[_Key]] = field(default_factory=dict)
-    facts: dict[ProgramFact, set[_Key]] = field(default_factory=dict)
+    names: dict[str, set[_Key]] = field(default_factory=dict)
+    facts: dict[ProgramFact | EffectFact, set[_Key]] = field(default_factory=dict)
     whole: set[_Key] = field(default_factory=set)
 
     def take(self, holder: _Key, notes: ReadNotes | None) -> None:
@@ -88,6 +89,8 @@ class NoteIndex:
             self.bodies.setdefault(body, set()).add(holder)
         for looked in notes.units:
             self.units.setdefault(looked, set()).add(holder)
+        for name in notes.names:
+            self.names.setdefault(name, set()).add(holder)
         for fact in notes.facts:
             self.facts.setdefault(fact, set()).add(holder)
         if notes.whole:
@@ -115,6 +118,8 @@ class NoteIndex:
             _discard(self.bodies, body, holder)
         for looked in notes.units:
             _discard(self.units, looked, holder)
+        for name in notes.names:
+            _discard(self.names, name, holder)
         for fact in notes.facts:
             _discard(self.facts, fact, holder)
         self.whole.discard(holder)
@@ -164,11 +169,15 @@ def reached(
     report: ModelChange,
     layer: RecordChange,
     referenced: AbstractSet[ReadKind],
+    facts: AbstractSet[EffectFact] = frozenset(),
+    names: AbstractSet[str] = frozenset(),
 ) -> set[Owner]:
     """
     The results an update computes again, from the report *report* of the updates of *model* and
     the report *layer* of the updates of the records of its bindings since the results were
-    computed: the part of every unit the model built again, made or looked up again; the part of
+    computed, the facts of the effect model that changed since then (*facts*) and the global names
+    the write scan finds written otherwise than then (*names*): the part of every unit the model
+    built again, made or looked up again; the part of
     every unit referencing a binding that changed in a kind of read among *referenced*, which the
     analysis reads of every binding the code of a unit references without noting it, since the
     model finds those units (`refinery.lib.scripts.js.analysis.model.SemanticModel.units_referencing`);
@@ -176,7 +185,8 @@ def reached(
     - a kind of read of a binding that changed in that kind, or a binding the model dropped;
     - a function at or above a unit built again, made, looked up again or dropped, whose body the
       result walked, or such a unit, whose code it looked at;
-    - a fact of the program that changed;
+    - a fact of the program or of the effect model that changed;
+    - a global name of *names*, asked of the write scan;
     - the whole program.
     """
     changed = {*report.rebuilt_units, *report.new_units, *report.relooked_units}
@@ -206,7 +216,9 @@ def reached(
         while cursor is not None:
             due.update(index.bodies.get(cursor, ()))
             cursor = cursor.parent
-    for fact in report.facts:
+    for fact in (*report.facts, *facts):
         due.update(index.facts.get(fact, ()))
+    for name in names:
+        due.update(index.names.get(name, ()))
     due.update(index.whole)
     return index.owners_of(due)

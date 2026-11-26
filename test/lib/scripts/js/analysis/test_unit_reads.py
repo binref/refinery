@@ -14,6 +14,7 @@ from refinery.lib.scripts.js.analysis.effects import EffectModel, build_effects
 from refinery.lib.scripts.js.analysis.environment import FileKind
 from refinery.lib.scripts.js.analysis.evaluation import walk_run
 from refinery.lib.scripts.js.analysis.intrinsics import build_intrinsic_writes
+from refinery.lib.scripts.js.analysis.judgments import EffectJudgments
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
 from refinery.lib.scripts.js.analysis.reads import ReadKind, ReadNotes
 from refinery.lib.scripts.js.analysis.summaries import build_summaries, last_step
@@ -60,6 +61,23 @@ def _function(ast: JsScript, name: str) -> JsFunctionDeclaration:
 def _run(ast: JsScript, name: str) -> list:
     function = _function(ast, name)
     return [function, *walk_run(function)]
+
+
+def _forgetting_facts(*names: str):
+    read_facts = ReadNotes.read_facts
+
+    def forget(notes: ReadNotes, facts) -> None:
+        read_facts(notes, frozenset(fact for fact in facts if fact.value not in names))
+    return forget
+
+
+def _forgetting_kind(name: str):
+    read = ReadNotes.read
+
+    def forget(notes: ReadNotes, subject: Binding | Node | str, kind: ReadKind) -> None:
+        if kind.value != name:
+            read(notes, subject, kind)
+    return forget
 
 
 def _forgetting(name: str):
@@ -116,6 +134,33 @@ class TestAUnitReadsOutsideItselfOnlyThroughAReadPath(TestBase):
         model = build_semantic_model(_parse('var x; function w() { x = 1; } function f() { w(); } f(); console.log(x);'))
         writes = build_intrinsic_writes(model)
         with guarding(), mock.patch.object(ReadNotes, 'read', _forgetting('x')):
+            with self.assertRaises(UnitReadRefused):
+                EffectModel(model, intrinsic_writes=writes)
+
+    def test_an_effect_part_that_reads_whether_the_built_ins_are_left_alone_without_noting_it_is_refused(self):
+        model = build_semantic_model(_parse('function f() { return String.fromCharCode(65); } f();'))
+        writes = build_intrinsic_writes(model)
+        with guarding(), mock.patch.object(ReadNotes, 'read_facts', _forgetting_facts('intrinsics_pristine')):
+            with self.assertRaises(UnitReadRefused):
+                EffectModel(model, intrinsic_writes=writes)
+
+    def test_an_effect_part_that_asks_whether_a_built_in_name_is_written_without_noting_it_is_refused(self):
+        model = build_semantic_model(_parse('function f() { var a = [1, 2].slice(0); a[0] = 3; return a; } f();'))
+        writes = build_intrinsic_writes(model)
+        with guarding(), mock.patch.object(ReadNotes, 'read', _forgetting_kind('written')):
+            with self.assertRaises(UnitReadRefused):
+                EffectModel(model, intrinsic_writes=writes)
+
+    def test_an_effect_part_that_reads_whether_the_scan_follows_every_write_is_refused(self):
+        model = build_semantic_model(_parse('function f(o) { return o.x; } f({});'))
+        writes = build_intrinsic_writes(model)
+        getter_free_read = EffectJudgments._getter_free_read
+
+        def reading_whether_writes_are_followed(self, member, region=None):
+            self.intrinsic_writes.followable
+            return getter_free_read(self, member, region)
+
+        with guarding(), mock.patch.object(EffectJudgments, '_getter_free_read', reading_whether_writes_are_followed):
             with self.assertRaises(UnitReadRefused):
                 EffectModel(model, intrinsic_writes=writes)
 

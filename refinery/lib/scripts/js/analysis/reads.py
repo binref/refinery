@@ -40,7 +40,7 @@ from typing import (
     TypeVar,
 )
 
-from refinery.lib.scripts.js.analysis.changes import ProgramFact, Published
+from refinery.lib.scripts.js.analysis.changes import EffectFact, ProgramFact, Published
 
 if TYPE_CHECKING:
     from refinery.lib.scripts import Node
@@ -119,13 +119,19 @@ class ReadKind(enum.Enum):
     """
     A fact about the code around the unit, such as whether it is strict.
     """
+    WRITTEN = 'written'
+    """
+    Whether the write scan finds a global name written, and the keys it finds written on it
+    (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites`), read of the name.
+    """
 
 
 _Item = TypeVar('_Item', bound=Hashable)
 
 _NO_BINDINGS: Mapping[Binding, frozenset[ReadKind]] = MappingProxyType({})
 _NO_NODES: frozenset[Node] = frozenset()
-_NO_FACTS: frozenset[ProgramFact] = frozenset()
+_NO_NAMES: frozenset[str] = frozenset()
+_NO_FACTS: frozenset[ProgramFact | EffectFact] = frozenset()
 _NO_TAKEN: Mapping[int, ReadNotes] = MappingProxyType({})
 _KINDS: dict[frozenset[ReadKind], frozenset[ReadKind]] = {}
 
@@ -165,7 +171,9 @@ class ReadNotes:
     - *units*: the units whose code was looked at;
     - *standing*: the nodes the code around which was asked about (`ReadKind.STANDING`), which
       the unit holding each covers;
-    - *facts*: the facts of the program read;
+    - *names*: the global names the write scan was asked about (`ReadKind.WRITTEN`);
+    - *facts*: the facts of the program read, those of the semantic model and those of the effect
+      model (`refinery.lib.scripts.js.analysis.changes.EffectFact`);
     - *whole*: whether the whole program was read, which no note narrows;
     - *taken*: the notes of the answers kept for many that the computation took
       (`NotedAnswers`), by their identity, each held once however many computations take it, whose
@@ -180,20 +188,23 @@ class ReadNotes:
     bodies: AbstractSet[Node] = _NO_NODES
     units: AbstractSet[Node] = _NO_NODES
     standing: AbstractSet[Node] = _NO_NODES
-    facts: AbstractSet[ProgramFact] = _NO_FACTS
+    names: AbstractSet[str] = _NO_NAMES
+    facts: AbstractSet[ProgramFact | EffectFact] = _NO_FACTS
     whole: bool = False
     taken: Mapping[int, ReadNotes] = field(default_factory=lambda: _NO_TAKEN)
 
-    def read(self, subject: Binding | Node, kind: ReadKind) -> None:
+    def read(self, subject: Binding | Node | str, kind: ReadKind) -> None:
         """
         Note a read of the fact of kind *kind* about *subject*: the body of a function for
-        `ReadKind.CALLEE`, the code around a node for `ReadKind.STANDING`, and a fact of a binding
-        otherwise.
+        `ReadKind.CALLEE`, the code around a node for `ReadKind.STANDING`, what the write scan finds
+        of a global name for `ReadKind.WRITTEN`, and a fact of a binding otherwise.
         """
         if kind is ReadKind.CALLEE:
             self.bodies = _added(self.bodies, typing.cast('Node', subject))
         elif kind is ReadKind.STANDING:
             self.standing = _added(self.standing, typing.cast('Node', subject))
+        elif kind is ReadKind.WRITTEN:
+            self.names = _added(self.names, typing.cast(str, subject))
         else:
             binding = typing.cast('Binding', subject)
             bindings = self._bindings()
@@ -207,7 +218,7 @@ class ReadNotes:
         """
         self.units = _added(self.units, unit)
 
-    def read_facts(self, facts: frozenset[ProgramFact]) -> None:
+    def read_facts(self, facts: frozenset[ProgramFact | EffectFact]) -> None:
         """
         Note that the facts of the program *facts* were read.
         """
@@ -265,7 +276,8 @@ class ReadNotes:
         bodies: set[Node] = set()
         units: set[Node] = set()
         standing: set[Node] = set()
-        facts: set[ProgramFact] = set()
+        names: set[str] = set()
+        facts: set[ProgramFact | EffectFact] = set()
         whole = False
         seen: set[int] = set()
         pending: list[ReadNotes] = [self]
@@ -279,13 +291,14 @@ class ReadNotes:
             bodies.update(notes.bodies)
             units.update(notes.units)
             standing.update(notes.standing)
+            names.update(notes.names)
             facts.update(notes.facts)
             whole = whole or notes.whole
             pending.extend(notes.taken.values())
-        return ReadNotes(bindings, bodies, units, standing, facts, whole)
+        return ReadNotes(bindings, bodies, units, standing, names, facts, whole)
 
     def _own(self) -> tuple:
-        return self.bindings, self.bodies, self.units, self.standing, self.facts, self.whole
+        return self.bindings, self.bodies, self.units, self.standing, self.names, self.facts, self.whole
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, ReadNotes) and self.flattened()._own() == other.flattened()._own()
@@ -296,6 +309,7 @@ class ReadNotes:
             or self.bodies
             or self.units
             or self.standing
+            or self.names
             or self.facts
             or self.whole
             or self.taken
@@ -415,7 +429,7 @@ class ReadPath(NamedTuple):
     function: Callable
     kind: ReadKind
     subject: str | None
-    facts: frozenset[ProgramFact]
+    facts: frozenset[ProgramFact | EffectFact]
 
 
 _READ_PATHS: list[ReadPath] = []
@@ -424,12 +438,12 @@ _READ_PATHS: list[ReadPath] = []
 def read_path(
     kind: ReadKind,
     subject: str | None = None,
-    facts: Iterable[ProgramFact] = (),
+    facts: Iterable[ProgramFact | EffectFact] = (),
 ) -> Callable[[_Function], _Function]:
     """
     Declare the decorated function a read path for facts of *kind*: what it reads while a unit is
     computed is read by that unit as a fact of that kind. Where *subject* names the parameter
-    holding the binding or function it reads of, or *facts* names the facts of the program it
+    holding the binding, function or name it reads of, or *facts* names the facts of the program it
     reads, every call made while a unit is computed with notes (`computing`) notes them. A read
     path that notes nothing is returned as it is.
     """

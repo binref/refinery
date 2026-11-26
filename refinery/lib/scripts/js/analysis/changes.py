@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from refinery.lib.scripts.js.analysis.model import Binding, Scope
 
 __all__ = [
+    'EffectFact',
     'ModelChange',
     'ProgramFact',
     'Published',
@@ -107,6 +108,19 @@ class ProgramFact(enum.Enum):
     DECLARES_ONLY_FUNCTIONS = 'declares_only_functions'
     TRUSTED_ROOTS_WRITTEN = 'trusted_roots_written'
     INSTALLS = 'installs'
+
+
+class EffectFact(enum.Enum):
+    """
+    A fact of the effect model that reads the whole program, which the effect model combines from
+    what the semantic model keeps of each unit and from what it reads of the program as a whole:
+    whether the program leaves every trusted built-in alone (*INTRINSICS_PRISTINE*), whether it
+    installs nothing a read or a store of a global name may run (*GLOBAL_PRISTINE*), and the keys it
+    may install under (*INSTALL_KEYS*).
+    """
+    INTRINSICS_PRISTINE = 'intrinsics_pristine'
+    GLOBAL_PRISTINE = 'global_pristine'
+    INSTALL_KEYS = 'install_keys'
 
 
 _NO_BINDINGS: Mapping = MappingProxyType({})

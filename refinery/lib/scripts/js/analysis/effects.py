@@ -123,7 +123,7 @@ def _is_safe_property_base(node: Node, defunct: set[str] | None = None) -> bool:
     No literal qualifies here, though the syntax of one fixes its type. Every property read walks a
     prototype chain the program can patch — `Object.defineProperty(Array.prototype, 'k', { get: … })` makes
     `[1, 2].k` run user code, and `Object.prototype` roots the chain of even a primitive — so the question
-    cannot be answered from syntax at all. It needs `_globals_written`, which only a model has, and
+    cannot be answered from syntax at all. It needs the write scan, which only a model has, and
     `EffectModel._base_getter_safe` asks it there. `_SideEffectScan` consults that through *member_safe*
     for everything this refuses, so a caller with a model loses nothing; a caller without one keeps the
     read, which is the sound direction.
@@ -948,7 +948,7 @@ class AnchoredTrust:
         effects = self._effects
         if effects.trusted_intrinsic_name(name):
             return True
-        return self.cleared and name not in effects._globals_written
+        return self.cleared and not effects._name_written(name)
 
     def global_typeof(self, name: str) -> str | None:
         """

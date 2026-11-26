@@ -1984,7 +1984,7 @@ class TestFoldsRevealNoTrust(TestBase):
         model = build_semantic_model(ast)
         effects = build_effects(model)
         return (
-            frozenset(effects._globals_written),
+            frozenset(effects.intrinsic_writes.names),
             effects.intrinsics_pristine,
             effects.global_pristine,
             model.has_reflection_surface(),
@@ -2092,7 +2092,7 @@ class TestFoldsRevealNoTrust(TestBase):
 
 def _written(source: str) -> frozenset[str]:
     ast = JsParser(source).parse()
-    return frozenset(build_effects(build_semantic_model(ast))._globals_written)
+    return frozenset(build_effects(build_semantic_model(ast)).intrinsic_writes.names)
 
 
 class _GlobalWritesRecorded(TestBase):

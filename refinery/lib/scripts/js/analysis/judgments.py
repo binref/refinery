@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Sequence
 
 from refinery.lib.scripts import Expression, Node, tree_root, tree_version
+from refinery.lib.scripts.js.analysis.changes import EffectFact
 from refinery.lib.scripts.js.analysis.conversions import (
     CONVERSION_KEYS,
     RECEIVER_INSTALL_METHODS,
@@ -607,7 +608,6 @@ class EffectJudgments:
         self.assumed_keys = model.assumed_keys
         self._dominance = dominance
         self.intrinsic_writes = intrinsic_writes
-        self._globals_written = intrinsic_writes.names
         self._records = records
         self._pristine = pristine
         self._installs = installs
@@ -629,6 +629,7 @@ class EffectJudgments:
         return ConversionInstalls(self)
 
     @property
+    @read_path(ReadKind.PROGRAM, facts=(EffectFact.INTRINSICS_PRISTINE,))
     def intrinsics_pristine(self) -> bool:
         """
         Whether the program leaves every intrinsic the registry trusts alone and holds no reflection
@@ -638,6 +639,7 @@ class EffectJudgments:
         return self._pristine
 
     @property
+    @read_path(ReadKind.PROGRAM, facts=(EffectFact.GLOBAL_PRISTINE,))
     def global_pristine(self) -> bool:
         """
         Whether no reflective surface stands and the program installs no accessor on the global
@@ -1638,7 +1640,7 @@ class EffectJudgments:
         """
         if self.model.has_reflection_surface() or self.model.has_opaque_global_write():
             return False
-        return name not in self._globals_written
+        return not self._name_written(name)
 
     def intrinsic_name_unwritten(self, node: Node | None) -> str | None:
         """
@@ -1651,7 +1653,7 @@ class EffectJudgments:
         node = strip_parens(node)
         if not isinstance(node, JsIdentifier):
             return None
-        if node.name in self._globals_written:
+        if self._name_written(node.name):
             return None
         return node.name
 
@@ -1663,7 +1665,7 @@ class EffectJudgments:
         reflection term.
         """
         owner = PROTOTYPE_OWNERS.get(value_type.__name__)
-        return owner is not None and owner not in self._globals_written
+        return owner is not None and not self._name_written(owner)
 
     def trusted_prototype(self, value_type: type) -> bool:
         """
@@ -1685,6 +1687,7 @@ class EffectJudgments:
             return False
         return self.prototype_name_unwritten(value_type)
 
+    @read_path(ReadKind.PROGRAM, facts=(EffectFact.INSTALL_KEYS,))
     def installed_under(self, name: str) -> bool:
         """
         Whether the program may install an accessor or a property under the key *name* that a
@@ -1707,6 +1710,23 @@ class EffectJudgments:
             self._answers.runs_code_it_does_not_hold = answer = may_run_code_it_does_not_hold(self.model)
         return answer
 
+    @read_path(ReadKind.WRITTEN, subject='name')
+    def _name_written(self, name: str) -> bool:
+        """
+        Whether the write scan finds the global *name* written: bound by the program, assigned, or
+        written on (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.names`).
+        """
+        return name in self.intrinsic_writes.names
+
+    def _roots_unwritten(self, owner: str, roots: frozenset[str]) -> bool:
+        """
+        Whether the write scan finds neither *owner* nor any of *roots* written
+        (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.roots_unwritten`), asked of
+        each name.
+        """
+        return not any(self._name_written(name) for name in (owner, *roots))
+
+    @read_path(ReadKind.WRITTEN, subject='name')
     def global_key_written(self, name: str, key: str) -> bool:
         """
         Whether the program writes the property *key* on a chain rooted at the global *name*:
@@ -1775,7 +1795,7 @@ class EffectJudgments:
         """
         if not self.builtin_writes_followed() or self.model.has_reflection_surface():
             return False
-        if 'Iterator' in self.intrinsic_writes.names:
+        if self._name_written('Iterator'):
             return False
         return not any(self.global_key_written('Object', key) for key in CONVERSION_KEYS)
 
@@ -1841,7 +1861,7 @@ class EffectJudgments:
             for site in self.model.opaque_reflection_sites()
         ):
             return False
-        return self.intrinsic_writes.roots_unwritten(owner, roots)
+        return self._roots_unwritten(owner, roots)
 
     def read_chain_intact(self, value_type: type, region: list[Node] | None = None) -> bool:
         """
@@ -1887,7 +1907,8 @@ class EffectJudgments:
         unresolvable `eval` could in principle have written a prototype, which is no worse than the
         nothing they asked before.
         """
-        return self.intrinsic_writes.chain_roots_unwritten(value_type)
+        owner = PROTOTYPE_OWNERS.get(value_type.__name__)
+        return owner is not None and self._roots_unwritten(owner, INHERITED_CHAIN_ROOTS)
 
     def function_object_untouched(self, function: Node, exempt: Sequence[Node] = ()) -> bool:
         """

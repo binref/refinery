@@ -23,7 +23,12 @@ unit the root stands in as well. Whether a node is the root of the tree, and tha
 parent, is no part of the program. An answer kept with notes
 (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`) is checked the same way against its own
 notes. Such a unit reads the names a scope binds only through a lookup of a name or inside a read
-path: which names its own code resolves to is what the model looks up again.
+path: which names its own code resolves to is what the model looks up again. A part or last step
+of the effect model reads a fact of the effect model under its note
+(`refinery.lib.scripts.js.analysis.changes.EffectFact`), asks the write scan about a global name
+only inside a read path that names the name (`refinery.lib.scripts.js.analysis.reads.ReadKind`
+`WRITTEN`) or inside an answer of a model built for every version, and never reads whether the scan
+follows every write: only the questions of a pass ask that.
 
 Every such unit is computed with the answers the semantic model and the effect model keep emptied,
 so that none of them hides a read from these checks. An answer a model keeps without notes beside
@@ -49,10 +54,12 @@ from typing import Generator, Iterable
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.units import covering_unit
 from refinery.lib.scripts.js.analysis import reads
-from refinery.lib.scripts.js.analysis.changes import ProgramFact, Published
+from refinery.lib.scripts.js.analysis.changes import EffectFact, ProgramFact, Published
+from refinery.lib.scripts.js.analysis.intrinsics import IntrinsicWrites
 from refinery.lib.scripts.js.analysis.judgments import EffectJudgments, _EffectAnswers
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
+    GlobalInstalls,
     ProgramFacts,
     ProgramLayers,
     Scope,
@@ -83,6 +90,13 @@ FIELDS = frozenset(_PART_OF_FIELD) - LISTS
 
 _FACTS = {fact.value: fact for fact in ProgramFact}
 
+_INSTALL_FACTS = {
+    'pristine' : EffectFact.GLOBAL_PRISTINE,
+    'keys'     : EffectFact.INSTALL_KEYS,
+}
+
+_ASKED_OF_THE_SCAN = frozenset({ReadKind.WRITTEN, ReadKind.VERSION})
+
 _units: list[set[int]] = []
 _inside = [0]
 _looking_up = [0]
@@ -96,7 +110,7 @@ class _Read:
     nodes: dict[int, Node] = field(default_factory=dict)
     names: dict[int, set[str]] = field(default_factory=dict)
     fields: set[tuple[Binding, str]] = field(default_factory=set)
-    facts: set[ProgramFact] = field(default_factory=set)
+    facts: set[ProgramFact | EffectFact] = field(default_factory=set)
     expected: set[tuple[object, ReadKind]] = field(default_factory=set)
 
 
@@ -115,6 +129,7 @@ class _Part:
     notes: ReadNotes
     own: set[int]
     left_out: typing.AbstractSet[ReadKind]
+    judgments: EffectJudgments | None
     seen: dict[int, _Read] = field(default_factory=dict)
     missed: dict[tuple[int, str, object], _Fill] = field(default_factory=dict)
     stored: list[tuple[_Fill, ReadNotes]] = field(default_factory=list)
@@ -235,17 +250,42 @@ def _current() -> _Read | None:
     return _parts[-1].read_in(notes)
 
 
+def _effect_part() -> _Part | None:
+    if not _parts or not reads._frames or _parts[-1].judgments is None:
+        return None
+    return _parts[-1]
+
+
+def _note_fact(part: _Part, fact: EffectFact) -> None:
+    part.read_in(reads._frames[-1]).facts.add(fact)
+
+
+def _subclasses_reading_on_their_own(kind: type) -> list[type]:
+    """
+    Every subclass of *kind* that reads its attributes through a `__getattribute__` of its own,
+    which a hook on *kind* does not reach.
+    """
+    found: list[type] = []
+    pending = list(kind.__subclasses__())
+    while pending:
+        sub = pending.pop()
+        pending.extend(sub.__subclasses__())
+        if '__getattribute__' in sub.__dict__:
+            found.append(sub)
+    return found
+
+
 def _enter() -> None:
-    node_saved = Node.__dict__.get('__getattribute__')
-    binding_saved = Binding.__dict__.get('__getattribute__')
-    scope_saved = Scope.__dict__.get('__getattribute__')
-    layers_saved = ProgramLayers.__dict__.get('__getattribute__')
-    facts_saved = ProgramFacts.__dict__.get('__getattribute__')
+    judgments_kinds = [EffectJudgments, *_subclasses_reading_on_their_own(EffectJudgments)]
+    hooked = (Node, Binding, Scope, ProgramLayers, ProgramFacts, *judgments_kinds, GlobalInstalls, IntrinsicWrites)
+    saved = [(kind, kind.__dict__.get('__getattribute__')) for kind in hooked]
     node_read = Node.__getattribute__
     binding_read = Binding.__getattribute__
     scope_read = Scope.__getattribute__
     layers_read = ProgramLayers.__getattribute__
     facts_read = ProgramFacts.__getattribute__
+    installs_read = GlobalInstalls.__getattribute__
+    scan_read = IntrinsicWrites.__getattribute__
 
     def node_get(self, name: str):
         if (
@@ -283,24 +323,46 @@ def _enter() -> None:
             return read(self, name)
         return get
 
+    def judgments_reader(read: typing.Callable[..., object]):
+        def get(self, name: str):
+            if name == '_pristine' and (part := _effect_part()) is not None and part.judgments is self:
+                _note_fact(part, EffectFact.INTRINSICS_PRISTINE)
+            return read(self, name)
+        return get
+
+    def installs_get(self, name: str):
+        if (
+            (fact := _INSTALL_FACTS.get(name)) is not None
+            and (part := _effect_part()) is not None
+            and object.__getattribute__(part.judgments, '_installs') is self
+        ):
+            _note_fact(part, fact)
+        return installs_read(self, name)
+
+    def scan_get(self, name: str):
+        if _effect_part() is not None:
+            if name == 'followable':
+                refuse('whether the write scan follows every write, in an effect part')
+            if name in ('names', 'keys') and (not _asked or _asked[-1][0].kind not in _ASKED_OF_THE_SCAN):
+                refuse(F'the {name} of the write scan outside a read path naming the name')
+        return scan_read(self, name)
+
     setattr(Node, '__getattribute__', node_get)
     setattr(Binding, '__getattribute__', binding_get)
     setattr(Scope, '__getattribute__', scope_get)
     setattr(ProgramLayers, '__getattribute__', fact_reader(layers_read))
     setattr(ProgramFacts, '__getattribute__', fact_reader(facts_read))
+    for kind in judgments_kinds:
+        setattr(kind, '__getattribute__', judgments_reader(kind.__getattribute__))
+    setattr(GlobalInstalls, '__getattribute__', installs_get)
+    setattr(IntrinsicWrites, '__getattribute__', scan_get)
 
     def leave() -> None:
-        for kind, saved in (
-            (Node, node_saved),
-            (Binding, binding_saved),
-            (Scope, scope_saved),
-            (ProgramLayers, layers_saved),
-            (ProgramFacts, facts_saved),
-        ):
-            if saved is None:
+        for kind, getter in saved:
+            if getter is None:
                 delattr(kind, '__getattribute__')
             else:
-                setattr(kind, '__getattribute__', saved)
+                setattr(kind, '__getattribute__', getter)
     _restore.append(leave)
 
 
@@ -352,6 +414,8 @@ def _noted(part: _Part, frame: ReadNotes, notes: ReadNotes, subject: object, kin
         return subject in notes.bodies
     if kind is ReadKind.STANDING:
         return subject in notes.standing
+    if kind is ReadKind.WRITTEN:
+        return subject in notes.names
     if kind in notes.bindings.get(typing.cast(Binding, subject), ()):
         return True
     return (
@@ -373,7 +437,7 @@ def _hidden(fill: _Fill, after: ReadNotes) -> list[str]:
     path, subject = fill.asked or (None, None)
     if path is not None and path.kind is ReadKind.VERSION:
         return []
-    facts: frozenset[ProgramFact] = frozenset() if path is None else path.facts
+    facts: frozenset[ProgramFact | EffectFact] = frozenset() if path is None else path.facts
     bodies: set[Node] = set()
     standing: object = None
     if path is not None and path.kind is ReadKind.CALLEE and subject is not None:
@@ -395,6 +459,8 @@ def _hidden(fill: _Fill, after: ReadNotes) -> list[str]:
         for node in now - then:
             if node is not standing and not _below(node, bodies):
                 found.append(F'{what} a {type(node).__name__}')
+    asked = subject if path is not None and path.kind is ReadKind.WRITTEN else None
+    found.extend(F'what the write scan finds of {name!r}' for name in after.names - before.names if name != asked)
     found.extend(F'the fact {fact.value}' for fact in after.facts - before.facts - facts)
     return [F'{read}, which the kept answer {fill.answer} hides from a later question' for read in found]
 
@@ -468,7 +534,7 @@ def _guarded_part(
         yield
         return
     own = set() if unit is None else _unit_of(model, unit)
-    part = _Part(model, unit, notes, own, left_out)
+    part = _Part(model, unit, notes, own, left_out, judgments)
     answers = model._answers
     model._answers = _WatchedAnswers()
     effect_answers = None
