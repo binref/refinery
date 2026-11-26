@@ -124,14 +124,16 @@ class TestAUnitReadsOutsideItselfOnlyThroughAReadPath(TestBase):
                 build_effects(build_semantic_model(_parse(source)))
 
     def test_an_effect_part_that_reads_which_function_a_name_holds_without_noting_it_is_refused(self):
-        model = build_semantic_model(_parse('var g = function () { return 1; }; function f() { return g(); } f();'))
+        model = build_semantic_model(_parse(
+            'var h = function () { return []; }; function mk() { return h(); } function f() { var t = mk(); t[0] = 1; return 2; } f();'
+        ))
         writes = build_intrinsic_writes(model)
-        with guarding(), mock.patch.object(ReadNotes, 'read', _forgetting('g')):
+        with guarding(), mock.patch.object(ReadNotes, 'read', _forgetting('h')):
             with self.assertRaises(UnitReadRefused):
                 EffectModel(model, intrinsic_writes=writes)
 
     def test_the_last_step_of_a_run_that_reads_the_kind_of_a_variable_its_callee_writes_without_noting_it_is_refused(self):
-        model = build_semantic_model(_parse('var x; function w() { x = 1; } function f() { w(); } f(); console.log(x);'))
+        model = build_semantic_model(_parse('function o() { var x; function w() { x = 1; } function f() { w(); } f(); return x; } o();'))
         writes = build_intrinsic_writes(model)
         with guarding(), mock.patch.object(ReadNotes, 'read', _forgetting('x')):
             with self.assertRaises(UnitReadRefused):

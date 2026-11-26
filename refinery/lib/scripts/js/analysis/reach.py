@@ -12,10 +12,10 @@ from __future__ import annotations
 import enum
 
 from dataclasses import dataclass, field
-from typing import AbstractSet, Iterable
+from typing import AbstractSet, Iterable, Union
 
 from refinery.lib.scripts import Node
-from refinery.lib.scripts.js.analysis.changes import EffectFact, ModelChange, ProgramFact, Published
+from refinery.lib.scripts.js.analysis.changes import EffectFact, ModelChange, ProgramFact
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
 from refinery.lib.scripts.js.analysis.reads import PARTS_READ, ReadKind, ReadNotes
 from refinery.lib.scripts.js.analysis.records import RecordChange, RecordGroup
@@ -24,6 +24,7 @@ __all__ = [
     'Holder',
     'NoteIndex',
     'Owner',
+    'holders',
     'reached',
 ]
 
@@ -42,11 +43,56 @@ Owner = tuple[Holder, Node]
 A result that holds notes: what it is, and the node of its unit or of its run.
 """
 
-_Key = Owner | int
+_Key = Node | Owner | int
 """
-What holds notes in the index: a result (`Owner`), or the identity of the notes of an answer kept
-for many that results took.
+What holds notes in the index: the part of a unit, as its node; the last step of a run, as its
+`Owner`; or the identity of the notes of an answer kept for many that results took.
 """
+
+
+def _stored(holder: Owner | int) -> _Key:
+    if isinstance(holder, tuple) and holder[0] is Holder.PART:
+        return holder[1]
+    return holder
+
+_Held = Union[_Key, set[_Key]]
+"""
+The holders of one entry of the index: one holder as it is, several in a set.
+"""
+
+
+def _put(index: dict, key: object, holder: _Key) -> None:
+    held = index.get(key)
+    if held is None:
+        index[key] = holder
+    elif isinstance(held, set):
+        held.add(holder)
+    elif held != holder:
+        index[key] = {held, holder}
+
+
+def _pull(index: dict, key: object, holder: _Key) -> None:
+    held = index.get(key)
+    if held is None:
+        return
+    if isinstance(held, set):
+        held.discard(holder)
+        if len(held) == 1:
+            index[key] = next(iter(held))
+        elif not held:
+            del index[key]
+    elif held == holder:
+        del index[key]
+
+
+def holders(held: _Held | None) -> Iterable[_Key]:
+    """
+    The holders of one entry of the index (`NoteIndex`).
+    """
+    if held is None:
+        return ()
+    return held if isinstance(held, set) else (held,)
+
 
 _GROUPS_OF_KIND = {
     ReadKind.RESOLUTION   : RecordGroup.RESOLUTION,
@@ -60,88 +106,86 @@ _GROUPS_OF_KIND = {
 class NoteIndex:
     """
     The notes of every result (`refinery.lib.scripts.js.analysis.reads.ReadNotes`) taken by what
-    they name, so that an update finds the results a change reaches: per binding and kind of read
-    the holders whose notes name that read of it, so that a change of one part of a binding costs
-    the holders that read that part, per function the holders that walked its body, per unit the
-    holders that looked at its code, per global name the holders that asked the write scan about
-    it, per fact the holders that read it, and the holders that read the whole program. A holder is
-    a result (`Owner`), whose notes the result holds, or the notes of an answer kept for many that
-    results took (`refinery.lib.scripts.js.analysis.reads.ReadNotes.taken`), indexed once with the
-    holders that took them (*takers*), however many results take the answer, and held here
-    (*taken*) while one does.
+    they name, so that an update finds the results a change reaches: per binding and kind of read,
+    as one key, the holders whose notes name that read of it, so that a change of one part of a
+    binding costs the holders that read that part; per function the holders that walked its body;
+    per unit the holders that looked at its code; per global name the holders that asked the write
+    scan about it; per fact the holders that read it; and the holders that read the whole program.
+    A holder is a result (`Owner`), whose notes the result holds and which the part of a unit is
+    held as by its node, or the notes of an answer kept for many that results took
+    (`refinery.lib.scripts.js.analysis.reads.ReadNotes.taken`), indexed once with the holders that
+    took them (*takers*), however many results take the answer, and held here (*taken*) while one
+    does. An entry with one holder holds it as it is, and one with several a set of them
+    (`holders`).
     """
     taken: dict[int, ReadNotes] = field(default_factory=dict)
     takers: dict[int, set[_Key]] = field(default_factory=dict)
-    bindings: dict[Binding, dict[ReadKind, set[_Key]]] = field(default_factory=dict)
-    bodies: dict[Node, set[_Key]] = field(default_factory=dict)
-    units: dict[Node, set[_Key]] = field(default_factory=dict)
-    names: dict[str, set[_Key]] = field(default_factory=dict)
-    facts: dict[ProgramFact | EffectFact, set[_Key]] = field(default_factory=dict)
+    bindings: dict[tuple[Binding, ReadKind], _Held] = field(default_factory=dict)
+    bodies: dict[Node, _Held] = field(default_factory=dict)
+    units: dict[Node, _Held] = field(default_factory=dict)
+    names: dict[str, _Held] = field(default_factory=dict)
+    facts: dict[ProgramFact | EffectFact, _Held] = field(default_factory=dict)
     whole: set[_Key] = field(default_factory=set)
 
-    def take(self, holder: _Key, notes: ReadNotes | None) -> None:
+    def take(self, holder: Owner | int, notes: ReadNotes | None) -> None:
         """
         Index *notes*, held by *holder*, which has none indexed.
         """
         if notes is None:
             return
+        key = _stored(holder)
         for binding, kinds in notes.bindings.items():
-            held = self.bindings.setdefault(binding, {})
             for kind in kinds:
-                held.setdefault(kind, set()).add(holder)
+                _put(self.bindings, (binding, kind), key)
         for body in notes.bodies:
-            self.bodies.setdefault(body, set()).add(holder)
+            _put(self.bodies, body, key)
         for looked in notes.units:
-            self.units.setdefault(looked, set()).add(holder)
+            _put(self.units, looked, key)
         for name in notes.names:
-            self.names.setdefault(name, set()).add(holder)
+            _put(self.names, name, key)
         for fact in notes.facts:
-            self.facts.setdefault(fact, set()).add(holder)
+            _put(self.facts, fact, key)
         if notes.whole:
-            self.whole.add(holder)
+            self.whole.add(key)
         for taken in notes.taken.values():
-            key = id(taken)
-            takers = self.takers.get(key)
+            noted = id(taken)
+            takers = self.takers.get(noted)
             if takers is None:
-                self.takers[key] = {holder}
-                self.taken[key] = taken
-                self.take(key, taken)
+                self.takers[noted] = {key}
+                self.taken[noted] = taken
+                self.take(noted, taken)
             else:
-                takers.add(holder)
+                takers.add(key)
 
-    def drop(self, holder: _Key, notes: ReadNotes | None) -> None:
+    def drop(self, holder: Owner | int, notes: ReadNotes | None) -> None:
         """
         Forget the notes *notes* that *holder* holds, and the notes of an answer no holder takes any
         more.
         """
         if notes is None:
             return
+        key = _stored(holder)
         for binding, kinds in notes.bindings.items():
-            held = self.bindings.get(binding)
-            if held is None:
-                continue
             for kind in kinds:
-                _discard(held, kind, holder)
-            if not held:
-                del self.bindings[binding]
+                _pull(self.bindings, (binding, kind), key)
         for body in notes.bodies:
-            _discard(self.bodies, body, holder)
+            _pull(self.bodies, body, key)
         for looked in notes.units:
-            _discard(self.units, looked, holder)
+            _pull(self.units, looked, key)
         for name in notes.names:
-            _discard(self.names, name, holder)
+            _pull(self.names, name, key)
         for fact in notes.facts:
-            _discard(self.facts, fact, holder)
-        self.whole.discard(holder)
+            _pull(self.facts, fact, key)
+        self.whole.discard(key)
         for taken in notes.taken.values():
-            key = id(taken)
-            takers = self.takers.get(key)
+            noted = id(taken)
+            takers = self.takers.get(noted)
             if takers is None:
                 continue
-            takers.discard(holder)
+            takers.discard(key)
             if not takers:
-                del self.takers[key]
-                self.drop(key, self.taken.pop(key))
+                del self.takers[noted]
+                self.drop(noted, self.taken.pop(noted))
 
     def owners_of(self, holders: Iterable[_Key]) -> set[Owner]:
         """
@@ -156,18 +200,11 @@ class NoteIndex:
                 if holder not in seen:
                     seen.add(holder)
                     pending.extend(self.takers.get(holder, ()))
-            else:
+            elif isinstance(holder, tuple):
                 found.add(holder)
+            else:
+                found.add((Holder.PART, holder))
         return found
-
-
-def _discard(index: dict, key: object, holder: _Key) -> None:
-    held = index.get(key)
-    if held is None:
-        return
-    held.discard(holder)
-    if not held:
-        del index[key]
 
 
 def reached(
@@ -197,36 +234,36 @@ def reached(
     - the whole program.
     """
     changed = {*report.rebuilt_units, *report.new_units, *report.relooked_units}
-    due: set[_Key] = {(Holder.PART, unit) for unit in changed}
+    due: set[_Key] = set(changed)
+    noted = index.bindings
     unnoted = RecordGroup(0)
     for kind in referenced:
         unnoted |= _GROUPS_OF_KIND[kind]
     for binding, groups in layer.groups.items():
         if groups & unnoted:
-            due.update((Holder.PART, unit) for unit in model.units_referencing(binding))
-        for kind, holders in index.bindings.get(binding, {}).items():
-            if groups & _GROUPS_OF_KIND.get(kind, RecordGroup(0)):
-                due.update(holders)
+            due.update(model.units_referencing(binding))
+        for kind, group in _GROUPS_OF_KIND.items():
+            if groups & group:
+                due.update(holders(noted.get((binding, kind))))
     for binding, parts in report.published_bindings.items():
-        for kind, holders in index.bindings.get(binding, {}).items():
-            if parts & PARTS_READ.get(kind, Published(0)):
-                due.update(holders)
+        for kind, read in PARTS_READ.items():
+            if parts & read:
+                due.update(holders(noted.get((binding, kind))))
     for binding in (*report.moved_units, *report.rejudged_bindings):
-        held = index.bindings.get(binding, {})
-        due.update(held.get(ReadKind.REFERENCES, ()))
-        due.update(held.get(ReadKind.OWNED, ()))
+        due.update(holders(noted.get((binding, ReadKind.REFERENCES))))
+        due.update(holders(noted.get((binding, ReadKind.OWNED))))
     for binding in report.dropped_bindings:
-        for holders in index.bindings.get(binding, {}).values():
-            due.update(holders)
+        for kind in ReadKind:
+            due.update(holders(noted.get((binding, kind))))
     for unit in (*changed, *report.dropped_units):
-        due.update(index.units.get(unit, ()))
+        due.update(holders(index.units.get(unit)))
         cursor: Node | None = unit
         while cursor is not None:
-            due.update(index.bodies.get(cursor, ()))
+            due.update(holders(index.bodies.get(cursor)))
             cursor = cursor.parent
     for fact in (*report.facts, *facts):
-        due.update(index.facts.get(fact, ()))
+        due.update(holders(index.facts.get(fact)))
     for name in names:
-        due.update(index.names.get(name, ()))
+        due.update(holders(index.names.get(name)))
     due.update(index.whole)
     return index.owners_of(due)

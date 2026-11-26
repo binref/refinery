@@ -1283,7 +1283,6 @@ class EffectJudgments:
             return False
         return self.model.module_exports_unread()
 
-    @read_path(ReadKind.RESOLUTION, subject='binding')
     def _owns_binding(self, binding: Binding, func: Node) -> bool:
         """
         Whether *binding* is declared within *func* rather than reaching in from an enclosing scope or the
@@ -1296,9 +1295,19 @@ class EffectJudgments:
         name in scopes standing *outside* its body's, so containment alone would read a write to its
         own parameter as a write reaching in from elsewhere. `Scope.closure_home` says those scopes
         are the same call as the body, and answers for all three shapes a function is built in.
+
+        A binding of the script, an implicit global among them, is owned by no function, whatever
+        else it is, so no note of it is taken (`_owns_a_local`).
         """
-        if binding.kind is BindingKind.IMPLICIT_GLOBAL or binding.scope is self.model.root_scope:
+        if binding.scope is self.model.root_scope:
             return False
+        return self._owns_a_local(binding, func)
+
+    @read_path(ReadKind.RESOLUTION, subject='binding')
+    def _owns_a_local(self, binding: Binding, func: Node) -> bool:
+        """
+        `_owns_binding` for a binding that is not one of the script.
+        """
         func_scope = self.model.function_scope(func)
         if func_scope is None:
             return False

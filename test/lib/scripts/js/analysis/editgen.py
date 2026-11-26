@@ -383,7 +383,7 @@ before their end.
 """
 
 
-def summaries_by_round_robin(effects: EffectModel) -> dict[int, EffectSummary]:
+def summaries_by_round_robin(effects: EffectModel) -> dict[Node, EffectSummary]:
     """
     The summaries of the runs of *effects* worked out a second way: every run computed in turn from
     the parts of all units and the summaries of its callees as they stand, starting from empty
@@ -392,7 +392,7 @@ def summaries_by_round_robin(effects: EffectModel) -> dict[int, EffectSummary]:
     root = effects.model.root
     parts = [part_of(effects, piece, runs_of_unit(root, unit)) for unit, piece in effects.model.pieces.items()]
     runs = effects.state.functions
-    summaries = {id(run): EffectSummary() for run in runs}
+    summaries: dict[Node, EffectSummary] = {run: EffectSummary() for run in runs}
     changed = True
     while changed:
         changed = False
@@ -404,10 +404,10 @@ def summaries_by_round_robin(effects: EffectModel) -> dict[int, EffectSummary]:
                         continue
                     merged.absorb(contribution.effects)
                     for callee in contribution.callees:
-                        merged.absorb(summaries.get(id(callee), EffectSummary(calls_unknown=True)))
+                        merged.absorb(summaries.get(callee, EffectSummary(calls_unknown=True)))
             summary, _ = last_step(effects, run, merged)
-            if summary != summaries[id(run)]:
-                summaries[id(run)] = summary
+            if summary != summaries[run]:
+                summaries[run] = summary
                 changed = True
     return summaries
 

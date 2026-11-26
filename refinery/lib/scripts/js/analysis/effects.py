@@ -474,14 +474,14 @@ class EffectModel(EffectJudgments):
         """
         The effect summary of a function node (or the script). An unknown node is reported as impure.
         """
-        return self._state.summaries.get(id(func), EffectSummary(calls_unknown=True))
+        return self._state.summaries.get(func, EffectSummary(calls_unknown=True))
 
     def summarizes(self, func: Node) -> bool:
         """
         Whether `summary_of` answers for *func* with the summary of a run of the program, rather than
         with the summary of an unknown node, which records no write.
         """
-        return id(func) in self._state.summaries
+        return func in self._state.summaries
 
     def mutated_bindings(self, func: Node) -> frozenset[Binding]:
         """

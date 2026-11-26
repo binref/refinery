@@ -136,6 +136,7 @@ _NO_NAMES: frozenset[str] = frozenset()
 _NO_FACTS: frozenset[ProgramFact | EffectFact] = frozenset()
 _NO_TAKEN: Mapping[int, ReadNotes] = MappingProxyType({})
 _KINDS: dict[frozenset[ReadKind], frozenset[ReadKind]] = {}
+_FACT_SETS: dict[frozenset[ProgramFact | EffectFact], frozenset[ProgramFact | EffectFact]] = {}
 
 
 def _kinds(kinds: frozenset[ReadKind]) -> frozenset[ReadKind]:
@@ -222,9 +223,14 @@ class ReadNotes:
 
     def read_facts(self, facts: frozenset[ProgramFact | EffectFact]) -> None:
         """
-        Note that the facts of the program *facts* were read.
+        Note that the facts of the program *facts* were read. The facts notes hold are sets shared
+        by every note of the same facts.
         """
-        self.facts = _joined(self.facts, facts)
+        held = self.facts
+        if facts <= held:
+            return
+        joined = frozenset(held | facts) if held else facts
+        self.facts = _FACT_SETS.setdefault(joined, joined)
 
     def took(self, other: ReadNotes) -> None:
         """
