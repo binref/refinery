@@ -27,8 +27,8 @@ path: which names its own code resolves to is what the model looks up again. A p
 of the effect model reads a fact of the effect model under its note
 (`refinery.lib.scripts.js.analysis.changes.EffectFact`), asks the write scan about a global name
 only inside a read path that names the name (`refinery.lib.scripts.js.analysis.reads.ReadKind`
-`WRITTEN`), and never reads whether the scan
-follows every write: only the questions of a pass ask that.
+`WRITTEN`), and never reads whether the scan follows every write: only the questions of a pass ask
+that.
 
 Every such unit is computed with the answers the semantic model and the effect model keep emptied,
 so that none of them hides a read from these checks. An answer a model keeps without notes beside

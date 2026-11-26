@@ -33,14 +33,13 @@ function: a later run reads what an earlier one stored. Such a binding behaves a
 function only where `refinery.lib.scripts.js.analysis.localization` proves that every run reads
 what it stored itself, and that pass then moves its declaration into the function.
 
-The public surface — `EffectSummary`, `EffectModel.summary_of`, `EffectModel.is_pure_call`,
-`build_effects` — is representation-agnostic and keyed to AST node identity, matching the model's
-contract so a later control-flow layer can sharpen the same answers without changing callers. The
-judgments that read no summary (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments`) are
-the base of the model.
+The public surface — `refinery.lib.scripts.js.analysis.summaries.EffectSummary`,
+`EffectModel.summary_of`, `EffectModel.is_pure_call`, `build_effects` — is representation-agnostic
+and keyed to AST node identity, matching the model's contract so a later control-flow layer can
+sharpen the same answers without changing callers. The judgments that read no summary
+(`refinery.lib.scripts.js.analysis.judgments.EffectJudgments`) are the base of the model.
 """
 from __future__ import annotations
-
 
 from typing import Callable
 
@@ -109,7 +108,6 @@ from refinery.lib.scripts.js.values import (
     COERCING_BINARY_OPERATORS,
     COERCING_UNARY_OPERATORS,
 )
-
 
 _CALL = frozenset({'call'})
 _NOW = frozenset({'now'})
@@ -202,15 +200,16 @@ class _SideEffectScan:
     *defunct* set — so that only the per-node `discarded` flag threads down the recursion, and every
     consumed sub-expression is scanned with `discarded` reset to false by default.
 
-    `discarded` is true where the value being scanned is thrown away by the enclosing context, which
-    lets a top-level call be cleared by the more permissive *call_pure_discarded* — one that tolerates a
-    write the call confines to its own returned value (`EffectSummary.mutates_returned_local`), since a
+    `discarded` is true where the value being scanned is thrown away by the enclosing context,
+    which lets a top-level call be cleared by the more permissive *call_pure_discarded* — one that
+    tolerates a write the call confines to its own returned value
+    (`refinery.lib.scripts.js.analysis.summaries.EffectSummary.mutates_returned_local`), since a
     discarded result can never expose it. It is propagated only into positions that are themselves
     discarded whenever the whole is: the expression a parenthesis groups, and every element of a
-    sequence (each but the last is always discarded; the last inherits the sequence's own fate). It is
-    reset for every operand whose value is consumed — a call argument, a unary/binary operand, a member
-    base, a conditional branch — because a call nested there does have its result used, so a mutation it
-    confines to that result must still count.
+    sequence (each but the last is always discarded; the last inherits the sequence's own fate). It
+    is reset for every operand whose value is consumed — a call argument, a unary/binary operand, a
+    member base, a conditional branch — because a call nested there does have its result used, so a
+    mutation it confines to that result must still count.
     """
 
     def __init__(
@@ -435,9 +434,9 @@ class EffectModel(EffectJudgments):
     (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments`), over the models it reads as the
     cache serving it serves them (the semantic model *model*, the ordering model *dominance* and the
     write scan *intrinsic_writes*) and the records of the run that cache serves (*records*), with
-    answers that start empty; and of what it works out of its program (`EffectState`), which it is
-    given as *state* where that was worked out before over the same semantic model and is worked
-    out here otherwise.
+    answers that start empty; and of what it works out of its program
+    (`refinery.lib.scripts.js.analysis.summaries.EffectState`), which it is given as *state* where
+    that was worked out before over the same semantic model and is worked out here otherwise.
     """
 
     def __init__(
@@ -466,7 +465,8 @@ class EffectModel(EffectJudgments):
     @property
     def state(self) -> EffectState:
         """
-        What the model worked out of its program (`EffectState`).
+        What the model worked out of its program
+        (`refinery.lib.scripts.js.analysis.summaries.EffectState`).
         """
         return self._state
 
@@ -478,8 +478,8 @@ class EffectModel(EffectJudgments):
 
     def summarizes(self, func: Node) -> bool:
         """
-        Whether `summary_of` answers for *func* with the summary of a run of the program, rather than
-        with the summary of an unknown node, which records no write.
+        Whether `EffectModel.summary_of` answers for *func* with the summary of a run of the
+        program, rather than with the summary of an unknown node, which records no write.
         """
         return func in self._state.summaries
 
@@ -533,10 +533,12 @@ class EffectModel(EffectJudgments):
 
     def is_pure_call_discarded(self, call: JsCallExpression | JsNewExpression) -> bool:
         """
-        Whether evaluating *call* and discarding its result has no observable effect. Like `is_pure_call`
-        but resolved through `EffectSummary.is_effect_free_when_discarded`, so a callee whose only residual
-        effect is a write it confines to its returned value qualifies — that write is unobservable once the
-        result is thrown away. A caller may use this only in a position it has proven discards the value.
+        Whether evaluating *call* and discarding its result has no observable effect. Like
+        `EffectModel.is_pure_call` but resolved through
+        `refinery.lib.scripts.js.analysis.summaries.EffectSummary.is_effect_free_when_discarded`,
+        so a callee whose only residual effect is a write it confines to its returned value
+        qualifies — that write is unobservable once the result is thrown away. A caller may use this
+        only in a position it has proven discards the value.
         """
         callee = self._resolve_callee(call)
         if callee is _PURE:

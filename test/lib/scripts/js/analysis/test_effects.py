@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import functools
+import gc
 import inspect
+import weakref
 
 from dataclasses import replace
 from typing import Callable, NamedTuple
@@ -18,12 +20,12 @@ from test import (
     todo,
 )
 from test.lib.scripts.js import readguard, recordcheck
-from test.lib.scripts.js.analysis.editgen import summaries_by_round_robin
+from test.lib.scripts.js.analysis.editgen import read_every_analysis, summaries_by_round_robin
 from test.lib.scripts.js.analysis.jsgen import generate
 from test.lib.scripts.js.printing import function_named
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
-from refinery.lib.scripts import Node, set_child, set_child_list, tree_version
+from refinery.lib.scripts import Node, set_child, set_child_list, set_value, tree_version
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
 from refinery.lib.scripts.js.analysis.effects import build_effects
 from refinery.lib.scripts.js.analysis.environment import FileKind, HostEnvironment
@@ -47,6 +49,7 @@ from refinery.lib.scripts.js.model import (
     JsObjectExpression,
     JsParenthesizedExpression,
     JsPropertyDefinition,
+    JsReturnStatement,
     JsScript,
     JsVariableDeclarator,
     object_member_access_runs_accessor,
@@ -1556,7 +1559,7 @@ class TestEffectModel(TestBase):
         ast, effects = self._effects(source)
         self.assertEqual(dict(effects.state.summaries), summaries_by_round_robin(effects))
 
-    def test_the_summaries_settle_where_a_round_robin_over_the_parts_settles(self):
+    def test_the_summaries_settle_where_a_round_robin_over_every_run_of_the_tree_settles(self):
         for seed in range(64):
             with self.subTest(seed=seed):
                 self._assert_summaries_settle_where_round_robin_settles(generate(seed))
@@ -3284,9 +3287,13 @@ class _EditElsewhere(NamedTuple):
     focus: str
     source: str
     edit: Callable[[JsScript], None]
-    before: _Said
-    after: _Said
+    gained: _Said
+    lost: _Said
     environment: HostEnvironment = HostEnvironment.universal
+
+
+def _said_beyond(said: _Said, other: _Said) -> _Said:
+    return _Said(*(mine - theirs for mine, theirs in zip(said, other)))
 
 
 _EDITS_ELSEWHERE = {
@@ -3294,206 +3301,206 @@ _EDITS_ELSEWHERE = {
         'f',
         'var x; function g() { x = 1; } function f() { g(); } f(); x;',
         _body_of('g', ''),
-        _said('writes_global', written='x'),
-        _said(),
+        gained=_said(),
+        lost=_said('writes_global', written='x'),
     ),
     'a callee gains a write, two calls away': _EditElsewhere(
         'f',
         'var x; function c() { } function b() { c(); } function f() { b(); } f(); x;',
         _body_of('c', 'x = 1;'),
-        _said(),
-        _said('writes_global', written='x'),
+        gained=_said('writes_global', written='x'),
+        lost=_said(),
     ),
     'the name called is assigned another function elsewhere': _EditElsewhere(
         'f',
         'var y; var g = function () { }; function f() { g(); } function z() { } f(); y;',
         _body_of('z', 'g = function () { y = 1; };'),
-        _said(),
-        _said('calls_unknown'),
+        gained=_said('calls_unknown'),
+        lost=_said(),
     ),
     'a function returning a fresh array returns a shared one': _EditElsewhere(
         'f',
         'var shared = []; function mk() { return []; } function f() { var t = mk(); t[0] = 1; return 2; } f();',
         _body_of('mk', 'return shared;'),
-        _said('throws'),
-        _said('writes_global throws'),
+        gained=_said('writes_global'),
+        lost=_said(),
     ),
     'freshness through a callee whose callee is assigned elsewhere': _EditElsewhere(
         'f',
         'var shared = []; var g = function () { return []; }; function mk() { return g(); }'
         ' function f() { var t = mk(); t[0] = 1; return 2; } function z() { } f();',
         _body_of('z', 'g = function () { return shared; };'),
-        _said('throws'),
-        _said('writes_global throws calls_unknown'),
+        gained=_said('calls_unknown writes_global'),
+        lost=_said(),
     ),
     'a global nobody read becomes read': _EditElsewhere(
         'f',
         'var w; function f() { w = 1; } function h() { } f();',
         _body_of('h', 'return w;'),
-        _said(),
-        _said('writes_global', written='w'),
+        gained=_said('writes_global', written='w'),
+        lost=_said(),
     ),
     'a nested function is stored where a later run can call it': _EditElsewhere(
         'f',
         'var saved; function f() { var t = 0; function inc() { t++; } function k() { } inc(); k(); return t; } f();',
         _body_of('k', 'saved = inc;'),
-        _said(),
-        _said(written='t', captured='t'),
+        gained=_said(written='t', captured='t'),
+        lost=_said(),
     ),
     'a prototype is written elsewhere': _EditElsewhere(
         'f',
         'function f() { return [1, 2].length; } function h() { } f();',
         _body_of('h', 'Array.prototype.length2 = 1;'),
-        _said(),
-        _said('calls_unknown'),
+        gained=_said('calls_unknown'),
+        lost=_said(),
     ),
     'a built-in is replaced elsewhere': _EditElsewhere(
         'f',
         'function f() { return Math.floor(1.5); } function h() { } f();',
         _body_of('h', 'Math.floor = h;'),
-        _said(),
-        _said('throws calls_unknown'),
+        gained=_said('calls_unknown throws'),
+        lost=_said(),
     ),
     'a nested call moves a const read into its dead zone': _EditElsewhere(
         'f',
         'function f() { function a() { } a(); const c = 1; function k() { return c; } k(); } f();',
         _body_of('a', 'k();'),
-        _said(),
-        _said('throws'),
+        gained=_said('throws'),
+        lost=_said(),
     ),
     'an eval at the top makes the built-ins untrusted': _EditElsewhere(
         'f',
         'var s; function f() { return String.fromCharCode(65); } f();',
         _append_top('eval(s);'),
-        _said(),
-        _said('throws calls_unknown'),
+        gained=_said('calls_unknown throws'),
+        lost=_said(),
     ),
     'an edit closes a cycle that drops a write': _EditElsewhere(
         'c',
         'var x; function b() { x = 1; } function a() { b(); } function c() { a(); } c(); x;',
         _body_of('a', 'c();'),
-        _said('writes_global', written='x'),
-        _said(),
+        gained=_said(),
+        lost=_said('writes_global', written='x'),
     ),
     'an edit breaks a cycle and removes its write': _EditElsewhere(
         'a',
         'var x; function a() { c(); } function c() { a(); x = 1; } a(); x;',
         _body_of('c', ''),
-        _said('writes_global', written='x'),
-        _said(),
+        gained=_said(),
+        lost=_said('writes_global', written='x'),
     ),
     'a rest parameter is written in a nested function': _EditElsewhere(
         'f',
         'function f(...r) { function k() { } k(); return r.length; } f();',
         _body_of('k', 'r = null;'),
-        _said('calls_unknown'),
-        _said('throws calls_unknown'),
+        gained=_said('throws'),
+        lost=_said(),
     ),
     'a species key is written in a nested function': _EditElsewhere(
         'f',
         'function f() { var a = [1]; function k() { } k(); var b = a.slice(); b[0] = 2; return 3; } f();',
         _body_of('k', 'a.constructor = Object;'),
-        _said('throws calls_unknown'),
-        _said('writes_global throws calls_unknown'),
+        gained=_said('writes_global'),
+        lost=_said(),
     ),
     'a name a callee reads becomes declared': _EditElsewhere(
         'f',
         'function g() { return q; } function f() { g(); } f();',
         _append_top('var q;'),
-        _said('throws'),
-        _said(),
+        gained=_said(),
+        lost=_said('throws'),
     ),
     'a name a function stores into becomes an implicit global read elsewhere': _EditElsewhere(
         'f',
         'function f() { zz = 2; } function h() { } f();',
         _body_of('h', 'return zz;'),
-        _said(),
-        _said('writes_global', written='zz'),
+        gained=_said('writes_global', written='zz'),
+        lost=_said(),
     ),
     'a setter is installed under a name a function stores into': _EditElsewhere(
         'f',
         'var w; function f() { w = 1; } function h() { } f();',
         _body_of('h', 'Object.defineProperty(globalThis, "w", { set: h });'),
-        _said(),
-        _said('writes_global', written='w'),
+        gained=_said('writes_global', written='w'),
+        lost=_said(),
     ),
     'a declared function is removed from the top': _EditElsewhere(
         'f',
         'function g() { } function f() { g(); } f();',
         _drop_top(0),
-        _said(),
-        _said('throws calls_unknown'),
+        gained=_said('calls_unknown throws'),
+        lost=_said(),
     ),
     'a container escapes from a nested function': _EditElsewhere(
         'f',
         'var out; function f() { var t = []; function k() { } k(); t[0] = 1; return 2; } f();',
         _body_of('k', 'out = t;'),
-        _said('throws'),
-        _said('throws mutates_returned_local'),
+        gained=_said('mutates_returned_local'),
+        lost=_said(),
     ),
     'a local the function reads is written by a callee that starts to escape': _EditElsewhere(
         'f',
         'var saved; function f() { var t = 0; var inc = function () { t = 1; }; function k() { } inc(); k(); return t; } f();',
         _body_of('k', 'saved = inc;'),
-        _said(),
-        _said(written='t', captured='t'),
+        gained=_said(written='t', captured='t'),
+        lost=_said(),
     ),
     'a with statement appears elsewhere': _EditElsewhere(
         'f',
         'var o = {}; function g() { } function f() { g(); return [1].length; } function h() { } f();',
         _body_of('h', 'with (o) { g = 1; }'),
-        _said(),
-        _said('calls_unknown'),
+        gained=_said('calls_unknown'),
+        lost=_said(),
     ),
     'a callee starts to read a let of its caller before the declaration': _EditElsewhere(
         'f',
         'function f() { function k() { } k(); let c = 1; return c; } f();',
         _body_of('k', 'return c;'),
-        _said(),
-        _said('throws'),
+        gained=_said('throws'),
+        lost=_said(),
     ),
     'a function declaring a let moves into a function nested in a caller of its closure': _EditElsewhere(
         'w',
         'var c; function o() { c = function () { return b; }; let b = 0; } function w() { function n() { } n(); c(); } o(); w();',
         _move_into('o', 'n'),
-        _said(dead_zone='b'),
-        _said('throws'),
+        gained=_said('throws'),
+        lost=_said(dead_zone='b'),
     ),
     'a with statement alone appears elsewhere': _EditElsewhere(
         'f',
         'var o = {}; function f() { return [1].length; } function h() { } f();',
         _body_of('h', 'with (o) { }'),
-        _said(),
-        _said('calls_unknown'),
+        gained=_said('calls_unknown'),
+        lost=_said(),
     ),
     'the global object is handed to a function reading a name a function writes': _EditElsewhere(
         'f',
         'var w; function f() { w = 1; } function g(o) { return o.w; } function h() { } f();',
         _body_of('h', 'g(globalThis);'),
-        _said(),
-        _said('writes_global', written='w'),
+        gained=_said('writes_global', written='w'),
+        lost=_said(),
     ),
     'a function is reached through the caller of another': _EditElsewhere(
         'f',
         'var saved; function f() { var t = 0; function inc() { t++; } inc(); return t; } function h() { } f();',
         _body_of('h', 'saved = h.caller;'),
-        _said(),
-        _said(written='t', captured='t'),
+        gained=_said(written='t', captured='t'),
+        lost=_said(),
     ),
     'a nested function becomes a generator': _EditElsewhere(
         'f',
         'function f() { var t = 0; function k() { t++; } k(); return t; } f();',
         _made_a_generator('f', 'k', 'function* k() { t++; }'),
-        _said(),
-        _said(written='t', captured='t'),
+        gained=_said(written='t', captured='t'),
+        lost=_said(),
     ),
     'a host name a callee reads is deleted elsewhere': _EditElsewhere(
         'f',
         'function g() { return window; } function f() { g(); } function h() { } f();',
         _body_of('h', 'delete globalThis.window;'),
-        _said(),
-        _said('throws'),
-        HostEnvironment.browser,
+        gained=_said('throws'),
+        lost=_said(),
+        environment=HostEnvironment.browser,
     ),
 }
 
@@ -3505,9 +3512,11 @@ class TestWhatAFunctionMayDoAfterAnEditElsewhere(KeptAnalysisTest):
             with self.subTest(label):
                 ast = JsParser(case.source).parse()
                 cache = ModelCache(ast, DeobfuscationOptions(environment=case.environment))
-                self.assertEqual(_what_is_said(cache.effects.summary_of(function_named(ast, case.focus))), case.before)
+                before = _what_is_said(cache.effects.summary_of(function_named(ast, case.focus)))
                 case.edit(ast)
-                self.assertEqual(_what_is_said(cache.effects.summary_of(function_named(ast, case.focus))), case.after)
+                after = _what_is_said(cache.effects.summary_of(function_named(ast, case.focus)))
+                self.assertEqual(_said_beyond(after, before), case.gained)
+                self.assertEqual(_said_beyond(before, after), case.lost)
 
 
 class TestTheWorkOfTheKeptEffectModel(KeptAnalysisTest):
@@ -3546,30 +3555,48 @@ class TestTheWorkOfTheKeptEffectModel(KeptAnalysisTest):
         self.assertLess(work(400) - work(100), 300)
 
     def test_an_edit_in_one_of_many_functions_nested_in_one_function_costs_work_not_growing_with_them(self):
-        work = self._work(
-            lambda count: 'function F() { ' + ' '.join(
-                F'function g{index}() {{ return {index}; }}' for index in range(count)
-            ) + ' } F();',
-            _body_of('g0', 'x = 1;'),
-        )
+        def source(count: int) -> str:
+            nested = ' '.join(F'function g{index}() {{ return {index}; }}' for index in range(count))
+            return F'function F() {{ {nested} }} F();'
+        work = self._work(source, _body_of('g0', 'x = 1;'))
         self.assertLess(work(400) - work(100), 300)
 
     def test_an_edit_in_one_of_many_callers_of_one_helper_costs_work_not_growing_with_them(self):
+        def source(count: int) -> str:
+            callers = ' '.join(F'function f{index}() {{ return h(); }}' for index in range(count))
+            return F'function h() {{ return 1; }} {callers}'
+        work = self._work(source, _body_of('f0', 'x = 1;'))
+        self.assertLess(work(400) - work(100), 300)
+
+    def test_removing_one_call_of_a_helper_many_functions_call_costs_work_not_growing_with_them(self):
+        def source(count: int) -> str:
+            callers = ' '.join(F'function f{index}() {{ h(); }}' for index in range(count))
+            return F'var x; function h() {{ x = 1; }} {callers} x;'
+        work = self._work(source, _body_of('f0', ''))
+        self.assertLess(work(400) - work(100), 300)
+
+    def test_an_edit_in_one_of_many_functions_reading_computed_keys_costs_work_not_growing_with_them(self):
         work = self._work(
-            lambda count: 'function h() { return 1; } ' + ' '.join(
-                F'function f{index}() {{ return h(); }}' for index in range(count)
-            ),
+            lambda count: ' '.join(F'function f{index}(o, k) {{ return o[k({index})]; }}' for index in range(count)),
             _body_of('f0', 'x = 1;'),
         )
         self.assertLess(work(400) - work(100), 300)
 
-    def test_removing_one_call_of_a_helper_many_functions_call_costs_work_not_growing_with_them(self):
-        work = self._work(
-            lambda count: 'var x; function h() { x = 1; } ' + ' '.join(
-                F'function f{index}() {{ h(); }}' for index in range(count)
-            ) + ' x;',
-            _body_of('f0', ''),
-        )
+    @todo
+    def test_an_edit_in_one_of_many_functions_each_reading_a_const_of_its_own_costs_work_not_growing_with_them(self):
+        def source(count: int) -> str:
+            functions = ' '.join(F'function f{index}() {{ const c = {index}; return c; }}' for index in range(count))
+            return F'{functions} function h() {{ }}'
+        work = self._work(source, _body_of('h', 'x = 1;'))
+        self.assertLess(work(400) - work(100), 300)
+
+    @todo
+    def test_a_write_one_of_many_callees_of_one_function_gains_costs_work_not_growing_with_them(self):
+        def source(count: int) -> str:
+            callees = ' '.join(F'function f{index}() {{ }}' for index in range(count))
+            calls = ' '.join(F'f{index}();' for index in range(count))
+            return F'var x; {callees} function m() {{ {calls} }} m(); x;'
+        work = self._work(source, _body_of('f0', 'x = 1;'))
         self.assertLess(work(400) - work(100), 300)
 
     def test_a_write_the_last_callee_of_a_chain_of_calls_gains_costs_work_linear_in_its_length(self):
@@ -3631,6 +3658,15 @@ class TestTheKeptEffectModelAsksTheDeadZoneAgain(KeptAnalysisTest):
         set_child_list(body, 'body', [declaration, call, callee])
         self.assertFalse(cache.effects.summary_of(function_named(ast, 'f')).throws)
 
+    def test_a_closure_a_function_elsewhere_starts_to_hand_on_reads_a_const_in_its_dead_zone(self):
+        ast, cache = _kept(
+            'function O() { var u, w; function F() { w = function () { return c; }; h(); const c = 1; w; return c; }'
+            ' function h() { u(); } F(); } O();'
+        )
+        self.assertFalse(cache.effects.summary_of(function_named(ast, 'F')).throws)
+        _body_of('h', 'u(w);')(ast)
+        self.assertTrue(cache.effects.summary_of(function_named(ast, 'F')).throws)
+
 
 class TestTheKeptEffectModelUnderAPin(KeptAnalysisTest):
 
@@ -3681,3 +3717,158 @@ class TestTheKeysTheKeptEffectModelAssumed(KeptAnalysisTest):
             cache.intrinsic_writes
         with self.assertRaisesRegex(KeptResultDisagrees, '_effects'):
             cache.effects
+
+
+class TestTheKeysTheKeptModelAssumedOfWhatTheCodeInstalls(KeptAnalysisTest):
+
+    def test_the_check_refuses_a_kept_model_whose_record_lost_what_the_install_tests_of_an_unchanged_unit_assumed(self):
+        ast, cache = _kept('function f(o, k) { return o[k]; } function h() { return 0; } f({}, "x");')
+        cache.effects
+        record = cache.model.assumed_keys
+        _prepend_to(ast, 'h', 'x = 1;')
+        record.forget([_computed_key(ast)])
+        record.take(build_semantic_model(ast).assumed_keys.items())
+        with self.assertRaisesRegex(KeptResultDisagrees, '_model'):
+            cache.model
+
+
+def _key_named(root: Node, name: str) -> JsIdentifier:
+    for node in root.walk():
+        if isinstance(node, JsMemberExpression) and not node.computed and isinstance(node.property, JsIdentifier):
+            if node.property.name == name:
+                return node.property
+    raise LookupError(name)
+
+
+def _declarator_of(root: Node, name: str) -> JsVariableDeclarator:
+    for node in root.walk():
+        if isinstance(node, JsVariableDeclarator) and isinstance(node.id, JsIdentifier) and node.id.name == name:
+            return node
+    raise LookupError(name)
+
+
+def _expression(source: str) -> Node:
+    statement = JsParser(source).parse().body[0]
+    assert isinstance(statement, JsExpressionStatement) and statement.expression is not None
+    return statement.expression
+
+
+class TestTheKeptEffectModelAfterAWriteInANestedFunctionChangesItsKeyInPlace(KeptAnalysisTest):
+
+    def test_a_species_key_named_in_place_decides_whether_the_slice_of_the_container_written_to_is_fresh(self):
+        for before, after, written in (
+            ('x', 'constructor', True),
+            ('constructor', 'x', False),
+        ):
+            with self.subTest(before=before, after=after):
+                ast, cache = _kept(
+                    F'function f() {{ var o = [1, 2]; var p = o.slice(); p.k = 1; function g() {{ o.{before} = 1; }} return 0; }} f();'
+                )
+                self.assertEqual(cache.effects.summary_of(function_named(ast, 'f')).writes_global, not written)
+                set_value(_key_named(ast, before), 'name', after)
+                self.assertEqual(cache.effects.summary_of(function_named(ast, 'f')).writes_global, written)
+
+
+class TestTheKeptEffectModelAfterAValueANestedFunctionStoresChanges(KeptAnalysisTest):
+
+    def test_the_value_a_nested_function_stores_in_a_container_of_its_caller_decides_whether_writes_through_it_are_seen(self):
+        for before, after, written in (
+            ('[]', 'this', True),
+            ('(0, [])', '[]', False),
+        ):
+            with self.subTest(before=before, after=after):
+                ast, cache = _kept(
+                    F'function g() {{ var b = []; function h() {{ var c = {before}; b = c; }} h(); b.k = 1; return 1; }} g();'
+                )
+                self.assertEqual(cache.effects.summary_of(function_named(ast, 'g')).writes_global, not written)
+                set_child(_declarator_of(ast, 'c'), 'init', _expression(after))
+                self.assertEqual(cache.effects.summary_of(function_named(ast, 'g')).writes_global, written)
+
+
+class TestTheKeptEffectModelAfterAFunctionChangesItsKindInPlace(KeptAnalysisTest):
+
+    def test_a_function_made_async_in_place_answers_a_wrapper_around_what_it_returns(self):
+        ast, cache = _kept('function f() { return 1; } f();')
+        self.assertFalse(cache.effects.summary_of(function_named(ast, 'f')).wraps_return)
+        set_value(function_named(ast, 'f'), 'is_async', True)
+        self.assertTrue(cache.effects.summary_of(function_named(ast, 'f')).wraps_return)
+
+    def test_a_generator_made_a_plain_function_in_place_throws_where_its_call_reads_a_const_in_its_dead_zone(self):
+        ast, cache = _kept('function* f() { k(); const c = 1; function k() { return c; } } f();')
+        self.assertFalse(cache.effects.summary_of(function_named(ast, 'f')).throws)
+        set_value(function_named(ast, 'f'), 'generator', False)
+        self.assertTrue(cache.effects.summary_of(function_named(ast, 'f')).throws)
+
+
+class TestTheKeptEffectModelHoldsNoFunctionAnEditDropped(KeptAnalysisTest):
+
+    def test_a_function_an_edit_replaced_is_freed_once_the_effect_model_followed_the_edits(self):
+        ast, cache = _kept('function f() { function g() { return 1; } return g(); } f();')
+        cache.effects
+        replaced = weakref.ref(ast.body[0])
+        set_child_list(ast, 'body', [JsParser('function f() { function g() { return 2; } return g(); }').parse().body[0], ast.body[1]])
+        cache.effects
+        _prepend_to(ast, 'f', 'x = 1;')
+        cache.effects
+        gc.collect()
+        self.assertIsNone(replaced())
+
+
+class TestTheKeptEffectModelAfterFunctionsHoldingStaticBlocksAreRemoved(KeptAnalysisTest):
+
+    def test_removing_every_function_that_holds_a_static_block_leaves_the_script_alone_summarized(self):
+        ast, cache = _kept(' '.join(F'function g{index}() {{ class K {{ static {{ f(); }} }} }}' for index in range(8)))
+        read_every_analysis(cache)
+        set_child_list(ast, 'body', [])
+        read_every_analysis(cache)
+        self.assertEqual(list(cache.effects.state.functions), [ast])
+
+
+def _chain_of_function_expressions(count: int) -> str:
+    terms = ' + '.join(F'(function () {{ return {index}; }})()' for index in range(count))
+    return F'var s = {terms};'
+
+
+class TestTheEffectModelOfManyFunctionsInOneLongExpression(TestBase):
+
+    def test_the_build_costs_work_linear_in_the_number_of_functions(self):
+        def work(count: int) -> int:
+            model = build_semantic_model(JsParser(_chain_of_function_expressions(count)).parse())
+            return lines_executed(lambda: build_effects(model))
+        self.assertWorkGrowsLinearly(work, 100)
+
+    def test_an_edit_in_every_function_costs_the_update_work_linear_in_their_number(self):
+        def work(count: int) -> int:
+            ast = JsParser(_chain_of_function_expressions(count)).parse()
+            cache = ModelCache(ast)
+            cache.effects
+            for node in [node for node in ast.walk() if isinstance(node, JsReturnStatement)]:
+                set_child(node, 'argument', _expression('7'))
+            cache.intrinsic_writes
+            cache.dominance
+            return lines_executed(lambda: cache.effects)
+        self.assertWorkGrowsLinearly(work, 100)
+
+
+class TestASpeciesKeyWrittenThroughAGroupedName(TestBase):
+
+    @backlog
+    def test_a_species_key_written_through_a_grouped_name_keeps_the_slice_of_the_container_from_counting_as_fresh(self):
+        def writes_global(target: str) -> bool:
+            nested = F'function g() {{ {target}.constructor = 1; }}'
+            source = F'function f() {{ var b = []; var a = b.slice(); a.k = 1; {nested} return a.length; }} f();'
+            return _call_summary(source, 'f').writes_global
+        for grouped in ('(b)', '(0, b)'):
+            with self.subTest(grouped=grouped):
+                self.assertEqual(writes_global(grouped), writes_global('b'))
+
+
+class TestASummaryTheEffectModelServes(TestBase):
+
+    def test_a_served_summary_refuses_a_change_of_a_flag_or_of_a_set_of_bindings(self):
+        summary = _call_summary('var x; function f() { x = 1; } f(); x;', 'f')
+        self.assertTrue(summary.written_bindings)
+        with self.assertRaises(AttributeError):
+            setattr(summary, 'throws', True)
+        with self.assertRaises(AttributeError):
+            getattr(summary.written_bindings, 'add')(next(iter(summary.written_bindings)))

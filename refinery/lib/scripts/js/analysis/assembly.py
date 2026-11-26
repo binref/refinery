@@ -336,10 +336,18 @@ def semantic_models_agree(kept: SemanticModel, fresh: SemanticModel) -> bool:
     the key assumptions they record grow as the model is asked, and the check is made of a kept
     model that was asked questions before: the answers are left out, and of the assumptions the
     kept model holds at least every one the fresh model holds. One that an answer asked before left
-    behind makes a fold that spells its key renew the models, and no answer wrong.
+    behind makes a fold that spells its key renew the models, and no answer wrong. The kept model
+    also still holds what the tests of each unit it did not record again assumed of a key, where it
+    was asked what the code installs
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.installs_in_code`), which takes only
+    what the units recorded since then assumed.
     """
     def dump(model: SemanticModel) -> str:
         dumper = _Dumper(model)
         return dumper.dump(model, _ASKED) + dumper.value(model._kept.facts.of)
 
-    return dump(kept) == dump(fresh) and kept.assumed_keys.covers(fresh.assumed_keys)
+    return (
+        dump(kept) == dump(fresh)
+        and kept.assumed_keys.covers(fresh.assumed_keys)
+        and kept._kept.facts.install_assumptions_held(kept.assumed_keys)
+    )

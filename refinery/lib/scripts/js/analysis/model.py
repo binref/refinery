@@ -2839,11 +2839,12 @@ class _FactParts:
     The parts the units of a model give the facts of the program (`_UnitFacts`), kept across
     updates: the part of each unit, how many units give each fact and each key installed under,
     the units whose part reads the published state of a binding, the units whose part assumed
-    something of a key, and the lists of the parts merged in the order the units stand in. The
-    units whose items were recorded again or dropped, or that stand in another order, are noted
-    with the part they gave the lists before (*moving*, `None` where they gave none): the merge
-    takes the items of that part out of the lists and puts their items now in their places, and
-    keeps the others where they stand.
+    something of a key, those of them recorded since the record of key assumptions that took them
+    last (*taker*) took them (*untaken*), and the lists of the parts merged in the order the units
+    stand in. The units whose items were recorded again or dropped, or that stand in another order,
+    are noted with the part they gave the lists before (*moving*, `None` where they gave none): the
+    merge takes the items of that part out of the lists and puts their items now in their places,
+    and keeps the others where they stand.
     """
 
     def __init__(self):
@@ -2851,6 +2852,8 @@ class _FactParts:
         self.given: dict[_Fact, int] = dict.fromkeys(_Fact, 0)
         self.keys: dict[str, int] = {}
         self.assuming: set[Node] = set()
+        self.untaken: set[Node] = set()
+        self.taker: KeyAssumptions | None = None
         self.host_readers: _Index[Binding] = _Index()
         self.surfaces: tuple[Node, ...] = ()
         self.read_as_global_code: tuple[tuple[JsIdentifier, str], ...] = ()
@@ -2875,6 +2878,7 @@ class _FactParts:
             else:
                 del keys[key]
         self.assuming.discard(unit)
+        self.untaken.discard(unit)
         if unit in self._listing:
             self._listing.discard(unit)
             self.moving.setdefault(unit, part)
@@ -2895,6 +2899,7 @@ class _FactParts:
             keys[key] = keys.get(key, 0) + 1
         if part.install_assumed:
             self.assuming.add(unit)
+            self.untaken.add(unit)
         if part.surfaces or part.opaque_writes or part.code_loads:
             self._listing.add(unit)
             self.moving.setdefault(unit, None)
@@ -2923,13 +2928,29 @@ class _FactParts:
             return ANY_INSTALL
         return GlobalInstalls(not self.holds(_Fact.INSTALLS), frozenset(self.keys))
 
-    def install_assumptions(self) -> Iterator[tuple[Node, frozenset[str] | None]]:
+    def take_install_assumptions(self, record: KeyAssumptions) -> None:
         """
-        What the tests of what each unit installs assumed of the keys they could not read.
+        Have *record* hold what the tests of what each unit installs assumed of the keys they could
+        not read: all of it where *record* is not the record that took it last, and otherwise what
+        the units recorded since then assumed. A record forgets only the keys of the units an update
+        builds again or drops, and the units built again are recorded again.
         """
+        units = self.untaken if record is self.taker else self.assuming
         of = self.of
-        for unit in self.assuming:
-            yield from of[unit].install_assumed
+        for unit in units:
+            record.take(of[unit].install_assumed)
+        self.taker = record
+        self.untaken = set()
+
+    def install_assumptions_held(self, record: KeyAssumptions) -> bool:
+        """
+        Whether *record*, where it is the record that took the install assumptions last
+        (`take_install_assumptions`), still holds those of every unit but the units recorded since.
+        """
+        if record is not self.taker:
+            return True
+        of = self.of
+        return all(record.holds(of[unit].install_assumed) for unit in self.assuming - self.untaken)
 
     def merge(self, placement: _Placement) -> None:
         """
@@ -5795,10 +5816,11 @@ class SemanticModel:
         the global object under a key only the runtime resolves or a write of the bare name
         `__proto__`, is for its readers to add. What the tests of each unit assumed of a key they
         could not read is recorded in `assumed_keys` where this is asked, since an answer that rests
-        on it is wrong once a fold spells such a key as an installer.
+        on it is wrong once a fold spells such a key as an installer: what the units recorded since
+        it was asked last assumed, which costs what the updates since then built again.
         """
         facts = self._facts()
-        self.assumed_keys.take(self._kept.facts.install_assumptions())
+        self._kept.facts.take_install_assumptions(self.assumed_keys)
         return facts.installs
 
     @read_path(ReadKind.PROGRAM, facts=(ProgramFact.DECLARES_ONLY_FUNCTIONS,))

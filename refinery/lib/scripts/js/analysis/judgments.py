@@ -61,7 +61,11 @@ from refinery.lib.scripts.js.analysis.model import (
 )
 from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, ReadNotes, read_path
 from refinery.lib.scripts.js.analysis.records import ReferenceTest
-from refinery.lib.scripts.js.builtins import PURE_GLOBAL_FUNCTIONS, PURE_INTRINSIC_METHODS, PURE_INTRINSIC_ROOTS
+from refinery.lib.scripts.js.builtins import (
+    PURE_GLOBAL_FUNCTIONS,
+    PURE_INTRINSIC_METHODS,
+    PURE_INTRINSIC_ROOTS,
+)
 from refinery.lib.scripts.js.keys import (
     NO_IS_STRICTER,
     KeyAssumptions,
@@ -140,10 +144,11 @@ result cannot be observed through the receiver. Membership turns on that guarant
 property a method may have: `join` returns a string, `reverse` and `sort` return the receiver itself, and
 `splice` returns a fresh array but also mutates the receiver — none of them belong here.
 
-Each of these routes through ArraySpeciesCreate, which reads `constructor[Symbol.species]` off the receiver, so
-the guarantee holds only for a receiver whose prototype and `constructor` the program has left alone.
-`EffectJudgments.trusted_prototype` answers the prototype half and `EffectJudgments._species_written` the per-receiver
-half; the interpreter additionally refuses to model a named property write on an array at all.
+Each of these routes through ArraySpeciesCreate, which reads `constructor[Symbol.species]` off the
+receiver, so the guarantee holds only for a receiver whose prototype and `constructor` the program
+has left alone. `EffectJudgments.trusted_prototype` answers the prototype half and
+`EffectJudgments._species_written` the per-receiver half; the interpreter additionally refuses to
+model a named property write on an array at all.
 """
 
 _ARRAY_READING_METHODS = frozenset({
@@ -270,9 +275,9 @@ def _is_poison_pill_property(member: JsMemberExpression, assumptions: KeyAssumpt
 
 _FUNCTION_KEYS_READ_IN_PLACE = frozenset({'call', 'apply', 'toString', 'name', 'length'})
 """
-The keys `EffectJudgments.function_object_untouched` lets a read of a function take: `call` and `apply`
-run it, and `toString`, `name` and `length` answer what it was created with. `bind` is not one of
-them, because `new` on the bound copy builds an object whose `constructor` is the function.
+The keys `EffectJudgments.function_object_untouched` lets a read of a function take: `call` and
+`apply` run it, and `toString`, `name` and `length` answer what it was created with. `bind` is not
+one of them, because `new` on the bound copy builds an object whose `constructor` is the function.
 """
 
 _FUNCTION_FOLLOW_LIMIT = 4
@@ -287,8 +292,8 @@ _UNARY_OPERATORS_READING_A_FUNCTION = frozenset({'typeof', '!', 'void', '+', '-'
 class FunctionUse(enum.IntEnum):
     """
     What a use of a function object may do to the function, from least to most: `IN_PLACE` leaves
-    it where it is, in the sense of `EffectJudgments.function_object_untouched`; `TOUCHED` may hand it
-    to code that could give it a property of its own, or gives it one under a key other than a
+    it where it is, in the sense of `EffectJudgments.function_object_untouched`; `TOUCHED` may hand
+    it to code that could give it a property of its own, or gives it one under a key other than a
     conversion key; `CONVERSION` may give it a `toString`, `valueOf` or `Symbol.toPrimitive` of its
     own, or a new prototype: a write under a conversion key or under a key known only at runtime,
     an installer call with the function as its target whose key may name a conversion, or a call
@@ -401,20 +406,21 @@ def _array_construct_is_pure(arguments: Sequence[Node]) -> bool:
 
 def container_literal_access_is_plain(node: Node | None) -> bool:
     """
-    Whether *node* is a container literal on which a plain member access touches a data slot and nothing
-    else: an array or function expression, or an object literal that declares no accessor and installs no
-    custom prototype. This is the one shared atom behind every predicate that has to decide what a member
-    access on a freshly built value does — `EffectJudgments._base_is_safe` and `EffectJudgments._base_getter_safe`
-    here, and `strict_divergence._fresh_writable_base`.
+    Whether *node* is a container literal on which a plain member access touches a data slot and
+    nothing else: an array or function expression, or an object literal that declares no accessor
+    and installs no custom prototype. This is the one shared atom behind every predicate that has to
+    decide what a member access on a freshly built value does — `EffectJudgments._base_is_safe` and
+    `EffectJudgments._base_getter_safe` here, and `strict_divergence._fresh_writable_base`.
 
-    Each of those asks a further question this deliberately does not answer, which is why they remain
-    distinct predicates rather than aliases of this one: whether the base can be nullish, whether a
-    primitive or a pristine intrinsic also qualifies, whether every slot is *writable* as opposed to
-    merely accessor-free. What they must not disagree about is this atom.
+    Each of those asks a further question this deliberately does not answer, which is why they
+    remain distinct predicates rather than aliases of this one: whether the base can be nullish,
+    whether a primitive or a pristine intrinsic also qualifies, whether every slot is *writable* as
+    opposed to merely accessor-free. What they must not disagree about is this atom.
 
-    It answers only what the *literal* declares, so it is never sufficient on its own for a getter-freeness
-    question: `[1, 2]` declares no accessor and still inherits everything on `Array.prototype` and
-    `Object.prototype`. A caller asking about a read must pair this with `EffectJudgments.read_chain_intact`.
+    It answers only what the *literal* declares, so it is never sufficient on its own for a
+    getter-freeness question: `[1, 2]` declares no accessor and still inherits everything on
+    `Array.prototype` and `Object.prototype`. A caller asking about a read must pair this with
+    `EffectJudgments.read_chain_intact`.
     """
     node = strip_parens(node)
     if isinstance(node, JsObjectExpression):
@@ -736,9 +742,11 @@ class EffectJudgments:
         """
         The read leaf for a caller that keeps the throw half of the contract: rejects a read that
         fires a `with` object's getter or may throw a `ReferenceError`, except one *read_established*
-        vouches a creating write has certainly completed for. `is_side_effect_free` composes it for
-        its own callers; a pass that reaches the module-level `side_effect_free` directly passes it
-        as that function's *read_effect*, so every discarding context asks one read contract.
+        vouches a creating write has certainly completed for.
+        `refinery.lib.scripts.js.analysis.effects.EffectModel.is_side_effect_free` composes it for
+        its own callers; a pass that reaches the module-level
+        `refinery.lib.scripts.js.analysis.effects.side_effect_free` directly passes it as that
+        function's *read_effect*, so every discarding context asks one read contract.
         """
         if read_established is None:
             return self._read_effectful_or_throwing
@@ -768,12 +776,13 @@ class EffectJudgments:
     def _read_effectful_or_throwing(self, node: Node) -> bool:
         """
         Whether reading *node* fires a `with` object's getter or may throw a `ReferenceError` — the
-        whole of the *read_effect* contract `side_effect_free` states, of which
+        whole of the *read_effect* contract
+        `refinery.lib.scripts.js.analysis.effects.side_effect_free` states, of which
         `read_has_dynamic_effect` alone answers the getter half. `read_may_raise_reference_error`
-        asks whether the read may not resolve (a name the program neither declares nor is certain the
-        host defines) or resolves to a lexical binding that may be in its temporal dead zone; with no
-        establishment proof to clear the dead-zone case it fails closed, so an allocation discarded to
-        answer its shape keeps the throw that reading it would have raised.
+        asks whether the read may not resolve (a name the program neither declares nor is certain
+        the host defines) or resolves to a lexical binding that may be in its temporal dead zone;
+        with no establishment proof to clear the dead-zone case it fails closed, so an allocation
+        discarded to answer its shape keeps the throw that reading it would have raised.
         """
         return self.model.read_has_dynamic_effect(node) or (
             isinstance(node, JsIdentifier) and self.model.read_may_raise_reference_error(node)
@@ -1233,9 +1242,9 @@ class EffectJudgments:
         write this deems unobservable, and freezing on it would refuse the obfuscator idioms this is meant
         to see through, so it is left to that boundary.
 
-        The part of a unit asks this once of each of its member writes, and keeps in *fresh*, for its
-        length, whether a binding only ever holds a container built inside *func*: asked anew for
-        each write through the binding, that costs every reference of the binding each time.
+        The part of a unit asks this once of each of its member writes, and keeps in *fresh*, for
+        its length, whether a binding only ever holds a container built inside *func*: asked anew
+        for each write through the binding, that costs every reference of the binding each time.
         """
         return self._classify_member_write(member, func, fresh)
 
@@ -1285,10 +1294,10 @@ class EffectJudgments:
 
     def _owns_binding(self, binding: Binding, func: Node) -> bool:
         """
-        Whether *binding* is declared within *func* rather than reaching in from an enclosing scope or the
-        global object — the exact ownership test a plain-identifier write is accounted by
-        (`refinery.lib.scripts.js.analysis.summaries.part_of`), so a mutation of an owned local and a
-        mutation of its name agree on observability. A binding *func* owns has all its references
+        Whether *binding* is declared within *func* rather than reaching in from an enclosing scope
+        or the global object — the exact ownership test a plain-identifier write is accounted by
+        (`refinery.lib.scripts.js.analysis.summaries.part_of`), so a mutation of an owned local and
+        a mutation of its name agree on observability. A binding *func* owns has all its references
         inside *func*'s subtree, so the parts of the units of *func* see every one of its escapes.
 
         A function whose parameter list holds an expression introduces its parameters and its own
@@ -1644,11 +1653,13 @@ class EffectJudgments:
         evaluate the call is the caller's question, answered by its own registry lookup. Conflating the two
         is what let a registry entry exist with no matching trust rule.
 
-        Shadowing needs no per-site scope resolution, because a name bound *anywhere* in the program is
-        already disqualified: `_globals_written` collects every binding in every scope. That is stricter
-        than JavaScript requires — a shadow inside an unrelated function does not affect this use site —
-        and deliberately so. A name the program binds at all is one an obfuscator may be routing values
-        through, and the price of refusing is an unfolded call rather than a wrong value.
+        Shadowing needs no per-site scope resolution, because a name bound *anywhere* in the program
+        is already disqualified: the write scan counts every binding in every scope among the names
+        it finds written (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.names`). That
+        is stricter than JavaScript requires — a shadow inside an unrelated function does not
+        affect this use site — and deliberately so. A name the program binds at all is one an
+        obfuscator may be routing values through, and the price of refusing is an unfolded call
+        rather than a wrong value.
         """
         node = strip_parens(node)
         if not isinstance(node, JsIdentifier):
@@ -1756,7 +1767,7 @@ class EffectJudgments:
         """
         Whether the program writes the property *key* on a chain rooted at the global *name*:
         `Object.prototype.constructor = C`, `delete Object.getPrototypeOf`, or a descriptor
-        installed for that key. The per-name question `_globals_written` answers is too coarse for a
+        installed for that key. The per-name question `_name_written` answers is too coarse for a
         caller that cares which property was replaced — a file patching `Object.prototype.z` has
         written `Object`, and refusing everything about `Object` on that basis refuses the very
         files the question is asked about.
@@ -1983,9 +1994,9 @@ class EffectJudgments:
         scan never read that tree.
 
         The run record and the tree are read on every question; only the grade and the scan are
-        remembered. Where the scan was first asked for on a moved tree (`conversion_installs`), every
-        use that needs it may be a conversion, and the question is refused and waits on the tree as
-        it would on any tree the run has not settled.
+        remembered. Where the scan was first asked for on a moved tree (`conversion_installs`),
+        every use that needs it may be a conversion, and the question is refused and waits on the
+        tree as it would on any tree the run has not settled.
         """
         use = self._function_use(function, frozenset(exempt))
         if use is FunctionUse.IN_PLACE:
@@ -2258,13 +2269,16 @@ class EffectJudgments:
         receiver_type: type | None = None,
     ) -> bool:
         """
-        `call_is_foldable`'s callee-trust question with the reflection terms lifted: whether the
-        built-in *node* spells is still that built-in, judged by attributed writes alone. A named
-        callee is asked `intrinsic_name_unwritten`; a literal receiver's or known receiver type's
-        method is asked `prototype_name_unwritten`; and a chained call is asked this same question
-        of its inner link. The composition a consumer that holds an oracle clearance makes — the
-        oracle answered the reflection terms at the anchor, so the name questions are what remain.
-        A consumer without one takes `call_is_foldable`, whose trust leg is this plus those terms.
+        The callee-trust question of
+        `refinery.lib.scripts.js.analysis.effects.EffectModel.call_is_foldable` with the reflection
+        terms lifted: whether the built-in *node* spells is still that built-in, judged by
+        attributed writes alone. A named callee is asked `intrinsic_name_unwritten`; a literal
+        receiver's or known receiver type's method is asked `prototype_name_unwritten`; and a
+        chained call is asked this same question of its inner link. The composition a consumer that
+        holds an oracle clearance makes — the oracle answered the reflection terms at the anchor, so
+        the name questions are what remain. A consumer without one takes
+        `refinery.lib.scripts.js.analysis.effects.EffectModel.call_is_foldable`, whose trust leg is
+        this plus those terms.
         """
         callee = strip_parens(node.callee)
         if isinstance(callee, JsIdentifier):
@@ -2496,12 +2510,14 @@ class EffectJudgments:
 
     def _getter_free_read(self, member: JsMemberExpression, region: list[Node] | None = None) -> bool:
         """
-        Whether reading *member* runs no user getter and cannot fire a poison-pill accessor: the base is a
-        getter-safe value (a fresh literal or a pristine intrinsic root) or a trusted global-object data
-        property, and the property is not one of the poison-pill names whose read may throw or run an
-        `Object.prototype` accessor. This is the single getter-freeness gate the summary scan and
-        `is_side_effect_free` share. With *region*, the chain question on the base is asked of the tree an
-        edit deleting the nodes of *region* leaves standing — see `getter_free_read_dropped_with`.
+        Whether reading *member* runs no user getter and cannot fire a poison-pill accessor: the
+        base is a getter-safe value (a fresh literal or a pristine intrinsic root) or a trusted
+        global-object data property, and the property is not one of the poison-pill names whose
+        read may throw or run an `Object.prototype` accessor. This is the single getter-freeness
+        gate the parts of the summaries and
+        `refinery.lib.scripts.js.analysis.effects.EffectModel.is_side_effect_free` share. With
+        *region*, the chain question on the base is asked of the tree an edit deleting the nodes of
+        *region* leaves standing — see `getter_free_read_dropped_with`.
         """
         if _is_poison_pill_property(member, self.assumed_keys):
             return False

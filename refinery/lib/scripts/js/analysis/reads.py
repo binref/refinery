@@ -96,7 +96,8 @@ class ReadKind(enum.Enum):
     OWNED = 'owned'
     """
     How the references of a binding use it, wherever they stand: whether each keeps a container
-    inside, writes a species key, or is a call by name, and what kind of value it holds.
+    inside, writes a species key, or is a call by name, and what kind of value it holds, which its
+    declarations and what they and its writes store decide.
     """
     CALLEE = 'callee'
     """
@@ -114,8 +115,9 @@ class ReadKind(enum.Enum):
     """
     VERSION = 'version'
     """
-    The answer of a model built for every version of the tree. A unit that reads one asks it again
-    at every update, so what finding the answer reads is noted nowhere: only the read itself is.
+    The answer of a model built for every version of the tree. Only a computation asked again at
+    every update for what it read of this kind reads one (`computing`), so what finding the answer
+    reads is noted nowhere: only the read itself is.
     """
     STANDING = 'standing'
     """
@@ -347,7 +349,7 @@ PARTS_READ: dict[ReadKind, Published] = {
     ReadKind.RESOLUTION : Published.DECLARED | Published.REACHED | Published.READ_AT_ALL,
     ReadKind.VALUES     : Published.DECLARED | Published.WRITES | Published.INDEFINITE_WRITES | Published.DYNAMIC_REFS | Published.STORED,
     ReadKind.REFERENCES : Published.READS | Published.WRITES | Published.INDEFINITE_WRITES | Published.DYNAMIC_REFS,
-    ReadKind.OWNED      : Published.READS | Published.WRITES,
+    ReadKind.OWNED      : Published.DECLARED | Published.READS | Published.WRITES | Published.STORED,
 }
 """
 The parts of what a semantic model publishes of a binding
@@ -356,20 +358,31 @@ The parts of what a semantic model publishes of a binding
 
 _frames: list[ReadNotes] = []
 
+_asked_again: list[AbstractSet[ReadKind]] = []
+"""
+For each of the notes on `_frames`, the kinds of read the computation noting in them is asked again
+for at every update (`computing`).
+"""
+
+_VERSIONS = frozenset({ReadKind.VERSION})
+
 _Watcher = Callable[[object, 'Node | None', ReadNotes, AbstractSet[ReadKind]], contextlib.AbstractContextManager]
 
 _watchers: list[_Watcher] = []
 
 
 @contextlib.contextmanager
-def noting(notes: ReadNotes) -> Generator[ReadNotes, None, None]:
+def noting(notes: ReadNotes, asked_again: AbstractSet[ReadKind] = frozenset()) -> Generator[ReadNotes, None, None]:
     """
-    Note in *notes* what every read path called in the block reads.
+    Note in *notes* what every read path called in the block reads, for a computation that is asked
+    again at every update for what it read of the kinds *asked_again*.
     """
     _frames.append(notes)
+    _asked_again.append(asked_again)
     try:
         yield notes
     finally:
+        _asked_again.pop()
         _frames.pop()
 
 
@@ -379,19 +392,22 @@ def computing(
     unit: Node | None,
     notes: ReadNotes,
     left_out: AbstractSet[ReadKind] = frozenset(),
+    asked_again: AbstractSet[ReadKind] = frozenset(),
 ) -> Generator[ReadNotes, None, None]:
     """
     Compute the result of *unit* of the analysis of *model*, or of what the analysis reads of the
     whole of it where *unit* is `None`, in the block, noting in *notes* what it reads. The reads of
     the kinds *left_out* of the bindings the code of *unit* references are left out of the notes
     before the block ends: the index the model keeps of the bindings each unit references finds
-    the results that read them (`refinery.lib.scripts.js.analysis.reach.reached`). Every watcher
+    the results that read them (`refinery.lib.scripts.js.analysis.reach.reached`). The analysis
+    asks the result again at every update for what it read of the kinds *asked_again*: only such a
+    result reads the answers of a model built for every version (`ReadKind.VERSION`). Every watcher
     (`watching`) sees the block.
     """
     with contextlib.ExitStack() as stack:
         for watcher in list(_watchers):
             stack.enter_context(watcher(model, unit, notes, left_out))
-        stack.enter_context(noting(notes))
+        stack.enter_context(noting(notes, asked_again))
         yield notes
 
 
@@ -472,10 +488,13 @@ def read_path(
     computed is read by that unit as a fact of that kind. Where *subject* names the parameter
     holding the binding, function or name it reads of, or *facts* names the facts of the program it
     reads, every call made while a unit is computed with notes (`computing`) notes them; a read
-    path of the answers of a model built for every version (`ReadKind.VERSION`) notes nothing of
-    what it reads itself. A read path that notes nothing is returned as it is.
+    path of the answers of a model built for every version (`ReadKind.VERSION`) names its subject,
+    notes nothing of what it reads itself, and refuses to be read by a computation that is not
+    asked again for it at every update. A read path that notes nothing is returned as it is.
     """
     noted_facts = frozenset(facts)
+    if kind is ReadKind.VERSION and subject is None:
+        raise TypeError('a read path of the answers of a model built for every version names its subject')
 
     def declare(function: _Function) -> _Function:
         if subject is None and not noted_facts:
@@ -497,7 +516,12 @@ def read_path(
                 notes.read_facts(noted_facts)
             if kind is not ReadKind.VERSION:
                 return function(*args, **kwargs)
-            with noting(ReadNotes()):
+            if ReadKind.VERSION not in _asked_again[-1]:
+                raise RuntimeError(
+                    'an answer of a model built for every version is read by a computation that is not'
+                    ' asked again for it at every update'
+                )
+            with noting(ReadNotes(), _VERSIONS):
                 return function(*args, **kwargs)
 
         _READ_PATHS.append(ReadPath(noted, kind, subject, noted_facts))

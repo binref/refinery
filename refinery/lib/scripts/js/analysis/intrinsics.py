@@ -85,8 +85,8 @@ from refinery.lib.scripts.js.model import (
 )
 
 if TYPE_CHECKING:
-    from refinery.lib.scripts.js.analysis.writescan import ScanState
     from refinery.lib.scripts.js.analysis.records import BindingRecords
+    from refinery.lib.scripts.js.analysis.writescan import ScanState
 
 SPECIES_KEYS = PROTOTYPE_CHAIN_PROPERTIES
 """
@@ -654,10 +654,10 @@ def build_intrinsic_writes(model: SemanticModel, records: BindingRecords | None 
     code whose writes this analysis cannot enumerate.
 
     This is the per-name counterpart of
-    `refinery.lib.scripts.js.analysis.summaries.intrinsics_pristine`, which answers the same question
-    for a fixed root set but collapses it to one program-wide flag. Keeping the answer per name is
-    what lets a program that patches `Object.prototype` still have its `Math.floor` calls folded;
-    the flag cannot express that, because one disturbed root disables every other one.
+    `refinery.lib.scripts.js.analysis.summaries.intrinsics_pristine`, which answers the same
+    question for a fixed root set but collapses it to one program-wide flag. Keeping the answer per
+    name is what lets a program that patches `Object.prototype` still have its `Math.floor` calls
+    folded; the flag cannot express that, because one disturbed root disables every other one.
 
     Bindings cover every *assignment* form too, so no separate scan of write-role identifiers is
     needed: a bare `Math = 1` introduces an implicit-global binding for `Math`, as do the

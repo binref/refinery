@@ -25,10 +25,12 @@ from refinery.lib.scripts import (
 )
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.effects import EffectModel
+from refinery.lib.scripts.js.analysis.evaluation import owns_a_run, walk_run
 from refinery.lib.scripts.js.analysis.intrinsics import SpeculationRefuted
-from refinery.lib.scripts.js.analysis.model import SemanticModel
+from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
 from refinery.lib.scripts.js.analysis.records import ReferenceTest
-from refinery.lib.scripts.js.analysis.summaries import EffectSummary, last_step, part_of, runs_of_unit
+from refinery.lib.scripts.js.analysis.summaries import EffectSummary, _account_node, _Gathered, last_step, together
+from refinery.lib.scripts.js.keys import KeyAssumptions
 from refinery.lib.scripts.js.model import (
     JsArrayExpression,
     JsAssignmentExpression,
@@ -385,41 +387,53 @@ before their end.
 
 def summaries_by_round_robin(effects: EffectModel) -> dict[Node, EffectSummary]:
     """
-    The summaries of the runs of *effects* worked out a second way: every run computed in turn from
-    the parts of all units and the summaries of its callees as they stand, starting from empty
-    summaries, until none changes.
+    The summaries of the runs of *effects* worked out a second way, apart from the units of its
+    model: the runs are found in the tree, the nodes of each are those its evaluation walks
+    (`refinery.lib.scripts.js.analysis.evaluation.walk_run`), and every run is computed in turn from
+    what its nodes may do and the summaries of its callees as they stand, starting from empty
+    summaries, until none changes. What this assumes of a key is recorded nowhere.
     """
     root = effects.model.root
-    parts = [part_of(effects, piece, runs_of_unit(root, unit)) for unit, piece in effects.model.pieces.items()]
-    runs = effects.state.functions
+    runs = [root, *(node for node in root.walk() if owns_a_run(node))]
+    gathered: dict[Node, _Gathered] = {}
     summaries: dict[Node, EffectSummary] = {run: EffectSummary() for run in runs}
-    changed = True
-    while changed:
-        changed = False
+    with effects.assuming(KeyAssumptions()):
         for run in runs:
-            merged = EffectSummary()
-            for part in parts:
-                for contribution in part.given:
-                    if contribution.run is not run:
-                        continue
-                    merged.absorb(contribution.effects)
-                    for callee in contribution.callees:
-                        merged.absorb(summaries.get(callee, EffectSummary(calls_unknown=True)))
-            summary, _ = last_step(effects, run, merged)
-            if summary != summaries[run]:
-                summaries[run] = summary
-                changed = True
+            found = gathered[run] = _Gathered()
+            fresh: dict[Binding, bool] = {}
+            for node in walk_run(run):
+                _account_node(effects, found, node, run, fresh)
+        changed = True
+        while changed:
+            changed = False
+            for run in runs:
+                found = gathered[run]
+                own = EffectSummary(
+                    found.writes_global,
+                    found.throws,
+                    found.calls_unknown,
+                    found.mutates_returned_local,
+                    False,
+                    found.captured_writes,
+                    found.written_bindings,
+                    found.dead_zone_reads,
+                )
+                callees = (summaries.get(callee, EffectSummary(calls_unknown=True)) for callee in found.callees.values())
+                summary, _ = last_step(effects, run, together((own, *callees)))
+                if summary != summaries[run]:
+                    summaries[run] = summary
+                    changed = True
     return summaries
 
 
 def summaries_settle_by_round_robin(cache: ModelCache) -> None:
     """
-    Raise where the summaries of the effect model *cache* serves are not the ones a round robin over
-    its parts settles on (`summaries_by_round_robin`).
+    Raise where the runs or the summaries of the effect model *cache* serves are not the ones a
+    round robin over every run of the tree settles on (`summaries_by_round_robin`).
     """
     effects = cache.effects
     if dict(effects.state.summaries) != summaries_by_round_robin(effects):
-        raise AssertionError('the summaries differ from those of a round robin over the parts')
+        raise AssertionError('the summaries differ from those of a round robin over every run of the tree')
 
 
 class Read(str, enum.Enum):

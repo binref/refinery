@@ -293,9 +293,10 @@ class JsSimplifications(PinnedTransformer):
         shadowing from a held model can only over-preserve a global-alias access, never collapse one a
         local now captures. In the same way it cannot reveal an intrinsic as patched: an install is
         attributed to every name its target may denote, before any fold collapses the target to a plain
-        name, so `_globals_written` and `global_pristine` already account for the rewrites this pass
-        performs. Were that not so, a held model would report a patched built-in as pristine and admit a
-        fold against it.
+        name, so the names the write scan finds written
+        (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.names`) and `global_pristine`
+        already account for the rewrites this pass performs. Were that not so, a held model would
+        report a patched built-in as pristine and admit a fold against it.
 
         "Every name its target may denote" spans two kinds of collapse, and both must already be accounted
         for. One is syntactic — `0 || Math` names `Math` before the fold that reduces it — and the other is

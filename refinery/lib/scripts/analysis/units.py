@@ -63,12 +63,14 @@ def _climb(start: Node, stops: Callable[[Node, Node], bool], seen: dict[int, Nod
     return found
 
 
-def covering_unit(rule: UnitRule, node: Node) -> Node:
+def covering_unit(rule: UnitRule, node: Node, seen: dict[int, Node] | None = None) -> Node:
     """
     The root of the unit that covers *node* under *rule*: the nearest node above it that covers the
-    part holding *node*, or the root of the tree.
+    part holding *node*, or the root of the tree. Where *seen* is given, it holds the answer for
+    every node the climbs before it passed under the same rule over the tree as it still stands, and
+    keeps the answer for the nodes this climb passes: a climb ends where it reaches one of them.
     """
-    return _climb(node, rule.covers, {})
+    return _climb(node, rule.covers, {} if seen is None else seen)
 
 
 def _nested_units(rule: UnitRule, unit: Node) -> tuple[Node, ...]:

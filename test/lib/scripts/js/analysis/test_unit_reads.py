@@ -5,20 +5,21 @@ import inspect
 
 from unittest import mock
 
-from test import TestBase, lines_executed
+from test import TestBase, lines_executed, todo
 from test.lib.scripts.js.readguard import UnitReadRefused, computing, guarding
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
+from refinery.lib.scripts.js.analysis.changes import Published
 from refinery.lib.scripts.js.analysis.effects import EffectModel, build_effects
 from refinery.lib.scripts.js.analysis.environment import FileKind
 from refinery.lib.scripts.js.analysis.evaluation import walk_run
 from refinery.lib.scripts.js.analysis.intrinsics import build_intrinsic_writes
 from refinery.lib.scripts.js.analysis.judgments import EffectJudgments
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
-from refinery.lib.scripts.js.analysis.reads import ReadKind, ReadNotes, settle_every_standing
+from refinery.lib.scripts.js.analysis.reads import PARTS_READ, ReadKind, ReadNotes, settle_every_standing
 from refinery.lib.scripts.js.analysis.summaries import build_summaries, last_step
-from refinery.lib.scripts.js.model import JsFunctionDeclaration, JsScript
+from refinery.lib.scripts.js.model import JsFunctionDeclaration, JsIdentifier, JsScript
 from refinery.lib.scripts.js.parser import JsParser
 
 _PROGRAMS = [
@@ -163,6 +164,29 @@ class TestAUnitReadsOutsideItselfOnlyThroughAReadPath(TestBase):
             return getter_free_read(self, member, region)
 
         with guarding(), mock.patch.object(EffectJudgments, '_getter_free_read', reading_whether_writes_are_followed):
+            with self.assertRaises(UnitReadRefused):
+                EffectModel(model, intrinsic_writes=writes)
+
+    def test_an_effect_part_that_reads_an_answer_of_a_model_built_for_every_version_is_refused(self):
+        model = build_semantic_model(_parse('function f(o) { let x = 1; return o.x + x; } f({});'))
+        writes = build_intrinsic_writes(model)
+        getter_free_read = EffectJudgments._getter_free_read
+
+        def asking_about_a_dead_zone(self, member, region=None):
+            if isinstance(member.object, JsIdentifier) and (binding := self.model.resolve(member.object)) is not None:
+                self._binding_reads_past_dead_zone(binding)
+            return getter_free_read(self, member, region)
+
+        with mock.patch.object(EffectJudgments, '_getter_free_read', asking_about_a_dead_zone):
+            with self.assertRaisesRegex(RuntimeError, 'asked again'):
+                EffectModel(model, intrinsic_writes=writes)
+
+    @todo
+    def test_a_read_inside_a_read_path_that_the_kind_of_the_path_does_not_read_is_refused(self):
+        source = 'function g() { var b = []; function h() { var c = []; b = c; } h(); b.k = 1; return 1; } g();'
+        model = build_semantic_model(_parse(source))
+        writes = build_intrinsic_writes(model)
+        with guarding(), mock.patch.dict(PARTS_READ, {ReadKind.OWNED: Published.READS | Published.WRITES}):
             with self.assertRaises(UnitReadRefused):
                 EffectModel(model, intrinsic_writes=writes)
 

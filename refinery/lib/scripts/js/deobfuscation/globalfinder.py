@@ -305,8 +305,8 @@ def _closure_returns_global(
     that only where the call answers what the body returned: an `async` closure answers a promise
     and a generator answers a generator object, neither of which is the global object however the
     body ends. `_is_finder` asks `is_expression_replaceable` of the finder itself, which cannot
-    cover this — `refinery.lib.scripts.js.analysis.effects.EffectSummary.absorb` deliberately
-    leaves `wraps_return` out, so a callee's wrapping never reaches its caller's summary.
+    cover this — `refinery.lib.scripts.js.analysis.summaries.together` deliberately leaves
+    `wraps_return` out, so a callee's wrapping never reaches its caller's summary.
     """
     if isinstance(closure, FUNCTION_NODES) and wraps_return(closure):
         return False

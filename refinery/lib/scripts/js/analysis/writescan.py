@@ -194,7 +194,8 @@ def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
     in the model where the state was served before (`ScanState.recorded`). The names whose being
     written or whose keys changed, and whether the scan stopped or started to follow every write,
     are reported (`refinery.lib.scripts.js.analysis.changes.ScanChange`). The parts these rules
-    reach are found through the index of their notes (`refinery.lib.scripts.js.analysis.reach.reached`).
+    reach are found through the index of their notes
+    (`refinery.lib.scripts.js.analysis.reach.reached`).
     """
     records = state.records
     model = records.model
