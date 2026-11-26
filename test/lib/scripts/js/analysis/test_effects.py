@@ -4,7 +4,7 @@ import functools
 import inspect
 
 from dataclasses import replace
-from typing import Callable
+from typing import Callable, NamedTuple
 
 from test import TestBase, backlog, fastest_processor_time, lines_executed, opportunity, processor_time_ratio, todo
 from test.lib.scripts.js.analysis.jsgen import generate
@@ -14,7 +14,7 @@ from test.lib.scripts.keptcheck import KeptAnalysisTest
 from refinery.lib.scripts import Node, set_child, set_child_list, tree_version
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
 from refinery.lib.scripts.js.analysis.effects import EffectModel, build_effects
-from refinery.lib.scripts.js.analysis.environment import FileKind
+from refinery.lib.scripts.js.analysis.environment import FileKind, HostEnvironment
 from refinery.lib.scripts.js.analysis.intrinsics import GLOBAL_OBJECT
 from refinery.lib.scripts.js.analysis.judgments import container_literal_access_is_plain
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
@@ -39,6 +39,7 @@ from refinery.lib.scripts.js.model import (
     JsVariableDeclarator,
     object_member_access_runs_accessor,
 )
+from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 
@@ -3226,3 +3227,264 @@ class TestACallOfANameADirectEvalMayReassign(TestBase):
     def test_a_function_calling_a_name_a_direct_eval_of_the_script_may_reassign_may_run_anything(self):
         summary = _call_summary('var s; var g = function () { }; function f() { g(); } eval(s); f();', 'f')
         self.assertTrue(summary.calls_unknown)
+
+
+class _Said(NamedTuple):
+    flags: frozenset[str]
+    written: frozenset[str]
+    captured: frozenset[str]
+    dead_zone: frozenset[str]
+
+
+def _said(flags: str = '', written: str = '', captured: str = '', dead_zone: str = '') -> _Said:
+    return _Said(*(frozenset(names.split()) for names in (flags, written, captured, dead_zone)))
+
+
+def _what_is_said(summary: EffectSummary) -> _Said:
+    return _Said(
+        frozenset(flag for flag in ('writes_global', 'throws', 'calls_unknown', 'mutates_returned_local') if getattr(summary, flag)),
+        frozenset(binding.name for binding in summary.written_bindings),
+        frozenset(binding.name for binding in summary.captured_writes),
+        frozenset(binding.name for binding in summary.dead_zone_reads),
+    )
+
+
+def _body_of(name: str, source: str) -> Callable[[JsScript], None]:
+    def edit(root: JsScript) -> None:
+        body = function_named(root, name).body
+        assert body is not None
+        set_child_list(body, 'body', list(JsParser(source).parse().body))
+    return edit
+
+
+def _append_top(source: str) -> Callable[[JsScript], None]:
+    def edit(root: JsScript) -> None:
+        set_child_list(root, 'body', [*root.body, *JsParser(source).parse().body])
+    return edit
+
+
+def _drop_top(index: int) -> Callable[[JsScript], None]:
+    def edit(root: JsScript) -> None:
+        statements = list(root.body)
+        del statements[index]
+        set_child_list(root, 'body', statements)
+    return edit
+
+
+def _move_into(moved: str, target: str) -> Callable[[JsScript], None]:
+    def edit(root: JsScript) -> None:
+        node = function_named(root, moved)
+        set_child_list(root, 'body', [item for item in root.body if item is not node])
+        body = function_named(root, target).body
+        assert body is not None
+        set_child_list(body, 'body', [node, *body.body])
+    return edit
+
+
+class _EditElsewhere(NamedTuple):
+    focus: str
+    source: str
+    edit: Callable[[JsScript], None]
+    before: _Said
+    after: _Said
+    environment: HostEnvironment = HostEnvironment.universal
+
+
+_EDITS_ELSEWHERE = {
+    'a callee loses its write': _EditElsewhere(
+        'f',
+        'var x; function g() { x = 1; } function f() { g(); } f(); x;',
+        _body_of('g', ''),
+        _said('writes_global', written='x'),
+        _said(),
+    ),
+    'a callee gains a write, two calls away': _EditElsewhere(
+        'f',
+        'var x; function c() { } function b() { c(); } function f() { b(); } f(); x;',
+        _body_of('c', 'x = 1;'),
+        _said(),
+        _said('writes_global', written='x'),
+    ),
+    'the name called is assigned another function elsewhere': _EditElsewhere(
+        'f',
+        'var y; var g = function () { }; function f() { g(); } function z() { } f(); y;',
+        _body_of('z', 'g = function () { y = 1; };'),
+        _said(),
+        _said('calls_unknown'),
+    ),
+    'a function returning a fresh array returns a shared one': _EditElsewhere(
+        'f',
+        'var shared = []; function mk() { return []; } function f() { var t = mk(); t[0] = 1; return 2; } f();',
+        _body_of('mk', 'return shared;'),
+        _said('throws'),
+        _said('writes_global throws'),
+    ),
+    'freshness through a callee whose callee is assigned elsewhere': _EditElsewhere(
+        'f',
+        'var shared = []; var g = function () { return []; }; function mk() { return g(); }'
+        ' function f() { var t = mk(); t[0] = 1; return 2; } function z() { } f();',
+        _body_of('z', 'g = function () { return shared; };'),
+        _said('throws'),
+        _said('writes_global throws calls_unknown'),
+    ),
+    'a global nobody read becomes read': _EditElsewhere(
+        'f',
+        'var w; function f() { w = 1; } function h() { } f();',
+        _body_of('h', 'return w;'),
+        _said(),
+        _said('writes_global', written='w'),
+    ),
+    'a nested function is stored where a later run can call it': _EditElsewhere(
+        'f',
+        'var saved; function f() { var t = 0; function inc() { t++; } function k() { } inc(); k(); return t; } f();',
+        _body_of('k', 'saved = inc;'),
+        _said(),
+        _said(written='t', captured='t'),
+    ),
+    'a prototype is written elsewhere': _EditElsewhere(
+        'f',
+        'function f() { return [1, 2].length; } function h() { } f();',
+        _body_of('h', 'Array.prototype.length2 = 1;'),
+        _said(),
+        _said('calls_unknown'),
+    ),
+    'a built-in is replaced elsewhere': _EditElsewhere(
+        'f',
+        'function f() { return Math.floor(1.5); } function h() { } f();',
+        _body_of('h', 'Math.floor = h;'),
+        _said(),
+        _said('throws calls_unknown'),
+    ),
+    'a nested call moves a const read into its dead zone': _EditElsewhere(
+        'f',
+        'function f() { function a() { } a(); const c = 1; function k() { return c; } k(); } f();',
+        _body_of('a', 'k();'),
+        _said(),
+        _said('throws'),
+    ),
+    'an eval at the top makes the built-ins untrusted': _EditElsewhere(
+        'f',
+        'var s; function f() { return String.fromCharCode(65); } f();',
+        _append_top('eval(s);'),
+        _said(),
+        _said('throws calls_unknown'),
+    ),
+    'an edit closes a cycle that drops a write': _EditElsewhere(
+        'c',
+        'var x; function b() { x = 1; } function a() { b(); } function c() { a(); } c(); x;',
+        _body_of('a', 'c();'),
+        _said('writes_global', written='x'),
+        _said(),
+    ),
+    'an edit breaks a cycle and removes its write': _EditElsewhere(
+        'a',
+        'var x; function a() { c(); } function c() { a(); x = 1; } a(); x;',
+        _body_of('c', ''),
+        _said('writes_global', written='x'),
+        _said(),
+    ),
+    'a rest parameter is written in a nested function': _EditElsewhere(
+        'f',
+        'function f(...r) { function k() { } k(); return r.length; } f();',
+        _body_of('k', 'r = null;'),
+        _said('calls_unknown'),
+        _said('throws calls_unknown'),
+    ),
+    'a species key is written in a nested function': _EditElsewhere(
+        'f',
+        'function f() { var a = [1]; function k() { } k(); var b = a.slice(); b[0] = 2; return 3; } f();',
+        _body_of('k', 'a.constructor = Object;'),
+        _said('throws calls_unknown'),
+        _said('writes_global throws calls_unknown'),
+    ),
+    'a name a callee reads becomes declared': _EditElsewhere(
+        'f',
+        'function g() { return q; } function f() { g(); } f();',
+        _append_top('var q;'),
+        _said('throws'),
+        _said(),
+    ),
+    'a name a function stores into becomes an implicit global read elsewhere': _EditElsewhere(
+        'f',
+        'function f() { zz = 2; } function h() { } f();',
+        _body_of('h', 'return zz;'),
+        _said(),
+        _said('writes_global', written='zz'),
+    ),
+    'a setter is installed under a name a function stores into': _EditElsewhere(
+        'f',
+        'var w; function f() { w = 1; } function h() { } f();',
+        _body_of('h', 'Object.defineProperty(globalThis, "w", { set: h });'),
+        _said(),
+        _said('writes_global', written='w'),
+    ),
+    'a declared function is removed from the top': _EditElsewhere(
+        'f',
+        'function g() { } function f() { g(); } f();',
+        _drop_top(0),
+        _said(),
+        _said('throws calls_unknown'),
+    ),
+    'a container escapes from a nested function': _EditElsewhere(
+        'f',
+        'var out; function f() { var t = []; function k() { } k(); t[0] = 1; return 2; } f();',
+        _body_of('k', 'out = t;'),
+        _said('throws'),
+        _said('throws mutates_returned_local'),
+    ),
+    'a local the function reads is written by a callee that starts to escape': _EditElsewhere(
+        'f',
+        'var saved; function f() { var t = 0; var inc = function () { t = 1; }; function k() { } inc(); k(); return t; } f();',
+        _body_of('k', 'saved = inc;'),
+        _said(),
+        _said(written='t', captured='t'),
+    ),
+    'a with statement appears elsewhere': _EditElsewhere(
+        'f',
+        'var o = {}; function g() { } function f() { g(); return [1].length; } function h() { } f();',
+        _body_of('h', 'with (o) { g = 1; }'),
+        _said(),
+        _said('calls_unknown'),
+    ),
+    'a callee starts to read a let of its caller before the declaration': _EditElsewhere(
+        'f',
+        'function f() { function k() { } k(); let c = 1; return c; } f();',
+        _body_of('k', 'return c;'),
+        _said(),
+        _said('throws'),
+    ),
+    'a function declaring a let moves into a function nested in a caller of its closure': _EditElsewhere(
+        'w',
+        'var c; function o() { c = function () { return b; }; let b = 0; } function w() { function n() { } n(); c(); } o(); w();',
+        _move_into('o', 'n'),
+        _said(dead_zone='b'),
+        _said('throws'),
+    ),
+    'a with statement alone appears elsewhere': _EditElsewhere(
+        'f',
+        'var o = {}; function f() { return [1].length; } function h() { } f();',
+        _body_of('h', 'with (o) { }'),
+        _said(),
+        _said('calls_unknown'),
+    ),
+    'a host name a callee reads is deleted elsewhere': _EditElsewhere(
+        'f',
+        'function g() { return window; } function f() { g(); } function h() { } f();',
+        _body_of('h', 'delete globalThis.window;'),
+        _said(),
+        _said('throws'),
+        HostEnvironment.browser,
+    ),
+}
+
+
+class TestWhatAFunctionMayDoAfterAnEditElsewhere(KeptAnalysisTest):
+
+    def test_each_edit_elsewhere_changes_what_a_call_of_the_function_may_do_as_a_build_from_scratch_says(self):
+        for label, case in _EDITS_ELSEWHERE.items():
+            with self.subTest(label):
+                ast = JsParser(case.source).parse()
+                cache = ModelCache(ast, DeobfuscationOptions(environment=case.environment))
+                self.assertEqual(_what_is_said(cache.effects.summary_of(function_named(ast, case.focus))), case.before)
+                case.edit(ast)
+                self.assertEqual(_what_is_said(cache.effects.summary_of(function_named(ast, case.focus))), case.after)
