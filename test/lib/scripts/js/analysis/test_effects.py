@@ -3620,6 +3620,18 @@ class TestTheKeptEffectModelAfterAFunctionIsUnwrapped(KeptAnalysisTest):
         self.assertTrue(cache.effects.summary_of(function_named(ast, 'g')).writes_global)
 
 
+class TestTheKeptEffectModelAsksTheDeadZoneAgain(KeptAnalysisTest):
+
+    def test_a_call_moved_past_the_const_its_callee_reads_in_the_same_function_no_longer_throws(self):
+        ast, cache = _kept('function f() { k(); const c = 1; function k() { return c; } } f();')
+        self.assertTrue(cache.effects.summary_of(function_named(ast, 'f')).throws)
+        body = function_named(ast, 'f').body
+        assert body is not None
+        call, declaration, callee = body.body
+        set_child_list(body, 'body', [declaration, call, callee])
+        self.assertFalse(cache.effects.summary_of(function_named(ast, 'f')).throws)
+
+
 class TestTheKeptEffectModelUnderAPin(KeptAnalysisTest):
 
     @a_property_of_the_pin_itself
