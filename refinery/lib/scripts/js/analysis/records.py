@@ -25,7 +25,7 @@ from refinery.lib.scripts.js.analysis.intrinsics import (
     SPECIES_KEYS,
     binding_unattributed_sources,
     binding_value_roots,
-    unattributed_sources,
+    value_sources,
 )
 from refinery.lib.scripts.js.analysis.model import (
     AnnexBCopy,
@@ -196,17 +196,32 @@ class CarriedFact(Generic[_Fact]):
     holders: dict[Binding, tuple[Binding, ...]] = field(default_factory=dict)
 
 
+@dataclass(eq=False)
+class _Searched:
+    """
+    What the searches of the values of bindings found below each assignment they passed, kept for
+    one build or one update of the records, over which the model stands still: the nodes each may
+    evaluate to (`refinery.lib.scripts.js.analysis.intrinsics.denoting_leaves`), and the bindings
+    it may take a value from, `None` where it is unattributed by itself
+    (`refinery.lib.scripts.js.analysis.intrinsics.value_sources`). The searches of what each name
+    of `a = b = c = g` holds start at the value of each assignment and share what lies below it.
+    """
+    leaves: dict[Node, tuple[Node, ...]] = field(default_factory=dict)
+    sources: dict[Node, tuple[Binding, ...] | None] = field(default_factory=dict)
+
+
 @dataclass(frozen=True)
 class _Carrier(Generic[_Fact]):
     """
     How a fact (`CarriedFact`) is carried from binding to binding: *direct* gives the fact a binding
-    holds through its own declarations and writes and the bindings it takes a value from, *join*
-    the fact of a binding from those of everything it takes a value from, and *nothing* the fact of
-    a binding nothing gives it. An update reports a changed fact in *group*.
+    holds through its own declarations and writes and the bindings it takes a value from, sharing
+    what the searches of one build or update found (`_Searched`), *join* the fact of a binding from
+    those of everything it takes a value from, and *nothing* the fact of a binding nothing gives
+    it. An update reports a changed fact in *group*.
     """
     group: RecordGroup
     nothing: _Fact
-    direct: Callable[[SemanticModel, Binding], tuple[_Fact, tuple[Binding, ...]]]
+    direct: Callable[[SemanticModel, Binding, _Searched], tuple[_Fact, tuple[Binding, ...]]]
     join: Callable[[list[_Fact]], _Fact]
 
 
@@ -299,7 +314,7 @@ def _every_binding(model: SemanticModel) -> Iterator[Binding]:
         pending.extend(scope.children)
 
 
-def _names_given(model: SemanticModel, binding: Binding) -> tuple[frozenset[str], tuple[Binding, ...]]:
+def _names_given(model: SemanticModel, binding: Binding, searched: _Searched) -> tuple[frozenset[str], tuple[Binding, ...]]:
     """
     The names a value of *binding* denotes directly, and the bindings of the names it holds. A root
     spelled as a pure intrinsic denotes it even where a local of that name exists, and a root that
@@ -307,7 +322,7 @@ def _names_given(model: SemanticModel, binding: Binding) -> tuple[frozenset[str]
     """
     names: set[str] = set()
     sources: dict[Binding, None] = {}
-    for root in binding_value_roots(model, binding):
+    for root in binding_value_roots(model, binding, searched.leaves):
         if root.name in PURE_INTRINSIC_ROOTS:
             names.add(root.name)
         elif (source := model.resolve(root)) is None:
@@ -317,27 +332,19 @@ def _names_given(model: SemanticModel, binding: Binding) -> tuple[frozenset[str]
     return frozenset(names), tuple(sources)
 
 
-def _unattributed_given(model: SemanticModel, binding: Binding) -> tuple[bool, tuple[Binding, ...]]:
+def _unattributed_given(model: SemanticModel, binding: Binding, searched: _Searched) -> tuple[bool, tuple[Binding, ...]]:
     """
     Whether a value the declarations and the writes of *binding* store is a built-in object no name
     leads to by itself, and otherwise the bindings the values it stores take a value from
-    (`refinery.lib.scripts.js.analysis.intrinsics.unattributed_sources`).
+    (`refinery.lib.scripts.js.analysis.intrinsics.value_sources`).
     """
     leaf, values = binding_unattributed_sources(model, binding)
     if leaf:
         return True, ()
-    sources: dict[Binding, None] = {}
-    pending: list[Node | Binding] = list(values)
-    while pending:
-        item = pending.pop()
-        if isinstance(item, Binding):
-            sources[item] = None
-            continue
-        leaf, more = unattributed_sources(model, item)
-        if leaf:
-            return True, ()
-        pending.extend(more)
-    return False, tuple(sources)
+    sources = value_sources(model, values, searched.sources)
+    if sources is None:
+        return True, ()
+    return False, sources
 
 
 def _united(names: list[frozenset[str]]) -> frozenset[str]:
@@ -404,7 +411,7 @@ def _answered(
     return answers
 
 
-def _carried(model: SemanticModel, carrier: _Carrier[_Fact]) -> CarriedFact[_Fact]:
+def _carried(model: SemanticModel, carrier: _Carrier[_Fact], searched: _Searched) -> CarriedFact[_Fact]:
     """
     The fact *carrier* carries, for every binding of *model*, answered from nothing.
     """
@@ -413,7 +420,7 @@ def _carried(model: SemanticModel, carrier: _Carrier[_Fact]) -> CarriedFact[_Fac
     direct: dict[Binding, _Fact] = {}
     held: dict[Binding, list[Binding]] = {}
     for binding in bindings:
-        value, sources = carrier.direct(model, binding)
+        value, sources = carrier.direct(model, binding, searched)
         direct[binding] = value
         if sources:
             fact.sources[binding] = sources
@@ -432,6 +439,7 @@ def _carry(
     carrier: _Carrier[_Fact],
     report: ModelChange,
     note: Callable[[Binding, RecordGroup], None],
+    searched: _Searched,
 ) -> None:
     """
     Make *fact* the fact *carrier* carries as *model* now stands, after the updates *report*
@@ -450,7 +458,7 @@ def _carry(
     direct: dict[Binding, _Fact] = {}
     held: dict[Binding, list[Binding]] = {}
     for binding in changed:
-        value, sources = carrier.direct(model, binding)
+        value, sources = carrier.direct(model, binding, searched)
         direct[binding] = value
         for source in fact.sources.pop(binding, ()):
             released.setdefault(source, set()).add(binding)
@@ -466,7 +474,7 @@ def _carry(
             if holder not in asked:
                 asked.add(holder)
                 pending.append(holder)
-                direct[holder] = carrier.direct(model, holder)[0]
+                direct[holder] = carrier.direct(model, holder, searched)[0]
     for binding, answer in _answered(fact, carrier, asked, direct).items():
         if answer != fact.answers.get(binding, carrier.nothing):
             note(binding, carrier.group)
@@ -521,11 +529,12 @@ def build_records(model: SemanticModel) -> RecordState:
     it may hold a built-in object no name leads to, and the answer of every copy Annex B makes. No
     test is asked yet.
     """
+    searched = _Searched()
     return RecordState(
         model,
         model.change,
-        _carried(model, _NAMES),
-        _carried(model, _UNATTRIBUTED),
+        _carried(model, _NAMES, searched),
+        _carried(model, _UNATTRIBUTED, searched),
         {},
         _copy_answers(model),
         RecordChange(),
@@ -565,8 +574,9 @@ def update_records(state: RecordState, changes: ChangeSet) -> RecordState:
             group |= RecordGroup.VALUES
         if group:
             note(binding, group)
-    _carry(model, state.names, _NAMES, report, note)
-    _carry(model, state.unattributed, _UNATTRIBUTED, report, note)
+    searched = _Searched()
+    _carry(model, state.names, _NAMES, report, note, searched)
+    _carry(model, state.unattributed, _UNATTRIBUTED, report, note, searched)
     copies = _copy_answers(model)
     for key, stores in copies.items():
         if state.copies.get(key, stores) != stores:

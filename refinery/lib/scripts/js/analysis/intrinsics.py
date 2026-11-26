@@ -151,8 +151,6 @@ class _GlobalObject:
 
 GLOBAL_OBJECT = _GlobalObject()
 
-_DENOTED_ROOT_DEPTH_LIMIT = 16
-
 _CALLEE_DEPTH_LIMIT = 4
 """
 How far `_callee_is_write_free` follows an intrinsic through nested calls before refusing. A chain
@@ -1160,9 +1158,8 @@ def _forwarded_value(node: Node) -> Node | None:
     intrinsic's own surface, since `p(Array.prototype)` hands over an object whose properties decide
     what `[1, 2].join()` means while `p(Math.PI)` hands over a number nobody consults.
 
-    Strictly outward through `parent`, so unlike `_denoted_roots` — which recurses *into* an
-    expression and needs `_DENOTED_ROOT_DEPTH_LIMIT` — this terminates on the finite path to the
-    root without a limit.
+    Strictly outward through `parent`, the counterpart of `denoting_leaves`, which walks *into*
+    an expression.
     """
     cursor: Node = node
     while True:
@@ -1375,6 +1372,15 @@ class _IntrinsicAliases:
         return self.records.names_of(binding)
 
 
+class _Below(NamedTuple):
+    """
+    The mark `denoting_leaves` leaves on its stack below the right side of *assignment*: once the
+    walk takes it, the leaves it found from the index *start* on are those of the assignment.
+    """
+    assignment: JsAssignmentExpression
+    start: int
+
+
 def unattributed_sources(model: SemanticModel, value: Node) -> tuple[bool, list[Node | Binding]]:
     """
     Whether *value* is unattributed by itself (`_BuiltinReach`), and otherwise the values and the
@@ -1410,6 +1416,59 @@ def unattributed_sources(model: SemanticModel, value: Node) -> tuple[bool, list[
     return False, [source for source in sources if source is not None]
 
 
+def value_sources(
+    model: SemanticModel,
+    values: Iterable[Node],
+    known: dict[Node, tuple[Binding, ...] | None] | None = None,
+) -> tuple[Binding, ...] | None:
+    """
+    The bindings *values* may take a value from (`unattributed_sources`), or `None` where one of
+    them is unattributed by itself. The values are searched with a stack rather than by recursion,
+    so a chain of any length costs no depth. Where *known* is given, what the search finds below
+    every assignment it passes is kept in it and taken from it, `None` where the assignment is
+    unattributed by itself: the searches of what each name of `a = b = c = g` holds start at the
+    value of each assignment, and with *known* shared between them, each assignment is walked once.
+    """
+    found: list[Binding] = []
+    pending: list[Node | Binding | _Below] = list(values)
+    while pending:
+        item = pending.pop()
+        if isinstance(item, _Below):
+            if known is not None:
+                known[item.assignment] = tuple(found[item.start:])
+            continue
+        if isinstance(item, Binding):
+            found.append(item)
+            continue
+        node = strip_parens(item)
+        if known is not None and isinstance(node, JsAssignmentExpression):
+            if node in known:
+                below = known[node]
+                if below is None:
+                    _unattributed_below(pending, known)
+                    return None
+                found.extend(below)
+                continue
+            pending.append(_Below(node, len(found)))
+        leaf, sources = unattributed_sources(model, item)
+        if leaf:
+            if known is not None:
+                _unattributed_below(pending, known)
+            return None
+        pending.extend(sources)
+    return tuple(dict.fromkeys(found))
+
+
+def _unattributed_below(pending: list[Node | Binding | _Below], known: dict[Node, tuple[Binding, ...] | None]) -> None:
+    """
+    Keep in *known* that every assignment whose search `value_sources` has not ended, marked on its
+    stack *pending*, is unattributed: the value found unattributed lies below each of them.
+    """
+    for item in pending:
+        if isinstance(item, _Below):
+            known[item.assignment] = None
+
+
 def binding_unattributed_sources(model: SemanticModel, binding: Binding) -> tuple[bool, list[Node]]:
     """
     Whether *binding* takes an unattributed value (`_BuiltinReach`) from a destructuring by itself
@@ -1437,7 +1496,11 @@ def binding_unattributed_sources(model: SemanticModel, binding: Binding) -> tupl
     return False, sources
 
 
-def binding_value_roots(model: SemanticModel, binding: Binding) -> Iterator[JsIdentifier]:
+def binding_value_roots(
+    model: SemanticModel,
+    binding: Binding,
+    known: dict[Node, tuple[Node, ...]] | None = None,
+) -> Iterator[JsIdentifier]:
     """
     Every name a value of *binding* may denote, over its declarations' initializers and the right
     side of every plain assignment to it. Both are needed: a binding declared empty and assigned
@@ -1458,22 +1521,24 @@ def binding_value_roots(model: SemanticModel, binding: Binding) -> Iterator[JsId
     walk would turn those rebindings into escapes. A channel neither walk reads — an intrinsic
     stored through a pattern, a parameter fed at a call site — is covered at its source instead: the
     intrinsic *read* that fed it escapes, which withdraws the key trust there.
+
+    The values are walked by `denoting_leaves`, which *known* is handed to.
     """
     for declaration in binding.declarations:
         parent = getattr(declaration, 'parent', None)
         initializer = getattr(parent, 'init', None)
         if initializer is not None and not model.stores_elsewhere(declaration):
-            yield from _denoted_roots(initializer)
+            yield from _denoted_roots(initializer, known)
     for reference in (*binding.writes, *binding.indefinite_writes):
         parent = getattr(reference, 'parent', None)
         if isinstance(parent, JsAssignmentExpression) and parent.left is reference:
-            yield from _denoted_roots(parent.right)
+            yield from _denoted_roots(parent.right, known)
         elif isinstance(parent, JsVariableDeclarator) and parent.id is reference:
             if parent.init is not None:
-                yield from _denoted_roots(parent.init)
+                yield from _denoted_roots(parent.init, known)
 
 
-def denoting_leaves(node: Node | None, depth: int = 0) -> Iterator[Node]:
+def denoting_leaves(node: Node | None, known: dict[Node, tuple[Node, ...]] | None = None) -> list[Node]:
     """
     Every node whose value *node* may evaluate to, looking through the value-preserving forms a
     constant fold collapses: parentheses, the operands of `||`/`&&`/`??` and the branches of a
@@ -1484,36 +1549,57 @@ def denoting_leaves(node: Node | None, depth: int = 0) -> Iterator[Node]:
     Resolving only the syntactic form would make an answer read off these leaves change as folds
     fire — `Math || 0` names nothing until it collapses to `Math` — which is precisely what a
     consumer holding the answer across a pass cannot tolerate.
+
+    The walk keeps a stack rather than recursing, so a value nested in such forms to any depth is
+    walked whole: a walk cut short would report no leaf past the cut, which every reader takes for
+    a value that is none of them. Where *known* is given, the leaves of every assignment the walk
+    passes are kept in it and taken from it: the searches for what each name of `a = b = c = Math`
+    holds start at the value of each assignment, and with *known* shared between them, each
+    assignment is walked once.
     """
-    if depth > _DENOTED_ROOT_DEPTH_LIMIT:
-        return
-    cursor = strip_parens(node)
-    if cursor is None:
-        return
-    if isinstance(cursor, JsMemberExpression):
-        foot = _member_chain_foot(cursor)
-        if foot is not None:
-            yield foot
-    elif isinstance(cursor, JsLogicalExpression):
-        yield from denoting_leaves(cursor.left, depth + 1)
-        yield from denoting_leaves(cursor.right, depth + 1)
-    elif isinstance(cursor, JsConditionalExpression):
-        yield from denoting_leaves(cursor.consequent, depth + 1)
-        yield from denoting_leaves(cursor.alternate, depth + 1)
-    elif isinstance(cursor, JsSequenceExpression):
-        if cursor.expressions:
-            yield from denoting_leaves(cursor.expressions[-1], depth + 1)
-    elif isinstance(cursor, JsAssignmentExpression):
-        yield from denoting_leaves(cursor.right, depth + 1)
-    else:
-        yield cursor
+    leaves: list[Node] = []
+    pending: list[Node | None | _Below] = [node]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, _Below):
+            if known is not None:
+                known[item.assignment] = tuple(leaves[item.start:])
+            continue
+        cursor = strip_parens(item)
+        if cursor is None:
+            continue
+        if isinstance(cursor, JsMemberExpression):
+            foot = _member_chain_foot(cursor)
+            if foot is not None:
+                leaves.append(foot)
+        elif isinstance(cursor, JsLogicalExpression):
+            pending.append(cursor.right)
+            pending.append(cursor.left)
+        elif isinstance(cursor, JsConditionalExpression):
+            pending.append(cursor.alternate)
+            pending.append(cursor.consequent)
+        elif isinstance(cursor, JsSequenceExpression):
+            if cursor.expressions:
+                pending.append(cursor.expressions[-1])
+        elif isinstance(cursor, JsAssignmentExpression):
+            if known is None:
+                pending.append(cursor.right)
+            elif (found := known.get(cursor)) is not None:
+                leaves.extend(found)
+            else:
+                pending.append(_Below(cursor, len(leaves)))
+                pending.append(cursor.right)
+        else:
+            leaves.append(cursor)
+    return leaves
 
 
-def _denoted_roots(node: Node | None) -> Iterator[JsIdentifier]:
+def _denoted_roots(node: Node | None, known: dict[Node, tuple[Node, ...]] | None = None) -> Iterator[JsIdentifier]:
     """
-    Every name *node* may denote: the identifiers among its `denoting_leaves`.
+    Every name *node* may denote: the identifiers among its `denoting_leaves`, which *known* is
+    handed to.
     """
-    for leaf in denoting_leaves(node):
+    for leaf in denoting_leaves(node, known):
         if isinstance(leaf, JsIdentifier):
             yield leaf
 

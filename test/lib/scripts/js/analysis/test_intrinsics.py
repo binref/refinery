@@ -702,6 +702,39 @@ class TestAPropertyNamedLikeAParameterIsNoReadOfIt(TestBase):
         self.assertNotIn('Math', ModelCache(JsParser(source).parse()).intrinsic_writes.names)
 
 
+A_METHOD_REPLACED_THROUGH_A_VALUE_TWENTY_FORMS_DEEP = (
+    inspect.cleandoc("""
+        var a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19;
+        a0 = a1 = a2 = a3 = a4 = a5 = a6 = a7 = a8 = a9 = a10 = a11 = a12 = a13 = a14 = a15 = a16 = a17 = a18 = a19 = Math;
+        a0.floor = function () { return 7; };
+        console.log(Math.floor(1.5));
+    """),
+    inspect.cleandoc("""
+        var a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19;
+        Object.defineProperty(
+            a0 = a1 = a2 = a3 = a4 = a5 = a6 = a7 = a8 = a9 = a10 = a11 = a12 = a13 = a14 = a15 = a16 = a17 = a18 = a19 = Math,
+            "floor",
+            { value: function () { return 7; } }
+        );
+        console.log(Math.floor(1.5));
+    """),
+    inspect.cleandoc("""
+        (0 || (0 || (0 || (0 || (0 || (0 || (0 || (0 || (0 || (0 ||
+        (0 || (0 || (0 || (0 || (0 || (0 || (0 || (0 || (0 || (0 || Math
+        )))))))))))))))))))).floor = function () { return 7; };
+        console.log(Math.floor(1.5));
+    """),
+)
+
+
+class TestAWriteThroughAValueManyFormsDeepWritesTheRoot(TestBase):
+
+    def test_a_method_replaced_through_a_value_twenty_forms_deep_is_still_called(self):
+        for source in A_METHOD_REPLACED_THROUGH_A_VALUE_TWENTY_FORMS_DEEP:
+            with self.subTest(source=source):
+                self.assertIn('console.log(Math.floor(1.5));', deobfuscate_source(source))
+
+
 class TestTheScanDecidesEachCalleeOnce(TestBase):
 
     @staticmethod
