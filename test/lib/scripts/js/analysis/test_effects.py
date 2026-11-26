@@ -6,7 +6,7 @@ import inspect
 from dataclasses import replace
 from typing import Callable
 
-from test import TestBase, backlog, fastest_processor_time, lines_executed, opportunity, processor_time_ratio
+from test import TestBase, backlog, fastest_processor_time, lines_executed, opportunity, processor_time_ratio, todo
 from test.lib.scripts.js.analysis.jsgen import generate
 from test.lib.scripts.js.printing import function_named
 from test.lib.scripts.keptcheck import KeptAnalysisTest
@@ -3218,3 +3218,11 @@ class TestWhatACallOfEachKindOfRunMayDo(TestBase):
                 summary = self._summary_of(source, lambda ast: function_named(ast, 'f'))
                 self.assertEqual({binding.name for binding in summary.written_bindings}, written)
                 self.assertEqual(summary.throws, throws)
+
+
+class TestACallOfANameADirectEvalMayReassign(TestBase):
+
+    @todo
+    def test_a_function_calling_a_name_a_direct_eval_of_the_script_may_reassign_may_run_anything(self):
+        summary = _call_summary('var s; var g = function () { }; function f() { g(); } eval(s); f();', 'f')
+        self.assertTrue(summary.calls_unknown)
