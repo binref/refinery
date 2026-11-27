@@ -6,10 +6,13 @@ from __future__ import annotations
 import unittest
 
 from dataclasses import dataclass, field
+from typing import Callable
+
 from refinery.lib.scripts import Node, Transformer
 from refinery.lib.scripts.pipeline import (
     DeobfuscationPipeline,
     DeobfuscationTimeout,
+    PassRecords,
     PipelineObserver,
     TransformerGroup,
 )
@@ -282,3 +285,52 @@ class TestInvalidationSetsCoverDependents(unittest.TestCase):
                 ('b', False),
             ],
         )
+
+
+class _Records(PassRecords):
+
+    def __init__(self, *idle: type[Transformer]):
+        self._idle = set(idle)
+
+    def idle(self, transformer: type[Transformer]) -> bool:
+        return transformer in self._idle
+
+    def run(self, transformer: type[Transformer], visit: Callable[[], bool]) -> bool:
+        changed = visit()
+        if not changed:
+            self._idle.add(transformer)
+        return changed
+
+
+class TestPassRecords(unittest.TestCase):
+
+    def test_a_pass_the_records_call_idle_is_not_run_and_not_observed(self):
+        node = _MockNode()
+        ledger = _EventLedger()
+        idle = _ChangeN(1, 'idle')
+        busy = _ChangeN(1, 'busy')
+        TransformerGroup('g', idle, busy).run(node, observer=ledger, records=_Records(idle))
+        self.assertEqual(node.counters, {'busy': 1})
+        self.assertEqual({event[2] for event in ledger.events}, {busy})
+
+    def test_a_group_whose_passes_all_have_nothing_to_do_reports_no_change(self):
+        first = _ChangeN(1, 'first')
+        second = _ChangeN(1, 'second')
+        self.assertEqual(TransformerGroup('g', first, second).run(_MockNode(), records=_Records(first, second)), (False, 0))
+
+    def test_the_pipeline_hands_its_records_to_every_group(self):
+        node = _MockNode()
+        first = _ChangeN(1, 'first')
+        second = _ChangeN(1, 'second')
+        pipeline = DeobfuscationPipeline([TransformerGroup('a', first), TransformerGroup('b', second)])
+        self.assertEqual(pipeline.run(node, initial_steps=3, records=_Records(first, second)), 3)
+        self.assertEqual(node.counters, {})
+
+    def test_records_kept_across_two_pipeline_runs_run_no_pass_in_the_second(self):
+        node = _MockNode()
+        ledger = _EventLedger()
+        records = _Records()
+        pipeline = DeobfuscationPipeline([TransformerGroup('a', _ChangeN(2, 'a')), TransformerGroup('b', _ChangeN(1, 'b'))])
+        self.assertEqual(pipeline.run(node, records=records), 3)
+        self.assertEqual(pipeline.run(node, observer=ledger, records=records), 0)
+        self.assertEqual(ledger.events, [])

@@ -3,9 +3,15 @@ Dependency-tree-based deobfuscation scheduler.
 
 Transformers are organized into groups of co-dependent transforms that iterate internally until
 stable. Groups form a DAG: a group only runs once all of its declared dependencies are stable. When
-any group makes changes, all other groups are marked unstable.
+any group makes changes, all other groups are marked unstable. Whether a transformer has anything
+to do on the tree as it stands is the answer of the records the scheduler is given
+(`PassRecords`), and of the records each group run keeps where it is given none.
 """
 from __future__ import annotations
+
+import functools
+
+from typing import Callable
 
 from refinery.lib.scripts import AnalysisCache, Node, Transformer
 
@@ -81,6 +87,55 @@ class PipelineObserver:
         """
 
 
+class PassRecords:
+    """
+    What the scheduler knows of the runs of the transformers it schedules: before it would run a
+    transformer, it asks whether the transformer has nothing to do on the tree as it stands
+    (`idle`), and it makes every run of one through the records (`run`), which learn from it how
+    the run ended. A transformer the records call idle is not run, and the observer is not called
+    for it, since an observer reports runs. Where the scheduler is given no records, every group
+    run keeps its own (`GroupRunRecords`).
+    """
+
+    def idle(self, transformer: type[Transformer]) -> bool:
+        """
+        Whether *transformer* has nothing to do on the tree as it stands.
+        """
+        raise NotImplementedError
+
+    def run(self, transformer: type[Transformer], visit: Callable[[], bool]) -> bool:
+        """
+        Run *transformer* once through *visit*, which returns whether the run changed the tree, and
+        return that.
+        """
+        raise NotImplementedError
+
+
+class GroupRunRecords(PassRecords):
+    """
+    The records one group run keeps where the scheduler is given none: a transformer whose run
+    changed nothing has nothing to do until another one changes the tree, and one that promises
+    to need no second run after its own change (`refinery.lib.scripts.Transformer.self_converging`)
+    has nothing to do after that change either.
+    """
+
+    def __init__(self):
+        self._idle: set[type[Transformer]] = set()
+
+    def idle(self, transformer: type[Transformer]) -> bool:
+        return transformer in self._idle
+
+    def run(self, transformer: type[Transformer], visit: Callable[[], bool]) -> bool:
+        changed = visit()
+        if not changed:
+            self._idle.add(transformer)
+        elif transformer.self_converging:
+            self._idle = {transformer}
+        else:
+            self._idle = set()
+        return changed
+
+
 class TransformerGroup:
     """
     A named set of co-dependent transformers that iterate until stable.
@@ -98,6 +153,7 @@ class TransformerGroup:
         models: AnalysisCache | None = None,
         options: object | None = None,
         observer: PipelineObserver | None = None,
+        records: PassRecords | None = None,
     ) -> tuple[bool, int]:
         """
         Run all transformers in a loop until none report changes. Returns (changed, steps) where
@@ -105,45 +161,58 @@ class TransformerGroup:
         counter. Each transformer instance shares the *models* cache so it reuses the run's analysis
         models instead of rebuilding them, and invalidates that cache when it changes the tree. The
         *options* value is attached to every transformer so language-specific transforms can read
-        caller-supplied settings, and *observer* is called around each one.
+        caller-supplied settings, and *observer* is called around each one. A transformer the
+        *records* call idle is not run (`PassRecords`); without records, the group run keeps its
+        own (`GroupRunRecords`).
         """
+        if records is None:
+            records = GroupRunRecords()
         changed = False
-        active = set(range(len(self.transformers)))
         while True:
             round_changed = False
-            for i, cls in enumerate(self.transformers):
-                if i not in active:
+            for cls in self.transformers:
+                if records.idle(cls):
                     continue
-                t = cls()
-                t.models = models
-                t.options = options
-                if observer is None:
-                    t.visit(ast)
-                else:
-                    observer.before(self.name, cls, ast)
-                    try:
-                        t.visit(ast)
-                    except BaseException:
-                        try:
-                            observer.failed(self.name, cls)
-                        except Exception:
-                            pass
-                        raise
-                    observer.after(self.name, cls, ast, t.changed)
-                if t.changed:
-                    steps += 1
-                    round_changed = True
-                    active = set(range(len(self.transformers)))
-                    if cls.self_converging:
-                        active.discard(i)
-                    if max_steps and steps > max_steps:
-                        raise DeobfuscationTimeout(self.name, cls.__name__)
-                else:
-                    active.discard(i)
+                if not records.run(cls, functools.partial(self._visit, cls, ast, models, options, observer)):
+                    continue
+                steps += 1
+                round_changed = True
+                if max_steps and steps > max_steps:
+                    raise DeobfuscationTimeout(self.name, cls.__name__)
             if not round_changed:
                 break
             changed = True
         return changed, steps
+
+    def _visit(
+        self,
+        cls: type[Transformer],
+        ast: Node,
+        models: AnalysisCache | None,
+        options: object | None,
+        observer: PipelineObserver | None,
+    ) -> bool:
+        """
+        Run the transformer *cls* once over *ast*, with *observer* called around it, and return
+        whether it changed the tree.
+        """
+        t = cls()
+        t.models = models
+        t.options = options
+        if observer is None:
+            t.visit(ast)
+            return t.changed
+        observer.before(self.name, cls, ast)
+        try:
+            t.visit(ast)
+        except BaseException:
+            try:
+                observer.failed(self.name, cls)
+            except Exception:
+                pass
+            raise
+        observer.after(self.name, cls, ast, t.changed)
+        return t.changed
 
 
 class DeobfuscationPipeline:
@@ -211,6 +280,7 @@ class DeobfuscationPipeline:
         models: AnalysisCache | None = None,
         options: object | None = None,
         observer: PipelineObserver | None = None,
+        records: PassRecords | None = None,
     ) -> int:
         """
         Execute the pipeline. Returns the total number of transformer invocations that resulted in a
@@ -218,7 +288,8 @@ class DeobfuscationPipeline:
         `max_steps` budget is enforced across phases. A return value equal to `initial_steps` means
         the pipeline was already stable. When *models* is given, every transformer in the run shares
         that analysis cache. The *options* value is passed through to every transformer, and
-        *observer* is called around each one.
+        *observer* is called around each one. The *records* are handed to every group run
+        (`TransformerGroup.run`).
         """
         stable: set[str] = set()
         steps = initial_steps
@@ -230,7 +301,7 @@ class DeobfuscationPipeline:
                 if (d := self._dependencies.get(name)) and not d <= stable:
                     continue
                 group = self._groups[name]
-                changed, steps = group.run(ast, steps, max_steps, models, options, observer)
+                changed, steps = group.run(ast, steps, max_steps, models, options, observer, records)
                 stable.add(name)
                 if changed:
                     targets = self._invalidators.get(name)
