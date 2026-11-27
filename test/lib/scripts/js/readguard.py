@@ -10,7 +10,13 @@ off, and records the references through member accesses on the global object of.
 
 A unit computed with notes of what it reads (`refinery.lib.scripts.js.analysis.reads.computing`)
 is checked further. Every read inside a read path that names what it reads of is covered by the
-note that read path makes, and the note has to be among the notes when the unit is done. Every
+note that read path makes, and the note has to be among the notes when the unit is done. A field
+of the binding the read path names is refused where it is read unless the kind of the read path
+reads the part the field belongs to, or a kind the read path itself noted of the binding since it
+began does; inside a computation with notes of its own that the read path started, such as an
+answer kept with notes, unless a kind that computation noted of the binding does. Asking whether
+the binding is read at all reads its list of reads only for whether it is empty, which is the
+part `READ_AT_ALL` (`refinery.lib.scripts.js.analysis.changes.Published`). Every
 other read inside a read path, of a list of a binding, of a node outside the unit or of a fact of
 the program, and every read of another field of a binding, has to be covered by the notes when the
 unit is done: a field by a kind of read of that binding that reads the part the field belongs to
@@ -141,9 +147,21 @@ class _Part:
         return held
 
 
+@dataclass(eq=False)
+class _Question:
+    path: ReadPath
+    subject: object
+    notes: ReadNotes
+    noted_before: frozenset[ReadKind]
+
+
 _parts: list[_Part] = []
-_covering: list[ReadNotes | None] = []
+_named: list[_Question] = []
 _asked: list[tuple[ReadPath, object]] = []
+
+_READ_AS: dict[typing.Callable, dict[str, Published]] = {
+    typing.cast(typing.Callable, vars(Binding)['is_read'].fget): {'reads': Published.READ_AT_ALL},
+}
 
 
 def _checked() -> bool:
@@ -249,9 +267,23 @@ def _current() -> _Read | None:
     if not _checked():
         return None
     notes = reads._frames[-1]
-    if _covering and _covering[-1] is notes:
+    if _named and _named[-1].notes is notes:
         return None
     return _parts[-1].read_in(notes)
+
+
+def _read_in_question(question: _Question, binding: Binding, name: str) -> None:
+    part = _READ_AS.get(question.path.function, {}).get(name, _PART_OF_FIELD[name])
+    notes = reads._frames[-1]
+    if notes is question.notes:
+        kinds = {question.path.kind, *(notes.bindings.get(binding, frozenset()) - question.noted_before)}
+    else:
+        kinds = notes.bindings.get(binding, frozenset())
+        if not _reads_part(kinds, part):
+            kinds = notes.flattened().bindings.get(binding, frozenset())
+    if not _reads_part(kinds, part):
+        noted = sorted(kind.value for kind in kinds)
+        refuse(F'the {name} of a binding inside a read path of its {question.path.kind.value}, noted there as {noted}')
 
 
 def _effect_part() -> _Part | None:
@@ -313,6 +345,8 @@ def _enter() -> None:
                 read.fields.add((self, name))
         elif name in FIELDS and (read := _current()) is not None:
             read.fields.add((self, name))
+        if _named and _named[-1].subject is self and name in _PART_OF_FIELD and _checked():
+            _read_in_question(_named[-1], self, name)
         return binding_read(self, name)
 
     def scope_get(self, name: str):
@@ -589,9 +623,12 @@ def _exempting(path: ReadPath) -> typing.Callable:
         covering = position >= 0 and _checked()
         if covering:
             notes = reads._frames[-1]
+            noted_before: frozenset[ReadKind] = frozenset()
             if item is not None:
                 _parts[-1].read_in(notes).expected.add((item, path.kind))
-            _covering.append(notes)
+            if isinstance(item, Binding):
+                noted_before = notes.bindings.get(item, frozenset())
+            _named.append(_Question(path, item, notes, noted_before))
         unchecked = path.kind is ReadKind.VERSION
         _asked.append((path, item))
         _inside[0] += 1
@@ -603,7 +640,7 @@ def _exempting(path: ReadPath) -> typing.Callable:
             _inside[0] -= 1
             _asked.pop()
             if covering:
-                _covering.pop()
+                _named.pop()
     return read_path
 
 

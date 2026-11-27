@@ -181,12 +181,50 @@ class TestAUnitReadsOutsideItselfOnlyThroughAReadPath(TestBase):
             with self.assertRaisesRegex(RuntimeError, 'asked again'):
                 EffectModel(model, intrinsic_writes=writes)
 
-    @todo
     def test_a_read_inside_a_read_path_that_the_kind_of_the_path_does_not_read_is_refused(self):
         source = 'function g() { var b = []; function h() { var c = []; b = c; } h(); b.k = 1; return 1; } g();'
         model = build_semantic_model(_parse(source))
         writes = build_intrinsic_writes(model)
         with guarding(), mock.patch.dict(PARTS_READ, {ReadKind.OWNED: Published.READS | Published.WRITES}):
+            with self.assertRaises(UnitReadRefused):
+                EffectModel(model, intrinsic_writes=writes)
+
+    def test_the_effect_part_asking_whether_a_local_of_the_function_around_it_writes_is_read_at_all_reads_only_through_read_paths(self):
+        with guarding():
+            build_effects(build_semantic_model(_parse('function o() { var t; function f() { t = 1; } f(); return t; } o();')))
+
+    def test_the_effect_part_asking_whether_its_write_to_a_local_of_the_function_around_is_unobservable_reads_only_through_read_paths(self):
+        with guarding():
+            build_effects(build_semantic_model(_parse('function o() { var t; function f() { t = 1; } f(); return 2; } o();')))
+
+    @todo
+    def test_a_node_read_inside_a_question_about_a_binding_that_the_binding_does_not_hold_is_refused(self):
+        ast = _parse('function o() { var t; function f() { t = 1; } f(); return 2; } function far() { return 3; } o();')
+        model = build_semantic_model(ast)
+        writes = build_intrinsic_writes(model)
+        far = _function(ast, 'far')
+        reached_without_a_read = SemanticModel.reached_without_a_read
+
+        def reading_another_function(self, binding):
+            far.body
+            return reached_without_a_read(self, binding)
+
+        with guarding(), mock.patch.object(SemanticModel, 'reached_without_a_read', reading_another_function):
+            with self.assertRaises(UnitReadRefused):
+                EffectModel(model, intrinsic_writes=writes)
+
+    @todo
+    def test_a_binding_declared_outside_a_function_read_inside_a_question_about_the_body_of_the_function_is_refused(self):
+        model = build_semantic_model(_parse('function a() { let t = 0; function b() { t++; } b(); return t; } var outside = 1; a();'))
+        writes = build_intrinsic_writes(model)
+        outside = model.root_scope.bindings['outside']
+        runs_where_it_stands = EffectJudgments._runs_where_it_stands
+
+        def reading_a_binding_declared_outside(self, func):
+            outside.writes
+            return runs_where_it_stands(self, func)
+
+        with guarding(), mock.patch.object(EffectJudgments, '_runs_where_it_stands', reading_a_binding_declared_outside):
             with self.assertRaises(UnitReadRefused):
                 EffectModel(model, intrinsic_writes=writes)
 

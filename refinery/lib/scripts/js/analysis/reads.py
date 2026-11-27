@@ -75,7 +75,7 @@ class ReadKind(enum.Enum):
     RESOLUTION = 'resolution'
     """
     What a binding is: its kind, its scope and its flags, whether it is a rest parameter, whether
-    it is read at all and how.
+    it is read at all and how, and whether a `with` body names it.
     """
     VALUES = 'values'
     """
@@ -356,7 +356,7 @@ def settle_every_standing(notes: ReadNotes | None, unit_of: Callable[[Node], Nod
 
 
 PARTS_READ: dict[ReadKind, Published] = {
-    ReadKind.RESOLUTION : Published.DECLARED | Published.REACHED | Published.READ_AT_ALL,
+    ReadKind.RESOLUTION : Published.DECLARED | Published.DYNAMIC_REFS | Published.REACHED | Published.READ_AT_ALL,
     ReadKind.VALUES     : Published.DECLARED | Published.WRITES | Published.INDEFINITE_WRITES | Published.DYNAMIC_REFS | Published.STORED,
     ReadKind.REFERENCES : Published.READS | Published.WRITES | Published.INDEFINITE_WRITES | Published.DYNAMIC_REFS,
     ReadKind.OWNED      : Published.DECLARED | Published.READS | Published.WRITES | Published.STORED,
