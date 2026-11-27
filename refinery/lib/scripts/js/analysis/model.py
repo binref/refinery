@@ -5222,6 +5222,14 @@ class SemanticModel:
             if (unit := self.unit_of(node)) is not None:
                 notes.looked_at(unit)
 
+    @property
+    def units(self) -> UnitTree:
+        """
+        The units of the program (`refinery.lib.scripts.analysis.units.UnitTree`), as the model lists
+        them for the tree it was last built or updated over.
+        """
+        return self._units
+
     def unit_of(self, node: Node) -> Node | None:
         """
         The unit whose code holds *node* (`refinery.lib.scripts.js.analysis.units.MODEL_UNITS`):

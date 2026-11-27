@@ -25,27 +25,76 @@ it asked and told the state of the run nothing. A pass that raised leaves no rec
 does a run that moved the version of the tree without reporting a change: it never looked at the
 tree it left. What a pass reads of the tree as the call found it is read before the first pass the
 call runs, which is before the first edit of the call: a call that runs no pass reads nothing of it.
+
+A pass that looks at one unit at a time (`refinery.lib.scripts.js.deobfuscation.unitpass`) is given
+its looks before it runs (`refinery.lib.scripts.unitpass.Looks`). Each look is computed with notes
+of its own, in which a read beyond what the pass declares is noted; the notes of the looks at one
+unit in one sweep are one, and what a run reads outside every look, every look read. The records
+keep the notes of the last look at each unit, taken by what they name, and those of the run outside
+its looks, held as the run of the program as a whole (`refinery.lib.scripts.js.analysis.reach`),
+and stand at the reports of the model and of the records of its bindings of the tree the last sweep
+of the pass started on. A sweep looks at the units due when it starts:
+
+- the units the model reports built again, made, or listing their units again, which hold the
+  nearest unit above every edit, and for a pass that asks an analysis the units the model looked up
+  again;
+- for a pass that reads the units nested in its unit, every unit around one of those, and for one
+  that reads the units around its unit, every unit nested in one of those;
+- the units whose notes name something that changed, which for a pass that declares kinds of fact
+  of the bindings its code names includes every unit naming a binding that changed in such a kind;
+- the units whose look got an answer about the state of the run that it would not get now;
+- every unit, where the pass has no notes under the model the cache serves or its last run raised,
+  or where what a run read outside its looks changed.
+
+A pass that promises to need no second run after its own change stands at the reports of the tree
+it left. A pass that asks for its due units while it holds its models, and a look of a pass that
+declares it asks no analysis that asks one, are refused (`UnitPassRefused`). What a look told the
+run is told again at the end of every run that did not look at its unit.
 """
 from __future__ import annotations
 
-from typing import AbstractSet, Callable, ClassVar, NamedTuple
+import contextlib
 
-from refinery.lib.scripts import Node, Transformer, held_children, kept_results, tree_version
+from dataclasses import dataclass, field
+from typing import AbstractSet, Callable, ClassVar, Generator, Hashable, NamedTuple, Sequence
+
+from refinery.lib.scripts import Node, Transformer, canonical, held_children, kept_results, tree_version
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.changes import RunFact
-from refinery.lib.scripts.js.analysis.reads import ReadNotes, noting_the_run
+from refinery.lib.scripts.js.analysis.model import SemanticModel
+from refinery.lib.scripts.js.analysis.reach import Holder, NoteIndex, holders, reached
+from refinery.lib.scripts.js.analysis.reads import (
+    ReadNotes,
+    computing,
+    noting_outside_the_looks,
+    noting_the_run,
+    settle_every_standing,
+)
+from refinery.lib.scripts.js.analysis.records import RecordChange
+from refinery.lib.scripts.js.deobfuscation.unitpass import Look, UnitTransformer
+from refinery.lib.scripts.js.synth import JsSynthesizer
 from refinery.lib.scripts.pipeline import PassRecords
+from refinery.lib.scripts.unitpass import Reach
 
 __all__ = [
     'JsPassRecords',
     'PassRecordDisagrees',
+    'UnitPassRefused',
 ]
 
 
 class PassRecordDisagrees(RuntimeError):
     """
     Raised under `JsPassRecords.check` where a run of a pass disagrees with its record, or changes
-    the program without moving the version of the tree.
+    the program without moving the version of the tree, or where a run of a unit pass that spares
+    units leaves another program, or the run told something else, than a run that spares none.
+    """
+
+
+class UnitPassRefused(RuntimeError):
+    """
+    Raised where a unit pass asks for its due units while it holds its models, or where a look of a
+    unit pass that declares it asks no analysis asks one.
     """
 
 
@@ -132,6 +181,358 @@ class _Layout(NamedTuple):
         return cls(tuple(nodes), tuple(holds))
 
 
+_TOLD = frozenset({RunFact.REFUSED, RunFact.DEFERRED})
+
+_ANSWERS = (
+    (RunFact.FOLLOWED, RunFact.UNFOLLOWED),
+    (RunFact.SETTLED, RunFact.UNSETTLED),
+)
+
+
+def _asks_an_analysis(notes: ReadNotes) -> bool:
+    """
+    Whether *notes* note a read of anything but the state of the run.
+    """
+    flat = notes.flattened()
+    return bool(
+        flat.bindings
+        or flat.bodies
+        or flat.units
+        or flat.standing
+        or flat.names
+        or flat.whole
+        or any(not isinstance(fact, RunFact) for fact in flat.facts)
+    )
+
+
+class _Looked:
+    """
+    What the looks of one unit pass left with the tree, under the semantic model *model*: the notes
+    of the last look at each unit (*notes*) and what the last run read outside every look
+    (*outside*), taken by what they name in one index (*index*), the first each held as the part of
+    its unit, the second as the run of the program as a whole; and the reports of the model
+    (*report*) and of the records of its bindings (*layer*), where the pass asks an analysis, that
+    the pass stands at.
+    """
+
+    def __init__(self, model: SemanticModel, layer: RecordChange | None):
+        self.model = model
+        self.report = model.change
+        self.layer = layer
+        self.index = NoteIndex()
+        self.notes: dict[Node, ReadNotes] = {}
+        self.outside: ReadNotes | None = None
+
+    def keep(self, unit: Node, notes: ReadNotes) -> None:
+        """
+        Hold *notes* as those of the last look at *unit*.
+        """
+        self.forget(unit)
+        self.notes[unit] = notes
+        self.index.take((Holder.PART, unit), notes)
+
+    def forget(self, unit: Node) -> None:
+        """
+        Hold no notes of a look at *unit*.
+        """
+        self.index.drop((Holder.PART, unit), self.notes.pop(unit, None))
+
+    def keep_outside(self, notes: ReadNotes | None) -> None:
+        """
+        Hold *notes* as what the last run read outside every look.
+        """
+        owner = (Holder.LAST_STEP, self.model.root)
+        self.index.drop(owner, self.outside)
+        self.outside = notes
+        self.index.take(owner, notes)
+
+    def told(self, fact: RunFact) -> set[Node]:
+        """
+        The units whose last look told the run the fact *fact*.
+        """
+        return {unit for holder, unit in self.index.owners_of(holders(self.index.facts.get(fact))) if holder is Holder.PART}
+
+
+@dataclass(eq=False)
+class _Kept:
+    """
+    What the records keep with the tree under one options and kind of file: the entries of the runs
+    of each pass (*entries*), and what the looks of each unit pass left (*looked*).
+    """
+    entries: dict[type[Transformer], list[_Entry]] = field(default_factory=dict)
+    looked: dict[type[Transformer], _Looked] = field(default_factory=dict)
+
+
+class _LookBlocks:
+    """
+    The blocks the looks of one run of the unit pass *transformer* are computed in
+    (`refinery.lib.scripts.js.analysis.reads.computing`), each under the semantic model the sweep it
+    belongs to started under, with the notes of its unit for that sweep.
+    """
+
+    def __init__(self, models: ModelCache, transformer: type[UnitTransformer]):
+        self._models = models
+        self._transformer = transformer
+        self._model: SemanticModel | None = None
+        self._fresh: dict[Node, ReadNotes] = {}
+        self._looked_at: set[Node] = set()
+
+    @contextlib.contextmanager
+    def looking(self, unit: Node) -> Generator[None, None, None]:
+        model = self._model
+        if model is None:
+            raise RuntimeError(F'{self._transformer.__name__} looks at a unit before it asked which are due')
+        notes = self._fresh.get(unit)
+        if notes is None:
+            notes = self._fresh[unit] = ReadNotes()
+        self._looked_at.add(unit)
+        transformer = self._transformer
+        with computing(Look(model, transformer.reach), unit, notes, transformer.kinds):
+            yield
+
+
+class _Looks(_LookBlocks):
+    """
+    The looks of one run of a unit pass under the records it keeps with the tree (`_Kept`): which
+    units are due when a sweep starts (`due`), and the block of each look (`looking`). The units of
+    the first sweep are worked out before the run (`prepare`), and whether any unit is spared then
+    is `spares`.
+    """
+
+    def __init__(self, models: ModelCache, kept: _Kept, transformer: type[UnitTransformer]):
+        super().__init__(models, transformer)
+        self._kept = kept
+        self._looked: _Looked | None = None
+        self._first: list[Node] | None = None
+        self._spared = False
+        self.spares = False
+
+    def prepare(self) -> None:
+        """
+        Work out the units due in the first sweep of the run.
+        """
+        self._first = self._due()
+        self.spares = self._looked is not None and self._spared
+
+    def due(self) -> Sequence[Node]:
+        first, self._first = self._first, None
+        if first is not None:
+            return first
+        if self._models.pinning:
+            raise UnitPassRefused(F'{self._transformer.__name__} asks which units are due while it holds its models')
+        return self._due()
+
+    def finish(self, outside: ReadNotes) -> None:
+        """
+        Keep the notes of the looks of the last sweep, and *outside*, what the run read outside
+        every look, and tell the run again what the last look at each unit the run did not look at
+        told it (`tell_again`).
+        """
+        looked = self._looked
+        if looked is None:
+            return
+        if looked.model is not self._models.model_without_the_scan:
+            self._kept.looked.pop(self._transformer, None)
+            self._looked = None
+            return
+        self._fold(looked)
+        if outside and not self._transformer.asks and _asks_an_analysis(outside):
+            raise UnitPassRefused(F'{self._transformer.__name__} declares that it asks no analysis, and its run did')
+        looked.keep_outside(outside or None)
+        self.tell_again()
+
+    def tell_again(self) -> None:
+        """
+        Tell the run what the last look at a unit the run did not look at told it.
+        """
+        looked = self._looked
+        if looked is None:
+            return
+        records = self._models.records
+        if (refusals := records.refusals) is not None and looked.told(RunFact.REFUSED) - self._looked_at:
+            refusals.note()
+        if (settlement := records.settlement) is not None and looked.told(RunFact.DEFERRED) - self._looked_at:
+            settlement.defer(tree_version(self._models.root))
+
+    def stand_at_the_tree_left(self) -> None:
+        """
+        Stand at the reports of the tree as the run left it, for a pass that needs no second run
+        after its own change.
+        """
+        looked = self._looked
+        if looked is None:
+            return
+        model = self._models.model_without_the_scan
+        looked.report = model.change
+        if looked.layer is not None:
+            looked.layer = self._models.binding_records.change
+
+    def run_facts(self) -> set[RunFact]:
+        """
+        The facts of the state of the run that the notes kept of every look, and of the run outside
+        its looks, name.
+        """
+        looked = self._looked
+        if looked is None:
+            return set()
+        return {fact for fact in looked.index.facts if isinstance(fact, RunFact)}
+
+    def told(self) -> dict[Node, frozenset[RunFact]]:
+        """
+        For every unit whose last look told the run something, what it told.
+        """
+        looked = self._looked
+        if looked is None:
+            return {}
+        found: dict[Node, set[RunFact]] = {}
+        for fact in _TOLD:
+            for unit in looked.told(fact):
+                found.setdefault(unit, set()).add(fact)
+        return {unit: frozenset(facts) for unit, facts in found.items()}
+
+    def _due(self) -> list[Node]:
+        models = self._models
+        transformer = self._transformer
+        model = self._model = models.model_without_the_scan
+        layer = models.binding_records.change if transformer.asks else None
+        held = self._kept.looked.get(transformer)
+        due: set[Node] | None = None
+        if held is not None and held.model is model and (layer is None) == (held.layer is None):
+            self._fold(held)
+            due = self._reached(held, model)
+        if held is None or due is None:
+            self._fresh = {}
+            held = self._kept.looked[transformer] = _Looked(model, layer)
+        looked = held
+        looked.report = model.change
+        looked.layer = layer
+        self._looked = looked
+        tree = model.units
+        self._spared = due is not None
+        if due is None:
+            return tree.in_look_order()
+        return tree.in_look_order(self._closed(due, model))
+
+    def _fold(self, looked: _Looked) -> None:
+        fresh, self._fresh = self._fresh, {}
+        asks = self._transformer.asks
+        for unit, notes in fresh.items():
+            if not notes:
+                looked.forget(unit)
+                continue
+            if not asks and _asks_an_analysis(notes):
+                raise UnitPassRefused(F'{self._transformer.__name__} declares that it asks no analysis, and a look of it did')
+            settle_every_standing(notes, looked.model.unit_of)
+            looked.keep(unit, notes)
+
+    def _reached(self, looked: _Looked, model: SemanticModel) -> set[Node] | None:
+        since = looked.report.since()
+        for unit in since.dropped_units:
+            looked.forget(unit)
+        due: set[Node] = {*since.rebuilt_units, *since.new_units, *since.relisted_units}
+        transformer = self._transformer
+        if transformer.asks and looked.layer is not None:
+            for holder, unit in reached(looked.index, model, since, looked.layer.since(), transformer.kinds):
+                if holder is not Holder.PART:
+                    return None
+                due.add(unit)
+        answered = self._answered_otherwise(looked)
+        if answered is None:
+            return None
+        return due | answered
+
+    def _answered_otherwise(self, looked: _Looked) -> set[Node] | None:
+        """
+        The units whose last look got an answer about the state of the run that it would not get
+        now, or `None` where the run outside its looks got one.
+        """
+        index = looked.index
+        found: set[Node] = set()
+        for yes, no in _ANSWERS:
+            if yes not in index.facts and no not in index.facts:
+                continue
+            other = no if self._answer(yes) else yes
+            for holder, unit in index.owners_of(holders(index.facts.get(other))):
+                if holder is not Holder.PART:
+                    return None
+                found.add(unit)
+        return found
+
+    def _answer(self, fact: RunFact) -> bool:
+        """
+        The answer the question about the state of the run whose answer yes *fact* is would give
+        now. Whether the scan follows every write is yes while the run assumes it, and is read off
+        the scan only where it does not, where no build of the scan refutes anything.
+        """
+        models = self._models
+        if fact is RunFact.FOLLOWED:
+            return models.assuming or models.intrinsic_writes.followable
+        settlement = models.records.settlement
+        return settlement is not None and settlement.settled(tree_version(models.root))
+
+    def _closed(self, due: set[Node], model: SemanticModel) -> set[Node]:
+        tree = model.units
+        closed = {unit for unit in due if tree.knows(unit)}
+        reach = self._transformer.reach
+        if Reach.NESTED in reach:
+            for unit in list(closed):
+                cursor = tree.holding(unit)
+                while cursor is not None and cursor not in closed:
+                    closed.add(cursor)
+                    cursor = tree.holding(cursor)
+        if Reach.AROUND in reach:
+            pending = list(closed)
+            while pending:
+                for inner in tree.nested_in(pending.pop()):
+                    if inner not in closed:
+                        closed.add(inner)
+                        pending.append(inner)
+        return closed
+
+
+class _EveryLook(_LookBlocks):
+    """
+    The looks of a run of a unit pass that spares no unit and keeps nothing with the tree: what the
+    check compares a run that spares units with (`JsPassRecords.check`). Every sweep looks at every
+    unit, and the notes of the last look at each unit tell what it told the run.
+    """
+
+    def __init__(self, models: ModelCache, transformer: type[UnitTransformer]):
+        super().__init__(models, transformer)
+        self._last: dict[Node, ReadNotes] = {}
+
+    def due(self) -> Sequence[Node]:
+        self._last.update(self._fresh)
+        self._fresh = {}
+        model = self._model = self._models.model_without_the_scan
+        return model.units.in_look_order()
+
+    def told(self) -> dict[Node, frozenset[RunFact]]:
+        """
+        For every unit whose last look told the run something, what it told.
+        """
+        self._last.update(self._fresh)
+        self._fresh = {}
+        found: dict[Node, frozenset[RunFact]] = {}
+        for unit, notes in self._last.items():
+            if facts := _TOLD & notes.flattened().facts:
+                found[unit] = frozenset(facts)
+        return found
+
+
+class _Outcome(NamedTuple):
+    """
+    What a run of a unit pass left: the program (*program*, `refinery.lib.scripts.canonical`) and
+    its text (*text*), what the last look at each unit told the run (*told*), and what the run as a
+    whole was left told (*run*): whether a fold was refused because the scan does not follow every
+    write, and whether the run waits on the tree, where the run made no edit, or that it made one.
+    """
+    program: Hashable
+    text: str
+    told: dict[Node, frozenset[RunFact]]
+    run: tuple[bool, bool]
+
+
 class JsPassRecords(PassRecords):
     """
     The records of the passes of one call of `refinery.lib.scripts.js.deobfuscation.deobfuscate`
@@ -144,14 +545,21 @@ class JsPassRecords(PassRecords):
     #: model dropped first, and the run raises `PassRecordDisagrees` where the pass changes the tree
     #: or asks or tells the state of the run something else than the record holds; every run that
     #: changes which node holds which without moving the version of the tree raises as well. A field
-    #: written in place that holds no node is not seen here. The test suite sets it.
+    #: written in place that holds no node is not seen here. A run of a unit pass that spares units
+    #: in its first sweep is made first by a second object of the pass that spares none, whose run is
+    #: then undone (`refinery.lib.scripts.js.analysis.cache.ModelCache.trial`), and the run raises
+    #: where it leaves another program, the last look at a unit told the run something else, or the
+    #: run is left told something else. The test suite sets it.
     check: ClassVar[bool] = False
 
     def __init__(self, models: ModelCache, read_input: Callable[[], None] | None = None):
         self._models = models
         self._read_input = read_input
-        kept: dict[object, dict[type[Transformer], list[_Entry]]] = kept_results(models.root).setdefault(JsPassRecords, {})
-        self._entries = kept.setdefault((models.options, models.file_kind), {})
+        kept: dict[object, _Kept] = kept_results(models.root).setdefault(JsPassRecords, {})
+        key = (models.options, models.file_kind)
+        if (held := kept.get(key)) is None:
+            held = kept[key] = _Kept()
+        self._kept = held
 
     def _state(self) -> _State:
         models = self._models
@@ -161,7 +569,7 @@ class JsPassRecords(PassRecords):
 
     def _standing(self, transformer: type[Transformer]) -> _Entry | None:
         state = self._state()
-        for entry in self._entries.get(transformer, ()):
+        for entry in self._kept.entries.get(transformer, ()):
             if entry.stands(state):
                 return entry
         return None
@@ -187,35 +595,107 @@ class JsPassRecords(PassRecords):
         if (read_input := self._read_input) is not None:
             self._read_input = None
             read_input()
-        root = self._models.root
-        version = tree_version(root)
-        layout: _Layout | None = None
-        standing = None
-        if self.check:
-            if (standing := self._standing(transformer)) is not None:
-                self._models.forget_beside()
-            layout = _Layout.of(root)
-        notes = ReadNotes()
-        with noting_the_run(notes):
-            changed = visit(make())
+        models = self._models
+        root = models.root
+        kept = self._kept
+        subject = make()
+        looks: _Looks | None = None
+        sparing_none: _Outcome | None = None
+        try:
+            if isinstance(subject, UnitTransformer):
+                looks = _Looks(models, kept, type(subject))
+                looks.prepare()
+                if self.check and looks.spares:
+                    sparing_none = self._run_sparing_none(type(subject), make)
+                subject.looks = looks
+            version = tree_version(root)
+            layout: _Layout | None = None
+            standing = None
+            if self.check:
+                if (standing := self._standing(transformer)) is not None:
+                    models.forget_beside()
+                layout = _Layout.of(root)
+            notes = ReadNotes()
+            with noting_the_run(notes) if looks is None else noting_outside_the_looks(notes):
+                changed = visit(subject)
+            if looks is not None:
+                looks.finish(notes)
+        except BaseException:
+            kept.looked.pop(transformer, None)
+            raise
         state = self._state()
-        entry = _Entry.of(state, notes.flattened().facts)
+        facts: set[object] = set(notes.flattened().facts)
+        if looks is not None:
+            facts.update(looks.run_facts())
+        entry = _Entry.of(state, facts)
         if layout is not None:
             self._check(transformer, standing, entry, changed, version, layout)
+        if sparing_none is not None and looks is not None:
+            self._compare(transformer, sparing_none, self._outcome(looks.told(), version))
         if changed:
             if transformer.self_converging and entry.silent:
-                self._entries[transformer] = [entry]
+                kept.entries[transformer] = [entry]
+                if looks is not None:
+                    looks.stand_at_the_tree_left()
             else:
-                self._entries.pop(transformer, None)
+                kept.entries.pop(transformer, None)
             return True
         if state.version != version:
-            self._entries.pop(transformer, None)
+            kept.entries.pop(transformer, None)
             return False
-        held = [kept for kept in self._entries.get(transformer, ()) if kept.version == version]
+        held = [earlier for earlier in kept.entries.get(transformer, ()) if earlier.version == version]
         if entry not in held:
             held.append(entry)
-        self._entries[transformer] = held
+        kept.entries[transformer] = held
         return False
+
+    def _outcome(self, told: dict[Node, frozenset[RunFact]], start: int) -> _Outcome:
+        models = self._models
+        root = models.root
+        records = models.records
+        version = tree_version(root)
+        refused = records.refusals is not None and records.refusals.refused
+        waits = version != start or records.settlement is not None and records.settlement.waits_on(version)
+        return _Outcome(canonical(root), JsSynthesizer().convert(root), told, (refused, waits))
+
+    def _run_sparing_none(self, transformer: type[UnitTransformer], make: Callable[[], Transformer]) -> _Outcome:
+        """
+        Run a second object of *transformer*, made by *make*, that spares no unit, and undo the run
+        (`refinery.lib.scripts.js.analysis.cache.ModelCache.trial`): what it left is the outcome a
+        run that spares units has to leave.
+        """
+        models = self._models
+        root = models.root
+        start = tree_version(root)
+        probe = make()
+        looks = _EveryLook(models, transformer)
+        if not isinstance(probe, UnitTransformer):
+            raise TypeError(F'{transformer.__name__} made an object that looks at no unit')
+        probe.looks = looks
+        with models.trial():
+            with noting_outside_the_looks(ReadNotes()):
+                probe.visit(root)
+            return self._outcome(looks.told(), start)
+
+    def _compare(self, transformer: type[Transformer], sparing_none: _Outcome, sparing: _Outcome) -> None:
+        name = transformer.__name__
+        if sparing.program != sparing_none.program:
+            raise PassRecordDisagrees(
+                F'{name} left another program sparing units than sparing none:'
+                F' {sparing.text[:400]!r} against {sparing_none.text[:400]!r}'
+            )
+        if sparing.run != sparing_none.run:
+            raise PassRecordDisagrees(
+                F'{name} left the run told something else sparing units than sparing none, whether a fold'
+                F' was refused and whether the run waits on the tree or edited it: {sparing.run} against {sparing_none.run}'
+            )
+        units = self._models.model_without_the_scan.units
+        for unit in {*sparing.told, *sparing_none.told}:
+            if units.knows(unit) and sparing.told.get(unit) != sparing_none.told.get(unit):
+                raise PassRecordDisagrees(
+                    F'{name} holds that the look at a {type(unit).__name__} told the run something else than'
+                    F' a look at it sparing none told: {sparing.told.get(unit)} against {sparing_none.told.get(unit)}'
+                )
 
     def _check(
         self,

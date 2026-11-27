@@ -7,9 +7,12 @@ from unittest import mock
 
 from test import TestBase, lines_executed, todo
 from test.lib.scripts.js.readguard import UnitReadRefused, computing, guarding
+from test.lib.scripts.keptcheck import checks
 
-from refinery.lib.scripts import Node
+from refinery.lib import scripts
+from refinery.lib.scripts import Node, Transformer
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
+from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.changes import Published
 from refinery.lib.scripts.js.analysis.effects import EffectModel, build_effects
 from refinery.lib.scripts.js.analysis.environment import FileKind
@@ -19,8 +22,20 @@ from refinery.lib.scripts.js.analysis.judgments import EffectJudgments
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
 from refinery.lib.scripts.js.analysis.reads import PARTS_READ, ReadKind, ReadNotes, settle_every_standing
 from refinery.lib.scripts.js.analysis.summaries import build_summaries, last_step
-from refinery.lib.scripts.js.model import JsFunctionDeclaration, JsIdentifier, JsScript
+from refinery.lib.scripts.js.deobfuscation import _Run
+from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
+from refinery.lib.scripts.js.model import (
+    JsExpressionStatement,
+    JsFunctionDeclaration,
+    JsIdentifier,
+    JsNumericLiteral,
+    JsReturnStatement,
+    JsScript,
+)
+from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.parser import JsParser
+from refinery.lib.scripts.pipeline import DeobfuscationPipeline, TransformerGroup
+from refinery.lib.scripts.unitpass import Reach
 
 _PROGRAMS = [
     '''
@@ -322,6 +337,154 @@ class TestAUnitReadsOutsideItselfOnlyThroughAReadPath(TestBase):
         '''
         with guarding():
             build_semantic_model(_parse(source))
+
+
+_NESTED_FUNCTIONS = 'function outer() { function inner(a) { return a; } return inner(0); } console.log(outer());'
+
+
+def _looked_at_under_every_check(source: str, *transformers: type[Transformer]) -> JsScript:
+    ast = _parse(source)
+    pipeline = DeobfuscationPipeline([TransformerGroup('looks', *transformers)])
+    with checks():
+        _Run.over(ast, DeobfuscationOptions(trust_eval=True), pipeline=pipeline).deobfuscated(None)
+    return ast
+
+
+def _models(transformer: Transformer, node: Node) -> ModelCache:
+    root = scripts.tree_root(node)
+    assert isinstance(root, JsScript)
+    return model_cache(transformer, root)
+
+
+class _ReadingTheCodeAround(UnitTransformer):
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        cursor: Node | None = node
+        while cursor is not None:
+            getattr(cursor, 'body', None)
+            cursor = cursor.parent
+        return None
+
+
+class _ReadingTheCodeAroundAndSayingSo(_ReadingTheCodeAround):
+    reach = Reach.AROUND
+
+
+class _ReadingANestedFunction(UnitTransformer):
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        for statement in node.body.body if node.body is not None else ():
+            if isinstance(statement, JsFunctionDeclaration) and statement.body is not None:
+                statement.body.body
+        return self.generic_visit(node)
+
+
+class _ReadingANestedFunctionAndSayingSo(_ReadingANestedFunction):
+    reach = Reach.NESTED
+
+
+class _AskingForTheEffectModel(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        _models(self, node).effects
+        return self.generic_visit(node)
+
+
+class _EditingInInnerThenAskingForTheEffectModel(_AskingForTheEffectModel):
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if isinstance(node.argument, JsIdentifier) and node.argument.name == 'a':
+            return JsReturnStatement(argument=JsNumericLiteral(value=1))
+        return None
+
+
+class _AskingWhereItsCodeStandsAndReadingItsName(UnitTransformer):
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        assert node.id is not None and node.body is not None
+        node.id.name
+        for statement in node.body.body:
+            scripts.is_attached(statement)
+            scripts.owning_list(statement)
+        return self.generic_visit(node)
+
+
+class _RemovingTheReturnOfInnerInABatch(UnitTransformer):
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if node.id is not None and node.id.name == 'inner' and node.body is not None and node.body.body:
+            lists = scripts.ListRemoval()
+            lists.remove(node.body.body[0])
+            if lists.apply():
+                self.mark_changed()
+        return None
+
+
+class _ReplacingInner(UnitTransformer):
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        body = node.body
+        if node.id is not None and node.id.name == 'inner' and body is not None and len(body.body) == 1:
+            return _parse('function inner(a) { a; return 0; }').body[0]
+        return self.generic_visit(node)
+
+
+class _RemovingInner(UnitTransformer):
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if node.id is not None and node.id.name == 'inner':
+            if scripts._remove_from_parent(node):
+                self.mark_changed()
+            return None
+        return self.generic_visit(node)
+
+
+class _BuildingABlockAndReadingItBack(UnitTransformer):
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        body = node.body
+        if node.id is None or node.id.name != 'inner' or body is None or len(body.body) != 1:
+            return None
+        statement = JsExpressionStatement(expression=JsIdentifier(name='built'))
+        scripts.set_body(body, [statement, *body.body])
+        self.mark_changed()
+        expression = body.body[0].expression if isinstance(body.body[0], JsExpressionStatement) else None
+        assert isinstance(expression, JsIdentifier) and expression.name == 'built'
+        return None
+
+
+class TestALookReadsOutsideItsUnitOnlyAsItsPassDeclares(TestBase):
+
+    def test_a_look_reading_the_code_around_its_unit_is_refused_at_the_read_unless_its_pass_declares_it(self):
+        with self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(_NESTED_FUNCTIONS, _ReadingTheCodeAround)
+        _looked_at_under_every_check(_NESTED_FUNCTIONS, _ReadingTheCodeAroundAndSayingSo)
+
+    def test_a_look_reading_below_the_root_of_a_nested_unit_is_refused_at_the_read_unless_its_pass_declares_it(self):
+        with self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(_NESTED_FUNCTIONS, _ReadingANestedFunction)
+        _looked_at_under_every_check(_NESTED_FUNCTIONS, _ReadingANestedFunctionAndSayingSo)
+
+    def test_a_look_asking_for_an_analysis_no_one_asked_for_at_this_version_is_not_refused(self):
+        for pass_type in (_AskingForTheEffectModel, _EditingInInnerThenAskingForTheEffectModel):
+            with self.subTest(pass_type.__name__):
+                _looked_at_under_every_check(_NESTED_FUNCTIONS, pass_type)
+
+    def test_a_look_asking_where_its_code_stands_or_reading_the_name_of_its_function_is_not_refused(self):
+        _looked_at_under_every_check(_NESTED_FUNCTIONS, _AskingWhereItsCodeStandsAndReadingItsName)
+
+    def test_a_look_removing_a_statement_of_its_unit_in_a_batch_is_not_refused(self):
+        body = _function(_looked_at_under_every_check(_NESTED_FUNCTIONS, _RemovingTheReturnOfInnerInABatch), 'inner').body
+        self.assertEqual(body.body if body is not None else None, [])
+
+    def test_a_look_replacing_or_removing_the_root_of_its_unit_is_not_refused(self):
+        for pass_type in (_ReplacingInner, _RemovingInner):
+            with self.subTest(pass_type.__name__):
+                _looked_at_under_every_check(_NESTED_FUNCTIONS, pass_type)
+
+    def test_a_look_building_a_statement_putting_it_in_its_unit_and_reading_it_back_is_not_refused(self):
+        _looked_at_under_every_check(_NESTED_FUNCTIONS, _BuildingABlockAndReadingItBack)
 
 
 class TestAnAnswerTakenByManyLastSteps(TestBase):

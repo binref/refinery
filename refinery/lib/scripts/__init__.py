@@ -4,6 +4,7 @@ across language-specific parsers.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
 import enum
@@ -789,7 +790,22 @@ class EditJournal:
         """
         if _journal is self:
             raise RuntimeError('an open edit journal cannot be undone')
-        entries, self._entries = self._entries, []
+        self.undo_to(0)
+
+    def mark(self) -> int:
+        """
+        Where the record stands now, which `undo_to` gives the tree back to.
+        """
+        return len(self._entries)
+
+    def undo_to(self, mark: int) -> None:
+        """
+        Put back everything the edits made since the record stood at *mark* (`mark`) overwrote, the
+        latest first, as `undo` does, and while the journal is open as well: the record stands at
+        *mark* again afterwards, and the edits before it are still recorded.
+        """
+        entries = self._entries[mark:]
+        del self._entries[mark:]
         written: dict[int, Node] = {}
         for restore_entry, *arguments in reversed(entries):
             if (site := restore_entry(*arguments)) is not None:
@@ -821,6 +837,29 @@ class EditJournal:
 
 
 _journal: EditJournal | None = None
+
+
+@contextlib.contextmanager
+def undoing() -> Generator[None, None, None]:
+    """
+    Undo every edit the block makes when the block ends, also where it raises: back to where the
+    record of the journal that is open stood when the block began (`EditJournal.undo_to`), or
+    through a journal of the block's own where none is open. The block is a trial whose edits are
+    not kept.
+    """
+    if (journal := _journal) is not None:
+        mark = journal.mark()
+        try:
+            yield
+        finally:
+            journal.undo_to(mark)
+        return
+    own = EditJournal()
+    try:
+        with own:
+            yield
+    finally:
+        own.undo()
 
 
 def _restore_field(parent: Node, attr: str, value: object) -> Node:
@@ -1438,6 +1477,40 @@ class ListRemoval:
             self._root = None
             self._lists.clear()
             self._edits.clear()
+
+
+EDITS_AND_PLACEMENTS: tuple[Callable, ...] = (
+    _replace_in_parent,
+    _remove_from_parent,
+    reattach,
+    set_child,
+    set_child_list,
+    set_body,
+    set_value,
+    set_stash,
+    is_attached,
+    attached_since,
+    tree_root,
+    owning_list,
+    owning_field,
+)
+"""
+The functions through which a tree is edited, and those that tell where a node stands in its tree:
+whether its tree still holds it, which list or field of its parent holds it, and the root of its
+tree. What they read of a tree to do so is no read of the program, which a check of what a
+computation reads, such as the test suite's, does not count. The kinds of `EDITING_KINDS` edit and
+answer the same in batches.
+"""
+
+EDITING_KINDS: tuple[type, ...] = (
+    BodyEdit,
+    ListIndex,
+    ListRemoval,
+)
+"""
+The kinds whose methods edit a tree, or tell where a node stands in it, in batches: what they read
+of a tree to do so is no read of the program either (`EDITS_AND_PLACEMENTS`).
+"""
 
 
 _N = TypeVar('_N', bound='Node')

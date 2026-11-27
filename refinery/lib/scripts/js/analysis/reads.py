@@ -423,6 +423,16 @@ def noting_the_run(notes: ReadNotes) -> contextlib.AbstractContextManager[ReadNo
     return _frame(notes, _EVERY_KIND, _THE_RUN)
 
 
+def noting_outside_the_looks(notes: ReadNotes) -> contextlib.AbstractContextManager[ReadNotes]:
+    """
+    Note in *notes* what every read path called in the block reads outside every look, for one run
+    of a pass that looks at one unit at a time (`refinery.lib.scripts.unitpass`), each look of which
+    is computed with notes of its own (`computing`): what such a run reads outside its looks, every
+    one of its looks read. Neither the run nor a look is asked again at every version.
+    """
+    return _frame(notes, frozenset(), _EVERY_KIND)
+
+
 @contextlib.contextmanager
 def computing(
     model: object,

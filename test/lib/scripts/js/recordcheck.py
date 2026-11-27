@@ -33,7 +33,7 @@ from refinery.lib.scripts.js.analysis.model import (
     stored_value,
 )
 from refinery.lib.scripts.js.analysis.pieces import copied
-from refinery.lib.scripts.js.analysis.reads import apart
+from refinery.lib.scripts.js.analysis import reads
 from refinery.lib.scripts.js.analysis.records import RecordChange, RecordGroup, RecordState
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.keys import KeyAssumptions, key_text
@@ -260,7 +260,7 @@ def install() -> typing.Callable[[], None]:
     def checked(self: ModelCache):
         records = serve(self)
         if checking[0]:
-            with apart():
+            with reads.apart():
                 _check(records._state)
         return records
 

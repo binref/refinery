@@ -238,6 +238,14 @@ class ModelCacheBase:
     def _holds(self) -> bool:
         return self._pins > 0 and self.holding
 
+    @property
+    def pinning(self) -> bool:
+        """
+        Whether a block holds the models of this cache now (`pinned`), whether or not its pin
+        holds anything (`holding`).
+        """
+        return self._pins > 0
+
     def _discard(self, *changed: Input) -> None:
         if not changed or not self._KEPT:
             return

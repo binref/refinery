@@ -6,17 +6,29 @@ the script.
 """
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import ClassVar, NamedTuple
 
 from refinery.lib.scripts import unitpass
+from refinery.lib.scripts.js.analysis.model import SemanticModel
 from refinery.lib.scripts.js.analysis.reach import REFERENCED_KINDS
 from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.model import JsScript
 
 __all__ = [
+    'Look',
     'UnitTransformer',
 ]
+
+
+class Look(NamedTuple):
+    """
+    What a look of a unit pass is computed as (`refinery.lib.scripts.js.analysis.reads.computing`):
+    a look under the semantic model *model* that reads beyond the code of its unit what the pass
+    declares (*reach*, `refinery.lib.scripts.unitpass.UnitTransformer.reach`).
+    """
+    model: SemanticModel
+    reach: unitpass.Reach
 
 
 class UnitTransformer(unitpass.UnitTransformer):

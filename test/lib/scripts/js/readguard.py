@@ -36,6 +36,17 @@ only inside a read path that names the name (`refinery.lib.scripts.js.analysis.r
 `WRITTEN`), and never reads whether the scan follows every write: only the questions of a pass ask
 that.
 
+A look of a pass that looks at one unit at a time
+(`refinery.lib.scripts.js.deobfuscation.unitpass.Look`) is checked as such a unit, whose code is the
+code the pass reads as its own: the root of its unit and every node below it down to the roots of
+the units nested in it, those roots included; every node below its root where the pass reads the
+units nested in its unit, and the own code of every unit above it where the pass reads the units
+around it. A node built while a unit is computed is its own. A read made through a function that
+edits a tree or tells where a node stands (`refinery.lib.scripts.EDITS_AND_PLACEMENTS`,
+`refinery.lib.scripts.EDITING_KINDS`) is no read, and what is computed apart from the computation
+in progress (`refinery.lib.scripts.js.analysis.reads.apart`), as a model is built and updated, is
+checked as its own computations only.
+
 Every such unit is computed with the answers the semantic model and the effect model keep emptied,
 so that none of them hides a read from these checks. An answer a model keeps without notes beside
 it notes nothing where it is taken again, so what finding it noted has to be noted by the
@@ -58,6 +69,7 @@ import weakref
 from dataclasses import dataclass, field, fields
 from typing import Generator, Iterable
 
+from refinery.lib import scripts
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.units import covering_unit
 from refinery.lib.scripts.js.analysis import reads
@@ -76,6 +88,8 @@ from refinery.lib.scripts.js.analysis.model import (
 from refinery.lib.scripts.js.analysis.pieces import _PART_OF_FIELD, Piece, Region
 from refinery.lib.scripts.js.analysis.reads import PARTS_READ, ReadKind, ReadNotes, ReadPath, read_paths
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
+from refinery.lib.scripts.js.deobfuscation.unitpass import Look
+from refinery.lib.scripts.unitpass import Reach
 
 
 class UnitReadRefused(AssertionError):
@@ -155,7 +169,7 @@ class _Question:
     noted_before: frozenset[ReadKind]
 
 
-_parts: list[_Part] = []
+_parts: list[_Part | None] = []
 _named: list[_Question] = []
 _asked: list[tuple[ReadPath, object]] = []
 
@@ -164,15 +178,34 @@ _READ_AS: dict[typing.Callable, dict[str, Published]] = {
 }
 
 
+class _EveryNode(set):
+    """
+    The nodes a computation made apart from the one in progress may read, which are all of them.
+    """
+
+    def __contains__(self, item: object) -> bool:
+        return True
+
+
+def _apart() -> bool:
+    return bool(_parts) and _parts[-1] is None
+
+
 def _checked() -> bool:
-    return bool(_parts) and bool(reads._frames) and not _unchecked[0]
+    return bool(_parts) and _parts[-1] is not None and bool(reads._frames) and not _unchecked[0]
+
+
+def _part() -> _Part:
+    part = _parts[-1]
+    assert part is not None
+    return part
 
 
 def _missing(answer: str, key: object) -> None:
     if not _checked():
         return
     frame = reads._frames[-1]
-    missed = _parts[-1].missed
+    missed = _part().missed
     token = (id(frame), answer, key)
     if token not in missed:
         missed[token] = _Fill(answer, frame, frame.flattened(), _asked[-1] if _asked else None)
@@ -181,7 +214,7 @@ def _missing(answer: str, key: object) -> None:
 def _stored(answer: str, key: object) -> None:
     if not _checked():
         return
-    part = _parts[-1]
+    part = _part()
     fill = part.missed.get((id(reads._frames[-1]), answer, key))
     if fill is not None:
         part.stored.append((fill, fill.frame.flattened()))
@@ -269,7 +302,7 @@ def _current() -> _Read | None:
     notes = reads._frames[-1]
     if _named and _named[-1].notes is notes:
         return None
-    return _parts[-1].read_in(notes)
+    return _part().read_in(notes)
 
 
 def _read_in_question(question: _Question, binding: Binding, name: str) -> None:
@@ -287,9 +320,9 @@ def _read_in_question(question: _Question, binding: Binding, name: str) -> None:
 
 
 def _effect_part() -> _Part | None:
-    if not _checked() or _parts[-1].judgments is None:
+    if not _checked() or (part := _part()).judgments is None:
         return None
-    return _parts[-1]
+    return part
 
 
 def _note_fact(part: _Part, fact: EffectFact) -> None:
@@ -339,7 +372,7 @@ def _enter() -> None:
 
     def binding_get(self, name: str):
         if name in LISTS:
-            if not _inside[0]:
+            if not _inside[0] and not _apart():
                 refuse(F'the {name} of a binding')
             elif (read := _current()) is not None:
                 read.fields.add((self, name))
@@ -350,14 +383,14 @@ def _enter() -> None:
         return binding_read(self, name)
 
     def scope_get(self, name: str):
-        if name == 'bindings' and _parts and reads._frames and not _inside[0] and not _looking_up[0]:
+        if name == 'bindings' and _parts and not _apart() and reads._frames and not _inside[0] and not _looking_up[0]:
             refuse('the names of a scope outside a lookup')
         return scope_read(self, name)
 
     def fact_reader(read: typing.Callable[..., object]):
         def get(self, name: str):
             if (fact := _FACTS.get(name)) is not None and _checked():
-                _parts[-1].read_in(reads._frames[-1]).facts.add(fact)
+                _part().read_in(reads._frames[-1]).facts.add(fact)
             return read(self, name)
         return get
 
@@ -385,6 +418,19 @@ def _enter() -> None:
                 refuse(F'the {name} of the write scan outside a read path naming the name')
         return scan_read(self, name)
 
+    post_init = Node.__post_init__
+
+    def post_init_of_a_node_built(self):
+        _units[-1].add(id(self))
+        _inside[0] += 1
+        _unchecked[0] += 1
+        try:
+            post_init(self)
+        finally:
+            _unchecked[0] -= 1
+            _inside[0] -= 1
+
+    setattr(Node, '__post_init__', post_init_of_a_node_built)
     setattr(Node, '__getattribute__', node_get)
     setattr(Binding, '__getattribute__', binding_get)
     setattr(Scope, '__getattribute__', scope_get)
@@ -396,6 +442,7 @@ def _enter() -> None:
     setattr(IntrinsicWrites, '__getattribute__', scan_get)
 
     def leave() -> None:
+        setattr(Node, '__post_init__', post_init)
         for kind, getter in saved:
             if getter is None:
                 delattr(kind, '__getattribute__')
@@ -556,6 +603,45 @@ def _uncovered(part: _Part, read: _Read) -> list[str]:
     return found
 
 
+def _own_code(unit: Node) -> set[int]:
+    """
+    The nodes of the own code of *unit* for a pass: its root and every node below it down to the
+    roots of the units nested in it, those roots included.
+    """
+    own = {id(unit)}
+    pending = list(unit.children())
+    while pending:
+        node = pending.pop()
+        own.add(id(node))
+        if not MODEL_UNITS.is_unit(node):
+            pending.extend(node.children())
+    return own
+
+
+def _own_nodes_of_a_look(look: Look, unit: Node) -> set[int]:
+    """
+    The nodes the look *look* at *unit* reads as its own: the own code of the unit, every node below
+    it where the pass reads the units nested in it, and the own code of every unit above it where
+    the pass reads the units around it.
+    """
+    _unchecked[0] += 1
+    try:
+        if Reach.NESTED in look.reach:
+            own = {id(node) for node in unit.walk()}
+        else:
+            own = _own_code(unit)
+        if Reach.AROUND in look.reach:
+            cursor = unit
+            while (holder := cursor.parent) is not None:
+                while holder.parent is not None and not MODEL_UNITS.is_unit(holder):
+                    holder = holder.parent
+                own |= _own_code(holder)
+                cursor = holder
+        return own
+    finally:
+        _unchecked[0] -= 1
+
+
 @contextlib.contextmanager
 def _guarded_part(
     analysis: object,
@@ -565,16 +651,23 @@ def _guarded_part(
 ) -> Generator[None, None, None]:
     judgments: EffectJudgments | None = None
     model = analysis
+    look: Look | None = None
     if isinstance(analysis, EffectJudgments):
         judgments = analysis
+        model = analysis.model
+    elif isinstance(analysis, Look):
+        look = analysis
         model = analysis.model
     if not checking[0] or not isinstance(model, SemanticModel):
         yield
         return
-    own = set() if unit is None else _unit_of(model, unit)
+    if look is not None and unit is not None:
+        own = _own_nodes_of_a_look(look, unit)
+    else:
+        own = set() if unit is None else _unit_of(model, unit)
     part = _Part(model, unit, notes, own, left_out, judgments)
     answers = model._answers
-    model._answers = _WatchedAnswers()
+    watched = model._answers = _WatchedAnswers()
     effect_answers = None
     if judgments is not None:
         effect_answers = judgments._answers
@@ -585,7 +678,8 @@ def _guarded_part(
             yield
     finally:
         _parts.pop()
-        model._answers = answers
+        if model._answers is watched:
+            model._answers = answers
         if judgments is not None and effect_answers is not None:
             judgments._answers = effect_answers
     problems = [problem for read in part.seen.values() for problem in _uncovered(part, read)]
@@ -625,7 +719,7 @@ def _exempting(path: ReadPath) -> typing.Callable:
             notes = reads._frames[-1]
             noted_before: frozenset[ReadKind] = frozenset()
             if item is not None:
-                _parts[-1].read_in(notes).expected.add((item, path.kind))
+                _part().read_in(notes).expected.add((item, path.kind))
             if isinstance(item, Binding):
                 noted_before = notes.bindings.get(item, frozenset())
             _named.append(_Question(path, item, notes, noted_before))
@@ -690,6 +784,77 @@ def _exempt_read_paths() -> typing.Callable[[], None]:
     return restore
 
 
+def _no_read(function: typing.Callable) -> typing.Callable:
+    @functools.wraps(function)
+    def edit_or_placement(*args, **kwargs):
+        _inside[0] += 1
+        _unchecked[0] += 1
+        try:
+            return function(*args, **kwargs)
+        finally:
+            _unchecked[0] -= 1
+            _inside[0] -= 1
+    return edit_or_placement
+
+
+def _apart_from_the_computation_in_progress(apart: typing.Callable[[], contextlib.AbstractContextManager]) -> typing.Callable:
+    @functools.wraps(apart)
+    @contextlib.contextmanager
+    def computed_apart() -> Generator[None, None, None]:
+        with apart():
+            if not _units:
+                yield
+                return
+            counters = _inside[0], _unchecked[0], _looking_up[0]
+            named, asked = _named[:], _asked[:]
+            _inside[0] = _unchecked[0] = _looking_up[0] = 0
+            _named.clear()
+            _asked.clear()
+            _units.append(_EveryNode())
+            _parts.append(None)
+            try:
+                yield
+            finally:
+                _parts.pop()
+                _units.pop()
+                _named[:] = named
+                _asked[:] = asked
+                _inside[0], _unchecked[0], _looking_up[0] = counters
+    return computed_apart
+
+
+def _exempt_edits_and_builds() -> typing.Callable[[], None]:
+    """
+    Replace, where modules and classes hold them, every function through which a tree is edited or a
+    node asked where it stands (`refinery.lib.scripts.EDITS_AND_PLACEMENTS`) and every method of a
+    kind that does so in batches (`refinery.lib.scripts.EDITING_KINDS`) by one whose reads are no
+    reads of the computation in progress, and the block that computes apart from it
+    (`refinery.lib.scripts.js.analysis.reads.apart`), in which a model is built or updated, by one
+    that checks no read made in it as a read of that computation. Return what puts the originals
+    back.
+    """
+    replaced: list[tuple[object, str, object]] = []
+    for function in scripts.EDITS_AND_PLACEMENTS:
+        wrapper = _no_read(function)
+        for holder, name, held in list(_owners(function)):
+            setattr(holder, name, wrapper)
+            replaced.append((holder, name, held))
+    for kind in scripts.EDITING_KINDS:
+        for name, held in list(vars(kind).items()):
+            if inspect.isfunction(held):
+                setattr(kind, name, _no_read(held))
+                replaced.append((kind, name, held))
+    wrapper = _apart_from_the_computation_in_progress(reads.apart)
+    for holder, name, held in list(_owners(reads.apart)):
+        setattr(holder, name, wrapper)
+        replaced.append((holder, name, held))
+
+    def restore() -> None:
+        for holder, name, held in reversed(replaced):
+            setattr(holder, name, held)
+    return restore
+
+
 _INSTALLED = [False]
 
 
@@ -702,6 +867,7 @@ def install() -> typing.Callable[[], None]:
         return lambda: None
     _INSTALLED[0] = True
     restore_read_paths = _exempt_read_paths()
+    restore_edits_and_builds = _exempt_edits_and_builds()
     stop_watching = reads.watching(_guarded_part)
     hand_over_at = SemanticModel._hand_over_at
 
@@ -751,6 +917,7 @@ def install() -> typing.Callable[[], None]:
 
     def restore() -> None:
         _INSTALLED[0] = False
+        restore_edits_and_builds()
         restore_read_paths()
         stop_watching()
         SemanticModel._hand_over_at = hand_over_at

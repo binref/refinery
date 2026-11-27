@@ -604,6 +604,19 @@ class WriteSpeculation:
     def discharged(self) -> bool:
         return self.state is SpeculationState.DISCHARGED
 
+    def saved(self) -> tuple[SpeculationState, WrittenRecord | None]:
+        """
+        What the speculation holds now, its state and the record of the last build it observed,
+        which `restore` puts back.
+        """
+        return self.state, self._record
+
+    def restore(self, saved: tuple[SpeculationState, WrittenRecord | None]) -> None:
+        """
+        Hold again what *saved*, an answer of `saved`, holds.
+        """
+        self.state, self._record = saved
+
     def observe(self, writes: IntrinsicWrites) -> IntrinsicWrites:
         """
         The build *writes* of the scan as the run reads it: presented as following every write

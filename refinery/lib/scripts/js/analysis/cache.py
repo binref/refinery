@@ -13,7 +13,7 @@ from __future__ import annotations
 from contextlib import AbstractContextManager, contextmanager
 from typing import Callable, Generator, Hashable, TypeVar
 
-from refinery.lib.scripts import Node, Transformer
+from refinery.lib.scripts import Node, Transformer, tree_version, undoing
 from refinery.lib.scripts.analysis.cycles import CycleModel
 from refinery.lib.scripts.js.analysis.assembly import (
     ModelAssembler,
@@ -43,7 +43,7 @@ from refinery.lib.scripts.js.analysis.judgments import RunRecords
 from refinery.lib.scripts.js.analysis.liveness import LivenessModel, build_liveness
 from refinery.lib.scripts.js.analysis.model import ModelOptions, SemanticModel
 from refinery.lib.scripts.js.analysis.reaching import ReachingModel, build_reaching
-from refinery.lib.scripts.js.analysis.reads import ReadNotes, apart, share
+from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadNotes, apart, share
 from refinery.lib.scripts.js.analysis.records import (
     BindingRecords,
     RecordState,
@@ -286,20 +286,68 @@ class ModelCache(ModelCacheBase):
         (`refinery.lib.scripts.js.analysis.reads.share`), so that what a pass asks about the run
         while it makes or fills a kept value is asked by every pass that takes the value.
         """
+        self._forget_beside_past_the_settled_tree()
+        value, notes = super().beside(slot, key, lambda: (make(), ReadNotes()))
+        share(notes)
+        return value
+
+    def answers_beside(self, slot: str, key: Hashable) -> NotedAnswers:
+        """
+        The answers a pass keeps beside the model in *slot* under *key*, each with the notes of what
+        computing it read (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`): a computation
+        that takes one answer takes its notes and nothing of what the computations taking another
+        answer read. They are dropped as the values of `ModelCache.beside` are.
+        """
+        self._forget_beside_past_the_settled_tree()
+        return super().beside(slot, (NotedAnswers, key), NotedAnswers)
+
+    def _forget_beside_past_the_settled_tree(self) -> None:
         settlement = self.records.settlement
         settled = None if settlement is None else settlement.version
         if settled != self._beside_settled:
             self._beside = {}
             self._beside_settled = settled
-        value, notes = super().beside(slot, key, lambda: (make(), ReadNotes()))
-        share(notes)
-        return value
 
     def forget_beside(self) -> None:
         """
-        Drop every value a pass keeps beside a model (`ModelCache.beside`).
+        Drop every value a pass keeps beside a model (`ModelCache.beside`,
+        `ModelCache.answers_beside`).
         """
         self._beside = {}
+
+    @contextmanager
+    def trial(self) -> Generator[None, None, None]:
+        """
+        Make the block a run whose result is not kept: every edit the block makes is undone when it
+        ends (`refinery.lib.scripts.undoing`), and what the run was told and assumes is put back as
+        it was, the tree it settled and the tree it waits on, whether it refused a fold because the
+        scan does not follow every write, and the state of the write speculation. The undo moves the
+        version of the tree, and the tree the run settled or waits on before the block, which stands
+        again, is settled or waited on at the version it stands at afterwards. The values passes keep
+        beside a model are dropped before and after the block, which finds none and leaves none.
+        """
+        settlement = self.records.settlement
+        refusals = self.records.refusals
+        speculation = self._speculation
+        start = tree_version(self.root)
+        settled = None if settlement is None else (settlement.version, settlement.waiting)
+        refused = None if refusals is None else refusals.refused
+        speculated = None if speculation is None else speculation.saved()
+        self.forget_beside()
+        try:
+            with undoing():
+                yield
+        finally:
+            self.forget_beside()
+            now = tree_version(self.root)
+            if settlement is not None and settled is not None:
+                version, waiting = settled
+                settlement.version = now if version == start else version
+                settlement.waiting = now if waiting == start else waiting
+            if refusals is not None and refused is not None:
+                refusals.refused = refused
+            if speculation is not None and speculated is not None:
+                speculation.restore(speculated)
 
     def _building(self) -> AbstractContextManager[ReadNotes]:
         return apart()
@@ -348,6 +396,16 @@ class ModelCache(ModelCacheBase):
         if speculation is not None and speculation.assuming:
             self._held_intrinsic_writes()
         return model
+
+    @property
+    def model_without_the_scan(self) -> SemanticModel:
+        """
+        The semantic model `model` serves, without the build of the write scan `model` makes beside
+        it while the run assumes (`speculating`), which may refute the assumption: what a reader of
+        the units of the program and of the reports of the model asks for, which asks the model
+        nothing that reads the scan.
+        """
+        return self._semantic_model()
 
     def _semantic_model(self) -> SemanticModel:
         return self._lazy('_model', lambda: ModelAssembler(self.root, self.model_options).build())
