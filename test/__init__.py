@@ -260,6 +260,14 @@ class TestBase(unittest.TestCase):
         self.assertGreater(middle, small)
         self.assertLess(large - middle, 2.5 * (middle - small))
 
+    def assertWorkDoesNotGrow(self, work: Callable[[int], int], size: int):
+        """
+        Fails unless the work done at sizes `n`, `2n` and `4n`, with `n` the given size, is the
+        same.
+        """
+        small, middle, large = (work(factor * size) for factor in (1, 2, 4))
+        self.assertEqual((middle, large), (small, small))
+
     def assertCollectorFreesLessThan(self, limit: int, operation: Callable[[], object]):
         """
         Runs the operation once, then again with the cycle collector off, and fails if the

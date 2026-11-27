@@ -30,6 +30,7 @@ from refinery.lib.scripts.js.analysis.changes import (
     EffectFact,
     ModelChange,
     ProgramFact,
+    RunFact,
     ScanChange,
 )
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
@@ -658,7 +659,7 @@ def part_of(judgments: EffectJudgments, piece: Piece, runs: UnitRuns) -> EffectP
     return EffectPart(contributions, _shared(notes), assumed, kind)
 
 
-_FACTS_ONLY: dict[AbstractSet[ProgramFact | EffectFact], ReadNotes] = {}
+_FACTS_ONLY: dict[AbstractSet[ProgramFact | EffectFact | RunFact], ReadNotes] = {}
 """
 One note for each set of facts that is all a part read, which most parts are.
 """

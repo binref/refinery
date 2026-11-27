@@ -13,7 +13,7 @@ from test.lib.scripts.js.differential import (
     prints,
 )
 from test.lib.scripts.js.node.oracle import behavior, requires_node
-from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_within
+from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_within, folded
 
 from refinery.lib.scripts.js.deobfuscation.cff import JsStateMachineUnflattening
 from refinery.lib.scripts.js.deobfuscation.evaluator import JsFunctionEvaluator
@@ -983,6 +983,48 @@ DECIDED_BY_THE_FILE = {
 }
 
 
+A_MACHINE_WHOSE_HELPER_CONVERTS_A_FUNCTION_HANDED_ON = inspect.cleandoc(
+    """
+    function g() { return 1; }
+    var keep = [g];
+    function sum(array) {
+      for (var total = 0, i = 0, f = g; i < array["length"]; i++) {
+        total += array[i];
+        f = '' + f;
+      }
+      return total;
+    }
+    var seq = [4, 5, 6, 7];
+    function slice(min, max) {
+      return seq["slice"](min, max);
+    }
+    function grade(n) {
+      function M(states, scope = { A: {} }, runtime) {
+        while (sum(states) !== 0) {
+          L: switch (sum(states)) {
+            case 15:
+              scope["A"]["label"] = n > 10 ? 'big' : 'small';
+              states[0] += states[1] - 4;
+              break L;
+            case 16:
+              return ret = true, scope.A.label + '!';
+            case 17:
+              return ret = true, 'wrong';
+          }
+        }
+      }
+      var ret;
+      var res = M([...slice(0, 3)]);
+      if (ret) {
+        return res;
+      }
+    }
+    console.log(grade(3), grade(30));
+    console.log(keep.length);
+    """
+)
+
+
 class TestArrayMachines(TestJsDeobfuscator):
 
     reads_the_normal_form = True
@@ -1122,6 +1164,19 @@ class TestArrayMachines(TestJsDeobfuscator):
         result = deobfuscate_within(source, 60)
         self.assertIsNotNone(result)
         self.assertNotIn('switch (sum(states))', result or '')
+
+    def test_a_machine_whose_helper_converts_a_function_that_is_handed_on_is_recovered(self):
+        self.assertEqual(
+            folded(A_MACHINE_WHOSE_HELPER_CONVERTS_A_FUNCTION_HANDED_ON, strict=False),
+            inspect.cleandoc("""
+                function g() {
+                  return 1;
+                }
+                var keep = [g];
+                console.log('small!', 'big!');
+                console.log(keep.length);
+                """),
+        )
 
 
 @requires_node

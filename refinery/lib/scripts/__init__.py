@@ -129,6 +129,15 @@ def _compute_children(node: Node) -> tuple[Node, ...]:
     return tuple(result)
 
 
+def held_children(node: Node) -> tuple[Node, ...]:
+    """
+    The nodes *node* holds, in the order `Node.children` gives them, read off its fields at every
+    call: `Node.children` remembers them until the next edit, and so misses a list of children
+    changed in place, which is no edit.
+    """
+    return _compute_children(node)
+
+
 def child_fields(node_type: type[Node]) -> tuple[str, ...]:
     """
     The names of the fields of *node_type* that hold child nodes, alone or in a list, in the order

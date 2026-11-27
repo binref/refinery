@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Generator, Sequence
 
 from refinery.lib.scripts import Expression, Node, tree_root, tree_version
-from refinery.lib.scripts.js.analysis.changes import EffectFact
+from refinery.lib.scripts.js.analysis.changes import EffectFact, RunFact
 from refinery.lib.scripts.js.analysis.conversions import (
     CONVERSION_KEYS,
     RECEIVER_INSTALL_METHODS,
@@ -540,9 +540,53 @@ class RunRecords:
     write: *settlement*, the tree the run settled (`ConversionSettlement`), and *refusals*, whether
     a question was answered no because the write scan does not follow every write
     (`UnfollowedWriteRefusals`). A cache made outside a run holds neither.
+
+    They are the one place a question about the state of the run is asked and a decision told to
+    it: each asks or tells through a read path of the run (`ReadKind.RUN`), which notes its fact
+    (`refinery.lib.scripts.js.analysis.changes.RunFact`) in the computation in progress, so that
+    the record of a pass run holds what it asked and told the run
+    (`refinery.lib.scripts.js.deobfuscation.passrecords`).
     """
     settlement: ConversionSettlement | None = None
     refusals: UnfollowedWriteRefusals | None = None
+
+    @read_path(ReadKind.RUN, facts=(RunFact.FOLLOWED,))
+    def followed(self, writes: IntrinsicWrites) -> bool:
+        """
+        Whether the write scan *writes*, as the run reads it, follows every write on a built-in
+        object (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.followable`). A no is
+        told the run (`refuse`).
+        """
+        if writes.followable:
+            return True
+        self.refuse()
+        return False
+
+    @read_path(ReadKind.RUN, facts=(RunFact.REFUSED,))
+    def refuse(self) -> None:
+        """
+        Tell the run that a question was answered no because the scan does not follow every write.
+        """
+        if self.refusals is not None:
+            self.refusals.note()
+
+    @read_path(ReadKind.RUN, facts=(RunFact.SETTLED,))
+    def settled(self, version: int) -> bool:
+        """
+        Whether the tree at *version* is the one the run settled; a cache made outside a run holds
+        no settled tree.
+        """
+        return self.settlement is not None and self.settlement.settled(version)
+
+    @read_path(ReadKind.RUN, facts=(RunFact.SETTLED, RunFact.DEFERRED))
+    def defer(self, version: int) -> None:
+        """
+        Tell the run that a question asked on the tree at *version* was refused until a settled
+        tree. Telling it reads whether the tree is settled: the run settles the tree it waits on
+        and asks the question again there.
+        """
+        if self.settlement is not None:
+            self.settlement.defer(version)
 
 
 @dataclass(eq=False)
@@ -1792,10 +1836,7 @@ class EffectJudgments:
         every array while writing `Array` by no name. A no is noted on the run's record
         (`refinery.lib.scripts.js.analysis.intrinsics.UnfollowedWriteRefusals`).
         """
-        followed = self.intrinsic_writes.followable
-        if not followed and self._records.refusals is not None:
-            self._records.refusals.note()
-        return followed
+        return self._records.followed(self.intrinsic_writes)
 
     def builtin_function_text(self, function: BuiltinFunction) -> str | None:
         """
@@ -2008,13 +2049,10 @@ class EffectJudgments:
             return False
         if installs is not None and installs.may_reach(function):
             return False
-        settlement = self._records.settlement
-        if settlement is None:
-            return False
         version = tree_version(self.model.root)
-        if installs is not None and settlement.settled(version):
+        if installs is not None and self._records.settled(version):
             return True
-        settlement.defer(version)
+        self._records.defer(version)
         return False
 
     def _function_use(self, function: Node, spared: frozenset[Node]) -> FunctionUse:

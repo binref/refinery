@@ -6,11 +6,7 @@ from test import TestBase
 from test.lib.scripts import tree_state
 
 from refinery.lib.scripts import tree_version
-from refinery.lib.scripts.js.analysis.cache import ModelCache
-from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
-from refinery.lib.scripts.js.analysis.intrinsics import UnfollowedWriteRefusals
 from refinery.lib.scripts.js.deobfuscation import _Run
-from refinery.lib.scripts.js.deobfuscation.lzstrings import JsLZStringDecoder
 from refinery.lib.scripts.js.model import JsFunctionExpression, JsScript
 from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.parser import JsParser
@@ -38,14 +34,9 @@ class TestARefutedSpeculation(TestBase):
 
     def _settled(self, source: str) -> tuple[JsScript, _Run, int]:
         ast = JsParser(source).parse()
-        options = DeobfuscationOptions()
-        settlement = ConversionSettlement()
-        refusals = UnfollowedWriteRefusals()
-        models = ModelCache(ast, options, settlement, refusals)
-        JsLZStringDecoder.read_input(models)
-        run = _Run(ast, 5000, models, options, settlement)
+        run = _Run.over(ast, DeobfuscationOptions())
         steps = run.to_settlement(0, None)
-        self.assertTrue(refusals.refused)
+        self.assertTrue(run.refusals.refused)
         return ast, run, steps
 
     def test_leaves_every_node_of_the_tree_as_it_found_it(self):

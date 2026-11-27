@@ -55,7 +55,7 @@ from typing import Generator, Iterable
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.units import covering_unit
 from refinery.lib.scripts.js.analysis import reads
-from refinery.lib.scripts.js.analysis.changes import EffectFact, ProgramFact, Published
+from refinery.lib.scripts.js.analysis.changes import EffectFact, ProgramFact, Published, RunFact
 from refinery.lib.scripts.js.analysis.intrinsics import IntrinsicWrites
 from refinery.lib.scripts.js.analysis.judgments import EffectJudgments, _EffectAnswers
 from refinery.lib.scripts.js.analysis.model import (
@@ -110,7 +110,7 @@ class _Read:
     nodes: dict[int, Node] = field(default_factory=dict)
     names: dict[int, set[str]] = field(default_factory=dict)
     fields: set[tuple[Binding, str]] = field(default_factory=set)
-    facts: set[ProgramFact | EffectFact] = field(default_factory=set)
+    facts: set[ProgramFact | EffectFact | RunFact] = field(default_factory=set)
     expected: set[tuple[object, ReadKind]] = field(default_factory=set)
 
 
@@ -441,7 +441,7 @@ def _hidden(fill: _Fill, after: ReadNotes) -> list[str]:
     path, subject = fill.asked or (None, None)
     if path is not None and path.kind is ReadKind.VERSION:
         return []
-    facts: frozenset[ProgramFact | EffectFact] = frozenset() if path is None else path.facts
+    facts: frozenset[ProgramFact | EffectFact | RunFact] = frozenset() if path is None else path.facts
     bodies: set[Node] = set()
     standing: object = None
     if path is not None and path.kind is ReadKind.CALLEE and subject is not None:

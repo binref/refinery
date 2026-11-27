@@ -11,7 +11,7 @@ slots and their `build_*` wiring.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import Generator
+from typing import Callable, Generator, Hashable, TypeVar
 
 from refinery.lib.scripts import Node, Transformer
 from refinery.lib.scripts.analysis.cycles import CycleModel
@@ -43,6 +43,7 @@ from refinery.lib.scripts.js.analysis.judgments import RunRecords
 from refinery.lib.scripts.js.analysis.liveness import LivenessModel, build_liveness
 from refinery.lib.scripts.js.analysis.model import ModelOptions, SemanticModel
 from refinery.lib.scripts.js.analysis.reaching import ReachingModel, build_reaching
+from refinery.lib.scripts.js.analysis.reads import ReadNotes, share
 from refinery.lib.scripts.js.analysis.records import (
     BindingRecords,
     RecordState,
@@ -74,6 +75,8 @@ from refinery.lib.scripts.js.options import (
     host_environment,
 )
 from refinery.lib.scripts.modelcache import Input, KeptSlot, ModelCacheBase
+
+_T = TypeVar('_T')
 
 
 def _served_semantic_model(cache: ModelCache) -> SemanticModel:
@@ -144,6 +147,10 @@ class ModelCache(ModelCacheBase):
     (`refinery.lib.scripts.js.analysis.intrinsics.UnfollowedWriteRefusals`). A run that assumes
     that every write the scan does not follow writes nothing runs inside `speculating`, which hands
     every build of the scan to the record of that assumption.
+
+    What a pass keeps beside a model (`beside`) is dropped with the models, and also where the tree
+    the run settled changed since it was kept, and it carries the notes of what the passes taking
+    it read while they held it.
     """
 
     _SLOTS = (
@@ -254,8 +261,45 @@ class ModelCache(ModelCacheBase):
     ):
         self.records = RunRecords(settlement, refusals)
         self._speculation: WriteSpeculation | None = None
+        self._beside_settled: int | None = None
         super().__init__(root, options)
         self.file_kind = file_kind(self.options, self.root)
+
+    @property
+    def assuming(self) -> bool:
+        """
+        Whether the run assumes that every write the scan does not follow writes nothing: the
+        models are served under a `refinery.lib.scripts.js.analysis.intrinsics.WriteSpeculation`
+        that neither the scan discharged nor a build refuted. Reading it builds nothing.
+        """
+        speculation = self._speculation
+        return speculation is not None and speculation.assuming
+
+    def beside(self, slot: str, key: Hashable, make: Callable[[], _T]) -> _T:
+        """
+        The value a pass keeps beside the model in *slot* under *key*, made by *make* where none is
+        kept, as `refinery.lib.scripts.modelcache.ModelCacheBase.beside` keeps it. The values are
+        also dropped where the tree the run settled changed since they were kept
+        (`refinery.lib.scripts.js.analysis.conversions.ConversionSettlement`): a pass may answer
+        otherwise on a settled tree. A value is kept with notes that every computation taking it
+        takes, and that take the notes of every one of them
+        (`refinery.lib.scripts.js.analysis.reads.share`), so that what a pass asks about the run
+        while it makes or fills a kept value is asked by every pass that takes the value.
+        """
+        settlement = self.records.settlement
+        settled = None if settlement is None else settlement.version
+        if settled != self._beside_settled:
+            self._beside = {}
+            self._beside_settled = settled
+        value, notes = super().beside(slot, key, lambda: (make(), ReadNotes()))
+        share(notes)
+        return value
+
+    def forget_beside(self) -> None:
+        """
+        Drop every value a pass keeps beside a model (`beside`).
+        """
+        self._beside = {}
 
     @property
     def model_options(self) -> ModelOptions:

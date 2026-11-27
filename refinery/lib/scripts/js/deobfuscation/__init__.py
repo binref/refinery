@@ -12,6 +12,8 @@ meets that code again in the normal form.
 """
 from __future__ import annotations
 
+import functools
+
 from typing import NamedTuple
 
 from refinery.lib.scripts import EditJournal, tree_version
@@ -43,6 +45,7 @@ from refinery.lib.scripts.js.deobfuscation.namespaces import JsNamespaceFlatteni
 from refinery.lib.scripts.js.deobfuscation.objectfold import JsObjectFold
 from refinery.lib.scripts.js.deobfuscation.paramcopy import JsParameterCopyCoalescing
 from refinery.lib.scripts.js.deobfuscation.parameters import JsRestPatternParameters
+from refinery.lib.scripts.js.deobfuscation.passrecords import JsPassRecords
 from refinery.lib.scripts.js.deobfuscation.protospelling import JsPrototypeSpellingNormalization
 from refinery.lib.scripts.js.deobfuscation.reflection import JsReflectionInlining
 from refinery.lib.scripts.js.deobfuscation.restunpack import JsRestArrayUnpacking
@@ -175,6 +178,11 @@ def deobfuscate(
     (`refinery.lib.scripts.js.analysis.intrinsics.WriteSpeculation`); everywhere else the tree is
     restored. No tree is settled for that run before it reaches a fixpoint of its own, since it may
     decode keys the run before it could not.
+
+    Every pipeline run of the call reads and writes the records of the passes kept with the tree
+    (`refinery.lib.scripts.js.deobfuscation.passrecords.JsPassRecords`): a pass whose run on the
+    tree as it stands changed nothing, under the answers it read about the state of the run, is not
+    run again, in this call or a later one.
     """
     options = DeobfuscationOptions(
         execution=execution,
@@ -185,26 +193,52 @@ def deobfuscate(
         loaded_by_other_files=loaded_by_other_files,
         clock=clock,
     )
-    settlement = ConversionSettlement()
-    refusals = UnfollowedWriteRefusals()
-    models = ModelCache(ast, options, settlement, refusals)
-    JsLZStringDecoder.read_input(models)
-    run = _Run(ast, max_steps, models, options, settlement)
-    steps = run.to_settlement(0, observer)
-    if models.intrinsic_writes.followable or not refusals.refused:
-        return steps
-    return run.assuming_followed_writes(steps, observer)
+    return _Run.over(ast, options, max_steps).deobfuscated(observer)
 
 
 class _Run(NamedTuple):
     """
-    What every pipeline run of one `deobfuscate` call shares.
+    What every pipeline run of one `deobfuscate` call shares: the tree, the step budget, the
+    models, the options, the record of the trees the run settled and of the folds refused because
+    the scan does not follow every write, the pipeline it runs and the records of its passes.
     """
     ast: JsScript
     max_steps: int
     models: ModelCache
     options: DeobfuscationOptions
     settlement: ConversionSettlement
+    refusals: UnfollowedWriteRefusals
+    pipeline: DeobfuscationPipeline
+    records: JsPassRecords
+
+    @classmethod
+    def over(
+        cls,
+        ast: JsScript,
+        options: DeobfuscationOptions,
+        max_steps: int = 5000,
+        pipeline: DeobfuscationPipeline = _pipeline,
+    ) -> _Run:
+        """
+        The call over *ast* under *options* that runs *pipeline*, which reads the builds of the
+        lz-string library its input holds before the first pass it runs
+        (`refinery.lib.scripts.js.deobfuscation.lzstrings.JsLZStringDecoder.read_input`).
+        """
+        settlement = ConversionSettlement()
+        refusals = UnfollowedWriteRefusals()
+        models = ModelCache(ast, options, settlement, refusals)
+        records = JsPassRecords(models, functools.partial(JsLZStringDecoder.read_input, models))
+        return cls(ast, max_steps, models, options, settlement, refusals, pipeline, records)
+
+    def deobfuscated(self, observer: PipelineObserver | None) -> int:
+        """
+        Run the call as `deobfuscate` describes it, with *observer* called around every pass, and
+        return the steps it took.
+        """
+        steps = self.to_settlement(0, observer)
+        if self.models.intrinsic_writes.followable or not self.refusals.refused:
+            return steps
+        return self.assuming_followed_writes(steps, observer)
 
     def to_settlement(self, steps: int, observer: PipelineObserver | None) -> int:
         """
@@ -212,23 +246,25 @@ class _Run(NamedTuple):
         on, with *steps* carried over, and return the steps taken in all.
         """
         ast = self.ast
-        steps = _pipeline.run(
+        steps = self.pipeline.run(
             ast,
             max_steps=self.max_steps,
             initial_steps=steps,
             models=self.models,
             options=self.options,
             observer=observer,
+            records=self.records,
         )
         while self.settlement.waits_on(tree_version(ast)):
             self.settlement.settle(tree_version(ast))
-            settled_steps = _pipeline.run(
+            settled_steps = self.pipeline.run(
                 ast,
                 max_steps=self.max_steps,
                 initial_steps=steps,
                 models=self.models,
                 options=self.options,
                 observer=observer,
+                records=self.records,
             )
             if settled_steps == steps:
                 break

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import AbstractSet, Iterable
 
 from refinery.lib.scripts import Node
-from refinery.lib.scripts.js.analysis.changes import EffectFact, ModelChange, ProgramFact
+from refinery.lib.scripts.js.analysis.changes import EffectFact, ModelChange, ProgramFact, RunFact
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
 from refinery.lib.scripts.js.analysis.reads import PARTS_READ, ReadKind, ReadNotes
 from refinery.lib.scripts.js.analysis.records import RecordChange, RecordGroup
@@ -125,7 +125,7 @@ class NoteIndex:
     bodies: dict[Node, _Held] = field(default_factory=dict)
     units: dict[Node, _Held] = field(default_factory=dict)
     names: dict[str, _Held] = field(default_factory=dict)
-    facts: dict[ProgramFact | EffectFact, _Held] = field(default_factory=dict)
+    facts: dict[ProgramFact | EffectFact | RunFact, _Held] = field(default_factory=dict)
     whole: set[_Key] = field(default_factory=set)
 
     def take(self, holder: Owner | int, notes: ReadNotes | None) -> None:

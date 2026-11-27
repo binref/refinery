@@ -40,7 +40,7 @@ from typing import (
     TypeVar,
 )
 
-from refinery.lib.scripts.js.analysis.changes import EffectFact, ProgramFact, Published
+from refinery.lib.scripts.js.analysis.changes import EffectFact, ProgramFact, Published, RunFact
 
 if TYPE_CHECKING:
     from refinery.lib.scripts import Node
@@ -57,6 +57,7 @@ __all__ = [
     'read_path',
     'read_paths',
     'settle_every_standing',
+    'share',
     'watching',
 ]
 
@@ -128,6 +129,12 @@ class ReadKind(enum.Enum):
     Whether the write scan finds a global name written, and the keys it finds written on it
     (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites`), read of the name.
     """
+    RUN = 'run'
+    """
+    A fact of the state of the deobfuscation run, by its name
+    (`refinery.lib.scripts.js.analysis.changes.RunFact`): what a pass asks about the run, and what
+    it tells the run.
+    """
 
 
 _Item = TypeVar('_Item', bound=Hashable)
@@ -135,10 +142,10 @@ _Item = TypeVar('_Item', bound=Hashable)
 _NO_BINDINGS: Mapping[Binding, frozenset[ReadKind]] = MappingProxyType({})
 _NO_NODES: frozenset[Node] = frozenset()
 _NO_NAMES: frozenset[str] = frozenset()
-_NO_FACTS: frozenset[ProgramFact | EffectFact] = frozenset()
+_NO_FACTS: frozenset[ProgramFact | EffectFact | RunFact] = frozenset()
 _NO_TAKEN: Mapping[int, ReadNotes] = MappingProxyType({})
 _KINDS: dict[frozenset[ReadKind], frozenset[ReadKind]] = {}
-_FACT_SETS: dict[frozenset[ProgramFact | EffectFact], frozenset[ProgramFact | EffectFact]] = {}
+_FACT_SETS: dict[frozenset[ProgramFact | EffectFact | RunFact], frozenset[ProgramFact | EffectFact | RunFact]] = {}
 
 
 def _kinds(kinds: frozenset[ReadKind]) -> frozenset[ReadKind]:
@@ -178,7 +185,8 @@ class ReadNotes:
       the unit holding each covers;
     - *names*: the global names the write scan was asked about (`ReadKind.WRITTEN`);
     - *facts*: the facts of the program read, those of the semantic model and those of the effect
-      model (`refinery.lib.scripts.js.analysis.changes.EffectFact`);
+      model (`refinery.lib.scripts.js.analysis.changes.EffectFact`), and the facts of the state of
+      the run (`refinery.lib.scripts.js.analysis.changes.RunFact`);
     - *whole*: whether the whole program was read, which no note narrows;
     - *taken*: the notes of the answers kept for many that the computation took
       (`NotedAnswers`), by their identity, each held once however many computations take it, whose
@@ -194,7 +202,7 @@ class ReadNotes:
     units: AbstractSet[Node] = _NO_NODES
     standing: AbstractSet[Node] = _NO_NODES
     names: AbstractSet[str] = _NO_NAMES
-    facts: AbstractSet[ProgramFact | EffectFact] = _NO_FACTS
+    facts: AbstractSet[ProgramFact | EffectFact | RunFact] = _NO_FACTS
     whole: bool = False
     taken: Mapping[int, ReadNotes] = field(default_factory=lambda: _NO_TAKEN)
 
@@ -223,7 +231,7 @@ class ReadNotes:
         """
         self.units = _added(self.units, unit)
 
-    def read_facts(self, facts: frozenset[ProgramFact | EffectFact]) -> None:
+    def read_facts(self, facts: frozenset[ProgramFact | EffectFact | RunFact]) -> None:
         """
         Note that the facts of the program *facts* were read. The facts notes hold are sets shared
         by every note of the same facts.
@@ -287,7 +295,7 @@ class ReadNotes:
         units: set[Node] = set()
         standing: set[Node] = set()
         names: set[str] = set()
-        facts: set[ProgramFact | EffectFact] = set()
+        facts: set[ProgramFact | EffectFact | RunFact] = set()
         whole = False
         seen: set[int] = set()
         pending: list[ReadNotes] = [self]
@@ -425,6 +433,19 @@ def _hand_on(notes: ReadNotes) -> None:
         _frames[-1].took(notes)
 
 
+def share(notes: ReadNotes) -> None:
+    """
+    Hand *notes* to the computation in progress, and the notes of that computation to *notes*: the
+    notes of a value kept for many computations, each of which may add to the value while it holds
+    it, so that every computation taking the value reads what each one before it read while it held
+    the value.
+    """
+    if _frames:
+        taker = _frames[-1]
+        taker.took(notes)
+        notes.took(taker)
+
+
 class NotedAnswers(Generic[_Key, _Answer]):
     """
     The answers a model keeps for one question, each with the notes of what computing it read
@@ -472,7 +493,7 @@ class ReadPath(NamedTuple):
     function: Callable
     kind: ReadKind
     subject: str | None
-    facts: frozenset[ProgramFact | EffectFact]
+    facts: frozenset[ProgramFact | EffectFact | RunFact]
 
 
 _READ_PATHS: list[ReadPath] = []
@@ -481,7 +502,7 @@ _READ_PATHS: list[ReadPath] = []
 def read_path(
     kind: ReadKind,
     subject: str | None = None,
-    facts: Iterable[ProgramFact | EffectFact] = (),
+    facts: Iterable[ProgramFact | EffectFact | RunFact] = (),
 ) -> Callable[[_Function], _Function]:
     """
     Declare the decorated function a read path for facts of *kind*: what it reads while a unit is
