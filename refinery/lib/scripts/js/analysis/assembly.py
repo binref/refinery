@@ -104,6 +104,7 @@ class ModelAssembler:
             new_units=frozenset(unit for unit in built if unit not in gone),
             dropped_units=frozenset(update.dropped),
             relooked_units=settled.relooked,
+            relisted_units=frozenset(update.relisted),
             published_bindings=growth.bindings_published(),
             new_bindings=growth.bindings_made(),
             dropped_bindings=growth.bindings_dropped(),
@@ -270,7 +271,7 @@ class _Dumper:
             return F'{type(value).__name__}.{value.name}'
         if (ref := self.ref(value)) is not None:
             return ref
-        if isinstance(value, (types.FunctionType, types.MethodType, types.BuiltinFunctionType)):
+        if isinstance(value, (type, types.FunctionType, types.MethodType, types.BuiltinFunctionType)):
             return F'<{value.__qualname__}>'
         if id(value) in self.active:
             return F'<cycle {type(value).__name__}>'

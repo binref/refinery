@@ -13,7 +13,7 @@ from refinery.lib.scripts import (
     tree_version,
 )
 from refinery.lib.scripts.analysis.units import UnitTree, UnitUpdate, reached_units
-from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
+from refinery.lib.scripts.js.analysis.units import MODEL_UNITS, RUN_UNITS
 from refinery.lib.scripts.js.model import (
     JsArrowFunctionExpression,
     JsBlockStatement,
@@ -256,6 +256,94 @@ class TestWhatAnEditReaches(TestBase):
         update = self._reach(ast, lambda: _prepend(_body(ast, 'w'), _statement("'use strict';")))
         self.assertEqual(update.reached, (_named(ast, 'w'),))
         self.assertEqual(update.new, ())
+
+
+_EVERY_KIND_OF_UNIT = '''
+    var top = 1;
+    function outer(a) {
+        function inner() { return a; }
+        var arrow = (x) => x + inner();
+        class K {
+            field = function () { return 1; };
+            [key()] = 2;
+            static s = () => 3;
+            static { top = 3; }
+            method() { return this.field; }
+        }
+        return new K();
+    }
+    ({ get p() { return 1; }, m() { return (function named() {})(); } });
+    console.log(outer(top));
+'''
+
+
+class TestTheKindsOfUnit(TestBase):
+
+    def test_every_unit_nested_in_another_unit_is_of_a_kind_the_rule_names(self):
+        for name, rule in (('model', MODEL_UNITS), ('run', RUN_UNITS)):
+            with self.subTest(name):
+                ast = _parse(_EVERY_KIND_OF_UNIT)
+                units = UnitTree.of(ast, rule)
+                nested = [unit for unit in units.units if units.holding(unit) not in (None, ast)]
+                self.assertTrue(nested)
+                self.assertEqual([unit for unit in nested if type(unit) not in rule.nested_kinds], [])
+
+
+class TestWhereAUnitStands(TestBase):
+
+    def _assert_each_unit_stands_where_the_unit_around_it_lists_it(self, units: UnitTree) -> None:
+        for unit in units.units[1:]:
+            holder = units.holding(unit)
+            assert holder is not None
+            self.assertIs(units.nested_in(holder)[units.position(unit)], unit)
+
+    def test_each_unit_of_a_tree_stands_where_the_unit_around_it_lists_it(self):
+        self._assert_each_unit_stands_where_the_unit_around_it_lists_it(UnitTree.of(_parse(_EVERY_KIND_OF_UNIT), MODEL_UNITS))
+
+    def test_each_unit_stands_where_the_unit_around_it_lists_it_after_units_are_inserted_moved_and_removed(self):
+        ast = _parse('function f() { function g() { b(); } function k() {} } function h() { c(); } d();')
+        units = UnitTree.of(ast, MODEL_UNITS)
+        since = tree_version(ast)
+        f_body = _body(ast, 'f')
+        g, k = f_body.body
+        set_child_list(f_body, 'body', [k])
+        _prepend(_body(ast, 'h'), g)
+        _prepend(_body(ast, 'h'), _statement('function fresh() {}'))
+        set_child_list(ast, 'body', [_statement('e();'), *ast.body])
+        _remove_from_parent(k)
+        update = reached_units(units, since)
+        self.assertTrue(update.units.same_as(UnitTree.of(ast, MODEL_UNITS)))
+        self._assert_each_unit_stands_where_the_unit_around_it_lists_it(update.units)
+
+
+class TestTheOrderOfLooks(TestBase):
+
+    def test_the_units_come_each_after_the_units_nested_in_it_and_in_source_order_beside_each_other(self):
+        ast = _parse('var top = 1; function outer() { function inner() {} var arrow = () => 1; } console.log(top);')
+        declaration, outer, call = ast.body
+        arrow = next(node for node in ast.walk() if isinstance(node, JsArrowFunctionExpression))
+        units = UnitTree.of(ast, MODEL_UNITS)
+        self.assertEqual(units.in_look_order(), [declaration, _named(ast, 'inner'), arrow, outer, call, ast])
+
+    def test_some_units_come_in_the_order_they_take_among_every_unit(self):
+        units = UnitTree.of(_parse(_EVERY_KIND_OF_UNIT), MODEL_UNITS)
+        every = units.in_look_order()
+        for start in range(len(every)):
+            for step in (1, 2, 3, 5):
+                some = every[start::step]
+                with self.subTest(start=start, step=step):
+                    self.assertEqual(units.in_look_order(reversed(some)), some)
+
+    def test_putting_one_or_two_units_in_order_costs_work_that_does_not_grow_with_the_units_beside_them(self):
+        def work(count: int, due: int) -> int:
+            ast = _parse(' '.join(F'function f{index}() {{ function g{index}() {{}} }}' for index in range(count)))
+            units = UnitTree.of(ast, MODEL_UNITS)
+            some = [_named(ast, F'g{index}') for index in range(due)]
+            return lines_executed(lambda: units.in_look_order(some))
+
+        for due in (1, 2):
+            with self.subTest(due=due):
+                self.assertWorkDoesNotGrow(lambda count: work(count, due), 50)
 
 
 class TestTheWorkOfFindingWhatAnEditReached(TestBase):

@@ -24,6 +24,7 @@ __all__ = [
     'Holder',
     'NoteIndex',
     'Owner',
+    'REFERENCED_KINDS',
     'holders',
     'reached',
 ]
@@ -101,6 +102,14 @@ _GROUPS_OF_KIND = {
     ReadKind.VALUES       : RecordGroup.VALUES,
     ReadKind.OWNED        : RecordGroup.OWNED,
 }
+
+REFERENCED_KINDS = frozenset(_GROUPS_OF_KIND)
+"""
+The kinds of read of the bindings the code of a unit references that `reached` can find the units
+by (its *referenced*): each is a group of the records of a binding
+(`refinery.lib.scripts.js.analysis.records.RecordGroup`), which the report of an update names where
+it changed. No other kind is.
+"""
 
 
 @dataclass(eq=False)

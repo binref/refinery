@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.units import UnitRule
-from refinery.lib.scripts.js.analysis.evaluation import evaluated_later, owns_a_run
+from refinery.lib.scripts.js.analysis.evaluation import RUN_HOLDERS, evaluated_later, owns_a_run
 from refinery.lib.scripts.js.model import (
     JsArrowFunctionExpression,
     JsFunctionDeclaration,
@@ -69,12 +69,12 @@ def _covers_in_the_model(holder: Node, part: Node) -> bool:
     return isinstance(holder, JsPropertyDefinition) and evaluated_later(holder, part)
 
 
-RUN_UNITS = UnitRule(owns_a_run, evaluated_later)
+RUN_UNITS = UnitRule(owns_a_run, evaluated_later, tuple(RUN_HOLDERS))
 """
 The runs of the control-flow graphs.
 """
 
-MODEL_UNITS = UnitRule(_is_model_unit, _covers_in_the_model)
+MODEL_UNITS = UnitRule(_is_model_unit, _covers_in_the_model, (*_CLOSURE_HOMES, JsPropertyDefinition))
 """
 The units of the semantic model.
 """

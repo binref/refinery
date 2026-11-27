@@ -93,6 +93,7 @@ from refinery.lib.scripts.js.model import (
 __all__ = [
     'Evaluation',
     'PART_EVALUATION',
+    'RUN_HOLDERS',
     'enclosing_run',
     'evaluated_later',
     'evaluated_whenever_completed',
@@ -375,8 +376,9 @@ def _may_be(rule: Evaluation | _Choice, evaluation: Evaluation) -> bool:
 
 
 #: The node types with a part that may be evaluated `Evaluation.LATER`: the holders of a run of
-#: their own, a function and a field. `evaluated_later` consults the table for these types only.
-_RUN_HOLDERS = frozenset(
+#: their own, a function and a field. `evaluated_later` consults the table for these types only,
+#: and no node of another type owns a run (`owns_a_run`).
+RUN_HOLDERS = frozenset(
     node_type for (node_type, _), rule in PART_EVALUATION.items() if _may_be(rule, _L)
 )
 
@@ -387,7 +389,7 @@ def evaluated_later(holder: Node, part: Node) -> bool:
     parameters and the body of a function when it is called, the initializer of a field each time
     an instance is constructed. The boundary of every run.
     """
-    return type(holder) in _RUN_HOLDERS and evaluation_of(holder, part) is _L
+    return type(holder) in RUN_HOLDERS and evaluation_of(holder, part) is _L
 
 
 def owns_a_run(node: Node | None) -> bool:
@@ -398,7 +400,7 @@ def owns_a_run(node: Node | None) -> bool:
     """
     return (
         node is not None
-        and type(node) in _RUN_HOLDERS
+        and type(node) in RUN_HOLDERS
         and any(evaluated_later(node, child) for child in node.children())
     )
 

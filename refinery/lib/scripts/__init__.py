@@ -1015,6 +1015,20 @@ def is_attached(node: Node) -> bool:
     return True
 
 
+def attached_since(node: Node, epoch: int) -> bool:
+    """
+    Whether *node*, which its tree held at *epoch*, is held by it still, as `is_attached` tells.
+    Only a node an edit wrote after *epoch* (`written_since`) can have let go of a child, so only
+    those along the climb are asked whether they still hold it: where no edit since then wrote a
+    node above *node*, the climb costs its depth and no more.
+    """
+    while (parent := node.parent) is not None:
+        if written_since(parent, epoch) and node not in parent.children():
+            return False
+        node = parent
+    return True
+
+
 def owning_list(node: Node) -> tuple[Node, str] | None:
     """
     The parent node and attribute name of the child list `node` sits in, or `None` when it sits in

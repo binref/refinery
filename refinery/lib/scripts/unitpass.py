@@ -1,0 +1,169 @@
+"""
+Passes that look at one unit of a program at a time, the units being those a language cuts its
+programs into (`refinery.lib.scripts.analysis.units`).
+
+The run of such a pass (`UnitTransformer.run`) is the pass's own: by default one sweep. A sweep
+(`UnitTransformer.sweep`) asks which units are due now and looks at each of them, every unit after
+the units nested in it and the units nested in one unit in source order; a unit an earlier look of
+the sweep removed is not looked at. A pass with work of its own before, between or after its sweeps
+writes its own run. A pass may also take the due units (`UnitTransformer.due`) and look at each of
+them in several stages, every stage over all of them; each look is then a block the pass opens
+around its work on that unit (`UnitTransformer.looking`).
+
+The look the base class gives a visitor (`UnitTransformer.look`) visits the unit from its root and
+stops at the root of every unit nested in it: a unit root is looked at whole by its own look and by
+no other, so the look at a function visits its name, which the code around the function does not
+read in it. The bound sits in the table the visitor dispatches from, at the kinds of node the root
+of a nested unit can be (`refinery.lib.scripts.analysis.units.UnitRule`): it costs no call level
+and no test at any other node, and a pass that dispatches through that table by itself keeps it.
+The look at the program, whose own code is the list of its top-level statements, each a unit of its
+own, is `UnitTransformer.look_at_program`, which does nothing unless the pass writes it.
+
+A visitor may take the given look where none of its handlers hands something down to the handlers
+of the code below it, and none leaves code below it unvisited on purpose: under looks, a nested unit
+is looked at on its own, before the code around it.
+
+The records of a pass tell it which units are due (`Looks`), and give them to it before they run it;
+without records, every sweep looks at every unit. A language starts the run of a unit pass in the
+handler of its program; called on a node that is no program, a unit pass walks that node whole, as
+any pass does.
+"""
+from __future__ import annotations
+
+import contextlib
+import enum
+
+from typing import Callable, ClassVar, Protocol, Sequence
+
+from refinery.lib.scripts import Node, Transformer, _replace_in_parent, attached_since, tree_version
+from refinery.lib.scripts.analysis.units import UnitRule, UnitTree
+
+__all__ = [
+    'Looks',
+    'Reach',
+    'UnitTransformer',
+]
+
+
+class Reach(enum.Flag):
+    """
+    What a look of a unit pass reads beyond the code of its unit: the units nested in it (*NESTED*),
+    the units around it (*AROUND*), both, or neither.
+    """
+    NESTED = enum.auto()
+    AROUND = enum.auto()
+
+
+class Looks(Protocol):
+    """
+    What the records of a unit pass give it for a run: the units due when a sweep starts, and the
+    block in which the pass looks at one of them.
+    """
+
+    def due(self) -> Sequence[Node]:
+        """
+        The units due now, in the order of looks (`UnitTransformer.sweep`). Asking starts a sweep.
+        """
+        ...
+
+    def looking(self, unit: Node) -> contextlib.AbstractContextManager[object]:
+        """
+        The block in which the pass looks at *unit*.
+        """
+        ...
+
+
+class UnitTransformer(Transformer):
+    """
+    A pass that looks at one unit of a program at a time, under the unit rule of its language
+    (*units*), declaring what a look reads beyond the code of its unit (*reach*). The records of the
+    pass give it its looks (*looks*); a pass that has none looks at every unit.
+    """
+
+    units: ClassVar[UnitRule]
+    reach: ClassVar[Reach] = Reach(0)
+
+    def __init__(self):
+        super().__init__()
+        self.looks: Looks | None = None
+        self._unit: Node | None = None
+        for kind in self.units.nested_kinds:
+            self._dispatch[kind] = self._bounded(getattr(self, F'visit_{kind.__name__}', self.generic_visit))
+
+    def _bounded(self, handler: Callable[[Node], Node | None]) -> Callable[[Node], Node | None]:
+        """
+        The handler *handler* of a kind of node the root of a nested unit can be, which visits no
+        such root but that of the unit looked at.
+        """
+        is_unit = self.units.is_unit
+
+        def visit_unless_the_root_of_a_nested_unit(node: Node) -> Node | None:
+            unit = self._unit
+            if unit is None or node is unit or not is_unit(node):
+                return handler(node)
+            return None
+        return visit_unless_the_root_of_a_nested_unit
+
+    def run(self, program: Node) -> None:
+        """
+        The run of the pass on *program*: one sweep, unless the pass writes another run.
+        """
+        self.sweep(program)
+
+    def sweep(self, program: Node) -> None:
+        """
+        Look at every unit of *program* that is due when the sweep starts (`due`), in that order,
+        each in its block (`looking`), but at none an earlier look of the sweep removed.
+        """
+        epoch = tree_version(program)
+        for unit in self.due(program):
+            if tree_version(program) != epoch and not attached_since(unit, epoch):
+                continue
+            with self.looking(unit):
+                self.look(program, unit)
+
+    def due(self, program: Node) -> Sequence[Node]:
+        """
+        The units of *program* due now, in the order of looks: what the records tell, and every unit
+        where there are none. Asking starts a sweep.
+        """
+        looks = self.looks
+        if looks is None:
+            return UnitTree.of(program, self.units).in_look_order()
+        return looks.due()
+
+    def looking(self, unit: Node) -> contextlib.AbstractContextManager[object]:
+        """
+        The block in which the pass looks at *unit*: every look at it, and all the work on it, of one
+        sweep is made in such a block.
+        """
+        looks = self.looks
+        if looks is None:
+            return contextlib.nullcontext()
+        return looks.looking(unit)
+
+    def look(self, program: Node, unit: Node) -> None:
+        """
+        The look the base class gives a visitor at *unit* of *program*: a visit from the root of the
+        unit, stopping at the root of every unit nested in it, and a node the visit returns in place
+        of the root installed there. The look at the program is `look_at_program`.
+        """
+        if unit is program:
+            self.look_at_program(program)
+            return
+        self._unit = unit
+        try:
+            replacement = self.visit(unit)
+        finally:
+            self._unit = None
+        if replacement is None:
+            return
+        if not _replace_in_parent(unit, replacement):
+            raise RuntimeError(F'{type(self).__name__} replaced the root of a unit its tree no longer holds')
+        self.mark_changed()
+
+    def look_at_program(self, program: Node) -> None:
+        """
+        The look at *program*, whose own code is the list of its top-level statements, each a unit
+        of its own: nothing, unless the pass writes it.
+        """

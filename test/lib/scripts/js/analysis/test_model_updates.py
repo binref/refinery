@@ -1166,6 +1166,24 @@ class TestWhatAnUpdateReports(KeptAnalysisTest):
         self.assertEqual(report.new_units, {_function(ast, 'fresh')})
         self.assertEqual(report.dropped_units, {inner})
 
+    def test_it_names_the_unit_nearest_above_an_edit_in_a_body_as_one_listing_its_units_again(self):
+        ast = _parse('function f() { function inner() {} return 1; } function g() { return 2; }')
+        cache = ModelCache(ast)
+        cache.model
+        _prepend(_body(ast, 'f'), 'function fresh() {}')
+        self.assertEqual(cache.model.change.relisted_units, {_function(ast, 'f')})
+
+    def test_it_names_a_function_whose_name_was_edited_as_one_listing_its_units_again(self):
+        ast = _parse('function w() { function g() { b(); } function k() { c(); } }')
+        cache = ModelCache(ast)
+        cache.model
+        g = _function(ast, 'g')
+        assert g.id is not None
+        set_value(g.id, 'name', 'h')
+        report = cache.model.change
+        self.assertEqual(report.relisted_units, {g})
+        self.assertEqual(report.rebuilt_units, {_function(ast, 'w')})
+
     def test_it_names_the_bindings_it_made_and_dropped_and_the_scopes_whose_names_changed(self):
         ast = _parse('''
             function f() { var x = 1; return x; }
@@ -1452,6 +1470,21 @@ class TestWhatADerivedModelReadsOfTheUpdates(KeptAnalysisTest):
         _prepend(_body(ast, 'g'), 'g;')
         ModelCache(ast).model
         self.assertEqual(_read_since(ast).rebuilt_units, {_function(ast, 'f'), _function(ast, 'g')})
+
+    def test_one_update_after_two_reads_the_units_each_listed_again_but_the_one_the_second_dropped(self):
+        ast = _parse('''
+            function f() { function inner() { return 0; } return 1; }
+            function g() { return 2; }
+        ''')
+        _SeeingCache(ast).seen
+        inner = _function(ast, 'inner')
+        _prepend(_body(ast, 'inner'), 'inner;')
+        ModelCache(ast).model
+        _prepend(_body(ast, 'g'), 'g;')
+        ModelCache(ast).model
+        _remove_from_parent(inner)
+        ModelCache(ast).model
+        self.assertEqual(_read_since(ast).relisted_units, {_function(ast, 'f'), _function(ast, 'g')})
 
     def test_a_binding_one_update_made_and_the_next_dropped_is_neither_made_nor_dropped(self):
         ast = _parse('function f() { return 1; }')

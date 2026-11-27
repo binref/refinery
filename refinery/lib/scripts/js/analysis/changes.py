@@ -150,7 +150,9 @@ class ModelChange(ReportChain['ModelChange']):
     What one update of a semantic model changed: the units whose pieces it built again
     (`rebuilt_units`), those it made a piece for that the model before had none of (`new_units`),
     those whose piece it dropped (`dropped_units`) and those whose references it looked up again
-    without building them (`relooked_units`); the bindings whose published state changed, each with
+    without building them (`relooked_units`); the units that listed the units nested in them again
+    (`relisted_units`), which hold the nearest unit above every edit, as the root of a function
+    declaration whose name was edited; the bindings whose published state changed, each with
     the parts that changed (`published_bindings`, `Published`), those it made and those it dropped;
     for each binding, the units whose record of its references changed in a group of references
     kept per unit (`moved_units`), and the bindings whose references through the global object
@@ -163,6 +165,7 @@ class ModelChange(ReportChain['ModelChange']):
     new_units: frozenset[Node] = frozenset()
     dropped_units: frozenset[Node] = frozenset()
     relooked_units: frozenset[Node] = frozenset()
+    relisted_units: frozenset[Node] = frozenset()
     published_bindings: Mapping[Binding, Published] = field(default_factory=lambda: _NO_BINDINGS)
     new_bindings: frozenset[Binding] = frozenset()
     dropped_bindings: frozenset[Binding] = frozenset()
@@ -229,9 +232,10 @@ class _Combined:
     What the updates of a sequence of reports changed, as the reports are followed one after the
     other (`follow`), each in one pass over what it names: the units and the bindings as a
     `_Sequence`, the parts of each binding whose published state changed united, and the units
-    looked up again, the units moving the references of each binding, the bindings judged again,
-    the scopes renamed and the facts changed united, where a unit looked up again is left to the
-    other lists that name it, and a binding made or dropped to those lists.
+    looked up again, the units listing their units again, the units moving the references of each
+    binding, the bindings judged again, the scopes renamed and the facts changed united, where a
+    unit looked up again is left to the other lists that name it, a unit listing again and dropped
+    to the list of the units dropped, and a binding made or dropped to those lists.
     """
 
     def __init__(self):
@@ -239,6 +243,7 @@ class _Combined:
         self.bindings: _Sequence[Binding] = _Sequence()
         self.parts: dict[Binding, Published] = {}
         self.relooked: set[Node] = set()
+        self.relisted: set[Node] = set()
         self.moved: dict[Binding, set[Node]] = {}
         self.rejudged: set[Binding] = set()
         self.renamed: set[Scope] = set()
@@ -257,6 +262,7 @@ class _Combined:
         for binding, units in report.moved_units.items():
             moved.setdefault(binding, set()).update(units)
         self.relooked.update(report.relooked_units)
+        self.relisted.update(report.relisted_units)
         self.rejudged.update(report.rejudged_bindings)
         self.renamed.update(report.renamed_scopes)
         self.facts.update(report.facts)
@@ -274,6 +280,7 @@ class _Combined:
             new_units=frozenset(units.made),
             dropped_units=frozenset(units.dropped),
             relooked_units=frozenset(self.relooked - units.made - units.dropped - units.changed),
+            relisted_units=frozenset(self.relisted - units.dropped),
             published_bindings=MappingProxyType({binding: parts[binding] for binding in bindings.changed}),
             new_bindings=frozenset(bindings.made),
             dropped_bindings=frozenset(bindings.dropped),

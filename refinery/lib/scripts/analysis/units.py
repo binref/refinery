@@ -9,14 +9,15 @@ root covers, down to the next unit roots; a part of a unit root that the unit do
 to the unit covering the root, as the name of a JavaScript function declaration belongs to the code
 around the function.
 
-`UnitTree` lists the units of a tree with their nesting. `reached_units` finds the units an edit
-since an epoch reached, through the marks edits leave (`refinery.lib.scripts.edited_since`), and
-makes the tree list the units of the tree as it now stands.
+`UnitTree` lists the units of a tree with their nesting, and puts units in the order a pass looks
+at them. `reached_units` finds the units an edit since an epoch reached, through the marks edits
+leave (`refinery.lib.scripts.edited_since`), and makes the tree list the units of the tree as it now
+stands.
 """
 from __future__ import annotations
 
 from collections import deque
-from typing import Callable, NamedTuple
+from typing import Callable, Iterable, NamedTuple, Sequence
 
 from refinery.lib.scripts import Node, edited_since, tree_version
 
@@ -33,10 +34,14 @@ class UnitRule(NamedTuple):
     """
     How a language cuts a program into units. *is_unit* tells whether a node is the root of a unit
     nested in the program. *covers* tells, for a node and one of its children, whether the node is
-    the root of a unit that covers the child, which is then evaluated in that unit.
+    the root of a unit that covers the child, which is then evaluated in that unit. *nested_kinds*
+    are the kinds of node the root of a unit nested in another unit can be: a node of no other kind
+    is the root of one, so a walk of a unit can tell where it reaches the next unit from the kind of
+    a node first.
     """
     is_unit: Callable[[Node], bool]
     covers: Callable[[Node, Node], bool]
+    nested_kinds: tuple[type[Node], ...]
 
 
 def _climb(start: Node, stops: Callable[[Node, Node], bool], seen: dict[int, Node]) -> Node:
@@ -93,10 +98,10 @@ class UnitTree:
     """
     The units of one tree under a `UnitRule`, with their nesting: for the program and for every
     unit, the units nested in it, which are the unit roots below it that no other unit root between
-    them holds, and the unit each is nested in. `units` lists the program and every unit in source
-    order, each before the units nested in it. The tree holds every node it lists, so no other node
-    takes the identity of one. `reached_units` makes the tree that of the tree as it stands after
-    edits, in place.
+    them holds, the unit each is nested in, and where it stands among the units nested there.
+    `units` lists the program and every unit in source order, each before the units nested in it.
+    The tree holds every node it lists, so no other node takes the identity of one. `reached_units`
+    makes the tree that of the tree as it stands after edits, in place.
     """
 
     def __init__(
@@ -105,11 +110,13 @@ class UnitTree:
         root: Node,
         nested: dict[int, tuple[Node, ...]],
         holders: dict[int, Node],
+        positions: dict[int, int],
     ):
         self.rule = rule
         self.root = root
         self._nested = nested
         self._holders = holders
+        self._positions = positions
         self._known = {id(root): root}
         for inner in nested.values():
             self._known.update((id(unit), unit) for unit in inner)
@@ -121,14 +128,16 @@ class UnitTree:
         """
         nested: dict[int, tuple[Node, ...]] = {}
         holders: dict[int, Node] = {}
+        positions: dict[int, int] = {}
         stack = [root]
         while stack:
             unit = stack.pop()
             inner = nested[id(unit)] = _nested_units(rule, unit)
-            for node in inner:
+            for position, node in enumerate(inner):
                 holders[id(node)] = unit
+                positions[id(node)] = position
             stack.extend(reversed(inner))
-        return cls(rule, root, nested, holders)
+        return cls(rule, root, nested, holders, positions)
 
     @property
     def units(self) -> tuple[Node, ...]:
@@ -162,10 +171,60 @@ class UnitTree:
         """
         return self._holders.get(id(unit))
 
+    def position(self, unit: Node) -> int:
+        """
+        Where *unit*, a unit this tree lists, stands among the units nested in the unit it is nested
+        in: its index in the list `nested_in` gives of that unit.
+        """
+        return self._positions[id(unit)]
+
+    def in_look_order(self, due: Iterable[Node] | None = None) -> list[Node]:
+        """
+        The units of *due*, units this tree lists, or the program and every unit where *due* is not
+        given, in the order a pass looks at them: each unit after the units nested in it, and the
+        units nested in one unit in source order. Putting *due* in order costs the units of *due*
+        and the units above them, and sorting, among the units nested in one unit, those that lead
+        to a unit of *due*; the units beside them cost nothing.
+        """
+        if due is None:
+            return self._after_the_units_in_them(self.root, self.nested_in)
+        wanted: set[int] = set()
+        leading: dict[int, dict[int, Node]] = {}
+        for unit in due:
+            wanted.add(id(unit))
+            cursor = unit
+            while (holder := self.holding(cursor)) is not None:
+                led = leading.setdefault(id(holder), {})
+                if id(cursor) in led:
+                    break
+                led[id(cursor)] = cursor
+                cursor = holder
+        positions = self._positions
+        ordered = {key: sorted(led.values(), key=lambda node: positions[id(node)]) for key, led in leading.items()}
+        found = self._after_the_units_in_them(self.root, lambda unit: ordered.get(id(unit), ()))
+        return [unit for unit in found if id(unit) in wanted]
+
+    @staticmethod
+    def _after_the_units_in_them(root: Node, inside: Callable[[Node], Sequence[Node]]) -> list[Node]:
+        """
+        The units from *root* down, each after the units *inside* lists for it, in the order it
+        lists them.
+        """
+        found: list[Node] = []
+        stack: list[tuple[Node, bool]] = [(root, False)]
+        while stack:
+            unit, done = stack.pop()
+            if done:
+                found.append(unit)
+                continue
+            stack.append((unit, True))
+            stack.extend((inner, False) for inner in reversed(inside(unit)))
+        return found
+
     def same_as(self, other: UnitTree) -> bool:
         """
         Whether *other* lists the same units under the same rule, in the same order and with the
-        same units nested in each.
+        same units nested in each, each standing where its list names it.
         """
         listed = self.units
         listing = other.units
@@ -178,7 +237,7 @@ class UnitTree:
             theirs = other.nested_in(unit)
             if len(mine) != len(theirs) or any(a is not b for a, b in zip(mine, theirs)):
                 return False
-        return True
+        return self._positions == other._positions
 
 
 class UnitUpdate(NamedTuple):
@@ -220,6 +279,7 @@ def reached_units(units: UnitTree, since: int) -> UnitUpdate:
     known = units._known
     nested = units._nested
     holders = units._holders
+    positions = units._positions
     reached: dict[int, Node] = {}
     relisting: set[int] = set()
     pending: deque[Node] = deque()
@@ -261,7 +321,7 @@ def reached_units(units: UnitTree, since: int) -> UnitUpdate:
         while stack:
             lister = stack.pop()
             inner = nested[id(lister)] = _nested_units(rule, lister)
-            for node in inner:
+            for position, node in enumerate(inner):
                 if known.get(id(node)) is not node:
                     known[id(node)] = node
                     made.add(id(node))
@@ -270,6 +330,7 @@ def reached_units(units: UnitTree, since: int) -> UnitUpdate:
                 elif id(node) not in made and tree_version(node) > since:
                     note(node)
                 holders[id(node)] = lister
+                positions[id(node)] = position
         listed = {id(node) for node in nested[id(unit)]}
         cut.extend((node, unit) for node in before if id(node) not in listed)
     dropped: list[Node] = []
@@ -280,6 +341,7 @@ def reached_units(units: UnitTree, since: int) -> UnitUpdate:
         dropped.append(unit)
         del known[id(unit)]
         del holders[id(unit)]
+        del positions[id(unit)]
         relisted.pop(unit, None)
         cut.extend((node, unit) for node in nested.pop(id(unit)))
     return UnitUpdate(
