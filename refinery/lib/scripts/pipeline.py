@@ -3,9 +3,9 @@ Dependency-tree-based deobfuscation scheduler.
 
 Transformers are organized into groups of co-dependent transforms that iterate internally until
 stable. Groups form a DAG: a group only runs once all of its declared dependencies are stable. When
-any group makes changes, all other groups are marked unstable. Whether a transformer has anything
-to do on the tree as it stands is the answer of the records the scheduler is given
-(`PassRecords`), and of the records each group run keeps where it is given none.
+any group makes changes, all other groups are marked unstable. Whether a transformer has anything to
+do on the tree as it stands is the answer of the records the scheduler is given (`PassRecords`), and
+of the records each group run keeps where it is given none.
 """
 from __future__ import annotations
 
@@ -91,10 +91,10 @@ class PassRecords:
     """
     What the scheduler knows of the runs of the transformers it schedules: before it would run a
     transformer, it asks whether the transformer has nothing to do on the tree as it stands
-    (`idle`), and it makes every run of one through the records (`run`), which learn from it how
-    the run ended. A transformer the records call idle is not run, and the observer is not called
-    for it, since an observer reports runs. Where the scheduler is given no records, every group
-    run keeps its own (`GroupRunRecords`).
+    (`PassRecords.idle`), and it makes every run of one through the records (`PassRecords.run`),
+    which learn from it how the run ended. A transformer the records call idle is not run, and the
+    observer is not called for it, since an observer reports runs. Where the scheduler is given no
+    records, every group run keeps its own (`GroupRunRecords`).
     """
 
     def idle(self, transformer: type[Transformer]) -> bool:
@@ -114,9 +114,9 @@ class PassRecords:
 class GroupRunRecords(PassRecords):
     """
     The records one group run keeps where the scheduler is given none: a transformer whose run
-    changed nothing has nothing to do until another one changes the tree, and one that promises
-    to need no second run after its own change (`refinery.lib.scripts.Transformer.self_converging`)
-    has nothing to do after that change either.
+    changed nothing has nothing to do until another one changes the tree, and one that promises to
+    need no second run after its own change (`refinery.lib.scripts.Transformer.self_converging`) has
+    nothing to do after that change either.
     """
 
     def __init__(self):
@@ -162,8 +162,8 @@ class TransformerGroup:
         models instead of rebuilding them, and invalidates that cache when it changes the tree. The
         *options* value is attached to every transformer so language-specific transforms can read
         caller-supplied settings, and *observer* is called around each one. A transformer the
-        *records* call idle is not run (`PassRecords`); without records, the group run keeps its
-        own (`GroupRunRecords`).
+        *records* call idle is not run (`PassRecords`); without records, the group run keeps its own
+        (`GroupRunRecords`).
         """
         if records is None:
             records = GroupRunRecords()

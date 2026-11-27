@@ -17,7 +17,7 @@ _A_WRITE_UNDER_A_KEY_THE_SPECULATION_DECODES = (
     " console.log(Math.floor(1.5), 'a'.toUpperCase());"
 )
 
-_A_WRAPPER_ONLY_THE_SPECULATION_UNWRAPS = inspect.cleandoc("""
+A_WRAPPER_ONLY_THE_SPECULATION_UNWRAPS = inspect.cleandoc("""
     Math[k()] = function () { return 3; };
     function w() {
       foo(), bar();
@@ -48,7 +48,7 @@ class TestARefutedSpeculation(TestBase):
         self.assertEqual(tree_state(ast), before)
 
     def test_leaves_every_node_of_a_tree_it_edited_as_it_found_it(self):
-        ast, run, steps = self._settled(_A_WRAPPER_ONLY_THE_SPECULATION_UNWRAPS)
+        ast, run, steps = self._settled(A_WRAPPER_ONLY_THE_SPECULATION_UNWRAPS)
         before = tree_state(ast)
         version = tree_version(ast)
         printed = JsSynthesizer().convert(ast)

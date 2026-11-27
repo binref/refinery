@@ -75,6 +75,10 @@ class TestAPrototypeSpellingIsWrittenAsTheNameItReaches(TestJsDeobfuscator):
         """)
         self.assertEqual(self._run_transformer(source, JsPrototypeSpellingNormalization), source)
 
+    def test_a_spelling_whose_literal_holds_another_spelling_is_written_in_the_same_run(self):
+        source = 'console.log(Object.getPrototypeOf([[].__proto__]));'
+        self.assertEqual(self._run_transformer(source, JsPrototypeSpellingNormalization), 'console.log(Array.prototype);')
+
 
 @requires_node
 class TestASpellingThatReachesSomethingElseIsNotRewritten(TestJsDeobfuscator):

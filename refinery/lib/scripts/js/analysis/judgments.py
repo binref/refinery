@@ -533,6 +533,24 @@ class _FreshKind(enum.Enum):
         return self is not _FreshKind.NOT_FRESH
 
 
+@read_path(ReadKind.RUN, facts=(RunFact.REFUSED,))
+def _tell_refusal(refusals: UnfollowedWriteRefusals) -> None:
+    """
+    Tell the run whose record *refusals* is that a question was answered no because the scan does
+    not follow every write.
+    """
+    refusals.note()
+
+
+@read_path(ReadKind.RUN, facts=(RunFact.SETTLED, RunFact.DEFERRED))
+def _tell_deferral(settlement: ConversionSettlement, version: int) -> None:
+    """
+    Tell the run whose record *settlement* is that a question asked on the tree at *version* was
+    refused until a settled tree.
+    """
+    settlement.defer(version)
+
+
 @dataclass(eq=False)
 class RunRecords:
     """
@@ -541,11 +559,13 @@ class RunRecords:
     a question was answered no because the write scan does not follow every write
     (`UnfollowedWriteRefusals`). A cache made outside a run holds neither.
 
-    They are the one place a question about the state of the run is asked and a decision told to
-    it: each asks or tells through a read path of the run (`ReadKind.RUN`), which notes its fact
-    (`refinery.lib.scripts.js.analysis.changes.RunFact`) in the computation in progress, so that
-    the record of a pass run holds what it asked and told the run
-    (`refinery.lib.scripts.js.deobfuscation.passrecords`).
+    They are the one place a question about the state of the run is asked and a decision told to it:
+    each asks or tells through a read path of the run
+    (`refinery.lib.scripts.js.analysis.reads.ReadKind.RUN`), which notes its fact
+    (`refinery.lib.scripts.js.analysis.changes.RunFact`) in the computation in progress, so that the
+    record of a pass run holds what it asked and told the run
+    (`refinery.lib.scripts.js.deobfuscation.passrecords`). Records made outside a run tell nothing,
+    and so a decision told to them is noted nowhere.
     """
     settlement: ConversionSettlement | None = None
     refusals: UnfollowedWriteRefusals | None = None
@@ -555,20 +575,19 @@ class RunRecords:
         """
         Whether the write scan *writes*, as the run reads it, follows every write on a built-in
         object (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.followable`). A no is
-        told the run (`refuse`).
+        told the run (`RunRecords.refuse`).
         """
         if writes.followable:
             return True
         self.refuse()
         return False
 
-    @read_path(ReadKind.RUN, facts=(RunFact.REFUSED,))
     def refuse(self) -> None:
         """
         Tell the run that a question was answered no because the scan does not follow every write.
         """
         if self.refusals is not None:
-            self.refusals.note()
+            _tell_refusal(self.refusals)
 
     @read_path(ReadKind.RUN, facts=(RunFact.SETTLED,))
     def settled(self, version: int) -> bool:
@@ -578,15 +597,14 @@ class RunRecords:
         """
         return self.settlement is not None and self.settlement.settled(version)
 
-    @read_path(ReadKind.RUN, facts=(RunFact.SETTLED, RunFact.DEFERRED))
     def defer(self, version: int) -> None:
         """
         Tell the run that a question asked on the tree at *version* was refused until a settled
-        tree. Telling it reads whether the tree is settled: the run settles the tree it waits on
-        and asks the question again there.
+        tree. Telling it reads whether the tree is settled: the run settles the tree it waits on and
+        asks the question again there.
         """
         if self.settlement is not None:
-            self.settlement.defer(version)
+            _tell_deferral(self.settlement, version)
 
 
 @dataclass(eq=False)

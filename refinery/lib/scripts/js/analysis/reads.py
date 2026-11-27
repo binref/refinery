@@ -10,8 +10,9 @@ A computation that keeps its result across edits computes each unit with notes o
 (`ReadNotes`, `computing`): a read path that names what it reads of (its *subject*) or the facts of
 the program it reads notes them at every call, whether or not the answer behind it was kept from an
 earlier question; an answer a model keeps whose reads the question does not tell keeps its notes
-beside it and hands them on wherever it is taken (`NotedAnswers`). Outside such a computation, a
-read path costs a check.
+beside it and hands them on wherever it is taken (`NotedAnswers`). A run of a pass notes only what
+it asks and tells the state of the deobfuscation run (`noting_the_run`). Outside such a computation
+and inside such a run, a read path of another kind costs a check.
 
 The test suite refuses, while a unit is computed, every read of the lists of a binding and of a
 node outside the unit that does not happen inside a read path, and every read inside one that the
@@ -54,6 +55,7 @@ __all__ = [
     'ReadPath',
     'computing',
     'noting',
+    'noting_the_run',
     'read_path',
     'read_paths',
     'settle_every_standing',
@@ -372,7 +374,14 @@ For each of the notes on `_frames`, the kinds of read the computation noting in 
 for at every update (`computing`).
 """
 
+_noted: list[AbstractSet[ReadKind]] = []
+"""
+For each of the notes on `_frames`, the kinds of read noted in them.
+"""
+
 _VERSIONS = frozenset({ReadKind.VERSION})
+_EVERY_KIND = frozenset(ReadKind)
+_THE_RUN = frozenset({ReadKind.RUN})
 
 _Watcher = Callable[[object, 'Node | None', ReadNotes, AbstractSet[ReadKind]], contextlib.AbstractContextManager]
 
@@ -380,18 +389,38 @@ _watchers: list[_Watcher] = []
 
 
 @contextlib.contextmanager
-def noting(notes: ReadNotes, asked_again: AbstractSet[ReadKind] = frozenset()) -> Generator[ReadNotes, None, None]:
+def _frame(
+    notes: ReadNotes,
+    asked_again: AbstractSet[ReadKind],
+    noted: AbstractSet[ReadKind],
+) -> Generator[ReadNotes, None, None]:
+    _frames.append(notes)
+    _asked_again.append(asked_again)
+    _noted.append(noted)
+    try:
+        yield notes
+    finally:
+        _noted.pop()
+        _asked_again.pop()
+        _frames.pop()
+
+
+def noting(notes: ReadNotes, asked_again: AbstractSet[ReadKind] = frozenset()) -> contextlib.AbstractContextManager[ReadNotes]:
     """
     Note in *notes* what every read path called in the block reads, for a computation that is asked
     again at every update for what it read of the kinds *asked_again*.
     """
-    _frames.append(notes)
-    _asked_again.append(asked_again)
-    try:
-        yield notes
-    finally:
-        _asked_again.pop()
-        _frames.pop()
+    return _frame(notes, asked_again, _EVERY_KIND)
+
+
+def noting_the_run(notes: ReadNotes) -> contextlib.AbstractContextManager[ReadNotes]:
+    """
+    Note in *notes* what every read path of the state of the deobfuscation run (`ReadKind.RUN`)
+    called in the block reads, and the notes of every answer the block takes, for one run of a pass,
+    which is asked again at every version. A read of another kind made in the block is noted only by
+    the computation it is made in.
+    """
+    return _frame(notes, _EVERY_KIND, _THE_RUN)
 
 
 @contextlib.contextmanager
@@ -526,7 +555,7 @@ def read_path(
 
         @functools.wraps(function)
         def noted(*args, **kwargs):
-            if not _frames:
+            if not _frames or kind not in _noted[-1]:
                 return function(*args, **kwargs)
             notes = _frames[-1]
             if position >= 0:

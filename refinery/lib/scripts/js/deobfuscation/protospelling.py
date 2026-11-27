@@ -59,7 +59,10 @@ class JsPrototypeSpellingNormalization(ScriptLevelTransformer):
 
     def _process_script(self, node: JsScript) -> None:
         """
-        Rewrite every recognized spelling in *node*.
+        Rewrite every recognized spelling in *node*, and walk the script again after every walk that
+        rewrote one: a literal that holds a spelling is free of effects only once that spelling is
+        written as the prototype it names, and the spelling the literal is the receiver of is only
+        recognized then.
 
         The models are re-read per rewrite rather than held for the walk, which is the one direction
         the pinning contract in `refinery.lib.scripts.js.analysis.cache.ModelCache.pinned` leaves
@@ -69,11 +72,20 @@ class JsPrototypeSpellingNormalization(ScriptLevelTransformer):
         asks about — so a held model would answer that gate from a program state its own rewrites
         have already left behind, and clear a rewrite the current facts refuse.
 
-        The walk visits each node once, in the order of `refinery.lib.scripts.Node.walk`, and does
-        not enter a candidate it rewrote: what the candidate held is no longer reachable from the
+        A walk visits each node once, in the order of `refinery.lib.scripts.Node.walk`, and does not
+        enter a candidate it rewrote: what the candidate held is no longer reachable from the
         script, so a rewrite there would write into a subtree the output does not contain.
         """
+        while self._rewrite_every_spelling(node):
+            pass
+
+    def _rewrite_every_spelling(self, node: JsScript) -> bool:
+        """
+        Walk *node* once and rewrite every recognized spelling the walk meets, and return whether it
+        rewrote one.
+        """
         cache = model_cache(self, node)
+        rewrote = False
         pending = list(node.children())
         while pending:
             candidate = pending.pop()
@@ -81,8 +93,10 @@ class JsPrototypeSpellingNormalization(ScriptLevelTransformer):
             if owner is None:
                 pending.extend(candidate.children())
                 continue
-            _replace_in_parent(candidate, _a_prototype_of(owner))
-            self.mark_changed()
+            if _replace_in_parent(candidate, _a_prototype_of(owner)):
+                self.mark_changed()
+                rewrote = True
+        return rewrote
 
     def _owner_whose_prototype_is_named(
         self,

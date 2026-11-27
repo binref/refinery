@@ -90,11 +90,28 @@ class JsGlobalFinderInlining(ScriptLevelTransformer):
     self_converging = True
 
     def _process_script(self, node: JsScript) -> None:
+        """
+        Replace the calls of every finder, and look again after every round that replaced one: a
+        function returning the call of a finder is a finder once that call reads `globalThis`.
+        """
+        while calls := self._finder_calls(node):
+            replaced = False
+            for call in calls:
+                if _replace_in_parent(call, JsIdentifier(name='globalThis')):
+                    self.mark_changed()
+                    replaced = True
+            if not replaced:
+                return
+
+    def _finder_calls(self, node: JsScript) -> list[JsCallExpression]:
+        """
+        The calls in *node* of a recognized finder that are replaced by `globalThis`.
+        """
         cache = model_cache(self, node)
         model = cache.model
         finders = _collect_finders(node, model, cache.effects, cache.dominance)
         if not finders:
-            return
+            return []
         finder_ids = {id(f) for f in finders}
         effects = cache.effects
         dominance = cache.dominance
@@ -113,9 +130,7 @@ class JsGlobalFinderInlining(ScriptLevelTransformer):
             if not model.bare_name_reaches_the_host('globalThis', call):
                 continue
             found.append(call)
-        for call in found:
-            _replace_in_parent(call, JsIdentifier(name='globalThis'))
-            self.mark_changed()
+        return found
 
 
 def _collect_finders(

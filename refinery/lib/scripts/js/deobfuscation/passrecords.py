@@ -8,21 +8,23 @@ group, a later pipeline run of the same call, or a later call over the same tree
 
 A run of a pass reads the tree, the options of the call and the kind of file, the state of the run,
 and what passes keep beside a model (`refinery.lib.scripts.js.analysis.cache.ModelCache.beside`).
-The records are kept per pass, per options and per kind of file, and a run is computed with notes
-(`refinery.lib.scripts.js.analysis.reads.noting`), in which the questions about the state of the run
-note themselves (`refinery.lib.scripts.js.analysis.judgments.RunRecords`): whether the write scan
-follows every write, and whether the tree is the one the run settled. A record stands where the tree
-is at the version it was made at and each of these questions its run asked would be answered as it
-was. The answer to the first is decided at a version by whether the run assumes that the writes the
-scan does not follow write nothing, and that is what the record holds of it. What the run told the
-run of the deobfuscation, that a fold was refused because the scan does not follow every write or
-that a fold waits for the settled tree, is told again for every run a record spares.
+The records are kept per pass, per options and per kind of file, and a run is computed with notes of
+the state of the run (`refinery.lib.scripts.js.analysis.reads.noting_the_run`), in which the
+questions about the state of the run note themselves
+(`refinery.lib.scripts.js.analysis.judgments.RunRecords`): whether the write scan follows every
+write, and whether the tree is the one the run settled. A record stands where the tree is at the
+version it was made at and each of these questions its run asked would be answered as it was. The
+answer to the first is decided at a version by whether the run assumes that the writes the scan does
+not follow write nothing, and that is what the record holds of it. What the run told the run of the
+deobfuscation, that a fold was refused because the scan does not follow every write or that a fold
+waits for the settled tree, is told again for every run a record spares.
 
 A pass that changes the tree and promises to need no second run after its own change
 (`refinery.lib.scripts.Transformer.self_converging`) leaves a record at the version it left, where
-it asked and told the state of the run nothing. A pass that raised leaves no record. What a pass
-reads of the tree as the call found it is read before the first pass the call runs, which is before
-the first edit of the call: a call that runs no pass reads nothing of it.
+it asked and told the state of the run nothing. A pass that raised leaves no record, and neither
+does a run that moved the version of the tree without reporting a change: it never looked at the
+tree it left. What a pass reads of the tree as the call found it is read before the first pass the
+call runs, which is before the first edit of the call: a call that runs no pass reads nothing of it.
 """
 from __future__ import annotations
 
@@ -31,15 +33,13 @@ from typing import AbstractSet, Callable, ClassVar, NamedTuple
 from refinery.lib.scripts import Node, Transformer, held_children, kept_results, tree_version
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.changes import RunFact
-from refinery.lib.scripts.js.analysis.reads import ReadKind, ReadNotes, noting
+from refinery.lib.scripts.js.analysis.reads import ReadNotes, noting_the_run
 from refinery.lib.scripts.pipeline import PassRecords
 
 __all__ = [
     'JsPassRecords',
     'PassRecordDisagrees',
 ]
-
-_EVERY_KIND = frozenset(ReadKind)
 
 
 class PassRecordDisagrees(RuntimeError):
@@ -105,33 +105,46 @@ class _Entry(NamedTuple):
         )
 
 
-def _layout(root: Node) -> tuple[int, ...]:
+class _Layout(NamedTuple):
     """
-    The nodes of the tree at *root*, by identity, in the order of a walk that reads every node off
-    the fields of its parent (`refinery.lib.scripts.held_children`).
+    What every node of a tree holds, read off its fields (`refinery.lib.scripts.held_children`): for
+    each node in the order of a walk, the identities of the nodes it holds (*holds*). The nodes
+    themselves are kept as well (*nodes*), so that none of them can be freed while a pass runs and
+    lend its identity to a node the pass builds.
     """
-    seen: list[int] = []
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        seen.append(id(node))
-        stack.extend(held_children(node))
-    return tuple(seen)
+    nodes: tuple[Node, ...]
+    holds: tuple[tuple[int, ...], ...]
+
+    @classmethod
+    def of(cls, root: Node) -> _Layout:
+        """
+        The layout of the tree at *root*.
+        """
+        nodes: list[Node] = []
+        holds: list[tuple[int, ...]] = []
+        stack = [root]
+        while stack:
+            node = stack.pop()
+            children = held_children(node)
+            nodes.append(node)
+            holds.append(tuple(map(id, children)))
+            stack.extend(children)
+        return cls(tuple(nodes), tuple(holds))
 
 
 class JsPassRecords(PassRecords):
     """
     The records of the passes of one call of `refinery.lib.scripts.js.deobfuscation.deobfuscate`
-    over the tree the cache *models* serves, under its options and kind of file. The call reads
-    what its passes need of the tree as the call found it through *read_input*, before the first
-    pass it runs.
+    over the tree the cache *models* serves, under its options and kind of file. The call reads what
+    its passes need of the tree as the call found it through *read_input*, before the first pass it
+    runs.
     """
 
     #: When set, a pass whose record stands is run anyway, with every value a pass keeps beside a
-    #: model dropped first, and the run raises `PassRecordDisagrees` where the pass changes the
-    #: tree or asks or tells the state of the run something else than the record holds; every run
-    #: that changes the program without moving the version of the tree raises as well. The test
-    #: suite sets it.
+    #: model dropped first, and the run raises `PassRecordDisagrees` where the pass changes the tree
+    #: or asks or tells the state of the run something else than the record holds; every run that
+    #: changes which node holds which without moving the version of the tree raises as well. A field
+    #: written in place that holds no node is not seen here. The test suite sets it.
     check: ClassVar[bool] = False
 
     def __init__(self, models: ModelCache, read_input: Callable[[], None] | None = None):
@@ -170,26 +183,30 @@ class JsPassRecords(PassRecords):
             self._read_input = None
             read_input()
         root = self._models.root
-        before: tuple[int, tuple[int, ...]] | None = None
+        version = tree_version(root)
+        layout: _Layout | None = None
         standing = None
         if self.check:
             if (standing := self._standing(transformer)) is not None:
                 self._models.forget_beside()
-            before = (tree_version(root), _layout(root))
+            layout = _Layout.of(root)
         notes = ReadNotes()
-        with noting(notes, _EVERY_KIND):
+        with noting_the_run(notes):
             changed = visit()
         state = self._state()
         entry = _Entry.of(state, notes.flattened().facts)
-        if before is not None:
-            self._check(transformer, standing, entry, changed, before)
+        if layout is not None:
+            self._check(transformer, standing, entry, changed, version, layout)
         if changed:
             if transformer.self_converging and entry.silent:
                 self._entries[transformer] = [entry]
             else:
                 self._entries.pop(transformer, None)
             return True
-        held = [kept for kept in self._entries.get(transformer, ()) if kept.version == state.version]
+        if state.version != version:
+            self._entries.pop(transformer, None)
+            return False
+        held = [kept for kept in self._entries.get(transformer, ()) if kept.version == version]
         if entry not in held:
             held.append(entry)
         self._entries[transformer] = held
@@ -201,15 +218,15 @@ class JsPassRecords(PassRecords):
         standing: _Entry | None,
         entry: _Entry,
         changed: bool,
-        before: tuple[int, tuple[int, ...]],
+        version: int,
+        layout: _Layout,
     ) -> None:
-        version, layout = before
         name = transformer.__name__
-        if entry.version == version and _layout(self._models.root) != layout:
+        if entry.version == version and _Layout.of(self._models.root).holds != layout.holds:
             raise PassRecordDisagrees(F'{name} changed the program without moving the version of the tree')
         if standing is None:
             return
-        if changed:
+        if changed or entry.version != version:
             raise PassRecordDisagrees(F'{name} changed a tree its record says it has nothing to do in')
         if entry != standing:
             raise PassRecordDisagrees(

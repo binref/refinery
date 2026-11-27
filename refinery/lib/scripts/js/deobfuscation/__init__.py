@@ -198,9 +198,9 @@ def deobfuscate(
 
 class _Run(NamedTuple):
     """
-    What every pipeline run of one `deobfuscate` call shares: the tree, the step budget, the
-    models, the options, the record of the trees the run settled and of the folds refused because
-    the scan does not follow every write, the pipeline it runs and the records of its passes.
+    What every pipeline run of one `deobfuscate` call shares: the tree, the step budget, the models,
+    the options, the record of the trees the run settled and of the folds refused because the scan
+    does not follow every write, the pipeline it runs and the records of its passes.
     """
     ast: JsScript
     max_steps: int

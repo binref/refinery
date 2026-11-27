@@ -55,6 +55,20 @@ class TestGlobalFinderInlining(TestJsDeobfuscator):
             '''
         ))
 
+    def test_a_function_returning_a_finder_call_is_a_finder_in_the_same_run(self):
+        source = 'function g() { return globalThis; } function h() { return g(); } h().alert(1);'
+        self.assertEqual(self._find(source), inspect.cleandoc(
+            '''
+            function g() {
+              return globalThis;
+            }
+            function h() {
+              return globalThis;
+            }
+            globalThis.alert(1);
+            '''
+        ))
+
     def test_short_circuit_chain_result_assignment_becomes_globalthis(self):
         source = 'function g() { return globalThis || global || window; } var x = g();'
         self.assertEqual(self._find(source), inspect.cleandoc(

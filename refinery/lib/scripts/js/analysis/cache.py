@@ -148,9 +148,9 @@ class ModelCache(ModelCacheBase):
     that every write the scan does not follow writes nothing runs inside `speculating`, which hands
     every build of the scan to the record of that assumption.
 
-    What a pass keeps beside a model (`beside`) is dropped with the models, and also where the tree
-    the run settled changed since it was kept, and it carries the notes of what the passes taking
-    it read while they held it.
+    What a pass keeps beside a model (`ModelCache.beside`) is dropped with the models, and also
+    where the tree the run settled changed since it was kept, and it carries the notes of what the
+    passes taking it read while they held it.
     """
 
     _SLOTS = (
@@ -268,9 +268,9 @@ class ModelCache(ModelCacheBase):
     @property
     def assuming(self) -> bool:
         """
-        Whether the run assumes that every write the scan does not follow writes nothing: the
-        models are served under a `refinery.lib.scripts.js.analysis.intrinsics.WriteSpeculation`
-        that neither the scan discharged nor a build refuted. Reading it builds nothing.
+        Whether the run assumes that every write the scan does not follow writes nothing: the models
+        are served under a `refinery.lib.scripts.js.analysis.intrinsics.WriteSpeculation` that
+        neither the scan discharged nor a build refuted. Reading it builds nothing.
         """
         speculation = self._speculation
         return speculation is not None and speculation.assuming
@@ -297,7 +297,7 @@ class ModelCache(ModelCacheBase):
 
     def forget_beside(self) -> None:
         """
-        Drop every value a pass keeps beside a model (`beside`).
+        Drop every value a pass keeps beside a model (`ModelCache.beside`).
         """
         self._beside = {}
 

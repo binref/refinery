@@ -6,8 +6,9 @@ import pkgutil
 import types
 import weakref
 
-from test import TestBase, lines_executed
+from test import TestBase, lines_executed, opportunity
 from test.lib.scripts.js.deobfuscation.selfcheck_programs import DOUBLE, DOUBLE_42, guarded
+from test.lib.scripts.js.deobfuscation.test_a_refuted_speculation import A_WRAPPER_ONLY_THE_SPECULATION_UNWRAPS
 from test.lib.scripts.js.deobfuscation.test_array_machines import A_MACHINE_WHOSE_HELPER_CONVERTS_A_FUNCTION_HANDED_ON
 from test.lib.scripts.js.deobfuscation.test_lzstrings import STRINGS_COMPRESSED
 from test.lib.scripts.js.run import deobfuscate_source
@@ -15,11 +16,11 @@ from test.lib.scripts.keptcheck import KeptAnalysisTest, checks
 
 from refinery.lib.scripts import Node, Transformer, _clone_node, set_body
 from refinery.lib.scripts.js import deobfuscation
-from refinery.lib.scripts.js.analysis.cache import model_cache
+from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation import _Run, deobfuscate, lzstrings
 from refinery.lib.scripts.js.deobfuscation.passrecords import PassRecordDisagrees
-from refinery.lib.scripts.js.model import JsCallExpression, JsExpressionStatement, JsIdentifier, JsScript
+from refinery.lib.scripts.js.model import JsBlockStatement, JsCallExpression, JsExpressionStatement, JsIdentifier, JsScript
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
@@ -215,6 +216,15 @@ class TestASecondCallOverTheTreeTheFirstCallLeft(TestBase):
                 deobfuscate(ast, observer=runs)
                 self.assertEqual(runs.passes, [])
 
+    @opportunity
+    def test_runs_no_pass_where_the_first_call_undid_its_speculation(self):
+        ast = _parsed(A_WRAPPER_ONLY_THE_SPECULATION_UNWRAPS)
+        with checks(on=False):
+            deobfuscate(ast)
+            runs = _Runs()
+            deobfuscate(ast, observer=runs)
+        self.assertEqual(runs.passes, [])
+
     def test_does_work_that_does_not_grow_with_the_program(self):
         def work(count: int) -> int:
             functions = ''.join(F'function u{index}() {{ return {index}; }}\n' for index in range(count))
@@ -248,10 +258,10 @@ class TestASecondCallAfterAnEdit(TestBase):
     def test_makes_the_fold_the_edit_allows(self):
         ast = _parsed('console.log(1);')
         deobfuscate(ast)
-        added = _parsed("var s = 'a' + 'b'; console.log(s);")
+        added = _parsed('var s = "a" + "b"; console.log(s);')
         set_body(ast, [*ast.body, *added.body])
         deobfuscate(ast)
-        self.assertEqual(_printed(ast), deobfuscate_source("console.log(1); var s = 'a' + 'b'; console.log(s);"))
+        self.assertEqual(_printed(ast), deobfuscate_source('console.log(1); var s = "a" + "b"; console.log(s);'))
 
 
 class TestACopyOfADeobfuscatedTree(TestBase):
@@ -282,6 +292,46 @@ class TestAPassThatRaised(TestBase):
         runs = _Runs()
         _driven(ast, _ReadingTheModel, _RaisingOnce, observer=runs)
         self.assertIn(_RaisingOnce, runs.passes)
+
+
+class TestAPassThatEditsTheTreeWithoutReportingIt(TestBase):
+
+    def test_is_run_by_a_later_call_on_the_tree_it_left(self):
+        removed: list[str] = []
+
+        class _ReportingEveryRemovalButTheFirst(Transformer):
+            def visit_JsScript(self, node: JsScript):
+                for name in ('a', 'b'):
+                    if _calls_of(node, name):
+                        set_body(node, [statement for statement in node.body if _call_of(statement, name) is None])
+                        if removed:
+                            self.mark_changed()
+                        removed.append(name)
+                        return None
+                return None
+
+        ast = _parsed('a(); b(); c();')
+        with checks(on=False):
+            _driven(ast, _ReportingEveryRemovalButTheFirst)
+            _driven(ast, _ReportingEveryRemovalButTheFirst)
+        self.assertEqual(_printed(ast), 'c();')
+
+
+class TestAPassThatAsksThroughAModelMadeOutsideTheRun(TestBase):
+
+    def test_makes_no_call_run_again_assuming_the_writes_are_followed(self):
+        class _AskingThroughAModelMadeOutsideTheRun(Transformer):
+            def visit_JsScript(self, node: JsScript):
+                ModelCache(node, self.options).effects.builtin_writes_followed()
+                return None
+
+        ast = _parsed(_A_FUNCTION_HANDED_ON_BESIDE_A_BUILT_IN_HANDED_ON)
+        first = _Runs()
+        again = _Runs()
+        with checks(on=False):
+            _driven(ast, _AskingThroughAModelMadeOutsideTheRun, observer=first)
+            _driven(ast, _AskingThroughAModelMadeOutsideTheRun, observer=again)
+        self.assertEqual((len(first.forks), len(again.forks)), (0, 0))
 
 
 class TestAFoldThatNeedsTheSettledTreeAndTheWritesFollowed(TestBase):
@@ -420,6 +470,17 @@ class TestThePassCheck(KeptAnalysisTest):
 
         with self.assertRaises(PassRecordDisagrees):
             _driven(_parsed('console.log(1);'), _AddingInPlace)
+
+    def test_refuses_a_pass_that_moves_a_statement_out_of_its_block_in_place(self):
+        class _MovingOutOfABlockInPlace(Transformer):
+            def visit_JsScript(self, node: JsScript):
+                block = node.body[0]
+                if isinstance(block, JsBlockStatement) and block.body:
+                    node.body.insert(0, block.body.pop(0))
+                return None
+
+        with self.assertRaises(PassRecordDisagrees):
+            _driven(_parsed('{ a(); } b();'), _MovingOutOfABlockInPlace)
 
     def test_refuses_a_pass_that_breaks_its_promise_to_need_no_second_run(self):
         class _RemovingOneCallPerRun(Transformer):
