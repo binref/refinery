@@ -26,6 +26,7 @@ from test.lib.scripts.js.printing import function_named
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 from refinery.lib.scripts import Node, set_child, set_child_list, set_value, tree_version
+from refinery.lib.scripts.js.analysis.changes import EffectFact
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
 from refinery.lib.scripts.js.analysis.effects import build_effects
 from refinery.lib.scripts.js.analysis.environment import FileKind, HostEnvironment
@@ -3517,6 +3518,64 @@ class TestWhatAFunctionMayDoAfterAnEditElsewhere(KeptAnalysisTest):
                 after = _what_is_said(cache.effects.summary_of(function_named(ast, case.focus)))
                 self.assertEqual(_said_beyond(after, before), case.gained)
                 self.assertEqual(_said_beyond(before, after), case.lost)
+
+
+class TestWhatAnUpdateOfTheKeptEffectModelReports(KeptAnalysisTest):
+
+    _SOURCE = 'function f() { return 1; } function g() { return f(); } function h() { return 2; } console.log(g(), h());'
+
+    @staticmethod
+    def _prepend(ast: JsScript, name: str, source: str) -> None:
+        body = function_named(ast, name).body
+        assert body is not None
+        set_child_list(body, 'body', [JsParser(source).parse().body[0], *body.body])
+
+    @staticmethod
+    def _append(ast: JsScript, source: str) -> None:
+        set_child_list(ast, 'body', [*ast.body, JsParser(source).parse().body[0]])
+
+    def test_a_reader_standing_at_one_version_reads_the_summaries_an_edit_changed_and_no_other(self):
+        ast = JsParser(self._SOURCE).parse()
+        cache = ModelCache(ast)
+        standing = cache.effects.state.change
+        self._prepend(ast, 'f', 'console.log(1);')
+        cache.effects
+        since = standing.since()
+        self.assertLessEqual({function_named(ast, 'f'), function_named(ast, 'g')}, since.runs)
+        self.assertNotIn(function_named(ast, 'h'), since.runs)
+        self.assertEqual(since.facts, set())
+
+    def test_a_reader_standing_at_one_version_reads_what_two_updates_changed_at_once(self):
+        ast = JsParser(self._SOURCE).parse()
+        cache = ModelCache(ast)
+        standing = cache.effects.state.change
+        self._prepend(ast, 'h', 'console.log(1);')
+        cache.effects
+        self._append(ast, 'Math.floor = function () { return 1; };')
+        cache.effects
+        since = standing.since()
+        self.assertIn(function_named(ast, 'h'), since.runs)
+        self.assertEqual(since.facts, {EffectFact.INTRINSICS_PRISTINE})
+
+    def test_a_reader_reads_each_fact_of_the_effect_model_an_edit_changed(self):
+        cases: dict[str, tuple[str, set[EffectFact]]] = {
+            'a built-in overwritten'                : (
+                'Math.floor = function () { return 1; };',
+                {EffectFact.INTRINSICS_PRISTINE},
+            ),
+            'an accessor installed on a prototype'  : (
+                'Object.defineProperty(Object.prototype, "toString", {value: function () { return 1; }});',
+                {EffectFact.GLOBAL_PRISTINE, EffectFact.INSTALL_KEYS},
+            ),
+        }
+        for label, (statement, facts) in cases.items():
+            with self.subTest(label):
+                ast = JsParser(self._SOURCE).parse()
+                cache = ModelCache(ast)
+                standing = cache.effects.state.change
+                self._append(ast, statement)
+                cache.effects
+                self.assertEqual(standing.since().facts, facts)
 
 
 class TestTheWorkOfTheKeptEffectModel(KeptAnalysisTest):

@@ -27,6 +27,7 @@ from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.components import strongly_connected_components
 from refinery.lib.scripts.analysis.units import covering_unit
 from refinery.lib.scripts.js.analysis.changes import (
+    EffectChange,
     EffectFact,
     ModelChange,
     ProgramFact,
@@ -308,13 +309,17 @@ class EffectState:
     may write each binding (*writers*). It reads the semantic model and the write
     scan, and no record of a run and no answer to a question asked of the model. A state kept across
     edits (`KeptEffects`) holds the runs and the summaries of what its summaries are put together
-    from.
+    from, and the report of the update that made it what it is (*change*), the last of a chain a
+    reader standing at the report of an earlier version reads what changed since then by
+    (`refinery.lib.scripts.js.analysis.changes.EffectChange`); the report of a state worked out
+    from scratch names nothing.
     """
     intrinsics_pristine: bool
     installs: GlobalInstalls
     functions: Collection[Node] = field(default_factory=list)
     summaries: Mapping[Node, EffectSummary] = field(default_factory=dict)
     writers: dict[Binding, dict[Node, None]] = field(default_factory=dict)
+    change: EffectChange = field(default_factory=EffectChange)
 
 
 class Effects(NamedTuple):
@@ -1328,7 +1333,9 @@ def update_kept_effects(kept: KeptEffects, changes: ChangeSet) -> KeptEffects:
     the semantic model, the records and the write scan since the ones it stands at, reading the scan
     and the ordering model through the cache serving the update (*changes*). The three facts of the
     effect model are read anew, a fixed number of lookups, and the ones that changed are reported to
-    the summaries (`update_summaries`).
+    the summaries (`update_summaries`). The runs whose summary changed or went and the facts that
+    changed are the report of the update, which the state holds next in its chain
+    (`EffectState.change`).
     """
     models = typing.cast('ModelCache', changes.models)
     records = kept.scan.records
@@ -1355,6 +1362,9 @@ def update_kept_effects(kept: KeptEffects, changes: ChangeSet) -> KeptEffects:
         kept.scan_report.since().names,
     )
     _publish(state, kept.composed, change)
+    report = EffectChange(frozenset((*change.runs, *change.dropped)), frozenset(facts))
+    state.change.later = report
+    state.change = report
     if kept.recorded:
         for unit in change.parts:
             model.assumed_keys.take(kept.composed.parts[unit].assumed)

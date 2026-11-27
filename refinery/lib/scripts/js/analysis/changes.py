@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from refinery.lib.scripts.js.analysis.model import Binding, Scope
 
 __all__ = [
+    'EffectChange',
     'EffectFact',
     'ModelChange',
     'ProgramFact',
@@ -291,6 +292,31 @@ class _Combined:
             renamed_scopes=frozenset(self.renamed),
             facts=frozenset(self.facts),
         )
+
+
+@dataclass(eq=False)
+class EffectChange(ReportChain['EffectChange']):
+    """
+    What one update of a kept effect model
+    (`refinery.lib.scripts.js.analysis.summaries.update_kept_effects`) changed: the runs whose
+    summary changed or that it dropped (`runs`), and the facts of the effect model that changed
+    (`facts`). The reports of the updates of an effect model form a chain (`ReportChain`).
+    """
+    runs: frozenset[Node] = frozenset()
+    facts: frozenset[EffectFact] = frozenset()
+    later: EffectChange | None = None
+
+    @classmethod
+    def folded(cls, reports: Iterable[EffectChange]) -> EffectChange:
+        """
+        The runs and the facts any of *reports* names as changed.
+        """
+        runs: set[Node] = set()
+        facts: set[EffectFact] = set()
+        for report in reports:
+            runs.update(report.runs)
+            facts.update(report.facts)
+        return EffectChange(frozenset(runs), frozenset(facts))
 
 
 @dataclass(eq=False)
