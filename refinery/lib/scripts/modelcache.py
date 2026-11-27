@@ -20,7 +20,7 @@ from __future__ import annotations
 import enum
 import weakref
 
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Callable, ClassVar, Generator, Hashable, NamedTuple, TypeVar
 
@@ -422,7 +422,8 @@ class ModelCacheBase:
         value = getattr(self, slot)
         if value is None:
             kept = self._KEPT.get(slot)
-            value = build() if kept is None else kept.serve(self._kept_state(slot, kept, build), self)
+            with self._building():
+                value = build() if kept is None else kept.serve(self._kept_state(slot, kept, build), self)
             if (
                 self._holds()
                 and self._late_fill is None
@@ -433,6 +434,14 @@ class ModelCacheBase:
             setattr(self, slot, value)
             self._served(slot, value)
         return value
+
+    def _building(self) -> AbstractContextManager[object]:
+        """
+        Entered around every build, update and serve of a model. A model is built for the tree, not
+        for whoever asked for it first: a language whose computations note what they read builds
+        it apart from them here. The base enters nothing.
+        """
+        return nullcontext()
 
     def _kept_state(self, slot: str, kept: KeptSlot, build: Callable[[], object]) -> object:
         """

@@ -30,6 +30,7 @@ from refinery.lib.scripts.analysis.cfg import ElementLocator
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.dominance import build_dominance
 from refinery.lib.scripts.js.analysis.liveness import build_liveness
+from refinery.lib.scripts.js.analysis.reads import ReadNotes, noting
 from refinery.lib.scripts.js.deobfuscation import deobfuscate
 from refinery.lib.scripts.js.deobfuscation.cff import JsStateMachineUnflattening
 from refinery.lib.scripts.js.deobfuscation.deadcode import JsDeadCodeElimination
@@ -136,6 +137,85 @@ class TestModelCache(KeptAnalysisTest):
             [id(n) for n in cache.liveness.dead_stores()],
             [id(n) for n in live_fresh.dead_stores()],
         )
+
+
+_ASKED_APART = (
+    'var shared = []; function g() { return shared; } function f(o) { var t = g(); t[0] = 1; return o.x; } console.log(f({}));',
+    'function o() { var t; function w() { t = 1; } w(); return t; } var k = String.fromCharCode(65); console.log(o(), k);',
+    'var m = Math; function k() { m.max = function () { return 7; }; } k(); with ({}) { console.log(m.floor(1.5)); }',
+)
+
+_QUESTIONS: dict[str, tuple[Callable[[ModelCache], object], Callable[[ModelCache], object]]] = {
+    'a fact of the semantic model': (
+        lambda cache: cache.model,
+        lambda cache: cache.model.has_reflection_surface(),
+    ),
+    'a fact of the effect model': (
+        lambda cache: cache.effects,
+        lambda cache: cache.effects.global_pristine,
+    ),
+    'the names the bindings of the top may hold': (
+        lambda cache: cache.binding_records,
+        lambda cache: [cache.binding_records.names_of(binding) for binding in cache.model.root_scope.bindings.values()],
+    ),
+}
+
+
+def _reads_noted(script: Node, notes: ReadNotes) -> tuple:
+    position = {id(node): index for index, node in enumerate(script.walk())}
+
+    def at(nodes) -> list[int]:
+        return sorted(position.get(id(node), -1) for node in nodes)
+
+    flat = notes.flattened()
+    return (
+        sorted(
+            (binding.name, position.get(id(binding.scope.node), -1), sorted(kind.value for kind in kinds))
+            for binding, kinds in flat.bindings.items()
+        ),
+        at(flat.bodies),
+        at(flat.units),
+        at(flat.standing),
+        sorted(flat.names),
+        sorted(fact.value for fact in flat.facts),
+        flat.whole,
+    )
+
+
+def _notes_of_asking(source: str, name: str, built_before: bool, edited: bool) -> tuple:
+    analysis, question = _QUESTIONS[name]
+    script = JsParser(source).parse()
+    cache = ModelCache(script)
+    if edited:
+        question(cache)
+        _remove_from_parent(script.body[-1])
+    if built_before:
+        analysis(cache)
+    notes = ReadNotes()
+    with noting(notes):
+        question(cache)
+    return _reads_noted(script, notes)
+
+
+class TestAnAnalysisIsBuiltApartFromWhoAskedForIt(TestBase):
+
+    def test_the_first_to_ask_for_an_analysis_notes_what_its_question_read_and_nothing_the_build_read(self):
+        for source in _ASKED_APART:
+            for name in _QUESTIONS:
+                with self.subTest(source=source, question=name):
+                    self.assertEqual(
+                        _notes_of_asking(source, name, built_before=False, edited=False),
+                        _notes_of_asking(source, name, built_before=True, edited=False),
+                    )
+
+    def test_the_first_to_ask_for_an_analysis_after_an_edit_notes_what_its_question_read_and_nothing_the_update_read(self):
+        for source in _ASKED_APART:
+            for name in _QUESTIONS:
+                with self.subTest(source=source, question=name):
+                    self.assertEqual(
+                        _notes_of_asking(source, name, built_before=False, edited=True),
+                        _notes_of_asking(source, name, built_before=True, edited=True),
+                    )
 
 
 @a_property_of_the_pin_itself

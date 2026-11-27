@@ -11,7 +11,8 @@ program it reads, fails the read, while `checking` holds. A value is taken up to
 standing in it cover, which is a body the value lends and not the value. A write that names no value
 and is the target of no assignment or declarator, such as the global object handed to a call,
 stores what the keys say that a destructuring around it reads on its way to the write, and nothing
-of the code around it otherwise.
+of the code around it otherwise. What the check reads, it reads apart from the computation that
+asked for the records (`refinery.lib.scripts.js.analysis.reads.apart`), which notes none of it.
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ from refinery.lib.scripts.js.analysis.model import (
     stored_value,
 )
 from refinery.lib.scripts.js.analysis.pieces import copied
+from refinery.lib.scripts.js.analysis.reads import apart
 from refinery.lib.scripts.js.analysis.records import RecordChange, RecordGroup, RecordState
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.keys import KeyAssumptions, key_text
@@ -258,7 +260,8 @@ def install() -> typing.Callable[[], None]:
     def checked(self: ModelCache):
         records = serve(self)
         if checking[0]:
-            _check(records._state)
+            with apart():
+                _check(records._state)
         return records
 
     def asked(self: records_module.BindingRecords, binding: Binding, test: records_module.ReferenceTest) -> bool:

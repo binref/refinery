@@ -448,6 +448,16 @@ def computing(
         yield notes
 
 
+def apart() -> contextlib.AbstractContextManager[ReadNotes]:
+    """
+    Compute in the block for none of the computations in progress: what the block reads is noted
+    by none of them, and only by the computations made inside the block. A model is built and
+    updated apart, whoever asked for it first
+    (`refinery.lib.scripts.js.analysis.cache.ModelCache`).
+    """
+    return _frame(ReadNotes(), frozenset(), frozenset())
+
+
 def watching(watcher: _Watcher) -> Callable[[], None]:
     """
     Enter *watcher* around every computation of a unit (`computing`) from now on, and return what

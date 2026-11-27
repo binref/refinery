@@ -10,7 +10,7 @@ slots and their `build_*` wiring.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from typing import Callable, Generator, Hashable, TypeVar
 
 from refinery.lib.scripts import Node, Transformer
@@ -43,7 +43,7 @@ from refinery.lib.scripts.js.analysis.judgments import RunRecords
 from refinery.lib.scripts.js.analysis.liveness import LivenessModel, build_liveness
 from refinery.lib.scripts.js.analysis.model import ModelOptions, SemanticModel
 from refinery.lib.scripts.js.analysis.reaching import ReachingModel, build_reaching
-from refinery.lib.scripts.js.analysis.reads import ReadNotes, share
+from refinery.lib.scripts.js.analysis.reads import ReadNotes, apart, share
 from refinery.lib.scripts.js.analysis.records import (
     BindingRecords,
     RecordState,
@@ -300,6 +300,9 @@ class ModelCache(ModelCacheBase):
         Drop every value a pass keeps beside a model (`ModelCache.beside`).
         """
         self._beside = {}
+
+    def _building(self) -> AbstractContextManager[ReadNotes]:
+        return apart()
 
     @property
     def model_options(self) -> ModelOptions:
