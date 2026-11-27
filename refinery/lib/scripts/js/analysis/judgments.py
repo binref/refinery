@@ -542,7 +542,7 @@ def _tell_refusal(refusals: UnfollowedWriteRefusals) -> None:
     refusals.note()
 
 
-@read_path(ReadKind.RUN, facts=(RunFact.SETTLED, RunFact.DEFERRED))
+@read_path(ReadKind.RUN, facts=(RunFact.DEFERRED,))
 def _tell_deferral(settlement: ConversionSettlement, version: int) -> None:
     """
     Tell the run whose record *settlement* is that a question asked on the tree at *version* was
@@ -562,15 +562,15 @@ class RunRecords:
     They are the one place a question about the state of the run is asked and a decision told to it:
     each asks or tells through a read path of the run
     (`refinery.lib.scripts.js.analysis.reads.ReadKind.RUN`), which notes its fact
-    (`refinery.lib.scripts.js.analysis.changes.RunFact`) in the computation in progress, so that the
-    record of a pass run holds what it asked and told the run
+    (`refinery.lib.scripts.js.analysis.changes.RunFact`) in the computation in progress, a question
+    the answer it gave, so that the record of a pass run holds what it asked and told the run
     (`refinery.lib.scripts.js.deobfuscation.passrecords`). Records made outside a run tell nothing,
     and so a decision told to them is noted nowhere.
     """
     settlement: ConversionSettlement | None = None
     refusals: UnfollowedWriteRefusals | None = None
 
-    @read_path(ReadKind.RUN, facts=(RunFact.FOLLOWED,))
+    @read_path(ReadKind.RUN, yes=(RunFact.FOLLOWED,), no=(RunFact.UNFOLLOWED,))
     def followed(self, writes: IntrinsicWrites) -> bool:
         """
         Whether the write scan *writes*, as the run reads it, follows every write on a built-in
@@ -589,7 +589,7 @@ class RunRecords:
         if self.refusals is not None:
             _tell_refusal(self.refusals)
 
-    @read_path(ReadKind.RUN, facts=(RunFact.SETTLED,))
+    @read_path(ReadKind.RUN, yes=(RunFact.SETTLED,), no=(RunFact.UNSETTLED,))
     def settled(self, version: int) -> bool:
         """
         Whether the tree at *version* is the one the run settled; a cache made outside a run holds
@@ -600,10 +600,11 @@ class RunRecords:
     def defer(self, version: int) -> None:
         """
         Tell the run that a question asked on the tree at *version* was refused until a settled
-        tree. Telling it reads whether the tree is settled: the run settles the tree it waits on and
-        asks the question again there.
+        tree. Telling it asks whether the tree is settled (`RunRecords.settled`): the run settles the
+        tree it waits on and asks the question again there.
         """
         if self.settlement is not None:
+            self.settled(version)
             _tell_deferral(self.settlement, version)
 
 

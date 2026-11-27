@@ -10,7 +10,7 @@ A run of a pass reads the tree, the options of the call and the kind of file, th
 and what passes keep beside a model (`refinery.lib.scripts.js.analysis.cache.ModelCache.beside`).
 The records are kept per pass, per options and per kind of file, and a run is computed with notes of
 the state of the run (`refinery.lib.scripts.js.analysis.reads.noting_the_run`), in which the
-questions about the state of the run note themselves
+questions about the state of the run note the answers they gave
 (`refinery.lib.scripts.js.analysis.judgments.RunRecords`): whether the write scan follows every
 write, and whether the tree is the one the run settled. A record stands where the tree is at the
 version it was made at and each of these questions its run asked would be answered as it was. The
@@ -81,8 +81,8 @@ class _Entry(NamedTuple):
         """
         return cls(
             state.version,
-            state.assuming if RunFact.FOLLOWED in facts else None,
-            state.settled if RunFact.SETTLED in facts else None,
+            state.assuming if RunFact.FOLLOWED in facts or RunFact.UNFOLLOWED in facts else None,
+            state.settled if RunFact.SETTLED in facts or RunFact.UNSETTLED in facts else None,
             RunFact.REFUSED in facts,
             RunFact.DEFERRED in facts,
         )

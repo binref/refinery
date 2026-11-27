@@ -127,14 +127,16 @@ class EffectFact(enum.Enum):
 class RunFact(enum.Enum):
     """
     A fact of the state of one deobfuscation run, which no analysis keeps, since it changes while
-    the tree stands: whether the write scan follows every write on a built-in object as the run
-    reads it (*FOLLOWED*), and whether the tree is the one the run settled (*SETTLED*), each read by
-    a question; that a fold was refused because the scan does not follow every write (*REFUSED*),
-    and that a fold waits for the settled tree (*DEFERRED*), each told the run
-    (`refinery.lib.scripts.js.analysis.judgments.RunRecords`).
+    the tree stands: that the write scan follows every write on a built-in object as the run reads
+    it (*FOLLOWED*) or does not (*UNFOLLOWED*), and that the tree is the one the run settled
+    (*SETTLED*) or is not (*UNSETTLED*), each the answer a question gave; that a fold was refused
+    because the scan does not follow every write (*REFUSED*), and that a fold waits for the settled
+    tree (*DEFERRED*), each told the run (`refinery.lib.scripts.js.analysis.judgments.RunRecords`).
     """
     FOLLOWED = 'followed'
+    UNFOLLOWED = 'unfollowed'
     SETTLED = 'settled'
+    UNSETTLED = 'unsettled'
     REFUSED = 'refused'
     DEFERRED = 'deferred'
 

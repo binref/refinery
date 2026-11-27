@@ -527,7 +527,7 @@ class ReadPath(NamedTuple):
     """
     A function declared a read path (`read_path`): the function as modules and classes hold it,
     the kind of fact it reads, the name of the parameter holding what it reads of, where it notes
-    that, and the facts of the program it reads.
+    that, and every fact it may note, whatever it answers or by its answer.
     """
     function: Callable
     kind: ReadKind
@@ -542,22 +542,31 @@ def read_path(
     kind: ReadKind,
     subject: str | None = None,
     facts: Iterable[ProgramFact | EffectFact | RunFact] = (),
+    yes: Iterable[RunFact] = (),
+    no: Iterable[RunFact] = (),
 ) -> Callable[[_Function], _Function]:
     """
     Declare the decorated function a read path for facts of *kind*: what it reads while a unit is
     computed is read by that unit as a fact of that kind. Where *subject* names the parameter
     holding the binding, function or name it reads of, or *facts* names the facts of the program it
-    reads, every call made while a unit is computed with notes (`computing`) notes them; a read
-    path of the answers of a model built for every version (`ReadKind.VERSION`) names its subject,
-    notes nothing of what it reads itself, and refuses to be read by a computation that is not
-    asked again for it at every update. A read path that notes nothing is returned as it is.
+    reads, every call made while a unit is computed with notes (`computing`) notes them; a question
+    whose answer is a fact of its own notes the facts *yes* where it answers true and the facts *no*
+    where it answers false. A read path of the answers of a model built for every version
+    (`ReadKind.VERSION`) names its subject, notes nothing of what it reads itself, and refuses to be
+    read by a computation that is not asked again for it at every update. A read path that notes
+    nothing is returned as it is.
     """
     noted_facts = frozenset(facts)
+    yes_facts = frozenset(yes)
+    no_facts = frozenset(no)
+    answered = bool(yes_facts or no_facts)
     if kind is ReadKind.VERSION and subject is None:
         raise TypeError('a read path of the answers of a model built for every version names its subject')
+    if kind is ReadKind.VERSION and answered:
+        raise TypeError('a read path of the answers of a model built for every version notes nothing of its answer')
 
     def declare(function: _Function) -> _Function:
-        if subject is None and not noted_facts:
+        if subject is None and not noted_facts and not answered:
             _READ_PATHS.append(ReadPath(function, kind, None, noted_facts))
             return function
         name = subject or ''
@@ -575,7 +584,10 @@ def read_path(
             if noted_facts:
                 notes.read_facts(noted_facts)
             if kind is not ReadKind.VERSION:
-                return function(*args, **kwargs)
+                answer = function(*args, **kwargs)
+                if answered:
+                    notes.read_facts(yes_facts if answer else no_facts)
+                return answer
             if ReadKind.VERSION not in _asked_again[-1]:
                 raise RuntimeError(
                     'an answer of a model built for every version is read by a computation that is not'
@@ -584,7 +596,7 @@ def read_path(
             with noting(ReadNotes(), _VERSIONS):
                 return function(*args, **kwargs)
 
-        _READ_PATHS.append(ReadPath(noted, kind, subject, noted_facts))
+        _READ_PATHS.append(ReadPath(noted, kind, subject, noted_facts | yes_facts | no_facts))
         return typing.cast(_Function, noted)
     return declare
 

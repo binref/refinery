@@ -6,6 +6,8 @@ import pkgutil
 import types
 import weakref
 
+from typing import AbstractSet, Callable
+
 from test import TestBase, lines_executed, opportunity
 from test.lib.scripts.js.deobfuscation.selfcheck_programs import DOUBLE, DOUBLE_42, guarded
 from test.lib.scripts.js.deobfuscation.test_a_refuted_speculation import A_WRAPPER_ONLY_THE_SPECULATION_UNWRAPS
@@ -14,10 +16,14 @@ from test.lib.scripts.js.deobfuscation.test_lzstrings import STRINGS_COMPRESSED
 from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.keptcheck import KeptAnalysisTest, checks
 
-from refinery.lib.scripts import Node, Transformer, _clone_node, set_body
+from refinery.lib.scripts import Node, Transformer, _clone_node, set_body, tree_version
 from refinery.lib.scripts.js import deobfuscation
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
+from refinery.lib.scripts.js.analysis.changes import RunFact
+from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
+from refinery.lib.scripts.js.analysis.intrinsics import UnfollowedWriteRefusals
+from refinery.lib.scripts.js.analysis.reads import ReadNotes, noting_the_run
 from refinery.lib.scripts.js.deobfuscation import _Run, deobfuscate, lzstrings
 from refinery.lib.scripts.js.deobfuscation.passrecords import PassRecordDisagrees
 from refinery.lib.scripts.js.model import JsBlockStatement, JsCallExpression, JsExpressionStatement, JsIdentifier, JsScript
@@ -352,6 +358,50 @@ class TestTheRunAssumingTheWritesAreFollowed(TestBase):
         self.assertEqual(len(runs.forks), 1)
         self.assertEqual(runs.forks[0].until_the_first_change(), [_FoldingWhereTheWritesAreFollowed])
         self.assertNotIn('markB', _printed(ast))
+
+
+def _run_facts(ask: Callable[[], object]) -> tuple[object, AbstractSet[RunFact]]:
+    notes = ReadNotes()
+    with noting_the_run(notes):
+        answer = ask()
+    return answer, {fact for fact in notes.flattened().facts if isinstance(fact, RunFact)}
+
+
+class TestTheQuestionsAboutTheRun(TestBase):
+
+    def test_a_run_asking_whether_the_scan_follows_every_write_notes_the_answer_it_got(self):
+        for source, followed in (
+            ('console.log([1, 2].join());', True),
+            ('function tamper(f) { [].constructor.prototype.join = f; } console.log([1, 2].join());', False),
+        ):
+            with self.subTest(source=source):
+                cache = ModelCache(_parsed(source), refusals=UnfollowedWriteRefusals())
+                answer, facts = _run_facts(cache.effects.builtin_writes_followed)
+                self.assertEqual(answer, followed)
+                self.assertEqual(facts & {RunFact.FOLLOWED, RunFact.UNFOLLOWED}, {RunFact.FOLLOWED if followed else RunFact.UNFOLLOWED})
+
+    def test_a_run_asking_whether_the_tree_is_the_settled_one_notes_the_answer_it_got(self):
+        for settled in (True, False):
+            with self.subTest(settled=settled):
+                script = _parsed('console.log(1);')
+                settlement = ConversionSettlement()
+                if settled:
+                    settlement.settle(tree_version(script))
+                cache = ModelCache(script, settlement=settlement)
+                answer, facts = _run_facts(lambda: cache.records.settled(tree_version(script)))
+                self.assertEqual(answer, settled)
+                self.assertEqual(facts, {RunFact.SETTLED if settled else RunFact.UNSETTLED})
+
+    def test_a_run_told_that_a_fold_waits_for_the_settled_tree_notes_whether_the_tree_was_the_settled_one(self):
+        for settled in (True, False):
+            with self.subTest(settled=settled):
+                script = _parsed('console.log(1);')
+                settlement = ConversionSettlement()
+                if settled:
+                    settlement.settle(tree_version(script))
+                cache = ModelCache(script, settlement=settlement)
+                _, facts = _run_facts(lambda: cache.records.defer(tree_version(script)))
+                self.assertEqual(facts, {RunFact.SETTLED if settled else RunFact.UNSETTLED, RunFact.DEFERRED})
 
 
 class TestAStoreBesideAModel(TestBase):
