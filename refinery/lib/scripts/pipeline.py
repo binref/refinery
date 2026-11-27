@@ -103,10 +103,17 @@ class PassRecords:
         """
         raise NotImplementedError
 
-    def run(self, transformer: type[Transformer], visit: Callable[[], bool]) -> bool:
+    def run(
+        self,
+        transformer: type[Transformer],
+        make: Callable[[], Transformer],
+        visit: Callable[[Transformer], bool],
+    ) -> bool:
         """
-        Run *transformer* once through *visit*, which returns whether the run changed the tree, and
-        return that.
+        Run *transformer* once, and return whether the run changed the tree. Each call of *make*
+        gives a new object of the transformer, holding the cache and the options of the run, and
+        *visit* runs such an object over the tree, with the observer called around it, and returns
+        whether it changed the tree. The run is the visit of the object the records hand to it.
         """
         raise NotImplementedError
 
@@ -125,8 +132,13 @@ class GroupRunRecords(PassRecords):
     def idle(self, transformer: type[Transformer]) -> bool:
         return transformer in self._idle
 
-    def run(self, transformer: type[Transformer], visit: Callable[[], bool]) -> bool:
-        changed = visit()
+    def run(
+        self,
+        transformer: type[Transformer],
+        make: Callable[[], Transformer],
+        visit: Callable[[Transformer], bool],
+    ) -> bool:
+        changed = visit(make())
         if not changed:
             self._idle.add(transformer)
         elif transformer.self_converging:
@@ -173,7 +185,8 @@ class TransformerGroup:
             for cls in self.transformers:
                 if records.idle(cls):
                     continue
-                if not records.run(cls, functools.partial(self._visit, cls, ast, models, options, observer)):
+                make = functools.partial(self._make, cls, models, options)
+                if not records.run(cls, make, functools.partial(self._visit, cls, ast, observer)):
                     continue
                 steps += 1
                 round_changed = True
@@ -184,21 +197,27 @@ class TransformerGroup:
             changed = True
         return changed, steps
 
+    @staticmethod
+    def _make(transformer: type[Transformer], models: AnalysisCache | None, options: object | None) -> Transformer:
+        """
+        A new object of *transformer* that shares the cache *models* and reads *options*.
+        """
+        t = transformer()
+        t.models = models
+        t.options = options
+        return t
+
     def _visit(
         self,
         cls: type[Transformer],
         ast: Node,
-        models: AnalysisCache | None,
-        options: object | None,
         observer: PipelineObserver | None,
+        t: Transformer,
     ) -> bool:
         """
-        Run the transformer *cls* once over *ast*, with *observer* called around it, and return
-        whether it changed the tree.
+        Run *t*, an object of the transformer *cls*, once over *ast*, with *observer* called around
+        it, and return whether it changed the tree.
         """
-        t = cls()
-        t.models = models
-        t.options = options
         if observer is None:
             t.visit(ast)
             return t.changed

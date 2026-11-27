@@ -295,14 +295,72 @@ class _Records(PassRecords):
     def idle(self, transformer: type[Transformer]) -> bool:
         return transformer in self._idle
 
-    def run(self, transformer: type[Transformer], visit: Callable[[], bool]) -> bool:
-        changed = visit()
+    def run(
+        self,
+        transformer: type[Transformer],
+        make: Callable[[], Transformer],
+        visit: Callable[[Transformer], bool],
+    ) -> bool:
+        changed = visit(make())
         if not changed:
             self._idle.add(transformer)
         return changed
 
 
+class _Making(_Records):
+
+    def __init__(self, options: object | None = None):
+        super().__init__()
+        self.made: list[Transformer] = []
+        self._options = options
+
+    def run(
+        self,
+        transformer: type[Transformer],
+        make: Callable[[], Transformer],
+        visit: Callable[[Transformer], bool],
+    ) -> bool:
+        spare = make()
+        handed = make()
+        if self._options is not None:
+            handed.options = self._options
+        self.made.extend((spare, handed))
+        changed = visit(handed)
+        if not changed:
+            self._idle.add(transformer)
+        return changed
+
+
+class _Cache:
+
+    def invalidate(self) -> None:
+        pass
+
+
+class _StampOptions(Transformer):
+
+    def visit__MockNode(self, node: _MockNode):
+        key = str(self.options)
+        if key not in node.counters:
+            node.counters[key] = 1
+            self.mark_changed()
+
+
 class TestPassRecords(unittest.TestCase):
+
+    def test_the_records_make_objects_of_a_pass_that_hold_the_cache_and_the_options_of_the_run(self):
+        cache = _Cache()
+        records = _Making()
+        TransformerGroup('g', _ChangeN(1)).run(_MockNode(), models=cache, options='run', records=records)
+        self.assertEqual(len({id(made) for made in records.made}), len(records.made))
+        self.assertEqual({(id(made.models), made.options) for made in records.made}, {(id(cache), 'run')})
+
+    def test_a_run_is_made_with_the_object_the_records_hand_back(self):
+        node = _MockNode()
+        ledger = _EventLedger()
+        TransformerGroup('g', _StampOptions).run(node, options='run', observer=ledger, records=_Making('handed'))
+        self.assertEqual(node.counters, {'handed': 1})
+        self.assertEqual([event[4] for event in ledger.events if event[0] == 'after'], [True, False])
 
     def test_a_pass_the_records_call_idle_is_not_run_and_not_observed(self):
         node = _MockNode()

@@ -178,7 +178,12 @@ class JsPassRecords(PassRecords):
             records.settlement.defer(entry.version)
         return True
 
-    def run(self, transformer: type[Transformer], visit: Callable[[], bool]) -> bool:
+    def run(
+        self,
+        transformer: type[Transformer],
+        make: Callable[[], Transformer],
+        visit: Callable[[Transformer], bool],
+    ) -> bool:
         if (read_input := self._read_input) is not None:
             self._read_input = None
             read_input()
@@ -192,7 +197,7 @@ class JsPassRecords(PassRecords):
             layout = _Layout.of(root)
         notes = ReadNotes()
         with noting_the_run(notes):
-            changed = visit()
+            changed = visit(make())
         state = self._state()
         entry = _Entry.of(state, notes.flattened().facts)
         if layout is not None:
