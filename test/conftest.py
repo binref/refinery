@@ -1,5 +1,5 @@
 """
-Three differentials, each an option that runs a whole test selection under a cost device turned off,
+Four differentials, each an option that runs a whole test selection under a cost device turned off,
 and one option that turns the checks of the kept analyses on in every test:
 
 - `--no-pin` makes every model-cache pin hold nothing (`ModelCacheBase.holding`), so each model
@@ -20,6 +20,15 @@ and one option that turns the checks of the kept analyses on in every test:
 - `--no-node-answers` asks Node about every program instead of giving the answer it kept from an
   earlier run. A kept answer is a cost device as well, so any test that fails only under this
   option was given an answer that Node no longer gives.
+
+- `--no-kept-looks` makes every call of the JavaScript deobfuscator keep nothing of what the
+  passes that look at one unit at a time left in earlier calls, so that each such pass looks at
+  every unit once in every call
+  (`refinery.lib.scripts.js.deobfuscation.passrecords.JsPassRecords.keeping_looks`). What they
+  keep is a cost device the same way, so any test whose outcome differs under this option has
+  found a unit pass whose records missed an edit. Tests of what the looks keep across calls skip
+  themselves through the `REFINERY_TEST_NO_KEPT_LOOKS` environment variable this option sets
+  before collection.
 
 - `--check-kept` compares every analysis a cache keeps across an edit with one built from scratch,
   and makes the other checks of `test.lib.scripts.keptcheck`, in every test. Without it, only the
@@ -71,6 +80,15 @@ def pytest_addoption(parser):
         help='ask Node about every program instead of giving the answers kept from earlier runs',
     )
     parser.addoption(
+        '--no-kept-looks',
+        action='store_true',
+        default=False,
+        help=(
+            'keep nothing of the looks of unit passes across calls of the JavaScript deobfuscator'
+            ' and run the selection as a differential'
+        ),
+    )
+    parser.addoption(
         '--check-kept',
         action='store_true',
         default=False,
@@ -111,6 +129,11 @@ def pytest_configure(config):
         from refinery.lib.scripts.js.deobfuscation.helpers import BatchedTransformer
 
         BatchedTransformer.batching = False
+    if config.getoption('--no-kept-looks'):
+        os.environ['REFINERY_TEST_NO_KEPT_LOOKS'] = '1'
+        from refinery.lib.scripts.js.deobfuscation.passrecords import JsPassRecords
+
+        JsPassRecords.keeping_looks = False
 
 
 def pytest_sessionfinish():

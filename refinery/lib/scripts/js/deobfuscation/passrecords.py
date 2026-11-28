@@ -50,6 +50,10 @@ A pass that promises to need no second run after its own change stands at the re
 it left. A pass that asks for its due units while it holds its models, and a look of a pass that
 declares it asks no analysis that asks one, are refused (`UnitPassRefused`). What a look told the
 run is told again at the end of every run that did not look at its unit.
+
+Where `JsPassRecords.keeping_looks` is cleared, a call keeps nothing of what the runs of unit passes
+left in earlier calls, so that the last call of a deobfuscation that calls until a call changes
+nothing looks at every unit once more.
 """
 from __future__ import annotations
 
@@ -261,6 +265,15 @@ class _Kept:
     """
     entries: dict[type[Transformer], list[_Entry]] = field(default_factory=dict)
     looked: dict[type[Transformer], _Looked] = field(default_factory=dict)
+
+    def forget_the_looks(self) -> None:
+        """
+        Keep nothing of the runs of the passes that look at one unit at a time: neither what their
+        looks left nor the entries of their runs.
+        """
+        self.looked.clear()
+        for transformer in [transformer for transformer in self.entries if issubclass(transformer, UnitTransformer)]:
+            del self.entries[transformer]
 
 
 class _LookBlocks:
@@ -552,6 +565,14 @@ class JsPassRecords(PassRecords):
     #: run is left told something else. The test suite sets it.
     check: ClassVar[bool] = False
 
+    #: When cleared, a call keeps nothing of what the runs of a pass that looks at one unit at a
+    #: time left in earlier calls: each such pass is run in the call, and its first sweep looks at
+    #: every unit. The records of the other passes stand as when it is set, since each of their
+    #: runs looks at the whole program, and within the call a unit pass spares units as it does
+    #: when it is set. A call leaves the same program either way; where it does not, the records
+    #: of a unit pass missed an edit.
+    keeping_looks: ClassVar[bool] = True
+
     def __init__(self, models: ModelCache, read_input: Callable[[], None] | None = None):
         self._models = models
         self._read_input = read_input
@@ -559,6 +580,8 @@ class JsPassRecords(PassRecords):
         key = (models.options, models.file_kind)
         if (held := kept.get(key)) is None:
             held = kept[key] = _Kept()
+        elif not self.keeping_looks:
+            held.forget_the_looks()
         self._kept = held
 
     def _state(self) -> _State:

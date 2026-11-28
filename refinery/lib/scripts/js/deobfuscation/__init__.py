@@ -182,7 +182,9 @@ def deobfuscate(
     Every pipeline run of the call reads and writes the records of the passes kept with the tree
     (`refinery.lib.scripts.js.deobfuscation.passrecords.JsPassRecords`): a pass whose run on the
     tree as it stands changed nothing, under the answers it read about the state of the run, is not
-    run again, in this call or a later one.
+    run again, in this call or a later one. Where
+    `refinery.lib.scripts.js.deobfuscation.passrecords.JsPassRecords.keeping_looks` is cleared, a
+    pass that looks at one unit at a time is run in a later call as well, over every unit.
     """
     options = DeobfuscationOptions(
         execution=execution,

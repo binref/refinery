@@ -6,7 +6,7 @@ import weakref
 
 from unittest import mock
 
-from test import TestBase, lines_executed
+from test import TestBase, a_property_of_the_kept_looks_themselves, lines_executed
 from test.lib.scripts.keptcheck import checks
 
 from refinery.lib import scripts
@@ -318,18 +318,27 @@ class _ReadingTheModel(Transformer):
         return None
 
 
+class _RecordingTheWholeProgram(Transformer):
+
+    def visit_JsScript(self, node: JsScript):
+        _LOOKS.append('the whole program')
+        return None
+
+
 class TestTheLooksOfAUnitPass(TestBase):
 
     def test_after_an_edit_inside_one_function_the_next_run_looks_at_that_function_and_at_no_other(self):
         ast = _parsed(_THREE_FUNCTIONS)
         self.assertEqual(_looks_of(ast, _LookingAtEveryUnit, _RaisingTwoToTwenty), ['f', 'g', 'h', 'program', 'g'])
 
+    @a_property_of_the_kept_looks_themselves
     def test_a_second_call_after_an_edit_in_between_looks_at_the_units_the_edit_reached_and_no_others(self):
         ast = _parsed(_THREE_FUNCTIONS)
         _looks_of(ast, _LookingAtEveryUnit)
         set_value(_literal_in(ast, 'h'), 'value', 30.0)
         self.assertEqual(_looks_of(ast, _LookingAtEveryUnit), ['h'])
 
+    @a_property_of_the_kept_looks_themselves
     def test_after_an_edit_in_the_name_of_a_function_declared_in_another_the_next_run_looks_at_the_function_whose_name_it_is(self):
         ast = _parsed('function outer() { function inner() { return 1; } return inner(); } function other() { return 3; }')
         _looks_of(ast, _LookingAtEveryUnit)
@@ -340,12 +349,14 @@ class TestTheLooksOfAUnitPass(TestBase):
         self.assertIn('renamed', looks)
         self.assertNotIn('other', looks)
 
+    @a_property_of_the_kept_looks_themselves
     def test_a_pass_reading_nested_units_also_looks_at_the_units_around_the_edit(self):
         ast = _parsed('function outer() { function inner() { return 1; } return 2; } function other() { return 3; }')
         _looks_of(ast, _ReadingNestedUnits)
         set_value(_literal_in(ast, 'inner'), 'value', 10.0)
         self.assertEqual(_looks_of(ast, _ReadingNestedUnits), ['inner', 'outer', 'program'])
 
+    @a_property_of_the_kept_looks_themselves
     def test_a_pass_reading_the_units_around_also_looks_at_the_units_nested_in_the_edited_one(self):
         ast = _parsed('function outer() { function inner() { return 1; } return 2; } function other() { return 3; }')
         _looks_of(ast, _ReadingUnitsAround)
@@ -353,6 +364,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         set_value(literal, 'value', 20.0)
         self.assertEqual(_looks_of(ast, _ReadingUnitsAround), ['inner', 'outer'])
 
+    @a_property_of_the_kept_looks_themselves
     def test_a_pass_reading_the_values_of_the_names_its_code_uses_looks_again_at_a_function_naming_a_name_an_edit_gave_another_value(self):
         ast = _parsed('var x = 1; function f() { return x; } function g() { return 2; }')
         _looks_of(ast, _ReadingTheValuesOfItsNames)
@@ -363,6 +375,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         self.assertIn('f', looks)
         self.assertNotIn('g', looks)
 
+    @a_property_of_the_kept_looks_themselves
     def test_a_look_that_asked_about_a_binding_its_unit_does_not_name_is_taken_again_when_that_binding_changes(self):
         ast = _parsed('var counter = 0; function f() { return 1; } function g() { return 2; } console.log(counter);')
         _looks_of(ast, _AskingInFWhetherCounterIsRead)
@@ -401,6 +414,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         self.assertIn("return 'now'", _printed(ast))
         self.assertEqual(looks.count('plain'), 2)
 
+    @a_property_of_the_kept_looks_themselves
     def test_two_looks_taking_one_kept_answer_are_taken_again_when_what_computing_it_read_changes_and_a_look_taking_another_is_not(self):
         source = (
             'var counter = 0, other = 0;'
@@ -464,6 +478,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         with self.assertRaises(UnitPassRefused):
             _looks_of(_parsed('var counter = 0; function f() { return 1; }'), _SayingItAsksNothingAndAsking)
 
+    @a_property_of_the_kept_looks_themselves
     def test_a_later_run_costs_the_pass_and_its_records_work_that_does_not_grow_with_the_functions_the_edit_did_not_reach(self):
         modules = (neutral_unitpass, js_unitpass, passrecords, units_module)
 
@@ -584,3 +599,30 @@ class TestTheCheckOfAUnitPass(TestBase):
                     _driven(ast, *transformers)
                     _replace_in_parent(ast.body[-1], _parsed('f(3);').body[0])
                     _driven(ast, *transformers)
+
+
+class TestACallKeepingNoLooks(TestBase):
+
+    def _looks_of_a_call_keeping_none(self, ast: JsScript, *transformers: type[Transformer]) -> list[str]:
+        with mock.patch.object(JsPassRecords, 'keeping_looks', False):
+            return _looks_of(ast, *transformers)
+
+    def test_looks_at_every_unit_of_a_tree_the_call_before_left_unchanged(self):
+        ast = _parsed(_THREE_FUNCTIONS)
+        _looks_of(ast, _LookingAtEveryUnit)
+        self.assertEqual(self._looks_of_a_call_keeping_none(ast, _LookingAtEveryUnit), ['f', 'g', 'h', 'program'])
+
+    def test_makes_the_edit_the_call_before_missed_in_a_unit_it_spared(self):
+        ast = _parsed('var flag = 0; function f() { return flag; } console.log(f());')
+        _looks_of(ast, _FoldingWhereTheFlagAboveIsSet, _SettingTheFlag)
+        self._looks_of_a_call_keeping_none(ast, _FoldingWhereTheFlagAboveIsSet, _SettingTheFlag)
+        self.assertEqual(_printed(ast), _printed(_parsed('var flag = 1; function f() { return 1; } console.log(f());')))
+
+    def test_spares_in_its_later_runs_the_units_no_edit_reached(self):
+        looks = self._looks_of_a_call_keeping_none(_parsed(_THREE_FUNCTIONS), _LookingAtEveryUnit, _RaisingTwoToTwenty)
+        self.assertEqual(looks, ['f', 'g', 'h', 'program', 'g'])
+
+    def test_runs_no_pass_again_that_looks_at_the_whole_program_over_a_tree_the_call_before_left_unchanged(self):
+        ast = _parsed(_THREE_FUNCTIONS)
+        _looks_of(ast, _RecordingTheWholeProgram)
+        self.assertEqual(self._looks_of_a_call_keeping_none(ast, _RecordingTheWholeProgram), [])

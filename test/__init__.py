@@ -201,6 +201,20 @@ def a_property_of_the_batch_itself(test):
     )(test)
 
 
+def a_property_of_the_kept_looks_themselves(test):
+    """
+    The `--no-kept-looks` differential (see `test/conftest.py`) keeps nothing of the looks of unit
+    passes from one call of the JavaScript deobfuscator to the next, so a test of what they keep
+    across calls holds only outside the differential. Every result-equality assertion stays in
+    force there. The option is read when the test is decorated, for the reason
+    `a_property_of_the_pin_itself` states.
+    """
+    return unittest.skipIf(
+        bool(os.environ.get('REFINERY_TEST_NO_KEPT_LOOKS')),
+        'the no-kept-looks differential removed the mechanism this test measures',
+    )(test)
+
+
 class TestBase(unittest.TestCase):
     _STORE = SampleStore()
 
