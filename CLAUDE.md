@@ -40,6 +40,13 @@ Do not create memories for any of this. It lives here.
   with existing Binary Refinery code. The existing code is assumed to be safe for processing malware samples.
 - Run your tests using `pytest -n 6`.
   Restricting to 6 workers ensures that not too much memory is used.
+- Checks or tests that will likely run over 30 minutes need my approval first.
+  Ask and provide the duration, how you estimated it, and what this check can find that a cheaper one cannot.
+- When a check runs past twice its expected duration, tell me immediately.
+- After implementing a fix, run only checks that failed:
+  Plan steps, review fixes and follow-ups run only the tests of the changed code and the corpus files it can reach.
+  A full test suite, in any mode, or the full corpus runs once per plan, at its end;
+  another one needs my approval, whatever the change reaches.
 - Put temporary scripts in a subfolder of `temp/scripts` named for the task.
 - Put samples and all other temporary files in a subfolder of `temp` with an appropriate name, never under `temp/scripts`.
 - When making commits on my behalf, do not include a comment about AI co-authorship.
