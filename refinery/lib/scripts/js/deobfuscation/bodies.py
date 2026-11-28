@@ -13,7 +13,8 @@ block, and so does a body the parser could not read, whose unread text a block a
 """
 from __future__ import annotations
 
-from refinery.lib.scripts import Node, Transformer, set_child, set_child_list
+from refinery.lib.scripts import Node, set_child, set_child_list
+from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
     JsBlockStatement,
     JsDoWhileStatement,
@@ -24,6 +25,7 @@ from refinery.lib.scripts.js.model import (
     JsWhileStatement,
     JsWithStatement,
 )
+from refinery.lib.scripts.unitpass import Reach
 
 _WHOLE_BODY_SLOTS: tuple[tuple[type[Node], str], ...] = (
     (JsIfStatement, 'consequent'),
@@ -45,13 +47,16 @@ def _holds_unparsed_text(node: Node) -> bool:
     return bool(node.unparsed) or any(_holds_unparsed_text(child) for child in node.children())
 
 
-class JsBareBodyBlocking(Transformer):
+class JsBareBodyBlocking(UnitTransformer):
     """
     Wrap each statement standing as the whole body of a branch, a loop or a `with` statement in the
-    block the printer writes for it, where it is a member of the list the sweeps read.
+    block the printer writes for it, where it is a member of the list the sweeps read. The pass
+    looks at one unit at a time, and a look reads the units nested in its unit: whether a body
+    holds unread text is read through every function the body holds.
     """
 
     self_converging = True
+    reach = Reach.NESTED
 
     def generic_visit(self, node: Node):
         super().generic_visit(node)

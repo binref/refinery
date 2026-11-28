@@ -5,11 +5,16 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase
+from test import TestBase, a_property_of_the_kept_looks_themselves, lines_executed
 from test.lib.scripts import a_program
 from test.lib.scripts.js.printing import printed
-from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_with_only
+from test.lib.scripts.keptcheck import checks
 
+from refinery.lib.scripts import canonical, set_child, set_child_list, unitpass
+from refinery.lib.scripts.analysis import units
+from refinery.lib.scripts.js.deobfuscation import bodies, passrecords
+from refinery.lib.scripts.js.deobfuscation import unitpass as js_unitpass
 from refinery.lib.scripts.js.deobfuscation.bodies import JsBareBodyBlocking
 from refinery.lib.scripts.js.model import (
     JsBlockStatement,
@@ -17,7 +22,10 @@ from refinery.lib.scripts.js.model import (
     JsForInStatement,
     JsForOfStatement,
     JsForStatement,
+    JsFunctionDeclaration,
+    JsFunctionExpression,
     JsIfStatement,
+    JsScript,
     JsWhileStatement,
     JsWithStatement,
 )
@@ -36,6 +44,24 @@ _BODIES = (
     'do f(); while (c);',
     'with (o) f();',
 )
+
+_SHAPES = (
+    'with (o) if (c) f();',
+    'L: for (;;) if (c) break L; else g();',
+    'switch (x) { case 1: if (c) f(); break; default: while (c) g(); }',
+    'class C { x = () => { if (c) f(); }; static { if (c) g(); } m() { for (;;) h(); } }',
+    'function a() { if (c) f(); function b() { while (c) g(); function d() { do h(); while (c); } } }',
+    'if (c) (function () { @ })();',
+    'L: f();',
+    'while (c) @;',
+)
+
+_MODULES = (bodies, unitpass, js_unitpass, passrecords, units)
+
+
+def _branch_in(ast: JsScript, name: str) -> JsIfStatement:
+    function = next(node for node in ast.walk() if isinstance(node, JsFunctionDeclaration) and node.id is not None and node.id.name == name)
+    return next(node for node in function.walk() if isinstance(node, JsIfStatement))
 
 
 def blocked(source: str) -> str:
@@ -122,3 +148,41 @@ class TestRunningTheDeobfuscatorTwiceDoesNotChangeTheOutput(TestBase):
             with self.subTest(source):
                 once = deobfuscate_source(source, execution=ExecutionModel.script)
                 self.assertEqual(deobfuscate_source(once, execution=ExecutionModel.script), once)
+
+
+class TestBodiesAreHeldAsBlocksOneUnitAtATime(TestBase):
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_bare_body_an_edit_makes_in_one_function_is_wrapped_by_the_next_run_whose_work_does_not_grow_with_the_other_functions(self):
+        def work(count: int) -> int:
+            functions = ' '.join(F'function u{index}(c) {{ if (c) {{ f({index}); }} }}' for index in range(count))
+            ast = JsParser(F'{functions} function edited(c) {{ if (c) {{ f(); }} }}').parse()
+            deobfuscate_with_only(ast, JsBareBodyBlocking)
+            branch = _branch_in(ast, 'edited')
+            set_child(branch, 'consequent', JsParser('g();').parse().body[0])
+            lines = lines_executed(lambda: deobfuscate_with_only(ast, JsBareBodyBlocking), *_MODULES)
+            self.assertIsInstance(branch.consequent, JsBlockStatement)
+            return lines
+
+        with checks(on=False):
+            self.assertWorkDoesNotGrow(work, 20)
+
+    def test_a_bare_body_whose_nested_function_held_unread_text_is_wrapped_once_an_edit_removed_the_text(self):
+        ast = JsParser('if (c) (function () { @ })();').parse()
+        deobfuscate_with_only(ast, JsBareBodyBlocking)
+        function = next(node for node in ast.walk() if isinstance(node, JsFunctionExpression))
+        assert function.body is not None
+        set_child_list(function.body, 'body', [])
+        deobfuscate_with_only(ast, JsBareBodyBlocking)
+        branch = ast.body[0]
+        assert isinstance(branch, JsIfStatement)
+        self.assertIsInstance(branch.consequent, JsBlockStatement)
+
+    def test_one_unit_at_a_time_leaves_the_tree_one_walk_of_its_handlers_leaves(self):
+        for source in _BODIES + _SHAPES:
+            with self.subTest(source):
+                walked = JsParser(source).parse()
+                JsBareBodyBlocking().generic_visit(walked)
+                looked = JsParser(source).parse()
+                JsBareBodyBlocking().visit(looked)
+                self.assertEqual(canonical(looked), canonical(walked))

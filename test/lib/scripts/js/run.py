@@ -2,7 +2,8 @@
 Run the deobfuscator over a hand-written program and return the text it writes:
 `deobfuscate_source` calls the library once, `folded` runs the unit `refinery.djs`, which
 repeats that call until nothing changes, and `deobfuscate_within` calls the library in a
-process of its own that is stopped after a deadline.
+process of its own that is stopped after a deadline. `deobfuscate_with_only` makes one call of the
+library over a tree with a pipeline of nothing but the passes it is given.
 """
 from __future__ import annotations
 
@@ -12,11 +13,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from refinery.lib.scripts import Transformer
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
-from refinery.lib.scripts.js.deobfuscation import deobfuscate
-from refinery.lib.scripts.js.options import ExecutionModel
+from refinery.lib.scripts.js.deobfuscation import _Run, deobfuscate
+from refinery.lib.scripts.js.model import JsScript
+from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
+from refinery.lib.scripts.pipeline import DeobfuscationPipeline, TransformerGroup
 from refinery.units.scripting.djs import djs
 
 
@@ -31,6 +35,20 @@ def deobfuscate_source(source: str, **options: Any) -> str:
     ast = JsParser(source).parse()
     deobfuscate(ast, **options)
     return JsSynthesizer().convert(ast)
+
+
+def deobfuscate_with_only(
+    ast: JsScript,
+    *transformers: type[Transformer],
+    options: DeobfuscationOptions | None = None,
+) -> JsScript:
+    """
+    Make one call of the deobfuscator over *ast* whose pipeline is the one group of *transformers*,
+    under *options*, the trusting ones by default, and return *ast*.
+    """
+    pipeline = DeobfuscationPipeline([TransformerGroup('probe', *transformers)])
+    _Run.over(ast, options or DeobfuscationOptions(trust_eval=True), pipeline=pipeline).deobfuscated(None)
+    return ast
 
 
 def deobfuscate_for_node(source: str) -> str:

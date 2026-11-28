@@ -11,7 +11,8 @@ way: `return a, b;` runs `a` and then returns `b`, which is `a; return b;`.
 """
 from __future__ import annotations
 
-from refinery.lib.scripts import Node, Transformer, set_child_list
+from refinery.lib.scripts import Node, set_child_list
+from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
     Expression,
     JsBlockStatement,
@@ -26,6 +27,7 @@ from refinery.lib.scripts.js.model import (
     evaluated_expression,
     strip_parens,
 )
+from refinery.lib.scripts.unitpass import Reach
 
 _STATEMENT_LISTS = (
     JsScript,
@@ -71,21 +73,28 @@ def statement_parts(statement: Node) -> list[Statement] | None:
     return parts
 
 
-class JsSequenceStatementSplitting(Transformer):
+class JsSequenceStatementSplitting(UnitTransformer):
     """
     Replace each statement that evaluates a comma sequence by the statements its parts make
     (`statement_parts`). Where the statement stands in a list, its parts take its place in that
     list; where it is the whole body of a branch, a loop or a label, they make a block, which
-    declares nothing and so changes no scope.
+    declares nothing and so changes no scope. The pass looks at one unit at a time, and a look
+    reads the units nested in its unit: the look at the program splits its top-level statements,
+    each of which is a unit of its own.
     """
 
     self_converging = True
+    reach = Reach.NESTED
 
     def generic_visit(self, node: Node):
         super().generic_visit(node)
         if isinstance(node, _STATEMENT_LISTS):
             self._split_in_place(node)
         return None
+
+    def look_at_program(self, program: Node) -> None:
+        if isinstance(program, JsScript):
+            self._split_in_place(program)
 
     def _split_outside_a_list(self, node: Statement):
         self.generic_visit(node)

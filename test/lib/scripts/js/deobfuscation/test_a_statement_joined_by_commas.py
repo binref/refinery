@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase
+from test import TestBase, a_property_of_the_kept_looks_themselves, lines_executed
 from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import (
     Program,
@@ -16,9 +16,15 @@ from test.lib.scripts.js.differential import (
     prints,
 )
 from test.lib.scripts.js.node.oracle import requires_node
-from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_with_only
+from test.lib.scripts.keptcheck import checks
 
+from refinery.lib.scripts import canonical, set_child, unitpass
+from refinery.lib.scripts.analysis import units
+from refinery.lib.scripts.js.deobfuscation import passrecords, sequences
+from refinery.lib.scripts.js.deobfuscation import unitpass as js_unitpass
 from refinery.lib.scripts.js.deobfuscation.sequences import JsSequenceStatementSplitting
+from refinery.lib.scripts.js.model import JsExpressionStatement
 from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
@@ -28,6 +34,18 @@ def split(source: str) -> str:
     ast = JsParser(source).parse()
     JsSequenceStatementSplitting().visit(ast)
     return JsSynthesizer().convert(ast)
+
+
+_SHAPES = (
+    'with (o) a(), b();',
+    'L: a(), b();',
+    'switch (x) { case 1: a(), b(); break; default: c(), d(); }',
+    'class C { x = () => { a(), b(); }; static { a(), b(); } m() { return a(), b(); } }',
+    'function a() { x(), y(); function b() { if (c) x(), y(); function d() { throw x(), y(); } } }',
+    '(a(), b()), c();',
+)
+
+_MODULES = (sequences, unitpass, js_unitpass, passrecords, units)
 
 
 STATEMENTS_JOINED_BY_COMMAS: dict[str, Program] = {
@@ -438,3 +456,33 @@ class TestACallOfAFunctionReturningPartsJoinedByCommasIsInlined(TestBase):
             {source: deobfuscate_source(source) for source in rows},
             rows,
         )
+
+
+class TestStatementsJoinedByCommasAreSplitOneUnitAtATime(TestBase):
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_top_level_sequence_an_edit_makes_is_split_by_the_next_run_whose_work_does_not_grow_with_the_other_functions(self):
+        def work(count: int) -> int:
+            statements = ' '.join(F'f({index});' for index in range(count))
+            ast = JsParser(F'function big() {{ {statements} }} g();').parse()
+            deobfuscate_with_only(ast, JsSequenceStatementSplitting)
+            statement, edit = ast.body[-1], JsParser('(a(), b());').parse().body[0]
+            assert isinstance(statement, JsExpressionStatement)
+            assert isinstance(edit, JsExpressionStatement)
+            set_child(statement, 'expression', edit.expression)
+            lines = lines_executed(lambda: deobfuscate_with_only(ast, JsSequenceStatementSplitting), *_MODULES)
+            self.assertEqual(JsSynthesizer().convert(ast).splitlines()[-2:], ['a();', 'b();'])
+            return lines
+
+        with checks(on=False):
+            self.assertWorkDoesNotGrow(work, 20)
+
+    def test_one_unit_at_a_time_leaves_the_tree_one_walk_of_its_handlers_leaves(self):
+        sources = [row.text for row in STATEMENTS_JOINED_BY_COMMAS.values()]
+        for source in (*sources, *_SHAPES):
+            with self.subTest(source):
+                walked = JsParser(source).parse()
+                JsSequenceStatementSplitting().generic_visit(walked)
+                looked = JsParser(source).parse()
+                JsSequenceStatementSplitting().visit(looked)
+                self.assertEqual(canonical(looked), canonical(walked))

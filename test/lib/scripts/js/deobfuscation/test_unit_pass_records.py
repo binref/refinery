@@ -7,6 +7,7 @@ import weakref
 from unittest import mock
 
 from test import TestBase, a_property_of_the_kept_looks_themselves, lines_executed
+from test.lib.scripts.js.run import deobfuscate_with_only
 from test.lib.scripts.keptcheck import checks
 
 from refinery.lib import scripts
@@ -17,7 +18,7 @@ from refinery.lib.scripts.js.analysis import assembly
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
 from refinery.lib.scripts.js.analysis.reads import ReadKind
-from refinery.lib.scripts.js.deobfuscation import _Run, passrecords
+from refinery.lib.scripts.js.deobfuscation import passrecords
 from refinery.lib.scripts.js.deobfuscation.helpers import make_numeric_literal, make_string_literal
 from refinery.lib.scripts.js.deobfuscation import unitpass as js_unitpass
 from refinery.lib.scripts.js.deobfuscation.passrecords import JsPassRecords, PassRecordDisagrees, UnitPassRefused
@@ -36,7 +37,6 @@ from refinery.lib.scripts.js.model import (
 from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
-from refinery.lib.scripts.pipeline import DeobfuscationPipeline, TransformerGroup
 from refinery.lib.scripts.unitpass import Reach
 
 _LOOKS: list[str] = []
@@ -60,9 +60,7 @@ def _printed(ast: Node) -> str:
 
 
 def _driven(ast: JsScript, *transformers: type[Transformer], options: DeobfuscationOptions | None = None) -> JsScript:
-    pipeline = DeobfuscationPipeline([TransformerGroup('probe', *transformers)])
-    _Run.over(ast, options or DeobfuscationOptions(trust_eval=True), pipeline=pipeline).deobfuscated(None)
-    return ast
+    return deobfuscate_with_only(ast, *transformers, options=options)
 
 
 def _looks_of(ast: JsScript, *transformers: type[Transformer], options: DeobfuscationOptions | None = None) -> list[str]:

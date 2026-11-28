@@ -8,7 +8,7 @@ import weakref
 
 from typing import AbstractSet, Callable
 
-from test import TestBase, lines_executed, opportunity
+from test import TestBase, a_property_of_the_kept_looks_themselves, lines_executed, opportunity
 from test.lib.scripts.js.deobfuscation.selfcheck_programs import DOUBLE, DOUBLE_42, guarded
 from test.lib.scripts.js.deobfuscation.test_a_refuted_speculation import A_WRAPPER_ONLY_THE_SPECULATION_UNWRAPS
 from test.lib.scripts.js.deobfuscation.test_array_machines import A_MACHINE_WHOSE_HELPER_CONVERTS_A_FUNCTION_HANDED_ON
@@ -207,6 +207,7 @@ class _PassFailure(Exception):
 
 class TestASecondCallOverTheTreeTheFirstCallLeft(TestBase):
 
+    @a_property_of_the_kept_looks_themselves
     def test_runs_no_pass(self):
         sources = (
             *_SMALL_PROGRAMS,
@@ -231,6 +232,7 @@ class TestASecondCallOverTheTreeTheFirstCallLeft(TestBase):
             deobfuscate(ast, observer=runs)
         self.assertEqual(runs.passes, [])
 
+    @a_property_of_the_kept_looks_themselves
     def test_does_work_that_does_not_grow_with_the_program(self):
         def work(count: int) -> int:
             functions = ''.join(F'function u{index}() {{ return {index}; }}\n' for index in range(count))
