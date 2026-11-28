@@ -600,8 +600,8 @@ class RunRecords:
     def defer(self, version: int) -> None:
         """
         Tell the run that a question asked on the tree at *version* was refused until a settled
-        tree. Telling it asks whether the tree is settled (`RunRecords.settled`): the run settles the
-        tree it waits on and asks the question again there.
+        tree. Telling it asks whether the tree is settled (`RunRecords.settled`): the run settles
+        the tree it waits on and asks the question again there.
         """
         if self.settlement is not None:
             self.settled(version)

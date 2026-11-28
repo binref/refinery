@@ -323,8 +323,10 @@ class ModelCache(ModelCacheBase):
         it was, the tree it settled and the tree it waits on, whether it refused a fold because the
         scan does not follow every write, and the state of the write speculation. The undo moves the
         version of the tree, and the tree the run settled or waits on before the block, which stands
-        again, is settled or waited on at the version it stands at afterwards. The values passes keep
-        beside a model are dropped before and after the block, which finds none and leaves none.
+        again, is settled or waited on at the version it stands at afterwards. The values passes
+        keep beside a model are dropped before and after the block, which finds none and leaves
+        none, and so are the models the block was served, which were served under what the block
+        assumed: the write speculation observes the scan again at its next build.
         """
         settlement = self.records.settlement
         refusals = self.records.refusals
@@ -348,6 +350,7 @@ class ModelCache(ModelCacheBase):
                 refusals.refused = refused
             if speculation is not None and speculated is not None:
                 speculation.restore(speculated)
+            self._drop()
 
     def _building(self) -> AbstractContextManager[ReadNotes]:
         return apart()

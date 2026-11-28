@@ -6,19 +6,21 @@ import weakref
 
 from unittest import mock
 
-from test import TestBase, a_property_of_the_kept_looks_themselves, lines_executed
-from test.lib.scripts.js.run import deobfuscate_with_only
+from test import TestBase, a_property_of_the_kept_looks_themselves, lines_executed, todo
+from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_with_only
 from test.lib.scripts.keptcheck import checks
 
 from refinery.lib import scripts
-from refinery.lib.scripts import Node, Transformer, _clone_node, _replace_in_parent, set_child_list, set_value
+from refinery.lib.scripts import Node, Transformer, _clone_node, _replace_in_parent, set_child, set_child_list, set_value
 from refinery.lib.scripts import unitpass as neutral_unitpass
 from refinery.lib.scripts.analysis import units as units_module
-from refinery.lib.scripts.js.analysis import assembly
+from refinery.lib.scripts.js.analysis import assembly, records
+from refinery.lib.scripts.js.analysis import reach as reach_module
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
+from refinery.lib.scripts.js.analysis.model import strict_at
 from refinery.lib.scripts.js.analysis.reads import ReadKind
-from refinery.lib.scripts.js.deobfuscation import passrecords
+from refinery.lib.scripts.js.deobfuscation import deobfuscate, passrecords
 from refinery.lib.scripts.js.deobfuscation.helpers import make_numeric_literal, make_string_literal
 from refinery.lib.scripts.js.deobfuscation import unitpass as js_unitpass
 from refinery.lib.scripts.js.deobfuscation.passrecords import JsPassRecords, PassRecordDisagrees, UnitPassRefused
@@ -26,6 +28,7 @@ from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
     JsBinaryExpression,
     JsCallExpression,
+    JsExpressionStatement,
     JsFunctionDeclaration,
     JsIdentifier,
     JsNumericLiteral,
@@ -37,6 +40,8 @@ from refinery.lib.scripts.js.model import (
 from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
+from refinery.lib.scripts.modelcache import ModelCacheBase
+from refinery.lib.scripts.pipeline import PipelineObserver
 from refinery.lib.scripts.unitpass import Reach
 
 _LOOKS: list[str] = []
@@ -44,10 +49,10 @@ _LOOKS: list[str] = []
 _THREE_FUNCTIONS = 'function f() { return 1; } function g() { return 2; } function h() { return 3; }'
 
 _A_TAMPER_A_FOLD_THAT_WAITS_FOR_IT_AND_A_FUNCTION_THAT_ASKS_NOTHING = (
-    "function tamper(f) { [].constructor.prototype.join = f; }"
+    'function tamper(f) { [].constructor.prototype.join = f; }'
     " function waits() { return 'later'; }"
-    " function plain() { return 1; }"
-    " console.log(waits(), plain());"
+    ' function plain() { return 1; }'
+    ' console.log(waits(), plain());'
 )
 
 
@@ -72,6 +77,10 @@ def _looks_of(ast: JsScript, *transformers: type[Transformer], options: Deobfusc
 
 def _named(root: Node, name: str) -> JsFunctionDeclaration:
     return next(node for node in root.walk() if isinstance(node, JsFunctionDeclaration) and node.id is not None and node.id.name == name)
+
+
+def _declares(statement: Node, name: str) -> bool:
+    return isinstance(statement, JsFunctionDeclaration) and statement.id is not None and statement.id.name == name
 
 
 def _name(unit: Node) -> str:
@@ -323,6 +332,228 @@ class _RecordingTheWholeProgram(Transformer):
         return None
 
 
+class _FoldingAtEveryReturnWhereWritesAreFollowed(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        followed = _models(self, node).effects.builtin_writes_followed()
+        if _string_returned(node, 'later') and followed:
+            return _now()
+        return None
+
+
+def _deferring_or_counting_up_under_a_pin(transformer: Transformer, node: JsReturnStatement) -> JsReturnStatement | None:
+    models = _models(transformer, node)
+    argument = node.argument
+    if _string_returned(node, 'later'):
+        version = scripts.tree_version(scripts.tree_root(node))
+        if models.records.settled(version):
+            return _now()
+        models.records.defer(version)
+        return None
+    if isinstance(argument, JsNumericLiteral) and argument.value == 2:
+        models.model
+        with models.pinned():
+            if _replace_in_parent(argument, _number(3)):
+                transformer.mark_changed()
+            models.model
+    return None
+
+
+class _DeferringOrCountingUpUnderAPin(_Recording):
+    asks = True
+    self_converging = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        return _deferring_or_counting_up_under_a_pin(self, node)
+
+
+class _DeferringOrCountingUpUnderAPinInOneWalk(Transformer):
+    self_converging = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        return _deferring_or_counting_up_under_a_pin(self, node)
+
+
+class _AskingInEveryFunctionAndRemovingGone(_Recording):
+    asks = True
+    self_converging = True
+    reach = Reach.NESTED
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        model = _models(self, node).model
+        if (binding := model.lookup('counter', model.root_scope)) is not None:
+            binding.is_read
+        return self.generic_visit(node)
+
+    def look_at_program(self, program: Node) -> None:
+        assert isinstance(program, JsScript)
+        kept = [statement for statement in program.body if not _declares(statement, 'gone')]
+        if len(kept) != len(program.body):
+            set_child_list(program, 'body', kept)
+            self.mark_changed()
+
+
+class _ReadingNestedUnitsAndUnitsAround(_Recording):
+    reach = Reach.NESTED | Reach.AROUND
+
+
+class _FoldingANameThatHoldsString(_Recording):
+    asks = True
+    kinds = frozenset({ReadKind.NAMES})
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        argument = node.argument
+        if not isinstance(argument, JsIdentifier):
+            return None
+        models = _models(self, node)
+        binding = models.model.resolve(argument)
+        if binding is None or models.binding_records.names_of(binding) != {'String'}:
+            return None
+        return JsReturnStatement(argument=JsIdentifier(name='String'))
+
+
+class _VisitingAProgramParsedApart(_Recording):
+
+    visited: list[str] = []
+
+    def visit_JsIdentifier(self, node: JsIdentifier):
+        _VisitingAProgramParsedApart.visited.append(node.name)
+        return None
+
+    def visit_JsExpressionStatement(self, node: JsExpressionStatement):
+        if isinstance(node.expression, JsIdentifier) and node.expression.name == 'trigger':
+            self.visit(_parsed('snippet;'))
+        return self.generic_visit(node)
+
+
+class _AddingAFunctionThenRenamingX(_Recording):
+    self_converging = True
+
+    def run(self, program: Node) -> None:
+        assert isinstance(program, JsScript)
+        if not any(_declares(statement, 'added') for statement in program.body):
+            set_child_list(program, 'body', [_parsed('function added() { return x; }').body[0], *program.body])
+            self.mark_changed()
+        self.sweep(program)
+
+    def visit_JsIdentifier(self, node: JsIdentifier):
+        if node.name == 'x':
+            set_value(node, 'name', 'z')
+            self.mark_changed()
+        return None
+
+
+class _RemovingFBeforeItsSweep(_Recording):
+
+    def run(self, program: Node) -> None:
+        assert isinstance(program, JsScript)
+        kept = [statement for statement in program.body if not _declares(statement, 'f')]
+        if len(kept) != len(program.body):
+            set_child_list(program, 'body', kept)
+            self.mark_changed()
+        self.sweep(program)
+
+
+class _FoldingInGWhereFIsStrict(_Recording):
+    asks = True
+
+    def run(self, program: Node) -> None:
+        body = _named(program, 'f').body
+        self._strict = body is not None and strict_at(body.body[-1])
+        self.sweep(program)
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        argument = node.argument
+        if self._strict and isinstance(argument, JsIdentifier) and argument.name == 'flag':
+            return JsReturnStatement(argument=_number(1))
+        return None
+
+
+class _MakingAFunctionThatWaits(_Recording):
+    asks = True
+
+    def run(self, program: Node) -> None:
+        while True:
+            self.changed, changed = False, self.changed
+            self.sweep(program)
+            swept = self.changed
+            self.changed = changed or swept
+            if not swept:
+                break
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if _string_returned(node, 'make'):
+            made = _parsed("(function () { return 'wait'; });").body[0]
+            assert isinstance(made, JsExpressionStatement)
+            return JsReturnStatement(argument=made.expression)
+        if _string_returned(node, 'wait'):
+            records = _models(self, node).records
+            version = scripts.tree_version(scripts.tree_root(node))
+            if not records.settled(version):
+                records.defer(version)
+        return None
+
+
+class _RaisingInPlainOnceTheSumIsFolded(_Recording):
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if node.id is not None and node.id.name == 'plain' and 'var x = 2' in _printed(scripts.tree_root(node)):
+            raise _Failure
+        return self.generic_visit(node)
+
+
+class _FoldingWhereArrayIsUnwritten(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if _string_returned(node, 'later') and _models(self, node).effects.trusted_intrinsic_name('Array'):
+            return _now()
+        return None
+
+
+class _FoldingWhereTheBuiltInsArePristine(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if _string_returned(node, 'later') and _models(self, node).effects.intrinsics_pristine:
+            return _now()
+        return None
+
+
+class _MarkingWhereTheCallOfHIsPure(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        call = node.argument
+        if not isinstance(call, JsCallExpression) or not isinstance(call.callee, JsIdentifier) or call.callee.name != 'h':
+            return None
+        if not _models(self, node).effects.is_pure_call(call):
+            return None
+        return JsReturnStatement(argument=make_string_literal('pure'))
+
+
+def _emptied_after_one_call(source: str, name: str, pass_type: type[Transformer]) -> JsScript:
+    ast = _parsed(source)
+    _looks_of(ast, pass_type)
+    body = _named(ast, name).body
+    assert body is not None
+    set_child_list(body, 'body', [])
+    _looks_of(ast, pass_type)
+    return ast
+
+
+class _AskingTheModelsAroundEveryPass(PipelineObserver):
+
+    def before(self, group: str, transformer: type[Transformer], ast: Node) -> None:
+        assert isinstance(ast, JsScript)
+        strict_at(ast.body[0])
+        ModelCache(ast).model.has_reflection_surface()
+
+    def fork(self) -> PipelineObserver:
+        return self
+
+
 class TestTheLooksOfAUnitPass(TestBase):
 
     def test_after_an_edit_inside_one_function_the_next_run_looks_at_that_function_and_at_no_other(self):
@@ -490,6 +721,28 @@ class TestTheLooksOfAUnitPass(TestBase):
 
         self.assertWorkDoesNotGrow(work, 20)
 
+    @a_property_of_the_kept_looks_themselves
+    def test_a_call_after_many_calls_whose_looks_took_a_store_every_taker_shares_does_the_work_of_a_call_after_few(self):
+        modules = (neutral_unitpass, js_unitpass, passrecords, units_module, reach_module)
+
+        def work(count: int) -> int:
+            ast = _parsed(
+                'var counter = 0, other = 0;'
+                " function f() { var n = 1; return 'counter'; } function g() { return 'other'; } function again() { return 'counter'; }"
+                ' console.log(counter, other, f(), g(), again());'
+            )
+            literal = next(node for node in _named(ast, 'f').walk() if isinstance(node, JsNumericLiteral))
+            for step in range(count):
+                _looks_of(ast, _TakingFromAStoreEveryTakerShares)
+                set_value(literal, 'value', float(step + 2))
+            _looks_of(ast, _TakingFromAStoreEveryTakerShares)
+            call = next(node for node in ast.walk() if isinstance(node, JsCallExpression) and len(node.arguments) == 5)
+            set_child_list(call, 'arguments', list(call.arguments[1:]))
+            with checks(on=False):
+                return lines_executed(lambda: _looks_of(ast, _TakingFromAStoreEveryTakerShares), *modules)
+
+        self.assertWorkDoesNotGrow(work, 6)
+
     def test_a_unit_that_is_gone_is_held_by_no_note(self):
         ast = _parsed('var counter = 0; function f() { return 1; } function g() { return 2; } console.log(counter);')
         _looks_of(ast, _AskingInFWhetherCounterIsRead)
@@ -501,6 +754,87 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _AskingInFWhetherCounterIsRead)
         gc.collect()
         self.assertIsNone(gone())
+
+    def test_a_unit_a_self_converging_run_removed_is_held_by_no_note(self):
+        ast = _parsed('var counter = 0; function gone() { return 1; } function kept() { return 2; } console.log(counter, kept());')
+        gone = weakref.ref(_named(ast, 'gone'))
+        _looks_of(ast, _AskingInEveryFunctionAndRemovingGone)
+        set_value(_literal_in(ast, 'kept'), 'value', 3.0)
+        _looks_of(ast, _AskingInEveryFunctionAndRemovingGone)
+        gc.collect()
+        self.assertIsNone(gone())
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_pass_reading_nested_units_and_units_around_looks_at_the_units_around_and_nested_in_the_edited_one_and_no_other(self):
+        ast = _parsed(
+            'function outer() { function inner() { function deep() { return 1; } return 2; } return 3; }'
+            ' function other() { function nested() { return 4; } return 5; }'
+        )
+        _looks_of(ast, _ReadingNestedUnitsAndUnitsAround)
+        literal = next(node for node in _named(ast, 'inner').walk() if isinstance(node, JsNumericLiteral) and node.value == 2)
+        set_value(literal, 'value', 20.0)
+        self.assertEqual(_looks_of(ast, _ReadingNestedUnitsAndUnitsAround), ['deep', 'inner', 'outer', 'program'])
+
+    def test_a_run_whose_pin_holds_nothing_leaves_the_program_one_walk_leaves(self):
+        source = "function waits() { return 'later'; } function counts() { return 2; } console.log(waits(), counts());"
+        printed = []
+        with mock.patch.object(ModelCacheBase, 'holding', False):
+            for pass_type in (_DeferringOrCountingUpUnderAPin, _DeferringOrCountingUpUnderAPinInOneWalk):
+                ast = _parsed(source)
+                _looks_of(ast, pass_type)
+                printed.append(_printed(ast))
+        self.assertIn("return 'now'", printed[1])
+        self.assertEqual(printed[0], printed[1])
+
+    def test_the_run_after_an_update_of_the_kept_records_raised_looks_at_a_unit_naming_a_binding_whose_names_changed(self):
+        ast = _parsed('var y = Math; var x = y; function f() { return x; } function g() { return 2; }')
+        _looks_of(ast, _FoldingANameThatHoldsString)
+        math = next(node for node in ast.walk() if isinstance(node, JsIdentifier) and node.name == 'Math')
+        set_value(math, 'name', 'String')
+        cache = ModelCache(ast, DeobfuscationOptions(trust_eval=True))
+        cache.model
+        with mock.patch.object(records, '_carry', side_effect=RecursionError), self.assertRaises(RecursionError):
+            cache.binding_records
+        _looks_of(ast, _FoldingANameThatHoldsString)
+        self.assertIn('return String', _printed(ast))
+
+    def test_a_run_adding_a_unit_before_its_first_sweep_looks_at_that_unit_in_the_sweep(self):
+        ast = _parsed('function f() { return x; } console.log(f());')
+        _looks_of(ast, _AddingAFunctionThenRenamingX)
+        self.assertEqual(_printed(ast), _printed(_parsed('function added() { return z; } function f() { return z; } console.log(f());')))
+
+    def test_a_run_removing_a_unit_before_its_first_sweep_does_not_look_at_that_unit(self):
+        self.assertNotIn('f', _looks_of(_parsed(_THREE_FUNCTIONS), _RemovingFBeforeItsSweep))
+
+    def test_a_run_asking_outside_its_looks_where_code_stands_looks_at_every_unit_once_an_edit_changes_how_it_stands(self):
+        ast = _parsed('function f() { return 0; } function g() { return flag; } console.log(f(), g());')
+        _looks_of(ast, _FoldingInGWhereFIsStrict)
+        _replace_in_parent(_named(ast, 'f'), _parsed("function f() { 'use strict'; return 0; }").body[0])
+        _looks_of(ast, _FoldingInGWhereFIsStrict)
+        self.assertIn('return 1;', _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    @todo
+    def test_a_look_that_asked_the_write_scan_about_a_name_is_taken_again_when_an_edit_elsewhere_changes_the_answer(self):
+        source = "function f() { return 'later'; } function g() { Array.prototype.join = 1; } console.log(f(), g);"
+        self.assertIn("return 'now'", _printed(_emptied_after_one_call(source, 'g', _FoldingWhereArrayIsUnwritten)))
+
+    @a_property_of_the_kept_looks_themselves
+    @todo
+    def test_a_look_that_read_a_fact_of_the_effect_model_is_taken_again_when_an_edit_elsewhere_changes_it(self):
+        source = "function f() { return 'later'; } function g() { Math.floor = function () { return 1; }; } console.log(f(), g);"
+        self.assertIn("return 'now'", _printed(_emptied_after_one_call(source, 'g', _FoldingWhereTheBuiltInsArePristine)))
+
+    @a_property_of_the_kept_looks_themselves
+    @todo
+    def test_a_look_that_asked_whether_a_call_is_pure_is_taken_again_when_an_edit_in_a_function_the_callee_calls_makes_it_so(self):
+        source = 'function k() { sink(1); } function h() { k(); return 1; } function f() { return h(); } console.log(f(), k, h);'
+        self.assertIn("return 'pure'", _printed(_emptied_after_one_call(source, 'k', _MarkingWhereTheCallOfHIsPure)))
+
+    def test_a_look_visiting_a_program_parsed_apart_visits_that_program_and_the_rest_of_its_own_unit_once(self):
+        _VisitingAProgramParsedApart.visited = []
+        _looks_of(_parsed('function outer() { trigger; function inner() { deep; } } other;'), _VisitingAProgramParsedApart)
+        self.assertEqual(sorted(_VisitingAProgramParsedApart.visited), ['deep', 'inner', 'other', 'outer', 'snippet', 'trigger'])
 
 
 class _RemovingFunctionsNoCallWasMetOf(_Recording):
@@ -532,7 +866,7 @@ class _FoldingWhereTheFlagAboveIsSet(_Recording):
         argument = node.argument
         if not isinstance(argument, JsIdentifier) or argument.name != 'flag':
             return None
-        if "var flag = 1" in _printed(scripts.tree_root(node)):
+        if 'var flag = 1' in _printed(scripts.tree_root(node)):
             return JsReturnStatement(argument=_number(1))
         return None
 
@@ -592,11 +926,41 @@ class TestTheCheckOfAUnitPass(TestBase):
             (_CountingDown,),
         ):
             with self.subTest(transformers=[transformer.__name__ for transformer in transformers]):
-                ast = _parsed(_A_TAMPER_A_FOLD_THAT_WAITS_FOR_IT_AND_A_FUNCTION_THAT_ASKS_NOTHING + " var y = 1 + 1; f(2);")
+                ast = _parsed(F'{_A_TAMPER_A_FOLD_THAT_WAITS_FOR_IT_AND_A_FUNCTION_THAT_ASKS_NOTHING} var y = 1 + 1; f(2);')
                 with checks():
                     _driven(ast, *transformers)
                     _replace_in_parent(ast.body[-1], _parsed('f(3);').body[0])
                     _driven(ast, *transformers)
+
+    def test_passes_a_unit_pass_whose_looks_at_the_units_its_run_made_tell_the_run_what_looks_sparing_none_tell(self):
+        ast = _parsed('function a() { return 1; } function b() { return 2; } console.log(a(), b());')
+        _looks_of(ast, _MakingAFunctionThatWaits)
+        body = _named(ast, 'a').body
+        assert body is not None
+        set_child(body.body[0], 'argument', make_string_literal('make'))
+        self._checked(ast, _MakingAFunctionThatWaits)
+
+    def test_fails_a_pass_whose_spared_unit_raises_once_an_edit_elsewhere_reaches_it(self):
+        ast = _parsed('function plain() { return 1; } var x = 1 + 1; console.log(plain(), x);')
+        with self.assertRaises(PassRecordDisagrees):
+            self._checked(ast, _RaisingInPlainOnceTheSumIsFolded, _FoldingOnePlusOne)
+
+    def test_leaves_the_program_a_run_without_it_leaves_where_a_run_sparing_none_discharges_the_write_speculation(self):
+        passes = (_FoldingAtEveryReturnWhereWritesAreFollowed, _DroppingTheTamperOnceAFoldIsMade)
+        unchecked = _parsed(_A_TAMPER_A_FOLD_THAT_WAITS_FOR_IT_AND_A_FUNCTION_THAT_ASKS_NOTHING)
+        _looks_of(unchecked, *passes)
+        checked = self._checked(_parsed(_A_TAMPER_A_FOLD_THAT_WAITS_FOR_IT_AND_A_FUNCTION_THAT_ASKS_NOTHING), *passes)
+        self.assertIn("return 'now'", _printed(unchecked))
+        self.assertEqual(_printed(checked), _printed(unchecked))
+
+
+class TestAnObserverOfTheRun(TestBase):
+
+    def test_leaves_the_program_a_run_without_it_leaves_where_it_asks_the_models_around_every_pass(self):
+        source = 'let v = 1; if (v) a(), b(); function f() { while (v) c(), d(); } f();'
+        observed = _parsed(source)
+        deobfuscate(observed, observer=_AskingTheModelsAroundEveryPass())
+        self.assertEqual(JsSynthesizer().convert(observed), deobfuscate_source(source))
 
 
 class TestACallKeepingNoLooks(TestBase):

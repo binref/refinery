@@ -5,7 +5,7 @@ import inspect
 
 from unittest import mock
 
-from test import TestBase, lines_executed, todo
+from test import TestBase, backlog, lines_executed, todo
 from test.lib.scripts.js.readguard import UnitReadRefused, computing, guarding
 from test.lib.scripts.keptcheck import checks
 
@@ -383,6 +383,18 @@ class _ReadingANestedFunctionAndSayingSo(_ReadingANestedFunction):
     reach = Reach.NESTED
 
 
+class _WalkingANestedFunction(UnitTransformer):
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if node.id is not None and node.id.name == 'outer':
+            self.returns = sum(1 for inner in node.walk() if isinstance(inner, JsReturnStatement))
+        return self.generic_visit(node)
+
+
+class _WalkingANestedFunctionAndSayingSo(_WalkingANestedFunction):
+    reach = Reach.NESTED
+
+
 class _AskingForTheEffectModel(UnitTransformer):
     asks = True
 
@@ -454,7 +466,56 @@ class _BuildingABlockAndReadingItBack(UnitTransformer):
         return None
 
 
+_A_NAME_HOLDING_A_NUMBER = 'var x = 1; function f() { return x; } console.log(f());'
+
+
+class _AskingWhatANameHoldsAndRewritingItsReturn(UnitTransformer):
+    asks = True
+    kinds = frozenset({ReadKind.VALUES, ReadKind.RESOLUTION})
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        argument = node.argument
+        if not isinstance(argument, JsIdentifier) or argument.name != 'x':
+            return None
+        _models(self, node).model.may_hold_what_the_host_passed(argument)
+        return JsReturnStatement(argument=JsNumericLiteral(value=1))
+
+
+class _CopyingAStatementOfItsUnitAndReadingTheCopy(UnitTransformer):
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if node.id is not None and node.id.name == 'inner' and node.body is not None:
+            copied = scripts._clone_node(node.body.body[0])
+            assert isinstance(copied, JsReturnStatement)
+            copied.argument
+        return self.generic_visit(node)
+
+
+class _AskingWhetherReflectionCanReachAName(UnitTransformer):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        model = _models(self, node).model
+        if (binding := model.lookup('counter', model.root_scope)) is not None:
+            model.reflection_can_reach(binding)
+        return None
+
+
 class TestALookReadsOutsideItsUnitOnlyAsItsPassDeclares(TestBase):
+
+    @backlog
+    def test_a_look_asking_whether_reflection_can_reach_a_binding_of_the_program_is_not_refused(self):
+        source = 'var counter = 0; function f() { return 1; } console.log(counter, f());'
+        _looked_at_under_every_check(source, _AskingWhetherReflectionCanReachAName)
+
+    def test_a_look_asking_what_a_name_of_its_unit_holds_and_then_rewriting_its_unit_is_not_refused(self):
+        body = _function(_looked_at_under_every_check(_A_NAME_HOLDING_A_NUMBER, _AskingWhatANameHoldsAndRewritingItsReturn), 'f').body
+        assert body is not None
+        self.assertIsInstance(body.body[0], JsReturnStatement)
+        self.assertIsInstance(getattr(body.body[0], 'argument'), JsNumericLiteral)
+
+    def test_a_look_copying_code_of_its_unit_and_reading_the_copy_is_not_refused(self):
+        _looked_at_under_every_check(_NESTED_FUNCTIONS, _CopyingAStatementOfItsUnitAndReadingTheCopy)
 
     def test_a_look_reading_the_code_around_its_unit_is_refused_at_the_read_unless_its_pass_declares_it(self):
         with self.assertRaises(UnitReadRefused):
@@ -465,6 +526,11 @@ class TestALookReadsOutsideItsUnitOnlyAsItsPassDeclares(TestBase):
         with self.assertRaises(UnitReadRefused):
             _looked_at_under_every_check(_NESTED_FUNCTIONS, _ReadingANestedFunction)
         _looked_at_under_every_check(_NESTED_FUNCTIONS, _ReadingANestedFunctionAndSayingSo)
+
+    def test_a_look_walking_below_the_root_of_a_nested_unit_is_refused_at_the_read_unless_its_pass_declares_it(self):
+        with self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(_NESTED_FUNCTIONS, _WalkingANestedFunction)
+        _looked_at_under_every_check(_NESTED_FUNCTIONS, _WalkingANestedFunctionAndSayingSo)
 
     def test_a_look_asking_for_an_analysis_no_one_asked_for_at_this_version_is_not_refused(self):
         for pass_type in (_AskingForTheEffectModel, _EditingInInnerThenAskingForTheEffectModel):

@@ -21,7 +21,9 @@ own, is `UnitTransformer.look_at_program`, which does nothing unless the pass wr
 
 A visitor may take the given look where none of its handlers hands something down to the handlers
 of the code below it, and none leaves code below it unvisited on purpose: under looks, a nested unit
-is looked at on its own, before the code around it.
+is looked at on its own, before the code around it. A look may visit a program the pass parsed
+apart: the pass sweeps that program as one its records keep no looks for, and the look goes on
+bounded as before.
 
 The records of a pass tell it which units are due (`Looks`), and give them to it before they run it;
 without records, every sweep looks at every unit. A language starts the run of a unit pass in the
@@ -60,9 +62,11 @@ class Looks(Protocol):
     block in which the pass looks at one of them.
     """
 
-    def due(self) -> Sequence[Node]:
+    def due(self, program: Node) -> Sequence[Node]:
         """
-        The units due now, in the order of looks (`UnitTransformer.sweep`). Asking starts a sweep.
+        The units of *program* due now, in the order of looks (`UnitTransformer.sweep`): of a
+        program the records keep no looks for, such as one the pass parsed apart, every unit.
+        Asking about the program they keep looks for starts a sweep of it.
         """
         ...
 
@@ -130,12 +134,12 @@ class UnitTransformer(Transformer):
         looks = self.looks
         if looks is None:
             return UnitTree.of(program, self.units).in_look_order()
-        return looks.due()
+        return looks.due(program)
 
     def looking(self, unit: Node) -> contextlib.AbstractContextManager[object]:
         """
-        The block in which the pass looks at *unit*: every look at it, and all the work on it, of one
-        sweep is made in such a block.
+        The block in which the pass looks at *unit*: every look at it, and all the work on it, of
+        one sweep is made in such a block.
         """
         looks = self.looks
         if looks is None:
@@ -151,11 +155,11 @@ class UnitTransformer(Transformer):
         if unit is program:
             self.look_at_program(program)
             return
-        self._unit = unit
+        around, self._unit = self._unit, unit
         try:
             replacement = self.visit(unit)
         finally:
-            self._unit = None
+            self._unit = around
         if replacement is None:
             return
         if not _replace_in_parent(unit, replacement):

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, a_property_of_the_kept_looks_themselves, lines_executed
+from test import TestBase, a_property_of_the_kept_looks_themselves, lines_executed, opportunity
 from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import (
     Program,
@@ -24,7 +24,7 @@ from refinery.lib.scripts.analysis import units
 from refinery.lib.scripts.js.deobfuscation import passrecords, sequences
 from refinery.lib.scripts.js.deobfuscation import unitpass as js_unitpass
 from refinery.lib.scripts.js.deobfuscation.sequences import JsSequenceStatementSplitting
-from refinery.lib.scripts.js.model import JsExpressionStatement
+from refinery.lib.scripts.js.model import JsExpressionStatement, JsFunctionDeclaration
 from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
@@ -461,7 +461,7 @@ class TestACallOfAFunctionReturningPartsJoinedByCommasIsInlined(TestBase):
 class TestStatementsJoinedByCommasAreSplitOneUnitAtATime(TestBase):
 
     @a_property_of_the_kept_looks_themselves
-    def test_a_top_level_sequence_an_edit_makes_is_split_by_the_next_run_whose_work_does_not_grow_with_the_other_functions(self):
+    def test_a_top_level_sequence_an_edit_makes_is_split_by_the_next_run_whose_work_does_not_grow_with_the_body_of_another_function(self):
         def work(count: int) -> int:
             statements = ' '.join(F'f({index});' for index in range(count))
             ast = JsParser(F'function big() {{ {statements} }} g();').parse()
@@ -472,6 +472,26 @@ class TestStatementsJoinedByCommasAreSplitOneUnitAtATime(TestBase):
             set_child(statement, 'expression', edit.expression)
             lines = lines_executed(lambda: deobfuscate_with_only(ast, JsSequenceStatementSplitting), *_MODULES)
             self.assertEqual(JsSynthesizer().convert(ast).splitlines()[-2:], ['a();', 'b();'])
+            return lines
+
+        with checks(on=False):
+            self.assertWorkDoesNotGrow(work, 20)
+
+    @a_property_of_the_kept_looks_themselves
+    @opportunity
+    def test_a_sequence_an_edit_makes_in_a_function_is_split_by_the_next_run_whose_work_does_not_grow_with_the_top_level_statements(self):
+        def work(count: int) -> int:
+            statements = ' '.join(F'f({index});' for index in range(count))
+            ast = JsParser(F'{statements} function edited() {{ g(); }}').parse()
+            deobfuscate_with_only(ast, JsSequenceStatementSplitting)
+            function = ast.body[-1]
+            assert isinstance(function, JsFunctionDeclaration) and function.body is not None
+            statement, edit = function.body.body[0], JsParser('(a(), b());').parse().body[0]
+            assert isinstance(statement, JsExpressionStatement)
+            assert isinstance(edit, JsExpressionStatement)
+            set_child(statement, 'expression', edit.expression)
+            lines = lines_executed(lambda: deobfuscate_with_only(ast, JsSequenceStatementSplitting), *_MODULES)
+            self.assertEqual(JsSynthesizer().convert(ast).splitlines()[-3:-1], ['  a();', '  b();'])
             return lines
 
         with checks(on=False):

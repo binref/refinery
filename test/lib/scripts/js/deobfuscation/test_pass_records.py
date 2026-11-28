@@ -8,7 +8,7 @@ import weakref
 
 from typing import AbstractSet, Callable
 
-from test import TestBase, a_property_of_the_kept_looks_themselves, lines_executed, opportunity
+from test import TestBase, a_property_of_the_kept_looks_themselves, a_property_of_the_pin_itself, lines_executed, opportunity
 from test.lib.scripts.js.deobfuscation.selfcheck_programs import DOUBLE, DOUBLE_42, guarded
 from test.lib.scripts.js.deobfuscation.test_a_refuted_speculation import A_WRAPPER_ONLY_THE_SPECULATION_UNWRAPS
 from test.lib.scripts.js.deobfuscation.test_array_machines import A_MACHINE_WHOSE_HELPER_CONVERTS_A_FUNCTION_HANDED_ON
@@ -233,6 +233,7 @@ class TestASecondCallOverTheTreeTheFirstCallLeft(TestBase):
         self.assertEqual(runs.passes, [])
 
     @a_property_of_the_kept_looks_themselves
+    @a_property_of_the_pin_itself
     def test_does_work_that_does_not_grow_with_the_program(self):
         def work(count: int) -> int:
             functions = ''.join(F'function u{index}() {{ return {index}; }}\n' for index in range(count))
@@ -433,6 +434,56 @@ class TestAProgramHoldingTheLzStringLibrary(TestBase):
         printed = self._deobfuscated(ast)
         self.assertNotIn('.decompressFromUTF16("', printed)
         self.assertEqual(self._deobfuscated(ast), printed)
+
+
+class TestAnEditThatAChangeElsewhereMadePossible(TestBase):
+
+    def test_a_call_whose_function_reads_a_table_another_pass_simplified_is_replaced_by_its_value(self):
+        self.assertEqual(
+            deobfuscate_source(inspect.cleandoc('''
+                var head = 'be';
+                var table = ['alpha', head + 'ta', 'gamma'];
+                function accessor(i) { return table[i]; }
+                function show(x) { console.log(x, accessor(1)); }
+                show(document.title);
+            ''')),
+            inspect.cleandoc('''
+                function show(x) {
+                  console.log(x, 'beta');
+                }
+                show(document.title);
+            '''),
+        )
+
+    def test_a_constant_read_in_a_function_is_put_in_place_once_the_call_of_it_before_the_constant_is_set_went(self):
+        self.assertEqual(
+            deobfuscate_source(inspect.cleandoc('''
+                function reader(k) { console.log(k); return table[1] + k; }
+                function early() { console.log('start'); var flag = 0; if (flag) { var alias = reader; alias(0); } }
+                early();
+                var table = [5, 6, 7];
+                console.log(reader(1), reader(2));
+            ''')),
+            inspect.cleandoc('''
+                function reader(k) {
+                  console.log(k);
+                  return 6 + k;
+                }
+                console.log('start');
+                console.log(reader(1), reader(2));
+            '''),
+        )
+
+    def test_a_namespace_is_flattened_once_the_binding_of_the_same_name_in_a_function_reading_it_went(self):
+        self.assertEqual(
+            deobfuscate_source(inspect.cleandoc('''
+                var NS = {};
+                NS.p = 2;
+                function f() { var p = 1; return NS.p; }
+                console.log(f());
+            ''')),
+            'console.log(2);',
+        )
 
 
 def _what_the_modules_of_the_passes_hold() -> dict[str, object]:

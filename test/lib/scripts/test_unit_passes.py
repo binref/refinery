@@ -10,7 +10,7 @@ from test import TestBase
 
 from refinery.lib.scripts import Node, _remove_from_parent, set_body, set_value
 from refinery.lib.scripts.js.analysis.reads import ReadKind
-from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
+from refinery.lib.scripts.js.analysis.units import MODEL_UNITS, RUN_UNITS
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
     JsArrowFunctionExpression,
@@ -178,10 +178,30 @@ class TestTheLooksOfASweep(TestBase):
         self.assertEqual(swept.looked_at[1], _named(ast, 'kept'))
 
     def test_walk_an_expression_nested_400_deep_at_the_default_recursion_limit(self):
-        ast = _parsed(F'function f() {{ return {" + ".join(["a"] * 400)}; }}')
+        sum_of_names = ' + '.join(['a'] * 400)
+        ast = _parsed(F'function f() {{ return {sum_of_names}; }}')
         with _at_the_default_recursion_limit():
             _RenamingA().visit(ast)
         self.assertNotIn('a', _printed(ast).replace('return', ''))
+
+    def test_visit_each_node_of_a_unit_once_where_its_look_visits_a_program_parsed_apart(self):
+        class _VisitingAProgramParsedApart(UnitTransformer):
+            def __init__(self):
+                super().__init__()
+                self.visited: list[str] = []
+
+            def visit_JsIdentifier(self, node: JsIdentifier):
+                self.visited.append(node.name)
+                return None
+
+            def visit_JsExpressionStatement(self, node: JsExpressionStatement):
+                if isinstance(node.expression, JsIdentifier) and node.expression.name == 'trigger':
+                    self.visit(_parsed('snippet;'))
+                return self.generic_visit(node)
+
+        visiting = _VisitingAProgramParsedApart()
+        visiting.visit(_parsed('function outer() { trigger; function inner() { deep; } } other;'))
+        self.assertEqual(sorted(visiting.visited), ['deep', 'inner', 'other', 'outer', 'snippet', 'trigger'])
 
     def test_taken_in_two_stages_run_the_first_on_every_unit_before_the_second_on_any(self):
         class _InTwoStages(UnitTransformer):
@@ -231,6 +251,11 @@ class TestTheDeclarationOfAUnitPass(TestBase):
         with self.assertRaises(TypeError):
             class _AskingNothingOfValues(UnitTransformer):
                 kinds = frozenset({ReadKind.VALUES})
+
+    def test_naming_the_units_of_another_rule_than_the_semantic_model_is_refused_where_the_pass_is_defined(self):
+        with self.assertRaises(TypeError):
+            class _LookingAtRuns(UnitTransformer):
+                units = RUN_UNITS
 
     def test_naming_kinds_of_fact_units_are_found_by_is_accepted(self):
         class _AskingValues(UnitTransformer):

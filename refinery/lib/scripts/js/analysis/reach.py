@@ -124,12 +124,13 @@ class NoteIndex:
     A holder is a result (`Owner`), whose notes the result holds and which the part of a unit is
     held as by its node, or the notes of an answer kept for many that results took
     (`refinery.lib.scripts.js.analysis.reads.ReadNotes.taken`), indexed once with the holders that
-    took them (*takers*), however many results take the answer, and held here (*taken*) while one
-    does. An entry with one holder holds it as it is, and one with several a set of them
-    (`holders`).
+    took them (*takers*) and the number of results among them (*results*), however many results
+    take the answer, and held here (*taken*) while one does, through any number of answers. An entry
+    with one holder holds it as it is, and one with several a set of them (`holders`).
     """
     taken: dict[int, ReadNotes] = field(default_factory=dict)
     takers: dict[int, set[_Key]] = field(default_factory=dict)
+    results: dict[int, int] = field(default_factory=dict)
     bindings: dict[tuple[Binding, ReadKind], _Held] = field(default_factory=dict)
     bodies: dict[Node, _Held] = field(default_factory=dict)
     units: dict[Node, _Held] = field(default_factory=dict)
@@ -157,24 +158,62 @@ class NoteIndex:
             _put(self.facts, fact, key)
         if notes.whole:
             self.whole.add(key)
+        result = not isinstance(key, int)
         for taken in notes.taken.values():
             noted = id(taken)
             takers = self.takers.get(noted)
             if takers is None:
                 self.takers[noted] = {key}
+                self.results[noted] = int(result)
                 self.taken[noted] = taken
                 self.take(noted, taken)
-            else:
+            elif key not in takers:
                 takers.add(key)
+                self.results[noted] += result
 
     def drop(self, holder: Owner | int, notes: ReadNotes | None) -> None:
         """
-        Forget the notes *notes* that *holder* holds, and the notes of an answer no holder takes any
-        more.
+        Forget the notes *notes* that *holder* holds, and the notes of every answer that no result
+        takes any more through any number of answers: the notes of a value kept for many take the
+        notes of every computation taking it (`refinery.lib.scripts.js.analysis.reads.share`), so
+        that two answers may take each other while no result takes either.
         """
         if notes is None:
             return
-        key = _stored(holder)
+        released = self._pull_every_read(_stored(holder), notes)
+        while released:
+            noted = released.pop()
+            if noted in self.takers and not self._taken_by_a_result(noted):
+                del self.takers[noted]
+                del self.results[noted]
+                released.extend(self._pull_every_read(noted, self.taken.pop(noted)))
+
+    def _taken_by_a_result(self, noted: int) -> bool:
+        """
+        Whether a result takes the answer whose notes are indexed as *noted*, itself or through any
+        number of answers that no result takes themselves.
+        """
+        if self.results[noted]:
+            return True
+        taken = False
+        seen = {noted}
+        pending = [noted]
+        while pending:
+            for holder in self.takers[pending.pop()]:
+                if not isinstance(holder, int) or holder in seen:
+                    continue
+                seen.add(holder)
+                if self.results[holder]:
+                    taken = True
+                else:
+                    pending.append(holder)
+        return taken
+
+    def _pull_every_read(self, key: _Key, notes: ReadNotes) -> list[int]:
+        """
+        Forget every read the notes *notes* that *key* holds note, and return the answers they took,
+        which *key* no longer takes.
+        """
         for binding, kinds in notes.bindings.items():
             for kind in kinds:
                 _pull(self.bindings, (binding, kind), key)
@@ -187,15 +226,16 @@ class NoteIndex:
         for fact in notes.facts:
             _pull(self.facts, fact, key)
         self.whole.discard(key)
+        result = not isinstance(key, int)
+        released: list[int] = []
         for taken in notes.taken.values():
             noted = id(taken)
             takers = self.takers.get(noted)
-            if takers is None:
-                continue
-            takers.discard(key)
-            if not takers:
-                del self.takers[noted]
-                self.drop(noted, self.taken.pop(noted))
+            if takers is not None and key in takers:
+                takers.discard(key)
+                self.results[noted] -= result
+                released.append(noted)
+        return released
 
     def owners_of(self, holders: Iterable[_Key]) -> set[Owner]:
         """

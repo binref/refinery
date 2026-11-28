@@ -41,11 +41,16 @@ A look of a pass that looks at one unit at a time
 code the pass reads as its own: the root of its unit and every node below it down to the roots of
 the units nested in it, those roots included; every node below its root where the pass reads the
 units nested in its unit, and the own code of every unit above it where the pass reads the units
-around it. A node built while a unit is computed is its own. A read made through a function that
-edits a tree or tells where a node stands (`refinery.lib.scripts.EDITS_AND_PLACEMENTS`,
-`refinery.lib.scripts.EDITING_KINDS`) is no read, and what is computed apart from the computation
-in progress (`refinery.lib.scripts.js.analysis.reads.apart`), as a model is built and updated, is
-checked as its own computations only.
+around it. A node built while a unit is computed is its own, and so is a copy made then
+(`refinery.lib.scripts._clone_node`), whose original is read as any node is. A walk that takes the
+children of a node from their memo (`refinery.lib.scripts.Node.walk`) reads them of that node as
+asking for its children does. A read made through
+a function that edits a tree or tells where a node stands
+(`refinery.lib.scripts.EDITS_AND_PLACEMENTS`, `refinery.lib.scripts.EDITING_KINDS`) is no read,
+and what is computed apart from the computation in progress
+(`refinery.lib.scripts.js.analysis.reads.apart`), as a model is built and updated, is checked as
+its own computations only. What the check reads back of a unit once it is done is no read of a
+model either (`test.lib.scripts.guard.exempting`), as the unit may have moved the tree on.
 
 Every such unit is computed with the answers the semantic model and the effect model keep emptied,
 so that none of them hides a read from these checks. An answer a model keeps without notes beside
@@ -68,6 +73,8 @@ import weakref
 
 from dataclasses import dataclass, field, fields
 from typing import Generator, Iterable
+
+from test.lib.scripts import guard
 
 from refinery.lib import scripts
 from refinery.lib.scripts import Node
@@ -358,7 +365,7 @@ def _enter() -> None:
 
     def node_get(self, name: str):
         if (
-            name[0] != '_'
+            (name[0] != '_' or name == '_child_cache')
             and id(self) not in _units[-1]
             and name != 'is_program'
             and not (name == 'parent' and node_read(self, 'parent') is None)
@@ -682,8 +689,9 @@ def _guarded_part(
             model._answers = answers
         if judgments is not None and effect_answers is not None:
             judgments._answers = effect_answers
-    problems = [problem for read in part.seen.values() for problem in _uncovered(part, read)]
-    problems.extend(problem for fill, after in part.stored for problem in _hidden(fill, after))
+    with guard.exempting():
+        problems = [problem for read in part.seen.values() for problem in _uncovered(part, read)]
+        problems.extend(problem for fill, after in part.stored for problem in _hidden(fill, after))
     if problems:
         where = 'the script' if unit is None else type(unit).__name__
         raise UnitReadRefused(F'reads of a part of {where} no note covers: {"; ".join(sorted(set(problems))[:8])}')
@@ -797,6 +805,16 @@ def _no_read(function: typing.Callable) -> typing.Callable:
     return edit_or_placement
 
 
+def _built_by_copying(clone: typing.Callable[[Node], Node]) -> typing.Callable[[Node], Node]:
+    @functools.wraps(clone)
+    def copied(node: Node) -> Node:
+        copy = clone(node)
+        if _units:
+            _units[-1].add(id(copy))
+        return copy
+    return copied
+
+
 def _apart_from_the_computation_in_progress(apart: typing.Callable[[], contextlib.AbstractContextManager]) -> typing.Callable:
     @functools.wraps(apart)
     @contextlib.contextmanager
@@ -844,6 +862,10 @@ def _exempt_edits_and_builds() -> typing.Callable[[], None]:
             if inspect.isfunction(held):
                 setattr(kind, name, _no_read(held))
                 replaced.append((kind, name, held))
+    copying = _built_by_copying(scripts._clone_node)
+    for holder, name, held in list(_owners(scripts._clone_node)):
+        setattr(holder, name, copying)
+        replaced.append((holder, name, held))
     wrapper = _apart_from_the_computation_in_progress(reads.apart)
     for holder, name, held in list(_owners(reads.apart)):
         setattr(holder, name, wrapper)

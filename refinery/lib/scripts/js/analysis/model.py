@@ -5225,8 +5225,8 @@ class SemanticModel:
     @property
     def units(self) -> UnitTree:
         """
-        The units of the program (`refinery.lib.scripts.analysis.units.UnitTree`), as the model lists
-        them for the tree it was last built or updated over.
+        The units of the program (`refinery.lib.scripts.analysis.units.UnitTree`), as the model
+        lists them for the tree it was last built or updated over.
         """
         return self._units
 

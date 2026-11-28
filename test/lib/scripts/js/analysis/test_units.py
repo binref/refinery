@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import inspect
+
 from typing import Callable
 
 from test import TestBase, lines_executed
@@ -258,7 +260,7 @@ class TestWhatAnEditReaches(TestBase):
         self.assertEqual(update.new, ())
 
 
-_EVERY_KIND_OF_UNIT = '''
+_EVERY_KIND_OF_UNIT = inspect.cleandoc('''
     var top = 1;
     function outer(a) {
         function inner() { return a; }
@@ -274,7 +276,7 @@ _EVERY_KIND_OF_UNIT = '''
     }
     ({ get p() { return 1; }, m() { return (function named() {})(); } });
     console.log(outer(top));
-'''
+''')
 
 
 class TestTheKindsOfUnit(TestBase):

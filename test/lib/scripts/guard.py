@@ -78,6 +78,19 @@ def _check(holder: object, name: str) -> None:
 
 
 @contextlib.contextmanager
+def exempting() -> Generator[None, None, None]:
+    """
+    Check no read made in the block, as those of a check that reads back what a computation read
+    once the computation is done, which may have moved the tree on.
+    """
+    _EXEMPT[0] += 1
+    try:
+        yield
+    finally:
+        _EXEMPT[0] -= 1
+
+
+@contextlib.contextmanager
 def guarding() -> Generator[None, None, None]:
     """
     Check every read of what a JavaScript cache serves for the length of the block.

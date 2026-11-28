@@ -38,7 +38,8 @@ class UnitTransformer(unitpass.UnitTransformer):
     (*asks*), and the kinds of fact a look reads of every binding the code of its unit names
     (*kinds*), which have to be kinds the library finds units by
     (`refinery.lib.scripts.js.analysis.reach.REFERENCED_KINDS`). A declaration naming another kind,
-    or naming kinds and that the pass asks nothing, is refused where the class is defined.
+    naming kinds and that the pass asks nothing, or naming units of another rule than those of the
+    semantic model, which are the units its records list, is refused where the class is defined.
     """
 
     units = MODEL_UNITS
@@ -47,6 +48,8 @@ class UnitTransformer(unitpass.UnitTransformer):
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
+        if cls.units is not MODEL_UNITS:
+            raise TypeError(F'{cls.__name__} declares units of another rule than those of the semantic model')
         if unknown := cls.kinds - REFERENCED_KINDS:
             names = sorted(kind.value for kind in unknown)
             raise TypeError(F'{cls.__name__} declares kinds of fact no unit is found by: {names}')

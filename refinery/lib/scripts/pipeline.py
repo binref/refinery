@@ -9,6 +9,7 @@ of the records each group run keeps where it is given none.
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 
 from typing import Callable
@@ -93,7 +94,8 @@ class PassRecords:
     transformer, it asks whether the transformer has nothing to do on the tree as it stands
     (`PassRecords.idle`), and it makes every run of one through the records (`PassRecords.run`),
     which learn from it how the run ended. A transformer the records call idle is not run, and the
-    observer is not called for it, since an observer reports runs. Where the scheduler is given no
+    observer is not called for it, since an observer reports runs. The observer of a run is called
+    in the block the records give for it (`PassRecords.observing`). Where the scheduler is given no
     records, every group run keeps its own (`GroupRunRecords`).
     """
 
@@ -102,6 +104,13 @@ class PassRecords:
         Whether *transformer* has nothing to do on the tree as it stands.
         """
         raise NotImplementedError
+
+    def observing(self) -> contextlib.AbstractContextManager[object]:
+        """
+        The block in which the scheduler calls the observer of a run, which is no part of the run:
+        what the observer reads is nothing the run read. By default, no block.
+        """
+        return contextlib.nullcontext()
 
     def run(
         self,
@@ -186,7 +195,8 @@ class TransformerGroup:
                 if records.idle(cls):
                     continue
                 make = functools.partial(self._make, cls, models, options)
-                if not records.run(cls, make, functools.partial(self._visit, cls, ast, observer)):
+                visit = functools.partial(self._visit, cls, ast, observer, records.observing)
+                if not records.run(cls, make, visit):
                     continue
                 steps += 1
                 round_changed = True
@@ -212,25 +222,29 @@ class TransformerGroup:
         cls: type[Transformer],
         ast: Node,
         observer: PipelineObserver | None,
+        observing: Callable[[], contextlib.AbstractContextManager[object]],
         t: Transformer,
     ) -> bool:
         """
         Run *t*, an object of the transformer *cls*, once over *ast*, with *observer* called around
-        it, and return whether it changed the tree.
+        it in the blocks *observing* gives, and return whether it changed the tree.
         """
         if observer is None:
             t.visit(ast)
             return t.changed
-        observer.before(self.name, cls, ast)
+        with observing():
+            observer.before(self.name, cls, ast)
         try:
             t.visit(ast)
         except BaseException:
             try:
-                observer.failed(self.name, cls)
+                with observing():
+                    observer.failed(self.name, cls)
             except Exception:
                 pass
             raise
-        observer.after(self.name, cls, ast, t.changed)
+        with observing():
+            observer.after(self.name, cls, ast, t.changed)
         return t.changed
 
 

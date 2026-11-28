@@ -3,10 +3,11 @@ Tests for the deobfuscation pipeline scheduler.
 """
 from __future__ import annotations
 
+import contextlib
 import unittest
 
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, Generator
 
 from refinery.lib.scripts import Node, Transformer
 from refinery.lib.scripts.pipeline import (
@@ -331,6 +332,34 @@ class _Making(_Records):
         return changed
 
 
+class _ObservedInABlock(_Records):
+
+    def __init__(self):
+        super().__init__()
+        self.inside = False
+
+    @contextlib.contextmanager
+    def observing(self) -> Generator[None, None, None]:
+        self.inside = True
+        try:
+            yield
+        finally:
+            self.inside = False
+
+
+class _NotingWhereItIsCalled(PipelineObserver):
+
+    def __init__(self, records: _ObservedInABlock):
+        self.records = records
+        self.calls: list[tuple[str, bool]] = []
+
+    def before(self, group: str, transformer: type[Transformer], ast: Node) -> None:
+        self.calls.append(('before', self.records.inside))
+
+    def after(self, group: str, transformer: type[Transformer], ast: Node, changed: bool) -> None:
+        self.calls.append(('after', self.records.inside))
+
+
 class _Cache:
 
     def invalidate(self) -> None:
@@ -361,6 +390,19 @@ class TestPassRecords(unittest.TestCase):
         TransformerGroup('g', _StampOptions).run(node, options='run', observer=ledger, records=_Making('handed'))
         self.assertEqual(node.counters, {'handed': 1})
         self.assertEqual([event[4] for event in ledger.events if event[0] == 'after'], [True, False])
+
+    def test_the_observer_is_called_in_the_block_the_records_give_it_and_the_pass_runs_outside_that_block(self):
+        records = _ObservedInABlock()
+        observer = _NotingWhereItIsCalled(records)
+        ran: list[bool] = []
+
+        class _NotingWhereItRuns(Transformer):
+            def visit__MockNode(self, node: _MockNode):
+                ran.append(records.inside)
+
+        TransformerGroup('g', _NotingWhereItRuns).run(_MockNode(), observer=observer, records=records)
+        self.assertEqual(observer.calls, [('before', True), ('after', True)])
+        self.assertEqual(ran, [False])
 
     def test_a_pass_the_records_call_idle_is_not_run_and_not_observed(self):
         node = _MockNode()
