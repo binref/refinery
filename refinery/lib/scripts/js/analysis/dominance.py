@@ -435,8 +435,8 @@ class DominanceModel(DominatorModel):
         Whether *definition* runs before every invocation of *function*. The search reads
         *definition* only through the control-flow node evaluating it, which also fixes the
         activation it stands in (`_lifts`, `_statement_completes_before`), so answers are kept per
-        such node, and per definition where there is none. Every one kept is final, so each query
-        of a definition in the same statement shares the functions an earlier one solved.
+        such node, and per definition where there is none. Every one kept is final, so each query of
+        a definition in the same statement shares the functions an earlier one solved.
         """
         located = self.locate(definition)
         key: Node | CfgNode = definition if located is None else located[1]

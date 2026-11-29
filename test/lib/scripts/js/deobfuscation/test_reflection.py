@@ -2840,26 +2840,50 @@ class TestAReplacedFunctionPrototypeConstructorRedirectsNavigation(TestJsDeobfus
                 self.assertEqual(behavior(source), behavior(deobfuscated))
 
 
-_A_CONSTRUCTION_REPLACING_SPLIT_THEN_A_CONSTRUCTION_CALLING_IT = inspect.cleandoc("""
+_A_CONSTRUCTION_REPLACING_SPLIT_THEN_A_CONSTRUCTION_CALLING_IT = {
+    'nothing before': inspect.cleandoc("""
+        (function(){}).constructor('String.prototype.split = function(){ return ["X"]; };')();
+        var r = (function(){}).constructor('a', 'return a.split(",").join("+")')('x,y');
+        console.log(r);
+        globalThis[Date.now()] = 1;
+        eval(String(Date.now()));
+    """),
+    'a call before': inspect.cleandoc("""
+        function noop() {}
+        noop();
+        (function(){}).constructor('String.prototype.split = function(){ return ["X"]; };')();
+        var r = (function(){}).constructor('a', 'return a.split(",").join("+")')('x,y');
+        console.log(r);
+        globalThis[Date.now()] = 1;
+        eval(String(Date.now()));
+    """),
+}
+
+_A_CONSTRUCTION_REPLACING_SPLIT_THEN_A_CONSTRUCTION_CALLING_IT_AND_NO_SURFACE = inspect.cleandoc("""
     (function(){}).constructor('String.prototype.split = function(){ return ["X"]; };')();
     var r = (function(){}).constructor('a', 'return a.split(",").join("+")')('x,y');
     console.log(r);
-    globalThis[Date.now()] = 1;
-    eval(String(Date.now()));
 """)
 
 
 class TestAValueComputedWithABuiltinThatCodeFromAStringReplacedIsKept(TestBase):
 
     def test_the_call_computing_with_split_after_code_that_replaces_split_stays(self):
-        for label, source in (
-            ('nothing before', _A_CONSTRUCTION_REPLACING_SPLIT_THEN_A_CONSTRUCTION_CALLING_IT),
-            ('a call before', F'function noop() {{}}\nnoop();\n{_A_CONSTRUCTION_REPLACING_SPLIT_THEN_A_CONSTRUCTION_CALLING_IT}'),
-        ):
+        for label, source in _A_CONSTRUCTION_REPLACING_SPLIT_THEN_A_CONSTRUCTION_CALLING_IT.items():
             with self.subTest(label):
                 text = folded(source)
-                self.assertNotIn("'x+y'", text)
+                self.assertNotIn('\'x+y\'', text)
                 self.assertIn('a.split(",")', text)
+
+    @todo
+    def test_with_no_surface_after_it_the_call_computing_with_split_is_not_folded_with_the_replaced_split(self):
+        self.assertNotIn('\'x+y\'', folded(_A_CONSTRUCTION_REPLACING_SPLIT_THEN_A_CONSTRUCTION_CALLING_IT_AND_NO_SURFACE))
+
+    @todo
+    def test_the_trusting_model_does_not_fold_the_call_computing_with_split_with_the_replaced_split(self):
+        for label, source in _A_CONSTRUCTION_REPLACING_SPLIT_THEN_A_CONSTRUCTION_CALLING_IT.items():
+            with self.subTest(label):
+                self.assertNotIn('\'x+y\'', folded(source, strict=False))
 
 
 _EVERY_WRITE_FORM_A_CONSTRUCTED_BODY_CAN_STORE = [

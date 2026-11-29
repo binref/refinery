@@ -36,12 +36,12 @@ keeps the program-wide question; see the consumers of `ModelCache.builtins_intac
 asking the oracle presupposes.
 
 The sites are those of the tree the models were built for. A pass that asks across its own edits
-has them enumerated when it starts to hold its models and whenever it renews them
-(`refinery.lib.scripts.modelcache.ModelCacheBase.pinned`), and no edit removes one. Code a pass
-inlines from a string runs where the string was executed; the models allow for any code running
-there, so the site that executed the string stands for the inlined code until the models are
-rebuilt. Where the tree was edited before the sites were enumerated, they are not enumerated from
-the edited tree, and no anchor is vouched for.
+names this model among the models it holds, and has the sites enumerated when it starts to hold it
+and whenever it renews it (`refinery.lib.scripts.modelcache.ModelCacheBase.hold`); no edit removes
+one. Code a pass inlines from a string runs where the string was executed; the models allow for any
+code running there, so the site that executed the string stands for the inlined code until the
+models are rebuilt. Where the tree was edited before the sites were enumerated, they are not
+enumerated from the edited tree, and no anchor is vouched for.
 """
 from __future__ import annotations
 
@@ -354,20 +354,20 @@ class _Flow(NamedTuple):
 
 class SitesFoundLate(RuntimeError):
     """
-    Raised under `TamperingModel.check_sites_found_in_time` where the sites of a tampering model
-    are first asked for after the tree moved past the version its models describe.
+    Raised under `TamperingModel.check_sites_found_in_time` where the sites of a tampering model are
+    first asked for after the tree moved past the version its models describe.
     """
 
 
 @dataclass(eq=False)
 class _TamperingAnswers:
     """
-    The answers a tampering model gave to the questions asked of it: whether its sites were
-    *found*, and the *sites*, or `None` where it vouches for no anchor
-    (`TamperingModel.find_sites`), with how often each is *listed* and the sites *grouped* by the
-    activation evaluating each; whether the built-ins are intact at each anchor; whether each
-    activation, and every one up to the script root, is invoked at most once (*once*); where the
-    value of each function flows; and the single value a binding holds at a point.
+    The answers a tampering model gave to the questions asked of it: whether its sites were *found*,
+    and the *sites*, or `None` where it vouches for no anchor (`TamperingModel.find_sites`), with
+    how often each is *listed* and the sites *grouped* by the activation evaluating each; whether
+    the built-ins are intact at each anchor; whether each activation, and every one up to the script
+    root, is invoked at most once (*once*); where the value of each function flows; and the single
+    value a binding holds at a point.
     """
     found: bool = False
     sites: list[Node] | None = None
@@ -468,10 +468,10 @@ class TamperingModel:
     def find_sites(self) -> None:
         """
         Find the sites now, and the facts of the whole program the answer of `builtins_intact_at`
-        reads with them, as its first question would. A block that holds this model across its
-        edits has them found before its first edit
-        (`refinery.lib.scripts.modelcache.ModelCacheBase.hold`); found after the tree moved past
-        the version its models describe, there are none, and no anchor is vouched for.
+        reads with them, as its first question would. A block that holds this model across its edits
+        has them found before its first edit
+        (`refinery.lib.scripts.modelcache.ModelCacheBase.hold`); found after the tree moved past the
+        version its models describe, there are none, and no anchor is vouched for.
         """
         self._found_sites()
 
@@ -795,11 +795,11 @@ class TamperingModel:
 
     def _sites(self) -> list[Node] | None:
         """
-        Every point in the program at which a built-in may be replaced or executed code may run,
-        or `None` when that cannot be enumerated — the hand-over of the global object to a callee
-        that may write it, a fact with no site to order. Found once, by `_found_sites`; the
-        anchor's own call node is excluded by the caller, its rebind routes owned by the gates of
-        the execution that asked.
+        Every point in the program at which a built-in may be replaced or executed code may run, or
+        `None` when that cannot be enumerated — the hand-over of the global object to a callee that
+        may write it, a fact with no site to order. Found once, by `_found_sites`; the anchor's own
+        call node is excluded by the caller, its rebind routes owned by the gates of the execution
+        that asked.
         """
         stores = self.model.opaque_global_write_sites()
         if stores is None:
@@ -946,9 +946,9 @@ def build_tampering(
     version: int,
 ) -> TamperingModel:
     """
-    Build the `TamperingModel` for a script's analysis models, reusing *dominance* and *cycles*
-    the caller already holds. *version* is the version of the tree the models describe
-    (`refinery.lib.scripts.tree_version`). The host entry points the multiplicity guard refuses
-    are the ones *model* was built under.
+    Build the `TamperingModel` for a script's analysis models, reusing *dominance* and *cycles* the
+    caller already holds. *version* is the version of the tree the models describe
+    (`refinery.lib.scripts.tree_version`). The host entry points the multiplicity guard refuses are
+    the ones *model* was built under.
     """
     return TamperingModel(model, effects, dominance, cycles, version)

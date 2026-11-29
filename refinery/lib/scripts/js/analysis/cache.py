@@ -215,8 +215,8 @@ class ModelCache(ModelCacheBase):
     # `dominance` and `reaching` build purely from held base models — the former is built by
     # warming `effects` all the same, as the ordering base its summary computation reads.
     # `tampering` reads the tree for its sites when first asked, and when its slot is held
-    # (`_hold`); `reaching`'s call walk no warming can force, and a pass reading it across its
-    # edits owns that.
+    # (`_hold`); `reaching`'s call walk no warming can force, and a pass reading it across its edits
+    # owns that.
     _ROOT_SLOTS = (
         '_model',
         '_binding_records',
@@ -499,8 +499,8 @@ class ModelCache(ModelCacheBase):
         """
         Hold the model in *slot* as `refinery.lib.scripts.modelcache.ModelCacheBase.hold` does, and
         the tampering model with its sites found
-        (`refinery.lib.scripts.js.analysis.tampering.TamperingModel.find_sites`), which it
-        otherwise finds at its first question.
+        (`refinery.lib.scripts.js.analysis.tampering.TamperingModel.find_sites`), which it otherwise
+        finds at its first question.
         """
         if slot == '_tampering':
             self.tampering.find_sites()

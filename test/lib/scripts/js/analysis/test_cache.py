@@ -654,6 +654,28 @@ class TestACallOfANameHoldingNoConstructionCostsReflectiveInliningNoOrdering(Tes
         self.assertLess(self._work_of_eight_further_calls(32), 1.25 * self._work_of_eight_further_calls(8))
 
 
+class TestACallRunBeforeTheConstructionItsNameHoldsCostsReflectiveInliningNoFoldOfTheCode(TestBase):
+
+    @staticmethod
+    def _calls(count: int, pieces: int) -> str:
+        code = ' + '.join(F'"p{index}"' for index in range(pieces))
+        calls = '\n'.join('  f();' for _ in range(count))
+        return '\n'.join((
+            'function g() {',
+            calls,
+            '}',
+            'g();',
+            F'var f = Function({code});',
+        ))
+
+    def _work_of_eight_further_calls(self, pieces: int) -> int:
+        work = _work_of(JsReflectionInlining, lambda count: self._calls(count, pieces))
+        return work(16) - work(8)
+
+    def test_a_further_call_costs_the_same_however_long_the_code_of_the_construction(self):
+        self.assertLess(self._work_of_eight_further_calls(400), 1.25 * self._work_of_eight_further_calls(40))
+
+
 class TestWrapperInliningWorkGrowsLinearlyWithTheSites(TestBase):
 
     @staticmethod

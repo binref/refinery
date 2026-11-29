@@ -361,12 +361,13 @@ def _extract_string_call_code(
 def _extract_function_body_code(
     constructor_call: JsCallExpression | JsNewExpression,
     *,
-    intrinsic_callee: Callable[[Expression | None], bool],
     eval_string: Callable[[Expression | None], str | None],
 ) -> tuple[str, bool] | None:
     """
     The body code string of a `Function` construction together with whether the construction binds
-    parameters, or `None` when it is not one. The shapes are the ones the callee can take:
+    parameters, or `None` where its arguments spell no body; whether its callee denotes the
+    intrinsic is asked first, by its caller (`_function_constructor_body`,
+    `JsReflectionInlining._resolved_constructor_call`). The shapes are the ones the callee can take:
 
         Function("code")                          the free global, by name
         new Function("code")                      the same, constructed
@@ -379,8 +380,6 @@ def _extract_function_body_code(
     parsed) and binds nothing; anything else the leading arguments spell is taken as binding, which
     declines the inline rather than guessing the parameter list.
     """
-    if not intrinsic_callee(constructor_call.callee):
-        return None
     args = constructor_call.arguments
     if not args:
         return None
@@ -434,8 +433,9 @@ def _function_constructor_body(
     """
     if not isinstance(ctor_call, (JsCallExpression, JsNewExpression)):
         return None
-    return _extract_function_body_code(
-        ctor_call, intrinsic_callee=intrinsic_callee, eval_string=eval_string)
+    if not intrinsic_callee(ctor_call.callee):
+        return None
+    return _extract_function_body_code(ctor_call, eval_string=eval_string)
 
 
 def _parse_construction_function(ctor_call: Node, code: str) -> tuple[JsScript, JsFunctionExpression] | None:
@@ -1617,7 +1617,11 @@ class JsReflectionInlining(ScriptLevelTransformer):
         if resolved is not None:
             ctor_call, retire, code, ctor_binds = resolved
             parsed = self._resolve_reflected_body(
-                code, site, root, ReflectedScope.FUNCTION_CONSTRUCTOR, at_global_scope,
+                code,
+                site,
+                root,
+                ReflectedScope.FUNCTION_CONSTRUCTOR,
+                at_global_scope,
                 binds=ctor_binds,
                 invocation_arguments=node.arguments,
             )
@@ -1625,8 +1629,15 @@ class JsReflectionInlining(ScriptLevelTransformer):
                 self._note_retirement(site, retire)
                 return ReflectedScope.FUNCTION_CONSTRUCTOR, parsed
             parsed = self._try_atomic_construction_inline(
-                node, site, ctor_call, retire, code, root, at_global_scope,
-                binds=ctor_binds)
+                node,
+                site,
+                ctor_call,
+                retire,
+                code,
+                root,
+                at_global_scope,
+                binds=ctor_binds,
+            )
             if parsed is not None:
                 return ReflectedScope.FUNCTION_CONSTRUCTOR, parsed
             self._try_evaluate_construction(node, site, ctor_call, code, retire, root)
@@ -1719,9 +1730,9 @@ class JsReflectionInlining(ScriptLevelTransformer):
         resolve, and the call stays standing. The body is inlined at *node*, never the
         construction relocated, so a `Function` reference in the initializer keeps its original scope;
         retiring the dead temporary is
-        left to `_retire_consumed_temporaries` on the model rebuilt after the pass. What the text
-        holds is read first, and the orderings are asked only of a construction: they are the
-        costlier questions.
+        left to `_retire_consumed_temporaries` on the model rebuilt after the pass. Whether the
+        value is a construction is read first, so the orderings are asked only of a construction,
+        and its body, whose code may take a fold to read, only for a call they admit.
         """
         callee = strip_parens(node.callee)
         if isinstance(callee, (JsCallExpression, JsNewExpression)):
@@ -1736,8 +1747,7 @@ class JsReflectionInlining(ScriptLevelTransformer):
         value = strip_parens(cache.model.singular_value(binding))
         if not isinstance(value, (JsCallExpression, JsNewExpression)):
             return None
-        body = self._construction_body(value)
-        if body is None:
+        if not self._intrinsic_callee(value.callee):
             return None
         if (
             binding is not None
@@ -1747,7 +1757,8 @@ class JsReflectionInlining(ScriptLevelTransformer):
             return None
         if not cache.dominance.binding_established_before(binding, node):
             return None
-        return _ResolvedConstruction(value, binding, *body)
+        body = _extract_function_body_code(value, eval_string=self._eval_string)
+        return None if body is None else _ResolvedConstruction(value, binding, *body)
 
     def _construction_body(self, construction: Node) -> tuple[str, bool] | None:
         """
@@ -1755,7 +1766,10 @@ class JsReflectionInlining(ScriptLevelTransformer):
         is no construction of the `Function` intrinsic (`_function_constructor_body`).
         """
         return _function_constructor_body(
-            construction, intrinsic_callee=self._intrinsic_callee, eval_string=self._eval_string)
+            construction,
+            intrinsic_callee=self._intrinsic_callee,
+            eval_string=self._eval_string,
+        )
 
     def _try_atomic_construction_inline(
         self,
@@ -1969,9 +1983,9 @@ class JsReflectionInlining(ScriptLevelTransformer):
         it, and the fragment would answer a value the program replaced. The names the pass has
         spliced are the gate's own record, the same one the inline route refuses through.
 
-        The route's remaining safety is the two-leg argument
-        `refinery.lib.scripts.js.analysis.tampering` states — the model-backed site enumeration
-        that fails closed on the nodes this pass splices in.
+        The route's remaining safety is the rule `refinery.lib.scripts.js.analysis.tampering`
+        states for a pass that asks across its own edits: the sites are found on the tree the pass
+        entered on, and a site whose string the pass inlined stands for the inlined code.
         """
         fragment = _parse_construction_function(ctor_call, code)
         if fragment is None:

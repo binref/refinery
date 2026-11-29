@@ -391,8 +391,8 @@ class ModelCacheBase:
 
     def _hold(self, slot: str) -> None:
         """
-        Hold the model in *slot* for `hold`: build it. A cache whose model reads the tree when
-        asked does that reading here as well.
+        Hold the model in *slot* for `hold`: build it. A cache whose model reads the tree when asked
+        does that reading here as well.
         """
         getattr(self, slot[1:])
 

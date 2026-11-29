@@ -33,7 +33,7 @@ from refinery.lib.scripts.js.model import (
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
-from test import TestBase, a_property_of_the_pin_itself, lines_executed
+from test import TestBase, a_property_of_the_pin_itself, lines_executed, todo, wontfix
 from test.lib.scripts.guard import as_shipped, guarding
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
@@ -1048,11 +1048,11 @@ class TestManyAnchorsShareOneEnumeration(TestBase):
         self.assertLess(elapsed, 30.0)
 
 
-_CODE_REPLACING_SPLIT = "String.prototype.split = function () { return ['X']; };"
+_CODE_REPLACING_SPLIT = 'String.prototype.split = function () { return ["X"]; };'
 
 _A_CONSTRUCTION_REPLACING_SPLIT_BETWEEN_TWO_CALLS_OF_IT = inspect.cleandoc(F"""
     var a = "x,y".split(",");
-    (function () {{}}).constructor("{_CODE_REPLACING_SPLIT}")();
+    (function () {{}}).constructor('{_CODE_REPLACING_SPLIT}')();
     var b = "x,y".split(",");
 """)
 
@@ -1075,7 +1075,7 @@ def _put_the_code_in_place_of_the_construction(ast: JsScript) -> None:
 def _fold_the_unknown_key_to_a_name(ast: JsScript) -> None:
     member = next(node for node in ast.walk() if isinstance(node, JsMemberExpression) and node.computed)
     assert member.property is not None
-    _replace_in_parent(member.property, JsStringLiteral(value='a', raw="'a'"))
+    _replace_in_parent(member.property, JsStringLiteral(value='a', raw='"a"'))
 
 
 def _warm_and_build_the_check(cache: ModelCache) -> None:
@@ -1197,10 +1197,14 @@ _A_POINT_THAT_IS_A_SITE_LISTED_TWICE = inspect.cleandoc("""
     Function("this.String = 9")();
     s.split(",");
 """)
-"""
-The call of the construction is a site twice: the value the read of `Function` obtains reaches it,
-and so does the function the construction builds.
-"""
+
+_A_POINT_THAT_IS_A_SITE_LISTED_TWICE_RUN_TWICE = inspect.cleandoc("""
+    var s = "x,y";
+    for (var i = 0; i < 2; i++) {
+        Function("this.String = 9")();
+    }
+    s.split(",");
+""")
 
 _POINTS_SHARING_STATEMENTS_AND_FUNCTIONS = inspect.cleandoc("""
     var k, v, s = "x,y";
@@ -1262,13 +1266,25 @@ class TestAnAnswerDoesNotDependOnThePointsAskedBeforeIt(TestBase):
                     shared = {index: self._answers(cache, calls[index]) for index in indices}
                     self.assertEqual([shared[index] for index in range(count)], alone)
 
-    def test_a_point_that_is_every_site_trusts_the_built_ins(self):
-        ast = JsParser(_A_POINT_THAT_IS_A_SITE_LISTED_TWICE).parse()
-        invocation = next(
+    @staticmethod
+    def _invocation(ast: Node) -> Node:
+        return next(
             node for node in _calls(ast)
             if isinstance(node, JsCallExpression) and isinstance(node.callee, JsCallExpression)
         )
-        self.assertTrue(ModelCache(ast).builtins_intact_at(invocation))
+
+    def test_a_point_that_is_every_site_trusts_the_built_ins(self):
+        ast = JsParser(_A_POINT_THAT_IS_A_SITE_LISTED_TWICE).parse()
+        self.assertTrue(ModelCache(ast).builtins_intact_at(self._invocation(ast)))
+
+    @wontfix(
+        'only code from a string that replaces a built-in, run again by the same call in a loop, '
+        'reaches it; no obfuscator emits that, and no corpus file runs code from a string that '
+        'replaces a built-in'
+    )
+    def test_a_point_that_is_every_site_and_runs_again_does_not_trust_the_built_ins(self):
+        ast = JsParser(_A_POINT_THAT_IS_A_SITE_LISTED_TWICE_RUN_TWICE).parse()
+        self.assertFalse(ModelCache(ast).builtins_intact_at(self._invocation(ast)))
 
 
 def _points(count: int) -> str:
@@ -1326,6 +1342,40 @@ class TestTheWorkOfAFurtherPointDoesNotGrowWithTheProgram(TestBase):
         shallow = self._work_of_eight_further_points(_points_reached_through_a_chain_of_calls, 8)
         deep = self._work_of_eight_further_points(_points_reached_through_a_chain_of_calls, 32)
         self.assertLess(deep, 1.25 * shallow)
+
+
+_CODE_RUN_THROUGH_A_CONSTRUCTOR_READ_OFF_A_BUILTIN_OR_AN_ASYNC_FUNCTION = {
+    'a method of arrays': inspect.cleandoc("""
+        var c = location.hash;
+        [].filter.constructor(c)();
+        String.fromCharCode(65);
+    """),
+    'a method of strings': inspect.cleandoc("""
+        var c = location.hash;
+        "".trim.constructor(c)();
+        String.fromCharCode(65);
+    """),
+    'a constructor the language installs': inspect.cleandoc("""
+        var c = location.hash;
+        Object.constructor(c)();
+        String.fromCharCode(65);
+    """),
+    'an async function literal': inspect.cleandoc("""
+        var c = location.hash;
+        (async function () {}).constructor(c)();
+        String.fromCharCode(65);
+    """),
+}
+
+
+class TestCodeRunThroughAConstructorReadOffABuiltinOrAnAsyncFunctionIsASite(TestBase):
+
+    @todo
+    def test_the_builtins_are_not_trusted_after_the_code_runs(self):
+        for label, source in _CODE_RUN_THROUGH_A_CONSTRUCTOR_READ_OFF_A_BUILTIN_OR_AN_ASYNC_FUNCTION.items():
+            with self.subTest(label):
+                ast = JsParser(source).parse()
+                self.assertFalse(ModelCache(ast).builtins_intact_at(_call_with_property(ast, _FROM_CHAR_CODE)))
 
 
 class TestAnAnchorRunsAtMostOnce(TestBase):

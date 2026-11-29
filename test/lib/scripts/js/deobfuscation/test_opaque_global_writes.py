@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, backlog
+from test import TestBase, backlog, todo
 from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import Reading, before_and_after, prints
 from test.lib.scripts.js.node.oracle import host_behavior, requires_node
@@ -278,3 +278,90 @@ class TestAConstructionUnderARuntimeKeyWrite(TestBase):
         for label, (source, expected) in _A_CONSTRUCTION_INVOKED_UNDER_A_RUNTIME_KEY_WRITE.items():
             with self.subTest(label):
                 self.assertEqual(folded(source), expected)
+
+
+_A_STORE_THROUGH_A_BASE_A_FOLD_TURNS_INTO_THE_GLOBAL_OBJECT = {
+    'a typeof of the name the store may replace': (
+        a_program("""
+            var k = 'String', f = {};
+            (1 && globalThis)[k] = f;
+            console.log(typeof String);
+            eval(k);
+            """),
+        'console.log(\'function\')',
+    ),
+    'a comparison of the clock the store may replace': (
+        a_program("""
+            var k = 'Date', f = { now: function () { return 0; } };
+            (0, globalThis)[k] = f;
+            console.log(Date.now() > 946684800000);
+            eval(k);
+            """),
+        'console.log(true)',
+    ),
+}
+
+_A_STORE_THROUGH_A_SPELLING_OF_THE_GLOBAL_OBJECT_NO_FOLD_REMOVES = {
+    'a conditional between two of its names': a_program("""
+        var k = location.hash.slice(1);
+        (typeof window !== 'undefined' ? window : global)[k] = 5;
+        console.log(Date.now() > 1000, typeof String);
+        """),
+    'the root a library finds': a_program("""
+        var k = location.hash.slice(1);
+        var root = typeof self == 'object' && self.self === self && self
+          || typeof global == 'object' && global.global === global && global
+          || this;
+        root[k] = 5;
+        console.log(Date.now() > 1000, typeof String);
+        """),
+    'the receiver of a function called without one': a_program("""
+        var k = location.hash.slice(1);
+        var g = (function () { return this; })();
+        g[k] = 5;
+        console.log(Date.now() > 1000, typeof String);
+        """),
+    'a property of it naming it again': a_program("""
+        var k = location.hash.slice(1);
+        globalThis.globalThis[k] = 5;
+        console.log(Date.now() > 1000, typeof String);
+        """),
+}
+
+_THE_GLOBAL_OBJECT_HANDED_TO_A_FUNCTION_INSIDE_A_LITERAL = {
+    'an array': a_program("""
+        var k = location.hash.slice(1), v = { fromCharCode: function () { return 'X'; } };
+        function f(a) { a[0][k] = v; }
+        f([globalThis]);
+        console.log(String.fromCharCode(65));
+        """),
+    'an object': a_program("""
+        var k = location.hash.slice(1), v = { fromCharCode: function () { return 'X'; } };
+        function f(a) { a.g[k] = v; }
+        f({ g: globalThis });
+        console.log(String.fromCharCode(65));
+        """),
+}
+
+
+class TestAStoreUnderARuntimeKeyOnTheGlobalObjectSpelledAnotherWay(TestBase):
+
+    @todo
+    def test_a_fold_that_turns_the_base_into_the_global_object_clears_no_fold_after_the_store(self):
+        for label, (source, trusting_the_replaced_global) in _A_STORE_THROUGH_A_BASE_A_FOLD_TURNS_INTO_THE_GLOBAL_OBJECT.items():
+            with self.subTest(label):
+                self.assertNotIn(trusting_the_replaced_global, folded(source))
+
+    @todo
+    def test_the_builtins_read_after_the_store_stay_standing(self):
+        for label, source in _A_STORE_THROUGH_A_SPELLING_OF_THE_GLOBAL_OBJECT_NO_FOLD_REMOVES.items():
+            with self.subTest(label):
+                text = folded(source)
+                self.assertIn('Date.now() > 1000', text)
+                self.assertIn('typeof String', text)
+
+    @backlog
+    def test_a_call_of_a_builtin_after_a_callee_stores_through_the_global_object_it_was_handed_stays_standing(self):
+        for label, source in _THE_GLOBAL_OBJECT_HANDED_TO_A_FUNCTION_INSIDE_A_LITERAL.items():
+            with self.subTest(label):
+                self.assertIn('String.fromCharCode(65)', folded(source))
