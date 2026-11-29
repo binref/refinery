@@ -82,20 +82,25 @@ class JsPrototypeSpellingNormalization(ScriptLevelTransformer):
     def _rewrite_every_spelling(self, node: JsScript) -> bool:
         """
         Walk *node* once and rewrite every recognized spelling the walk meets, and return whether it
-        rewrote one.
+        rewrote one. The models are taken from the cache when the walk starts and again after each
+        rewrite, which is every time the tree moved.
         """
         cache = model_cache(self, node)
+        model = cache.model
+        effects = cache.effects
         rewrote = False
         pending = list(node.children())
         while pending:
             candidate = pending.pop()
-            owner = self._owner_whose_prototype_is_named(candidate, cache.model, cache.effects)
+            owner = self._owner_whose_prototype_is_named(candidate, model, effects)
             if owner is None:
                 pending.extend(candidate.children())
                 continue
             if _replace_in_parent(candidate, _a_prototype_of(owner)):
                 self.mark_changed()
                 rewrote = True
+                model = cache.model
+                effects = cache.effects
         return rewrote
 
     def _owner_whose_prototype_is_named(
