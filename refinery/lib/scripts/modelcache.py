@@ -372,13 +372,29 @@ class ModelCacheBase:
         refuses it if some other pass reads it late, so leaving it out of the warm set cannot go
         silently wrong.
 
-        This holds only for models that read the tree at build. A model that reads the tree lazily
-        at query time — its walk happening on first use, not on construction — is not made
-        consistent by warming its slot, and a pass that queries such a model across its edits owns
-        that consistency itself.
+        This holds for models that read the tree at build, and for a model that reads it at query
+        time where the cache reads the tree for it when its slot is held (`hold`). For any other
+        model that reads the tree lazily, a pass that queries it across its edits owns that
+        consistency itself.
         """
-        for slot in (*self._warm_slots(), *also):
-            getattr(self, slot[1:])
+        self.hold(*self._warm_slots(), *also)
+
+    def hold(self, *slots: str) -> None:
+        """
+        Build the models in *slots* at the current tree version, for a block that reads them across
+        its edits; `warm` and `renew` hold the models they name through here. A model built here
+        reads the tree as it stands, and one that reads it only when asked is held whole where the
+        cache reads the tree for it here (`_hold`).
+        """
+        for slot in slots:
+            self._hold(slot)
+
+    def _hold(self, slot: str) -> None:
+        """
+        Hold the model in *slot* for `hold`: build it. A cache whose model reads the tree when
+        asked does that reading here as well.
+        """
+        getattr(self, slot[1:])
 
     def renew(self, *slots: str) -> None:
         """
@@ -403,8 +419,7 @@ class ModelCacheBase:
             self._clear_slots()
             self._described = version
             self._invalidation_requested = False
-        for slot in slots or self._warm_slots():
-            getattr(self, slot[1:])
+        self.hold(*(slots or self._warm_slots()))
 
     def _lazy(self, slot: str, build: Callable[[], _T]) -> _T:
         """

@@ -73,7 +73,9 @@ class JsFunctionEvaluator(ScriptLevelTransformer):
         carries only names `_substitution_would_break` has already bound identically at that spot,
         so no held fact is revealed more permissive by the splice. The held model has never
         resolved the names of such a clone, so a later fold running the code that holds it reads
-        none of them off the model and declines instead.
+        none of them off the model and declines instead. The tampering model is held with its sites
+        found before the first fold (`refinery.lib.scripts.modelcache.ModelCacheBase.hold`), so a
+        site a fold deletes stays in its list.
 
         The removal of resolved definitions runs after the pin is released, against the model the
         cache rebuilds over the post-evaluation tree: whether anything still names a function is a
@@ -88,6 +90,7 @@ class JsFunctionEvaluator(ScriptLevelTransformer):
         self._failed_counts.clear()
         cache = model_cache(self, node)
         with cache.pinned():
+            cache.hold('_tampering')
             admission = CallAdmission(cache, node)
             self._evaluate_calls(node, admission)
             functions = admission.functions

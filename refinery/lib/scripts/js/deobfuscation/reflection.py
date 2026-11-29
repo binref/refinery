@@ -1048,18 +1048,18 @@ class JsReflectionInlining(ScriptLevelTransformer):
 
         Should this transform ever run on a script with no reflective surface, or should that flag stop
         gating intrinsic trust, this argument does not hold and the pin must be reconsidered. The
-        tampering oracle (`ModelCache.builtins_intact_at`) is that reconsideration for the consumers
-        that hold an anchor: its site enumeration is model-backed and fails closed on nodes the pinned
-        models cannot place, which is the two-leg argument
-        `refinery.lib.scripts.js.analysis.tampering` states in full — the pin holds for the questions
-        asked through it, and the consumer that does not ask keeps the program-wide refusal above.
+        tampering oracle (`refinery.lib.scripts.js.analysis.cache.ModelCache.builtins_intact_at`) is
+        that reconsideration for the consumers that hold an anchor: the pass holds it with its sites
+        found on the tree it entered on, and a site whose string it inlines stands for the inlined
+        code, the argument `refinery.lib.scripts.js.analysis.tampering` states in full. The consumer
+        that does not ask keeps the program-wide refusal above.
         """
         cache = model_cache(self, node)
         with cache.pinned():
             # The resolvers below fetch the models lazily, per resolved site, which can fall after
             # the first splice's edit. Warming the root-reading models at entry keeps each late
             # build a pure function of held bases, so none reads a tree the pin's edits moved.
-            cache.warm()
+            cache.warm('_tampering')
             self._spliced_names = set()
             self._read_effect = self._dynamic_read_effect(node)
             self._alias_name = self._alias_member_name(node)

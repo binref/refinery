@@ -170,6 +170,15 @@ def _shows_the_models_a_name(held: ModelCache, replaced: Node, value: str, strin
 
 class JsSimplifications(PinnedTransformer):
 
+    reads = (
+        '_model',
+        '_intrinsic_writes',
+        '_effects',
+        '_dominance',
+        '_assignment',
+        '_tampering',
+    )
+
     def __init__(self):
         super().__init__()
         self._renewal_due = False

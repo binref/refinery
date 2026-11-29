@@ -214,8 +214,9 @@ class ModelCache(ModelCacheBase):
     # at build, and `liveness` which walks each graph's element subtrees at build.
     # `dominance` and `reaching` build purely from held base models — the former is built by
     # warming `effects` all the same, as the ordering base its summary computation reads.
-    # Query-time tree reads — `tampering`'s site enumeration, `reaching`'s call walk — no warming
-    # can force; a pass reading them across its edits owns that.
+    # `tampering` reads the tree for its sites when first asked, and when its slot is held
+    # (`_hold`); `reaching`'s call walk no warming can force, and a pass reading it across its
+    # edits owns that.
     _ROOT_SLOTS = (
         '_model',
         '_binding_records',
@@ -491,7 +492,20 @@ class ModelCache(ModelCacheBase):
             self.effects,
             self.dominance,
             self.cycles,
+            self._described,
         ))
+
+    def _hold(self, slot: str) -> None:
+        """
+        Hold the model in *slot* as `refinery.lib.scripts.modelcache.ModelCacheBase.hold` does, and
+        the tampering model with its sites found
+        (`refinery.lib.scripts.js.analysis.tampering.TamperingModel.find_sites`), which it
+        otherwise finds at its first question.
+        """
+        if slot == '_tampering':
+            self.tampering.find_sites()
+        else:
+            super()._hold(slot)
 
     def builtins_intact_at(self, anchor: Node) -> bool:
         """

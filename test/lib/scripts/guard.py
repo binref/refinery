@@ -5,6 +5,11 @@ pin of a cache that served it also for the version the pin holds. The caches ove
 what they keep across edits, so a model kept that way may be served by several of them. A read of a
 public attribute past that raises where it is made. A kept slot's own update and its comparison
 with a build from scratch read the state they update, and are exempt.
+
+A tampering model reads the tree for its sites when first asked, so the version a pin holds does
+not cover that read. A model whose sites are first asked for after the tree moved past the version
+its models describe fails here, where a run outside the suite trusts no built-in (`as_shipped`,
+`refinery.lib.scripts.js.analysis.tampering.TamperingModel.check_sites_found_in_time`).
 """
 from __future__ import annotations
 
@@ -17,6 +22,7 @@ from typing import Generator
 from refinery.lib.scripts import Node, tree_version
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.model import Binding, Scope, SemanticModel
+from refinery.lib.scripts.js.analysis.tampering import TamperingModel
 from refinery.lib.scripts.modelcache import ModelCacheBase
 
 
@@ -91,6 +97,20 @@ def exempting() -> Generator[None, None, None]:
 
 
 @contextlib.contextmanager
+def as_shipped() -> Generator[None, None, None]:
+    """
+    Let a tampering model whose sites are first asked for after the tree moved answer in the block
+    as a run outside the suite does, trusting no built-in.
+    """
+    checking = TamperingModel.check_sites_found_in_time
+    TamperingModel.check_sites_found_in_time = False
+    try:
+        yield
+    finally:
+        TamperingModel.check_sites_found_in_time = checking
+
+
+@contextlib.contextmanager
 def guarding() -> Generator[None, None, None]:
     """
     Check every read of what a JavaScript cache serves for the length of the block.
@@ -112,6 +132,7 @@ def install() -> typing.Callable[[], None]:
     _INSTALLED[0] = True
     served = ModelCacheBase._served
     kept_state = ModelCacheBase._kept_state
+    checking_sites = TamperingModel.check_sites_found_in_time
     reads = {kind: kind.__dict__.get('__getattribute__') for kind in _served_types()}
 
     def stamping(self, slot, value):
@@ -137,6 +158,7 @@ def install() -> typing.Callable[[], None]:
 
     ModelCacheBase._served = stamping
     ModelCacheBase._kept_state = exempt
+    TamperingModel.check_sites_found_in_time = True
     for kind in reads:
         setattr(kind, '__getattribute__', guarded(kind))
 
@@ -144,6 +166,7 @@ def install() -> typing.Callable[[], None]:
         _INSTALLED[0] = False
         ModelCacheBase._served = served
         ModelCacheBase._kept_state = kept_state
+        TamperingModel.check_sites_found_in_time = checking_sites
         for kind, read in reads.items():
             if read is None:
                 del kind.__getattribute__

@@ -35,20 +35,20 @@ consumer composes the two — the oracle first, then the per-name arm. A consume
 keeps the program-wide question; see the consumers of `ModelCache.builtins_intact_at` for what
 asking the oracle presupposes.
 
-The enumeration is model-backed — computed once per model lifetime and memoized, never re-derived —
-because it runs inside the pinned-model window of the reflection pass, where splices change the tree
-underneath the held models. Its soundness there rests on two legs. A splice that removes a site
-leaves the stale site in a memoized list, so the answer stays refused. And every predicate the
-enumeration asks fails closed on nodes the model cannot place: a member-write base, an
-argument-position read, or a callee the model never saw is treated as may-be-global — a site — so
-code spliced in after the model was built refuses rather than clears.
+The sites are those of the tree the models were built for. A pass that asks across its own edits
+has them enumerated when it starts to hold its models and whenever it renews them
+(`refinery.lib.scripts.modelcache.ModelCacheBase.pinned`), and no edit removes one. Code a pass
+inlines from a string runs where the string was executed; the models allow for any code running
+there, so the site that executed the string stands for the inlined code until the models are
+rebuilt. Where the tree was edited before the sites were enumerated, they are not enumerated from
+the edited tree, and no anchor is vouched for.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable, Collection, NamedTuple
+from typing import Callable, ClassVar, Collection, NamedTuple
 
-from refinery.lib.scripts import Node
+from refinery.lib.scripts import Node, tree_version
 from refinery.lib.scripts.analysis.cycles import CycleModel
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import AnchoredTrust, EffectModel, side_effect_free
@@ -351,18 +351,23 @@ class _Flow(NamedTuple):
     escapes: list[Node]
 
 
+class SitesFoundLate(RuntimeError):
+    """
+    Raised under `TamperingModel.check_sites_found_in_time` where the sites of a tampering model
+    are first asked for after the tree moved past the version its models describe.
+    """
+
+
 @dataclass(eq=False)
 class _TamperingAnswers:
     """
-    The answers a tampering model gave to the questions asked of it: its sites, found at the first
-    question that needs them (`TamperingModel._sites`), or that they cannot be enumerated; whether
-    some site may run at all before a point (*program_wide*); whether the built-ins are intact at
-    each anchor; where the value of each function flows; and the single value a binding holds at a
-    point.
+    The answers a tampering model gave to the questions asked of it: whether its sites were
+    *found*, and the *sites*, or `None` where it vouches for no anchor
+    (`TamperingModel.find_sites`); whether the built-ins are intact at each anchor; where the value
+    of each function flows; and the single value a binding holds at a point.
     """
+    found: bool = False
     sites: list[Node] | None = None
-    sites_unenumerable: bool = False
-    program_wide: bool | None = None
     intact_at: dict[int, bool] = field(default_factory=dict)
     flows: dict[int, _Flow] = field(default_factory=dict)
     positioned: dict[tuple[int, int], Node | None] = field(default_factory=dict)
@@ -382,10 +387,15 @@ class TamperingModel:
     invocation of a function discards its completion value with
     `every_invocation_discards_the_value`. Build through `build_tampering`.
 
-    A model is made of the models it reads, as the cache serving it serves them, and the answers to
-    the questions asked of it; it works out nothing beyond them, and a cache builds one for every
-    version of its tree.
+    A model is made of the models it reads, as the cache serving it serves them, the version of the
+    tree they describe, and the answers to the questions asked of it; it works out nothing beyond
+    them, and a cache builds one for every version of its tree.
     """
+
+    #: When set, a model asked for its sites for the first time after the tree moved past the
+    #: version its models describe raises `SitesFoundLate` instead of vouching for no anchor. The
+    #: test suite sets it.
+    check_sites_found_in_time: ClassVar[bool] = False
 
     def __init__(
         self,
@@ -393,11 +403,13 @@ class TamperingModel:
         effects: EffectModel,
         dominance: DominanceModel,
         cycles: CycleModel,
+        version: int,
     ):
         self.model = model
         self.effects = effects
         self.dominance = dominance
         self._cycles = cycles
+        self._version = version
         self._answers = _TamperingAnswers()
 
     def builtins_intact_at(self, anchor: Node) -> bool:
@@ -447,10 +459,41 @@ class TamperingModel:
             return True
         return not all(self.dominance.cannot_precede(site, anchor) for site in sites)
 
+    def find_sites(self) -> None:
+        """
+        Find the sites now, and the facts of the whole program the answer of `builtins_intact_at`
+        reads with them, as its first question would. A block that holds this model across its
+        edits has them found before its first edit
+        (`refinery.lib.scripts.modelcache.ModelCacheBase.hold`); found after the tree moved past
+        the version its models describe, there are none, and no anchor is vouched for.
+        """
+        self._found_sites()
+
+    def _found_sites(self) -> list[Node] | None:
+        """
+        The sites, found at the first call: `None` where no anchor is vouched for, because the tree
+        moved past the version the models describe before the sites were found, the program holds
+        what no ordering places (`_program_is_clear`), or the sites cannot be enumerated (`_sites`).
+        """
+        answers = self._answers
+        if not answers.found:
+            if tree_version(self.model.root) != self._version:
+                if self.check_sites_found_in_time:
+                    raise SitesFoundLate(
+                        'the sites of the built-ins check were first asked for after the tree moved'
+                        ' past the version its models describe'
+                    )
+                sites = None
+            elif self._program_is_clear():
+                sites = self._sites()
+            else:
+                sites = None
+            answers.sites = sites
+            answers.found = True
+        return answers.sites
+
     def _compute_intact(self, anchor: Node) -> bool:
-        if not self._program_is_clear():
-            return False
-        sites = self._sites()
+        sites = self._found_sites()
         if sites is None:
             return False
         sites = [site for site in sites if site is not anchor]
@@ -518,12 +561,10 @@ class TamperingModel:
         of these may rebind or invoke anything at a point no dominance question places, so their
         presence refuses every anchor rather than degrading to an ordering that cannot hold.
         """
-        if self._answers.program_wide is None:
-            self._answers.program_wide = not any(
-                isinstance(node, (JsImportDeclaration, JsWithStatement)) or is_unread_source(node)
-                for node in self.model.root.walk()
-            )
-        return self._answers.program_wide
+        return not any(
+            isinstance(node, (JsImportDeclaration, JsWithStatement)) or is_unread_source(node)
+            for node in self.model.root.walk()
+        )
 
     def at_most_once(self, anchor: Node) -> bool:
         """
@@ -722,8 +763,8 @@ class TamperingModel:
         """
         Whether *node* may be the global object once the program runs —
         `SemanticModel.may_be_the_global_object` — widened by the one case the model cannot answer:
-        a node it never placed, spliced into the tree after the model was built. Such a node is
-        treated as may-be-global, the fail-closed direction that keeps a spliced base a site.
+        a node it never placed, which is treated as may-be-global, the fail-closed direction that
+        keeps such a base a site.
         """
         if node is None:
             return False
@@ -735,16 +776,11 @@ class TamperingModel:
         """
         Every point in the program at which a built-in may be replaced or executed code may run,
         or `None` when that cannot be enumerated — the hand-over of the global object to a callee
-        that may write it, a fact with no site to order. Computed once over the model's facts and
-        memoized; the anchor's own call node is excluded by the caller, its rebind routes owned by
-        the gates of the execution that asked.
+        that may write it, a fact with no site to order. Found once, by `_found_sites`; the
+        anchor's own call node is excluded by the caller, its rebind routes owned by the gates of
+        the execution that asked.
         """
-        if self._answers.sites_unenumerable:
-            return None
-        if self._answers.sites is not None:
-            return self._answers.sites
         if self.model.has_opaque_global_write() and self.model.opaque_global_write_sites() is None:
-            self._answers.sites_unenumerable = True
             return None
         sites: list[Node] = []
         root = self.model.root
@@ -776,7 +812,6 @@ class TamperingModel:
                 sites.extend(flow.escapes)
             elif verdict is None:
                 sites.append(node)
-        self._answers.sites = sites
         return sites
 
     def _surface_sites(self, site: Node) -> list[Node]:
@@ -889,10 +924,12 @@ def build_tampering(
     effects: EffectModel,
     dominance: DominanceModel,
     cycles: CycleModel,
+    version: int,
 ) -> TamperingModel:
     """
     Build the `TamperingModel` for a script's analysis models, reusing *dominance* and *cycles*
-    the caller already holds. The host entry points the multiplicity guard refuses
+    the caller already holds. *version* is the version of the tree the models describe
+    (`refinery.lib.scripts.tree_version`). The host entry points the multiplicity guard refuses
     are the ones *model* was built under.
     """
-    return TamperingModel(model, effects, dominance, cycles)
+    return TamperingModel(model, effects, dominance, cycles, version)

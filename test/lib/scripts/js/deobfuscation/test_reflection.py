@@ -2840,6 +2840,28 @@ class TestAReplacedFunctionPrototypeConstructorRedirectsNavigation(TestJsDeobfus
                 self.assertEqual(behavior(source), behavior(deobfuscated))
 
 
+_A_CONSTRUCTION_REPLACING_SPLIT_THEN_A_CONSTRUCTION_CALLING_IT = inspect.cleandoc("""
+    (function(){}).constructor('String.prototype.split = function(){ return ["X"]; };')();
+    var r = (function(){}).constructor('a', 'return a.split(",").join("+")')('x,y');
+    console.log(r);
+    globalThis[Date.now()] = 1;
+    eval(String(Date.now()));
+""")
+
+
+class TestAValueComputedWithABuiltinThatCodeFromAStringReplacedIsKept(TestBase):
+
+    def test_the_call_computing_with_split_after_code_that_replaces_split_stays(self):
+        for label, source in (
+            ('nothing before', _A_CONSTRUCTION_REPLACING_SPLIT_THEN_A_CONSTRUCTION_CALLING_IT),
+            ('a call before', F'function noop() {{}}\nnoop();\n{_A_CONSTRUCTION_REPLACING_SPLIT_THEN_A_CONSTRUCTION_CALLING_IT}'),
+        ):
+            with self.subTest(label):
+                text = folded(source)
+                self.assertNotIn("'x+y'", text)
+                self.assertIn('a.split(",")', text)
+
+
 _EVERY_WRITE_FORM_A_CONSTRUCTED_BODY_CAN_STORE = [
     "var r = Function('q = 1; return 2')();",
     "var r = Function('q += 1; return 2')();",

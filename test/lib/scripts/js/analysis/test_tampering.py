@@ -10,24 +10,30 @@ from __future__ import annotations
 import inspect
 import time
 
-from refinery.lib.scripts import Node, _remove_from_parent
+from typing import Callable
+
+from refinery.lib.scripts import Node, _remove_from_parent, _replace_in_parent
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.effects import AnchoredTrust
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.analysis.model import Role, enclosing_function, reference_role
-from refinery.lib.scripts.js.analysis.tampering import denotes_function_intrinsic
+from refinery.lib.scripts.js.analysis.tampering import SitesFoundLate, denotes_function_intrinsic
 from refinery.lib.scripts.js.deobfuscation.interpreter import InterpreterError, JsInterpreter
 from refinery.lib.scripts.js.model import (
     JsCallExpression,
+    JsExpressionStatement,
     JsIdentifier,
     JsMemberExpression,
     JsNumericLiteral,
+    JsScript,
+    JsStringLiteral,
     JsUnaryExpression,
     strip_parens,
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 from test import TestBase, a_property_of_the_pin_itself
+from test.lib.scripts.guard import as_shipped, guarding
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 _FROM_CHAR_CODE = 'fromCharCode'
@@ -1034,6 +1040,150 @@ class TestManyAnchorsShareOneEnumeration(TestBase):
         elapsed = time.perf_counter() - started
         self.assertTrue(all(verdicts))
         self.assertLess(elapsed, 30.0)
+
+
+_CODE_REPLACING_SPLIT = "String.prototype.split = function () { return ['X']; };"
+
+_A_CONSTRUCTION_REPLACING_SPLIT_BETWEEN_TWO_CALLS_OF_IT = inspect.cleandoc(F"""
+    var a = "x,y".split(",");
+    (function () {{}}).constructor("{_CODE_REPLACING_SPLIT}")();
+    var b = "x,y".split(",");
+""")
+
+_A_STORE_UNDER_AN_UNKNOWN_KEY_BETWEEN_TWO_CALLS_OF_SPLIT = inspect.cleandoc("""
+    var k;
+    var a = "x,y".split(",");
+    globalThis[k] = 1;
+    var b = "x,y".split(",");
+""")
+
+
+def _put_the_code_in_place_of_the_construction(ast: JsScript) -> None:
+    statement = next(
+        node for node in ast.body
+        if isinstance(node, JsExpressionStatement) and isinstance(node.expression, JsCallExpression)
+    )
+    _replace_in_parent(statement, JsParser(_CODE_REPLACING_SPLIT).parse().body[0])
+
+
+def _fold_the_unknown_key_to_a_name(ast: JsScript) -> None:
+    member = next(node for node in ast.walk() if isinstance(node, JsMemberExpression) and node.computed)
+    assert member.property is not None
+    _replace_in_parent(member.property, JsStringLiteral(value='a', raw="'a'"))
+
+
+def _warm_and_build_the_check(cache: ModelCache) -> None:
+    cache.warm()
+    cache.tampering
+
+
+_NAMING_THE_CHECK: dict[str, Callable[[ModelCache], None]] = {
+    'warmed with the check named': lambda cache: cache.warm('_tampering'),
+    'holding the check': lambda cache: cache.hold('_tampering'),
+}
+
+_NOT_NAMING_THE_CHECK: dict[str, Callable[[ModelCache], None]] = {
+    'warmed without the check': lambda cache: cache.warm(),
+    'the check built and not asked': _warm_and_build_the_check,
+}
+
+_EDITS = {
+    'code put in place of the construction running it': (
+        _A_CONSTRUCTION_REPLACING_SPLIT_BETWEEN_TWO_CALLS_OF_IT,
+        _put_the_code_in_place_of_the_construction,
+    ),
+    'an unknown key folded to a name': (
+        _A_STORE_UNDER_AN_UNKNOWN_KEY_BETWEEN_TWO_CALLS_OF_SPLIT,
+        _fold_the_unknown_key_to_a_name,
+    ),
+}
+
+
+class TestTheBuiltinsCheckAnswersForTheTreeTheHeldModelsWereBuiltFor(TestBase):
+
+    @staticmethod
+    def _splits(ast: Node) -> list[JsCallExpression]:
+        return [
+            node for node in ast.walk_in_order()
+            if isinstance(node, JsCallExpression)
+            and isinstance(node.callee, JsMemberExpression)
+            and isinstance(node.callee.property, JsIdentifier)
+            and node.callee.property.name == 'split'
+        ]
+
+    def _answers_before_any_edit(self, source: str) -> list[bool]:
+        ast = JsParser(source).parse()
+        cache = ModelCache(ast)
+        return [cache.builtins_intact_at(call) for call in self._splits(ast)]
+
+    def _answers_across_the_edit(
+        self,
+        source: str,
+        edit: Callable[[JsScript], None],
+        hold: Callable[[ModelCache], None],
+    ) -> list[bool]:
+        ast = JsParser(source).parse()
+        calls = self._splits(ast)
+        cache = ModelCache(ast)
+        with cache.pinned():
+            hold(cache)
+            edit(ast)
+            return [cache.builtins_intact_at(call) for call in calls]
+
+    def test_each_program_trusts_split_before_the_site_and_not_after_it(self):
+        for label, (source, _) in _EDITS.items():
+            with self.subTest(label):
+                self.assertEqual(self._answers_before_any_edit(source), [True, False])
+
+    @a_property_of_the_pin_itself
+    def test_an_edit_of_a_block_that_holds_the_check_leaves_every_answer_as_before_the_edit(self):
+        for label, (source, edit) in _EDITS.items():
+            for naming, hold in _NAMING_THE_CHECK.items():
+                with self.subTest(label, naming=naming):
+                    self.assertEqual(
+                        self._answers_across_the_edit(source, edit, hold),
+                        self._answers_before_any_edit(source),
+                    )
+
+    @a_property_of_the_pin_itself
+    def test_an_edit_before_the_sites_were_found_trusts_no_point(self):
+        for label, (source, edit) in _EDITS.items():
+            for naming, hold in _NOT_NAMING_THE_CHECK.items():
+                with self.subTest(label, naming=naming), as_shipped():
+                    self.assertEqual(self._answers_across_the_edit(source, edit, hold), [False, False])
+
+    @a_property_of_the_pin_itself
+    def test_in_the_suite_an_edit_before_the_sites_were_found_fails(self):
+        for label, (source, edit) in _EDITS.items():
+            for naming, hold in _NOT_NAMING_THE_CHECK.items():
+                with self.subTest(label, naming=naming), guarding(), self.assertRaises(SitesFoundLate):
+                    self._answers_across_the_edit(source, edit, hold)
+
+    @a_property_of_the_pin_itself
+    def test_a_renewal_answers_for_the_tree_as_it_stands_at_the_renewal(self):
+        for label, (source, edit) in _EDITS.items():
+            with self.subTest(label):
+                ast = JsParser(source).parse()
+                calls = self._splits(ast)
+                cache = ModelCache(ast)
+                with cache.pinned():
+                    cache.hold('_tampering')
+                    edit(ast)
+                    cache.renew('_tampering')
+                    renewed = [cache.builtins_intact_at(call) for call in calls]
+                rebuilt = ModelCache(ast)
+                self.assertEqual(renewed, [rebuilt.builtins_intact_at(call) for call in calls])
+
+    def test_once_the_models_are_rebuilt_every_point_is_answered_from_the_tree_as_it_stands(self):
+        source, edit = _EDITS['code put in place of the construction running it']
+        ast = JsParser(source).parse()
+        calls = self._splits(ast)
+        cache = ModelCache(ast)
+        with cache.pinned():
+            cache.hold('_tampering')
+            edit(ast)
+        self.assertEqual([cache.builtins_intact_at(call) for call in calls], [True, True])
+        self.assertFalse(cache.trust_at(calls[1]).prototype(str))
 
 
 class TestAnAnchorRunsAtMostOnce(TestBase):
