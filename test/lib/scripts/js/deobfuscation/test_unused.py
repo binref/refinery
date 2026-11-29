@@ -4,7 +4,7 @@ import functools
 import inspect
 import threading
 
-from test import TestBase, fastest_processor_time, lines_executed, opportunity, processor_time_ratio
+from test import TestBase, fastest_processor_time, lines_executed, opportunity, processor_time_ratio, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
@@ -4668,3 +4668,20 @@ class TestABodyDeclaringManyFunctions(TestBase):
     def test_the_work_of_the_pass_itself_grows_linearly_with_the_functions_each_only_written_to_by_one_statement(self):
         statements = 'function f{k}() {{ return {k}; }} f{k}.tag = {k}; console.log({k});'
         self.assertWorkGrowsLinearly(functools.partial(self._work, statements), 50)
+
+
+class TestFunctionDeclarationsNestedInEachOther(TestBase):
+
+    @staticmethod
+    def _work(depth: int) -> int:
+        opening = ''.join(F'function f{k}() {{ ' for k in range(depth))
+        closing = ''.join(F'}} f{k}(); ' for k in reversed(range(depth)))
+        root = JsParser(opening + closing).parse()
+        return lines_executed(lambda: JsUnusedCodeRemoval().visit(root), unused, helpers)
+
+    @wontfix(
+        'real programs nest function declarations a few levels deep, where walking each body once '
+        'for every function around it costs a small factor'
+    )
+    def test_the_work_of_the_pass_itself_grows_linearly_with_the_depth_its_functions_nest_to(self):
+        self.assertWorkGrowsLinearly(self._work, 25)

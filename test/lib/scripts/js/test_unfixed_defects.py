@@ -1958,6 +1958,18 @@ A_MECHANISM_WRITTEN_THROUGH_A_SPELLING_OF_ITS_OWN = {
         console.log(({}).z);
     """):
         'undefined\n',
+    inspect.cleandoc("""
+        [].__proto__.__proto__ = null;
+        console.log([].__proto__);
+    """):
+        'undefined\n',
+    inspect.cleandoc("""
+        function C() {}
+        C.prototype.q = 5;
+        Array.prototype.__proto__.constructor = C;
+        console.log(({}).constructor.prototype.q);
+    """):
+        '5\n',
 }
 
 
@@ -1966,7 +1978,8 @@ class TestAMechanismWrittenThroughASpellingIsStillWritten(TestBase):
 
     @wontfix(
         'no obfuscator and no program replaces the constructor or the __proto__ accessor every object '
-        'inherits through a prototype it reaches from a literal'
+        'inherits, or cuts the prototype chain of a built-in, through a prototype it reaches from a '
+        'literal or from another built-in'
     )
     def test_a_mechanism_written_through_a_spelling_is_still_written(self):
         each_program_still_prints(self, A_MECHANISM_WRITTEN_THROUGH_A_SPELLING_OF_ITS_OWN)
@@ -3776,6 +3789,14 @@ class TestAScriptKeptForItsValueEndsOnTheValueOfItsLastStore(TestBase):
         """)
         each_completion_value_still_holds(self, [source])
 
+    @backlog
+    def test_the_script_ends_on_the_value_of_its_last_store_on_a_function_nothing_calls(self):
+        each_completion_value_still_holds(self, ["function f() {} f.x = 'the value';"])
+
+    @backlog
+    def test_the_script_ends_on_the_value_of_its_last_store_through_a_destructuring(self):
+        each_completion_value_still_holds(self, ['var a, b; [a, b] = [1, 2];'])
+
 
 A_CALL_WRITING_ONLY_ITS_OWN_LOCAL_BESIDE_A_CLASS = {
     a_program("""
@@ -5310,6 +5331,13 @@ A_STORE_ON_A_FUNCTION_NOTHING_READS_WITH_AN_EFFECT = {
         'set 1\n',
         None,
     ),
+    "Object.defineProperty(Object.prototype, 'x', {set: function (v) { console.log('set', v); }}); function f() {} f.x = 1;": (
+        'set 1\n',
+        None,
+    ),
+    "function f() { 'use strict'; } f.caller = 1; console.log(1);": ('', 'TypeError'),
+    'function* g() {} g.arguments = 1; console.log(1);': ('', 'TypeError'),
+    "var o = {toString: function () { console.log('key'); return 'k'; }}; function f() {} f[o] = 1;": ('key\n', None),
 }
 
 
@@ -5317,9 +5345,9 @@ A_STORE_ON_A_FUNCTION_NOTHING_READS_WITH_AN_EFFECT = {
 class TestAStoreOnAFunctionNothingReadsKeepsItsEffect(TestBase):
 
     @wontfix(
-        'no program writes a read-only key of a function in strict code, which throws, or installs '
-        'a setter on Function.prototype for a function nothing reads; the shapes are made up for '
-        'the defect'
+        'no program stores on a function nothing reads where the store throws, runs a setter it '
+        'installed on Function.prototype or Object.prototype, or converts a key that runs code when '
+        'converted; the shapes are made up for the defect'
     )
     def test_the_deobfuscation_behaves_as_the_program_does(self):
         rows = A_STORE_ON_A_FUNCTION_NOTHING_READS_WITH_AN_EFFECT

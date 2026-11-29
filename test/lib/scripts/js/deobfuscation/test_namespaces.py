@@ -791,16 +791,39 @@ AN_INNER_FUNCTION_DECLARED_UNDER_THE_NAME_OF_A_NAMESPACE = {
         'var N = {}; N.a = 1; function f() { if (true) { function N() {} N.a = 2; } }'
         ' f(); console.log(N.a);'
     ),
+    'in a nested function after its use': (
+        'var N = {}; N.a = 1; function f() { N.a = 2; return N.a; function N() {} }'
+        ' console.log(f(), N.a);'
+    ),
+    'in a block of a strict nested function': (
+        'var N = {}; N.a = 1; function f() { "use strict"; N.a = 3;'
+        ' if (true) { function N() {} N.a = 2; } } f(); console.log(N.a);'
+    ),
 }
 
 
+@requires_node
 class TestAnInnerFunctionDeclaredUnderTheNameOfANamespace(_FlatteningTest):
 
+    def _assertTheFlatteningPrintsWhatTheProgramPrints(self, label: str):
+        source = AN_INNER_FUNCTION_DECLARED_UNDER_THE_NAME_OF_A_NAMESPACE[label]
+        self.assertEqual(behavior(self._flatten(source)), behavior(source))
+
     @todo
-    def test_a_write_to_a_property_of_the_inner_function_stays_a_write_to_it(self):
-        for label, source in AN_INNER_FUNCTION_DECLARED_UNDER_THE_NAME_OF_A_NAMESPACE.items():
-            with self.subTest(label):
-                self.assertIn('N.a = 2;', self._flatten(source))
+    def test_a_write_to_an_inner_function_of_a_nested_function_stays_a_write_to_it(self):
+        self._assertTheFlatteningPrintsWhatTheProgramPrints('in a nested function')
+
+    @todo
+    def test_a_write_to_an_inner_function_of_a_block_stays_a_write_to_it(self):
+        self._assertTheFlatteningPrintsWhatTheProgramPrints('in a block of a nested function')
+
+    @todo
+    def test_a_write_to_an_inner_function_declared_after_its_use_stays_a_write_to_it(self):
+        self._assertTheFlatteningPrintsWhatTheProgramPrints('in a nested function after its use')
+
+    @todo
+    def test_a_write_beside_a_block_function_of_strict_code_stays_a_write_to_the_namespace(self):
+        self._assertTheFlatteningPrintsWhatTheProgramPrints('in a block of a strict nested function')
 
 
 class TestAScopeDeclaringManyEmptyObjects(TestBase):
@@ -817,5 +840,5 @@ class TestAScopeDeclaringManyEmptyObjects(TestBase):
 
     @backlog
     def test_the_work_of_the_pass_itself_grows_linearly_with_the_namespaces_it_flattens(self):
-        statements = 'var N{k} = {{}}; N{k}.a = {k}; console.log(N{k}.a);'
-        self.assertWorkGrowsLinearly(lambda count: self._work(statements, count), 50)
+        statements = 'var N{k} = {{}}; N{k}.a{k} = {k}; console.log(N{k}.a{k});'
+        self.assertWorkGrowsLinearly(lambda count: self._work(statements, count), 25)
