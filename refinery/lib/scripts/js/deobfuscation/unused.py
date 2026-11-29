@@ -271,18 +271,20 @@ def _reachable_functions(
     a dict mapping each unreachable write-only function name to the statements that are its only
     references.
     """
-    referenced: set[str] = set()
     named: list[tuple[Statement, set[str]]] = []
+    naming: dict[str, list[Statement]] = {}
     for stmt in body:
         if isinstance(stmt, JsFunctionDeclaration):
             continue
         names = collect_identifier_names(stmt)
         named.append((stmt, names))
-        referenced |= names
+        for name in names & functions.keys():
+            naming.setdefault(name, []).append(stmt)
     write_only: dict[str, list[Statement]] = {}
-    for name in (referenced & functions.keys()) - entrypoints:
-        stmts = _classify_property_write_only(body, name, removable)
-        if stmts is not None:
+    for name, stmts in naming.items():
+        if name in entrypoints:
+            continue
+        if all(_is_pure_property_write(stmt, name, removable) for stmt in stmts):
             write_only[name] = stmts
     written = {id(stmt) for stmts in write_only.values() for stmt in stmts}
     reachable: set[str] = set(entrypoints & functions.keys())
@@ -300,37 +302,6 @@ def _reachable_functions(
                 reachable.add(ident_name)
                 frontier.append(ident_name)
     return reachable, {name: stmts for name, stmts in write_only.items() if name not in reachable}
-
-
-def _classify_property_write_only(
-    body: list[Statement], func_name: str, removable: Callable[[Node], bool],
-) -> list[Statement] | None:
-    """
-    Check if ALL non-function-declaration references to `func_name` in `body` are property-write
-    statements (`funcName.prop = ...`, `_is_pure_property_write`) with no reads of the function or
-    its properties elsewhere. Returns the list of write-only statements if so, or `None` if the
-    function has live usage.
-    """
-    write_stmts: list[Statement] = []
-    for stmt in body:
-        if isinstance(stmt, JsFunctionDeclaration):
-            continue
-        names_in_stmt = collect_identifier_names(stmt)
-        if func_name not in names_in_stmt:
-            continue
-        if not _is_pure_property_write(stmt, func_name, removable):
-            return None
-        write_stmts.append(stmt)
-    if not write_stmts:
-        return None
-    for stmt in body:
-        if isinstance(stmt, JsFunctionDeclaration):
-            continue
-        if stmt in write_stmts:
-            continue
-        if _has_property_read(stmt, func_name):
-            return None
-    return write_stmts
 
 
 def _is_pure_property_write(stmt: Statement, func_name: str, removable: Callable[[Node], bool]) -> bool:
@@ -354,23 +325,6 @@ def _is_pure_property_write(stmt: Statement, func_name: str, removable: Callable
     if expr.right is not None and not removable(expr.right):
         return False
     return not lhs.computed or lhs.property is None or removable(lhs.property)
-
-
-def _has_property_read(stmt: Statement, func_name: str) -> bool:
-    """
-    Return True if `stmt` contains a member-expression read on `func_name` (e.g. `funcName.prop`
-    used in a non-assignment-target context).
-    """
-    for node in stmt.walk():
-        if not isinstance(node, JsMemberExpression):
-            continue
-        if not isinstance(node.object, JsIdentifier) or node.object.name != func_name:
-            continue
-        parent = node.parent
-        if isinstance(parent, JsAssignmentExpression) and parent.left is node:
-            continue
-        return True
-    return False
 
 
 def _pattern_target_idents(left: Node | None) -> list[JsIdentifier] | None:

@@ -4,7 +4,7 @@ import functools
 import inspect
 import threading
 
-from test import TestBase, fastest_processor_time, opportunity, processor_time_ratio
+from test import TestBase, fastest_processor_time, lines_executed, opportunity, processor_time_ratio
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
@@ -21,6 +21,7 @@ from test.lib.scripts.js.run import folded
 
 from refinery.lib.scripts import mutation_epoch
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
+from refinery.lib.scripts.js.deobfuscation import helpers, unused
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
 from refinery.lib.scripts.js.deobfuscation.unused import (
     JsUnusedCodeRemoval,
@@ -4651,3 +4652,19 @@ class TestUnusedCodeRemovalTakesTimeThatGrowsWithTheProgram(TestJsDeobfuscator):
         calls = ''.join(F'  SINK({i});\n' for i in range(8000))
         self.assertEqual(output, F'(function() {{\n{calls}}})();')
         self.assertLess(ratio, 2 * len(large) / len(small))
+
+
+class TestABodyDeclaringManyFunctions(TestBase):
+
+    @staticmethod
+    def _work(statements: str, count: int) -> int:
+        root = JsParser('\n'.join(statements.format(k=k) for k in range(count))).parse()
+        return lines_executed(lambda: JsUnusedCodeRemoval().visit(root), unused, helpers)
+
+    def test_the_work_of_the_pass_itself_grows_linearly_with_the_functions_each_called_by_one_statement(self):
+        statements = 'function f{k}() {{ return {k}; }} console.log(f{k}());'
+        self.assertWorkGrowsLinearly(functools.partial(self._work, statements), 50)
+
+    def test_the_work_of_the_pass_itself_grows_linearly_with_the_functions_each_only_written_to_by_one_statement(self):
+        statements = 'function f{k}() {{ return {k}; }} f{k}.tag = {k}; console.log({k});'
+        self.assertWorkGrowsLinearly(functools.partial(self._work, statements), 50)
