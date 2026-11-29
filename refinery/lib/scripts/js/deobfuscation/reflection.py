@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import enum
 
-from typing import Callable, Collection, Mapping, Sequence
+from typing import Callable, Collection, Mapping, NamedTuple, Sequence
 
 from refinery.lib.scripts import (
     Expression,
@@ -405,6 +405,18 @@ def _leading_arguments_bind_parameters(leading: list[Node]) -> bool:
         return bool(leading)
     text = string_value(leading[0])
     return bool(text and text.strip(TRIMMABLE_WHITESPACE))
+
+
+class _ResolvedConstruction(NamedTuple):
+    """
+    The `Function` construction a call invokes (`JsReflectionInlining._resolved_constructor_call`):
+    the *construction*, the single-use temporary to *retire* once its sole read is inlined, the
+    *code* of its body, and whether it *binds* parameters (`_function_constructor_body`).
+    """
+    construction: Node
+    retire: Binding | None
+    code: str
+    binds: bool
 
 
 def _function_constructor_body(
@@ -1603,27 +1615,22 @@ class JsReflectionInlining(ScriptLevelTransformer):
         free_global_name = self._free_global
         resolved = self._resolved_constructor_call(node, root)
         if resolved is not None:
-            ctor_call, retire = resolved
-            body = _function_constructor_body(
-                ctor_call, intrinsic_callee=self._intrinsic_callee,
-                eval_string=self._eval_string)
-            if body is not None:
-                code, ctor_binds = body
-                parsed = self._resolve_reflected_body(
-                    code, site, root, ReflectedScope.FUNCTION_CONSTRUCTOR, at_global_scope,
-                    binds=ctor_binds,
-                    invocation_arguments=node.arguments,
-                )
-                if parsed is not None:
-                    self._note_retirement(site, retire)
-                    return ReflectedScope.FUNCTION_CONSTRUCTOR, parsed
-                parsed = self._try_atomic_construction_inline(
-                    node, site, ctor_call, retire, code, root, at_global_scope,
-                    binds=ctor_binds)
-                if parsed is not None:
-                    return ReflectedScope.FUNCTION_CONSTRUCTOR, parsed
-                self._try_evaluate_construction(node, site, ctor_call, code, retire, root)
-                return None
+            ctor_call, retire, code, ctor_binds = resolved
+            parsed = self._resolve_reflected_body(
+                code, site, root, ReflectedScope.FUNCTION_CONSTRUCTOR, at_global_scope,
+                binds=ctor_binds,
+                invocation_arguments=node.arguments,
+            )
+            if parsed is not None:
+                self._note_retirement(site, retire)
+                return ReflectedScope.FUNCTION_CONSTRUCTOR, parsed
+            parsed = self._try_atomic_construction_inline(
+                node, site, ctor_call, retire, code, root, at_global_scope,
+                binds=ctor_binds)
+            if parsed is not None:
+                return ReflectedScope.FUNCTION_CONSTRUCTOR, parsed
+            self._try_evaluate_construction(node, site, ctor_call, code, retire, root)
+            return None
         direct = _extract_eval_code(
             node, free_global_name=free_global_name, eval_string=self._eval_string)
         if direct is not None:
@@ -1661,8 +1668,6 @@ class JsReflectionInlining(ScriptLevelTransformer):
         """
         if node.optional or not node.arguments or any(isinstance(a, JsSpreadElement) for a in node.arguments):
             return None
-        if not self._no_opaque_global_write_before(root, node):
-            return None
         cache = model_cache(self, root)
         function = cache.effects.static_callee(node)
         if function is None:
@@ -1671,7 +1676,7 @@ class JsReflectionInlining(ScriptLevelTransformer):
         if origin is None or not cache.dominance.callee_established_before(node):
             return None
         code = string_value(node.arguments[0]) or self._eval_string(node.arguments[0])
-        if code is None:
+        if code is None or not self._no_opaque_global_write_before(root, node):
             return None
         if not all(self._argument_may_be_dropped(argument, root) for argument in node.arguments[1:]):
             return None
@@ -1693,10 +1698,11 @@ class JsReflectionInlining(ScriptLevelTransformer):
 
     def _resolved_constructor_call(
         self, node: JsCallExpression, root: JsScript,
-    ) -> tuple[Node, Binding | None] | None:
+    ) -> _ResolvedConstruction | None:
         """
-        The `Function` construction that *node* invokes, paired with the single-use temporary to retire
-        once its sole read is inlined (or `None` to retire nothing). For the immediate forms —
+        The `Function` construction that *node* invokes with its body
+        (`_function_constructor_body`), paired with the single-use temporary to retire once its sole
+        read is inlined (or `None` to retire nothing). For the immediate forms —
         `Function("code")()`, `new Function(...)()`, `(function(){}).constructor("code")()` — the
         construction is `node`'s own callee. When the callee is a bare identifier, the construction is
         the value the name provably holds (`SemanticModel.singular_value`, which already declines a
@@ -1713,29 +1719,43 @@ class JsReflectionInlining(ScriptLevelTransformer):
         resolve, and the call stays standing. The body is inlined at *node*, never the
         construction relocated, so a `Function` reference in the initializer keeps its original scope;
         retiring the dead temporary is
-        left to `_retire_consumed_temporaries` on the model rebuilt after the pass.
+        left to `_retire_consumed_temporaries` on the model rebuilt after the pass. What the text
+        holds is read first, and the orderings are asked only of a construction: they are the
+        costlier questions.
         """
         callee = strip_parens(node.callee)
         if isinstance(callee, (JsCallExpression, JsNewExpression)):
-            return callee, None
+            body = self._construction_body(callee)
+            return None if body is None else _ResolvedConstruction(callee, None, *body)
         if not isinstance(callee, JsIdentifier):
             return None
         if callee.name in self._spliced_names:
             return None
         cache = model_cache(self, root)
         binding = cache.model.resolve(callee)
+        value = strip_parens(cache.model.singular_value(binding))
+        if not isinstance(value, (JsCallExpression, JsNewExpression)):
+            return None
+        body = self._construction_body(value)
+        if body is None:
+            return None
         if (
             binding is not None
             and binding.scope is cache.model.root_scope
             and not self._no_opaque_global_write_before(root, node)
         ):
             return None
-        value = strip_parens(cache.model.singular_value(binding))
-        if not isinstance(value, (JsCallExpression, JsNewExpression)):
-            return None
         if not cache.dominance.binding_established_before(binding, node):
             return None
-        return value, binding
+        return _ResolvedConstruction(value, binding, *body)
+
+    def _construction_body(self, construction: Node) -> tuple[str, bool] | None:
+        """
+        The code of the body of *construction* and whether it binds parameters, or `None` where it
+        is no construction of the `Function` intrinsic (`_function_constructor_body`).
+        """
+        return _function_constructor_body(
+            construction, intrinsic_callee=self._intrinsic_callee, eval_string=self._eval_string)
 
     def _try_atomic_construction_inline(
         self,

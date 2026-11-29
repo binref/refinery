@@ -2792,6 +2792,7 @@ class _Fact(enum.Enum):
     under keys it names, or it installs under keys it does not bound.
     """
     WITH_STATEMENT = 'with_statement'
+    IMPORT_DECLARATION = 'import_declaration'
     DISPATCH_SURFACE = 'dispatch_surface'
     SPELLS_CALLER = 'spells_caller'
     CONSTRUCTOR_ESCAPES = 'constructor_escapes'
@@ -3967,6 +3968,7 @@ class ProgramFacts:
     - *read_as_global_code*: those reads, each with the name it reads
       (`SemanticModel._reads_a_wrapper_name_as_global_code`);
     - *with_statement*: whether a `with` statement stands anywhere;
+    - *import_declaration*: whether a static import declaration stands anywhere;
     - *opaque_global_writes*: the stores on the global object under a key only the runtime resolves;
     - *dispatch_surface*: whether text reaches the prototype surface a dispatch walks;
     - *spells_caller*: whether the program may read the `caller` of a function;
@@ -3981,6 +3983,7 @@ class ProgramFacts:
     reflection_surfaces: tuple[Node, ...]
     read_as_global_code: tuple[tuple[JsIdentifier, str], ...]
     with_statement: bool
+    import_declaration: bool
     opaque_global_writes: tuple[JsMemberExpression, ...]
     dispatch_surface: bool
     spells_caller: bool
@@ -5529,6 +5532,23 @@ class SemanticModel:
         """
         return self._facts().with_statement or bool(self.opaque_reflection_sites())
 
+    @read_path(
+        ReadKind.PROGRAM,
+        facts=(ProgramFact.IMPORT_DECLARATION, ProgramFact.WITH_STATEMENT, ProgramFact.REFLECTION_SURFACES),
+    )
+    def has_unorderable_construct(self) -> bool:
+        """
+        Whether the program holds, anywhere, a construct that may rebind or run anything at a point
+        no ordering places: a static import declaration, a `with` statement, or a span of source
+        this model never read (`is_unread_source`), which is one of the reflective surfaces.
+        """
+        facts = self._facts()
+        return (
+            facts.import_declaration
+            or facts.with_statement
+            or any(is_unread_source(site) for site in facts.reflection_surfaces)
+        )
+
     def _facts(self) -> ProgramFacts:
         """
         The facts of the program (`ProgramFacts`), which the build finds once the references and
@@ -7037,6 +7057,7 @@ class SemanticModel:
             surfaces,
             parts.read_as_global_code,
             parts.holds(_Fact.WITH_STATEMENT),
+            parts.holds(_Fact.IMPORT_DECLARATION),
             parts.opaque_writes,
             parts.holds(_Fact.DISPATCH_SURFACE),
             parts.holds(_Fact.SPELLS_CALLER),
@@ -7075,6 +7096,8 @@ class SemanticModel:
                     read_as_global_code.append((index, node, name))
             elif isinstance(node, JsWithStatement):
                 facts.add(_Fact.WITH_STATEMENT)
+            if isinstance(node, JsImportDeclaration):
+                facts.add(_Fact.IMPORT_DECLARATION)
             if isinstance(node, JsMemberExpression) and opaque_global_write(node, self.may_be_the_global_object):
                 writes.append((index, node))
             if self._reaches_dispatch_surface(node):

@@ -629,6 +629,31 @@ class TestReflectiveInliningWorkGrowsLinearlyWithTheSites(TestBase):
         self.assertEqual(with_pin, without_pin)
 
 
+class TestACallOfANameHoldingNoConstructionCostsReflectiveInliningNoOrdering(TestBase):
+
+    @staticmethod
+    def _calls(count: int, depth: int) -> str:
+        chain = '\n'.join(F'function h{index}() {{ h{index - 1}(); }}' for index in range(1, depth + 1))
+        calls = '\n'.join('x();' for _ in range(count))
+        return '\n'.join((
+            'var k, v;',
+            'function h0() { globalThis[k] = v; }',
+            chain,
+            'function make() { return function () {}; }',
+            'var x = make();',
+            calls,
+            F'h{depth}();',
+            'eval(k);',
+        ))
+
+    def _work_of_eight_further_calls(self, depth: int) -> int:
+        work = _work_of(JsReflectionInlining, lambda count: self._calls(count, depth))
+        return work(16) - work(8)
+
+    def test_a_further_call_costs_the_same_however_many_calls_order_the_store_after_it(self):
+        self.assertLess(self._work_of_eight_further_calls(32), 1.25 * self._work_of_eight_further_calls(8))
+
+
 class TestWrapperInliningWorkGrowsLinearlyWithTheSites(TestBase):
 
     @staticmethod

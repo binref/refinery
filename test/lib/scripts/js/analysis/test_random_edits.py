@@ -16,9 +16,36 @@ from test.lib.scripts.js.analysis.editgen import (
 )
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
+from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.cache import ModelCache
+from refinery.lib.scripts.js.analysis.model import is_unread_source, opaque_global_write
+from refinery.lib.scripts.js.model import JsImportDeclaration, JsMemberExpression, JsWithStatement
 
 _STEPS = 8
+
+
+def _the_facts_the_built_ins_check_reads_are_what_a_walk_of_the_tree_finds(cache: ModelCache) -> None:
+    model = cache.model
+    nodes = list(cache.root.walk())
+    unorderable = any(
+        isinstance(node, (JsImportDeclaration, JsWithStatement)) or is_unread_source(node)
+        for node in nodes
+    )
+    if model.has_unorderable_construct() != unorderable:
+        raise AssertionError('the model and a walk of the tree disagree on what no ordering places')
+    stores = model.opaque_global_write_sites()
+    if stores is None:
+        return
+
+    def may_be_the_global_object(node: Node | None) -> bool:
+        return node is not None and (model.scope_of(node) is None or model.may_be_the_global_object(node))
+
+    walked = {
+        id(node) for node in nodes
+        if isinstance(node, JsMemberExpression) and opaque_global_write(node, may_be_the_global_object)
+    }
+    if walked != {id(store) for store in stores}:
+        raise AssertionError('the model and a walk of the tree disagree on the stores under unknown keys')
 
 
 def _agree(vocabulary: Vocabulary, first: int, check: Callable[[ModelCache], None] | None = None) -> None:
@@ -140,6 +167,15 @@ class TestAnalysesKeptAcrossRandomEditsWhileTheModelsKeepTheAnswersTheirUnitsSha
     def test_seeds_0_to_99_of_calls_writes_and_closures_agree_with_analyses_built_from_scratch(self):
         with mock.patch.object(readguard, 'checking', [False]):
             _agree(CALLS_WRITES_AND_CLOSURES, 0)
+
+
+class TestTheFactsTheBuiltInsCheckReadsAreWhatAWalkOfTheTreeFindsAcrossRandomEdits(KeptAnalysisTest):
+
+    def test_seeds_0_to_99_of_bindings_and_the_global_object(self):
+        _agree(BINDINGS_AND_THE_GLOBAL_OBJECT, 0, _the_facts_the_built_ins_check_reads_are_what_a_walk_of_the_tree_finds)
+
+    def test_seeds_0_to_99_of_block_functions_in_with_and_eval(self):
+        _agree(BLOCK_FUNCTIONS_IN_WITH_AND_EVAL, 0, _the_facts_the_built_ins_check_reads_are_what_a_walk_of_the_tree_finds)
 
 
 class TestAnalysesKeptAcrossTheRandomEditsThatFoundADefect(KeptAnalysisTest):

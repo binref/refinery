@@ -24,6 +24,7 @@ from refinery.lib.scripts.js.model import (
     JsExpressionStatement,
     JsIdentifier,
     JsMemberExpression,
+    JsNewExpression,
     JsNumericLiteral,
     JsScript,
     JsStringLiteral,
@@ -32,7 +33,7 @@ from refinery.lib.scripts.js.model import (
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
-from test import TestBase, a_property_of_the_pin_itself
+from test import TestBase, a_property_of_the_pin_itself, lines_executed
 from test.lib.scripts.guard import as_shipped, guarding
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
@@ -126,6 +127,11 @@ _A_SITE_BEFORE_THE_ANCHOR = {
     """),
     'a static import anywhere': inspect.cleandoc("""
         import x from "y";
+        String.fromCharCode(65);
+    """),
+    'a static import in a block': inspect.cleandoc("""
+        var c;
+        if (c) { import x from "y"; }
         String.fromCharCode(65);
     """),
     'a with statement anywhere': inspect.cleandoc("""
@@ -1184,6 +1190,142 @@ class TestTheBuiltinsCheckAnswersForTheTreeTheHeldModelsWereBuiltFor(TestBase):
             edit(ast)
         self.assertEqual([cache.builtins_intact_at(call) for call in calls], [True, True])
         self.assertFalse(cache.trust_at(calls[1]).prototype(str))
+
+
+_A_POINT_THAT_IS_A_SITE_LISTED_TWICE = inspect.cleandoc("""
+    var s = "x,y";
+    Function("this.String = 9")();
+    s.split(",");
+""")
+"""
+The call of the construction is a site twice: the value the read of `Function` obtains reaches it,
+and so does the function the construction builds.
+"""
+
+_POINTS_SHARING_STATEMENTS_AND_FUNCTIONS = inspect.cleandoc("""
+    var k, v, s = "x,y";
+    function h() { globalThis[k] = v; }
+    function g() {
+      var a = [s.split(","), String.fromCharCode(65)];
+      h();
+      var b = [s.split(","), String.fromCharCode(66)];
+      return [a, b];
+    }
+    function once() {
+      var c = [s.split(","), String.fromCharCode(67)];
+      h();
+      return c;
+    }
+    var d = [s.split(","), once(), s.split(",")];
+    h();
+    g();
+    g();
+""")
+
+
+def _every_program_of_this_file() -> dict[str, str]:
+    return {
+        **{F'before: {label}': source for label, source in _A_SITE_BEFORE_THE_ANCHOR.items()},
+        **{F'escaped: {label}': source for label, source in _A_SITE_THE_ANCHOR_ESCAPED.items()},
+        **{F'edited: {label}': source for label, (source, _) in _EDITS.items()},
+        'a point that is a site listed twice': _A_POINT_THAT_IS_A_SITE_LISTED_TWICE,
+        'points sharing statements and functions': _POINTS_SHARING_STATEMENTS_AND_FUNCTIONS,
+        'a surface after the anchor': TestTheTrustQuestionsAtAnAnchor._SURFACE_AFTER,
+        'a surface before the anchor': TestTheTrustQuestionsAtAnAnchor._SURFACE_BEFORE,
+        'a decoder with a later eval sibling': TestAnAnchoredInterpreterTrustsWhatTheOracleCleared._DECODER_IIFE,
+    }
+
+
+def _calls(ast: Node) -> list[Node]:
+    return [node for node in ast.walk_in_order() if isinstance(node, (JsCallExpression, JsNewExpression))]
+
+
+class TestAnAnswerDoesNotDependOnThePointsAskedBeforeIt(TestBase):
+
+    @staticmethod
+    def _answers(cache: ModelCache, point: Node) -> tuple[bool, bool]:
+        return cache.builtins_intact_at(point), cache.tampering.at_most_once(point)
+
+    def test_every_call_answers_as_it_does_when_it_is_the_only_point_asked(self):
+        for label, source in _every_program_of_this_file().items():
+            count = len(_calls(JsParser(source).parse()))
+            alone = []
+            for index in range(count):
+                ast = JsParser(source).parse()
+                alone.append(self._answers(ModelCache(ast), _calls(ast)[index]))
+            for order in ('in order', 'in reverse'):
+                with self.subTest(label, order=order):
+                    ast = JsParser(source).parse()
+                    calls = _calls(ast)
+                    cache = ModelCache(ast)
+                    indices = range(count) if order == 'in order' else reversed(range(count))
+                    shared = {index: self._answers(cache, calls[index]) for index in indices}
+                    self.assertEqual([shared[index] for index in range(count)], alone)
+
+    def test_a_point_that_is_every_site_trusts_the_built_ins(self):
+        ast = JsParser(_A_POINT_THAT_IS_A_SITE_LISTED_TWICE).parse()
+        invocation = next(
+            node for node in _calls(ast)
+            if isinstance(node, JsCallExpression) and isinstance(node.callee, JsCallExpression)
+        )
+        self.assertTrue(ModelCache(ast).builtins_intact_at(invocation))
+
+
+def _points(count: int) -> str:
+    return ', '.join('s.split(",")' for _ in range(count))
+
+
+def _points_ordered_behind_a_chain_of_calls(count: int, depth: int) -> str:
+    chain = '\n'.join(F'function h{index}() {{ h{index - 1}(); }}' for index in range(1, depth + 1))
+    return '\n'.join((
+        'var k, v, s = "x,y";',
+        'function h0() { globalThis[k] = v; }',
+        chain,
+        F'var r = [{_points(count)}];',
+        F'h{depth}();',
+    ))
+
+
+def _points_reached_through_a_chain_of_calls(count: int, depth: int) -> str:
+    chain = '\n'.join(F'function a{index}() {{ return a{index - 1}(); }}' for index in range(1, depth + 1))
+    return '\n'.join((
+        'var k, v, s = "x,y";',
+        F'function a0() {{ var r = [{_points(count)}]; globalThis[k] = v; return r; }}',
+        chain,
+        F'a{depth}();',
+    ))
+
+
+class TestTheWorkOfAFurtherPointDoesNotGrowWithTheProgram(TestBase):
+
+    @staticmethod
+    def _work_of_the_answers(source: str) -> tuple[int, list[bool]]:
+        ast = JsParser(source).parse()
+        cache = ModelCache(ast)
+        cache.hold('_tampering')
+        points = [
+            node for node in _calls(ast)
+            if isinstance(node, JsCallExpression) and isinstance(node.callee, JsMemberExpression)
+        ]
+        answers: list[bool] = []
+        work = lines_executed(lambda: answers.extend(cache.builtins_intact_at(point) for point in points))
+        return work, answers
+
+    def _work_of_eight_further_points(self, source: Callable[[int, int], str], depth: int) -> int:
+        eight, answers_of_eight = self._work_of_the_answers(source(8, depth))
+        sixteen, answers_of_sixteen = self._work_of_the_answers(source(16, depth))
+        self.assertTrue(all(answers_of_eight) and all(answers_of_sixteen))
+        return sixteen - eight
+
+    def test_a_further_point_of_a_statement_costs_the_same_however_many_calls_order_the_site_after_it(self):
+        shallow = self._work_of_eight_further_points(_points_ordered_behind_a_chain_of_calls, 8)
+        deep = self._work_of_eight_further_points(_points_ordered_behind_a_chain_of_calls, 32)
+        self.assertLess(deep, 1.25 * shallow)
+
+    def test_a_further_point_of_a_function_costs_the_same_however_many_calls_lead_to_it(self):
+        shallow = self._work_of_eight_further_points(_points_reached_through_a_chain_of_calls, 8)
+        deep = self._work_of_eight_further_points(_points_reached_through_a_chain_of_calls, 32)
+        self.assertLess(deep, 1.25 * shallow)
 
 
 class TestAnAnchorRunsAtMostOnce(TestBase):

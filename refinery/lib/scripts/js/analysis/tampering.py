@@ -45,6 +45,7 @@ the edited tree, and no anchor is vouched for.
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Callable, ClassVar, Collection, NamedTuple
 
@@ -58,8 +59,6 @@ from refinery.lib.scripts.js.analysis.model import (
     ScopeKind,
     SemanticModel,
     _pattern_reflective_exposure,
-    is_unread_source,
-    opaque_global_write,
 )
 from refinery.lib.scripts.js.keys import (
     NO_IS_STRICTER,
@@ -74,7 +73,6 @@ from refinery.lib.scripts.js.model import (
     JsCallExpression,
     JsExpressionStatement,
     JsIdentifier,
-    JsImportDeclaration,
     JsImportExpression,
     JsMemberExpression,
     JsNewExpression,
@@ -82,7 +80,6 @@ from refinery.lib.scripts.js.model import (
     JsParenthesizedExpression,
     JsProperty,
     JsVariableDeclarator,
-    JsWithStatement,
     file_ended_inside,
     strip_parens,
     wraps_return,
@@ -147,7 +144,8 @@ def denotes_function_intrinsic(
     name's single value must be established before the hop's identifier is read, or the name
     spelled `undefined` there and the construction threw. A chain is a value *at the moment each
     hop reads it*, which is what the recursion's node positions carry and why the check sits on
-    the hop rather than on the invocation that started the walk.
+    the hop rather than on the invocation that started the walk. A hop is ordered only once the
+    value it names may denote the intrinsic: the ordering is the costlier question.
 
     *eval_string* resolves a computed key the model cannot read by folding; a caller with no folder
     passes `None` and every unresolvable key answers `None` — undecided. *read_effect* rejects a
@@ -265,20 +263,23 @@ def _denotes_function_intrinsic(
         if aliases is not None:
             aliases.append(binding)
         value = model.singular_value(binding)
-        if value is not None:
-            if not dominance.binding_established_before(binding, expr):
-                return False
-        elif positioned_value is not None:
+        stock = value is not None
+        if not stock and positioned_value is not None:
             value = positioned_value(binding, expr)
         if value is None:
             return False
-        return _denotes_function_intrinsic(
+        verdict = _denotes_function_intrinsic(
             value, model, effects, dominance,
             eval_string=eval_string, read_effect=read_effect,
             positioned_value=positioned_value,
             spliced_names=spliced_names, depth=depth + 1, aliases=aliases,
             builtin_function=builtin_function,
         )
+        if verdict is False:
+            return False
+        if stock and not dominance.binding_established_before(binding, expr):
+            return False
+        return verdict
     if effects.global_key_written('Function', 'constructor'):
         return False
     if isinstance(expr, JsMemberExpression):
@@ -363,12 +364,17 @@ class _TamperingAnswers:
     """
     The answers a tampering model gave to the questions asked of it: whether its sites were
     *found*, and the *sites*, or `None` where it vouches for no anchor
-    (`TamperingModel.find_sites`); whether the built-ins are intact at each anchor; where the value
-    of each function flows; and the single value a binding holds at a point.
+    (`TamperingModel.find_sites`), with how often each is *listed* and the sites *grouped* by the
+    activation evaluating each; whether the built-ins are intact at each anchor; whether each
+    activation, and every one up to the script root, is invoked at most once (*once*); where the
+    value of each function flows; and the single value a binding holds at a point.
     """
     found: bool = False
     sites: list[Node] | None = None
+    listed: Counter[int] = field(default_factory=Counter)
+    grouped: dict[Node, list[Node]] = field(default_factory=dict)
     intact_at: dict[int, bool] = field(default_factory=dict)
+    once: dict[Node | None, bool] = field(default_factory=dict)
     flows: dict[int, _Flow] = field(default_factory=dict)
     positioned: dict[tuple[int, int], Node | None] = field(default_factory=dict)
 
@@ -488,6 +494,9 @@ class TamperingModel:
                 sites = self._sites()
             else:
                 sites = None
+            if sites is not None:
+                answers.listed = Counter(id(site) for site in sites)
+                answers.grouped = self.dominance.by_activation(sites)
             answers.sites = sites
             answers.found = True
         return answers.sites
@@ -496,12 +505,11 @@ class TamperingModel:
         sites = self._found_sites()
         if sites is None:
             return False
-        sites = [site for site in sites if site is not anchor]
-        if not sites:
+        if self._answers.listed[id(anchor)] == len(sites):
             return True
         if not self.at_most_once(anchor):
             return False
-        return all(self.dominance.cannot_precede(site, anchor) for site in sites)
+        return self.dominance.none_can_precede(self._answers.grouped, anchor)
 
     def singular_value_at(self, binding: Binding | None, at: Node) -> Node | None:
         """
@@ -559,12 +567,10 @@ class TamperingModel:
         Whether the program holds nothing that cannot be ordered against an anchor: no static
         import declaration, no `with` statement, and no span of source the model never read. Each
         of these may rebind or invoke anything at a point no dominance question places, so their
-        presence refuses every anchor rather than degrading to an ordering that cannot hold.
+        presence refuses every anchor rather than degrading to an ordering that cannot hold
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.has_unorderable_construct`).
         """
-        return not any(
-            isinstance(node, (JsImportDeclaration, JsWithStatement)) or is_unread_source(node)
-            for node in self.model.root.walk()
-        )
+        return not self.model.has_unorderable_construct()
 
     def at_most_once(self, anchor: Node) -> bool:
         """
@@ -576,14 +582,29 @@ class TamperingModel:
         (`refinery.lib.scripts.js.analysis.model.SemanticModel.reached_without_its_name`), breaks
         it: it runs again where no textual count sees it. So does an activation the host may invoke
         freely or that reflective code in its own scope could re-invoke by name, and the initializer
-        of a field, which runs at each construction of its class.
+        of a field, which runs at each construction of its class. What holds of the activations is
+        worked out once per activation (`_invoked_at_most_once`).
         """
         located = self.dominance.locate(anchor)
         if located is None:
             return False
         if self._cycles.on_a_cycle(located[0], located[1]):
             return False
-        function = enclosing_run(anchor)
+        return self._invoked_at_most_once(enclosing_run(anchor))
+
+    def _invoked_at_most_once(self, function: Node | None) -> bool:
+        """
+        Whether *function*, and every activation from it up to the script root, is invoked at most
+        once, as `at_most_once` states it; `True` for the script root, which *function* is `None`
+        for. Kept per activation.
+        """
+        once = self._answers.once
+        known = once.get(function)
+        if known is None:
+            known = once[function] = self._compute_invoked_at_most_once(function)
+        return known
+
+    def _compute_invoked_at_most_once(self, function: Node | None) -> bool:
         seen: set[int] = set()
         while function is not None:
             if not isinstance(function, FUNCTION_NODES) or id(function) in seen:
@@ -780,13 +801,11 @@ class TamperingModel:
         anchor's own call node is excluded by the caller, its rebind routes owned by the gates of
         the execution that asked.
         """
-        if self.model.has_opaque_global_write() and self.model.opaque_global_write_sites() is None:
+        stores = self.model.opaque_global_write_sites()
+        if stores is None:
             return None
-        sites: list[Node] = []
+        sites: list[Node] = list(stores)
         root = self.model.root
-        for member in root.walk():
-            if isinstance(member, JsMemberExpression) and opaque_global_write(member, self._may_be_global_object):
-                sites.append(member)
         for node in root.walk():
             if not isinstance(node, (JsCallExpression, JsNewExpression)):
                 continue

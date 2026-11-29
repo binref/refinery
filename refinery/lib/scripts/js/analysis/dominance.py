@@ -162,7 +162,7 @@ class DominanceModel(DominatorModel):
             intrinsic_writes = build_intrinsic_writes(model)
         self.intrinsic_writes = intrinsic_writes
         self._reference_points_cache: dict[Node, list[Node | _HandOver] | None] = {}
-        self._invocation_orders: dict[Node, dict[Node | _HandOver, bool]] = {}
+        self._invocation_orders: dict[Node | CfgNode, dict[Node | _HandOver, bool]] = {}
         self._entered_from: dict[Node, dict[Node, bool]] = {}
         self._hand_overs: dict[Binding, _HandOver | None] = {}
         self._runs_with_its_node_cache: dict[Node, bool] = {}
@@ -333,6 +333,42 @@ class DominanceModel(DominatorModel):
             return False
         return self._runs_after(anchor, reference)
 
+    def by_activation(self, nodes: Iterable[Node]) -> dict[Node, list[Node]]:
+        """
+        The *nodes*, grouped by the activation evaluating each (`_activation_of`), in the order
+        given, for `none_can_precede`.
+        """
+        grouped: dict[Node, list[Node]] = {}
+        for node in nodes:
+            grouped.setdefault(self._activation_of(node), []).append(node)
+        return grouped
+
+    def none_can_precede(self, grouped: dict[Node, list[Node]], anchor: Node) -> bool:
+        """
+        Whether `cannot_precede` holds of *anchor* and every node of *grouped* other than *anchor*
+        itself, the nodes grouped by the activation evaluating each (`by_activation`). Whether
+        *anchor* runs before every invocation of an activation is asked once for all the nodes in
+        it.
+        """
+        located = self.locate(anchor)
+        orderable = located is not None and located[1].element is not None
+        lifted: dict[Node, Node] = {}
+        if orderable:
+            for site, owner in self._lifts(anchor):
+                lifted.setdefault(owner, site)
+        for owner, nodes in grouped.items():
+            others = [node for node in nodes if node is not anchor]
+            if not others:
+                continue
+            if not orderable:
+                return False
+            if (site := lifted.get(owner)) is not None:
+                if not all(self._statement_completes_before(site, node) for node in others):
+                    return False
+            elif owner is self.model.root or not self._ordered(anchor, owner):
+                return False
+        return True
+
     def callee_established_before(self, call: JsCallExpression | JsNewExpression) -> bool:
         """
         Whether the name *call* reads its callee through holds its `singular_value` before *call*
@@ -396,11 +432,15 @@ class DominanceModel(DominatorModel):
 
     def _ordered(self, definition: Node, function: Node) -> bool:
         """
-        Whether *definition* runs before every invocation of *function*. Answers are kept per
-        definition and every one kept is final, so each query of the same definition shares the
-        functions an earlier one solved.
+        Whether *definition* runs before every invocation of *function*. The search reads
+        *definition* only through the control-flow node evaluating it, which also fixes the
+        activation it stands in (`_lifts`, `_statement_completes_before`), so answers are kept per
+        such node, and per definition where there is none. Every one kept is final, so each query
+        of a definition in the same statement shares the functions an earlier one solved.
         """
-        orders = self._invocation_orders.setdefault(definition, {})
+        located = self.locate(definition)
+        key: Node | CfgNode = definition if located is None else located[1]
+        orders = self._invocation_orders.setdefault(key, {})
         ordered = orders.get(function)
         if ordered is None:
             self._solve_invocation_orders(definition, function, orders)

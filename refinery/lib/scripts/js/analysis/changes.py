@@ -101,6 +101,7 @@ class ProgramFact(enum.Enum):
     REFLECTION_SURFACES = 'reflection_surfaces'
     READ_AS_GLOBAL_CODE = 'read_as_global_code'
     WITH_STATEMENT = 'with_statement'
+    IMPORT_DECLARATION = 'import_declaration'
     OPAQUE_GLOBAL_WRITES = 'opaque_global_writes'
     DISPATCH_SURFACE = 'dispatch_surface'
     SPELLS_CALLER = 'spells_caller'
