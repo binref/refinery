@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import inspect
 
-from test import backlog, opportunity
+from test import TestBase, backlog, lines_executed, opportunity, todo
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import Reading, before_and_after, prints
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.printing import printed
 
+from refinery.lib.scripts.js.deobfuscation import helpers, namespaces
 from refinery.lib.scripts.js.deobfuscation.namespaces import JsNamespaceFlattening
 from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.parser import JsParser
@@ -779,3 +780,42 @@ class TestRenamingAVariableLeavesASameNamedPropertyAlone(_FlatteningTest):
             {source: behavior(source) for source in rows},
             {source: behavior(self._flatten(source)) for source in rows},
         )
+
+
+AN_INNER_FUNCTION_DECLARED_UNDER_THE_NAME_OF_A_NAMESPACE = {
+    'in a nested function': (
+        'var N = {}; N.a = 1; function f() { function N() {} N.a = 2; return N.a; }'
+        ' console.log(f(), N.a);'
+    ),
+    'in a block of a nested function': (
+        'var N = {}; N.a = 1; function f() { if (true) { function N() {} N.a = 2; } }'
+        ' f(); console.log(N.a);'
+    ),
+}
+
+
+class TestAnInnerFunctionDeclaredUnderTheNameOfANamespace(_FlatteningTest):
+
+    @todo
+    def test_a_write_to_a_property_of_the_inner_function_stays_a_write_to_it(self):
+        for label, source in AN_INNER_FUNCTION_DECLARED_UNDER_THE_NAME_OF_A_NAMESPACE.items():
+            with self.subTest(label):
+                self.assertIn('N.a = 2;', self._flatten(source))
+
+
+class TestAScopeDeclaringManyEmptyObjects(TestBase):
+
+    @staticmethod
+    def _work(statements: str, count: int) -> int:
+        root = JsParser('\n'.join(statements.format(k=k) for k in range(count))).parse()
+        return lines_executed(lambda: JsNamespaceFlattening().visit(root), namespaces, helpers)
+
+    @todo
+    def test_the_work_of_the_pass_itself_grows_linearly_with_the_objects_each_handed_to_a_call(self):
+        statements = 'var N{k} = {{}}; N{k}.a = {k}; console.log(N{k});'
+        self.assertWorkGrowsLinearly(lambda count: self._work(statements, count), 50)
+
+    @backlog
+    def test_the_work_of_the_pass_itself_grows_linearly_with_the_namespaces_it_flattens(self):
+        statements = 'var N{k} = {{}}; N{k}.a = {k}; console.log(N{k}.a);'
+        self.assertWorkGrowsLinearly(lambda count: self._work(statements, count), 50)
