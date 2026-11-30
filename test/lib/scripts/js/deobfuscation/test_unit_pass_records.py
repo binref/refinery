@@ -6,7 +6,7 @@ import weakref
 
 from unittest import mock
 
-from test import TestBase, a_property_of_the_kept_looks_themselves, lines_executed, todo
+from test import TestBase, a_property_of_the_kept_looks_themselves, lines_executed
 from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_with_only
 from test.lib.scripts.keptcheck import checks
 
@@ -14,7 +14,7 @@ from refinery.lib import scripts
 from refinery.lib.scripts import Node, Transformer, _clone_node, _replace_in_parent, set_child, set_child_list, set_value
 from refinery.lib.scripts import unitpass as neutral_unitpass
 from refinery.lib.scripts.analysis import units as units_module
-from refinery.lib.scripts.js.analysis import assembly, records
+from refinery.lib.scripts.js.analysis import assembly, records, summaries
 from refinery.lib.scripts.js.analysis import reach as reach_module
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
@@ -533,12 +533,147 @@ class _MarkingWhereTheCallOfHIsPure(_Recording):
         return JsReturnStatement(argument=make_string_literal('pure'))
 
 
+class _FoldingWhereNoFunctionWritesCounter(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if not _string_returned(node, 'later'):
+            return None
+        models = _models(self, node)
+        counter = models.model.lookup('counter', models.model.root_scope)
+        if counter is None or models.effects.some_function_can_mutate(counter):
+            return None
+        return _now()
+
+
+class _FoldingWhereNoWriterOfCounterEscapes(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if not _string_returned(node, 'later'):
+            return None
+        models = _models(self, node)
+        counter = models.model.lookup('counter', models.model.root_scope)
+        if counter is None or models.effects.mutators_escape(counter):
+            return None
+        return _now()
+
+
+class _FoldingHeldWhereTheNameArrayIsUnwritten(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if not _string_returned(node, 'held'):
+            return None
+        if _models(self, node).effects.intrinsic_name_unwritten(JsIdentifier(name='Array')) is None:
+            return None
+        return JsReturnStatement(argument=make_string_literal('free'))
+
+
+class _EmptyingGOnceAFoldIsMade(Transformer):
+
+    def visit_JsScript(self, node: JsScript):
+        body = _named(node, 'g').body
+        if "'now'" in _printed(node) and body is not None and body.body:
+            set_child_list(body, 'body', [])
+            self.mark_changed()
+        return None
+
+
+class _MarkingWhereACallIsPure(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        call = node.argument
+        if not isinstance(call, JsCallExpression) or not _models(self, node).effects.is_pure_call(call):
+            return None
+        return JsReturnStatement(argument=make_string_literal('pure'))
+
+
+class _AskingOnceWhetherTheNameArrayIsUnwritten(_Recording):
+    asks = True
+
+    asked: list[None] = []
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if _string_returned(node, 'held') and not _AskingOnceWhetherTheNameArrayIsUnwritten.asked:
+            _AskingOnceWhetherTheNameArrayIsUnwritten.asked.append(None)
+            _models(self, node).effects.intrinsic_name_unwritten(JsIdentifier(name='Array'))
+        return None
+
+
+class _WritingOnMathOnceAFoldIsMade(Transformer):
+
+    written: list[None] = []
+
+    def visit_JsScript(self, node: JsScript):
+        if "'now'" in _printed(node) and not _WritingOnMathOnceAFoldIsMade.written:
+            _WritingOnMathOnceAFoldIsMade.written.append(None)
+            set_child_list(node, 'body', [*node.body, _parsed('Math.added = 1;').body[0]])
+            self.mark_changed()
+        return None
+
+
+class _DroppingTheWriteOnMath(Transformer):
+
+    def visit_JsScript(self, node: JsScript):
+        kept = [statement for statement in node.body if 'Math.added' not in _printed(statement)]
+        if len(kept) != len(node.body):
+            set_child_list(node, 'body', kept)
+            self.mark_changed()
+        return None
+
+
+class _CountingDownAndFoldingTheFlagWhereAOneIsReturned(_Recording):
+
+    def run(self, program: Node) -> None:
+        while True:
+            self.changed, changed = False, self.changed
+            self.sweep(program)
+            swept = self.changed
+            self.changed = changed or swept
+            if not swept:
+                break
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        argument = node.argument
+        if isinstance(argument, JsNumericLiteral) and argument.value in (1, 2):
+            return JsReturnStatement(argument=_number(argument.value - 1))
+        if isinstance(argument, JsIdentifier) and argument.name == 'flag':
+            if 'return 1' in _printed(scripts.tree_root(node)):
+                return JsReturnStatement(argument=make_string_literal('folded'))
+        return None
+
+
+class _AskingForTheEffectModel(Transformer):
+
+    def visit_JsScript(self, node: JsScript):
+        _models(self, node).effects
+        return None
+
+
+def _emptied(ast: JsScript, name: str) -> None:
+    body = _named(ast, name).body
+    assert body is not None
+    set_child_list(body, 'body', [])
+
+
 def _emptied_after_one_call(source: str, name: str, pass_type: type[Transformer]) -> JsScript:
     ast = _parsed(source)
     _looks_of(ast, pass_type)
     body = _named(ast, name).body
     assert body is not None
     set_child_list(body, 'body', [])
+    _looks_of(ast, pass_type)
+    return ast
+
+
+def _emptied_after_two_calls(source: str, name: str, pass_type: type[Transformer]) -> JsScript:
+    ast = _parsed(source)
+    _looks_of(ast, pass_type)
+    set_value(_literal_in(ast, 'u'), 'value', 6.0)
+    _looks_of(ast, pass_type)
+    _emptied(ast, name)
     _looks_of(ast, pass_type)
     return ast
 
@@ -814,22 +949,145 @@ class TestTheLooksOfAUnitPass(TestBase):
         self.assertIn('return 1;', _printed(ast))
 
     @a_property_of_the_kept_looks_themselves
-    @todo
     def test_a_look_that_asked_the_write_scan_about_a_name_is_taken_again_when_an_edit_elsewhere_changes_the_answer(self):
         source = "function f() { return 'later'; } function g() { Array.prototype.join = 1; } console.log(f(), g);"
         self.assertIn("return 'now'", _printed(_emptied_after_one_call(source, 'g', _FoldingWhereArrayIsUnwritten)))
 
     @a_property_of_the_kept_looks_themselves
-    @todo
     def test_a_look_that_read_a_fact_of_the_effect_model_is_taken_again_when_an_edit_elsewhere_changes_it(self):
         source = "function f() { return 'later'; } function g() { Math.floor = function () { return 1; }; } console.log(f(), g);"
         self.assertIn("return 'now'", _printed(_emptied_after_one_call(source, 'g', _FoldingWhereTheBuiltInsArePristine)))
 
     @a_property_of_the_kept_looks_themselves
-    @todo
     def test_a_look_that_asked_whether_a_call_is_pure_is_taken_again_when_an_edit_in_a_function_the_callee_calls_makes_it_so(self):
         source = 'function k() { sink(1); } function h() { k(); return 1; } function f() { return h(); } console.log(f(), k, h);'
         self.assertIn("return 'pure'", _printed(_emptied_after_one_call(source, 'k', _MarkingWhereTheCallOfHIsPure)))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_a_function_may_write_a_name_is_taken_again_when_an_edit_elsewhere_leaves_none_that_does(self):
+        source = "var counter = 0; function f() { return 'later'; } function g() { counter = 1; } console.log(f(), g, counter);"
+        self.assertIn("return 'now'", _printed(_emptied_after_one_call(source, 'g', _FoldingWhereNoFunctionWritesCounter)))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_two_looks_that_asked_whether_a_writer_of_a_name_escapes_are_taken_again_when_an_edit_elsewhere_ends_its_escape(self):
+        source = (
+            'var counter = 0; function w() { counter = 1; }'
+            " function f() { return 'later'; } function again() { return 'later'; }"
+            ' function leak() { return w; } function u() { return 5; } w(); console.log(f(), again(), leak, u, counter);'
+        )
+        printed = _printed(_emptied_after_two_calls(source, 'leak', _FoldingWhereNoWriterOfCounterEscapes))
+        self.assertEqual(printed.count("return 'now'"), 2)
+
+    def test_a_look_that_asked_the_write_scan_about_a_name_is_taken_again_when_an_edit_changes_the_answer_while_the_run_assumes(self):
+        ast = _parsed(
+            'function tamper(f) { [].constructor.prototype.join = f; }'
+            " function waits() { return 'later'; } function held() { return 'held'; }"
+            ' function g() { Array.prototype.join = 1; } console.log(waits(), held(), g);'
+        )
+        _looks_of(
+            ast,
+            _FoldingWhereWritesAreFollowed,
+            _FoldingHeldWhereTheNameArrayIsUnwritten,
+            _DroppingTheTamperOnceAFoldIsMade,
+            _EmptyingGOnceAFoldIsMade,
+        )
+        self.assertIn("return 'free'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_a_call_is_pure_is_not_taken_again_when_an_edit_changes_what_another_function_does(self):
+        ast = _parsed(
+            'function k() { sink(1); } function h() { k(); return 1; } function f() { return h(); }'
+            ' function q() { sink(2); return 2; } function z() { return q(); } function u() { return 5; }'
+            ' console.log(f(), z(), k, h, q, u);'
+        )
+        _looks_of(ast, _MarkingWhereACallIsPure)
+        set_value(_literal_in(ast, 'u'), 'value', 6.0)
+        _looks_of(ast, _MarkingWhereACallIsPure)
+        _emptied(ast, 'k')
+        looks = _looks_of(ast, _MarkingWhereACallIsPure)
+        self.assertIn("function f() { return 'pure'; }", _printed(ast))
+        self.assertNotIn('z', looks)
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_the_write_scan_about_a_name_is_not_taken_again_when_an_edit_changes_what_is_written_on_another(self):
+        ast = _parsed(
+            "function held() { return 'held'; } function g() { Array.prototype.join = 1; }"
+            ' function m() { String.prototype.at = 1; } function u() { return 5; } console.log(held(), g, m, u);'
+        )
+        _looks_of(ast, _FoldingHeldWhereTheNameArrayIsUnwritten)
+        set_value(_literal_in(ast, 'u'), 'value', 6.0)
+        _looks_of(ast, _FoldingHeldWhereTheNameArrayIsUnwritten)
+        _emptied(ast, 'm')
+        self.assertNotIn('held', _looks_of(ast, _FoldingHeldWhereTheNameArrayIsUnwritten))
+        _emptied(ast, 'g')
+        _looks_of(ast, _FoldingHeldWhereTheNameArrayIsUnwritten)
+        self.assertIn("return 'free'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_the_run_after_an_update_of_the_kept_effect_model_raised_looks_at_a_unit_that_asked_for_a_summary_that_changed(self):
+        ast = _parsed(
+            'function k() { sink(1); } function h() { k(); return 1; } function f() { return h(); }'
+            ' function u() { return 5; } console.log(f(), k, h, u);'
+        )
+        _looks_of(ast, _MarkingWhereACallIsPure)
+        set_value(_literal_in(ast, 'u'), 'value', 6.0)
+        _looks_of(ast, _MarkingWhereACallIsPure)
+        _emptied(ast, 'k')
+        cache = ModelCache(ast, DeobfuscationOptions(trust_eval=True))
+        with mock.patch.object(summaries, 'update_summaries', side_effect=RecursionError), self.assertRaises(RecursionError):
+            cache.effects
+        _looks_of(ast, _MarkingWhereACallIsPure)
+        self.assertIn("function f() { return 'pure'; }", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_standing_at_a_report_of_the_effect_model_is_taken_again_when_an_edit_leaves_no_function_that_writes_a_name(self):
+        source = (
+            "var counter = 0; function f() { return 'later'; } function g() { counter = 1; }"
+            ' function u() { return 5; } console.log(f(), g, u, counter);'
+        )
+        self.assertIn("return 'now'", _printed(_emptied_after_two_calls(source, 'g', _FoldingWhereNoFunctionWritesCounter)))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_standing_at_a_report_of_the_effect_model_is_taken_again_when_an_edit_changes_a_fact_of_the_effect_model(self):
+        source = (
+            "function f() { return 'later'; } function g() { Math.floor = function () { return 1; }; }"
+            ' function u() { return 5; } console.log(f(), g, u);'
+        )
+        self.assertIn("return 'now'", _printed(_emptied_after_two_calls(source, 'g', _FoldingWhereTheBuiltInsArePristine)))
+
+    def test_a_pass_that_asked_the_write_scan_about_a_name_leaves_a_fold_standing_that_a_build_of_the_scan_between_two_edits_would_undo(self):
+        source = (
+            'function tamper(f) { [].constructor.prototype.join = f; }'
+            " function waits() { return 'later'; } function held() { return 'held'; } console.log(waits(), held());"
+        )
+        printed = []
+        for asking in ((), (_AskingOnceWhetherTheNameArrayIsUnwritten,)):
+            _AskingOnceWhetherTheNameArrayIsUnwritten.asked = []
+            _WritingOnMathOnceAFoldIsMade.written = []
+            ast = _parsed(source)
+            _looks_of(
+                ast,
+                _FoldingWhereWritesAreFollowed,
+                _WritingOnMathOnceAFoldIsMade,
+                *asking,
+                _DroppingTheWriteOnMath,
+                _DroppingTheTamperOnceAFoldIsMade,
+            )
+            printed.append(_printed(ast))
+        self.assertIn("return 'now'", printed[0])
+        self.assertEqual(printed[1], printed[0])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_pass_whose_first_sweep_found_the_effect_model_built_looks_in_its_next_run_only_at_the_units_a_change_of_it_reaches(self):
+        ast = _parsed(
+            'function k() { sink(1); } function h() { k(); return 1; } function f() { return h(); }'
+            ' function q() { sink(2); return 2; } function z() { return q(); } console.log(f(), z(), k, h, q);'
+        )
+        _looks_of(ast, _AskingForTheEffectModel, _MarkingWhereACallIsPure)
+        _emptied(ast, 'k')
+        looks = _looks_of(ast, _AskingForTheEffectModel, _MarkingWhereACallIsPure)
+        self.assertIn("function f() { return 'pure'; }", _printed(ast))
+        self.assertNotIn('z', looks)
 
     def test_a_look_visiting_a_program_parsed_apart_visits_that_program_and_the_rest_of_its_own_unit_once(self):
         _VisitingAProgramParsedApart.visited = []
@@ -916,6 +1174,14 @@ class TestTheCheckOfAUnitPass(TestBase):
                 with checks():
                     _driven(ast, _FoldingWhereWritesAreFollowed, *others)
                 self.assertTrue(_printed(ast).startswith(printed))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_fails_a_pass_whose_unit_spared_in_a_later_sweep_has_work_the_run_sparing_none_does(self):
+        ast = _parsed('var flag = 0; function m() { return flag; } function s() { return 2; } console.log(m(), s());')
+        _looks_of(ast, _CountingDownAndFoldingTheFlagWhereAOneIsReturned)
+        set_value(_literal_in(ast, 's'), 'value', 2.0)
+        with self.assertRaises(PassRecordDisagrees):
+            self._checked(ast, _CountingDownAndFoldingTheFlagWhereAOneIsReturned)
 
     def test_passes_a_unit_pass_that_keeps_to_its_records(self):
         for transformers in (

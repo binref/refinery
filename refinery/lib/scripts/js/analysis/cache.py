@@ -11,9 +11,9 @@ slots and their `build_*` wiring.
 from __future__ import annotations
 
 from contextlib import AbstractContextManager, contextmanager
-from typing import Callable, Generator, Hashable, TypeVar
+from typing import AbstractSet, Any, Callable, Generator, Hashable, TypeVar
 
-from refinery.lib.scripts import Node, Transformer, tree_version, undoing
+from refinery.lib.scripts import Node, Transformer, kept_results, tree_version, undoing
 from refinery.lib.scripts.analysis.cycles import CycleModel
 from refinery.lib.scripts.js.analysis.assembly import (
     ModelAssembler,
@@ -29,6 +29,17 @@ from refinery.lib.scripts.js.analysis.cfg import (
     build_control_flow_model,
     control_flow_models_agree,
     update_control_flow_model,
+)
+from refinery.lib.scripts.js.analysis.changes import (
+    At,
+    EffectChange,
+    ModelChange,
+    Nowhere,
+    Position,
+    RecordChange,
+    ReportChain,
+    ScanChange,
+    Standing,
 )
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel, build_dominance
@@ -107,6 +118,24 @@ def _served_scan_state(cache: ModelCache) -> ScanState:
 def _served_effects(kept: KeptEffects, cache: ModelCache) -> EffectModel:
     record_assumed_keys(kept)
     return EffectModel(cache.model, cache.dominance, cache.intrinsic_writes, cache.records, kept.state)
+
+
+_BESIDE_THE_MODEL: frozenset[type[ReportChain]] = frozenset({RecordChange, ScanChange, EffectChange})
+"""
+The records of the bindings of the semantic model, and the states kept across edits that read
+them.
+"""
+
+
+def _position(kept: tuple[Any, bool] | None, report: Callable[[Any], ReportChain]) -> Position:
+    """
+    Where a reader stands in the reports of a state the tree keeps, given as
+    `ModelCache._kept_as_it_stands` gives it, whose report *report* reads off the state.
+    """
+    if kept is None:
+        return Nowhere.NOTHING_TO_STAND_AT
+    state, current = kept
+    return At(report(state), current)
 
 
 class ModelCache(ModelCacheBase):
@@ -428,6 +457,57 @@ class ModelCache(ModelCacheBase):
 
     def _held_intrinsic_writes(self) -> IntrinsicWrites:
         return self._derived('_intrinsic_writes', lambda: build_scan(self.binding_records._state))
+
+    def standing(
+        self,
+        reads: AbstractSet[type[ReportChain]],
+        asked: AbstractSet[type[ReportChain]],
+    ) -> Standing:
+        """
+        Where a reader of the states *reads* stands as the tree now stands
+        (`refinery.lib.scripts.js.analysis.changes.Standing`), each named by the type of its
+        reports, for a reader whose notes name something of the states *asked*. The semantic model
+        and the records of its bindings are brought up to date. The write scan is brought up to
+        date where the reader asks it or the effect model, and the effect model where the reader
+        asks it, but never while the run assumes (`assuming`): a build of the scan may end the
+        assumption. The reader stands at the report of the state the tree keeps, which is the
+        report of an earlier version where nothing brought the state up to date, and has nothing
+        to stand at where the tree keeps no state, keeps one bound to another base, or keeps one
+        the pin of another cache took.
+        """
+        positions: dict[type[ReportChain], Position] = {}
+        if ModelChange in reads:
+            positions[ModelChange] = At(self._semantic_model().change)
+        if not reads & _BESIDE_THE_MODEL:
+            return Standing(reads, positions)
+        records = self.binding_records
+        if RecordChange in reads:
+            positions[RecordChange] = At(records.change)
+        asking = frozenset() if self.assuming else reads & asked
+        if EffectChange in asking:
+            self.effects
+        elif ScanChange in asking:
+            self._held_intrinsic_writes()
+        scan = self._kept_as_it_stands('_intrinsic_writes', records._state)
+        if ScanChange in reads:
+            positions[ScanChange] = _position(scan, lambda state: state.change)
+        if EffectChange in reads:
+            effects = None if scan is None else self._kept_as_it_stands('_effects', scan[0])
+            positions[EffectChange] = _position(effects, lambda kept: kept.state.change)
+        return Standing(reads, positions)
+
+    def _kept_as_it_stands(self, slot: str, base: object) -> tuple[Any, bool] | None:
+        """
+        The state the tree keeps for the kept *slot*, updated for no edit and built by no one, and
+        whether it is the state of the tree as it stands; `None` where the tree keeps none, keeps
+        one bound to another base than *base*, or keeps one the pin of another cache took.
+        """
+        held = kept_results(self.root).get(self._kept_key(self._KEPT[slot]))
+        if held is None or held.base is not base:
+            return None
+        if any(server is not self and server._took(slot, held.state) for server in held.servers):
+            return None
+        return held.state, tree_version(self.root) <= held.epoch
 
     @property
     def effects(self) -> EffectModel:

@@ -22,6 +22,7 @@ from refinery.lib.scripts.js.analysis.changes import (
     ModelChange,
     ProgramFact,
     RecordChange,
+    ReportChain,
     RunFact,
     Unknown,
 )
@@ -233,6 +234,20 @@ class NoteIndex:
                 self.results[noted] -= result
                 released.append(noted)
         return released
+
+    def states_named(self) -> set[type[ReportChain]]:
+        """
+        The states kept across edits whose reports name a change of something the notes held here
+        name (`refinery.lib.scripts.js.analysis.reads.NOTED`, `FACTS_REPORTED`).
+        """
+        named: set[type[ReportChain]] = set()
+        for kind, entries in self.subjects.items():
+            if entries:
+                named.update(reported.state for reported in NOTED[kind].reported)
+        for fact in self.facts:
+            if (reported := FACTS_REPORTED.get(type(fact))) is not None:
+                named.add(reported.state)
+        return named
 
     def held(self, subject: Hashable, kind: ReadKind) -> _Held | None:
         """

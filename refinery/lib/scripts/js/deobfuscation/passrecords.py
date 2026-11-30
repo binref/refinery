@@ -33,9 +33,11 @@ unit in one sweep are one, and what a run reads outside every look, every look r
 keep the notes of the last look at each unit, taken by what they name, and those of the run outside
 its looks, held as the run of the program as a whole (`refinery.lib.scripts.js.analysis.reach`),
 and stand at the reports of the model, and for a pass that asks an analysis of the records of its
-bindings, of the tree the last sweep of the pass started on
-(`refinery.lib.scripts.js.analysis.changes.Standing`). A sweep looks at the units due when it
-starts:
+bindings, the write scan and the effect model, of the tree the last sweep of the pass started on
+(`refinery.lib.scripts.js.analysis.changes.Standing`). The cache brings the scan and the effect
+model up to date for that only where the notes name something of them, and the records stand at the
+reports the tree keeps otherwise (`refinery.lib.scripts.js.analysis.cache.ModelCache.standing`). A
+sweep looks at the units due when it starts:
 
 - the units the model reports built again, made, or listing their units again, which hold the
   nearest unit above every edit, and for a pass that asks an analysis the units the model looked up
@@ -45,6 +47,8 @@ starts:
 - the units whose notes name something that changed, which for a pass that declares kinds of fact
   of the bindings its code names includes every unit naming a binding that changed in such a kind;
 - the units whose look got an answer about the state of the run that it would not get now;
+- every unit whose notes name something of a state whose change the records cannot tell, as one
+  built from scratch since they stood at its reports;
 - every unit, where the pass has no notes under the model the cache serves or its last run raised,
   or where what a run read outside its looks changed.
 
@@ -81,10 +85,12 @@ from refinery.lib.scripts.analysis.units import UnitTree
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.changes import (
     Changed,
+    EffectChange,
     ModelChange,
     RecordChange,
     ReportChain,
     RunFact,
+    ScanChange,
     Standing,
     Unknown,
 )
@@ -221,7 +227,7 @@ _LOOKING: frozenset[type[ReportChain]] = frozenset({ModelChange})
 The states the records of a pass that asks no analysis read the reports of.
 """
 
-_ASKING: frozenset[type[ReportChain]] = frozenset({ModelChange, RecordChange})
+_ASKING: frozenset[type[ReportChain]] = frozenset({ModelChange, RecordChange, ScanChange, EffectChange})
 """
 The states the records of a pass that asks an analysis read the reports of.
 """
@@ -390,7 +396,7 @@ class _Looks(_LookBlocks):
         looked = self._looked
         if looked is None:
             return
-        looked.standing = self._now()
+        looked.standing = self._now(looked.index)
         self._first_at = tree_version(self._models.root)
 
     def due(self, program: Node) -> Sequence[Node]:
@@ -448,7 +454,7 @@ class _Looks(_LookBlocks):
         looked = self._looked
         if looked is None:
             return
-        now = self._now()
+        now = self._now(looked.index)
         report = looked.standing.until(now).of(ModelChange)
         if not isinstance(report, Unknown):
             for unit in report.dropped_units:
@@ -478,27 +484,31 @@ class _Looks(_LookBlocks):
                 found.setdefault(unit, set()).add(fact)
         return {unit: frozenset(facts) for unit, facts in found.items()}
 
-    def _now(self) -> Standing:
+    def _now(self, index: NoteIndex | None) -> Standing:
         """
-        Where the pass stands in the reports of the states it reads as the tree now stands.
+        Where the pass stands in the reports of the states it reads as the tree now stands, for
+        looks whose notes are held in *index*: the cache brings a state up to date only where the
+        notes name something of it (`refinery.lib.scripts.js.analysis.cache.ModelCache.standing`).
         """
         models = self._models
         if not self._transformer.asks:
-            return Standing.at(_LOOKING, models.model_without_the_scan.change)
-        layer = models.binding_records.change
-        return Standing.at(_ASKING, models.model_without_the_scan.change, layer)
+            return models.standing(_LOOKING, frozenset())
+        return models.standing(_ASKING, frozenset() if index is None else index.states_named())
 
     def _due(self) -> list[Node]:
         models = self._models
         transformer = self._transformer
         model = self._model = models.model_without_the_scan
-        now = self._now()
         held = self._kept.looked.get(transformer)
-        due: set[Node] | None = None
         if held is not None and held.model is model:
+            self._fold(held, model)
+        else:
+            held = None
+        now = self._now(None if held is None else held.index)
+        due: set[Node] | None = None
+        if held is not None:
             changed = held.standing.until(now)
             if changed.knows(ModelChange, RecordChange):
-                self._fold(held, model)
                 due = self._reached(held, model, changed)
         if held is None or due is None:
             self._fresh = {}
