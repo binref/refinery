@@ -102,6 +102,7 @@ from refinery.lib.scripts.js.analysis.reads import (
     covers,
     read_paths,
 )
+from refinery.lib.scripts.js.analysis.summaries import EffectState
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.deobfuscation.unitpass import Look
 from refinery.lib.scripts.unitpass import Reach
@@ -129,6 +130,11 @@ _FACTS = {fact.value: fact for fact in ProgramFact}
 _INSTALL_FACTS = {
     'pristine' : EffectFact.GLOBAL_PRISTINE,
     'keys'     : EffectFact.INSTALL_KEYS,
+}
+
+_KEPT_FOR_A_QUESTION: dict[type, tuple[str, dict[str, ReadKind]]] = {
+    IntrinsicWrites : ('the write scan', {'names': ReadKind.WRITTEN, 'keys': ReadKind.WRITTEN}),
+    EffectState     : ('the effect model', {'summaries': ReadKind.SUMMARY, 'writers': ReadKind.WRITERS}),
 }
 
 _units: list[set[int]] = []
@@ -361,7 +367,17 @@ def _subclasses_reading_on_their_own(kind: type) -> list[type]:
 
 def _enter() -> None:
     judgments_kinds = [EffectJudgments, *_subclasses_reading_on_their_own(EffectJudgments)]
-    hooked = (Node, Binding, Scope, ProgramLayers, ProgramFacts, *judgments_kinds, GlobalInstalls, IntrinsicWrites)
+    hooked = (
+        Node,
+        Binding,
+        Scope,
+        ProgramLayers,
+        ProgramFacts,
+        *judgments_kinds,
+        GlobalInstalls,
+        IntrinsicWrites,
+        EffectState,
+    )
     saved = [(kind, kind.__dict__.get('__getattribute__')) for kind in hooked]
     node_read = Node.__getattribute__
     binding_read = Binding.__getattribute__
@@ -370,6 +386,7 @@ def _enter() -> None:
     facts_read = ProgramFacts.__getattribute__
     installs_read = GlobalInstalls.__getattribute__
     scan_read = IntrinsicWrites.__getattribute__
+    state_read = EffectState.__getattribute__
 
     def node_get(self, name: str):
         if (
@@ -425,13 +442,25 @@ def _enter() -> None:
             _note_fact(part, fact)
         return installs_read(self, name)
 
+    def kept_reader(kind: type, read: typing.Callable[..., object]):
+        owner, kept = _KEPT_FOR_A_QUESTION[kind]
+
+        def get(self, name: str):
+            if (
+                (asked := kept.get(name)) is not None
+                and _checked()
+                and (not _asked or _asked[-1][0].kind is not asked)
+            ):
+                refuse(F'the {name} {owner} keeps, outside a read path naming what is read of them')
+            return read(self, name)
+        return get
+
+    scan_kept = kept_reader(IntrinsicWrites, scan_read)
+
     def scan_get(self, name: str):
-        if _effect_part() is not None:
-            if name == 'followable':
-                refuse('whether the write scan follows every write, in an effect part')
-            if name in ('names', 'keys') and (not _asked or _asked[-1][0].kind is not ReadKind.WRITTEN):
-                refuse(F'the {name} of the write scan outside a read path naming the name')
-        return scan_read(self, name)
+        if name == 'followable' and _effect_part() is not None:
+            refuse('whether the write scan follows every write, in an effect part')
+        return scan_kept(self, name)
 
     post_init = Node.__post_init__
 
@@ -455,6 +484,7 @@ def _enter() -> None:
         setattr(kind, '__getattribute__', judgments_reader(kind.__getattribute__))
     setattr(GlobalInstalls, '__getattribute__', installs_get)
     setattr(IntrinsicWrites, '__getattribute__', scan_get)
+    setattr(EffectState, '__getattribute__', kept_reader(EffectState, state_read))
 
     def leave() -> None:
         setattr(Node, '__post_init__', post_init)

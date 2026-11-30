@@ -11,6 +11,7 @@ from test.lib.scripts.keptcheck import checks
 
 from refinery.lib import scripts
 from refinery.lib.scripts import Node, Transformer
+from refinery.lib.scripts.js.analysis import reads as reads_module
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.changes import Published
@@ -339,6 +340,73 @@ class TestAUnitReadsOutsideItselfOnlyThroughAReadPath(TestBase):
             build_semantic_model(_parse(source))
 
 
+_A_NAME_HOLDING_A_FUNCTION = 'var t = function () { return 1; }; function f() { return t; } function far() { return t(); } f();'
+
+_A_NAME_AN_ESCAPING_FUNCTION_WRITES = '''
+    var t = 0;
+    function w() { t = 1; }
+    var saved = w;
+    function f() { return t; }
+    function g() { return t; }
+    w(); f(); g();
+'''
+
+
+class TestWhatTheEffectModelKeepsIsReadOnlyInsideAQuestionNamingIt(TestBase):
+
+    def test_a_read_of_its_summaries_outside_such_a_question_is_refused(self):
+        ast = _parse(_A_NAME_HOLDING_A_FUNCTION)
+        model = build_semantic_model(ast)
+        effects = build_effects(model)
+        with guarding(), reads_module.computing(model, _function(ast, 'f'), ReadNotes()):
+            with self.assertRaises(UnitReadRefused):
+                effects.state.summaries
+
+    def test_a_read_of_the_functions_that_may_write_a_binding_outside_such_a_question_is_refused(self):
+        ast = _parse(_A_NAME_AN_ESCAPING_FUNCTION_WRITES)
+        model = build_semantic_model(ast)
+        effects = build_effects(model)
+        with guarding(), reads_module.computing(model, _function(ast, 'f'), ReadNotes()):
+            with self.assertRaises(UnitReadRefused):
+                effects.state.writers
+
+    def test_a_question_naming_the_function_whose_summary_it_reads_notes_the_function(self):
+        ast = _parse(_A_NAME_HOLDING_A_FUNCTION)
+        model = build_semantic_model(ast)
+        effects = build_effects(model)
+        notes = ReadNotes()
+        far = _function(ast, 'far')
+        with guarding(), reads_module.computing(model, _function(ast, 'f'), notes):
+            effects.summary_of(far)
+        self.assertTrue(notes.noted(far, ReadKind.SUMMARY))
+
+    def test_a_question_naming_the_binding_whose_writing_functions_it_reads_notes_the_binding(self):
+        ast = _parse(_A_NAME_AN_ESCAPING_FUNCTION_WRITES)
+        model = build_semantic_model(ast)
+        effects = build_effects(model)
+        t = model.root_scope.bindings['t']
+        notes = ReadNotes()
+        with guarding(), reads_module.computing(model, _function(ast, 'f'), notes):
+            self.assertTrue(effects.some_function_can_mutate(t))
+        self.assertTrue(notes.noted(t, ReadKind.WRITERS))
+
+    def test_a_second_question_whether_the_writers_of_a_binding_escape_notes_all_that_the_first_one_read(self):
+        ast = _parse(_A_NAME_AN_ESCAPING_FUNCTION_WRITES)
+        model = build_semantic_model(ast)
+        effects = build_effects(model)
+        t = model.root_scope.bindings['t']
+        first = ReadNotes()
+        second = ReadNotes()
+        with guarding():
+            with reads_module.computing(model, _function(ast, 'f'), first):
+                self.assertTrue(effects.mutators_escape(t))
+            with reads_module.computing(model, _function(ast, 'g'), second):
+                self.assertTrue(effects.mutators_escape(t))
+        self.assertTrue(first.noted(t, ReadKind.WRITERS))
+        self.assertIn('w', {getattr(subject, 'name', None) for subject, _ in first.flattened().reads()})
+        self.assertEqual(second, first)
+
+
 _NESTED_FUNCTIONS = 'function outer() { function inner(a) { return a; } return inner(0); } console.log(outer());'
 
 
@@ -501,7 +569,19 @@ class _AskingWhetherReflectionCanReachAName(UnitTransformer):
         return None
 
 
+class _ReadingTheNamesTheWriteScanFinds(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        _models(self, node).intrinsic_writes.names
+        return self.generic_visit(node)
+
+
 class TestALookReadsOutsideItsUnitOnlyAsItsPassDeclares(TestBase):
+
+    def test_a_look_reading_the_names_the_write_scan_finds_outside_a_question_naming_the_name_is_refused(self):
+        with self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(_NESTED_FUNCTIONS, _ReadingTheNamesTheWriteScanFinds)
 
     @backlog
     def test_a_look_asking_whether_reflection_can_reach_a_binding_of_the_program_is_not_refused(self):

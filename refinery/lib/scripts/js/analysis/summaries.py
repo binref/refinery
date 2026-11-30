@@ -1258,28 +1258,37 @@ def effect_state(pristine: bool, installs: GlobalInstalls, composed: Summaries) 
     return EffectState(pristine, installs, composed.runs, composed.summaries, _writers(composed))
 
 
-def _publish(state: EffectState, composed: Summaries, change: SummaryChange) -> None:
+def _publish(state: EffectState, composed: Summaries, change: SummaryChange) -> frozenset[Binding]:
     """
     Carry the runs *change* dropped and the summaries it changed over to the writers of each
-    binding in *state*.
+    binding in *state*, and return the bindings whose writers changed.
     """
     root = next(iter(composed.runs))
+    before: dict[Binding, frozenset[Node]] = {}
     for run, old in change.dropped.items():
         if old is not None:
-            _unwrite(state, run, old)
+            _unwrite(state, run, old, before)
     for run, old in change.runs.items():
         if run is root:
             continue
         if old is not None:
-            _unwrite(state, run, old)
+            _unwrite(state, run, old, before)
         for binding in composed.summaries[run].written_bindings:
-            state.writers.setdefault(binding, {})[run] = None
+            writers = state.writers.setdefault(binding, {})
+            before.setdefault(binding, frozenset(writers))
+            writers[run] = None
+    return frozenset(binding for binding, was in before.items() if was != state.writers.get(binding, {}).keys())
 
 
-def _unwrite(state: EffectState, run: Node, summary: EffectSummary) -> None:
+def _unwrite(state: EffectState, run: Node, summary: EffectSummary, before: dict[Binding, frozenset[Node]]) -> None:
+    """
+    Take *run*, whose summary was *summary*, out of the writers of each binding it wrote in
+    *state*, holding in *before* the writers of each binding as they were before the first change.
+    """
     for binding in summary.written_bindings:
         writers = state.writers.get(binding)
         if writers is not None:
+            before.setdefault(binding, frozenset(writers))
             writers.pop(run, None)
             if not writers:
                 del state.writers[binding]
@@ -1358,8 +1367,8 @@ def update_kept_effects(kept: KeptEffects, changes: ChangeSet) -> KeptEffects:
     now = Standing.at(_READS, model.change, records.change, kept.scan.change)
     changed = kept.standing.until(now).including(EffectChange(facts=frozenset(facts)))
     change = update_summaries(judgments, kept.composed, changed)
-    _publish(state, kept.composed, change)
-    report = EffectChange(frozenset((*change.runs, *change.dropped)), frozenset(facts))
+    writers = _publish(state, kept.composed, change)
+    report = EffectChange(frozenset((*change.runs, *change.dropped)), frozenset(facts), writers)
     state.change.later = report
     state.change = report
     if kept.recorded:

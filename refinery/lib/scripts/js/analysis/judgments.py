@@ -621,7 +621,7 @@ class _EffectAnswers:
     dead_zone_safe: dict[int, bool] = field(default_factory=dict)
     immutable: dict[tuple[int, frozenset[str] | None, bool], bool] = field(default_factory=dict)
     uses_arguments: dict[int, bool] = field(default_factory=dict)
-    mutators_escape: dict[Binding, bool] = field(default_factory=dict)
+    mutators_escape: NotedAnswers[Binding, bool] = field(default_factory=NotedAnswers)
     escapes: NotedAnswers[Node, bool] = field(default_factory=NotedAnswers)
     function_uses: dict[tuple[Node, frozenset[Node]], FunctionUse] = field(default_factory=dict)
     name_uses: dict[tuple[Binding, int, frozenset[Node]], FunctionUse] = field(default_factory=dict)

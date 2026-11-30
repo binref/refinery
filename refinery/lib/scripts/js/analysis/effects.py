@@ -64,6 +64,7 @@ from refinery.lib.scripts.js.analysis.model import (
     Binding,
     SemanticModel,
 )
+from refinery.lib.scripts.js.analysis.reads import ReadKind, read_path
 from refinery.lib.scripts.js.analysis.summaries import (
     EffectState,
     EffectSummary,
@@ -470,12 +471,14 @@ class EffectModel(EffectJudgments):
         """
         return self._state
 
+    @read_path(ReadKind.SUMMARY, subject='func')
     def summary_of(self, func: Node) -> EffectSummary:
         """
         The effect summary of a function node (or the script). An unknown node is reported as impure.
         """
         return self._state.summaries.get(func, EffectSummary(calls_unknown=True))
 
+    @read_path(ReadKind.SUMMARY, subject='func')
     def summarizes(self, func: Node) -> bool:
         """
         Whether `EffectModel.summary_of` answers for *func* with the summary of a run of the
@@ -498,19 +501,19 @@ class EffectModel(EffectJudgments):
         """
         return binding in self.summary_of(func).written_bindings
 
+    @read_path(ReadKind.WRITERS, subject='binding')
     def mutators_escape(self, binding: Binding) -> bool:
         """
         Whether some function that may write *binding* — itself or through a transitive callee — escapes
         (`function_escapes`), so a write to *binding* may occur at a point no call site enumerates. When
         true, the places *binding* changes cannot be pinned down, and a caller reasoning about where its
-        value survives must treat it as volatile everywhere. Memoized per binding.
+        value survives must treat it as volatile everywhere. Kept per binding with the notes of what
+        finding it read.
         """
-        cached = self._answers.mutators_escape.get(binding)
-        if cached is None:
-            cached = any(self.function_escapes(func) for func in self._state.writers.get(binding, ()))
-            self._answers.mutators_escape[binding] = cached
-        return cached
+        writers = self._state.writers.get(binding, ())
+        return self._answers.mutators_escape.answer(binding, lambda _: any(map(self.function_escapes, writers)))
 
+    @read_path(ReadKind.WRITERS, subject='binding')
     def some_function_can_mutate(self, binding: Binding) -> bool:
         """
         Whether any function this file writes may write *binding*, itself or through a transitive

@@ -331,24 +331,28 @@ class EffectChange(ReportChain['EffectChange']):
     """
     What one update of a kept effect model
     (`refinery.lib.scripts.js.analysis.summaries.update_kept_effects`) changed: the runs whose
-    summary changed or that it dropped (`runs`), and the facts of the effect model that changed
-    (`facts`). The reports of the updates of an effect model form a chain (`ReportChain`).
+    summary changed or that it dropped (`runs`), the facts of the effect model that changed
+    (`facts`), and the bindings whose set of runs that may write them changed (`writers`). The
+    reports of the updates of an effect model form a chain (`ReportChain`).
     """
     runs: frozenset[Node] = frozenset()
     facts: frozenset[EffectFact] = frozenset()
+    writers: frozenset[Binding] = frozenset()
     later: EffectChange | None = None
 
     @classmethod
     def folded(cls, reports: Iterable[EffectChange]) -> EffectChange:
         """
-        The runs and the facts any of *reports* names as changed.
+        The runs, the facts and the bindings any of *reports* names as changed.
         """
         runs: set[Node] = set()
         facts: set[EffectFact] = set()
+        writers: set[Binding] = set()
         for report in reports:
             runs.update(report.runs)
             facts.update(report.facts)
-        return EffectChange(frozenset(runs), frozenset(facts))
+            writers.update(report.writers)
+        return EffectChange(frozenset(runs), frozenset(facts), frozenset(writers))
 
 
 @dataclass(eq=False)

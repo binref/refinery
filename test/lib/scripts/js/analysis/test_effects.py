@@ -3557,6 +3557,14 @@ class TestWhatAnUpdateOfTheKeptEffectModelReports(KeptAnalysisTest):
         self.assertIn(function_named(ast, 'h'), since.runs)
         self.assertEqual(since.facts, {EffectFact.INTRINSICS_PRISTINE})
 
+    def test_a_reader_reads_the_bindings_an_edit_gave_another_function_that_may_write_them_and_no_other(self):
+        ast = JsParser('var t = 0, u = 0; function f() { t = 1; } function g() { u = 1; } f(); g(); console.log(t, u);').parse()
+        cache = ModelCache(ast)
+        standing = cache.effects.state.change
+        self._prepend(ast, 'f', 'u = 2;')
+        cache.effects
+        self.assertEqual(standing.since().writers, {cache.model.root_scope.bindings['u']})
+
     def test_a_reader_reads_each_fact_of_the_effect_model_an_edit_changed(self):
         cases: dict[str, tuple[str, set[EffectFact]]] = {
             'a built-in overwritten'                : (

@@ -162,6 +162,12 @@ class ReadKind(enum.Enum):
     What the effect model sums up of a run of a function, or whether it sums one up at all
     (`refinery.lib.scripts.js.analysis.effects.EffectModel.summary_of`), read of the function.
     """
+    WRITERS = 'writers'
+    """
+    The functions whose call may write a binding, themselves or through a callee
+    (`refinery.lib.scripts.js.analysis.effects.EffectModel.some_function_can_mutate`), read of
+    the binding.
+    """
 
 
 _Item = TypeVar('_Item', bound=Hashable)
@@ -560,13 +566,15 @@ NOTED: dict[ReadKind, Noted] = {
     ReadKind.WRITTEN      : Noted('names', (Reported(ScanChange, lambda report: report.names),)),
     ReadKind.RUN          : Noted(None),
     ReadKind.SUMMARY      : Noted('functions', (Reported(EffectChange, lambda report: report.runs),)),
+    ReadKind.WRITERS      : Noted('bindings', (Reported(EffectChange, lambda report: report.writers), _DROPPED)),
 }
 """
 How the notes keep the reads of each kind, and which reports of the states kept across edits name
 a change of them (`Noted`). The reads of a binding the semantic model drops are reached, of every
 kind. The parts of what the model publishes of a binding that a read of each kind reads
 (`PARTS_READ`) are the model's half of this table. A read of a kind kept in no field is noted as
-the facts it names, whose reports `FACTS_REPORTED` gives.
+the facts it names, whose reports `FACTS_REPORTED` gives. A walk of a body covers no read of
+the functions that may write a binding: a function that calls one of them may stand anywhere.
 """
 
 FACTS_REPORTED: dict[type[ProgramFact | EffectFact | RunFact], Reported] = {
