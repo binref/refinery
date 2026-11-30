@@ -93,7 +93,15 @@ from refinery.lib.scripts.js.analysis.model import (
     StoredAnswers,
 )
 from refinery.lib.scripts.js.analysis.pieces import _PART_OF_FIELD, Piece, Region
-from refinery.lib.scripts.js.analysis.reads import PARTS_READ, ReadKind, ReadNotes, ReadPath, read_paths
+from refinery.lib.scripts.js.analysis.reads import (
+    NOTED,
+    PARTS_READ,
+    ReadKind,
+    ReadNotes,
+    ReadPath,
+    covers,
+    read_paths,
+)
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.deobfuscation.unitpass import Look
 from refinery.lib.scripts.unitpass import Reach
@@ -501,14 +509,8 @@ def _below(unit: Node, bodies: typing.AbstractSet[Node]) -> bool:
     return False
 
 
-def _noted(part: _Part, frame: ReadNotes, notes: ReadNotes, subject: object, kind: ReadKind) -> bool:
-    if kind is ReadKind.CALLEE:
-        return subject in notes.bodies
-    if kind is ReadKind.STANDING:
-        return subject in notes.standing
-    if kind is ReadKind.WRITTEN:
-        return subject in notes.names
-    if kind in notes.bindings.get(typing.cast(Binding, subject), ()):
+def _noted(part: _Part, frame: ReadNotes, notes: ReadNotes, subject: typing.Hashable, kind: ReadKind) -> bool:
+    if notes.noted(subject, kind):
         return True
     return (
         frame is part.notes
@@ -530,31 +532,28 @@ def _hidden(fill: _Fill, after: ReadNotes) -> list[str]:
     if path is not None and path.kind is ReadKind.VERSION:
         return []
     facts: frozenset[ProgramFact | EffectFact | RunFact] = frozenset() if path is None else path.facts
-    bodies: set[Node] = set()
-    standing: object = None
-    if path is not None and path.kind is ReadKind.CALLEE and subject is not None:
-        bodies.add(typing.cast(Node, subject))
-    if path is not None and path.kind is ReadKind.STANDING:
-        standing = subject
+    walked: set[Node] = set()
+    if path is not None and subject is not None and NOTED[path.kind].body:
+        walked.add(typing.cast(Node, subject))
     found: list[str] = []
-    for binding, kinds in after.bindings.items():
-        if _below(binding.scope.node, bodies):
+    for read, kind in after.reads():
+        if before.noted(read, kind) or covers(walked, read, kind):
             continue
-        for kind in kinds - before.bindings.get(binding, frozenset()):
-            if path is None or subject is not binding or kind is not path.kind:
-                found.append(F'the {kind.value} of {binding.name!r}')
-    for what, now, then in (
-        ('the body of', after.bodies, before.bodies),
-        ('the code of', after.units, before.units),
-        ('the code around', after.standing, before.standing),
-    ):
-        for node in now - then:
-            if node is not standing and not _below(node, bodies):
-                found.append(F'{what} a {type(node).__name__}')
-    asked = subject if path is not None and path.kind is ReadKind.WRITTEN else None
-    found.extend(F'what the write scan finds of {name!r}' for name in after.names - before.names if name != asked)
+        if path is None or read != subject or kind is not path.kind:
+            found.append(F'the {kind.value} of {_described(read)}')
+    for unit in after.units - before.units:
+        if not _below(unit, walked):
+            found.append(F'the code of {_described(unit)}')
     found.extend(F'the fact {fact.value}' for fact in after.facts - before.facts - facts)
     return [F'{read}, which the kept answer {fill.answer} hides from a later question' for read in found]
+
+
+def _described(subject: object) -> str:
+    if isinstance(subject, Binding):
+        return repr(subject.name)
+    if isinstance(subject, Node):
+        return F'a {type(subject).__name__}'
+    return repr(subject)
 
 
 def _unit_around(model: SemanticModel, node: Node, names: set[str]) -> Node | None:

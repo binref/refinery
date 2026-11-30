@@ -13,23 +13,20 @@ from __future__ import annotations
 import enum
 
 from dataclasses import dataclass, field
-from typing import AbstractSet, Iterable
+from typing import AbstractSet, Hashable, Iterable
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.changes import (
     Changed,
-    EffectChange,
     EffectFact,
     ModelChange,
     ProgramFact,
     RecordChange,
-    RecordGroup,
     RunFact,
-    ScanChange,
     Unknown,
 )
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
-from refinery.lib.scripts.js.analysis.reads import PARTS_READ, ReadKind, ReadNotes
+from refinery.lib.scripts.js.analysis.reads import FACTS_REPORTED, NOTED, ReadKind, ReadNotes
 
 __all__ = [
     'Holder',
@@ -106,20 +103,18 @@ def holders(held: _Held | None) -> Iterable[_Key]:
     return held if isinstance(held, set) else (held,)
 
 
-_GROUPS_OF_KIND = {
-    ReadKind.RESOLUTION   : RecordGroup.RESOLUTION,
-    ReadKind.NAMES        : RecordGroup.NAMES,
-    ReadKind.UNATTRIBUTED : RecordGroup.UNATTRIBUTED,
-    ReadKind.VALUES       : RecordGroup.VALUES,
-    ReadKind.OWNED        : RecordGroup.OWNED,
-}
-
-REFERENCED_KINDS = frozenset(_GROUPS_OF_KIND)
+REFERENCED_KINDS = frozenset(
+    kind for kind, noted in NOTED.items() if any(reported.state is RecordChange for reported in noted.reported)
+)
 """
 The kinds of read of the bindings the code of a unit references that `reached` can find the units
-by (its *referenced*): each is a group of the records of a binding
-(`refinery.lib.scripts.js.analysis.changes.RecordGroup`), which the report of an update names where
-it changed. No other kind is.
+by (its *referenced*): those whose change the report of an update of the records of the bindings
+names (`refinery.lib.scripts.js.analysis.reads.NOTED`). No other kind is.
+"""
+
+_BODIES = tuple(kind for kind, noted in NOTED.items() if noted.body)
+"""
+The kinds of read that read the code of a function and of every unit at or below it.
 """
 
 
@@ -127,11 +122,10 @@ it changed. No other kind is.
 class NoteIndex:
     """
     The notes of every result (`refinery.lib.scripts.js.analysis.reads.ReadNotes`) taken by what
-    they name, so that an update finds the results a change reaches: per binding and kind of read,
-    as one key, the holders whose notes name that read of it, so that a change of one part of a
-    binding costs the holders that read that part; per function the holders that walked its body;
-    per unit the holders that looked at its code; per global name the holders that asked the write
-    scan about it; per fact the holders that read it; and the holders that read the whole program.
+    they name, so that an update finds the results a change reaches: per kind of read and subject,
+    the holders whose notes name that read of it (*subjects*), so that a change of one part of a
+    binding costs the holders that read that part; per unit the holders that looked at its code;
+    per fact the holders that read it; and the holders that read the whole program.
     A holder is a result (`Owner`), whose notes the result holds and which the part of a unit is
     held as by its node, or the notes of an answer kept for many that results took
     (`refinery.lib.scripts.js.analysis.reads.ReadNotes.taken`), indexed once with the holders that
@@ -142,10 +136,10 @@ class NoteIndex:
     taken: dict[int, ReadNotes] = field(default_factory=dict)
     takers: dict[int, set[_Key]] = field(default_factory=dict)
     results: dict[int, int] = field(default_factory=dict)
-    bindings: dict[tuple[Binding, ReadKind], _Held] = field(default_factory=dict)
-    bodies: dict[Node, _Held] = field(default_factory=dict)
+    subjects: dict[ReadKind, dict[Hashable, _Held]] = field(default_factory=lambda: {
+        kind: {} for kind, noted in NOTED.items() if noted.kept is not None
+    })
     units: dict[Node, _Held] = field(default_factory=dict)
-    names: dict[str, _Held] = field(default_factory=dict)
     facts: dict[ProgramFact | EffectFact | RunFact, _Held] = field(default_factory=dict)
     whole: set[_Key] = field(default_factory=set)
 
@@ -156,15 +150,11 @@ class NoteIndex:
         if notes is None:
             return
         key = _stored(holder)
-        for binding, kinds in notes.bindings.items():
-            for kind in kinds:
-                _put(self.bindings, (binding, kind), key)
-        for body in notes.bodies:
-            _put(self.bodies, body, key)
+        subjects = self.subjects
+        for subject, kind in notes.reads():
+            _put(subjects[kind], subject, key)
         for looked in notes.units:
             _put(self.units, looked, key)
-        for name in notes.names:
-            _put(self.names, name, key)
         for fact in notes.facts:
             _put(self.facts, fact, key)
         if notes.whole:
@@ -225,15 +215,11 @@ class NoteIndex:
         Forget every read the notes *notes* that *key* holds note, and return the answers they took,
         which *key* no longer takes.
         """
-        for binding, kinds in notes.bindings.items():
-            for kind in kinds:
-                _pull(self.bindings, (binding, kind), key)
-        for body in notes.bodies:
-            _pull(self.bodies, body, key)
+        subjects = self.subjects
+        for subject, kind in notes.reads():
+            _pull(subjects[kind], subject, key)
         for looked in notes.units:
             _pull(self.units, looked, key)
-        for name in notes.names:
-            _pull(self.names, name, key)
         for fact in notes.facts:
             _pull(self.facts, fact, key)
         self.whole.discard(key)
@@ -247,6 +233,12 @@ class NoteIndex:
                 self.results[noted] -= result
                 released.append(noted)
         return released
+
+    def held(self, subject: Hashable, kind: ReadKind) -> _Held | None:
+        """
+        The holders whose notes name a read of the kind *kind* of *subject*.
+        """
+        return self.subjects[kind].get(subject)
 
     def owners_of(self, holders: Iterable[_Key]) -> set[Owner]:
         """
@@ -282,59 +274,58 @@ def reached(
     reads of every binding the code of a unit references without noting it, since the model
     finds those units (`refinery.lib.scripts.js.analysis.model.SemanticModel.units_referencing`);
     and every result whose notes name
-    - a kind of read of a binding that changed in that kind, or a binding the model dropped;
+    - a read of a subject that a report names as changed, by the table of the kinds of read
+      (`refinery.lib.scripts.js.analysis.reads.NOTED`);
     - a function at or above a unit built again, made, looked up again or dropped, whose body the
       result walked, or such a unit, whose code it looked at;
-    - a fact of the program or of the effect model that changed;
-    - a global name the write scan finds written otherwise, asked of the scan;
+    - a fact that a report names as changed
+      (`refinery.lib.scripts.js.analysis.reads.FACTS_REPORTED`);
     - the whole program.
 
-    Where it is not known what changed in the write scan or in the effect model, every result
-    whose notes name something of that state is reached. The functions above the units are found
-    by one climb up the tree from each unit, which ends where an earlier climb passed, so that
-    many units deep in one expression cost one climb.
+    Where it is not known what changed in a state, every result whose notes name something a
+    report of that state names is reached. The functions above the units are found by one climb
+    up the tree from each unit, which ends where an earlier climb passed, so that many units deep
+    in one expression cost one climb.
     """
     report = changed.known(ModelChange)
     layer = changed.known(RecordChange)
     rebuilt = {*report.rebuilt_units, *report.new_units, *report.relooked_units}
     due: set[_Key] = set(rebuilt)
-    noted = index.bindings
-    unnoted = RecordGroup(0)
+    referencing: set[Binding] = set()
     for kind in referenced:
-        unnoted |= _GROUPS_OF_KIND[kind]
-    for binding, groups in layer.groups.items():
-        if groups & unnoted:
-            due.update(model.units_referencing(binding))
-        for kind, group in _GROUPS_OF_KIND.items():
-            if groups & group:
-                due.update(holders(noted.get((binding, kind))))
-    for binding, parts in report.published_bindings.items():
-        for kind, read in PARTS_READ.items():
-            if parts & read:
-                due.update(holders(noted.get((binding, kind))))
-    for binding in (*report.moved_units, *report.rejudged_bindings):
-        due.update(holders(noted.get((binding, ReadKind.REFERENCES))))
-        due.update(holders(noted.get((binding, ReadKind.OWNED))))
-    for binding in report.dropped_bindings:
-        for kind in ReadKind:
-            due.update(holders(noted.get((binding, kind))))
+        for reported in NOTED[kind].reported:
+            if reported.state is RecordChange:
+                referencing.update(reported.subjects(layer))
+    for binding in referencing:
+        due.update(model.units_referencing(binding))
+    for kind, noted in NOTED.items():
+        if not (entries := index.subjects.get(kind)):
+            continue
+        for reported in noted.reported:
+            of_state = changed.of(reported.state)
+            if isinstance(of_state, Unknown):
+                for held in entries.values():
+                    due.update(holders(held))
+                continue
+            for subject in reported.subjects(of_state):
+                due.update(holders(entries.get(subject)))
+    bodies = [index.subjects[kind] for kind in _BODIES]
     climbed: set[int] = set()
     for unit in (*rebuilt, *report.dropped_units):
         due.update(holders(index.units.get(unit)))
         cursor: Node | None = unit
         while cursor is not None and id(cursor) not in climbed:
             climbed.add(id(cursor))
-            due.update(holders(index.bodies.get(cursor)))
+            for walked in bodies:
+                due.update(holders(walked.get(cursor)))
             cursor = cursor.parent
-    effects = changed.of(EffectChange)
-    if isinstance(effects, Unknown):
-        facts = (*report.facts, *(fact for fact in index.facts if isinstance(fact, EffectFact)))
-    else:
-        facts = (*report.facts, *effects.facts)
-    for fact in facts:
-        due.update(holders(index.facts.get(fact)))
-    scan = changed.of(ScanChange)
-    for name in index.names if isinstance(scan, Unknown) else scan.names:
-        due.update(holders(index.names.get(name)))
+    for kind_of_fact, reported in FACTS_REPORTED.items():
+        of_state = changed.of(reported.state)
+        if isinstance(of_state, Unknown):
+            facts = [fact for fact in index.facts if isinstance(fact, kind_of_fact)]
+        else:
+            facts = reported.subjects(of_state)
+        for fact in facts:
+            due.update(holders(index.facts.get(fact)))
     due.update(index.whole)
     return index.owners_of(due)

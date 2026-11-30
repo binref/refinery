@@ -12,7 +12,9 @@ the program it reads notes them at every call, whether or not the answer behind 
 earlier question; an answer a model keeps whose reads the question does not tell keeps its notes
 beside it and hands them on wherever it is taken (`NotedAnswers`). A run of a pass notes only what
 it asks and tells the state of the deobfuscation run (`noting_the_run`). Outside such a computation
-and inside such a run, a read path of another kind costs a check.
+and inside such a run, a read path of another kind costs a check. One table says where the notes
+keep the reads of each kind and which reports of the states kept across edits name a change of
+them (`NOTED`, `FACTS_REPORTED`); whatever goes over the notes goes over that table.
 
 The test suite refuses, while a unit is computed, every read of the lists of a binding and of a
 node outside the unit that does not happen inside a read path, and every read inside one that the
@@ -31,29 +33,47 @@ from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     AbstractSet,
+    Any,
     Callable,
     Generator,
     Generic,
     Hashable,
     Iterable,
+    Iterator,
     Mapping,
     NamedTuple,
     TypeVar,
 )
 
-from refinery.lib.scripts.js.analysis.changes import EffectFact, ProgramFact, Published, RunFact
+from refinery.lib.scripts.js.analysis.changes import (
+    EffectChange,
+    EffectFact,
+    ModelChange,
+    ProgramFact,
+    Published,
+    RecordChange,
+    RecordGroup,
+    ReportChain,
+    RunFact,
+    ScanChange,
+)
 
 if TYPE_CHECKING:
     from refinery.lib.scripts import Node
     from refinery.lib.scripts.js.analysis.model import Binding
 
 __all__ = [
+    'FACTS_REPORTED',
+    'NOTED',
+    'Noted',
     'NotedAnswers',
     'PARTS_READ',
     'ReadKind',
     'ReadNotes',
     'ReadPath',
+    'Reported',
     'computing',
+    'covers',
     'noting',
     'noting_the_run',
     'read_path',
@@ -137,11 +157,18 @@ class ReadKind(enum.Enum):
     (`refinery.lib.scripts.js.analysis.changes.RunFact`): what a pass asks about the run, and what
     it tells the run.
     """
+    SUMMARY = 'summary'
+    """
+    What the effect model sums up of a run of a function, or whether it sums one up at all
+    (`refinery.lib.scripts.js.analysis.effects.EffectModel.summary_of`), read of the function.
+    """
 
 
 _Item = TypeVar('_Item', bound=Hashable)
 
 _NO_BINDINGS: Mapping[Binding, frozenset[ReadKind]] = MappingProxyType({})
+_NO_FUNCTIONS: Mapping[Node, frozenset[ReadKind]] = MappingProxyType({})
+_NO_KINDS: frozenset[ReadKind] = frozenset()
 _NO_NODES: frozenset[Node] = frozenset()
 _NO_NAMES: frozenset[str] = frozenset()
 _NO_FACTS: frozenset[ProgramFact | EffectFact | RunFact] = frozenset()
@@ -178,9 +205,12 @@ def _joined(held: AbstractSet[_Item], more: AbstractSet[_Item]) -> AbstractSet[_
 class ReadNotes:
     """
     What the computation of one unit, or of one answer kept for many, read outside the unit and
-    outside the index a model keeps of the bindings each unit references:
+    outside the index a model keeps of the bindings each unit references, each kind of read kept
+    where the table of the kinds says (`NOTED`):
 
     - *bindings*: the kinds of fact read of each binding (`ReadKind`);
+    - *functions*: the kinds of fact read of each function, such as its summary
+      (`ReadKind.SUMMARY`);
     - *bodies*: the functions whose body was walked, with every unit at or below them;
     - *units*: the units whose code was looked at;
     - *standing*: the nodes the code around which was asked about (`ReadKind.STANDING`), which
@@ -195,11 +225,12 @@ class ReadNotes:
       reads are read here too (`flattened`).
 
     Notes are written through their methods only. Notes that read nothing of a part share one
-    empty collection for it, and the kinds read of a binding are a set shared by every note of the
+    empty collection for it, and the kinds read of a subject are a set shared by every note of the
     same kinds, so that notes kept for every unit of a large program take little memory. Two notes
     are equal where they note the same reads, the notes they took counted as their own.
     """
     bindings: Mapping[Binding, frozenset[ReadKind]] = field(default_factory=lambda: _NO_BINDINGS)
+    functions: Mapping[Node, frozenset[ReadKind]] = field(default_factory=lambda: _NO_FUNCTIONS)
     bodies: AbstractSet[Node] = _NO_NODES
     units: AbstractSet[Node] = _NO_NODES
     standing: AbstractSet[Node] = _NO_NODES
@@ -208,24 +239,55 @@ class ReadNotes:
     whole: bool = False
     taken: Mapping[int, ReadNotes] = field(default_factory=lambda: _NO_TAKEN)
 
-    def read(self, subject: Binding | Node | str, kind: ReadKind) -> None:
+    def read(self, subject: Hashable, kind: ReadKind) -> None:
         """
-        Note a read of the fact of kind *kind* about *subject*: the body of a function for
-        `ReadKind.CALLEE`, the code around a node for `ReadKind.STANDING`, what the write scan finds
-        of a global name for `ReadKind.WRITTEN`, and a fact of a binding otherwise.
+        Note a read of the fact of kind *kind* about *subject* where the table of the kinds keeps
+        it (`NOTED`): a fact of a binding or of a function, the body of a function for
+        `ReadKind.CALLEE`, the code around a node for `ReadKind.STANDING`, and what the write scan
+        finds of a global name for `ReadKind.WRITTEN`. A kind that is noted as the facts it names,
+        and of no subject, is refused.
         """
-        if kind is ReadKind.CALLEE:
-            self.bodies = _added(self.bodies, typing.cast('Node', subject))
-        elif kind is ReadKind.STANDING:
-            self.standing = _added(self.standing, typing.cast('Node', subject))
-        elif kind is ReadKind.WRITTEN:
-            self.names = _added(self.names, typing.cast(str, subject))
-        else:
-            binding = typing.cast('Binding', subject)
-            bindings = self._bindings()
-            kinds = bindings.get(binding, frozenset())
+        place = NOTED[kind].kept
+        if place is None:
+            raise TypeError(F'a read of the {kind.value} is noted as the facts it names, not of a subject')
+        if place in _MAPS:
+            noted = self._map(place)
+            kinds = noted.get(subject, _NO_KINDS)
             if kind not in kinds:
-                bindings[binding] = _kinds(kinds | {kind})
+                noted[subject] = _kinds(kinds | {kind})
+        else:
+            setattr(self, place, _added(getattr(self, place), subject))
+
+    def reads(self) -> Iterator[tuple[Hashable, ReadKind]]:
+        """
+        Every read of a subject these notes note themselves, as the subject and the kind of the
+        read; the units looked at, the facts and the notes taken are not among them.
+        """
+        for place, kind in _KEPT_ALONE.items():
+            for subject in getattr(self, place):
+                yield subject, kind
+        for place in _MAPS:
+            for subject, kinds in getattr(self, place).items():
+                for kind in kinds:
+                    yield subject, kind
+
+    def noted(self, subject: Hashable, kind: ReadKind) -> bool:
+        """
+        Whether these notes note themselves a read of the fact of kind *kind* about *subject*.
+        """
+        place = NOTED[kind].kept
+        if place is None:
+            raise TypeError(F'a read of the {kind.value} is noted as the facts it names, not of a subject')
+        if place in _MAPS:
+            return kind in getattr(self, place).get(subject, _NO_KINDS)
+        return subject in getattr(self, place)
+
+    @property
+    def only_facts(self) -> bool:
+        """
+        Whether these notes note facts and nothing else.
+        """
+        return bool(self.facts) and not (self.whole or self.taken or any(getattr(self, place) for place in _PLACES))
 
     def looked_at(self, unit: Node) -> None:
         """
@@ -261,7 +323,7 @@ class ReadNotes:
         """
         if not self.bindings:
             return
-        noted = self._bindings()
+        noted = self._map('bindings')
         for binding in bindings:
             if (held := noted.get(binding)) is None:
                 continue
@@ -282,21 +344,19 @@ class ReadNotes:
                 self.looked_at(unit)
         self.standing = _NO_NODES
 
-    def _bindings(self) -> dict[Binding, frozenset[ReadKind]]:
-        bindings = self.bindings
-        if not isinstance(bindings, dict):
-            bindings = self.bindings = {}
-        return bindings
+    def _map(self, place: str) -> dict:
+        noted = getattr(self, place)
+        if not isinstance(noted, dict):
+            noted = {}
+            setattr(self, place, noted)
+        return noted
 
     def flattened(self) -> ReadNotes:
         """
         Every read these notes and the notes they took note, as notes that took none.
         """
-        bindings: dict[Binding, frozenset[ReadKind]] = {}
-        bodies: set[Node] = set()
-        units: set[Node] = set()
-        standing: set[Node] = set()
-        names: set[str] = set()
+        maps: dict[str, dict] = {place: {} for place in _MAPS}
+        sets: dict[str, set] = {place: set() for place in _SETS}
         facts: set[ProgramFact | EffectFact | RunFact] = set()
         whole = False
         seen: set[int] = set()
@@ -306,34 +366,93 @@ class ReadNotes:
             if id(notes) in seen:
                 continue
             seen.add(id(notes))
-            for binding, kinds in notes.bindings.items():
-                bindings[binding] = bindings.get(binding, frozenset()) | kinds
-            bodies.update(notes.bodies)
-            units.update(notes.units)
-            standing.update(notes.standing)
-            names.update(notes.names)
+            for place, joined in maps.items():
+                for subject, kinds in getattr(notes, place).items():
+                    joined[subject] = joined.get(subject, _NO_KINDS) | kinds
+            for place, joined in sets.items():
+                joined.update(getattr(notes, place))
             facts.update(notes.facts)
             whole = whole or notes.whole
             pending.extend(notes.taken.values())
-        return ReadNotes(bindings, bodies, units, standing, names, facts, whole)
+        flat = ReadNotes(facts=facts, whole=whole)
+        for place, joined in (*maps.items(), *sets.items()):
+            setattr(flat, place, joined)
+        return flat
+
+    def uncovered(self) -> ReadNotes:
+        """
+        Every read these notes and the notes they took note (`flattened`), but those that a walk of
+        a body they note covers (`covers`), and the looks at the code of a unit at or below such a
+        body.
+        """
+        flat = self.flattened()
+        walked: set[Node] = {typing.cast('Node', subject) for subject, kind in flat.reads() if NOTED[kind].body}
+        if not walked:
+            return flat
+        left = ReadNotes(facts=flat.facts, whole=flat.whole)
+        for subject, kind in flat.reads():
+            if not covers(walked, subject, kind):
+                left.read(subject, kind)
+        for unit in flat.units:
+            if not _at_or_below(unit, walked):
+                left.looked_at(unit)
+        return left
 
     def _own(self) -> tuple:
-        return self.bindings, self.bodies, self.units, self.standing, self.names, self.facts, self.whole
+        return (*(getattr(self, place) for place in _PLACES), self.facts, self.whole)
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, ReadNotes) and self.flattened()._own() == other.flattened()._own()
 
     def __bool__(self) -> bool:
-        return bool(
-            self.bindings
-            or self.bodies
-            or self.units
-            or self.standing
-            or self.names
-            or self.facts
-            or self.whole
-            or self.taken
-        )
+        return bool(self.facts or self.whole or self.taken or any(getattr(self, place) for place in _PLACES))
+
+
+_MAPS = (
+    'bindings',
+    'functions',
+)
+"""
+The fields of `ReadNotes` that keep, for each subject, the kinds of fact read of it.
+"""
+
+_SETS = (
+    'bodies',
+    'units',
+    'standing',
+    'names',
+)
+"""
+The fields of `ReadNotes` that keep a set of nodes or names: the subjects of the reads of one kind
+each, and the units looked at.
+"""
+
+_PLACES = _MAPS + _SETS
+
+
+def _at_or_below(node: Node | None, bodies: AbstractSet[Node]) -> bool:
+    while node is not None:
+        if node in bodies:
+            return True
+        node = node.parent
+    return False
+
+
+def covers(walked: AbstractSet[Node], subject: Hashable, kind: ReadKind) -> bool:
+    """
+    Whether a walk of the body of each function of *walked* covers a read of the kind *kind* of
+    *subject*: one whose subject stands at or below one of them (`Noted.stands`), or strictly below
+    one where the read walks a body itself. A unit built again, made, looked up again or dropped at
+    or below a function reaches every walk of its body
+    (`refinery.lib.scripts.js.analysis.reach.reached`), and with it every read so covered.
+    """
+    noted = NOTED[kind]
+    if noted.stands is None:
+        return False
+    node = noted.stands(subject)
+    if noted.body:
+        node = node.parent
+    return _at_or_below(node, walked)
 
 
 def settle_every_standing(notes: ReadNotes | None, unit_of: Callable[[Node], Node | None]) -> None:
@@ -365,6 +484,122 @@ PARTS_READ: dict[ReadKind, Published] = {
 The parts of what a semantic model publishes of a binding
 (`refinery.lib.scripts.js.analysis.changes.Published`) that a read of each kind reads.
 """
+
+
+class Reported(NamedTuple):
+    """
+    Where the reports of one state kept across edits name a change of what reads of one kind read
+    (`Noted`): the type of the reports of the state
+    (`refinery.lib.scripts.js.analysis.changes.ReportChain`, *state*), and what gives, for one
+    report of it, the subjects whose reads of the kind it changed (*subjects*).
+    """
+    state: type[ReportChain]
+    subjects: Callable[[Any], Iterable[Any]]
+
+
+class Noted(NamedTuple):
+    """
+    How the notes keep the reads of one kind, and what reaches them (`NOTED`):
+
+    - *kept*: the field of `ReadNotes` that keeps them, a map of the kinds read of each subject or
+      a set of the subjects; `None` for a kind that is noted as the facts it names, of no subject;
+    - *reported*: where the reports of the states kept across edits name a change of them;
+    - *body*: whether a read of the kind reads the code of a function and of every unit at or below
+      it, which a unit built again, made, looked up again or dropped at or below the function
+      reaches instead, as the semantic model reports it;
+    - *stands*: where the subject of a read stands in the tree, at or below which a read that walks
+      a body covers it (`covers`); `None` where no such read covers it.
+    """
+    kept: str | None
+    reported: tuple[Reported, ...] = ()
+    body: bool = False
+    stands: Callable[[Any], Node] | None = None
+
+
+def _published(kind: ReadKind) -> Reported:
+    parts = PARTS_READ[kind]
+    return Reported(ModelChange, lambda report: [
+        binding for binding, published in report.published_bindings.items() if published & parts
+    ])
+
+
+def _grouped(group: RecordGroup) -> Reported:
+    return Reported(RecordChange, lambda report: [
+        binding for binding, groups in report.groups.items() if groups & group
+    ])
+
+
+_MOVED = Reported(ModelChange, lambda report: (*report.moved_units, *report.rejudged_bindings))
+_DROPPED = Reported(ModelChange, lambda report: report.dropped_bindings)
+
+
+def _scope_of(binding: Binding) -> Node:
+    return binding.scope.node
+
+
+def _itself(node: Node) -> Node:
+    return node
+
+
+def _binding(*reported: Reported) -> Noted:
+    return Noted('bindings', (*reported, _DROPPED), stands=_scope_of)
+
+
+NOTED: dict[ReadKind, Noted] = {
+    ReadKind.RESOLUTION   : _binding(_published(ReadKind.RESOLUTION), _grouped(RecordGroup.RESOLUTION)),
+    ReadKind.VALUES       : _binding(_published(ReadKind.VALUES), _grouped(RecordGroup.VALUES)),
+    ReadKind.NAMES        : _binding(_grouped(RecordGroup.NAMES)),
+    ReadKind.UNATTRIBUTED : _binding(_grouped(RecordGroup.UNATTRIBUTED)),
+    ReadKind.REFERENCES   : _binding(_published(ReadKind.REFERENCES), _MOVED),
+    ReadKind.OWNED        : _binding(_published(ReadKind.OWNED), _MOVED, _grouped(RecordGroup.OWNED)),
+    ReadKind.CALLEE       : Noted('bodies', body=True, stands=_itself),
+    ReadKind.CALLS        : Noted(None),
+    ReadKind.PROGRAM      : Noted(None),
+    ReadKind.VERSION      : _binding(),
+    ReadKind.STANDING     : Noted('standing', stands=_itself),
+    ReadKind.WRITTEN      : Noted('names', (Reported(ScanChange, lambda report: report.names),)),
+    ReadKind.RUN          : Noted(None),
+    ReadKind.SUMMARY      : Noted('functions', (Reported(EffectChange, lambda report: report.runs),)),
+}
+"""
+How the notes keep the reads of each kind, and which reports of the states kept across edits name
+a change of them (`Noted`). The reads of a binding the semantic model drops are reached, of every
+kind. The parts of what the model publishes of a binding that a read of each kind reads
+(`PARTS_READ`) are the model's half of this table. A read of a kind kept in no field is noted as
+the facts it names, whose reports `FACTS_REPORTED` gives.
+"""
+
+FACTS_REPORTED: dict[type[ProgramFact | EffectFact | RunFact], Reported] = {
+    ProgramFact : Reported(ModelChange, lambda report: report.facts),
+    EffectFact  : Reported(EffectChange, lambda report: report.facts),
+}
+"""
+Which reports name a change of a fact of each kind: those of the semantic model and those of the
+effect model. No report names a fact of the state of the run
+(`refinery.lib.scripts.js.analysis.changes.RunFact`), which the records of a pass read themselves.
+"""
+
+
+def _kept_alone() -> dict[str, ReadKind]:
+    """
+    For each set of `ReadNotes` that keeps the subjects of the reads of a kind, that kind (`NOTED`).
+    A table that misses a kind, keeps one in a field the notes do not have, or keeps two kinds in
+    one set is refused.
+    """
+    if missing := [kind.value for kind in ReadKind if kind not in NOTED]:
+        raise TypeError(F'the table of the kinds of read misses {", ".join(missing)}')
+    alone: dict[str, ReadKind] = {}
+    for kind, noted in NOTED.items():
+        if noted.kept is None or noted.kept in _MAPS:
+            continue
+        if noted.kept not in _SETS:
+            raise TypeError(F'the notes keep no field {noted.kept} for the reads of the {kind.value}')
+        if alone.setdefault(noted.kept, kind) is not kind:
+            raise TypeError(F'the notes keep the reads of the {kind.value} and the {alone[noted.kept].value} in one set')
+    return alone
+
+
+_KEPT_ALONE = _kept_alone()
 
 _frames: list[ReadNotes] = []
 

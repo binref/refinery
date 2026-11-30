@@ -7,6 +7,8 @@ from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.changes import (
     At,
     Changed,
+    EffectChange,
+    EffectFact,
     ModelChange,
     Nowhere,
     Published,
@@ -68,6 +70,32 @@ class TestTheNotesOfThePartAndOfTheLastStepOfOneFunction(TestBase):
         index.drop((Holder.PART, f), part)
         self.assertEqual(_written(model, index, a), set())
         self.assertEqual(_written(model, index, b), {(Holder.LAST_STEP, f)})
+
+
+class TestWhatAChangeOfTheEffectModelReaches(TestBase):
+
+    def test_a_result_noting_a_fact_and_a_summary_is_reached_when_the_summary_changes_and_one_noting_the_fact_alone_is_not(self):
+        model = _model()
+        f = function_named(model.root, 'f')
+        fact_and_summary = ReadNotes()
+        fact_and_summary.read_facts(frozenset({EffectFact.INTRINSICS_PRISTINE}))
+        fact_and_summary.read(f, ReadKind.SUMMARY)
+        fact_alone = ReadNotes()
+        fact_alone.read_facts(frozenset({EffectFact.INTRINSICS_PRISTINE}))
+        index = NoteIndex()
+        index.take((Holder.PART, model.root), fact_and_summary)
+        index.take((Holder.PART, f), fact_alone)
+        for label, (report, expected) in {
+            'the summary changed': (EffectChange(runs=frozenset({f})), {(Holder.PART, model.root)}),
+            'the fact changed': (
+                EffectChange(facts=frozenset({EffectFact.INTRINSICS_PRISTINE})),
+                {(Holder.PART, model.root), (Holder.PART, f)},
+            ),
+            'nothing changed': (EffectChange(), set()),
+        }.items():
+            with self.subTest(label):
+                changed = Changed({ModelChange: ModelChange(), EffectChange: report})
+                self.assertEqual(reached(index, model, changed, frozenset()), expected)
 
 
 class TestWhereAReaderStandsInTheReports(TestBase):

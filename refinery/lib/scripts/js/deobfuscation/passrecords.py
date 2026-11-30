@@ -233,12 +233,9 @@ def _asks_an_analysis(notes: ReadNotes) -> bool:
     """
     flat = notes.flattened()
     return bool(
-        flat.bindings
-        or flat.bodies
+        flat.whole
         or flat.units
-        or flat.standing
-        or flat.names
-        or flat.whole
+        or any(True for _ in flat.reads())
         or any(not isinstance(fact, RunFact) for fact in flat.facts)
     )
 

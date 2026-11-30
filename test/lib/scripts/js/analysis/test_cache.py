@@ -29,6 +29,7 @@ from refinery.lib.scripts import Node, Transformer, _remove_from_parent, canonic
 from refinery.lib.scripts.analysis.cfg import ElementLocator
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.dominance import build_dominance
+from refinery.lib.scripts.js.analysis.model import Binding
 from refinery.lib.scripts.js.analysis.liveness import build_liveness
 from refinery.lib.scripts.js.analysis.reads import ReadNotes, noting
 from refinery.lib.scripts.js.deobfuscation import deobfuscate
@@ -167,16 +168,17 @@ def _reads_noted(script: Node, notes: ReadNotes) -> tuple:
     def at(nodes) -> list[int]:
         return sorted(position.get(id(node), -1) for node in nodes)
 
+    def where(subject) -> str:
+        if isinstance(subject, Binding):
+            return F'{subject.name}@{position.get(id(subject.scope.node), -1)}'
+        if isinstance(subject, Node):
+            return F'@{position.get(id(subject), -1)}'
+        return subject
+
     flat = notes.flattened()
     return (
-        sorted(
-            (binding.name, position.get(id(binding.scope.node), -1), sorted(kind.value for kind in kinds))
-            for binding, kinds in flat.bindings.items()
-        ),
-        at(flat.bodies),
+        sorted((kind.value, where(subject)) for subject, kind in flat.reads()),
         at(flat.units),
-        at(flat.standing),
-        sorted(flat.names),
         sorted(fact.value for fact in flat.facts),
         flat.whole,
     )

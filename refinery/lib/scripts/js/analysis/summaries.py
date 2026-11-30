@@ -680,7 +680,7 @@ def _shared(notes: ReadNotes) -> ReadNotes | None:
     """
     if not notes:
         return None
-    if notes.facts and not (notes.bindings or notes.bodies or notes.units or notes.standing or notes.names or notes.whole or notes.taken):
+    if notes.only_facts:
         held = _FACTS_ONLY.get(notes.facts)
         if held is None:
             held = _FACTS_ONLY[notes.facts] = notes
@@ -1198,7 +1198,7 @@ def update_summaries(judgments: EffectJudgments, composed: Summaries, changed: C
             marked.add(unit)
     gone = set(report.dropped_bindings)
     for binding, answer in list(composed.dead_zones.items()):
-        held = composed.index.bindings.get((binding, ReadKind.VERSION))
+        held = composed.index.held(binding, ReadKind.VERSION)
         if binding in gone or held is None:
             del composed.dead_zones[binding]
             continue
@@ -1394,10 +1394,11 @@ def _index_owned(index: NoteIndex) -> dict[tuple[str, object], dict[object, froz
         for owner in index.owners_of([holder]):
             entry[owner] = entry.get(owner, frozenset()) | kinds
 
-    for (binding, kind), held in index.bindings.items():
-        for holder in holders(held):
-            add(('binding', binding), holder, frozenset({kind}))
-    for category, entries in (('body', index.bodies), ('unit', index.units), ('name', index.names), ('fact', index.facts)):
+    for kind, held_of in index.subjects.items():
+        for subject, held in held_of.items():
+            for holder in holders(held):
+                add(('subject', subject), holder, frozenset({kind}))
+    for category, entries in (('unit', index.units), ('fact', index.facts)):
         for key, held in entries.items():
             for holder in holders(held):
                 add((category, key), holder, frozenset())
@@ -1406,25 +1407,13 @@ def _index_owned(index: NoteIndex) -> dict[tuple[str, object], dict[object, froz
     return owned
 
 
-def _covered(notes: ReadNotes | None) -> tuple:
+def _covered(notes: ReadNotes | None) -> ReadNotes:
     """
-    What *notes* and every note they took cover: a unit looked at, and a binding whose scope lies,
-    at or below a function whose body was walked is covered by that walk, so two notes of the same
-    reads are alike whether an answer kept for many hid such a read or not.
+    What *notes* and every note they took read, but what a walk of a body they note covers
+    (`refinery.lib.scripts.js.analysis.reads.ReadNotes.uncovered`), so two notes of the same reads
+    are alike whether an answer kept for many hid such a read or not.
     """
-    flat = (notes or ReadNotes()).flattened()
-    bodies = flat.bodies
-
-    def below(node: Node | None) -> bool:
-        while node is not None:
-            if node in bodies:
-                return True
-            node = node.parent
-        return False
-
-    bindings = {binding: kinds for binding, kinds in flat.bindings.items() if not below(binding.scope.node)}
-    units = frozenset(unit for unit in flat.units if not below(unit))
-    return bindings, frozenset(bodies), units, frozenset(flat.standing), frozenset(flat.names), frozenset(flat.facts), flat.whole
+    return (notes or ReadNotes()).uncovered()
 
 
 def _standing(composed: Summaries) -> dict[tuple[Node, ...], int]:
