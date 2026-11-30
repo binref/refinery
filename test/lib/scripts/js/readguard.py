@@ -55,7 +55,7 @@ around it. A node built while a unit is computed is its own, and so is a copy ma
 (`refinery.lib.scripts._clone_node`), whose original is read as any node is. A walk that takes the
 children of a node from their memo (`refinery.lib.scripts.Node.walk`) reads them of that node as
 asking for its children does. A read made through
-a function that edits a tree or tells where a node stands
+a function that edits a tree or tells whether its tree still holds a node and the root of its tree
 (`refinery.lib.scripts.EDITS_AND_PLACEMENTS`, `refinery.lib.scripts.EDITING_KINDS`) is no read,
 and what is computed apart from the computation in progress
 (`refinery.lib.scripts.js.analysis.reads.apart`), as a model is built and updated, is checked as
@@ -366,13 +366,15 @@ def _at_or_below(node: Node | None, top: Node) -> bool:
     return False
 
 
+def _is_or_holds(item: object, child: Node) -> bool:
+    return item is child or isinstance(item, tuple) and any(part is child for part in item)
+
+
 def _fields_holding(node: Node, child: Node) -> set[str]:
     held: set[str] = set()
     for name in scripts.child_fields(type(node)):
         value = getattr(node, name)
-        if value is child or isinstance(value, list) and any(
-            item is child or isinstance(item, tuple) and any(part is child for part in item) for item in value
-        ):
+        if value is child or isinstance(value, list) and any(_is_or_holds(item, child) for item in value):
             held.add(name)
     return held
 
@@ -1019,12 +1021,12 @@ def _apart_from_the_computation_in_progress(apart: typing.Callable[[], contextli
 
 def _exempt_edits_and_builds() -> typing.Callable[[], None]:
     """
-    Replace, where modules and classes hold them, every function through which a tree is edited or a
-    node asked whether it stands in it (`refinery.lib.scripts.EDITS_AND_PLACEMENTS`) and every method
-    of a kind that does so in batches (`refinery.lib.scripts.EDITING_KINDS`) by one whose reads are no
-    reads of the computation in progress, every function asked which list or field holds a node
-    (`refinery.lib.scripts.WHERE_A_NODE_STANDS`) by one that reads that field of the parent as well,
-    and the block that computes apart from it
+    Replace, where modules and classes hold them, every function through which a tree is edited or
+    a node asked whether it stands in it (`refinery.lib.scripts.EDITS_AND_PLACEMENTS`) and every
+    method of a kind that does so in batches (`refinery.lib.scripts.EDITING_KINDS`) by one whose
+    reads are no reads of the computation in progress, every function asked which list or field
+    holds a node (`refinery.lib.scripts.WHERE_A_NODE_STANDS`) by one that reads that field of the
+    parent as well, and the block that computes apart from it
     (`refinery.lib.scripts.js.analysis.reads.apart`), in which a model is built or updated, by one
     that checks no read made in it as a read of that computation. Return what puts the originals
     back.

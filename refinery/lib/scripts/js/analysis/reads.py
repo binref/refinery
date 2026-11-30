@@ -878,14 +878,18 @@ def read_path(
     whose answer is a fact of its own notes the facts *yes* where it answers true and the facts *no*
     where it answers false. A read path of the answers of a model built for every version
     (`ReadKind.VERSION`) names its subject, notes nothing of what it reads itself, and refuses to be
-    read by a computation that is not asked again for it at every update. A read path that notes
-    nothing is returned as it is.
+    read by a computation that is not asked again for it at every update. A read path naming a
+    subject for a kind of read that is noted as the facts it names (`NOTED`) is refused. A read
+    path that notes nothing is returned as it is.
     """
     noted_facts = frozenset(facts)
     yes_facts = frozenset(yes)
     no_facts = frozenset(no)
     answered = bool(yes_facts or no_facts)
-    if isinstance(kind, KindOf) and (subject is None or ReadKind.VERSION in kind.kinds.values()):
+    kinds = set(kind.kinds.values()) if isinstance(kind, KindOf) else {kind}
+    if subject is not None and any(NOTED[read].kept is None for read in kinds):
+        raise TypeError('a read path names no subject for a kind of read noted as the facts it names')
+    if isinstance(kind, KindOf) and (subject is None or ReadKind.VERSION in kinds):
         raise TypeError('a read path whose calls name the kind of its read names its subject, and no model built for every version')
     if kind is ReadKind.VERSION and subject is None:
         raise TypeError('a read path of the answers of a model built for every version names its subject')

@@ -24,7 +24,14 @@ from refinery.lib.scripts.js.analysis.evaluation import walk_run
 from refinery.lib.scripts.js.analysis.intrinsics import build_intrinsic_writes
 from refinery.lib.scripts.js.analysis.judgments import EffectJudgments
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
-from refinery.lib.scripts.js.analysis.reads import PARTS_READ, ReadKind, ReadNotes, settle_every_standing
+from refinery.lib.scripts.js.analysis.reads import (
+    PARTS_READ,
+    KindOf,
+    ReadKind,
+    ReadNotes,
+    read_path,
+    settle_every_standing,
+)
 from refinery.lib.scripts.js.analysis.summaries import build_summaries, last_step
 from refinery.lib.scripts.js.deobfuscation import _Run
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
@@ -344,7 +351,19 @@ class TestAUnitReadsOutsideItselfOnlyThroughAReadPath(TestBase):
             build_semantic_model(_parse(source))
 
 
-_A_NAME_HOLDING_A_FUNCTION = 'var t = function () { return 1; }; function f() { return t; } function far() { return t(); } f();'
+class TestAReadPathIsDeclaredOnlyForReadsItCanNote(TestBase):
+
+    def test_a_read_path_naming_a_subject_for_a_kind_noted_as_the_facts_it_names_is_refused_where_it_is_declared(self):
+        for label, kind in {
+            'one kind': ReadKind.PROGRAM,
+            'a kind among those its calls name': KindOf('kind', {'calls': ReadKind.CALLS, 'values': ReadKind.VALUES}),
+        }.items():
+            with self.subTest(label):
+                with self.assertRaises(TypeError):
+                    read_path(kind, subject='binding')
+
+
+_A_NAME_HOLDING_A_FUNCTION ='var t = function () { return 1; }; function f() { return t; } function far() { return t(); } f();'
 
 _A_NAME_AN_ESCAPING_FUNCTION_WRITES = '''
     var t = 0;

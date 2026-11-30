@@ -2,7 +2,7 @@
 The check the test suite makes of the records of the bindings of a JavaScript semantic model
 (`refinery.lib.scripts.js.analysis.records`): every time a cache serves records that an update
 changed, what a reader of each group of what a reader reads of a binding gets
-(`refinery.lib.scripts.js.analysis.records.RecordGroup`) is taken again for every binding and
+(`refinery.lib.scripts.js.analysis.changes.RecordGroup`) is taken again for every binding and
 compared with what it got when the records were served before, which the check keeps on the records
 themselves so that it lives no longer than they do, together with the answer of every test a
 reader asked of them since. A binding kept across the update whose group changed where the report

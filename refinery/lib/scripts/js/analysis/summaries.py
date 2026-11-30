@@ -1344,9 +1344,9 @@ def update_kept_effects(kept: KeptEffects, changes: ChangeSet) -> KeptEffects:
     the semantic model, the records and the write scan since the ones it stands at, reading the scan
     and the ordering model through the cache serving the update (*changes*). The three facts of the
     effect model are read anew, a fixed number of lookups, and the ones that changed are reported to
-    the summaries (`update_summaries`). The runs whose summary changed or went and the facts that
-    changed are the report of the update, which the state holds next in its chain
-    (`EffectState.change`).
+    the summaries (`update_summaries`). The runs whose summary changed or went, the facts that
+    changed and the bindings whose set of runs that may write them changed (`_publish`) are the
+    report of the update, which the state holds next in its chain (`EffectState.change`).
     """
     models = typing.cast('ModelCache', changes.models)
     records = kept.scan.records

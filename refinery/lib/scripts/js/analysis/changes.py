@@ -527,8 +527,8 @@ class Changed:
     """
     What changed in the states a reader reads from one standing of it to a later one
     (`Standing.until`), each named by the type of its reports: the reports of the updates in
-    between, as one report, or `Unknown.UNKNOWN` where the reader cannot tell. A state the reader
-    does not read changed in nothing it reads.
+    between, as one report, or `Unknown.UNKNOWN` where the reader cannot tell. What changed in a
+    state the reader does not read is no question of the reader: asking it is refused.
     """
     __slots__ = '_reports',
 
@@ -537,21 +537,21 @@ class Changed:
 
     def of(self, state: type[_Report]) -> _Report | Unknown:
         """
-        What changed in the state whose reports are of type *state*: a report that names nothing
-        where the reader does not read the state.
+        What changed in the state whose reports are of type *state*, which the reader reads:
+        `LookupError` is raised where it does not.
         """
         report = self._reports.get(state)
         if report is None:
-            return state()
+            raise LookupError(F'a reader of {_named(self._reports)} reads no reports of {state.__name__}')
         if isinstance(report, state):
             return report
         return Unknown.UNKNOWN
 
     def knows(self, *states: type[ReportChain]) -> bool:
         """
-        Whether the reader can tell what changed in each of *states*.
+        Whether the reader can tell what changed in each of *states*, which it reads.
         """
-        return all(self._reports.get(state) is not Unknown.UNKNOWN for state in states)
+        return all(self.of(state) is not Unknown.UNKNOWN for state in states)
 
     def known(self, state: type[_Report]) -> _Report:
         """

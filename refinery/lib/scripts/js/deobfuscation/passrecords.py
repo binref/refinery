@@ -508,7 +508,8 @@ class _Looks(_LookBlocks):
         due: set[Node] | None = None
         if held is not None:
             changed = held.standing.until(now)
-            if changed.knows(ModelChange, RecordChange):
+            known = (ModelChange, RecordChange) if transformer.asks else (ModelChange,)
+            if changed.knows(*known):
                 due = self._reached(held, model, changed)
         if held is None or due is None:
             self._fresh = {}

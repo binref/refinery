@@ -12,6 +12,7 @@ from refinery.lib.scripts.js.analysis.changes import (
     ModelChange,
     Nowhere,
     Published,
+    RecordChange,
     ScanChange,
     Standing,
 )
@@ -33,7 +34,7 @@ def _notes(binding: Binding) -> ReadNotes:
 
 def _written(model: SemanticModel, index: NoteIndex, binding: Binding) -> set:
     report = ModelChange(published_bindings={binding: Published.WRITES})
-    return reached(index, model, Changed({ModelChange: report}), frozenset())
+    return reached(index, model, Changed({ModelChange: report, RecordChange: RecordChange()}), frozenset())
 
 
 def _asked_the_scan_about_math(model: SemanticModel) -> NoteIndex:
@@ -44,7 +45,19 @@ def _asked_the_scan_about_math(model: SemanticModel) -> NoteIndex:
     return index
 
 
-_MODEL_AND_SCAN = frozenset({ModelChange, ScanChange})
+def _asked_whether_the_built_ins_are_pristine(model: SemanticModel) -> NoteIndex:
+    notes = ReadNotes()
+    notes.read_facts(frozenset({EffectFact.INTRINSICS_PRISTINE}))
+    index = NoteIndex()
+    index.take((Holder.PART, function_named(model.root, 'f')), notes)
+    return index
+
+
+_MODEL_AND_RECORDS = frozenset({ModelChange, RecordChange})
+
+_MODEL_RECORDS_AND_SCAN = frozenset({ModelChange, RecordChange, ScanChange})
+
+_RECORDS = RecordChange()
 
 
 class TestTheNotesOfThePartAndOfTheLastStepOfOneFunction(TestBase):
@@ -94,19 +107,32 @@ class TestWhatAChangeOfTheEffectModelReaches(TestBase):
             'nothing changed': (EffectChange(), set()),
         }.items():
             with self.subTest(label):
-                changed = Changed({ModelChange: ModelChange(), EffectChange: report})
+                changed = Changed({ModelChange: ModelChange(), RecordChange: RecordChange(), EffectChange: report})
                 self.assertEqual(reached(index, model, changed, frozenset()), expected)
 
 
 class TestWhereAReaderStandsInTheReports(TestBase):
 
-    def test_a_reader_learns_no_change_of_a_state_it_does_not_read_and_any_change_of_one_it_has_nothing_to_stand_at_in(self):
+    def test_a_reader_whose_notes_name_a_read_or_a_fact_of_a_state_it_does_not_read_is_refused(self):
+        model = _model()
+        reader = Standing.at(_MODEL_AND_RECORDS, model.change, _RECORDS)
+        for label, index in {
+            'a read of the write scan': _asked_the_scan_about_math(model),
+            'a fact of the effect model': _asked_whether_the_built_ins_are_pristine(model),
+        }.items():
+            with self.subTest(label):
+                with self.assertRaises(LookupError):
+                    reached(index, model, reader.until(reader), frozenset())
+
+    def test_a_reader_learns_any_change_of_a_state_it_has_nothing_to_stand_at_in(self):
         model = _model()
         index = _asked_the_scan_about_math(model)
-        not_reading = Standing.at(frozenset({ModelChange}), model.change)
-        nowhere = Standing(_MODEL_AND_SCAN, {ModelChange: At(model.change), ScanChange: Nowhere.NOTHING_TO_STAND_AT})
+        nowhere = Standing(_MODEL_RECORDS_AND_SCAN, {
+            ModelChange: At(model.change),
+            RecordChange: At(_RECORDS),
+            ScanChange: Nowhere.NOTHING_TO_STAND_AT,
+        })
         f = function_named(model.root, 'f')
-        self.assertEqual(reached(index, model, not_reading.until(not_reading), frozenset()), set())
         self.assertEqual(reached(index, model, nowhere.until(nowhere), frozenset()), {(Holder.PART, f)})
 
     def test_a_reader_learns_what_the_reports_between_two_of_its_standings_name(self):
@@ -123,8 +149,8 @@ class TestWhereAReaderStandsInTheReports(TestBase):
             'nothing since': (math, math, set()),
         }.items():
             with self.subTest(label):
-                earlier = Standing.at(_MODEL_AND_SCAN, model.change, before)
-                later = Standing.at(_MODEL_AND_SCAN, model.change, after)
+                earlier = Standing.at(_MODEL_RECORDS_AND_SCAN, model.change, _RECORDS, before)
+                later = Standing.at(_MODEL_RECORDS_AND_SCAN, model.change, _RECORDS, after)
                 self.assertEqual(reached(index, model, earlier.until(later), frozenset()), expected)
 
     def test_a_reader_learns_any_change_of_a_state_built_from_scratch_or_stood_at_before_the_tree_as_it_stands(self):
@@ -139,14 +165,14 @@ class TestWhereAReaderStandsInTheReports(TestBase):
             'the later report of an earlier tree': (At(old), At(json, current=False)),
         }.items():
             with self.subTest(label):
-                earlier = Standing(_MODEL_AND_SCAN, {ModelChange: At(model.change), ScanChange: before})
-                later = Standing(_MODEL_AND_SCAN, {ModelChange: At(model.change), ScanChange: after})
+                earlier = Standing(_MODEL_RECORDS_AND_SCAN, {ModelChange: At(model.change), RecordChange: At(_RECORDS), ScanChange: before})
+                later = Standing(_MODEL_RECORDS_AND_SCAN, {ModelChange: At(model.change), RecordChange: At(_RECORDS), ScanChange: after})
                 self.assertEqual(reached(index, model, earlier.until(later), frozenset()), {(Holder.PART, f)})
 
     def test_a_standing_lacking_a_position_for_a_state_its_reader_reads_cannot_be_made(self):
         model = _model()
         with self.assertRaises(ValueError):
-            Standing(_MODEL_AND_SCAN, {ModelChange: At(model.change)})
+            Standing(_MODEL_RECORDS_AND_SCAN, {ModelChange: At(model.change), RecordChange: At(_RECORDS)})
 
     def test_a_standing_with_a_position_for_a_state_its_reader_does_not_read_cannot_be_made(self):
         model = _model()
@@ -159,7 +185,7 @@ class TestTheWorkOfFindingWhatAChangeReaches(TestBase):
     def test_a_change_of_a_binding_many_results_read_another_part_of_costs_work_not_growing_with_them(self):
         model = _model()
         a = model.root_scope.bindings['a']
-        changed = Changed({ModelChange: ModelChange(published_bindings={a: Published.READS})})
+        changed = Changed({ModelChange: ModelChange(published_bindings={a: Published.READS}), RecordChange: RecordChange()})
 
         def work(count: int) -> int:
             index = NoteIndex()

@@ -297,10 +297,13 @@ def reached(
       (`refinery.lib.scripts.js.analysis.reads.FACTS_REPORTED`);
     - the whole program.
 
-    Where it is not known what changed in a state, every result whose notes name something a
-    report of that state names is reached. The functions above the units are found by one climb
-    up the tree from each unit, which ends where an earlier climb passed, so that many units deep
-    in one expression cost one climb.
+    What changed in the model and in the records has to be known: `LookupError` is raised where it
+    is not (`refinery.lib.scripts.js.analysis.changes.Changed.known`), and where the notes name
+    something only a report of a state the reader does not read names. Where it is not known what
+    changed in another state, every result whose notes name something a report of that state names
+    is reached. The functions above the units are found by one climb up the tree from each unit,
+    which ends where an earlier climb passed, so that many units deep in one expression cost one
+    climb.
     """
     report = changed.known(ModelChange)
     layer = changed.known(RecordChange)
@@ -335,10 +338,9 @@ def reached(
                 due.update(holders(walked.get(cursor)))
             cursor = cursor.parent
     for kind_of_fact, reported in FACTS_REPORTED.items():
-        of_state = changed.of(reported.state)
-        if isinstance(of_state, Unknown):
-            facts = [fact for fact in index.facts if isinstance(fact, kind_of_fact)]
-        else:
+        if not (facts := [fact for fact in index.facts if isinstance(fact, kind_of_fact)]):
+            continue
+        if not isinstance(of_state := changed.of(reported.state), Unknown):
             facts = reported.subjects(of_state)
         for fact in facts:
             due.update(holders(index.facts.get(fact)))
