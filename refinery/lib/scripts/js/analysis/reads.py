@@ -26,6 +26,7 @@ import contextlib
 import enum
 import functools
 import inspect
+import operator
 import typing
 
 from dataclasses import dataclass, field
@@ -64,6 +65,8 @@ if TYPE_CHECKING:
 
 __all__ = [
     'FACTS_REPORTED',
+    'KINDS_OF_GROUPS',
+    'KindOf',
     'NOTED',
     'Noted',
     'NotedAnswers',
@@ -529,7 +532,22 @@ def _published(kind: ReadKind) -> Reported:
     ])
 
 
-def _grouped(group: RecordGroup) -> Reported:
+KINDS_OF_GROUPS: dict[RecordGroup, ReadKind] = {
+    RecordGroup.RESOLUTION   : ReadKind.RESOLUTION,
+    RecordGroup.VALUES       : ReadKind.VALUES,
+    RecordGroup.OWNED        : ReadKind.OWNED,
+    RecordGroup.NAMES        : ReadKind.NAMES,
+    RecordGroup.UNATTRIBUTED : ReadKind.UNATTRIBUTED,
+}
+"""
+For each group of what a reader reads of a binding in the records of the bindings
+(`refinery.lib.scripts.js.analysis.changes.RecordGroup`), the kind of read whose change the
+records report under that group (`NOTED`).
+"""
+
+
+def _grouped(kind: ReadKind) -> Reported:
+    group = next(group for group, grouped in KINDS_OF_GROUPS.items() if grouped is kind)
     return Reported(RecordChange, lambda report: [
         binding for binding, groups in report.groups.items() if groups & group
     ])
@@ -552,12 +570,12 @@ def _binding(*reported: Reported) -> Noted:
 
 
 NOTED: dict[ReadKind, Noted] = {
-    ReadKind.RESOLUTION   : _binding(_published(ReadKind.RESOLUTION), _grouped(RecordGroup.RESOLUTION)),
-    ReadKind.VALUES       : _binding(_published(ReadKind.VALUES), _grouped(RecordGroup.VALUES)),
-    ReadKind.NAMES        : _binding(_grouped(RecordGroup.NAMES)),
-    ReadKind.UNATTRIBUTED : _binding(_grouped(RecordGroup.UNATTRIBUTED)),
+    ReadKind.RESOLUTION   : _binding(_published(ReadKind.RESOLUTION), _grouped(ReadKind.RESOLUTION)),
+    ReadKind.VALUES       : _binding(_published(ReadKind.VALUES), _grouped(ReadKind.VALUES)),
+    ReadKind.NAMES        : _binding(_grouped(ReadKind.NAMES)),
+    ReadKind.UNATTRIBUTED : _binding(_grouped(ReadKind.UNATTRIBUTED)),
     ReadKind.REFERENCES   : _binding(_published(ReadKind.REFERENCES), _MOVED),
-    ReadKind.OWNED        : _binding(_published(ReadKind.OWNED), _MOVED, _grouped(RecordGroup.OWNED)),
+    ReadKind.OWNED        : _binding(_published(ReadKind.OWNED), _MOVED, _grouped(ReadKind.OWNED)),
     ReadKind.CALLEE       : Noted('bodies', body=True, stands=_itself),
     ReadKind.CALLS        : Noted(None),
     ReadKind.PROGRAM      : Noted(None),
@@ -776,23 +794,71 @@ class NotedAnswers(Generic[_Key, _Answer]):
         self._held.clear()
 
 
+class KindOf(NamedTuple):
+    """
+    The kind of the read a read path makes, taken from each call (`read_path`): the kind *kinds*
+    gives for what the argument *argument* names, a parameter followed by the attributes that lead
+    from what it holds, joined by dots. A value *kinds* gives no kind for is refused.
+    """
+    argument: str
+    kinds: Mapping[Any, ReadKind]
+
+
 class ReadPath(NamedTuple):
     """
     A function declared a read path (`read_path`): the function as modules and classes hold it,
-    the kind of fact it reads, the name of the parameter holding what it reads of, where it notes
-    that, and every fact it may note, whatever it answers or by its answer.
+    the kind of fact it reads or where each call names it (`KindOf`), the argument naming what it
+    reads of, where it notes that, every fact it may note, whatever it answers or by its answer,
+    and what a call asks (*asked*): what it reads of, given the arguments of the call, and the kind
+    of the read.
     """
     function: Callable
-    kind: ReadKind
+    kind: ReadKind | KindOf
     subject: str | None
     facts: frozenset[ProgramFact | EffectFact | RunFact]
+    asked: Callable[[tuple, dict], tuple[Any, ReadKind]]
 
 
 _READ_PATHS: list[ReadPath] = []
 
 
+def _argument(function: Callable, path: str) -> Callable[[tuple, dict], Any]:
+    """
+    What reads, of the arguments of a call of *function*, what the argument *path* names: a
+    parameter followed by the attributes that lead from what it holds, joined by dots; `None` where
+    the parameter holds `None` or is not given.
+    """
+    name, _, rest = path.partition('.')
+    position = list(inspect.signature(function).parameters).index(name)
+    attributes = operator.attrgetter(rest) if rest else None
+
+    def argument(args: tuple, kwargs: dict) -> Any:
+        item = args[position] if position < len(args) else kwargs.get(name)
+        if item is not None and attributes is not None:
+            item = attributes(item)
+        return item
+    return argument
+
+
+def _kind_asked(function: Callable, kind: ReadKind | KindOf) -> Callable[[tuple, dict], ReadKind]:
+    """
+    What reads, of the arguments of a call of *function*, the kind of the read it makes.
+    """
+    if isinstance(kind, ReadKind):
+        return lambda args, kwargs: kind
+    value_of = _argument(function, kind.argument)
+    kinds = kind.kinds
+
+    def kind_of(args: tuple, kwargs: dict) -> ReadKind:
+        value = value_of(args, kwargs)
+        if (read := kinds.get(value)) is None:
+            raise TypeError(F'{function.__qualname__} reads, for {value!r}, a fact of no kind')
+        return read
+    return kind_of
+
+
 def read_path(
-    kind: ReadKind,
+    kind: ReadKind | KindOf,
     subject: str | None = None,
     facts: Iterable[ProgramFact | EffectFact | RunFact] = (),
     yes: Iterable[RunFact] = (),
@@ -800,9 +866,11 @@ def read_path(
 ) -> Callable[[_Function], _Function]:
     """
     Declare the decorated function a read path for facts of *kind*: what it reads while a unit is
-    computed is read by that unit as a fact of that kind. Where *subject* names the parameter
-    holding the binding, function or name it reads of, or *facts* names the facts of the program it
-    reads, every call made while a unit is computed with notes (`computing`) notes them; a question
+    computed is read by that unit as a fact of that kind, or of the kind each call names where
+    *kind* says where (`KindOf`). Where *subject* names the parameter holding the binding, function
+    or name it reads of, followed by the attributes that lead to it from what the parameter holds
+    where it is held there, joined by dots, or *facts* names the facts of the program it reads,
+    every call made while a unit is computed with notes (`computing`) notes them; a question
     whose answer is a fact of its own notes the facts *yes* where it answers true and the facts *no*
     where it answers false. A read path of the answers of a model built for every version
     (`ReadKind.VERSION`) names its subject, notes nothing of what it reads itself, and refuses to be
@@ -813,30 +881,41 @@ def read_path(
     yes_facts = frozenset(yes)
     no_facts = frozenset(no)
     answered = bool(yes_facts or no_facts)
+    if isinstance(kind, KindOf) and (subject is None or ReadKind.VERSION in kind.kinds.values()):
+        raise TypeError('a read path whose calls name the kind of its read names its subject, and no model built for every version')
     if kind is ReadKind.VERSION and subject is None:
         raise TypeError('a read path of the answers of a model built for every version names its subject')
     if kind is ReadKind.VERSION and answered:
         raise TypeError('a read path of the answers of a model built for every version notes nothing of its answer')
 
     def declare(function: _Function) -> _Function:
+        kind_asked = _kind_asked(function, kind)
         if subject is None and not noted_facts and not answered:
-            _READ_PATHS.append(ReadPath(function, kind, None, noted_facts))
+            _READ_PATHS.append(ReadPath(function, kind, None, noted_facts, lambda args, kwargs: (None, kind_asked(args, kwargs))))
             return function
-        name = subject or ''
+        name, _, rest = (subject or '').partition('.')
         position = list(inspect.signature(function).parameters).index(name) if subject else -1
+        attributes = operator.attrgetter(rest) if rest else None
+        fixed = kind if isinstance(kind, ReadKind) else None
+        subject_asked = _argument(function, subject) if subject else lambda args, kwargs: None
 
         @functools.wraps(function)
         def noted(*args, **kwargs):
-            if not _frames or kind not in _noted[-1]:
+            if not _frames:
+                return function(*args, **kwargs)
+            read = fixed or kind_asked(args, kwargs)
+            if read not in _noted[-1]:
                 return function(*args, **kwargs)
             notes = _frames[-1]
             if position >= 0:
                 item = args[position] if position < len(args) else kwargs.get(name)
+                if item is not None and attributes is not None:
+                    item = attributes(item)
                 if item is not None:
-                    notes.read(item, kind)
+                    notes.read(item, read)
             if noted_facts:
                 notes.read_facts(noted_facts)
-            if kind is not ReadKind.VERSION:
+            if read is not ReadKind.VERSION:
                 answer = function(*args, **kwargs)
                 if answered:
                     notes.read_facts(yes_facts if answer else no_facts)
@@ -849,7 +928,13 @@ def read_path(
             with noting(ReadNotes(), _VERSIONS):
                 return function(*args, **kwargs)
 
-        _READ_PATHS.append(ReadPath(noted, kind, subject, noted_facts | yes_facts | no_facts))
+        _READ_PATHS.append(ReadPath(
+            noted,
+            kind,
+            subject,
+            noted_facts | yes_facts | no_facts,
+            lambda args, kwargs: (subject_asked(args, kwargs), kind_asked(args, kwargs)),
+        ))
         return typing.cast(_Function, noted)
     return declare
 

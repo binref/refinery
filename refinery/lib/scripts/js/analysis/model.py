@@ -53,7 +53,7 @@ from typing import (
     cast,
 )
 
-from refinery.lib.scripts import Node, Statement, tree_version, written_since
+from refinery.lib.scripts import Node, Statement, owning_field, tree_version, written_since
 from refinery.lib.scripts.analysis.units import UnitTree, UnitUpdate, covering_unit
 from refinery.lib.scripts.js.analysis.changes import ModelChange, ProgramFact, Published
 from refinery.lib.scripts.js.analysis.environment import (
@@ -63,7 +63,7 @@ from refinery.lib.scripts.js.analysis.environment import (
     node_require_runs_no_code,
 )
 from refinery.lib.scripts.js.analysis.evaluation import evaluated_later
-from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, ReadNotes, read_path
+from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, ReadNotes, apart, read_path
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS, stands_at_the_top
 from refinery.lib.scripts.js.builtins import OBJECT_PROTOTYPE_MEMBERS, PURE_INTRINSIC_ROOTS
 from refinery.lib.scripts.js.keys import (
@@ -1578,6 +1578,20 @@ def _copy_made_by(binding: Binding, declaration: Node | None) -> AnnexBCopy | No
     The copy Annex B makes of the block binding *binding* where *declaration* runs, if any.
     """
     return next((copy for copy in binding.copies_made if copy.declaration is declaration), None)
+
+
+def declaration_named_by(name: Node) -> JsFunctionDeclaration | JsClassDeclaration | None:
+    """
+    The function or class declaration whose name the identifier *name* is, or `None`. Which field
+    of the node above holds the identifier is asked of the tree
+    (`refinery.lib.scripts.owning_field`), which reads nothing of a function whose parameter the
+    identifier is.
+    """
+    parent = name.parent
+    if not isinstance(parent, (JsFunctionDeclaration, JsClassDeclaration)):
+        return None
+    held = owning_field(name)
+    return parent if held is not None and held[1] == 'id' else None
 
 
 def _copy_received_by(binding: Binding, declaration: Node | None) -> AnnexBCopy | None:
@@ -4758,19 +4772,23 @@ class SemanticModel:
             return False
         return all(write is establishing for write in binding.writes)
 
+    @read_path(ReadKind.VALUES, subject='copy.var')
     def copy_stores_the_function(self, copy: AnnexBCopy) -> bool:
         """
         Whether *copy* stores the function its declaration declares, and nothing else can come of
         the function through the block binding: the block binding holds the function wherever the
         copy runs (`_holds_its_declared_function`), and every other read of it calls or constructs
         it (`_only_invoked`), so the one function object the two names share is not handed on,
-        stored or given properties through the name the `var` cannot see. Both are read paths of
-        the block binding, so that a computation asking this notes what it read of that binding.
+        stored or given properties through the name the `var` cannot see. The answer is read as a
+        fact of what the `var` of the copy holds: the records of the bindings answer it again for
+        every copy at every update and report the `var` where it changed
+        (`refinery.lib.scripts.js.analysis.records.update_records`), so it is found apart from the
+        computation that asks (`refinery.lib.scripts.js.analysis.reads.apart`).
         """
         block = copy.block
-        return self._holds_its_declared_function(block) and self._only_invoked(block)
+        with apart():
+            return self._holds_its_declared_function(block) and self._only_invoked(block)
 
-    @read_path(ReadKind.VALUES, subject='block')
     def _holds_its_declared_function(self, block: Binding) -> bool:
         """
         Whether *block* has one declaration, no write of any kind and nothing that could rebind it
@@ -4784,7 +4802,6 @@ class SemanticModel:
             or self.binding_maybe_reassigned_dynamically(block)
         )
 
-    @read_path(ReadKind.REFERENCES, subject='block')
     def _only_invoked(self, block: Binding) -> bool:
         """
         Whether every read of *block* but its declaration calls or constructs it.
@@ -5270,20 +5287,16 @@ class SemanticModel:
             or not self.binding_maybe_reassigned_dynamically(binding)
         ) and not self.kept_by_the_host(binding)
         if binding.supplied_by_host and not any(
-            isinstance(declaration.parent, JsFunctionDeclaration)
-            and declaration.parent.id is declaration
+            isinstance(declaration_named_by(declaration), JsFunctionDeclaration)
             for declaration in binding.declarations
         ):
             complete = False
         for declaration in binding.declarations:
             parent = declaration.parent
-            if (
-                isinstance(parent, (JsFunctionDeclaration, JsClassDeclaration))
-                and parent.id is declaration
-            ):
-                copy = _copy_received_by(binding, parent)
+            if (named := declaration_named_by(declaration)) is not None:
+                copy = _copy_received_by(binding, named)
                 if copy is None or (not copy.conditional and self.copy_stores_the_function(copy)):
-                    channels.append((parent, parent))
+                    channels.append((named, named))
                 else:
                     complete = False
             elif isinstance(parent, JsVariableDeclarator) and parent.id is declaration:
@@ -5671,7 +5684,7 @@ class SemanticModel:
         a `var` declares a property of its own in front of that one. What a read of it gives is not
         what the file stored. A function declared at the top of the script replaces such a property
         with a variable of its own, where the copy Annex B makes of one declared in a block stores
-        into it.
+        into it: a function declaration of the name no copy is made of where it runs.
         """
         environment = self.environment
         return (
@@ -5683,9 +5696,8 @@ class SemanticModel:
             )
             and self.reaches_global_object(binding)
             and not any(
-                isinstance(function := declaration.parent, JsFunctionDeclaration)
-                and (holder := statement_list_holding(function)) is not None
-                and hoists_its_functions(holder)
+                isinstance(function := declaration_named_by(declaration), JsFunctionDeclaration)
+                and _copy_received_by(binding, function) is None
                 for declaration in binding.declarations
             )
         )
@@ -6030,7 +6042,7 @@ class SemanticModel:
         """
         return binding.may_be_absent or not self._global_code_may_name(binding)
 
-    @read_path(ReadKind.PROGRAM)
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def reflection_can_reach(self, binding: Binding) -> bool:
         """
         Whether a runtime name lookup could read or write *binding* without a reference this model
@@ -6059,6 +6071,7 @@ class SemanticModel:
         """
         return _itself_or_its_annex_b_copy(binding, self._reflection_can_name)
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def _reflection_can_name(self, binding: Binding) -> bool:
         """
         Whether a runtime name lookup could read or write *binding* under its own name, as

@@ -47,7 +47,6 @@ from refinery.lib.scripts.js.analysis.model import (
     BindingKind,
     ContainerRole,
     GlobalInstalls,
-    Role,
     SemanticModel,
     arguments_reads_only_elements,
     container_reference_role,
@@ -57,7 +56,6 @@ from refinery.lib.scripts.js.analysis.model import (
     is_member_write_target,
     is_plain_store_target,
     own_arguments_binding,
-    reference_role,
 )
 from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, ReadNotes, read_path
 from refinery.lib.scripts.js.analysis.records import ReferenceTest
@@ -1435,9 +1433,7 @@ class EffectJudgments:
             kind = _weakest(kind, self._fresh_kind(declarator.init, func, visiting))
             if not kind.is_fresh:
                 return _FreshKind.NOT_FRESH
-        for ref in self.model.references(binding):
-            if reference_role(ref) is Role.READ:
-                continue
+        for ref in binding.writes:
             parent = ref.parent
             if not isinstance(parent, JsAssignmentExpression) or parent.left is not ref:
                 return _FreshKind.NOT_FRESH

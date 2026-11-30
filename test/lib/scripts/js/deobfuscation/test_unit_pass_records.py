@@ -546,6 +546,19 @@ class _FoldingWhereNoFunctionWritesCounter(_Recording):
         return _now()
 
 
+class _FoldingWhereEveryReadOfCounterIsDeleted(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if not _string_returned(node, 'later'):
+            return None
+        models = _models(self, node)
+        counter = models.model.lookup('counter', models.model.root_scope)
+        if counter is None or not models.binding_records.holds(counter, records.ReferenceTest.ONLY_DELETED):
+            return None
+        return _now()
+
+
 class _FoldingWhereNoWriterOfCounterEscapes(_Recording):
     asks = True
 
@@ -967,6 +980,11 @@ class TestTheLooksOfAUnitPass(TestBase):
     def test_a_look_that_asked_whether_a_function_may_write_a_name_is_taken_again_when_an_edit_elsewhere_leaves_none_that_does(self):
         source = "var counter = 0; function f() { return 'later'; } function g() { counter = 1; } console.log(f(), g, counter);"
         self.assertIn("return 'now'", _printed(_emptied_after_one_call(source, 'g', _FoldingWhereNoFunctionWritesCounter)))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_every_read_of_a_name_is_deleted_is_taken_again_when_an_edit_elsewhere_removes_the_other_read(self):
+        source = "var counter = 0; function f() { return 'later'; } function g() { return counter; } console.log(f(), g);"
+        self.assertIn("return 'now'", _printed(_emptied_after_one_call(source, 'g', _FoldingWhereEveryReadOfCounterIsDeleted)))
 
     @a_property_of_the_kept_looks_themselves
     def test_two_looks_that_asked_whether_a_writer_of_a_name_escapes_are_taken_again_when_an_edit_elsewhere_ends_its_escape(self):

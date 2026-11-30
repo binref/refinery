@@ -155,12 +155,18 @@ class _Read:
     expected: set[tuple[object, ReadKind]] = field(default_factory=set)
 
 
+class _Asked(typing.NamedTuple):
+    path: ReadPath
+    subject: object
+    kind: ReadKind
+
+
 @dataclass(eq=False)
 class _Fill:
     answer: str
     frame: ReadNotes
     before: ReadNotes
-    asked: tuple[ReadPath, object] | None
+    asked: _Asked | None
 
 
 @dataclass(eq=False)
@@ -186,13 +192,14 @@ class _Part:
 class _Question:
     path: ReadPath
     subject: object
+    kind: ReadKind
     notes: ReadNotes
     noted_before: frozenset[ReadKind]
 
 
 _parts: list[_Part | None] = []
 _named: list[_Question] = []
-_asked: list[tuple[ReadPath, object]] = []
+_asked: list[_Asked] = []
 
 _READ_AS: dict[typing.Callable, dict[str, Published]] = {
     typing.cast(typing.Callable, vars(Binding)['is_read'].fget): {'reads': Published.READ_AT_ALL},
@@ -330,14 +337,14 @@ def _read_in_question(question: _Question, binding: Binding, name: str) -> None:
     part = _READ_AS.get(question.path.function, {}).get(name, _PART_OF_FIELD[name])
     notes = reads._frames[-1]
     if notes is question.notes:
-        kinds = {question.path.kind, *(notes.bindings.get(binding, frozenset()) - question.noted_before)}
+        kinds = {question.kind, *(notes.bindings.get(binding, frozenset()) - question.noted_before)}
     else:
         kinds = notes.bindings.get(binding, frozenset())
         if not _reads_part(kinds, part):
             kinds = notes.flattened().bindings.get(binding, frozenset())
     if not _reads_part(kinds, part):
         noted = sorted(kind.value for kind in kinds)
-        refuse(F'the {name} of a binding inside a read path of its {question.path.kind.value}, noted there as {noted}')
+        refuse(F'the {name} of a binding inside a read path of its {question.kind.value}, noted there as {noted}')
 
 
 def _effect_part() -> _Part | None:
@@ -449,7 +456,7 @@ def _enter() -> None:
             if (
                 (asked := kept.get(name)) is not None
                 and _checked()
-                and (not _asked or _asked[-1][0].kind is not asked)
+                and (not _asked or _asked[-1].kind is not asked)
             ):
                 refuse(F'the {name} {owner} keeps, outside a read path naming what is read of them')
             return read(self, name)
@@ -558,18 +565,18 @@ def _hidden(fill: _Fill, after: ReadNotes) -> list[str]:
     if after.whole:
         return []
     before = fill.before
-    path, subject = fill.asked or (None, None)
-    if path is not None and path.kind is ReadKind.VERSION:
+    asked = fill.asked
+    if asked is not None and asked.kind is ReadKind.VERSION:
         return []
-    facts: frozenset[ProgramFact | EffectFact | RunFact] = frozenset() if path is None else path.facts
+    facts: frozenset[ProgramFact | EffectFact | RunFact] = frozenset() if asked is None else asked.path.facts
     walked: set[Node] = set()
-    if path is not None and subject is not None and NOTED[path.kind].body:
-        walked.add(typing.cast(Node, subject))
+    if asked is not None and asked.subject is not None and NOTED[asked.kind].body:
+        walked.add(typing.cast(Node, asked.subject))
     found: list[str] = []
     for read, kind in after.reads():
         if before.noted(read, kind) or covers(walked, read, kind):
             continue
-        if path is None or read != subject or kind is not path.kind:
+        if asked is None or read != asked.subject or kind is not asked.kind:
             found.append(F'the {kind.value} of {_described(read)}')
     for unit in after.units - before.units:
         if not _below(unit, walked):
@@ -743,25 +750,21 @@ def guarding() -> Generator[None, None, None]:
 
 def _exempting(path: ReadPath) -> typing.Callable:
     function = path.function
-    subject = path.subject
-    position = list(inspect.signature(function).parameters).index(subject) if subject else -1
 
     @functools.wraps(function)
     def read_path(*args, **kwargs):
-        item = None
-        if position >= 0:
-            item = args[position] if position < len(args) else kwargs.get(subject or '')
-        covering = position >= 0 and _checked()
+        item, kind = path.asked(args, kwargs)
+        covering = path.subject is not None and _checked()
         if covering:
             notes = reads._frames[-1]
             noted_before: frozenset[ReadKind] = frozenset()
             if item is not None:
-                _part().read_in(notes).expected.add((item, path.kind))
+                _part().read_in(notes).expected.add((item, kind))
             if isinstance(item, Binding):
                 noted_before = notes.bindings.get(item, frozenset())
-            _named.append(_Question(path, item, notes, noted_before))
-        unchecked = path.kind is ReadKind.VERSION
-        _asked.append((path, item))
+            _named.append(_Question(path, item, kind, notes, noted_before))
+        unchecked = kind is ReadKind.VERSION
+        _asked.append(_Asked(path, item, kind))
         _inside[0] += 1
         _unchecked[0] += unchecked
         try:

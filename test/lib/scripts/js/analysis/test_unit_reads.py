@@ -5,7 +5,7 @@ import inspect
 
 from unittest import mock
 
-from test import TestBase, backlog, lines_executed, todo
+from test import TestBase, lines_executed, todo
 from test.lib.scripts.js.readguard import UnitReadRefused, computing, guarding
 from test.lib.scripts.keptcheck import checks
 
@@ -583,7 +583,6 @@ class TestALookReadsOutsideItsUnitOnlyAsItsPassDeclares(TestBase):
         with self.assertRaises(UnitReadRefused):
             _looked_at_under_every_check(_NESTED_FUNCTIONS, _ReadingTheNamesTheWriteScanFinds)
 
-    @backlog
     def test_a_look_asking_whether_reflection_can_reach_a_binding_of_the_program_is_not_refused(self):
         source = 'var counter = 0; function f() { return 1; } console.log(counter, f());'
         _looked_at_under_every_check(source, _AskingWhetherReflectionCanReachAName)

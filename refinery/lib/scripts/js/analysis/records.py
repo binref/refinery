@@ -45,7 +45,7 @@ from refinery.lib.scripts.js.analysis.model import (
     is_delete_operand,
     is_member_write_target,
 )
-from refinery.lib.scripts.js.analysis.reads import PARTS_READ, ReadKind, read_path
+from refinery.lib.scripts.js.analysis.reads import KINDS_OF_GROUPS, PARTS_READ, KindOf, ReadKind, apart, read_path
 from refinery.lib.scripts.js.builtins import PURE_INTRINSIC_ROOTS
 from refinery.lib.scripts.js.keys import key_may_be
 from refinery.lib.scripts.js.model import JsFunctionDeclaration, JsMemberExpression
@@ -258,15 +258,20 @@ class BindingRecords:
         """
         return self._state.unattributed.answers.get(binding, False)
 
+    @read_path(KindOf('test.group', KINDS_OF_GROUPS), subject='binding')
     def holds(self, binding: Binding, test: ReferenceTest) -> bool:
         """
         Whether no reference of *binding* fails *test*. The answer is kept and follows the edits
-        from then on.
+        from then on. It is found apart from the computation that asks
+        (`refinery.lib.scripts.js.analysis.reads.apart`), which reads it as a fact of the binding
+        of the kind an update reports a change of the group of the test under
+        (`ReferenceTest.group`, `refinery.lib.scripts.js.analysis.reads.KINDS_OF_GROUPS`).
         """
         state = self._state
         key = (binding, test)
         if key not in state.tests:
-            state.tests[key] = _failing(state.model, binding, test, None, True)
+            with apart():
+                state.tests[key] = _failing(state.model, binding, test, None, True)
         return state.tests[key] is None
 
 
