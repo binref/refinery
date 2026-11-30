@@ -32,8 +32,10 @@ of its own, in which a read beyond what the pass declares is noted; the notes of
 unit in one sweep are one, and what a run reads outside every look, every look read. The records
 keep the notes of the last look at each unit, taken by what they name, and those of the run outside
 its looks, held as the run of the program as a whole (`refinery.lib.scripts.js.analysis.reach`),
-and stand at the reports of the model and of the records of its bindings of the tree the last sweep
-of the pass started on. A sweep looks at the units due when it starts:
+and stand at the reports of the model, and for a pass that asks an analysis of the records of its
+bindings, of the tree the last sweep of the pass started on
+(`refinery.lib.scripts.js.analysis.changes.Standing`). A sweep looks at the units due when it
+starts:
 
 - the units the model reports built again, made, or listing their units again, which hold the
   nearest unit above every edit, and for a pass that asks an analysis the units the model looked up
@@ -77,7 +79,15 @@ from refinery.lib.scripts import (
 )
 from refinery.lib.scripts.analysis.units import UnitTree
 from refinery.lib.scripts.js.analysis.cache import ModelCache
-from refinery.lib.scripts.js.analysis.changes import RunFact
+from refinery.lib.scripts.js.analysis.changes import (
+    Changed,
+    ModelChange,
+    RecordChange,
+    ReportChain,
+    RunFact,
+    Standing,
+    Unknown,
+)
 from refinery.lib.scripts.js.analysis.model import SemanticModel
 from refinery.lib.scripts.js.analysis.reach import Holder, NoteIndex, holders, reached
 from refinery.lib.scripts.js.analysis.reads import (
@@ -88,7 +98,6 @@ from refinery.lib.scripts.js.analysis.reads import (
     noting_the_run,
     settle_every_standing,
 )
-from refinery.lib.scripts.js.analysis.records import RecordChange
 from refinery.lib.scripts.js.deobfuscation.unitpass import Look, UnitTransformer
 from refinery.lib.scripts.js.synth import JsSynthesizer
 from refinery.lib.scripts.pipeline import PassRecords
@@ -207,18 +216,15 @@ _ANSWERS = (
 )
 
 
-def _leads_to(earlier: RecordChange | None, later: RecordChange | None) -> bool:
-    """
-    Whether the report *later* follows the report *earlier* in the chain of the reports of one state
-    of the records of the bindings, or neither is given: a state built from scratch starts a chain
-    of its own, which no report of the state before it leads to.
-    """
-    report = earlier
-    while report is not None:
-        if report is later:
-            return True
-        report = report.later
-    return earlier is later
+_LOOKING: frozenset[type[ReportChain]] = frozenset({ModelChange})
+"""
+The states the records of a pass that asks no analysis read the reports of.
+"""
+
+_ASKING: frozenset[type[ReportChain]] = frozenset({ModelChange, RecordChange})
+"""
+The states the records of a pass that asks an analysis read the reports of.
+"""
 
 
 def _asks_an_analysis(notes: ReadNotes) -> bool:
@@ -242,16 +248,14 @@ class _Looked:
     What the looks of one unit pass left with the tree, under the semantic model *model*: the notes
     of the last look at each unit (*notes*) and what the last run read outside every look
     (*outside*), taken by what they name in one index (*index*), the first each held as the part of
-    its unit, the second as the run of the program as a whole; and the reports of the model
-    (*report*) and of the records of its bindings (*layer*), where the pass asks an analysis, that
-    the pass stands at.
+    its unit, the second as the run of the program as a whole; and where the pass stands in the
+    reports of the states it reads (*standing*).
     """
 
-    def __init__(self, model: SemanticModel, layer: RecordChange | None):
+    def __init__(self, model: SemanticModel, standing: Standing):
         self.model = model
         self.root = model.root
-        self.report = model.change
-        self.layer = layer
+        self.standing = standing
         self.index = NoteIndex()
         self.notes: dict[Node, ReadNotes] = {}
         self.outside: ReadNotes | None = None
@@ -389,9 +393,7 @@ class _Looks(_LookBlocks):
         looked = self._looked
         if looked is None:
             return
-        looked.report = self._models.model_without_the_scan.change
-        if looked.layer is not None:
-            looked.layer = self._models.binding_records.change
+        looked.standing = self._now()
         self._first_at = tree_version(self._models.root)
 
     def due(self, program: Node) -> Sequence[Node]:
@@ -449,12 +451,12 @@ class _Looks(_LookBlocks):
         looked = self._looked
         if looked is None:
             return
-        model = self._models.model_without_the_scan
-        for unit in looked.report.since().dropped_units:
-            looked.forget(unit)
-        looked.report = model.change
-        if looked.layer is not None:
-            looked.layer = self._models.binding_records.change
+        now = self._now()
+        report = looked.standing.until(now).of(ModelChange)
+        if not isinstance(report, Unknown):
+            for unit in report.dropped_units:
+                looked.forget(unit)
+        looked.standing = now
 
     def run_facts(self) -> set[RunFact]:
         """
@@ -479,22 +481,33 @@ class _Looks(_LookBlocks):
                 found.setdefault(unit, set()).add(fact)
         return {unit: frozenset(facts) for unit, facts in found.items()}
 
+    def _now(self) -> Standing:
+        """
+        Where the pass stands in the reports of the states it reads as the tree now stands.
+        """
+        models = self._models
+        if not self._transformer.asks:
+            return Standing.at(_LOOKING, models.model_without_the_scan.change)
+        layer = models.binding_records.change
+        return Standing.at(_ASKING, models.model_without_the_scan.change, layer)
+
     def _due(self) -> list[Node]:
         models = self._models
         transformer = self._transformer
         model = self._model = models.model_without_the_scan
-        layer = models.binding_records.change if transformer.asks else None
+        now = self._now()
         held = self._kept.looked.get(transformer)
         due: set[Node] | None = None
-        if held is not None and held.model is model and _leads_to(held.layer, layer):
-            self._fold(held, model)
-            due = self._reached(held, model)
+        if held is not None and held.model is model:
+            changed = held.standing.until(now)
+            if changed.knows(ModelChange, RecordChange):
+                self._fold(held, model)
+                due = self._reached(held, model, changed)
         if held is None or due is None:
             self._fresh = {}
-            held = self._kept.looked[transformer] = _Looked(model, layer)
+            held = self._kept.looked[transformer] = _Looked(model, now)
         looked = held
-        looked.report = model.change
-        looked.layer = layer
+        looked.standing = now
         self._looked = looked
         tree = self._tree = model.units
         self._spared = due is not None
@@ -514,14 +527,14 @@ class _Looks(_LookBlocks):
             settle_every_standing(notes, model.unit_of)
             looked.keep(unit, notes)
 
-    def _reached(self, looked: _Looked, model: SemanticModel) -> set[Node] | None:
-        since = looked.report.since()
+    def _reached(self, looked: _Looked, model: SemanticModel, changed: Changed) -> set[Node] | None:
+        since = changed.known(ModelChange)
         for unit in since.dropped_units:
             looked.forget(unit)
         due: set[Node] = {*since.rebuilt_units, *since.new_units, *since.relisted_units}
         transformer = self._transformer
-        if transformer.asks and looked.layer is not None:
-            for holder, unit in reached(looked.index, model, since, looked.layer.since(), transformer.kinds):
+        if transformer.asks:
+            for holder, unit in reached(looked.index, model, changed, transformer.kinds):
                 if holder is not Holder.PART:
                     return None
                 due.add(unit)

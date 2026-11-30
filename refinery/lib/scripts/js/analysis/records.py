@@ -7,7 +7,9 @@ itself, kept across edits. These are the built-in names a binding may hold throu
 asked (`BindingRecords.holds`, `ReferenceTest`), and whether each copy Annex B makes stores the
 function its declaration declares. An update of the records reads what the updates of the model
 changed (`refinery.lib.scripts.js.analysis.changes.ModelChange`) and reports, for every binding,
-which group of what a reader reads of it changed (`RecordChange`, `RecordGroup`).
+which group of what a reader reads of it changed
+(`refinery.lib.scripts.js.analysis.changes.RecordChange`,
+`refinery.lib.scripts.js.analysis.changes.RecordGroup`).
 """
 from __future__ import annotations
 
@@ -19,7 +21,13 @@ from typing import AbstractSet, Callable, Generic, Iterable, Iterator, Mapping, 
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.components import strongly_connected_components
-from refinery.lib.scripts.js.analysis.changes import ModelChange, ProgramFact, ReportChain
+from refinery.lib.scripts.js.analysis.changes import (
+    ModelChange,
+    RecordChange,
+    RecordGroup,
+    ReportChain,
+    Standing,
+)
 from refinery.lib.scripts.js.analysis.intrinsics import (
     SPECIES_KEYS,
     binding_unattributed_sources,
@@ -46,8 +54,6 @@ from refinery.lib.scripts.modelcache import ChangeSet
 __all__ = [
     'BindingRecords',
     'CarriedFact',
-    'RecordChange',
-    'RecordGroup',
     'RecordState',
     'ReferenceTest',
     'build_records',
@@ -56,26 +62,10 @@ __all__ = [
 ]
 
 
-class RecordGroup(enum.Flag):
-    """
-    A group of what a reader reads of a binding (`RecordChange`):
-
-    - *RESOLUTION*: its kind and scope, what its references say of it
-      (`refinery.lib.scripts.js.analysis.model.Binding.captured` and the like), whether it is read
-      at all, and whether every read is the operand of a `delete` (`ReferenceTest.ONLY_DELETED`);
-    - *VALUES*: its declarations and writes, what they store and what the names in that reach, and
-      whether a copy Annex B makes into it stores the function;
-    - *OWNED*: the other tests over all its references (`ReferenceTest`);
-    - *NAMES*: the built-in names it may hold (`BindingRecords.names_of`);
-    - *UNATTRIBUTED*: whether it may hold a built-in object no name leads to
-      (`BindingRecords.may_hold_unattributed`).
-    """
-    RESOLUTION = enum.auto()
-    VALUES = enum.auto()
-    OWNED = enum.auto()
-    NAMES = enum.auto()
-    UNATTRIBUTED = enum.auto()
-
+_READS: frozenset[type[ReportChain]] = frozenset({ModelChange})
+"""
+The states the records read the reports of (`refinery.lib.scripts.js.analysis.changes.Standing`).
+"""
 
 _RESOLUTION_PARTS = PARTS_READ[ReadKind.RESOLUTION]
 
@@ -146,37 +136,9 @@ where it is judged as a whole (`refinery.lib.scripts.js.analysis.model.SemanticM
 
 _NO_NAMES: frozenset[str] = frozenset()
 
-_NO_GROUPS: Mapping[Binding, RecordGroup] = MappingProxyType({})
-
 _NO_HOLDERS: frozenset[Binding] = frozenset()
 
 _Fact = TypeVar('_Fact')
-
-
-@dataclass(eq=False)
-class RecordChange(ReportChain['RecordChange']):
-    """
-    What one update of the records of a model changed: for every binding, the groups of what a
-    reader reads of it that changed (`groups`, `RecordGroup`), and the facts of the program that
-    changed, which every reader of them reads (`facts`). The reports of the updates of the records
-    form a chain (`refinery.lib.scripts.js.analysis.changes.ReportChain`).
-    """
-    groups: Mapping[Binding, RecordGroup] = field(default_factory=lambda: _NO_GROUPS)
-    facts: frozenset[ProgramFact] = frozenset()
-    later: RecordChange | None = None
-
-    @classmethod
-    def folded(cls, reports: Iterable[RecordChange]) -> RecordChange:
-        """
-        The groups of each binding and the facts that changed in any of *reports*.
-        """
-        groups: dict[Binding, RecordGroup] = {}
-        facts: set[ProgramFact] = set()
-        for report in reports:
-            for binding, changed in report.groups.items():
-                groups[binding] = groups.get(binding, RecordGroup(0)) | changed
-            facts.update(report.facts)
-        return RecordChange(MappingProxyType(groups), frozenset(facts))
 
 
 @dataclass(eq=False)
@@ -228,8 +190,9 @@ class _Carrier(Generic[_Fact]):
 @dataclass(eq=False)
 class RecordState:
     """
-    The records of the bindings of *model*, kept across its updates (`update_records`), as of the
-    report of the update of the model they stand at (*report*):
+    The records of the bindings of *model*, kept across its updates (`update_records`), as of
+    where they stand in the reports of the updates of the model (*standing*,
+    `refinery.lib.scripts.js.analysis.changes.Standing`):
 
     - *names*: the built-in names each binding may hold (`BindingRecords.names_of`);
     - *unattributed*: whether each binding may hold a built-in object no name leads to
@@ -239,10 +202,11 @@ class RecordState:
     - *copies*: for every copy Annex B makes, taken by what it copies, whether it stores the
       function its declaration declares
       (`refinery.lib.scripts.js.analysis.model.SemanticModel.copy_stores_the_function`);
-    - *change*: the report of the update that made the records what they are (`RecordChange`).
+    - *change*: the report of the update that made the records what they are
+      (`refinery.lib.scripts.js.analysis.changes.RecordChange`).
     """
     model: SemanticModel
-    report: ModelChange
+    standing: Standing
     names: CarriedFact[frozenset[str]]
     unattributed: CarriedFact[bool]
     tests: dict[tuple[Binding, ReferenceTest], _Failing | None]
@@ -532,7 +496,7 @@ def build_records(model: SemanticModel) -> RecordState:
     searched = _Searched()
     return RecordState(
         model,
-        model.change,
+        Standing.at(_READS, model.change),
         _carried(model, _NAMES, searched),
         _carried(model, _UNATTRIBUTED, searched),
         {},
@@ -557,10 +521,11 @@ def update_records(state: RecordState, changes: ChangeSet) -> RecordState:
       failed is among those and none of them fails.
 
     The groups of what a reader reads that changed, for each binding, and the facts of the program
-    that changed are reported (`RecordChange`).
+    that changed are reported (`refinery.lib.scripts.js.analysis.changes.RecordChange`).
     """
     model = state.model
-    report = state.report.since()
+    now = Standing.at(_READS, model.change)
+    report = state.standing.until(now).known(ModelChange)
     groups: dict[Binding, RecordGroup] = {}
 
     def note(binding: Binding, group: RecordGroup) -> None:
@@ -586,7 +551,7 @@ def update_records(state: RecordState, changes: ChangeSet) -> RecordState:
     change = RecordChange(MappingProxyType(groups), report.facts)
     state.change.later = change
     state.change = change
-    state.report = model.change
+    state.standing = now
     return state
 
 

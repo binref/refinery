@@ -15,11 +15,9 @@ from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 from refinery.lib.scripts import Node, _remove_from_parent, _replace_in_parent, set_child, set_child_list, set_value
 from refinery.lib.scripts.js.analysis.cache import ModelCache
-from refinery.lib.scripts.js.analysis.changes import ModelChange
+from refinery.lib.scripts.js.analysis.changes import ModelChange, RecordChange, RecordGroup
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
 from refinery.lib.scripts.js.analysis.records import (
-    RecordChange,
-    RecordGroup,
     RecordState,
     ReferenceTest,
     update_records,

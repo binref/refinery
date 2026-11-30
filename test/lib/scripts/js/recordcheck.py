@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis import records as records_module
 from refinery.lib.scripts.js.analysis.cache import ModelCache
-from refinery.lib.scripts.js.analysis.changes import ProgramFact
+from refinery.lib.scripts.js.analysis.changes import ProgramFact, RecordChange, RecordGroup
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
     BindingKind,
@@ -34,7 +34,7 @@ from refinery.lib.scripts.js.analysis.model import (
 )
 from refinery.lib.scripts.js.analysis.pieces import copied
 from refinery.lib.scripts.js.analysis import reads
-from refinery.lib.scripts.js.analysis.records import RecordChange, RecordGroup, RecordState
+from refinery.lib.scripts.js.analysis.records import RecordState
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.keys import KeyAssumptions, key_text
 from refinery.lib.scripts.js.model import (

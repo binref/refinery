@@ -1,8 +1,9 @@
 """
 Which results of a JavaScript analysis kept across edits an update has to compute again: the notes
 of what each result read outside its unit (`refinery.lib.scripts.js.analysis.reads.ReadNotes`),
-taken by what they name (`NoteIndex`), and the results the reports of the semantic model and of the
-records of its bindings reach through them (`reached`). The write scan
+taken by what they name (`NoteIndex`), and the results reached through them by what changed in the
+states kept across edits since a reader stood at their reports (`reached`,
+`refinery.lib.scripts.js.analysis.changes.Changed`). The write scan
 (`refinery.lib.scripts.js.analysis.writescan`) and the effect model keep their notes here. A result
 is held by its node and by what it is (`Holder`): a function is a unit with a part of its own and a
 run with a last step of its own, and each holds notes of its own.
@@ -15,10 +16,20 @@ from dataclasses import dataclass, field
 from typing import AbstractSet, Iterable
 
 from refinery.lib.scripts import Node
-from refinery.lib.scripts.js.analysis.changes import EffectFact, ModelChange, ProgramFact, RunFact
+from refinery.lib.scripts.js.analysis.changes import (
+    Changed,
+    EffectChange,
+    EffectFact,
+    ModelChange,
+    ProgramFact,
+    RecordChange,
+    RecordGroup,
+    RunFact,
+    ScanChange,
+    Unknown,
+)
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
 from refinery.lib.scripts.js.analysis.reads import PARTS_READ, ReadKind, ReadNotes
-from refinery.lib.scripts.js.analysis.records import RecordChange, RecordGroup
 
 __all__ = [
     'Holder',
@@ -107,7 +118,7 @@ REFERENCED_KINDS = frozenset(_GROUPS_OF_KIND)
 """
 The kinds of read of the bindings the code of a unit references that `reached` can find the units
 by (its *referenced*): each is a group of the records of a binding
-(`refinery.lib.scripts.js.analysis.records.RecordGroup`), which the report of an update names where
+(`refinery.lib.scripts.js.analysis.changes.RecordGroup`), which the report of an update names where
 it changed. No other kind is.
 """
 
@@ -260,34 +271,33 @@ class NoteIndex:
 def reached(
     index: NoteIndex,
     model: SemanticModel,
-    report: ModelChange,
-    layer: RecordChange,
+    changed: Changed,
     referenced: AbstractSet[ReadKind],
-    facts: AbstractSet[EffectFact] = frozenset(),
-    names: AbstractSet[str] = frozenset(),
 ) -> set[Owner]:
     """
-    The results an update computes again, from the report *report* of the updates of *model* and
-    the report *layer* of the updates of the records of its bindings since the results were
-    computed, the facts of the effect model that changed since then (*facts*) and the global names
-    the write scan finds written otherwise than then (*names*): the part of every unit the model
-    built again, made or looked up again; the part of every unit referencing a binding that changed
-    in a kind of read among *referenced*, which the analysis reads of every binding the code of a
-    unit references without noting it, since the model finds those units
-    (`refinery.lib.scripts.js.analysis.model.SemanticModel.units_referencing`); and every result
-    whose notes name
+    The results an update computes again, from what changed since the results were computed
+    (*changed*), which tells what changed in *model* and in the records of its bindings: the part
+    of every unit the model built again, made or looked up again; the part of every unit
+    referencing a binding that changed in a kind of read among *referenced*, which the analysis
+    reads of every binding the code of a unit references without noting it, since the model
+    finds those units (`refinery.lib.scripts.js.analysis.model.SemanticModel.units_referencing`);
+    and every result whose notes name
     - a kind of read of a binding that changed in that kind, or a binding the model dropped;
     - a function at or above a unit built again, made, looked up again or dropped, whose body the
       result walked, or such a unit, whose code it looked at;
     - a fact of the program or of the effect model that changed;
-    - a global name of *names*, asked of the write scan;
+    - a global name the write scan finds written otherwise, asked of the scan;
     - the whole program.
 
-    The functions above the units are found by one climb up the tree from each unit, which ends
-    where an earlier climb passed, so that many units deep in one expression cost one climb.
+    Where it is not known what changed in the write scan or in the effect model, every result
+    whose notes name something of that state is reached. The functions above the units are found
+    by one climb up the tree from each unit, which ends where an earlier climb passed, so that
+    many units deep in one expression cost one climb.
     """
-    changed = {*report.rebuilt_units, *report.new_units, *report.relooked_units}
-    due: set[_Key] = set(changed)
+    report = changed.known(ModelChange)
+    layer = changed.known(RecordChange)
+    rebuilt = {*report.rebuilt_units, *report.new_units, *report.relooked_units}
+    due: set[_Key] = set(rebuilt)
     noted = index.bindings
     unnoted = RecordGroup(0)
     for kind in referenced:
@@ -309,16 +319,22 @@ def reached(
         for kind in ReadKind:
             due.update(holders(noted.get((binding, kind))))
     climbed: set[int] = set()
-    for unit in (*changed, *report.dropped_units):
+    for unit in (*rebuilt, *report.dropped_units):
         due.update(holders(index.units.get(unit)))
         cursor: Node | None = unit
         while cursor is not None and id(cursor) not in climbed:
             climbed.add(id(cursor))
             due.update(holders(index.bodies.get(cursor)))
             cursor = cursor.parent
-    for fact in (*report.facts, *facts):
+    effects = changed.of(EffectChange)
+    if isinstance(effects, Unknown):
+        facts = (*report.facts, *(fact for fact in index.facts if isinstance(fact, EffectFact)))
+    else:
+        facts = (*report.facts, *effects.facts)
+    for fact in facts:
         due.update(holders(index.facts.get(fact)))
-    for name in names:
+    scan = changed.of(ScanChange)
+    for name in index.names if isinstance(scan, Unknown) else scan.names:
         due.update(holders(index.names.get(name)))
     due.update(index.whole)
     return index.owners_of(due)

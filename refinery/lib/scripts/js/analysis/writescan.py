@@ -18,7 +18,13 @@ from types import MappingProxyType
 from typing import Mapping
 
 from refinery.lib.scripts import Node
-from refinery.lib.scripts.js.analysis.changes import ModelChange, ScanChange
+from refinery.lib.scripts.js.analysis.changes import (
+    ModelChange,
+    RecordChange,
+    ReportChain,
+    ScanChange,
+    Standing,
+)
 from refinery.lib.scripts.js.analysis.intrinsics import (
     INDEXED_KINDS,
     KEYED_WRITE_ROOTS,
@@ -31,7 +37,7 @@ from refinery.lib.scripts.js.analysis.intrinsics import (
 )
 from refinery.lib.scripts.js.analysis.reach import Holder, NoteIndex, reached
 from refinery.lib.scripts.js.analysis.reads import ReadNotes, settle_every_standing
-from refinery.lib.scripts.js.analysis.records import BindingRecords, RecordChange, RecordState
+from refinery.lib.scripts.js.analysis.records import BindingRecords, RecordState
 from refinery.lib.scripts.modelcache import ChangeSet
 
 __all__ = [
@@ -41,6 +47,13 @@ __all__ = [
     'served_scan',
     'update_scan',
 ]
+
+
+_READS: frozenset[type[ReportChain]] = frozenset({ModelChange, RecordChange})
+"""
+The states the write scan reads the reports of
+(`refinery.lib.scripts.js.analysis.changes.Standing`).
+"""
 
 
 @dataclass(eq=False)
@@ -128,16 +141,15 @@ def _move(counts: Counter[str], item: str, sign: int, touched: set[str], name: s
 class ScanState:
     """
     The write scan kept for the records of the bindings *records*, the base it is bound to, as of
-    the reports of the semantic model (*model_report*) and of the records (*records_report*) it
-    stands at: the part of every unit, the index of their notes, the counts the scan is composed
-    from, the scan composed last (*composed*, made again where a count crossed zero), the report
-    of the update that made the state what it is (*change*), and whether the model records what
-    every part assumed of a key (*recorded*): from the first time the state is served, and for
-    each part an update computes again.
+    where it stands in the reports of the semantic model and of the records (*standing*,
+    `refinery.lib.scripts.js.analysis.changes.Standing`): the part of every unit, the index of
+    their notes, the counts the scan is composed from, the scan composed last (*composed*, made
+    again where a count crossed zero), the report of the update that made the state what it is
+    (*change*), and whether the model records what every part assumed of a key (*recorded*): from
+    the first time the state is served, and for each part an update computes again.
     """
     records: RecordState
-    model_report: ModelChange
-    records_report: RecordChange
+    standing: Standing
     parts: dict[Node, WrittenPart]
     index: NoteIndex
     counts: _Counts
@@ -170,7 +182,8 @@ def build_scan(records: RecordState) -> ScanState:
         parts[unit] = part
         index.take((Holder.PART, unit), part.notes)
         counts.add(part, 1, touched)
-    return ScanState(records, model.change, records.change, parts, index, counts, _composed(counts), ScanChange(), False)
+    standing = Standing.at(_READS, model.change, records.change)
+    return ScanState(records, standing, parts, index, counts, _composed(counts), ScanChange(), False)
 
 
 def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
@@ -199,8 +212,9 @@ def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
     """
     records = state.records
     model = records.model
-    report = state.model_report.since()
-    layer = state.records_report.since()
+    now = Standing.at(_READS, model.change, records.change)
+    changed = state.standing.until(now)
+    report = changed.known(ModelChange)
     counts = state.counts
     touched: set[str] = set()
     for unit in report.dropped_units:
@@ -212,7 +226,7 @@ def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
         counts.bind(binding.name, 1, touched)
     for binding in report.dropped_bindings:
         counts.bind(binding.name, -1, touched)
-    due = [unit for _, unit in reached(state.index, model, report, layer, INDEXED_KINDS) if unit in model.pieces]
+    due = [unit for _, unit in reached(state.index, model, changed, INDEXED_KINDS) if unit in model.pieces]
     if due:
         aliases = _IntrinsicAliases(model, BindingRecords(records))
         for unit in due:
@@ -238,8 +252,7 @@ def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
     change = ScanChange(frozenset(changed_names), followable != new_followable)
     state.change.later = change
     state.change = change
-    state.model_report = model.change
-    state.records_report = records.change
+    state.standing = now
     return state
 
 

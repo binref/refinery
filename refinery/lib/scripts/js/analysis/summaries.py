@@ -27,12 +27,16 @@ from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.components import strongly_connected_components
 from refinery.lib.scripts.analysis.units import covering_unit
 from refinery.lib.scripts.js.analysis.changes import (
+    Changed,
     EffectChange,
     EffectFact,
     ModelChange,
     ProgramFact,
+    RecordChange,
+    ReportChain,
     RunFact,
     ScanChange,
+    Standing,
 )
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.evaluation import evaluated_later, owns_a_run
@@ -62,7 +66,6 @@ from refinery.lib.scripts.js.analysis.reads import (
     computing,
     settle_every_standing,
 )
-from refinery.lib.scripts.js.analysis.records import RecordChange
 from refinery.lib.scripts.js.analysis.units import RUN_UNITS
 from refinery.lib.scripts.js.analysis.writescan import ScanState
 from refinery.lib.scripts.js.builtins import PURE_INTRINSIC_ROOTS
@@ -1159,19 +1162,12 @@ class SummaryChange(NamedTuple):
     parts: list[Node]
 
 
-def update_summaries(
-    judgments: EffectJudgments,
-    composed: Summaries,
-    report: ModelChange,
-    layer: RecordChange,
-    facts: set[EffectFact],
-    names: frozenset[str],
-) -> SummaryChange:
+def update_summaries(judgments: EffectJudgments, composed: Summaries, changed: Changed) -> SummaryChange:
     """
-    Make *composed* the summaries of the model of *judgments* as it now stands, from the report
-    *report* of the updates of the model and the report *layer* of the updates of the records of
-    its bindings since the summaries were put together, the facts of the effect model that changed
-    since then (*facts*), and the global names the write scan finds written otherwise (*names*).
+    Make *composed* the summaries of the model of *judgments* as it now stands, from what changed
+    since the summaries were put together (*changed*): the reports of the updates of the model,
+    of the records of its bindings and of the write scan, and the facts of the effect model that
+    changed.
     The part of a unit is computed again where the rules of the shared index of notes reach it
     (`refinery.lib.scripts.js.analysis.reach.reached`); the part of a dropped unit is forgotten.
     The last step of a run is due where those rules reach its notes, where a dead-zone answer it
@@ -1185,6 +1181,7 @@ def update_summaries(
     """
     model = judgments.model
     root = model.root
+    report = changed.known(ModelChange)
     marked: set[Node] = set()
     moved: set[Node] = set()
     dropped: dict[Node, EffectSummary | None] = {}
@@ -1209,7 +1206,7 @@ def update_summaries(
             composed.dead_zones[binding] = not answer
             marked.update(node for holder, node in composed.index.owners_of(holders(held)) if holder is Holder.LAST_STEP)
     due: list[Node] = []
-    for holder, node in reached(composed.index, model, report, layer, INDEXED_KINDS, facts, names):
+    for holder, node in reached(composed.index, model, changed, INDEXED_KINDS):
         if holder is Holder.PART:
             if node in model.pieces:
                 due.append(node)
@@ -1239,8 +1236,7 @@ def update_summaries(
             continue
         visit[run] = None
         pending.extend(composed.callers.get(run, ()))
-    changed = _compute(judgments, composed, list(visit), marked)
-    return SummaryChange(changed, dropped, due)
+    return SummaryChange(_compute(judgments, composed, list(visit), marked), dropped, due)
 
 
 def _writers(composed: Summaries) -> dict[Binding, dict[Node, None]]:
@@ -1292,20 +1288,25 @@ def _unwrite(state: EffectState, run: Node, summary: EffectSummary) -> None:
 @dataclass(eq=False)
 class KeptEffects:
     """
-    The effect model kept across edits for the write scan *scan*, the base it is bound to, as of the
-    reports of the semantic model (*model_report*), of the records (*records_report*) and of the
-    scan (*scan_report*) it stands at: what its summaries are put together from (*composed*), what
-    a served effect model reads (*state*), and whether the model records what every part assumed of
-    a key (*recorded*): from the first time the state is served, and for each part an update
-    computes again.
+    The effect model kept across edits for the write scan *scan*, the base it is bound to, as of
+    where it stands in the reports of the semantic model, of the records and of the scan
+    (*standing*, `refinery.lib.scripts.js.analysis.changes.Standing`): what its summaries are put
+    together from (*composed*), what a served effect model reads (*state*), and whether the model
+    records what every part assumed of a key (*recorded*): from the first time the state is
+    served, and for each part an update computes again.
     """
     scan: ScanState
-    model_report: ModelChange
-    records_report: RecordChange
-    scan_report: ScanChange
+    standing: Standing
     composed: Summaries
     state: EffectState
     recorded: bool
+
+
+_READS: frozenset[type[ReportChain]] = frozenset({ModelChange, RecordChange, ScanChange})
+"""
+The states the kept effect model reads the reports of
+(`refinery.lib.scripts.js.analysis.changes.Standing`).
+"""
 
 
 def _judgments(model: SemanticModel, writes: IntrinsicWrites, dominance: DominanceModel | None, state: EffectState) -> EffectJudgments:
@@ -1324,7 +1325,8 @@ def build_kept_effects(scan: ScanState, writes: IntrinsicWrites, dominance: Domi
     state = EffectState(intrinsics_pristine(model), global_installs(model))
     composed = build_summaries(_judgments(model, writes, dominance, state))
     state = effect_state(state.intrinsics_pristine, state.installs, composed)
-    return KeptEffects(scan, model.change, records.change, scan.change, composed, state, False)
+    standing = Standing.at(_READS, model.change, records.change, scan.change)
+    return KeptEffects(scan, standing, composed, state, False)
 
 
 def update_kept_effects(kept: KeptEffects, changes: ChangeSet) -> KeptEffects:
@@ -1353,14 +1355,9 @@ def update_kept_effects(kept: KeptEffects, changes: ChangeSet) -> KeptEffects:
     state.intrinsics_pristine = pristine
     state.installs = installs
     judgments = _judgments(model, models.intrinsic_writes, models.dominance, state)
-    change = update_summaries(
-        judgments,
-        kept.composed,
-        kept.model_report.since(),
-        kept.records_report.since(),
-        facts,
-        kept.scan_report.since().names,
-    )
+    now = Standing.at(_READS, model.change, records.change, kept.scan.change)
+    changed = kept.standing.until(now).including(EffectChange(facts=frozenset(facts)))
+    change = update_summaries(judgments, kept.composed, changed)
     _publish(state, kept.composed, change)
     report = EffectChange(frozenset((*change.runs, *change.dropped)), frozenset(facts))
     state.change.later = report
@@ -1368,9 +1365,7 @@ def update_kept_effects(kept: KeptEffects, changes: ChangeSet) -> KeptEffects:
     if kept.recorded:
         for unit in change.parts:
             model.assumed_keys.take(kept.composed.parts[unit].assumed)
-    kept.model_report = model.change
-    kept.records_report = records.change
-    kept.scan_report = kept.scan.change
+    kept.standing = now
     return kept
 
 
