@@ -3,6 +3,8 @@ from __future__ import annotations
 import dataclasses
 import inspect
 
+from typing import Callable
+
 from unittest import mock
 
 from test import TestBase, lines_executed, todo
@@ -11,6 +13,7 @@ from test.lib.scripts.keptcheck import checks
 
 from refinery.lib import scripts
 from refinery.lib.scripts import Node, Transformer
+from refinery.lib.scripts.js.analysis import model as model_module
 from refinery.lib.scripts.js.analysis import reads as reads_module
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
@@ -26,12 +29,15 @@ from refinery.lib.scripts.js.analysis.summaries import build_summaries, last_ste
 from refinery.lib.scripts.js.deobfuscation import _Run
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
+    JsCallExpression,
     JsExpressionStatement,
     JsFunctionDeclaration,
+    JsFunctionExpression,
     JsIdentifier,
     JsNumericLiteral,
     JsReturnStatement,
     JsScript,
+    JsVariableDeclaration,
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.parser import JsParser
@@ -213,7 +219,6 @@ class TestAUnitReadsOutsideItselfOnlyThroughAReadPath(TestBase):
         with guarding():
             build_effects(build_semantic_model(_parse('function o() { var t; function f() { t = 1; } f(); return 2; } o();')))
 
-    @todo
     def test_a_node_read_inside_a_question_about_a_binding_that_the_binding_does_not_hold_is_refused(self):
         ast = _parse('function o() { var t; function f() { t = 1; } f(); return 2; } function far() { return 3; } o();')
         model = build_semantic_model(ast)
@@ -229,7 +234,6 @@ class TestAUnitReadsOutsideItselfOnlyThroughAReadPath(TestBase):
             with self.assertRaises(UnitReadRefused):
                 EffectModel(model, intrinsic_writes=writes)
 
-    @todo
     def test_a_binding_declared_outside_a_function_read_inside_a_question_about_the_body_of_the_function_is_refused(self):
         model = build_semantic_model(_parse('function a() { let t = 0; function b() { t++; } b(); return t; } var outside = 1; a();'))
         writes = build_intrinsic_writes(model)
@@ -405,6 +409,220 @@ class TestWhatTheEffectModelKeepsIsReadOnlyInsideAQuestionNamingIt(TestBase):
         self.assertTrue(first.noted(t, ReadKind.WRITERS))
         self.assertIn('w', {getattr(subject, 'name', None) for subject, _ in first.flattened().reads()})
         self.assertEqual(second, first)
+
+
+def _asked_what_t_holds_reading(test: TestBase, found: Callable[[JsScript], Node], read: Callable[[Node], object]) -> None:
+    ast = _parse(_A_NAME_HOLDING_A_FUNCTION)
+    model = build_semantic_model(ast)
+    binding = model.root_scope.bindings['t']
+    channels = SemanticModel._binding_value_channels
+    node = found(ast)
+
+    def reading(self, *args, **kwargs):
+        read(node)
+        return channels(self, *args, **kwargs)
+
+    with guarding(), mock.patch.object(SemanticModel, '_binding_value_channels', reading):
+        with reads_module.computing(model, _function(ast, 'f'), ReadNotes()):
+            test.assertIsNotNone(model.singular_value(binding))
+
+
+def _stored_function(ast: JsScript) -> JsFunctionExpression:
+    return next(node for node in ast.walk() if isinstance(node, JsFunctionExpression))
+
+
+def _the_body_of_the_stored_function(ast: JsScript) -> Node:
+    body = _stored_function(ast).body
+    assert body is not None
+    return body
+
+
+def _the_call_of_t(ast: JsScript) -> JsCallExpression:
+    return next(node for node in ast.walk() if isinstance(node, JsCallExpression))
+
+
+def _the_read_of_t_in_far(ast: JsScript) -> Node:
+    callee = _the_call_of_t(ast).callee
+    assert callee is not None
+    return callee
+
+
+def _the_name_t_declares(ast: JsScript) -> Node:
+    statement = ast.body[0]
+    assert isinstance(statement, JsVariableDeclaration)
+    name = statement.declarations[0].id
+    assert name is not None
+    return name
+
+
+class TestAQuestionAboutANameReadsUnderItsNoteOnlyWhatTheReportOfThatNoteCovers(TestBase):
+
+    def test_the_value_a_declaration_of_the_name_stores_is_read(self):
+        _asked_what_t_holds_reading(self, _stored_function, lambda node: getattr(node, 'params'))
+
+    def test_where_a_declaration_of_the_name_stands_in_its_declaration_statement_is_read(self):
+        _asked_what_t_holds_reading(self, lambda ast: ast.body[0], lambda node: getattr(node, 'declarations'))
+
+    def test_which_field_holds_a_declaration_of_the_name_asked_of_the_tree_is_read(self):
+        _asked_what_t_holds_reading(self, _the_name_t_declares, scripts.owning_field)
+
+    def test_another_field_of_the_declaration_statement_above_a_declaration_of_the_name_is_refused(self):
+        with self.assertRaises(UnitReadRefused):
+            _asked_what_t_holds_reading(self, lambda ast: ast.body[0], lambda node: getattr(node, 'kind'))
+
+    def test_the_code_inside_a_function_the_name_stores_is_refused(self):
+        with self.assertRaises(UnitReadRefused):
+            _asked_what_t_holds_reading(self, _the_body_of_the_stored_function, lambda node: getattr(node, 'body'))
+
+    def test_the_code_around_a_read_of_the_name_is_refused(self):
+        with self.assertRaises(UnitReadRefused):
+            _asked_what_t_holds_reading(self, _the_call_of_t, lambda node: getattr(node, 'arguments'))
+
+    def test_where_a_read_of_the_name_stands_read_as_its_parent_is_refused(self):
+        with self.assertRaises(UnitReadRefused):
+            _asked_what_t_holds_reading(self, _the_read_of_t_in_far, lambda node: getattr(node, 'parent'))
+
+    def test_where_a_read_of_the_name_stands_asked_of_the_tree_is_refused(self):
+        with self.assertRaises(UnitReadRefused):
+            _asked_what_t_holds_reading(self, _the_read_of_t_in_far, scripts.owning_field)
+
+    def test_which_field_holds_a_node_no_list_of_the_name_holds_asked_of_the_tree_is_refused(self):
+        with self.assertRaises(UnitReadRefused):
+            _asked_what_t_holds_reading(self, _the_call_of_t, scripts.owning_field)
+
+
+def _asked_whether_g_is_reached_without_its_name_reading(test: TestBase, read: Callable[[Node], object]) -> None:
+    ast = _parse('function g() { return 1; } function f() { return 2; } f(); g();')
+    model = build_semantic_model(ast)
+    references_new_target = model_module.references_new_target
+
+    def reading(function):
+        read(function)
+        return references_new_target(function)
+
+    g = _function(ast, 'g')
+    with guarding(), mock.patch.object(model_module, 'references_new_target', reading):
+        with reads_module.computing(model, _function(ast, 'f'), ReadNotes()):
+            test.assertFalse(model.reached_without_its_name(g))
+
+
+class TestAQuestionAboutAFunctionReadsUnderItsNoteOnlyItsCode(TestBase):
+
+    def test_the_code_at_or_below_the_function_is_read(self):
+        _asked_whether_g_is_reached_without_its_name_reading(self, lambda function: getattr(getattr(function, 'body'), 'body'))
+
+    def test_what_stands_above_the_function_is_refused(self):
+        with self.assertRaises(UnitReadRefused):
+            _asked_whether_g_is_reached_without_its_name_reading(self, lambda function: getattr(getattr(function, 'parent'), 'body'))
+
+
+def _described_reads(ast: JsScript, notes: ReadNotes) -> set[tuple[str, str]]:
+    position = {id(node): index for index, node in enumerate(ast.walk())}
+
+    def where(subject: object) -> str:
+        if isinstance(subject, Binding):
+            return F'{subject.name}@{position.get(id(subject.scope.node))}'
+        if isinstance(subject, Node):
+            return F'@{position.get(id(subject))}'
+        return str(subject)
+
+    flat = notes.flattened()
+    return {
+        *((kind.value, where(subject)) for subject, kind in flat.reads()),
+        *(('unit', where(unit)) for unit in flat.units),
+        *(('fact', fact.value) for fact in flat.facts),
+        *((('whole', ''),) if flat.whole else ()),
+    }
+
+
+def _noted_asking_alone_and_after_another_asked(
+    source: str,
+    first: Callable[[EffectModel, SemanticModel], object],
+    second: Callable[[EffectModel, SemanticModel], object],
+) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    noted: list[set[tuple[str, str]]] = []
+    for warmed in (False, True):
+        ast = _parse(source)
+        model = build_semantic_model(ast)
+        effects = build_effects(model)
+        if warmed:
+            with reads_module.computing(model, _function(ast, 'f'), ReadNotes()):
+                first(effects, model)
+        notes = ReadNotes()
+        with reads_module.computing(model, _function(ast, 'g'), notes):
+            second(effects, model)
+        noted.append(_described_reads(ast, notes))
+    return noted[0], noted[1]
+
+
+def _named_binding(model: SemanticModel, name: str) -> Binding:
+    return model.root_scope.bindings[name]
+
+
+def _declared_function(model: SemanticModel, name: str) -> Node:
+    function = next(iter(_named_binding(model, name).declarations)).parent
+    assert function is not None
+    return function
+
+
+_TWO_ASKERS = 'function f() { return 1; } function g() { return 2; } f(); g();'
+
+
+class TestAnAnswerTheEffectModelKeepsForManyAskers(TestBase):
+
+    @todo
+    def test_whether_the_program_may_run_code_it_does_not_hold_notes_for_a_second_asker_all_it_notes_alone(self):
+        def asked(effects: EffectModel, model: SemanticModel) -> object:
+            return effects.may_run_code_it_does_not_hold()
+        alone, second = _noted_asking_alone_and_after_another_asked(_TWO_ASKERS, asked, asked)
+        self.assertTrue(alone)
+        self.assertLessEqual(alone, second)
+
+    @todo
+    def test_whether_a_name_holds_a_container_no_code_changes_notes_for_a_second_asker_all_it_notes_alone(self):
+        source = 'function use(x) { return x.length; } var a = []; use(a); ' + _TWO_ASKERS
+
+        def asked(effects: EffectModel, model: SemanticModel) -> object:
+            return effects.binding_is_immutable_container(_named_binding(model, 'a'))
+        alone, second = _noted_asking_alone_and_after_another_asked(source, asked, asked)
+        self.assertTrue(alone)
+        self.assertLessEqual(alone, second)
+
+    @todo
+    def test_whether_a_callee_reads_its_own_arguments_notes_for_a_second_asker_all_it_notes_alone(self):
+        source = 'function use(x) { return x.length; } var a = [], b = []; use(a); use(b); ' + _TWO_ASKERS
+
+        def first(effects: EffectModel, model: SemanticModel) -> object:
+            return effects.binding_is_immutable_container(_named_binding(model, 'a'))
+
+        def second(effects: EffectModel, model: SemanticModel) -> object:
+            return effects.binding_is_immutable_container(_named_binding(model, 'b'))
+        alone, after = _noted_asking_alone_and_after_another_asked(source, first, second)
+        self.assertTrue(alone)
+        self.assertLessEqual(alone, after)
+
+    @todo
+    def test_what_a_use_of_a_function_may_do_to_it_notes_for_a_second_asker_all_it_notes_alone(self):
+        source = 'function h() { return 1; } var k = h; k(); ' + _TWO_ASKERS
+
+        def asked(effects: EffectModel, model: SemanticModel) -> object:
+            return effects.function_object_untouched(_declared_function(model, 'h'))
+        alone, second = _noted_asking_alone_and_after_another_asked(source, asked, asked)
+        self.assertTrue(alone)
+        self.assertLessEqual(alone, second)
+
+    @todo
+    def test_what_a_read_of_a_name_may_do_to_the_function_it_holds_notes_for_a_second_asker_all_it_notes_alone(self):
+        source = 'function h() { return 1; } function i() { return 2; } var k = h; k = i; k(); ' + _TWO_ASKERS
+
+        def first(effects: EffectModel, model: SemanticModel) -> object:
+            return effects.function_object_untouched(_declared_function(model, 'h'))
+
+        def second(effects: EffectModel, model: SemanticModel) -> object:
+            return effects.function_object_untouched(_declared_function(model, 'i'))
+        alone, after = _noted_asking_alone_and_after_another_asked(source, first, second)
+        self.assertTrue(alone)
+        self.assertLessEqual(alone, after)
 
 
 _NESTED_FUNCTIONS = 'function outer() { function inner(a) { return a; } return inner(0); } console.log(outer());'

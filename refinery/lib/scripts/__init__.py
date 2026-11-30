@@ -1491,15 +1491,23 @@ EDITS_AND_PLACEMENTS: tuple[Callable, ...] = (
     is_attached,
     attached_since,
     tree_root,
+)
+"""
+The functions through which a tree is edited, and those that tell whether its tree still holds a
+node and the root of its tree. What they read of a tree to do so is no read of the program, which a
+check of what a computation reads, such as the test suite's, does not count. The kinds of
+`EDITING_KINDS` edit and answer the same in batches. Which list or field of its parent holds a node
+is a read (`WHERE_A_NODE_STANDS`).
+"""
+
+WHERE_A_NODE_STANDS: tuple[Callable, ...] = (
     owning_list,
     owning_field,
 )
 """
-The functions through which a tree is edited, and those that tell where a node stands in its tree:
-whether its tree still holds it, which list or field of its parent holds it, and the root of its
-tree. What they read of a tree to do so is no read of the program, which a check of what a
-computation reads, such as the test suite's, does not count. The kinds of `EDITING_KINDS` edit and
-answer the same in batches.
+The functions that tell which list or field of its parent holds a node: what they answer is a read
+of the parent of the node and of that field of the parent, which a check of what a computation
+reads counts as such, outside an edit (`EDITS_AND_PLACEMENTS`).
 """
 
 EDITING_KINDS: tuple[type, ...] = (

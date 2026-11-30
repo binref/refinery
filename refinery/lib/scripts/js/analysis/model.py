@@ -1664,6 +1664,32 @@ def stored_value(write: Node) -> Node | None:
     return None
 
 
+_GOVERNING_A_STORE = (JsVariableDeclarator, JsAssignmentExpression, JsUpdateExpression)
+
+
+def store_watched(site: Node, unit: Node) -> tuple[Node, bool] | None:
+    """
+    Where the model watches for an edit that may make the declaration or write *site* in the code
+    of *unit* store another value than before (`_may_store_another_value`): at or below the
+    declarator, assignment or update nearest above the site in the unit, which governs the store
+    (true), or else at or below the node holding the site in the unit and in the fields of the unit
+    itself (false). `None` for the name of a function or class declaration, which stores what it
+    declares, and for a site that does not stand in the unit, which may store anything.
+    """
+    parent = site.parent
+    if isinstance(parent, (JsFunctionDeclaration, JsClassDeclaration)) and parent.id is site:
+        return None
+    holder = site
+    while parent is not unit:
+        if parent is None:
+            return None
+        if isinstance(parent, _GOVERNING_A_STORE):
+            return parent, True
+        holder = parent
+        parent = parent.parent
+    return holder, False
+
+
 def _may_store_another_value(
     site: Node,
     unit: Node,
@@ -1679,11 +1705,12 @@ def _may_store_another_value(
     before (`_UpdateState.resolved_again`).
 
     The name of a function or class declaration stores the function or class, the same one where
-    the declaration was a node of the unit before. Otherwise the declarator, assignment or update
-    nearest above the site in the unit stores the same where it was a node of the unit before, no
-    edit lies at or below it and no reference below it reaches another binding. A site with none of
-    these above it, a parameter or the target of a loop, stores the same where the node holding it
-    in the unit meets these conditions and no field of the node of the unit was written.
+    the declaration was a node of the unit before. Otherwise the node the model watches for the
+    site (`store_watched`) decides: the declarator, assignment or update nearest above the site in
+    the unit stores the same where it was a node of the unit before, no edit lies at or below it
+    and no reference below it reaches another binding. A site with none of these above it, a
+    parameter or the target of a loop, stores the same where the node holding it in the unit meets
+    these conditions and no field of the node of the unit was written.
     """
     def changed(node: Node) -> bool:
         return (
@@ -1695,15 +1722,11 @@ def _may_store_another_value(
     parent = site.parent
     if isinstance(parent, (JsFunctionDeclaration, JsClassDeclaration)) and parent.id is site:
         return known is not None and parent not in known
-    holder = site
-    while parent is not unit:
-        if parent is None:
-            return True
-        if isinstance(parent, (JsVariableDeclarator, JsAssignmentExpression, JsUpdateExpression)):
-            return changed(parent)
-        holder = parent
-        parent = parent.parent
-    return changed(holder) or written_since(unit, since)
+    watched = store_watched(site, unit)
+    if watched is None:
+        return True
+    node, governs = watched
+    return changed(node) or not governs and written_since(unit, since)
 
 
 def loop_head_assigns(declarator: JsVariableDeclarator) -> bool:

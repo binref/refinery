@@ -517,12 +517,16 @@ class Noted(NamedTuple):
       it, which a unit built again, made, looked up again or dropped at or below the function
       reaches instead, as the semantic model reports it;
     - *stands*: where the subject of a read stands in the tree, at or below which a read that walks
-      a body covers it (`covers`); `None` where no such read covers it.
+      a body covers it (`covers`); `None` where no such read covers it;
+    - *around*: whether a read of the kind reads the code around its subject, all of which the
+      unit holding the subject covers (`ReadNotes.settle_standing`), which the model builds again
+      with that unit.
     """
     kept: str | None
     reported: tuple[Reported, ...] = ()
     body: bool = False
     stands: Callable[[Any], Node] | None = None
+    around: bool = False
 
 
 def _published(kind: ReadKind) -> Reported:
@@ -580,7 +584,7 @@ NOTED: dict[ReadKind, Noted] = {
     ReadKind.CALLS        : Noted(None),
     ReadKind.PROGRAM      : Noted(None),
     ReadKind.VERSION      : _binding(),
-    ReadKind.STANDING     : Noted('standing', stands=_itself),
+    ReadKind.STANDING     : Noted('standing', stands=_itself, around=True),
     ReadKind.WRITTEN      : Noted('names', (Reported(ScanChange, lambda report: report.names),)),
     ReadKind.RUN          : Noted(None),
     ReadKind.SUMMARY      : Noted('functions', (Reported(EffectChange, lambda report: report.runs),)),

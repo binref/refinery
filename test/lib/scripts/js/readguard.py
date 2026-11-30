@@ -9,8 +9,18 @@ the parts of the facts its answers about reflection, dispatch, constructors and 
 off, and records the references through member accesses on the global object of.
 
 A unit computed with notes of what it reads (`refinery.lib.scripts.js.analysis.reads.computing`)
-is checked further. Every read inside a read path that names what it reads of is covered by the
-note that read path makes, and the note has to be among the notes when the unit is done. A field
+is checked further. A read inside a read path that names what it reads of is covered by the note
+that read path makes only where the report that reaches the kind of that note names every change
+of what was read (`_Held`), and the note has to be among the notes when the unit is done: for a
+function, the code at or below it but where it stands; for the code around a node, all of it; for
+a name, its declarations and references themselves but where they stand, and, by the parts of the
+binding the kind reads (`refinery.lib.scripts.js.analysis.reads.PARTS_READ`), where a declaration
+stands up to the node holding the statement list it stands in, and the code the model watches for
+another value stored (`refinery.lib.scripts.js.analysis.model.store_watched`); for a summary, a
+writer set or a global name, nothing of the tree. Which list or field of its parent holds a node,
+asked of the tree (`refinery.lib.scripts.WHERE_A_NODE_STANDS`), is a read of where the node stands
+and of that field, outside an edit; which scope the body of a function introduces is a lookup, and
+no read. Every other read inside such a read path is a read of the unit. A field
 of the binding the read path names is refused where it is read unless the kind of the read path
 reads the part the field belongs to, or a kind the read path itself noted of the binding since it
 began does; inside a computation with notes of its own that the read path started, such as an
@@ -80,7 +90,7 @@ from refinery.lib import scripts
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.units import covering_unit
 from refinery.lib.scripts.js.analysis import reads
-from refinery.lib.scripts.js.analysis.changes import EffectFact, ProgramFact, Published, RunFact
+from refinery.lib.scripts.js.analysis.changes import EffectFact, ProgramFact, Published, RecordChange, RunFact
 from refinery.lib.scripts.js.analysis.intrinsics import IntrinsicWrites
 from refinery.lib.scripts.js.analysis.judgments import EffectJudgments, _EffectAnswers
 from refinery.lib.scripts.js.analysis.model import (
@@ -91,6 +101,8 @@ from refinery.lib.scripts.js.analysis.model import (
     Scope,
     SemanticModel,
     StoredAnswers,
+    statement_list_of,
+    store_watched,
 )
 from refinery.lib.scripts.js.analysis.pieces import _PART_OF_FIELD, Piece, Region
 from refinery.lib.scripts.js.analysis.reads import (
@@ -195,6 +207,7 @@ class _Question:
     kind: ReadKind
     notes: ReadNotes
     noted_before: frozenset[ReadKind]
+    held: _Held | None = None
 
 
 _parts: list[_Part | None] = []
@@ -327,10 +340,130 @@ def refuse(read: str) -> None:
 def _current() -> _Read | None:
     if not _checked():
         return None
-    notes = reads._frames[-1]
-    if _named and _named[-1].notes is notes:
-        return None
-    return _part().read_in(notes)
+    return _part().read_in(reads._frames[-1])
+
+
+_REFERENCE_LISTS = ('declarations', 'reads', 'writes', 'indefinite_writes', 'dynamic_refs')
+
+_STORING_LISTS = ('declarations', 'writes', 'indefinite_writes', 'dynamic_refs')
+
+_OF_THE_LISTS = frozenset(
+    kind
+    for kind, noted in NOTED.items()
+    if kind in PARTS_READ or any(reported.state is RecordChange for reported in noted.reported)
+)
+"""
+The kinds of read of a binding that the reports of the model or of the records reach: a question of
+such a kind reads the declarations and references of its binding under its own note.
+"""
+
+
+def _at_or_below(node: Node | None, top: Node) -> bool:
+    while node is not None:
+        if node is top:
+            return True
+        node = node.parent
+    return False
+
+
+def _fields_holding(node: Node, child: Node) -> set[str]:
+    held: set[str] = set()
+    for name in scripts.child_fields(type(node)):
+        value = getattr(node, name)
+        if value is child or isinstance(value, list) and any(
+            item is child or isinstance(item, tuple) and any(part is child for part in item) for item in value
+        ):
+            held.add(name)
+    return held
+
+
+@dataclass(eq=False)
+class _Held:
+    """
+    What a question naming its subject reads under its own note: every read where it asks of the
+    code around a node (*around*); for a question about the code of a function, the reads at or
+    below that function (*walked*), but where it stands; for a question about a binding, the fields
+    but `parent` of its declarations and references (*own*), where the kind reads them, each field
+    of the nodes from one of its declarations up to the node holding the statement list it stands
+    in that the way down leads through, and `parent` of each of them but that node (*declaring*),
+    where the kind reads what declares the binding, and the reads at or below a node the model
+    watches for another value stored (*stored*), down to the roots of the units nested there, but
+    where the watched node stands, where the kind reads what the binding stores. A question of
+    any other kind reads nothing of the tree under its note.
+    """
+    around: bool = False
+    walked: Node | None = None
+    own: set[int] = field(default_factory=set)
+    declaring: dict[int, set[str]] = field(default_factory=dict)
+    stored: set[int] = field(default_factory=set)
+
+    @classmethod
+    def of(cls, model: SemanticModel, subject: object, kind: ReadKind) -> _Held:
+        noted = NOTED[kind]
+        if noted.around:
+            return cls(around=True)
+        if noted.body and isinstance(subject, Node):
+            return cls(walked=subject)
+        held = cls()
+        if not isinstance(subject, Binding) or kind not in _OF_THE_LISTS:
+            return held
+        held.own.update(id(node) for name in _REFERENCE_LISTS for node in getattr(subject, name))
+        parts = PARTS_READ.get(kind, Published(0))
+        if parts & Published.DECLARED:
+            for declaration in subject.declarations:
+                held.declaring.setdefault(id(declaration), set()).add('parent')
+                below: Node = declaration
+                cursor = declaration.parent
+                while cursor is not None:
+                    fields = held.declaring.setdefault(id(cursor), set())
+                    fields.update(_fields_holding(cursor, below))
+                    if statement_list_of(cursor) is not None:
+                        break
+                    fields.add('parent')
+                    below = cursor
+                    cursor = cursor.parent
+        if parts & Published.STORED:
+            for name in _STORING_LISTS:
+                for site in getattr(subject, name):
+                    if (unit := model.unit_of(site)) is not None and (watched := store_watched(site, unit)) is not None:
+                        held.stored.add(id(watched[0]))
+        return held
+
+    def holds(self, node: Node, name: str) -> bool:
+        if self.around:
+            return True
+        if self.walked is not None:
+            return _at_or_below(node, self.walked) and not (node is self.walked and name == 'parent')
+        key = id(node)
+        if key in self.own and name != 'parent' or name in self.declaring.get(key, ()):
+            return True
+        cursor: Node | None = node
+        while self.stored and cursor is not None:
+            if id(cursor) in self.stored:
+                return cursor is not node or name != 'parent'
+            if cursor is not node and MODEL_UNITS.is_unit(cursor):
+                return False
+            cursor = cursor.parent
+        return False
+
+
+def _own_read(node: Node, name: str) -> bool:
+    """
+    Whether the read of the field *name* of *node* is made inside a read path that names what it
+    reads of, in the computation that read path notes in, and is one its note covers (`_Held`).
+    """
+    if not _named or _named[-1].notes is not reads._frames[-1]:
+        return False
+    question = _named[-1]
+    _inside[0] += 1
+    _unchecked[0] += 1
+    try:
+        if question.held is None:
+            question.held = _Held.of(_part().model, question.subject, question.kind)
+        return question.held.holds(node, name)
+    finally:
+        _unchecked[0] -= 1
+        _inside[0] -= 1
 
 
 def _read_in_question(question: _Question, binding: Binding, name: str) -> None:
@@ -404,20 +537,21 @@ def _enter() -> None:
         ):
             if not _inside[0]:
                 refuse(F'{type(self).__name__}.{name} outside the unit')
-            elif (read := _current()) is not None:
+            elif (read := _current()) is not None and not _own_read(self, name):
                 read.nodes[id(self)] = self
                 read.names.setdefault(id(self), set()).add(name)
         return node_read(self, name)
 
     def binding_get(self, name: str):
+        asked = bool(_named) and _named[-1].subject is self
         if name in LISTS:
             if not _inside[0] and not _apart():
                 refuse(F'the {name} of a binding')
-            elif (read := _current()) is not None:
+            elif not asked and (read := _current()) is not None:
                 read.fields.add((self, name))
-        elif name in FIELDS and (read := _current()) is not None:
+        elif name in FIELDS and not asked and (read := _current()) is not None:
             read.fields.add((self, name))
-        if _named and _named[-1].subject is self and name in _PART_OF_FIELD and _checked():
+        if asked and name in _PART_OF_FIELD and _checked():
             _read_in_question(_named[-1], self, name)
         return binding_read(self, name)
 
@@ -837,6 +971,16 @@ def _no_read(function: typing.Callable) -> typing.Callable:
     return edit_or_placement
 
 
+def _placed(function: typing.Callable[[Node], tuple[Node, str] | None]) -> typing.Callable[[Node], tuple[Node, str] | None]:
+    @functools.wraps(function)
+    def where_it_stands(node: Node) -> tuple[Node, str] | None:
+        answer = function(node)
+        if answer is not None and _checked():
+            getattr(*answer)
+        return answer
+    return where_it_stands
+
+
 def _built_by_copying(clone: typing.Callable[[Node], Node]) -> typing.Callable[[Node], Node]:
     @functools.wraps(clone)
     def copied(node: Node) -> Node:
@@ -876,9 +1020,11 @@ def _apart_from_the_computation_in_progress(apart: typing.Callable[[], contextli
 def _exempt_edits_and_builds() -> typing.Callable[[], None]:
     """
     Replace, where modules and classes hold them, every function through which a tree is edited or a
-    node asked where it stands (`refinery.lib.scripts.EDITS_AND_PLACEMENTS`) and every method of a
-    kind that does so in batches (`refinery.lib.scripts.EDITING_KINDS`) by one whose reads are no
-    reads of the computation in progress, and the block that computes apart from it
+    node asked whether it stands in it (`refinery.lib.scripts.EDITS_AND_PLACEMENTS`) and every method
+    of a kind that does so in batches (`refinery.lib.scripts.EDITING_KINDS`) by one whose reads are no
+    reads of the computation in progress, every function asked which list or field holds a node
+    (`refinery.lib.scripts.WHERE_A_NODE_STANDS`) by one that reads that field of the parent as well,
+    and the block that computes apart from it
     (`refinery.lib.scripts.js.analysis.reads.apart`), in which a model is built or updated, by one
     that checks no read made in it as a read of that computation. Return what puts the originals
     back.
@@ -888,6 +1034,11 @@ def _exempt_edits_and_builds() -> typing.Callable[[], None]:
         wrapper = _no_read(function)
         for holder, name, held in list(_owners(function)):
             setattr(holder, name, wrapper)
+            replaced.append((holder, name, held))
+    for function in scripts.WHERE_A_NODE_STANDS:
+        placed = _placed(function)
+        for holder, name, held in list(_owners(function)):
+            setattr(holder, name, placed)
             replaced.append((holder, name, held))
     for kind in scripts.EDITING_KINDS:
         for name, held in list(vars(kind).items()):
@@ -943,6 +1094,8 @@ def install() -> typing.Callable[[], None]:
             _looking_up[0] -= 1
 
     SemanticModel.lookup = lookup_watched
+    function_scope = SemanticModel.function_scope
+    SemanticModel.function_scope = _no_read(function_scope)
     layers_in = SemanticModel._layers_in
     facts_in = SemanticModel._facts_in
     member_uses_in = SemanticModel._member_uses_in
@@ -976,6 +1129,7 @@ def install() -> typing.Callable[[], None]:
         stop_watching()
         SemanticModel._hand_over_at = hand_over_at
         SemanticModel.lookup = lookup
+        SemanticModel.function_scope = function_scope
         SemanticModel._layers_in = layers_in
         SemanticModel._facts_in = facts_in
         SemanticModel._member_uses_in = member_uses_in
