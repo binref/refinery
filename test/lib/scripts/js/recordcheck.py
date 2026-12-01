@@ -5,14 +5,15 @@ changed, what a reader of each group of what a reader reads of a binding gets
 (`refinery.lib.scripts.js.analysis.changes.RecordGroup`) is taken again for every binding and
 compared with what it got when the records were served before, which the check keeps on the records
 themselves so that it lives no longer than they do, together with the answer of every test a
-reader asked of them since. A binding kept across the update whose group changed where the report
-of the update names neither that group of the binding nor, for what reads them, the facts of the
-program it reads, fails the read, while `checking` holds. A value is taken up to the code the units
-standing in it cover, which is a body the value lends and not the value. A write that names no value
-and is the target of no assignment or declarator, such as the global object handed to a call,
-stores what the keys say that a destructuring around it reads on its way to the write, and nothing
-of the code around it otherwise. What the check reads, it reads apart from the computation that
-asked for the records (`refinery.lib.scripts.js.analysis.reads.apart`), which notes none of it.
+reader asked of them since, and the one function holding every reference of each binding a reader
+asked that of. A binding kept across the update whose group changed where the report of the update
+names neither that group of the binding nor, for what reads them, the facts of the program it
+reads, fails the read, while `checking` holds. A value is taken up to the code the units standing
+in it cover, which is a body the value lends and not the value. A write that names no value and is
+the target of no assignment or declarator, such as the global object handed to a call, stores what
+the keys say that a destructuring around it reads on its way to the write, and nothing of the code
+around it otherwise. What the check reads, it reads apart from the computation that asked for the
+records (`refinery.lib.scripts.js.analysis.reads.apart`), which notes none of it.
 """
 from __future__ import annotations
 
@@ -179,6 +180,7 @@ def _every_binding(model: SemanticModel) -> typing.Iterator[Binding]:
 class _Taken:
     change: RecordChange
     seen: dict[Binding, _Seen]
+    homes: dict[Binding, Node | None]
 
 
 def _take(state: RecordState) -> _Taken:
@@ -194,6 +196,7 @@ def _take(state: RecordState) -> _Taken:
         return _Taken(
             state.change,
             {binding: _seen(model, state, binding, asked.get(binding, [])) for binding in _every_binding(model)},
+            {binding: records_module._one_function_holding(binding) for binding in state.homes},
         )
     finally:
         model._answers = answers
@@ -222,6 +225,13 @@ def _compare(before: _Taken, after: _Taken, change: RecordChange) -> None:
         for test, holds in now.tests.items():
             if was.tests.get(test, holds) != holds and test.group not in groups:
                 missed.append(F'the test {test.value}')
+        if (
+            binding in before.homes
+            and binding in after.homes
+            and before.homes[binding] is not after.homes[binding]
+            and RecordGroup.ONE_FUNCTION not in groups
+        ):
+            missed.append('the one function holding every reference')
         if missed:
             raise UnreportedRecordChange(
                 F'the records of {binding.name!r} ({binding.kind.name}) changed in {", ".join(missed)} unreported'
@@ -251,11 +261,20 @@ def _note_asked(state: RecordState, binding: Binding, test: records_module.Refer
         seen.tests.setdefault(test, holds)
 
 
+def _note_asked_home(state: RecordState, binding: Binding, home: Node | None) -> None:
+    held: _Taken | None = vars(state).get(_TAKEN)
+    if held is None or held.change is not state.change:
+        return
+    if binding in held.seen:
+        held.homes.setdefault(binding, home)
+
+
 def install() -> typing.Callable[[], None]:
     served: property = vars(ModelCache)['binding_records']
     serve = served.fget
     assert serve is not None
     ask = records_module.BindingRecords.holds
+    ask_home = records_module.BindingRecords.one_function_holding
 
     def checked(self: ModelCache):
         records = serve(self)
@@ -272,11 +291,21 @@ def install() -> typing.Callable[[], None]:
             _note_asked(state, binding, test, holds)
         return holds
 
+    def asked_home(self: records_module.BindingRecords, binding: Binding) -> Node | None:
+        state = self._state
+        new = binding not in state.homes
+        home = ask_home(self, binding)
+        if new and checking[0]:
+            _note_asked_home(state, binding, home)
+        return home
+
     setattr(ModelCache, 'binding_records', property(checked, doc=served.__doc__))
     setattr(records_module.BindingRecords, 'holds', asked)
+    setattr(records_module.BindingRecords, 'one_function_holding', asked_home)
 
     def restore() -> None:
         setattr(ModelCache, 'binding_records', served)
         setattr(records_module.BindingRecords, 'holds', ask)
+        setattr(records_module.BindingRecords, 'one_function_holding', ask_home)
 
     return restore

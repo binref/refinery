@@ -33,6 +33,7 @@ from refinery.lib.scripts.js.model import (
     JsNumericLiteral,
     JsScript,
     JsThisExpression,
+    JsVariableDeclarator,
     JsWithStatement,
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
@@ -48,12 +49,17 @@ def _statement(source: str) -> Node:
     return JsParser(source).parse().body[0]
 
 
-def _body(root: Node, name: str) -> JsBlockStatement:
+def _function(root: Node, name: str) -> JsFunctionDeclaration:
     for node in root.walk():
         if isinstance(node, JsFunctionDeclaration) and node.id is not None and node.id.name == name:
-            assert node.body is not None
-            return node.body
+            return node
     raise LookupError(name)
+
+
+def _body(root: Node, name: str) -> JsBlockStatement:
+    body = _function(root, name).body
+    assert body is not None
+    return body
 
 
 def _prepend(body: JsBlockStatement | JsScript, source: str) -> None:
@@ -444,6 +450,70 @@ class TestTheTestsOverTheReferencesOfAVariable(KeptAnalysisTest):
         self.assertFalse(cache.binding_records.holds(_declared(cache.model, 'a'), ReferenceTest.SPECIES_UNWRITTEN))
 
 
+class TestTheOneFunctionHoldingEveryReferenceOfAVariable(KeptAnalysisTest):
+
+    def test_a_variable_another_function_stops_reading_is_held_by_the_function_left_storing_into_it(self):
+        ast = _parse('''
+            var x;
+            function f() { x = 1; }
+            function g() { return x; }
+        ''')
+        cache = ModelCache(ast)
+        self.assertIsNone(cache.binding_records.one_function_holding(_bound(cache.model, 'x')))
+        set_child_list(_body(ast, 'g'), 'body', [])
+        x = _bound(cache.model, 'x')
+        self.assertIs(cache.binding_records.one_function_holding(x), _function(ast, 'f'))
+        self.assertIn(RecordGroup.ONE_FUNCTION, _groups(cache, x))
+
+    def test_a_variable_read_in_another_function_once_an_edit_adds_the_read_is_held_by_no_one_function(self):
+        ast = _parse('''
+            var x;
+            function f() { x = 1; return x; }
+            function g() { return 1; }
+        ''')
+        cache = ModelCache(ast)
+        self.assertIs(cache.binding_records.one_function_holding(_bound(cache.model, 'x')), _function(ast, 'f'))
+        _prepend(_body(ast, 'g'), 'x;')
+        x = _bound(cache.model, 'x')
+        self.assertIsNone(cache.binding_records.one_function_holding(x))
+        self.assertIn(RecordGroup.ONE_FUNCTION, _groups(cache, x))
+
+    def test_a_variable_read_in_a_function_nested_in_the_one_storing_into_it_is_held_by_no_one_function(self):
+        ast = _parse('''
+            var x;
+            function f() { x = 1; function n() { return 1; } return n; }
+        ''')
+        cache = ModelCache(ast)
+        self.assertIs(cache.binding_records.one_function_holding(_bound(cache.model, 'x')), _function(ast, 'f'))
+        _prepend(_body(ast, 'n'), 'x;')
+        self.assertIsNone(cache.binding_records.one_function_holding(_bound(cache.model, 'x')))
+
+    def test_a_variable_given_a_value_where_it_is_declared_is_held_by_no_one_function(self):
+        ast = _parse('''
+            var x;
+            function f() { x = 1; return x; }
+        ''')
+        cache = ModelCache(ast)
+        self.assertIs(cache.binding_records.one_function_holding(_bound(cache.model, 'x')), _function(ast, 'f'))
+        declarator = next(node for node in ast.walk() if isinstance(node, JsVariableDeclarator))
+        set_child(declarator, 'init', JsNumericLiteral(value=0, raw='0'))
+        x = _bound(cache.model, 'x')
+        self.assertIsNone(cache.binding_records.one_function_holding(x))
+        self.assertIn(RecordGroup.ONE_FUNCTION, _groups(cache, x))
+
+    def test_an_edit_inside_the_function_holding_a_variable_that_leaves_every_reference_there_reports_no_change_of_it(self):
+        ast = _parse('''
+            var x;
+            function f() { x = 1; return x; }
+        ''')
+        cache = ModelCache(ast)
+        self.assertIs(cache.binding_records.one_function_holding(_bound(cache.model, 'x')), _function(ast, 'f'))
+        _prepend(_body(ast, 'f'), 't;')
+        x = _bound(cache.model, 'x')
+        self.assertIs(cache.binding_records.one_function_holding(x), _function(ast, 'f'))
+        self.assertNotIn(RecordGroup.ONE_FUNCTION, _groups(cache, x))
+
+
 class TestTheCheckOfTheReports(KeptAnalysisTest):
 
     def test_an_update_of_the_records_that_reports_nothing_of_a_change_fails_the_read(self):
@@ -508,6 +578,27 @@ class TestTheCheckOfTheReports(KeptAnalysisTest):
             cache = ModelCache(ast)
             self.assertFalse(cache.binding_records.holds(_bound(cache.model, 'o'), ReferenceTest.CONTAINED))
             set_child_list(_body(ast, 'f'), 'body', [])
+            with self.assertRaises(UnreportedRecordChange):
+                cache.binding_records
+
+    def test_an_update_of_the_records_that_reports_no_change_of_the_one_function_holding_a_variable_asked_since_fails_the_read(self):
+        def silent(state: RecordState, changes: ChangeSet) -> RecordState:
+            state = update_records(state, changes)
+            state.change.groups = MappingProxyType({
+                binding: groups & ~RecordGroup.ONE_FUNCTION for binding, groups in state.change.groups.items()
+            })
+            return state
+
+        ast = _parse('''
+            var x;
+            function f() { x = 1; }
+            function g() { return x; }
+        ''')
+        slot = ModelCache._KEPT['_binding_records']
+        with mock.patch.dict(ModelCache._KEPT, {'_binding_records': dataclasses.replace(slot, update=silent)}):
+            cache = ModelCache(ast)
+            self.assertIsNone(cache.binding_records.one_function_holding(_bound(cache.model, 'x')))
+            set_child_list(_body(ast, 'g'), 'body', [])
             with self.assertRaises(UnreportedRecordChange):
                 cache.binding_records
 

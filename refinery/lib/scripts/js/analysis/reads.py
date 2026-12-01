@@ -172,6 +172,11 @@ class ReadKind(enum.Enum):
     (`refinery.lib.scripts.js.analysis.effects.EffectModel.some_function_can_mutate`), read of
     the binding.
     """
+    ONE_FUNCTION = 'one_function'
+    """
+    The one function whose body holds every read of a binding and every site that stores into it,
+    where one does (`refinery.lib.scripts.js.analysis.records.BindingRecords.one_function_holding`).
+    """
     GRAPH = 'graph'
     """
     The control-flow graph of the script, of a function or of a field that runs at each
@@ -550,6 +555,7 @@ KINDS_OF_GROUPS: dict[RecordGroup, ReadKind] = {
     RecordGroup.OWNED        : ReadKind.OWNED,
     RecordGroup.NAMES        : ReadKind.NAMES,
     RecordGroup.UNATTRIBUTED : ReadKind.UNATTRIBUTED,
+    RecordGroup.ONE_FUNCTION : ReadKind.ONE_FUNCTION,
 }
 """
 For each group of what a reader reads of a binding in the records of the bindings
@@ -597,7 +603,8 @@ NOTED: dict[ReadKind, Noted] = {
     ReadKind.RUN          : Noted(None),
     ReadKind.SUMMARY      : Noted('functions', (Reported(EffectChange, lambda report: report.runs),)),
     ReadKind.WRITERS      : Noted('bindings', (Reported(EffectChange, lambda report: report.writers), _DROPPED)),
-    ReadKind.GRAPH       : Noted('functions', (Reported(FlowChange, lambda report: report.graphs),), stands=_itself),
+    ReadKind.ONE_FUNCTION : _binding(_grouped(ReadKind.ONE_FUNCTION)),
+    ReadKind.GRAPH      : Noted('functions', (Reported(FlowChange, lambda report: report.graphs),), stands=_itself),
 }
 """
 How the notes keep the reads of each kind, and which reports of the states kept across edits name

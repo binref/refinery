@@ -28,6 +28,7 @@ from refinery.lib.scripts.js.analysis.changes import (
     ReportChain,
     Standing,
 )
+from refinery.lib.scripts.js.analysis.evaluation import enclosing_run
 from refinery.lib.scripts.js.analysis.intrinsics import (
     SPECIES_KEYS,
     binding_unattributed_sources,
@@ -35,6 +36,7 @@ from refinery.lib.scripts.js.analysis.intrinsics import (
     value_sources,
 )
 from refinery.lib.scripts.js.analysis.model import (
+    FUNCTION_NODES,
     AnnexBCopy,
     Binding,
     ContainerRole,
@@ -202,6 +204,9 @@ class RecordState:
     - *copies*: for every copy Annex B makes, taken by what it copies, whether it stores the
       function its declaration declares
       (`refinery.lib.scripts.js.analysis.model.SemanticModel.copy_stores_the_function`);
+    - *homes*: for every binding a reader asked, the one function holding every read of it and
+      every site that stores into it, or `None` where none does
+      (`BindingRecords.one_function_holding`);
     - *change*: the report of the update that made the records what they are
       (`refinery.lib.scripts.js.analysis.changes.RecordChange`).
     """
@@ -211,6 +216,7 @@ class RecordState:
     unattributed: CarriedFact[bool]
     tests: dict[tuple[Binding, ReferenceTest], _Failing | None]
     copies: dict[tuple, bool]
+    homes: dict[Binding, Node | None]
     change: RecordChange
 
 
@@ -273,6 +279,22 @@ class BindingRecords:
             with apart():
                 state.tests[key] = _failing(state.model, binding, test, None, True)
         return state.tests[key] is None
+
+    @read_path(ReadKind.ONE_FUNCTION, subject='binding')
+    def one_function_holding(self, binding: Binding) -> Node | None:
+        """
+        The one function whose body holds every read of *binding* and every site that stores into
+        it (`refinery.lib.scripts.js.analysis.model.Binding.store_sites`), or `None` where they
+        stand in more than one function, at the top of the script, in a parameter list or in a
+        field that runs at each construction, or where there are none. A site in a function nested
+        in another stands in the nested one. The answer is kept and follows the edits from then on;
+        it is found apart from the computation that asks.
+        """
+        homes = self._state.homes
+        if binding not in homes:
+            with apart():
+                homes[binding] = _one_function_holding(binding)
+        return homes[binding]
 
 
 def _every_binding(model: SemanticModel) -> Iterator[Binding]:
@@ -484,6 +506,27 @@ def _failing(
     return None
 
 
+def _one_function_holding(binding: Binding) -> Node | None:
+    """
+    The answer of `BindingRecords.one_function_holding` for *binding*, worked out from its
+    references.
+    """
+    owner: Node | None = None
+    body: Node | None = None
+    for site in (*binding.reads, *binding.store_sites):
+        function = enclosing_run(site)
+        if not isinstance(function, FUNCTION_NODES):
+            return None
+        if owner is None:
+            owner = function
+            body = getattr(function, 'body', None)
+        elif function is not owner:
+            return None
+        if body is None or not site.is_descendant_of(body):
+            return None
+    return owner
+
+
 def _copy_key(copy: AnnexBCopy) -> tuple[JsFunctionDeclaration, Binding, Binding, bool]:
     return copy.declaration, copy.block, copy.var, copy.conditional
 
@@ -506,6 +549,7 @@ def build_records(model: SemanticModel) -> RecordState:
         _carried(model, _UNATTRIBUTED, searched),
         {},
         _copy_answers(model),
+        {},
         RecordChange(),
     )
 
@@ -523,7 +567,11 @@ def update_records(state: RecordState, changes: ChangeSet) -> RecordState:
     - a test a reader asked is checked again where a reference of the binding moved, stands in a
       unit built again, or is judged as a whole and changed: a failing reference elsewhere still
       fails; otherwise the references that moved are tested, and all of them where the one that
-      failed is among those and none of them fails.
+      failed is among those and none of them fails;
+    - the one function holding every reference of a binding a reader asked is found again where
+      a reference of the binding moved, stands in a unit built again or is judged as a whole and
+      changed, and where the model publishes a change of the binding: a `var x;` that is given a
+      value stores at the top of the script, and moves no reference.
 
     The groups of what a reader reads that changed, for each binding, and the facts of the program
     that changed are reported (`refinery.lib.scripts.js.analysis.changes.RecordChange`).
@@ -552,7 +600,9 @@ def update_records(state: RecordState, changes: ChangeSet) -> RecordState:
         if state.copies.get(key, stores) != stores:
             note(key[2], RecordGroup.VALUES)
     state.copies = copies
-    _update_tests(state, report, note)
+    built = _built_referencing(model, report)
+    _update_tests(state, report, built, note)
+    _update_homes(state, report, built, note)
     change = RecordChange(MappingProxyType(groups), report.facts)
     state.change.later = change
     state.change = change
@@ -560,19 +610,58 @@ def update_records(state: RecordState, changes: ChangeSet) -> RecordState:
     return state
 
 
-def _update_tests(state: RecordState, report: ModelChange, note: Callable[[Binding, RecordGroup], None]) -> None:
+def _built_referencing(model: SemanticModel, report: ModelChange) -> dict[Binding, set[Node]]:
     """
-    Check again every test a reader asked of a binding a reference of which moved, stands in a unit
-    built again, or is judged as a whole and changed, and note the group of each test that flipped;
-    forget every test of a binding the model dropped. The tests of no other binding are looked at.
+    For every binding a unit the update built again or made references, those units.
     """
-    model = state.model
-    dropped = report.dropped_bindings
     built: dict[Binding, set[Node]] = {}
     for unit in (*report.rebuilt_units, *report.new_units):
         if unit in model.pieces:
             for binding in model._bindings_referenced_in(unit):
                 built.setdefault(binding, set()).add(unit)
+    return built
+
+
+def _update_homes(
+    state: RecordState,
+    report: ModelChange,
+    built: Mapping[Binding, set[Node]],
+    note: Callable[[Binding, RecordGroup], None],
+) -> None:
+    """
+    Find again the one function holding every reference of a binding a reader asked
+    (`BindingRecords.one_function_holding`) where a reference of it moved, stands in a unit built
+    again or made in *built*, or is judged as a whole and changed, and where the model publishes a
+    change of it; note the group of each answer that changed, and forget the answer for a binding
+    the model dropped.
+    """
+    homes = state.homes
+    for binding in report.dropped_bindings:
+        homes.pop(binding, None)
+    reached = {*report.published_bindings, *report.moved_units, *built, *report.rejudged_bindings}
+    for binding in reached:
+        if binding not in homes:
+            continue
+        home = _one_function_holding(binding)
+        if home is not homes[binding]:
+            homes[binding] = home
+            note(binding, RecordGroup.ONE_FUNCTION)
+
+
+def _update_tests(
+    state: RecordState,
+    report: ModelChange,
+    built: Mapping[Binding, set[Node]],
+    note: Callable[[Binding, RecordGroup], None],
+) -> None:
+    """
+    Check again every test a reader asked of a binding a reference of which moved, stands in a unit
+    built again or made in *built*, or is judged as a whole and changed, and note the group of each
+    test that flipped; forget every test of a binding the model dropped. The tests of no other
+    binding are looked at.
+    """
+    model = state.model
+    dropped = report.dropped_bindings
     tests = state.tests
     reached = {*dropped, *report.moved_units, *built, *report.rejudged_bindings}
     for key in [(binding, test) for binding in reached for test in ReferenceTest]:
@@ -604,11 +693,14 @@ def records_agree(kept: RecordState, fresh: RecordState) -> bool:
     Whether *kept*, records updated in place, hold what *fresh*, built from scratch over the same
     model, hold: the same names and the same answers of whether a binding may hold a built-in object
     no name leads to, each with the same sources and holders, the same copy answers, and for every
-    test asked of the kept records, the answer the fresh ones give.
+    test asked of the kept records and every binding whose one function holding its references was
+    asked, the answer the fresh ones give.
     """
     if kept.copies != fresh.copies:
         return False
     if not _carried_alike(kept.names, fresh.names) or not _carried_alike(kept.unattributed, fresh.unattributed):
         return False
     records = BindingRecords(fresh)
+    if not all(records.one_function_holding(binding) is home for binding, home in kept.homes.items()):
+        return False
     return all((failing is None) == records.holds(binding, test) for (binding, test), failing in kept.tests.items())

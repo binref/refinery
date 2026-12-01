@@ -398,13 +398,17 @@ class RecordGroup(enum.Flag):
     - *NAMES*: the built-in names it may hold
       (`refinery.lib.scripts.js.analysis.records.BindingRecords.names_of`);
     - *UNATTRIBUTED*: whether it may hold a built-in object no name leads to
-      (`refinery.lib.scripts.js.analysis.records.BindingRecords.may_hold_unattributed`).
+      (`refinery.lib.scripts.js.analysis.records.BindingRecords.may_hold_unattributed`);
+    - *ONE_FUNCTION*: the one function holding every read of it and every site that stores into
+      it, where one does
+      (`refinery.lib.scripts.js.analysis.records.BindingRecords.one_function_holding`).
     """
     RESOLUTION = enum.auto()
     VALUES = enum.auto()
     OWNED = enum.auto()
     NAMES = enum.auto()
     UNATTRIBUTED = enum.auto()
+    ONE_FUNCTION = enum.auto()
 
 
 _NO_GROUPS: Mapping = MappingProxyType({})
