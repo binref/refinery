@@ -26,6 +26,7 @@ from refinery.lib.scripts.js.deobfuscation import unitpass as js_unitpass
 from refinery.lib.scripts.js.deobfuscation.passrecords import JsPassRecords, PassRecordDisagrees, UnitPassRefused
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
+    JsAssignmentExpression,
     JsBinaryExpression,
     JsCallExpression,
     JsExpressionStatement,
@@ -583,6 +584,19 @@ class _FoldingHeldWhereTheNameArrayIsUnwritten(_Recording):
         return JsReturnStatement(argument=make_string_literal('free'))
 
 
+class _FoldingWhereTheGraphsPlaceTheFirstStoreInF(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if not _string_returned(node, 'later'):
+            return None
+        models = _models(self, node)
+        store = next(item for item in _named(models.root, 'f').walk() if isinstance(item, JsAssignmentExpression))
+        if models.control_flow.node_of(store) is None:
+            return None
+        return _now()
+
+
 class _EmptyingGOnceAFoldIsMade(Transformer):
 
     def visit_JsScript(self, node: JsScript):
@@ -985,6 +999,21 @@ class TestTheLooksOfAUnitPass(TestBase):
     def test_a_look_that_asked_whether_every_read_of_a_name_is_deleted_is_taken_again_when_an_edit_elsewhere_removes_the_other_read(self):
         source = 'var counter = 0; function f() { return \'later\'; } function g() { return counter; } console.log(f(), g);'
         self.assertIn('return \'now\'', _printed(_emptied_after_one_call(source, 'g', _FoldingWhereEveryReadOfCounterIsDeleted)))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_found_no_node_of_the_graphs_for_an_expression_of_another_function_is_taken_again_when_an_edit_gives_it_one(self):
+        ast = _parsed(
+            'var x; function f() { x = 1; return x; }'
+            " function g() { return 'later'; } function u() { return 5; } console.log(f(), g(), u());"
+        )
+        _looks_of(ast, _FoldingWhereTheGraphsPlaceTheFirstStoreInF)
+        set_value(_literal_in(ast, 'u'), 'value', 6.0)
+        _looks_of(ast, _FoldingWhereTheGraphsPlaceTheFirstStoreInF)
+        body = _named(ast, 'f').body
+        assert body is not None
+        set_child_list(body, 'body', [_parsed('for (;; x = 1) break;').body[0], *body.body[1:]])
+        _looks_of(ast, _FoldingWhereTheGraphsPlaceTheFirstStoreInF)
+        self.assertIn("return 'now'", _printed(ast))
 
     @a_property_of_the_kept_looks_themselves
     def test_two_looks_that_asked_whether_a_writer_of_a_name_escapes_are_taken_again_when_an_edit_elsewhere_ends_its_escape(self):

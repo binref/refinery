@@ -36,6 +36,7 @@ from refinery.lib.scripts.js.analysis.summaries import build_summaries, last_ste
 from refinery.lib.scripts.js.deobfuscation import _Run
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
+    JsAssignmentExpression,
     JsCallExpression,
     JsExpressionStatement,
     JsFunctionDeclaration,
@@ -812,6 +813,121 @@ class _ReadingTheNamesTheWriteScanFinds(UnitTransformer):
     def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
         _models(self, node).intrinsic_writes.names
         return self.generic_visit(node)
+
+
+def _inner_of(outer: JsFunctionDeclaration) -> JsFunctionDeclaration:
+    assert outer.body is not None
+    inner = outer.body.body[0]
+    assert isinstance(inner, JsFunctionDeclaration)
+    return inner
+
+
+class _ReadingTheGraphOfInnerFromOuterOutsideItsFinder(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if node.id is not None and node.id.name == 'outer':
+            _models(self, node).control_flow.graphs[id(_inner_of(node))].entry
+        return self.generic_visit(node)
+
+
+class _ReadingTheGraphOfInnerFromOuterThroughItsFinder(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if node.id is not None and node.id.name == 'outer':
+            graph = _models(self, node).control_flow.graph_of(_inner_of(node))
+            assert graph is not None
+            graph.entry
+        return self.generic_visit(node)
+
+
+_A_STORE_OVERWRITTEN = 'function f() { var y; y = 1; y = 2; return y; } console.log(f());'
+
+
+class _AskingWhetherAStoreOfItsFunctionIsDead(UnitTransformer):
+    asks = True
+
+    def visit_JsAssignmentExpression(self, node: JsAssignmentExpression):
+        if isinstance(node.left, JsIdentifier):
+            _models(self, node).liveness.is_dead_store(node.left)
+        return self.generic_visit(node)
+
+
+class _AskingTheLocatorOfTheGraphsOutsideItsFindersForTheNodeOfWhatItReturns(UnitTransformer):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if node.argument is not None:
+            _models(self, node).control_flow.locator.node_of(node.argument)
+        return None
+
+
+class _AskingTheFinderOfTheGraphsForTheNodeOfWhatItReturns(UnitTransformer):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if node.argument is not None:
+            _models(self, node).control_flow.node_of(node.argument)
+        return None
+
+
+class _AskingFromOuterWhetherInnerHasAGraphInTheMapOfTheGraphs(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if node.id is not None and node.id.name == 'outer':
+            assert id(_inner_of(node)) in _models(self, node).control_flow.graphs
+        return self.generic_visit(node)
+
+
+class _CountingTheRunsOfTheProgramFromOuter(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if node.id is not None and node.id.name == 'outer':
+            len(_models(self, node).control_flow.units.units)
+        return self.generic_visit(node)
+
+
+class _AskingWhetherItsReturnRunsBeforeItself(UnitTransformer):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        _models(self, node).dominance.runs_before(node, node)
+        return None
+
+
+class TestALookReadsAGraphOnlyUnderTheNoteOfItsOwner(TestBase):
+
+    def test_a_look_asking_the_ordering_model_which_keeps_its_answers_without_notes_is_refused(self):
+        with self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(_NESTED_FUNCTIONS, _AskingWhetherItsReturnRunsBeforeItself)
+
+    def test_a_look_reading_the_graph_of_another_function_outside_the_finders_of_the_graphs_is_refused(self):
+        with self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(_NESTED_FUNCTIONS, _ReadingTheGraphOfInnerFromOuterOutsideItsFinder)
+
+    def test_a_look_reading_the_graph_of_another_function_through_its_finder_is_not_refused(self):
+        _looked_at_under_every_check(_NESTED_FUNCTIONS, _ReadingTheGraphOfInnerFromOuterThroughItsFinder)
+
+    def test_a_look_asking_whether_a_store_of_its_function_is_dead_is_not_refused(self):
+        _looked_at_under_every_check(_A_STORE_OVERWRITTEN, _AskingWhetherAStoreOfItsFunctionIsDead)
+
+    def test_a_look_asking_the_locator_of_the_graphs_outside_their_finders_for_the_node_of_an_expression_is_refused(self):
+        with self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(_NESTED_FUNCTIONS, _AskingTheLocatorOfTheGraphsOutsideItsFindersForTheNodeOfWhatItReturns)
+
+    def test_a_look_asking_a_finder_of_the_graphs_for_the_node_of_an_expression_is_not_refused(self):
+        _looked_at_under_every_check(_NESTED_FUNCTIONS, _AskingTheFinderOfTheGraphsForTheNodeOfWhatItReturns)
+
+    def test_a_look_asking_the_map_of_the_graphs_whether_another_function_has_one_is_refused(self):
+        with self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(_NESTED_FUNCTIONS, _AskingFromOuterWhetherInnerHasAGraphInTheMapOfTheGraphs)
+
+    def test_a_look_counting_the_runs_of_the_program_is_refused(self):
+        with self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(_NESTED_FUNCTIONS, _CountingTheRunsOfTheProgramFromOuter)
 
 
 class TestALookReadsOutsideItsUnitOnlyAsItsPassDeclares(TestBase):

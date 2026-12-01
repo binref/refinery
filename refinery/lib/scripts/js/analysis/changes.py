@@ -3,9 +3,10 @@ What an update of a JavaScript state kept across edits changed, and where a read
 stands in the reports of their updates. The states that report are the semantic model
 (`refinery.lib.scripts.js.analysis.assembly.update_semantic_model`, `ModelChange`), the records of
 its bindings (`refinery.lib.scripts.js.analysis.records.update_records`, `RecordChange`), the write
-scan (`refinery.lib.scripts.js.analysis.writescan.update_scan`, `ScanChange`) and the effect model
-(`refinery.lib.scripts.js.analysis.summaries.update_kept_effects`, `EffectChange`), each named by
-the type of its reports. A reader of some of them stands at one report of each (`Standing`) and
+scan (`refinery.lib.scripts.js.analysis.writescan.update_scan`, `ScanChange`), the effect model
+(`refinery.lib.scripts.js.analysis.summaries.update_kept_effects`, `EffectChange`) and the
+control-flow model (`refinery.lib.scripts.js.analysis.cfg.update_control_flow_model`,
+`FlowChange`), each named by the type of its reports. A reader of some of them stands at one report of each (`Standing`) and
 reads what changed up to a later standing (`Standing.until`, `Changed`) to find what it has to work
 out again.
 """
@@ -27,6 +28,7 @@ __all__ = [
     'Changed',
     'EffectChange',
     'EffectFact',
+    'FlowChange',
     'ModelChange',
     'Nowhere',
     'Position',
@@ -433,6 +435,28 @@ class RecordChange(ReportChain['RecordChange']):
                 groups[binding] = groups.get(binding, RecordGroup(0)) | changed
             facts.update(report.facts)
         return RecordChange(MappingProxyType(groups), frozenset(facts))
+
+
+@dataclass(eq=False)
+class FlowChange(ReportChain['FlowChange']):
+    """
+    What one update of a kept control-flow model
+    (`refinery.lib.scripts.js.analysis.cfg.update_control_flow_model`) changed: the owners whose
+    graph it built again or dropped (`graphs`). The reports of the updates of a control-flow model
+    form a chain (`ReportChain`).
+    """
+    graphs: frozenset[Node] = frozenset()
+    later: FlowChange | None = None
+
+    @classmethod
+    def folded(cls, reports: Iterable[FlowChange]) -> FlowChange:
+        """
+        The owners any of *reports* names.
+        """
+        graphs: set[Node] = set()
+        for report in reports:
+            graphs.update(report.graphs)
+        return FlowChange(frozenset(graphs))
 
 
 @dataclass(frozen=True, eq=False)

@@ -46,6 +46,15 @@ only inside a read path that names the name (`refinery.lib.scripts.js.analysis.r
 `WRITTEN`), and never reads whether the scan follows every write: only the questions of a pass ask
 that.
 
+A read of a control-flow graph or of a node of one reads the graph of its owner, and a question to
+the locator of the graphs where an element stands
+(`refinery.lib.scripts.analysis.cfg.ElementLocator`) reads the graph of the run evaluating the
+element, whether the locator places it or not. Either has to be covered by a note of that graph
+(`refinery.lib.scripts.js.analysis.reads.ReadKind.GRAPH`) or by a body walked at or above its
+owner. Such a note covers the own code of the owner: the nodes its run evaluates, down to the roots
+of the runs nested in it (`_graph_holds`). A look reads none of the flow models that keep their
+answers without notes (`_UNNOTED_FLOW_MODELS`).
+
 A look of a pass that looks at one unit at a time
 (`refinery.lib.scripts.js.deobfuscation.unitpass.Look`) is checked as such a unit, whose code is the
 code the pass reads as its own: the root of its unit and every node below it down to the roots of
@@ -88,9 +97,16 @@ from test.lib.scripts import guard
 
 from refinery.lib import scripts
 from refinery.lib.scripts import Node
+from refinery.lib.scripts.analysis.cfg import CfgNode, ControlFlowGraph, ElementLocator
 from refinery.lib.scripts.analysis.units import covering_unit
 from refinery.lib.scripts.js.analysis import reads
 from refinery.lib.scripts.js.analysis.changes import EffectFact, ProgramFact, Published, RecordChange, RunFact
+from refinery.lib.scripts.js.analysis.assignment import DefiniteAssignmentModel
+from refinery.lib.scripts.js.analysis.cfg import JsControlFlowModel
+from refinery.lib.scripts.js.analysis.dominance import DominanceModel
+from refinery.lib.scripts.js.analysis.evaluation import enclosing_run
+from refinery.lib.scripts.js.analysis.reaching import ReachingModel
+from refinery.lib.scripts.js.analysis.tampering import TamperingModel
 from refinery.lib.scripts.js.analysis.intrinsics import IntrinsicWrites
 from refinery.lib.scripts.js.analysis.judgments import EffectJudgments, _EffectAnswers
 from refinery.lib.scripts.js.analysis.model import (
@@ -149,6 +165,18 @@ _KEPT_FOR_A_QUESTION: dict[type, tuple[str, dict[str, ReadKind]]] = {
     EffectState     : ('the effect model', {'summaries': ReadKind.SUMMARY, 'writers': ReadKind.WRITERS}),
 }
 
+_UNNOTED_FLOW_MODELS: tuple[type, ...] = (
+    DominanceModel,
+    ReachingModel,
+    DefiniteAssignmentModel,
+    TamperingModel,
+)
+"""
+The flow models whose answers are kept for a version without the notes of what working them out
+read: a look taking one would hand a second look the answer and none of its reads, so a look reads
+none of them.
+"""
+
 _units: list[set[int]] = []
 _inside = [0]
 _unchecked = [0]
@@ -165,6 +193,7 @@ class _Read:
     fields: set[tuple[Binding, str]] = field(default_factory=set)
     facts: set[ProgramFact | EffectFact | RunFact] = field(default_factory=set)
     expected: set[tuple[object, ReadKind]] = field(default_factory=set)
+    graphs: dict[int, Node] = field(default_factory=dict)
 
 
 class _Asked(typing.NamedTuple):
@@ -189,6 +218,7 @@ class _Part:
     own: set[int]
     left_out: typing.AbstractSet[ReadKind]
     judgments: EffectJudgments | None
+    look: bool = False
     seen: dict[int, _Read] = field(default_factory=dict)
     missed: dict[tuple[int, str, object], _Fill] = field(default_factory=dict)
     stored: list[tuple[_Fill, ReadNotes]] = field(default_factory=list)
@@ -398,6 +428,7 @@ class _Held:
     own: set[int] = field(default_factory=set)
     declaring: dict[int, set[str]] = field(default_factory=dict)
     stored: set[int] = field(default_factory=set)
+    graph: tuple[Node, Node] | None = None
 
     @classmethod
     def of(cls, model: SemanticModel, subject: object, kind: ReadKind) -> _Held:
@@ -406,6 +437,8 @@ class _Held:
             return cls(around=True)
         if noted.body and isinstance(subject, Node):
             return cls(walked=subject)
+        if kind is ReadKind.GRAPH and isinstance(subject, Node):
+            return cls(graph=(subject, model.root))
         held = cls()
         if not isinstance(subject, Binding) or kind not in _OF_THE_LISTS:
             return held
@@ -434,6 +467,8 @@ class _Held:
     def holds(self, node: Node, name: str) -> bool:
         if self.around:
             return True
+        if self.graph is not None:
+            return _graph_holds(*self.graph, node, name)
         if self.walked is not None:
             return _at_or_below(node, self.walked) and not (node is self.walked and name == 'parent')
         key = id(node)
@@ -447,6 +482,57 @@ class _Held:
                 return False
             cursor = cursor.parent
         return False
+
+
+def _run_of(node: Node, script: Node) -> Node:
+    """
+    The owner of the run that evaluates *node*: a function, a field that runs at each construction,
+    or the script *script*.
+    """
+    return enclosing_run(node) or script
+
+
+def _graph_holds(owner: Node, script: Node, node: Node, name: str) -> bool:
+    """
+    Whether the field *name* of *node* is part of the own code of *owner*, which its graph is drawn
+    from and which the control-flow model draws again on every edit
+    (`refinery.lib.scripts.js.analysis.changes.FlowChange`): *node* is *owner* or stands in its
+    run. An edit of a field of such a node reaches *owner*, whatever the field holds, the root of a
+    run nested in it among them (`refinery.lib.scripts.analysis.units.reached_units`); the code
+    below that root is read of the nested run. The `parent` of the owner stands outside.
+    """
+    if name == 'parent':
+        return node is not owner and _run_of(node, script) is owner
+    return node is owner or _run_of(node, script) is owner
+
+
+def _run_asked_of(element: Node) -> Node:
+    """
+    The owner of the run evaluating *element*, whose graph a question to the locator of the graphs
+    where *element* stands reads.
+    """
+    _inside[0] += 1
+    _unchecked[0] += 1
+    try:
+        return _run_of(element, _part().model.root)
+    finally:
+        _unchecked[0] -= 1
+        _inside[0] -= 1
+
+
+def _graph_covers(notes: ReadNotes, script: Node, node: Node, names: Iterable[str]) -> bool:
+    """
+    Whether a note of the graph of a run in *notes* covers every field *names* of *node* read
+    (`_graph_holds`).
+    """
+    owners = [owner for owner, kinds in notes.functions.items() if ReadKind.GRAPH in kinds]
+    _inside[0] += 1
+    _unchecked[0] += 1
+    try:
+        return any(all(_graph_holds(owner, script, node, name) for name in names) for owner in owners)
+    finally:
+        _unchecked[0] -= 1
+        _inside[0] -= 1
 
 
 def _own_read(node: Node, name: str) -> bool:
@@ -519,8 +605,12 @@ def _enter() -> None:
         GlobalInstalls,
         IntrinsicWrites,
         EffectState,
+        ControlFlowGraph,
+        CfgNode,
     )
     saved = [(kind, kind.__dict__.get('__getattribute__')) for kind in hooked]
+    graph_read = ControlFlowGraph.__getattribute__
+    cfg_node_read = CfgNode.__getattribute__
     node_read = Node.__getattribute__
     binding_read = Binding.__getattribute__
     scope_read = Scope.__getattribute__
@@ -605,6 +695,18 @@ def _enter() -> None:
             refuse('whether the write scan follows every write, in an effect part')
         return scan_kept(self, name)
 
+    def graph_get(self, name: str):
+        if (read := _current()) is not None:
+            owner = graph_read(self, 'owner')
+            read.graphs[id(owner)] = owner
+        return graph_read(self, name)
+
+    def cfg_node_get(self, name: str):
+        if (read := _current()) is not None:
+            owner = graph_read(cfg_node_read(self, 'graph'), 'owner')
+            read.graphs[id(owner)] = owner
+        return cfg_node_read(self, name)
+
     post_init = Node.__post_init__
 
     def post_init_of_a_node_built(self):
@@ -628,6 +730,8 @@ def _enter() -> None:
     setattr(GlobalInstalls, '__getattribute__', installs_get)
     setattr(IntrinsicWrites, '__getattribute__', scan_get)
     setattr(EffectState, '__getattribute__', kept_reader(EffectState, state_read))
+    setattr(ControlFlowGraph, '__getattribute__', graph_get)
+    setattr(CfgNode, '__getattribute__', cfg_node_get)
 
     def leave() -> None:
         setattr(Node, '__post_init__', post_init)
@@ -637,6 +741,75 @@ def _enter() -> None:
             else:
                 setattr(kind, '__getattribute__', getter)
     _restore.append(leave)
+
+
+_looks = [0]
+
+_BEYOND_THE_FINDERS = frozenset({'graphs', 'units', 'locator'})
+"""
+What the control-flow model holds besides its finders: the map of its graphs, the tree of its runs
+and its locator. Read outside a read path, each hands a look graphs that no note names.
+"""
+
+
+@contextlib.contextmanager
+def _looking() -> Generator[None, None, None]:
+    """
+    Refuse, while a look is computed, every answer of the flow models that keep their answers
+    without notes (`_UNNOTED_FLOW_MODELS`), and every read of the control-flow model outside its
+    finders (`_BEYOND_THE_FINDERS`). The classes are watched while a look is on the stack alone,
+    which is where either is refused.
+    """
+    _looks[0] += 1
+    restore: list[tuple[type, typing.Callable | None]] = []
+    if _looks[0] == 1:
+        for kind in (*_UNNOTED_FLOW_MODELS, JsControlFlowModel):
+            restore.append((kind, kind.__dict__.get('__getattribute__')))
+            read = kind.__getattribute__
+            if kind is JsControlFlowModel:
+                setattr(kind, '__getattribute__', _read_through_the_finders(read))
+            else:
+                setattr(kind, '__getattribute__', _read_with_notes(kind, read))
+    try:
+        yield
+    finally:
+        _looks[0] -= 1
+        for kind, getter in restore:
+            if getter is None:
+                delattr(kind, '__getattribute__')
+            else:
+                setattr(kind, '__getattribute__', getter)
+
+
+def _read_with_notes(kind: type, read: typing.Callable[..., object]):
+    def get(self, name: str):
+        if name[0] != '_' and _checked() and _part().look:
+            refuse(F'an answer of the {kind.__name__}, which keeps its answers without the notes of what they read, in a look')
+        return read(self, name)
+    return get
+
+
+def _read_through_the_finders(read: typing.Callable[..., object]):
+    def get(self, name: str):
+        if name in _BEYOND_THE_FINDERS and not _inside[0] and _checked() and _part().look:
+            refuse(F'the {name} of the control-flow model outside its finders, in a look')
+        return read(self, name)
+    return get
+
+
+def _asked_of_the_locator(find: typing.Callable[..., object]):
+    """
+    Wrap a question of the locator of the graphs where an element stands
+    (`refinery.lib.scripts.analysis.cfg.ElementLocator`), which reads the graph of the run
+    evaluating the element, whether the locator places it or not.
+    """
+    @functools.wraps(find)
+    def ask(self, element: Node):
+        if (read := _current()) is not None:
+            owner = _run_asked_of(element)
+            read.graphs[id(owner)] = owner
+        return find(self, element)
+    return ask
 
 
 def computing(nodes: Iterable[Node]) -> contextlib.AbstractContextManager[None]:
@@ -772,11 +945,17 @@ def _uncovered(part: _Part, read: _Read) -> list[str]:
     for fact in read.facts:
         if fact not in notes.facts:
             found.append(F'the fact {fact.value}')
+    for owner in read.graphs.values():
+        if notes.noted(owner, ReadKind.GRAPH) or _below(owner, notes.bodies):
+            continue
+        found.append(F'the graph of {_described(owner)}')
     for key, node in read.nodes.items():
         if read.notes is part.notes and key in part.own:
             continue
         unit = model.unit_of(node)
         if _looked_at(unit, notes) or _looked_at(_unit_around(model, node, read.names[key]), notes):
+            continue
+        if _graph_covers(notes, model.root, node, read.names[key]):
             continue
         found.append(F'{type(node).__name__} in {"no unit" if unit is None else type(unit).__name__}')
     return found
@@ -844,7 +1023,7 @@ def _guarded_part(
         own = _own_nodes_of_a_look(look, unit)
     else:
         own = set() if unit is None else _unit_of(model, unit)
-    part = _Part(model, unit, notes, own, left_out, judgments)
+    part = _Part(model, unit, notes, own, left_out, judgments, look is not None)
     answers = model._answers
     watched = model._answers = _WatchedAnswers()
     effect_answers = None
@@ -853,7 +1032,7 @@ def _guarded_part(
         judgments._answers = _WatchedEffectAnswers()
     _parts.append(part)
     try:
-        with _computing(own):
+        with _computing(own), (_looking() if look is not None else contextlib.nullcontext()):
             yield
     finally:
         _parts.pop()
@@ -1123,6 +1302,9 @@ def install() -> typing.Callable[[], None]:
     SemanticModel._layers_in = layers_in_guarded
     SemanticModel._facts_in = facts_in_guarded
     SemanticModel._member_uses_in = member_uses_in_guarded
+    locator_finds = [(name, ElementLocator.__dict__[name]) for name in ('node_of', 'locate')]
+    for name, find in locator_finds:
+        setattr(ElementLocator, name, _asked_of_the_locator(find))
 
     def restore() -> None:
         _INSTALLED[0] = False
@@ -1135,4 +1317,6 @@ def install() -> typing.Callable[[], None]:
         SemanticModel._layers_in = layers_in
         SemanticModel._facts_in = facts_in
         SemanticModel._member_uses_in = member_uses_in
+        for name, find in locator_finds:
+            setattr(ElementLocator, name, find)
     return restore

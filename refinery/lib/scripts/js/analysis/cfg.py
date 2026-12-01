@@ -24,7 +24,9 @@ from refinery.lib.scripts.analysis.cfg import (
     ElementLocator,
 )
 from refinery.lib.scripts.analysis.units import UnitTree, reached_units
-from refinery.lib.scripts.js.analysis.evaluation import evaluated_later
+from refinery.lib.scripts.js.analysis.changes import FlowChange
+from refinery.lib.scripts.js.analysis.evaluation import enclosing_run, evaluated_later
+from refinery.lib.scripts.js.analysis.reads import ReadKind, read_path
 from refinery.lib.scripts.js.analysis.units import RUN_UNITS
 from refinery.lib.scripts.js.model import (
     LOOP_NODES,
@@ -249,7 +251,16 @@ class JsControlFlowModel(ControlFlowModel):
     `refinery.lib.scripts.analysis.units.UnitTree` of its runs
     (`refinery.lib.scripts.js.analysis.units.RUN_UNITS`): the script and every run owner. The graphs
     come in the order of that tree, which is source order, every owner before the owners nested in
-    it. `update_control_flow_model` reads the tree to tell which owners an edit reached.
+    it. `update_control_flow_model` reads the tree to tell which owners an edit reached, and
+    *change* is the report of the update that made the model, or of none where it was built
+    (`refinery.lib.scripts.js.analysis.changes.FlowChange`). The report describes updates, not the
+    tree, so a reader standing at an earlier one reads it after the tree moved on (`report_of`).
+
+    A graph is handed out only by the finders here, each a read of the graph of its owner
+    (`refinery.lib.scripts.js.analysis.reads.ReadKind.GRAPH`): what is worked out from a graph
+    reads it, and is to be worked out again where an update builds the graph again or drops it. A
+    finder that places an element nowhere read the graph of the run evaluating it, which an edit
+    placing it there builds again (`_run_evaluating`).
     """
 
     def __init__(
@@ -257,9 +268,34 @@ class JsControlFlowModel(ControlFlowModel):
         graphs: dict[int, ControlFlowGraph],
         units: UnitTree,
         locator: ElementLocator | None = None,
+        change: FlowChange | None = None,
     ):
         super().__init__(graphs, evaluated_later, locator)
         self.units = units
+        self._change = FlowChange() if change is None else change
+
+    @read_path(ReadKind.GRAPH, subject='owner')
+    def graph_of(self, owner: Node) -> ControlFlowGraph | None:
+        return super().graph_of(owner)
+
+    @read_path(ReadKind.GRAPH)
+    def node_of(self, element: Node) -> CfgNode | None:
+        node = super().node_of(element)
+        self.graph_of(self._run_evaluating(element) if node is None else node.graph.owner)
+        return node
+
+    @read_path(ReadKind.GRAPH)
+    def locate(self, element: Node) -> tuple[ControlFlowGraph, CfgNode] | None:
+        located = super().locate(element)
+        self.graph_of(self._run_evaluating(element) if located is None else located[0].owner)
+        return located
+
+    def _run_evaluating(self, element: Node) -> Node:
+        """
+        The owner of the run that evaluates *element*: a function, a field that runs at each
+        construction, or the script.
+        """
+        return enclosing_run(element) or self.units.root
 
 
 def build_control_flow(root: JsScript) -> dict[int, ControlFlowGraph]:
@@ -305,7 +341,17 @@ def update_control_flow_model(model: JsControlFlowModel, changes: ChangeSet) -> 
     dropped = [graph for key, graph in old_graphs.items() if graphs.get(key) is not graph]
     locator = model.locator
     locator.update(dropped, added)
-    return JsControlFlowModel(graphs, update.units, locator)
+    change = FlowChange(frozenset(graph.owner for graph in (*dropped, *added)))
+    report_of(model).later = change
+    return JsControlFlowModel(graphs, update.units, locator, change)
+
+
+def report_of(model: JsControlFlowModel) -> FlowChange:
+    """
+    The report of the update that made *model* (`JsControlFlowModel`), readable after the tree moved
+    past the version *model* describes.
+    """
+    return model._change
 
 
 def control_flow_models_agree(a: JsControlFlowModel, b: JsControlFlowModel) -> bool:

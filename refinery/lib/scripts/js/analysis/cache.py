@@ -28,11 +28,13 @@ from refinery.lib.scripts.js.analysis.cfg import (
     JsControlFlowModel,
     build_control_flow_model,
     control_flow_models_agree,
+    report_of,
     update_control_flow_model,
 )
 from refinery.lib.scripts.js.analysis.changes import (
     At,
     EffectChange,
+    FlowChange,
     ModelChange,
     Nowhere,
     Position,
@@ -467,7 +469,8 @@ class ModelCache(ModelCacheBase):
         Where a reader of the states *reads* stands as the tree now stands
         (`refinery.lib.scripts.js.analysis.changes.Standing`), each named by the type of its
         reports, for a reader whose notes name something of the states *asked*. The semantic model
-        and the records of its bindings are brought up to date. The write scan is brought up to
+        and the records of its bindings are brought up to date, and the control-flow model where
+        the reader asks it. The write scan is brought up to
         date where the reader asks it or the effect model, and the effect model where the reader
         asks it, but never while the run assumes (`assuming`): a build of the scan may end the
         assumption. The reader stands at the report of the state the tree keeps, which is the
@@ -478,6 +481,11 @@ class ModelCache(ModelCacheBase):
         positions: dict[type[ReportChain], Position] = {}
         if ModelChange in reads:
             positions[ModelChange] = At(self._semantic_model().change)
+        if FlowChange in reads:
+            if FlowChange in asked:
+                self.control_flow
+            flow = self._kept_as_it_stands('_control_flow', None)
+            positions[FlowChange] = _position(flow, report_of)
         if not reads & _BESIDE_THE_MODEL:
             return Standing(reads, positions)
         records = self.binding_records

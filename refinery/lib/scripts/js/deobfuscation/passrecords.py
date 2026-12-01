@@ -33,10 +33,11 @@ unit in one sweep are one, and what a run reads outside every look, every look r
 keep the notes of the last look at each unit, taken by what they name, and those of the run outside
 its looks, held as the run of the program as a whole (`refinery.lib.scripts.js.analysis.reach`),
 and stand at the reports of the model, and for a pass that asks an analysis of the records of its
-bindings, the write scan and the effect model, of the tree the last sweep of the pass started on
-(`refinery.lib.scripts.js.analysis.changes.Standing`). The cache brings the scan and the effect
-model up to date for that only where the notes name something of them, and the records stand at the
-reports the tree keeps otherwise (`refinery.lib.scripts.js.analysis.cache.ModelCache.standing`). A
+bindings, the write scan, the effect model and the control-flow model, of the tree the last sweep
+of the pass started on (`refinery.lib.scripts.js.analysis.changes.Standing`). The cache brings the
+scan, the effect model and the control-flow model up to date for that only where the notes name
+something of them, and the records stand at the reports the tree keeps otherwise
+(`refinery.lib.scripts.js.analysis.cache.ModelCache.standing`). A
 sweep looks at the units due when it starts:
 
 - the units the model reports built again, made, or listing their units again, which hold the
@@ -86,6 +87,7 @@ from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.changes import (
     Changed,
     EffectChange,
+    FlowChange,
     ModelChange,
     RecordChange,
     ReportChain,
@@ -227,7 +229,7 @@ _LOOKING: frozenset[type[ReportChain]] = frozenset({ModelChange})
 The states the records of a pass that asks no analysis read the reports of.
 """
 
-_ASKING: frozenset[type[ReportChain]] = frozenset({ModelChange, RecordChange, ScanChange, EffectChange})
+_ASKING: frozenset[type[ReportChain]] = frozenset({ModelChange, RecordChange, ScanChange, EffectChange, FlowChange})
 """
 The states the records of a pass that asks an analysis read the reports of.
 """

@@ -49,6 +49,7 @@ from typing import (
 from refinery.lib.scripts.js.analysis.changes import (
     EffectChange,
     EffectFact,
+    FlowChange,
     ModelChange,
     ProgramFact,
     Published,
@@ -170,6 +171,13 @@ class ReadKind(enum.Enum):
     The functions whose call may write a binding, themselves or through a callee
     (`refinery.lib.scripts.js.analysis.effects.EffectModel.some_function_can_mutate`), read of
     the binding.
+    """
+    GRAPH = 'graph'
+    """
+    The control-flow graph of the script, of a function or of a field that runs at each
+    construction, and what is worked out from that graph alone
+    (`refinery.lib.scripts.js.analysis.cfg.JsControlFlowModel`), read of its owner: the own code
+    of the owner, which the graph is drawn from, down to the roots of the runs nested in it.
     """
 
 
@@ -589,6 +597,7 @@ NOTED: dict[ReadKind, Noted] = {
     ReadKind.RUN          : Noted(None),
     ReadKind.SUMMARY      : Noted('functions', (Reported(EffectChange, lambda report: report.runs),)),
     ReadKind.WRITERS      : Noted('bindings', (Reported(EffectChange, lambda report: report.writers), _DROPPED)),
+    ReadKind.GRAPH       : Noted('functions', (Reported(FlowChange, lambda report: report.graphs),), stands=_itself),
 }
 """
 How the notes keep the reads of each kind, and which reports of the states kept across edits name
