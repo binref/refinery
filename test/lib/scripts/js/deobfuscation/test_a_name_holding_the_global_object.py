@@ -81,6 +81,30 @@ A_NAME_HOLDS_THE_GLOBAL_OBJECT = {
         b.q = 2;
         console.log(q);
         """),
+    'a conditional chooses the spelling': a_program("""
+        var q = 1;
+        var w = typeof window !== 'undefined' ? window : globalThis;
+        w.q = 2;
+        console.log(q);
+        """),
+    'a test guards the spelling': a_program("""
+        var q = 1;
+        var w = typeof globalThis === 'object' && globalThis || {};
+        w.q = 2;
+        console.log(q);
+        """),
+    'a read through a name a conditional gives the object': a_program("""
+        var q = 'kept';
+        var w = typeof window !== 'undefined' ? window : globalThis;
+        console.log(w.q);
+        """),
+    'a read through the root a library finds': a_program("""
+        var q = 'kept';
+        var root = typeof self == 'object' && self.self === self && self
+          || typeof global == 'object' && global.global === global && global
+          || this;
+        console.log(root.q);
+        """),
 }
 
 

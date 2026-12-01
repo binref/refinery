@@ -33,6 +33,7 @@ from refinery.lib.scripts.js.model import (
     JsBinaryExpression,
     JsBlockStatement,
     JsCallExpression,
+    JsConditionalExpression,
     JsErrorNode,
     JsForOfStatement,
     JsFunctionDeclaration,
@@ -47,6 +48,7 @@ from refinery.lib.scripts.js.model import (
     JsVariableDeclaration,
     JsVariableDeclarator,
     JsWithStatement,
+    strip_parens,
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
@@ -98,6 +100,17 @@ def _members_on(root: Node, name: str) -> list[JsMemberExpression]:
         node for node in root.walk_in_order()
         if isinstance(node, JsMemberExpression) and isinstance(node.object, JsIdentifier) and node.object.name == name
     ]
+
+
+def _members_on_a_conditional(root: Node) -> list[JsMemberExpression]:
+    return [
+        node for node in root.walk_in_order()
+        if isinstance(node, JsMemberExpression) and isinstance(strip_parens(node.object), JsConditionalExpression)
+    ]
+
+
+def _the_conditional(root: Node) -> JsConditionalExpression:
+    return next(node for node in root.walk_in_order() if isinstance(node, JsConditionalExpression))
 
 
 def _updated(source: str, edit: Callable[[JsScript], object], cache: Callable[[JsScript], ModelCache] = ModelCache) -> SemanticModel:
@@ -1025,6 +1038,34 @@ class TestWhatCodeNoEditReachedGivesTheProgramAfterAnEditElsewhere(KeptAnalysisT
         '''
         model = _updated(source, lambda ast: set_child(_declarator(ast, 'g'), 'init', JsIdentifier(name='globalThis')))
         self.assertEqual(model.opaque_global_write_sites(), _members_on(model.root, 'g'))
+
+    def test_a_runtime_key_write_through_a_conditional_naming_a_name_given_the_global_object_elsewhere_is_an_opaque_global_write(self):
+        source = '''
+            var g = {};
+            function f(k, c) { (c ? {} : g)[k] = 1; }
+        '''
+        model = _updated(source, lambda ast: set_child(_declarator(ast, 'g'), 'init', JsIdentifier(name='globalThis')))
+        self.assertEqual(model.opaque_global_write_sites(), _members_on_a_conditional(model.root))
+
+    def test_a_write_under_a_runtime_key_through_a_conditional_is_an_opaque_global_write_once_a_branch_becomes_the_global_object(self):
+        source = 'function f(k, c) { (c ? {} : [])[k] = 1; }'
+        model = _updated(source, lambda ast: set_child(_the_conditional(ast), 'consequent', JsIdentifier(name='globalThis')))
+        self.assertEqual(model.opaque_global_write_sites(), _members_on_a_conditional(model.root))
+
+    def test_a_runtime_key_write_through_a_name_given_a_conditional_is_an_opaque_global_write_once_a_branch_becomes_the_global_object(self):
+        source = '''
+            var g = c ? {} : [];
+            function f(k) { g[k] = 1; }
+        '''
+        model = _updated(source, lambda ast: set_child(_the_conditional(ast), 'consequent', JsIdentifier(name='globalThis')))
+        self.assertEqual(model.opaque_global_write_sites(), _members_on(model.root, 'g'))
+
+    def test_a_write_under_a_runtime_key_through_a_conditional_is_no_opaque_global_write_once_its_global_branch_is_replaced(self):
+        ast = _parse('function f(k, c) { (c ? globalThis : [])[k] = 1; }')
+        cache = ModelCache(ast)
+        self.assertEqual(cache.model.opaque_global_write_sites(), _members_on_a_conditional(ast))
+        set_child(_the_conditional(ast), 'consequent', JsObjectExpression())
+        self.assertEqual(cache.model.opaque_global_write_sites(), [])
 
     def test_writes_under_a_runtime_key_through_the_global_object_in_two_functions_swapped_are_listed_in_their_new_order(self):
         source = '''

@@ -61,6 +61,7 @@ from refinery.lib.scripts.js.analysis.model import (
     is_simple_assignment_target,
     is_the_this_of_a_script,
     may_be_global_object_base,
+    object_leaves,
 )
 from refinery.lib.scripts.js.analysis.reaching import ReachingModel
 from refinery.lib.scripts.js.builtins import PROTOTYPE_METHODS
@@ -134,9 +135,10 @@ def _global_alias_read_names(model: SemanticModel, root: Node) -> frozenset[str]
 
     The base is read through `may_be_global_object_base`, so every spelling of the global object
     counts here, including a `this` a call may supply the global object for and the two names that
-    denote another realm's global object. That set is wider than the one the write side keys on, and
-    deliberately: a name found here keeps a write, and keeping one costs a reduction where missing
-    one deletes a read.
+    denote another realm's global object, and it is asked of each node that may give the base its
+    value (`refinery.lib.scripts.js.analysis.model.object_leaves`). That set is wider than the one
+    the write side keys on, and deliberately: a name found here keeps a write, and keeping one costs
+    a reduction where missing one deletes a read.
 
     A name the file gives the object to counts as well, and the model is asked which those are —
     `refinery.lib.scripts.js.analysis.model.SemanticModel.names_the_global_object`.
@@ -155,8 +157,10 @@ def _global_alias_read_names(model: SemanticModel, root: Node) -> frozenset[str]
             continue
         if is_simple_assignment_target(node):
             continue
-        base = node.object
-        if may_be_global_object_base(base) or model.names_the_global_object(base):
+        if any(
+            may_be_global_object_base(leaf) or model.names_the_global_object(leaf)
+            for leaf in object_leaves(node.object)
+        ):
             names.add(name)
     return frozenset(names)
 

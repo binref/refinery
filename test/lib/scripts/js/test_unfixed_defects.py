@@ -2373,36 +2373,6 @@ class TestAFunctionCalledThroughTheGlobalObjectRuns(TestBase):
         self.assertEqual(row.behaves(), row.prints)
 
 
-A_NAME_GIVEN_THE_GLOBAL_OBJECT_BY_A_HOST_TEST = {
-    'a conditional chooses the spelling': Program(
-        a_program("""
-            var q = 1;
-            var w = typeof window !== 'undefined' ? window : globalThis;
-            w.q = 2;
-            console.log(q);
-            """),
-        prints('2'),
-        Reading.SCRIPT,
-    ),
-    'a test guards the spelling': Program(
-        a_program("""
-            var q = 1;
-            var w = typeof globalThis === 'object' && globalThis || {};
-            w.q = 2;
-            console.log(q);
-            """),
-        prints('2'),
-        Reading.SCRIPT,
-    ),
-}
-
-
-@requires_node
-@one_expected_failure_per_program(A_NAME_GIVEN_THE_GLOBAL_OBJECT_BY_A_HOST_TEST, todo)
-class TestANameGivenTheGlobalObjectByAHostTestHoldsIt(TestBase):
-    pass
-
-
 AN_INTRINSIC_PATCHED_THROUGH_A_CONDITIONAL_BASE = Program(
     a_program("""
         var c = Math.random() > 2;

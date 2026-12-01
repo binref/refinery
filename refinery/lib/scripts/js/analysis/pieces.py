@@ -51,6 +51,7 @@ from refinery.lib.scripts.js.analysis.model import (
     lets_another_module_run,
     lexically_declared_names,
     loop_head_assigns,
+    object_leaves,
     pattern_binds_unread_names,
     pattern_identifiers,
     statement_list_holding,
@@ -78,7 +79,6 @@ from refinery.lib.scripts.js.model import (
     JsIfStatement,
     JsImportDeclaration,
     JsLabeledStatement,
-    JsLogicalExpression,
     JsMemberExpression,
     JsPropertyDefinition,
     JsStaticBlock,
@@ -778,21 +778,22 @@ class _OpenPiece:
 
 def member_site(node: Node | Region) -> TypeGuard[JsMemberExpression]:
     """
-    Whether *node* is a member access that may name a global: its base, parentheses stripped, is a
-    `this` or a name, which every reading of a global through a member asks first
+    Whether *node* is a member access that may name a global: a node that may give its base its
+    value (`refinery.lib.scripts.js.analysis.model.object_leaves`) is a `this` or a name, which
+    every reading of a global through a member asks first
     (`refinery.lib.scripts.js.analysis.model.SemanticModel.may_name_a_global`).
     """
-    return (
-        isinstance(node, JsMemberExpression)
-        and isinstance(strip_parens(node.object), (JsIdentifier, JsThisExpression))
+    return isinstance(node, JsMemberExpression) and any(
+        isinstance(leaf, (JsIdentifier, JsThisExpression)) for leaf in object_leaves(node.object)
     )
 
 
 def holder_store(node: Node | Region) -> JsIdentifier | None:
     """
     The name *node* stores what may be the global object into: a declarator of a name or a plain
-    `=` to a name whose value, parentheses and the left side of `||` stripped, is a name or a
-    `this`. Only such a value is the global object or passes on what another name holds
+    `=` to a name, where a node that may give the value its value
+    (`refinery.lib.scripts.js.analysis.model.object_leaves`) is a name or a `this`. Only such a
+    value is the global object or passes on what another name holds
     (`refinery.lib.scripts.js.analysis.model.SemanticModel.names_the_global_object`).
     """
     if isinstance(node, JsVariableDeclarator) and isinstance(node.id, JsIdentifier):
@@ -805,10 +806,9 @@ def holder_store(node: Node | Region) -> JsIdentifier | None:
         return None
     if not isinstance(target, JsIdentifier) or value is None:
         return None
-    value = strip_parens(value)
-    while isinstance(value, JsLogicalExpression) and value.operator == '||':
-        value = strip_parens(value.left)
-    return target if isinstance(value, (JsIdentifier, JsThisExpression)) else None
+    if any(isinstance(leaf, (JsIdentifier, JsThisExpression)) for leaf in object_leaves(value)):
+        return target
+    return None
 
 
 def hand_over_site(node: Node) -> bool:

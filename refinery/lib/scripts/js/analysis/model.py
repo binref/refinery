@@ -2799,7 +2799,8 @@ class _UnitLayers(NamedTuple):
     - *exports*: the bindings its export declarations tie to the outside;
     - *reenters*: whether it lets another module run before the module has finished;
     - *deletes*: its deletions of a member of a spelling of the global object no declaration binds,
-      each with that spelling, `None` where the name stands past a `with`;
+      each with that spelling, `None` where the name stands past a `with`, and once for each such
+      spelling the base may be (`object_leaves`);
     - *holders*: the bindings it stores what may be the global object into;
     - *held*: the bindings whose holding the global object decides whether a site of it may hand the
       object on (`SemanticModel._holding_needs`), and *held_always* whether a site does whatever
@@ -3612,13 +3613,48 @@ def forwarded_operands(node: Node) -> tuple[Node | None, ...] | None:
     return None
 
 
+def object_leaves(node: Node | None) -> list[Node]:
+    """
+    Every node that may give *node* its value, looking through the forms that hand the value of an
+    operand on (`forwarded_operands`), in source order, but for the left operand of `&&`: that one
+    is the value only where it is falsy, which the global object is not, so where the value is the
+    global object, it comes from one of the others. A node of no such form is its own leaf, a member
+    access included. Every reading of whether a value may be the global object asks its test of
+    each leaf, so that `(c ? map : globalThis)[k]--` is a store that may replace any global.
+    """
+    leaves: list[Node] = []
+    pending: list[Node | None] = [node]
+    while pending:
+        cursor = pending.pop()
+        if cursor is None:
+            continue
+        if (operands := forwarded_operands(cursor)) is None:
+            leaves.append(cursor)
+            continue
+        if isinstance(cursor, JsLogicalExpression) and cursor.operator == '&&':
+            operands = operands[1:]
+        pending.extend(reversed(operands))
+    return leaves
+
+
+def may_be_spelled_as_the_global_object(node: Node | None) -> bool:
+    """
+    Whether an object *node* may evaluate to (`object_leaves`) is spelled as the global object
+    (`is_global_object_base`).
+    """
+    return any(is_global_object_base(leaf) for leaf in object_leaves(node))
+
+
 def _is_global_alias_access(node: Node) -> bool:
     """
     Whether *node* is a member access on a global-object alias, which is the one kind of access that
     reaches a binding no lexical name of its own is written for. An access on a mapped `arguments`
-    object is the other, and reaches a parameter of the one function that holds it.
+    object is the other, and reaches a parameter of the one function that holds it. The base is
+    asked through the forms that hand a value on (`object_leaves`).
     """
-    return isinstance(node, JsMemberExpression) and may_be_global_object_base(node.object)
+    return isinstance(node, JsMemberExpression) and any(
+        may_be_global_object_base(leaf) for leaf in object_leaves(node.object)
+    )
 
 
 def _enclosing_member_access(node: Node) -> JsMemberExpression | None:
@@ -3866,7 +3902,8 @@ def _is_reflective_member(
     statically named property is a surface exactly when the name is a reflective intrinsic:
     `window.eval`, `g['Function']`, and the same under any unrecognized base, since the base may
     alias the global object. A computed access with a non-literal key is a surface when its base
-    is a global-object alias (`window[expr]`), through which any global can be *read* at runtime;
+    is a global-object alias (`window[expr]`), through which any global can be *read* at runtime,
+    or may be one through the forms that hand a value on (`may_be_spelled_as_the_global_object`);
     the one form that names no global is a plain write (`window[expr] = x`, the one position where
     the access is written without its prior value being read — `is_simple_assignment_target`),
     which stores a property and consults nothing, and is counted by
@@ -3884,7 +3921,7 @@ def _is_reflective_member(
     if (
         key_text(member) is None
         and member.computed
-        and is_global_object_base(member.object)
+        and may_be_spelled_as_the_global_object(member.object)
         and not is_simple_assignment_target(member)
     ):
         return True
@@ -6737,11 +6774,12 @@ class SemanticModel:
         object under another name, so a read of it under a key only the runtime resolves names any
         global just as the spelled base does, and is the same surface. A plain write (`g[k] = x`)
         stores a property and reads nothing, and is left to `has_opaque_global_write` as on the
-        spelled base.
+        spelled base. The base is asked through the forms that hand a value on (`object_leaves`):
+        `(c ? {} : g)[k]` may read any global.
         """
         if key_text(member) is not None or is_simple_assignment_target(member):
             return False
-        return self.names_the_global_object(strip_parens(member.object))
+        return any(self.names_the_global_object(leaf) for leaf in object_leaves(member.object))
 
     def _is_opaque_surface(self, node: Node) -> bool:
         """
@@ -7346,14 +7384,14 @@ class SemanticModel:
             target = strip_parens(node.operand)
             if not isinstance(target, JsMemberExpression):
                 continue
-            base = strip_parens(target.object)
-            if not isinstance(base, JsIdentifier) or base.name not in GLOBAL_OBJECT_ALIASES:
-                continue
-            reached = found.get(base)
-            if reached is _Unresolved.FREE:
-                deletes.append((target, base.name))
-            elif reached is _Unresolved.DYNAMIC:
-                deletes.append((target, None))
+            for base in object_leaves(target.object):
+                if not isinstance(base, JsIdentifier) or base.name not in GLOBAL_OBJECT_ALIASES:
+                    continue
+                reached = found.get(base)
+                if reached is _Unresolved.FREE:
+                    deletes.append((target, base.name))
+                elif reached is _Unresolved.DYNAMIC:
+                    deletes.append((target, None))
         holders: set[Binding] = set()
         for target in piece.holder_stores:
             for binding in (self.declarator_store_binding(target), self.resolve(target)):
@@ -8216,14 +8254,16 @@ class SemanticModel:
     def _base_may_be_the_global_object(self, base: Node | None) -> bool:
         """
         Whether *base* may be the global object once the program runs: `_holds_the_global_object`
-        widened by the receiver a call supplies, which `may_be_global_object_base` states. Only a
-        reader recording a reference asks this, and the argument for admitting a receiver that turns
-        out to be another object is written there.
+        widened by the receiver a call supplies, which `may_be_global_object_base` states, and by
+        the forms that hand a value on: each node that may give *base* its value is asked
+        (`object_leaves`). Only a reader recording a reference asks this, and the argument for
+        admitting a receiver that turns out to be another object is written there.
         """
-        return (
-            (may_be_global_object_base(base) and not self._is_bound_here(base))
-            or self._spelled_and_only_stored(base)
-            or self.names_the_global_object(base)
+        return any(
+            (may_be_global_object_base(leaf) and not self._is_bound_here(leaf))
+            or self._spelled_and_only_stored(leaf)
+            or self.names_the_global_object(leaf)
+            for leaf in object_leaves(base)
         )
 
     def _spelled_and_only_stored(self, node: Node | None) -> bool:
@@ -8244,13 +8284,14 @@ class SemanticModel:
 
     def may_be_the_global_object(self, node: Node | None) -> bool:
         """
-        Whether *node* may be the global object once the program runs, asked of the node alone:
-        spelled as one and not bound to something else, a receiver any call may supply (`this`), or
-        a name any value of which the file gives the object. The node-level form of the base
-        question `may_name_a_global` asks of a member access, so a consumer deciding whether a
-        write, an install, or a hand-over reached the global object shares this one reading rather
-        than each spelling a narrower one — the miss of one narrower spelling is how a written
-        global went unrecorded while the fold kept trusting it.
+        Whether *node* may be the global object once the program runs, asked of each node that may
+        give it its value (`object_leaves`): spelled as one and not bound to something else, a
+        receiver any call may supply (`this`), or a name any value of which the file gives the
+        object. The node-level form of the base question `may_name_a_global` asks of a member
+        access, so a consumer deciding whether a write, an install, or a hand-over reached the
+        global object shares this one reading rather than each spelling a narrower one — the miss of
+        one narrower spelling is how a written global went unrecorded while the fold kept trusting
+        it.
         """
         return self._base_may_be_the_global_object(node)
 
@@ -8340,22 +8381,22 @@ class SemanticModel:
 
     def _holding_of(self, binding: Binding) -> tuple[bool, tuple[Binding, ...]]:
         """
-        Whether a value the text stores under *binding* is the global object, and the declared
-        names whose values its values pass on (`_bindings_holding_the_global_object`).
+        Whether a value the text stores under *binding* may be the global object, and the declared
+        names whose values its values pass on (`_bindings_holding_the_global_object`). Each node
+        that may give a value its value is asked (`object_leaves`), so that a name given
+        `typeof window !== 'undefined' ? window : globalThis` holds the object.
         """
         values, _ = self.binding_values(binding, ignore_dynamic_rebinds=True)
         direct = False
         sources: list[Binding] = []
         for value in values:
-            value = strip_parens(value)
-            while isinstance(value, JsLogicalExpression) and value.operator == '||':
-                value = strip_parens(value.left)
-            if self._base_is_the_global_object(value):
-                direct = True
-            elif isinstance(value, JsIdentifier):
-                source = self.resolve(value)
-                if source is not None and source.kind is not BindingKind.IMPLICIT_GLOBAL:
-                    sources.append(source)
+            for leaf in object_leaves(value):
+                if self._base_is_the_global_object(leaf):
+                    direct = True
+                elif isinstance(leaf, JsIdentifier):
+                    source = self.resolve(leaf)
+                    if source is not None and source.kind is not BindingKind.IMPLICIT_GLOBAL:
+                        sources.append(source)
         return direct, tuple(sources)
 
     def _global_an_alias_write_creates(self, member: JsMemberExpression) -> str | None:

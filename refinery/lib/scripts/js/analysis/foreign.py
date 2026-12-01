@@ -22,6 +22,7 @@ from refinery.lib.scripts.js.analysis.model import (
     enclosing_operator,
     is_global_object_base,
     is_member_write_target,
+    object_leaves,
     reference_role,
 )
 from refinery.lib.scripts.js.keys import call_argument, key_is, key_may_be, key_named
@@ -114,12 +115,17 @@ def _uses_a_global_nothing_defines(model: SemanticModel, node: Node) -> bool:
     base is spelled as or a name the file gives it, read as narrowly as a reflection surface is
     (`refinery.lib.scripts.js.analysis.model.is_global_object_base`): the `this` of a function is
     the receiver of a method wherever the file has one, and a read of each would refuse every move.
+    Each node that may give the base its value is asked
+    (`refinery.lib.scripts.js.analysis.model.object_leaves`).
     """
     environment = model.environment
     if isinstance(node, JsMemberExpression):
         if is_member_write_target(node):
             return False
-        if not is_global_object_base(node.object) and not model.names_the_global_object(node.object):
+        if not any(
+            is_global_object_base(leaf) or model.names_the_global_object(leaf)
+            for leaf in object_leaves(node.object)
+        ):
             return False
         name = key_named(node, model.assumed_keys)
         if name is None or environment.has_a_global(name):
