@@ -243,12 +243,12 @@ class ModelCache(ModelCacheBase):
     # moved tree: `model`/`control_flow` from `root`, `binding_records`, which reads the values of
     # every binding at build, `intrinsic_writes`/`effects`/`assignment` which re-walk `model.root`
     # at build, and `liveness`, which walks the element subtrees of a graph when it solves it: at
-    # the first question about it, and for every graph where a pin holds it (`_hold`).
+    # the first question about it, and for every graph where a pin holds it (`_read_whole`).
     # `dominance` and `reaching` build purely from held base models — the former is built by
     # warming `effects` all the same, as the ordering base its summary computation reads.
     # `tampering` reads the tree for its sites when first asked, and when its slot is held
-    # (`_hold`); `reaching`'s call walk no warming can force, and a pass reading it across its edits
-    # owns that.
+    # (`_read_whole`); `reaching`'s call walk no warming can force, and a pass reading it across its
+    # edits owns that.
     _ROOT_SLOTS = (
         '_model',
         '_binding_records',
@@ -471,13 +471,12 @@ class ModelCache(ModelCacheBase):
         (`refinery.lib.scripts.js.analysis.changes.Standing`), each named by the type of its
         reports, for a reader whose notes name something of the states *asked*. The semantic model
         and the records of its bindings are brought up to date, and the control-flow model where
-        the reader asks it. The write scan is brought up to
-        date where the reader asks it or the effect model, and the effect model where the reader
-        asks it, but never while the run assumes (`assuming`): a build of the scan may end the
-        assumption. The reader stands at the report of the state the tree keeps, which is the
-        report of an earlier version where nothing brought the state up to date, and has nothing
-        to stand at where the tree keeps no state, keeps one bound to another base, or keeps one
-        the pin of another cache took.
+        the reader asks it. The write scan is brought up to date where the reader asks it or the
+        effect model, and the effect model where the reader asks it, but never while the run
+        assumes (`assuming`): a build of the scan may end the assumption. The reader stands at the
+        report of the state the tree keeps, which is the report of an earlier version where nothing
+        brought the state up to date, and has nothing to stand at where the tree keeps no state,
+        keeps one bound to another base, or keeps one the pin of another cache took.
         """
         positions: dict[type[ReportChain], Position] = {}
         if ModelChange in reads:
@@ -543,7 +542,7 @@ class ModelCache(ModelCacheBase):
         """
         The `refinery.lib.scripts.js.analysis.liveness.LivenessModel` for this root, for the version
         of the tree the models it reads describe. Served while a pin holds the models, it has every
-        graph solved (`_hold`).
+        graph solved (`_read_whole`).
         """
         return self._lazy('_liveness', self._built_liveness)
 
@@ -595,27 +594,22 @@ class ModelCache(ModelCacheBase):
             self._described,
         ))
 
-    def _hold(self, slot: str) -> None:
+    def _read_whole(self, slot: str) -> None:
         """
-        Hold the model in *slot* as `refinery.lib.scripts.modelcache.ModelCacheBase.hold` does, the
-        tampering model with its sites found
+        The tampering model finds its sites
         (`refinery.lib.scripts.js.analysis.tampering.TamperingModel.find_sites`), which it otherwise
-        finds at its first question, and liveness with every graph solved
+        finds at its first question, and liveness solves every graph
         (`refinery.lib.scripts.js.analysis.liveness.LivenessModel.solve_every_graph`), which it
-        otherwise solves at the first question about it. Either is read for the tree, apart from
-        the computation that holds it, as a model is built: what a block holding them reads is what
-        it asks.
+        otherwise solves at the first question about it. Either reads the tree apart from the
+        computation that holds it, as a model is built: what a block holding them reads is what it
+        asks.
         """
-        if slot == '_tampering':
-            tampering = self.tampering
+        if slot == '_tampering' and (tampering := self._tampering) is not None:
             with self._building():
                 tampering.find_sites()
-        elif slot == '_liveness':
-            liveness = self.liveness
+        elif slot == '_liveness' and (liveness := self._liveness) is not None:
             with self._building():
                 liveness.solve_every_graph()
-        else:
-            super()._hold(slot)
 
     def builtins_intact_at(self, anchor: Node) -> bool:
         """

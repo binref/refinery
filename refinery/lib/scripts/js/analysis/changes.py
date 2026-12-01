@@ -6,9 +6,9 @@ its bindings (`refinery.lib.scripts.js.analysis.records.update_records`, `Record
 scan (`refinery.lib.scripts.js.analysis.writescan.update_scan`, `ScanChange`), the effect model
 (`refinery.lib.scripts.js.analysis.summaries.update_kept_effects`, `EffectChange`) and the
 control-flow model (`refinery.lib.scripts.js.analysis.cfg.update_control_flow_model`,
-`FlowChange`), each named by the type of its reports. A reader of some of them stands at one report of each (`Standing`) and
-reads what changed up to a later standing (`Standing.until`, `Changed`) to find what it has to work
-out again.
+`FlowChange`), each named by the type of its reports. A reader of some of them stands at one report
+of each (`Standing`) and reads what changed up to a later standing (`Standing.until`, `Changed`) to
+find what it has to work out again.
 """
 from __future__ import annotations
 

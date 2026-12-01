@@ -113,6 +113,23 @@ class _FailingCache(_NamesCache):
     }
 
 
+class _HoldFailed(Exception):
+    pass
+
+
+class _FailingToHoldCache(_NamesCache):
+
+    def _read_whole(self, slot: str) -> None:
+        raise _HoldFailed
+
+
+class _HoldingTheAssumedNamesWithTheNamesCache(_NamesCache):
+
+    def _read_whole(self, slot: str) -> None:
+        if slot == '_names':
+            self.assumed_names
+
+
 def _build_under(options: object, root: Node) -> tuple[str, ...]:
     _LOG.append(('build', None))
     return (str(options), *_names_of(root))
@@ -427,6 +444,25 @@ class TestOneKeptValuePerTreeAndOptions(unittest.TestCase):
             holder.names
             set_value(script.body[0], 'name', 'x')
         self.assertEqual(_NamesCache(script).names, ('x',))
+
+    def test_a_cache_reading_a_kept_value_after_a_pin_failed_to_hold_it_at_its_entry_is_served(self):
+        script = _script('a')
+        holder = _FailingToHoldCache(script)
+        holder.names
+        with self.assertRaises(_HoldFailed):
+            with holder.pinned():
+                pass
+        set_value(script.body[0], 'name', 'x')
+        self.assertEqual(_NamesCache(script).names, ('x',))
+
+    def test_a_cache_reading_a_kept_value_a_pin_built_at_its_entry_is_refused_while_the_pin_holds_it(self):
+        script = _script('a')
+        holder = _HoldingTheAssumedNamesWithTheNamesCache(script)
+        holder.names
+        with holder.pinned():
+            set_value(script.body[0], 'name', 'x')
+            with self.assertRaises(ForeignPin):
+                _NamesCache(script).assumed_names
 
     def test_a_kept_value_does_not_keep_the_cache_that_served_it_alive(self):
         script = _script('a')

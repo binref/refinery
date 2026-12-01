@@ -298,8 +298,8 @@ class ModelCacheBase:
         rewrite otherwise rebuilds the model per rewrite — the cost is the product of the two, and
         it dominated deobfuscation runtime. Suppression is counted so that an inner pin cannot
         release an outer one. Where the outermost pin is entered, every model the cache serves
-        already is held as `hold` holds it (`_hold_served`), as the block may read it across its
-        edits.
+        already reads what it reads of the tree when asked (`_hold_served`), as the block may read
+        it across its edits.
 
         **The caller must know that its own rewrites cannot make the models it reads more
         permissive.** That is a property of the specific transform, not of pinning: a pass that
@@ -318,10 +318,10 @@ class ModelCacheBase:
         """
         self._ensure_fresh()
         if not self._pins:
-            self._pin_version = tree_version(self.root)
-            self._taken = dict(self._states)
             if self.holding:
                 self._hold_served()
+            self._pin_version = tree_version(self.root)
+            self._taken = dict(self._states)
         self._pins += 1
         block_raised = False
         try:
@@ -388,27 +388,35 @@ class ModelCacheBase:
         Build the models in *slots* at the current tree version, for a block that reads them across
         its edits; `warm` and `renew` hold the models they name through here. A model built here
         reads the tree as it stands, and one that reads it only when asked is held whole where the
-        cache reads the tree for it here (`_hold`).
+        cache reads the tree for it here (`_read_whole`).
         """
         for slot in slots:
             self._hold(slot)
 
     def _hold(self, slot: str) -> None:
         """
-        Hold the model in *slot* for `hold`: build it. A cache whose model reads the tree when asked
-        does that reading here as well.
+        Hold the model in *slot* for `hold`: build it, and have it read what it reads of the tree
+        when asked (`_read_whole`).
         """
         getattr(self, slot[1:])
+        self._read_whole(slot)
+
+    def _read_whole(self, slot: str) -> None:
+        """
+        Have the model served in *slot* read now what it otherwise reads of the tree when asked. The
+        models of a cache that does not override this read the tree at build alone.
+        """
 
     def _hold_served(self) -> None:
         """
-        Hold every model this cache serves as `hold` holds it, where the outermost pin is entered: a
-        model served before the pin that reads the tree when asked reads it here, before the block
-        can edit it.
+        Where the outermost pin is entered, have every model this cache serves read what it reads of
+        the tree when asked (`_read_whole`), before the block can edit the tree. Nothing is built
+        here: a model the cache serves describes the tree already. It runs before the pin takes what
+        the cache serves, so that a read that raises leaves no pin behind.
         """
         for slot in self._SLOTS:
             if getattr(self, slot) is not None:
-                self._hold(slot)
+                self._read_whole(slot)
 
     def renew(self, *slots: str) -> None:
         """

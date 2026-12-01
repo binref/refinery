@@ -37,8 +37,8 @@ bindings, the write scan, the effect model and the control-flow model, of the tr
 of the pass started on (`refinery.lib.scripts.js.analysis.changes.Standing`). The cache brings the
 scan, the effect model and the control-flow model up to date for that only where the notes name
 something of them, and the records stand at the reports the tree keeps otherwise
-(`refinery.lib.scripts.js.analysis.cache.ModelCache.standing`). A
-sweep looks at the units due when it starts:
+(`refinery.lib.scripts.js.analysis.cache.ModelCache.standing`). A sweep looks at the units due
+when it starts:
 
 - the units the model reports built again, made, or listing their units again, which hold the
   nearest unit above every edit, and for a pass that asks an analysis the units the model looked up

@@ -838,6 +838,24 @@ class TestTheScanUnderASpeculation(KeptAnalysisTest):
                 cache.intrinsic_writes
         self.assertEqual(served, [{'Object': frozenset({'a'})}])
 
+    def test_a_run_reading_the_model_alone_still_assumes_inside_a_pin_it_enters_after_an_edit_the_scan_would_refute(self):
+        ast = _parse('''
+            var p = [].constructor;
+            function f() { p.x = 1; }
+            function g() { Object.prototype.a = 1; }
+            function h() { return 0; }
+        ''')
+        cache = ModelCache(ast)
+        assuming_in_the_pin: list[bool] = []
+        with self.assertRaises(SpeculationRefuted):
+            with cache.speculating():
+                cache.intrinsic_writes
+                _prepend(_body(ast, 'h'), 'Object.prototype.b = 1;')
+                cache.model_without_the_scan
+                with cache.pinned():
+                    assuming_in_the_pin.append(cache.assuming)
+        self.assertEqual(assuming_in_the_pin, [True])
+
 
 def _computed_key(root: Node) -> Node:
     for node in root.walk():
