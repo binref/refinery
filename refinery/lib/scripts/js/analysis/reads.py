@@ -373,6 +373,23 @@ class ReadNotes:
             setattr(self, place, noted)
         return noted
 
+    def every_fact(self) -> set[ProgramFact | EffectFact | RunFact]:
+        """
+        Every fact these notes and the notes they took note, read without joining what else they
+        note (`flattened`).
+        """
+        facts: set[ProgramFact | EffectFact | RunFact] = set()
+        seen: set[int] = set()
+        pending: list[ReadNotes] = [self]
+        while pending:
+            notes = pending.pop()
+            if id(notes) in seen:
+                continue
+            seen.add(id(notes))
+            facts.update(notes.facts)
+            pending.extend(notes.taken.values())
+        return facts
+
     def flattened(self) -> ReadNotes:
         """
         Every read these notes and the notes they took note, as notes that took none.
@@ -604,7 +621,7 @@ NOTED: dict[ReadKind, Noted] = {
     ReadKind.SUMMARY      : Noted('functions', (Reported(EffectChange, lambda report: report.runs),)),
     ReadKind.WRITERS      : Noted('bindings', (Reported(EffectChange, lambda report: report.writers), _DROPPED)),
     ReadKind.ONE_FUNCTION : _binding(_grouped(ReadKind.ONE_FUNCTION)),
-    ReadKind.GRAPH      : Noted('functions', (Reported(FlowChange, lambda report: report.graphs),), stands=_itself),
+    ReadKind.GRAPH        : Noted('functions', (Reported(FlowChange, lambda report: report.graphs),), stands=_itself),
 }
 """
 How the notes keep the reads of each kind, and which reports of the states kept across edits name

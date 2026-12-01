@@ -297,7 +297,9 @@ class ModelCacheBase:
         This exists because a transform that both rewrites the tree and consults a model on every
         rewrite otherwise rebuilds the model per rewrite — the cost is the product of the two, and
         it dominated deobfuscation runtime. Suppression is counted so that an inner pin cannot
-        release an outer one.
+        release an outer one. Where the outermost pin is entered, every model the cache serves
+        already is held as `hold` holds it (`_hold_served`), as the block may read it across its
+        edits.
 
         **The caller must know that its own rewrites cannot make the models it reads more
         permissive.** That is a property of the specific transform, not of pinning: a pass that
@@ -318,6 +320,8 @@ class ModelCacheBase:
         if not self._pins:
             self._pin_version = tree_version(self.root)
             self._taken = dict(self._states)
+            if self.holding:
+                self._hold_served()
         self._pins += 1
         block_raised = False
         try:
@@ -395,6 +399,16 @@ class ModelCacheBase:
         does that reading here as well.
         """
         getattr(self, slot[1:])
+
+    def _hold_served(self) -> None:
+        """
+        Hold every model this cache serves as `hold` holds it, where the outermost pin is entered: a
+        model served before the pin that reads the tree when asked reads it here, before the block
+        can edit it.
+        """
+        for slot in self._SLOTS:
+            if getattr(self, slot) is not None:
+                self._hold(slot)
 
     def renew(self, *slots: str) -> None:
         """

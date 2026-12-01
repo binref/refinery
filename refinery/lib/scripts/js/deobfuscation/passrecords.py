@@ -633,7 +633,7 @@ class _EveryLook(_LookBlocks):
         self._fresh = {}
         found: dict[Node, frozenset[RunFact]] = {}
         for unit, notes in self._last.items():
-            if facts := _TOLD & notes.flattened().facts:
+            if facts := _TOLD & notes.every_fact():
                 found[unit] = frozenset(facts)
         return found
 
@@ -765,7 +765,7 @@ class JsPassRecords(PassRecords):
             kept.looked.pop(transformer, None)
             raise
         state = self._state()
-        facts: set[object] = set(notes.flattened().facts)
+        facts: set[object] = set(notes.every_fact())
         if looks is not None:
             facts.update(looks.run_facts())
         entry = _Entry.of(state, facts)

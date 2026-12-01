@@ -6,7 +6,7 @@ import weakref
 
 from unittest import mock
 
-from test import TestBase, a_property_of_the_kept_looks_themselves, lines_executed
+from test import TestBase, a_property_of_the_kept_looks_themselves, lines_executed, opportunity
 from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_with_only
 from test.lib.scripts.keptcheck import checks
 
@@ -28,6 +28,7 @@ from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,
     JsBinaryExpression,
+    JsBreakStatement,
     JsCallExpression,
     JsExpressionStatement,
     JsFunctionDeclaration,
@@ -48,6 +49,11 @@ from refinery.lib.scripts.unitpass import Reach
 _LOOKS: list[str] = []
 
 _THREE_FUNCTIONS = 'function f() { return 1; } function g() { return 2; } function h() { return 3; }'
+
+_A_JUMP_PAST_THE_STORE_OF_X_IN_F = (
+    'var x; function f() { b: { a: { break b; } x = 1; } return x; }'
+    " function g() { return 'later'; } function u() { return 5; } console.log(f(), g(), u());"
+)
 
 _A_TAMPER_A_FOLD_THAT_WAITS_FOR_IT_AND_A_FUNCTION_THAT_ASKS_NOTHING = (
     'function tamper(f) { [].constructor.prototype.join = f; }'
@@ -584,6 +590,34 @@ class _FoldingHeldWhereTheNameArrayIsUnwritten(_Recording):
         return JsReturnStatement(argument=make_string_literal('free'))
 
 
+class _FoldingWhereXIsDeadOnEntryToF(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if not _string_returned(node, 'later'):
+            return None
+        models = _models(self, node)
+        x = models.model.lookup('x', models.model.root_scope)
+        if x is None or not models.liveness.is_dead_on_entry(x, _named(models.root, 'f')):
+            return None
+        return _now()
+
+
+class _FoldingWhereXIsDeadOnEntryToFHoldingLivenessAcrossTheSweep(_FoldingWhereXIsDeadOnEntryToF):
+
+    def sweep(self, program: Node) -> None:
+        epoch = scripts.tree_version(program)
+        due = self.due(program)
+        models = _models(self, program)
+        with models.pinned():
+            models.warm('_liveness')
+            for unit in due:
+                if scripts.tree_version(program) != epoch and not scripts.attached_since(unit, epoch):
+                    continue
+                with self.looking(unit):
+                    self.look(program, unit)
+
+
 class _FoldingWhereTheGraphsPlaceTheFirstStoreInF(_Recording):
     asks = True
 
@@ -999,6 +1033,69 @@ class TestTheLooksOfAUnitPass(TestBase):
     def test_a_look_that_asked_whether_every_read_of_a_name_is_deleted_is_taken_again_when_an_edit_elsewhere_removes_the_other_read(self):
         source = 'var counter = 0; function f() { return \'later\'; } function g() { return counter; } console.log(f(), g);'
         self.assertIn('return \'now\'', _printed(_emptied_after_one_call(source, 'g', _FoldingWhereEveryReadOfCounterIsDeleted)))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_a_name_is_dead_on_entry_to_its_function_is_taken_again_when_the_other_function_using_it_stops(self):
+        ast = _parsed(
+            "var x; function f() { x = 1; return 'later'; } function g() { return x; }"
+            ' function h() { return 1; } console.log(f(), g, h);'
+        )
+        _looks_of(ast, _FoldingWhereXIsDeadOnEntryToF)
+        set_value(_literal_in(ast, 'h'), 'value', 2.0)
+        _looks_of(ast, _FoldingWhereXIsDeadOnEntryToF)
+        _emptied(ast, 'g')
+        _looks_of(ast, _FoldingWhereXIsDeadOnEntryToF)
+        self.assertIn("return 'now'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_a_name_is_dead_on_entry_to_its_function_is_not_taken_again_after_an_edit_it_read_nothing_of(self):
+        ast = _parsed(
+            "var x; function f() { x = 1; return 'later'; } function g() { return x; }"
+            ' function h() { return 1; } console.log(f(), g, h);'
+        )
+        _looks_of(ast, _FoldingWhereXIsDeadOnEntryToF)
+        set_value(_literal_in(ast, 'h'), 'value', 2.0)
+        _looks_of(ast, _FoldingWhereXIsDeadOnEntryToF)
+        _emptied(ast, 'h')
+        self.assertEqual(_looks_of(ast, _FoldingWhereXIsDeadOnEntryToF), ['h'])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_a_name_is_dead_on_entry_to_another_function_is_taken_again_when_an_edit_changes_only_its_flow(self):
+        ast = _parsed(_A_JUMP_PAST_THE_STORE_OF_X_IN_F)
+        _looks_of(ast, _FoldingWhereXIsDeadOnEntryToF)
+        set_value(_literal_in(ast, 'u'), 'value', 6.0)
+        _looks_of(ast, _FoldingWhereXIsDeadOnEntryToF)
+        jump = next(node for node in _named(ast, 'f').walk() if isinstance(node, JsBreakStatement))
+        assert jump.label is not None
+        set_value(jump.label, 'name', 'a')
+        _looks_of(ast, _FoldingWhereXIsDeadOnEntryToF)
+        self.assertIn("return 'now'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_a_name_is_dead_on_entry_to_another_function_is_not_taken_again_after_an_edit_in_a_third(self):
+        ast = _parsed(_A_JUMP_PAST_THE_STORE_OF_X_IN_F)
+        _looks_of(ast, _FoldingWhereXIsDeadOnEntryToF)
+        set_value(_literal_in(ast, 'u'), 'value', 6.0)
+        _looks_of(ast, _FoldingWhereXIsDeadOnEntryToF)
+        set_value(_literal_in(ast, 'u'), 'value', 7.0)
+        self.assertEqual(_looks_of(ast, _FoldingWhereXIsDeadOnEntryToF), ['u'])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_pass_holding_liveness_across_its_sweep_looks_after_an_edit_in_a_third_function_at_that_function_alone(self):
+        ast = _parsed(_A_JUMP_PAST_THE_STORE_OF_X_IN_F)
+        _looks_of(ast, _FoldingWhereXIsDeadOnEntryToFHoldingLivenessAcrossTheSweep)
+        set_value(_literal_in(ast, 'u'), 'value', 6.0)
+        _looks_of(ast, _FoldingWhereXIsDeadOnEntryToFHoldingLivenessAcrossTheSweep)
+        set_value(_literal_in(ast, 'u'), 'value', 7.0)
+        self.assertEqual(_looks_of(ast, _FoldingWhereXIsDeadOnEntryToFHoldingLivenessAcrossTheSweep), ['u'])
+
+    @opportunity
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_read_the_graph_of_another_function_is_not_taken_again_after_the_first_edit_in_a_third(self):
+        ast = _parsed(_A_JUMP_PAST_THE_STORE_OF_X_IN_F)
+        _looks_of(ast, _FoldingWhereXIsDeadOnEntryToF)
+        set_value(_literal_in(ast, 'u'), 'value', 6.0)
+        self.assertEqual(_looks_of(ast, _FoldingWhereXIsDeadOnEntryToF), ['u'])
 
     @a_property_of_the_kept_looks_themselves
     def test_a_look_that_found_no_node_of_the_graphs_for_an_expression_of_another_function_is_taken_again_when_an_edit_gives_it_one(self):

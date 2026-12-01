@@ -35,23 +35,21 @@ layers.
 """
 from __future__ import annotations
 
-from typing import Iterator
+from typing import Iterator, NamedTuple
 
-from refinery.lib.scripts import Node
+from refinery.lib.scripts import Node, tree_version
 from refinery.lib.scripts.analysis.liveness import solve_liveness
 from refinery.lib.scripts.js.analysis.cfg import (
     CfgNode,
     ControlFlowGraph,
-    ControlFlowModel,
+    JsControlFlowModel,
     build_control_flow_model,
 )
 from refinery.lib.scripts.js.analysis.evaluation import (
-    enclosing_run,
     evaluated_later,
     evaluated_whenever_completed,
 )
 from refinery.lib.scripts.js.analysis.model import (
-    FUNCTION_NODES,
     Binding,
     BindingKind,
     Role,
@@ -62,6 +60,8 @@ from refinery.lib.scripts.js.analysis.model import (
     is_use_position,
     reference_role,
 )
+from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, read_path
+from refinery.lib.scripts.js.analysis.records import BindingRecords, build_records
 from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,
     JsIdentifier,
@@ -77,29 +77,63 @@ the file declares at its top, and a name no declaration binds, which a store mak
 """
 
 
+class _Found(NamedTuple):
+    """
+    What solving one graph found of each binding it met, kept for the rest of that solve: whether
+    it is a local of the function the graph sees every store of (*local*,
+    `LivenessModel._trackable`), and whether the graph tracks it at all (*tracked*,
+    `LivenessModel._analysable`). A binding referenced many times in a graph is judged once.
+    """
+    local: dict[Binding, bool]
+    tracked: dict[Binding, bool]
+
+
 class LivenessModel:
     """
     Flow-sensitive live-variable sets and dead-store verdicts for one script, built over a
     `refinery.lib.scripts.js.analysis.model.SemanticModel`. Query a control-flow node's live sets
     with `live_in` and `live_out`, find the node standing for an AST element with `node_of`, and ask
     whether a write is dead with `is_dead_store`. Build through `build_liveness`.
+
+    The graph of a function is solved at the first question about it. The live sets are kept for
+    the version of the tree the models it reads describe (*version*, by default the version the
+    tree stands at), and the notes of what solving each graph read with it
+    (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`): the graph, what each binding it tracks
+    is, and the one function holding every reference of each script-scope name it tracks. A solve
+    asked once the tree moved past that version is refused: the graph and the tree no longer
+    agree. A model held across edits has every graph solved before the first one
+    (`solve_every_graph`).
     """
 
-    def __init__(self, model: SemanticModel, control_flow: ControlFlowModel | None = None):
+    def __init__(
+        self,
+        model: SemanticModel,
+        control_flow: JsControlFlowModel | None = None,
+        records: BindingRecords | None = None,
+        version: int | None = None,
+    ):
         self.model = model
         self._flow = control_flow if control_flow is not None else build_control_flow_model(model.root)
+        self._records = records if records is not None else BindingRecords(build_records(model))
+        self._version = tree_version(model.root) if version is None else version
         self._live_in: dict[int, frozenset[Binding]] = {}
         self._live_out: dict[int, frozenset[Binding]] = {}
-        self._pseudo_local_owners: dict[Binding, Node] = {}
-        self._index_pseudo_locals()
-        for graph in self._flow.graphs.values():
-            self._compute_graph(graph)
+        self._solved: NotedAnswers[Node, None] = NotedAnswers()
+
+    def solve_every_graph(self) -> None:
+        """
+        Solve the graph of every function, the script and every field that runs at each
+        construction, as the tree stands at the version the models describe.
+        """
+        for owner in self._flow.owners():
+            self._solving(owner)
 
     def live_in(self, node: CfgNode) -> frozenset[Binding]:
         """
         The bindings live on entry to *node* — those that may be read before being overwritten on some
         path that begins at *node*.
         """
+        self._solving(node.graph.owner)
         return self._live_in.get(id(node), frozenset())
 
     def live_out(self, node: CfgNode) -> frozenset[Binding]:
@@ -107,7 +141,32 @@ class LivenessModel:
         The bindings live on exit from *node* — those that may be read on some path that leaves it,
         including the path taken if *node* throws.
         """
+        self._solving(node.graph.owner)
         return self._live_out.get(id(node), frozenset())
+
+    def _solving(self, owner: Node) -> None:
+        """
+        Solve the graph of *owner* at the first question about it, and hand on the notes of what
+        solving it read at every question.
+        """
+        self._solved.answer(owner, lambda notes: self._solve(owner))
+
+    @read_path(ReadKind.GRAPH, subject='owner')
+    def _solve(self, owner: Node) -> None:
+        if tree_version(self.model.root) != self._version:
+            raise RuntimeError('liveness is asked to solve a graph after the tree moved past the version its models describe')
+        graph = self._flow.graph_of(owner)
+        if graph is None:
+            return
+        owner_scope = self.model.function_scope(owner)
+        found = _Found({}, {})
+
+        def node_sets(_graph: ControlFlowGraph, node: CfgNode) -> tuple[set[Binding], set[Binding]]:
+            return self._node_sets(_graph, node, owner_scope, found)
+
+        live_in, live_out = solve_liveness(graph, node_sets)
+        self._live_in.update(live_in)
+        self._live_out.update(live_out)
 
     def live_around(self, element: Node) -> frozenset[Binding] | None:
         """
@@ -186,36 +245,23 @@ class LivenessModel:
         The function whose graph tracks *binding*, a script-scope binding of `_PSEUDO_LOCAL_KINDS`,
         as one of its locals: the one function whose body holds every read of it and every site
         that stores into it (`refinery.lib.scripts.js.analysis.model.Binding.store_sites`), none at
-        script scope, in the parameter list or in a function nested below it. `None` for every
-        other binding.
+        script scope, in the parameter list or in a function nested below it
+        (`refinery.lib.scripts.js.analysis.records.BindingRecords.one_function_holding`). `None` for
+        every other binding.
         """
-        return self._pseudo_local_owners.get(binding)
+        if not self._is_pseudo_local(binding):
+            return None
+        return self._records.one_function_holding(binding)
 
-    def _index_pseudo_locals(self):
+    @read_path(ReadKind.RESOLUTION, subject='binding')
+    def _is_pseudo_local(self, binding: Binding) -> bool:
         """
-        Record, for each script-scope binding of `_PSEUDO_LOCAL_KINDS` that behaves as a single
-        function's local, that function, so the dataflow can track it inside it: the owner
-        `_sole_owning_function` finds.
+        Whether *binding* is a script-scope binding of `_PSEUDO_LOCAL_KINDS`.
         """
-        for binding in self.model.root_scope.bindings.values():
-            if binding.kind not in _PSEUDO_LOCAL_KINDS:
-                continue
-            function = self._sole_owning_function(binding)
-            if function is not None:
-                self._pseudo_local_owners[binding] = function
-
-    def _compute_graph(self, graph: ControlFlowGraph):
-        owner_scope = self.model.function_scope(graph.owner)
-
-        def node_sets(_graph: ControlFlowGraph, node: CfgNode) -> tuple[set[Binding], set[Binding]]:
-            return self._node_sets(_graph, node, owner_scope)
-
-        live_in, live_out = solve_liveness(graph, node_sets)
-        self._live_in.update(live_in)
-        self._live_out.update(live_out)
+        return binding.scope is self.model.root_scope and binding.kind in _PSEUDO_LOCAL_KINDS
 
     def _node_sets(
-        self, graph: ControlFlowGraph, node: CfgNode, owner_scope: Scope | None,
+        self, graph: ControlFlowGraph, node: CfgNode, owner_scope: Scope | None, found: _Found,
     ) -> tuple[set[Binding], set[Binding]]:
         use: set[Binding] = set()
         kill: set[Binding] = set()
@@ -226,7 +272,7 @@ class LivenessModel:
                 target = self.model.declarator_store_binding(ident)
                 if (
                     target is not None
-                    and self._trackable(target, owner_scope)
+                    and self._local_found(target, owner_scope, found)
                     and self._declarator_has_init(ident)
                 ):
                     kill.add(target)
@@ -234,7 +280,7 @@ class LivenessModel:
             if not is_use_position(ident):
                 continue
             binding = self.model.resolve(ident)
-            if binding is None or not self._analysable(graph, binding, owner_scope):
+            if binding is None or not self._tracked_found(graph, binding, owner_scope, found):
                 continue
             role = reference_role(ident)
             if role is not Role.WRITE:
@@ -242,6 +288,31 @@ class LivenessModel:
             elif self._is_assignment_kill(ident, node.element):
                 kill.add(binding)
         return use, kill
+
+    def _local_found(self, binding: Binding, owner_scope: Scope | None, found: _Found) -> bool:
+        """
+        Whether *binding* is a local of the function *owner_scope* is the body scope of
+        (`_trackable`), judged once in a solve (*found*).
+        """
+        local = found.local.get(binding)
+        if local is None:
+            local = found.local[binding] = self._trackable(binding, owner_scope)
+        return local
+
+    def _tracked_found(
+        self,
+        graph: ControlFlowGraph,
+        binding: Binding,
+        owner_scope: Scope | None,
+        found: _Found,
+    ) -> bool:
+        """
+        Whether *graph* tracks *binding* (`_analysable`), judged once in a solve (*found*).
+        """
+        tracked = found.tracked.get(binding)
+        if tracked is None:
+            tracked = found.tracked[binding] = self._analysable(graph, binding, owner_scope)
+        return tracked
 
     def _unobserved_within(
         self,
@@ -352,6 +423,7 @@ class LivenessModel:
         governor, _ = _governing_target(ident)
         return governor
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def _trackable(self, binding: Binding, owner_scope: Scope | None) -> bool:
         """
         Whether *binding* is a local of the function *owner_scope* is the body scope of, so that the
@@ -380,41 +452,19 @@ class LivenessModel:
         """
         if self._trackable(binding, owner_scope):
             return True
-        return self._pseudo_local_owners.get(binding) is graph.owner
-
-    def _sole_owning_function(self, binding: Binding) -> Node | None:
-        """
-        The one function whose body lexically contains every read of *binding* and every site that
-        stores into it, or `None` when they span more than one function, include one at script
-        scope, or do not exist. A declaration that stores where it runs is such a site, so a
-        declarator with an initializer or a loop head at script scope rejects the binding. A site
-        inside a function nested below the candidate counts as a separate owner, so a binding
-        captured by such a nested closure is rejected, and so is one the candidate's parameter list
-        reads or writes: parameter expressions run in a scope of their own, which a `var` the body
-        declares does not reach. A site in the initializer of a field rejects the binding as well:
-        that initializer runs at each construction, a run of its own that holds no declaration.
-        """
-        owner: Node | None = None
-        body: Node | None = None
-        for site in (*binding.reads, *binding.store_sites):
-            function = enclosing_run(site)
-            if not isinstance(function, FUNCTION_NODES):
-                return None
-            if owner is None:
-                owner = function
-                body = getattr(function, 'body', None)
-            elif function is not owner:
-                return None
-            if body is None or not site.is_descendant_of(body):
-                return None
-        return owner
+        return self.pseudo_local_owner(binding) is graph.owner
 
 
 def build_liveness(
-    model: SemanticModel, control_flow: ControlFlowModel | None = None,
+    model: SemanticModel,
+    control_flow: JsControlFlowModel | None = None,
+    records: BindingRecords | None = None,
+    version: int | None = None,
 ) -> LivenessModel:
     """
     Build the `LivenessModel` for a script's `refinery.lib.scripts.js.analysis.model.SemanticModel`,
-    reusing *control_flow* when the caller has one to share, or building a fresh one when it is `None`.
+    reusing *control_flow* and *records* when the caller has them to share, or building fresh ones
+    where they are `None`, for the version of the tree they describe (*version*, by default the
+    version the tree stands at).
     """
-    return LivenessModel(model, control_flow)
+    return LivenessModel(model, control_flow, records, version)

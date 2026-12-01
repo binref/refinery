@@ -12,7 +12,7 @@ where binding the caught value can itself throw — see `_catch_may_rethrow`.
 """
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Iterator, Sequence
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.cfg import (
@@ -296,6 +296,14 @@ class JsControlFlowModel(ControlFlowModel):
         construction, or the script.
         """
         return enclosing_run(element) or self.units.root
+
+    def owners(self) -> Iterator[Node]:
+        """
+        The owner of every graph, in the order of the graphs; reading a graph of one of them is
+        a read of it (`graph_of`).
+        """
+        for graph in self.graphs.values():
+            yield graph.owner
 
 
 def build_control_flow(root: JsScript) -> dict[int, ControlFlowGraph]:

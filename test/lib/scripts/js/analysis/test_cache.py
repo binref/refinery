@@ -42,8 +42,10 @@ from refinery.lib.scripts.js.deobfuscation.unused import JsUnusedCodeRemoval
 from refinery.lib.scripts.js.deobfuscation.wrappers import JsCallWrapperInliner
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.model import (
+    JsAssignmentExpression,
     JsFunctionDeclaration,
     JsIdentifier,
+    JsNumericLiteral,
     JsVariableDeclaration,
 )
 from refinery.lib.scripts.js.parser import JsParser
@@ -629,6 +631,72 @@ class TestReflectiveInliningWorkGrowsLinearlyWithTheSites(TestBase):
         with _without_the_pin():
             without_pin = self._inlined(source)
         self.assertEqual(with_pin, without_pin)
+
+
+_TWO_STORES_OVERWRITTEN_AND_A_THIRD_FUNCTION = (
+    'function f() { var y; y = 1; y = 2; return y; }'
+    ' function g() { var z; z = 1; z = 2; return z; }'
+    ' function h() { return 0; }'
+    ' console.log(f(), g(), h());'
+)
+
+
+def _function(script: Node, name: str) -> JsFunctionDeclaration:
+    return next(
+        node for node in script.walk()
+        if isinstance(node, JsFunctionDeclaration) and node.id is not None and node.id.name == name
+    )
+
+
+def _first_store(script: Node, name: str) -> JsIdentifier:
+    store = next(
+        node for node in _function(script, name).walk()
+        if isinstance(node, JsAssignmentExpression) and isinstance(node.right, JsNumericLiteral) and node.right.value == 1
+    )
+    assert isinstance(store.left, JsIdentifier)
+    return store.left
+
+
+def _emptied_body(script: Node, name: str) -> None:
+    body = _function(script, name).body
+    assert body is not None
+    set_body(body, [])
+
+
+class TestLivenessHeldByAPin(TestBase):
+
+    @a_property_of_the_pin_itself
+    def test_liveness_first_asked_inside_a_pin_after_an_edit_there_is_refused_before_it_answers(self):
+        script = JsParser(_TWO_STORES_OVERWRITTEN_AND_A_THIRD_FUNCTION).parse()
+        cache = ModelCache(script)
+        answers = []
+        with self.assertRaises(RuntimeError):
+            with cache.pinned():
+                cache.warm()
+                _emptied_body(script, 'h')
+                answers.append(cache.liveness.is_dead_store(_first_store(script, 'f')))
+        self.assertEqual(answers, [])
+
+    @a_property_of_the_pin_itself
+    def test_liveness_first_asked_inside_a_pin_before_an_edit_answers_about_another_function_after_it_as_at_the_entry(self):
+        script = JsParser(_TWO_STORES_OVERWRITTEN_AND_A_THIRD_FUNCTION).parse()
+        cache = ModelCache(script)
+        with cache.pinned():
+            cache.warm()
+            answers = [cache.liveness.is_dead_store(_first_store(script, 'f'))]
+            _emptied_body(script, 'h')
+            answers.append(cache.liveness.is_dead_store(_first_store(script, 'g')))
+        self.assertEqual(answers, [True, True])
+
+    @a_property_of_the_pin_itself
+    def test_liveness_served_before_a_pin_answers_inside_it_about_another_function_after_an_edit_as_at_the_entry(self):
+        script = JsParser(_TWO_STORES_OVERWRITTEN_AND_A_THIRD_FUNCTION).parse()
+        cache = ModelCache(script)
+        answers = [cache.liveness.is_dead_store(_first_store(script, 'f'))]
+        with cache.pinned():
+            _emptied_body(script, 'h')
+            answers.append(cache.liveness.is_dead_store(_first_store(script, 'g')))
+        self.assertEqual(answers, [True, True])
 
 
 class TestACallOfANameHoldingNoConstructionCostsReflectiveInliningNoOrdering(TestBase):

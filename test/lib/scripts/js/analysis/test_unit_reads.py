@@ -17,7 +17,7 @@ from refinery.lib.scripts.js.analysis import model as model_module
 from refinery.lib.scripts.js.analysis import reads as reads_module
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
-from refinery.lib.scripts.js.analysis.changes import Published
+from refinery.lib.scripts.js.analysis.changes import Published, RunFact
 from refinery.lib.scripts.js.analysis.effects import EffectModel, build_effects
 from refinery.lib.scripts.js.analysis.environment import FileKind
 from refinery.lib.scripts.js.analysis.evaluation import walk_run
@@ -872,6 +872,25 @@ class _AskingTheFinderOfTheGraphsForTheNodeOfWhatItReturns(UnitTransformer):
         return None
 
 
+_A_NAME_STORED_FIRST_IN_A_FUNCTION_HOLDING_NESTED_RUNS = (
+    'var x; function outer() { function inner() { x = 1;'
+    ' function k() { return 0; } var e = function () { return 1; }; class C { z = 0; }'
+    ' return x; } return inner(); } console.log(outer());'
+)
+
+
+class _AskingFromOuterWhetherXIsDeadOnEntryToInner(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if node.id is not None and node.id.name == 'outer':
+            models = _models(self, node)
+            x = models.model.lookup('x', models.model.root_scope)
+            assert x is not None
+            models.liveness.is_dead_on_entry(x, _inner_of(node))
+        return self.generic_visit(node)
+
+
 class _AskingFromOuterWhetherInnerHasAGraphInTheMapOfTheGraphs(UnitTransformer):
     asks = True
 
@@ -920,6 +939,9 @@ class TestALookReadsAGraphOnlyUnderTheNoteOfItsOwner(TestBase):
 
     def test_a_look_asking_a_finder_of_the_graphs_for_the_node_of_an_expression_is_not_refused(self):
         _looked_at_under_every_check(_NESTED_FUNCTIONS, _AskingTheFinderOfTheGraphsForTheNodeOfWhatItReturns)
+
+    def test_a_look_asking_whether_a_name_is_dead_on_entry_to_another_function_holding_nested_runs_is_not_refused(self):
+        _looked_at_under_every_check(_A_NAME_STORED_FIRST_IN_A_FUNCTION_HOLDING_NESTED_RUNS, _AskingFromOuterWhetherXIsDeadOnEntryToInner)
 
     def test_a_look_asking_the_map_of_the_graphs_whether_another_function_has_one_is_refused(self):
         with self.assertRaises(UnitReadRefused):
@@ -1025,6 +1047,19 @@ class TestTheWorkOfTheNotes(TestBase):
             return lines_executed(lambda: [notes.took(answer) for answer in answers])
 
         self.assertWorkGrowsLinearly(work, 100)
+
+    def test_reading_the_facts_of_notes_costs_work_that_does_not_grow_with_the_names_the_notes_they_took_read(self):
+        def work(count: int) -> int:
+            model = build_semantic_model(_parse(F'var {", ".join(F"a{index}" for index in range(count))};'))
+            taken = ReadNotes()
+            for binding in model.root_scope.bindings.values():
+                taken.read(binding, ReadKind.RESOLUTION)
+            taken.read_facts(frozenset({RunFact.REFUSED}))
+            notes = ReadNotes()
+            notes.took(taken)
+            return lines_executed(notes.every_fact)
+
+        self.assertWorkDoesNotGrow(work, 100)
 
 
 class TestTheNotesUnderTheOldestSupportedPython(TestBase):

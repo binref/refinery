@@ -242,7 +242,8 @@ class ModelCache(ModelCacheBase):
     # The slots whose build walks the live tree — the guard refuses any of these built late over a
     # moved tree: `model`/`control_flow` from `root`, `binding_records`, which reads the values of
     # every binding at build, `intrinsic_writes`/`effects`/`assignment` which re-walk `model.root`
-    # at build, and `liveness` which walks each graph's element subtrees at build.
+    # at build, and `liveness`, which walks the element subtrees of a graph when it solves it: at
+    # the first question about it, and for every graph where a pin holds it (`_hold`).
     # `dominance` and `reaching` build purely from held base models — the former is built by
     # warming `effects` all the same, as the ordering base its summary computation reads.
     # `tampering` reads the tree for its sites when first asked, and when its slot is held
@@ -539,7 +540,18 @@ class ModelCache(ModelCacheBase):
 
     @property
     def liveness(self) -> LivenessModel:
-        return self._lazy('_liveness', lambda: build_liveness(self.model, self.control_flow))
+        """
+        The `refinery.lib.scripts.js.analysis.liveness.LivenessModel` for this root, for the version
+        of the tree the models it reads describe. Served while a pin holds the models, it has every
+        graph solved (`_hold`).
+        """
+        return self._lazy('_liveness', self._built_liveness)
+
+    def _built_liveness(self) -> LivenessModel:
+        liveness = build_liveness(self.model, self.control_flow, self.binding_records, self._described)
+        if self._holds():
+            liveness.solve_every_graph()
+        return liveness
 
     @property
     def dominance(self) -> DominanceModel:
@@ -585,13 +597,23 @@ class ModelCache(ModelCacheBase):
 
     def _hold(self, slot: str) -> None:
         """
-        Hold the model in *slot* as `refinery.lib.scripts.modelcache.ModelCacheBase.hold` does, and
-        the tampering model with its sites found
+        Hold the model in *slot* as `refinery.lib.scripts.modelcache.ModelCacheBase.hold` does, the
+        tampering model with its sites found
         (`refinery.lib.scripts.js.analysis.tampering.TamperingModel.find_sites`), which it otherwise
-        finds at its first question.
+        finds at its first question, and liveness with every graph solved
+        (`refinery.lib.scripts.js.analysis.liveness.LivenessModel.solve_every_graph`), which it
+        otherwise solves at the first question about it. Either is read for the tree, apart from
+        the computation that holds it, as a model is built: what a block holding them reads is what
+        it asks.
         """
         if slot == '_tampering':
-            self.tampering.find_sites()
+            tampering = self.tampering
+            with self._building():
+                tampering.find_sites()
+        elif slot == '_liveness':
+            liveness = self.liveness
+            with self._building():
+                liveness.solve_every_graph()
         else:
             super()._hold(slot)
 
