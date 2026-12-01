@@ -28,6 +28,7 @@ from refinery.lib.scripts.js.analysis.model import (
     Role,
     SemanticModel,
     _governing_target,
+    forwarded_operands,
     is_invocation_target,
     is_member_write_target,
     reference_role,
@@ -1528,10 +1529,9 @@ def binding_value_roots(
 
 def denoting_leaves(node: Node | None, known: dict[Node, tuple[Node, ...]] | None = None) -> list[Node]:
     """
-    Every node whose value *node* may evaluate to, looking through the value-preserving forms a
-    constant fold collapses: parentheses, the operands of `||`/`&&`/`??` and the branches of a
-    conditional (either side may be the value), the last expression of a sequence, and the right
-    side of an assignment. A member access yields the foot of its chain, `Object` for
+    Every node whose value *node* may evaluate to, looking through the forms that hand the value of
+    an operand on (`refinery.lib.scripts.js.analysis.model.forwarded_operands`), which a constant
+    fold collapses. A member access yields the foot of its chain, `Object` for
     `Object.prototype.x`, which is what a write through the access is attributed to.
 
     Resolving only the syntactic form would make an answer read off these leaves change as folds
@@ -1560,23 +1560,14 @@ def denoting_leaves(node: Node | None, known: dict[Node, tuple[Node, ...]] | Non
             foot = _member_chain_foot(cursor)
             if foot is not None:
                 leaves.append(foot)
-        elif isinstance(cursor, JsLogicalExpression):
-            pending.append(cursor.right)
-            pending.append(cursor.left)
-        elif isinstance(cursor, JsConditionalExpression):
-            pending.append(cursor.alternate)
-            pending.append(cursor.consequent)
-        elif isinstance(cursor, JsSequenceExpression):
-            if cursor.expressions:
-                pending.append(cursor.expressions[-1])
-        elif isinstance(cursor, JsAssignmentExpression):
-            if known is None:
-                pending.append(cursor.right)
-            elif (found := known.get(cursor)) is not None:
+        elif isinstance(cursor, JsAssignmentExpression) and known is not None:
+            if (found := known.get(cursor)) is not None:
                 leaves.extend(found)
             else:
                 pending.append(_Below(cursor, len(leaves)))
                 pending.append(cursor.right)
+        elif (operands := forwarded_operands(cursor)) is not None:
+            pending.extend(reversed(operands))
         else:
             leaves.append(cursor)
     return leaves

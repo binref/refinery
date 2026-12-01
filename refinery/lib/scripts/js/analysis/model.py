@@ -3590,6 +3590,28 @@ def call_supplies_an_arguments_object(model: SemanticModel, fn: Node) -> bool:
     return True
 
 
+def forwarded_operands(node: Node) -> tuple[Node | None, ...] | None:
+    """
+    The operands whose value *node* may evaluate to, where *node* is a form that hands the value of
+    an operand on unchanged: the expression in parentheses, either operand of `&&`, `||` and `??`,
+    either branch of a conditional, the last expression of a sequence, and the right side of an
+    assignment. `None` where *node* is no such form. Every walk through these forms asks this, down
+    from a value (`refinery.lib.scripts.js.analysis.intrinsics.denoting_leaves`) and up from an
+    operand (`call_whose_argument_may_be`), so that no walk knows a form another one does not.
+    """
+    if isinstance(node, JsParenthesizedExpression):
+        return (node.expression,)
+    if isinstance(node, JsLogicalExpression):
+        return (node.left, node.right)
+    if isinstance(node, JsConditionalExpression):
+        return (node.consequent, node.alternate)
+    if isinstance(node, JsSequenceExpression):
+        return (node.expressions[-1],) if node.expressions else ()
+    if isinstance(node, JsAssignmentExpression):
+        return (node.right,)
+    return None
+
+
 def _is_global_alias_access(node: Node) -> bool:
     """
     Whether *node* is a member access on a global-object alias, which is the one kind of access that
@@ -3643,12 +3665,10 @@ def _enclosing_call(node: Node) -> JsCallExpression | JsNewExpression | None:
 def call_whose_argument_may_be(node: Node) -> JsCallExpression | JsNewExpression | None:
     """
     The call or `new` an argument of which may evaluate to *node*, or `None`. The walk climbs from
-    *node* through the value-preserving forms a fold collapses — parentheses, the last expression
-    of a sequence, either branch of a conditional, either operand of a logical operator, and the
-    right side of an assignment — and answers the call whose argument the climb ends in. This is
-    `_is_call_argument` widened by those forms, asked where a callee the object reaches wrapped in
-    one still receives it: `f((t(), globalThis))` hands `f` the object as surely as
-    `f(globalThis)` does, which the direct reading refuses.
+    *node* through the forms that hand the value of an operand on (`forwarded_operands`) and answers
+    the call whose argument the climb ends in. This is `_is_call_argument` widened by those forms,
+    asked where a callee the object reaches wrapped in one still receives it: `f((t(), globalThis))`
+    hands `f` the object as surely as `f(globalThis)` does, which the direct reading refuses.
     """
     cursor: Node = node
     parent = cursor.parent
@@ -3657,21 +3677,8 @@ def call_whose_argument_may_be(node: Node) -> JsCallExpression | JsNewExpression
             if any(argument is cursor for argument in parent.arguments):
                 return parent
             return None
-        if isinstance(parent, JsParenthesizedExpression):
-            pass
-        elif isinstance(parent, JsSequenceExpression):
-            if not parent.expressions or parent.expressions[-1] is not cursor:
-                return None
-        elif isinstance(parent, JsConditionalExpression):
-            if cursor is not parent.consequent and cursor is not parent.alternate:
-                return None
-        elif isinstance(parent, JsLogicalExpression):
-            if cursor is not parent.left and cursor is not parent.right:
-                return None
-        elif isinstance(parent, JsAssignmentExpression):
-            if parent.right is not cursor:
-                return None
-        else:
+        operands = forwarded_operands(parent)
+        if operands is None or not any(operand is cursor for operand in operands):
             return None
         cursor = parent
         parent = cursor.parent
