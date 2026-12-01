@@ -27,6 +27,7 @@ from refinery.lib.scripts.js.analysis.model import (
     Binding,
     Role,
     SemanticModel,
+    _Below,
     _governing_target,
     forwarded_operands,
     is_invocation_target,
@@ -1359,15 +1360,6 @@ class _IntrinsicAliases:
         *write* target, whose declaration id is not a reference at all.
         """
         return self.records.names_of(binding)
-
-
-class _Below(NamedTuple):
-    """
-    The mark `denoting_leaves` leaves on its stack below the right side of *assignment*: once the
-    walk takes it, the leaves it found from the index *start* on are those of the assignment.
-    """
-    assignment: JsAssignmentExpression
-    start: int
 
 
 def unattributed_sources(model: SemanticModel, value: Node) -> tuple[bool, list[Node | Binding]]:

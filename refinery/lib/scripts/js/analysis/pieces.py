@@ -740,6 +740,7 @@ class _OpenPiece:
                 if isinstance(item, JsFunctionDeclaration) and item is not self.unit and item.id
             )
         exports = (JsExportNamedDeclaration, JsExportDefaultDeclaration)
+        stored: dict[Node, tuple[Node, ...]] = {}
         return Piece(
             unit=self.unit,
             standing=self.standing,
@@ -747,7 +748,7 @@ class _OpenPiece:
             entries=MappingProxyType({scope: tuple(items) for scope, items in self.entries.items()}),
             walk=walk,
             members=tuple(item for item in walk if isinstance(item, Region) or member_site(item)),
-            holder_stores=tuple(store for item in walk if (store := holder_store(item)) is not None),
+            holder_stores=tuple(store for item in walk if (store := holder_store(item, stored)) is not None),
             names_arguments=any(
                 isinstance(item, JsIdentifier) and item.name == 'arguments' for item in walk
             ),
@@ -788,12 +789,12 @@ def member_site(node: Node | Region) -> TypeGuard[JsMemberExpression]:
     )
 
 
-def holder_store(node: Node | Region) -> JsIdentifier | None:
+def holder_store(node: Node | Region, known: dict[Node, tuple[Node, ...]]) -> JsIdentifier | None:
     """
     The name *node* stores what may be the global object into: a declarator of a name or a plain
     `=` to a name, where a node that may give the value its value
-    (`refinery.lib.scripts.js.analysis.model.object_leaves`) is a name or a `this`. Only such a
-    value is the global object or passes on what another name holds
+    (`refinery.lib.scripts.js.analysis.model.object_leaves`, which *known* is handed to) is a name
+    or a `this`. Only such a value is the global object or passes on what another name holds
     (`refinery.lib.scripts.js.analysis.model.SemanticModel.names_the_global_object`).
     """
     if isinstance(node, JsVariableDeclarator) and isinstance(node.id, JsIdentifier):
@@ -806,7 +807,7 @@ def holder_store(node: Node | Region) -> JsIdentifier | None:
         return None
     if not isinstance(target, JsIdentifier) or value is None:
         return None
-    if any(isinstance(leaf, (JsIdentifier, JsThisExpression)) for leaf in object_leaves(value)):
+    if any(isinstance(leaf, (JsIdentifier, JsThisExpression)) for leaf in object_leaves(value, known)):
         return target
     return None
 

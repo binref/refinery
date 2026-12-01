@@ -366,6 +366,54 @@ _A_DECLARED_NAME_REACHED_THROUGH_A_BASE_SPELLED_ANOTHER_WAY = {
         g[k] = 5;
         console.log(typeof String);
         """),
+    'a store through a conditional choosing another object before a read': a_program("""
+        var foo = 1;
+        (typeof window === 'undefined' ? {} : globalThis).foo = 2;
+        console.log(foo);
+        """),
+    'a read through a conditional choosing another object': a_program("""
+        var foo = 'global';
+        var m = { foo: 'own' };
+        console.log((typeof window === 'undefined' ? m : globalThis).foo);
+        """),
+    'a function replaced through a conditional choosing another object before its call': a_program("""
+        function d() { return 'original'; }
+        (typeof window === 'undefined' ? {} : globalThis).d = function () { return 'replaced'; };
+        console.log(d());
+        """),
+    'a store through a name given the object before a read in one function': a_program("""
+        var foo = 1;
+        var g = globalThis;
+        function f() { g.foo = 2; return foo; }
+        console.log(f());
+        """),
+    'a store through a name given a conditional before a read in one function': a_program("""
+        var foo = 1;
+        var g = typeof window !== 'undefined' ? window : globalThis;
+        function f() { g.foo = 2; return foo; }
+        console.log(f());
+        """),
+    'a store through a conditional naming a name given the object before a read in one function': a_program("""
+        var foo = 1;
+        var g = globalThis;
+        function f(c) { (c ? {} : g).foo = 2; return foo; }
+        console.log(f(process.env.KEY));
+        """),
+}
+
+_A_STORE_THROUGH_A_LOGICAL_ASSIGNMENT_TO_A_NAME_GIVEN_THE_GLOBAL_OBJECT = {
+    'an or assignment': a_program("""
+        var g = globalThis;
+        var k = location.hash.slice(1);
+        (g ||= {})[k] = 5;
+        console.log(Date.now() > 1000, typeof String);
+        """),
+    'a nullish assignment': a_program("""
+        var g = globalThis;
+        var k = location.hash.slice(1);
+        (g ??= {})[k] = 5;
+        console.log(Date.now() > 1000, typeof String);
+        """),
 }
 
 _THE_GLOBAL_OBJECT_HANDED_TO_A_FUNCTION_INSIDE_A_LITERAL = {
@@ -404,11 +452,19 @@ class TestAStoreUnderARuntimeKeyOnTheGlobalObjectSpelledAnotherWay(TestBase):
         self.assertIn('Date.now() > 1000', text)
         self.assertIn('typeof String', text)
 
-    @wontfix('no obfuscator spells the global object as a property of itself, and no program does')
+    @wontfix('a store under a run-time key through a property of the global object naming it again is a shape made up for a review')
     def test_the_builtins_read_after_a_store_through_a_property_of_the_global_object_naming_it_again_stay_standing(self):
         text = folded(_A_STORE_THROUGH_A_PROPERTY_OF_THE_GLOBAL_OBJECT_NAMING_IT_AGAIN)
         self.assertIn('Date.now() > 1000', text)
         self.assertIn('typeof String', text)
+
+    @wontfix('a store through a logical assignment to a name holding the global object is a shape made up for a review')
+    def test_the_builtins_read_after_a_store_through_a_logical_assignment_to_a_name_given_the_global_object_stay_standing(self):
+        for label, source in _A_STORE_THROUGH_A_LOGICAL_ASSIGNMENT_TO_A_NAME_GIVEN_THE_GLOBAL_OBJECT.items():
+            with self.subTest(label):
+                text = folded(source)
+                self.assertIn('Date.now() > 1000', text)
+                self.assertIn('typeof String', text)
 
     @backlog
     def test_a_call_of_a_builtin_after_a_callee_stores_through_the_global_object_it_was_handed_stays_standing(self):

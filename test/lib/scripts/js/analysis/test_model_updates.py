@@ -1747,6 +1747,35 @@ class TestTheWorkOfAnUpdate(KeptAnalysisTest):
         self.assertLess(work(400) - work(100), 25 * 300)
 
 
+class TestTheWorkOfTheBuild(TestBase):
+
+    def test_a_chain_of_stores_into_names_costs_work_growing_linearly_with_its_length(self):
+        def work(count: int) -> int:
+            ast = _parse(' = '.join(F'a{index}' for index in range(count)) + ' = 0;')
+            return lines_executed(lambda: assembly.build_semantic_model(ast))
+
+        self.assertWorkGrowsLinearly(work, 100)
+
+    def test_a_chain_of_stores_of_the_global_object_into_declared_names_costs_work_growing_linearly_with_its_length(self):
+        def work(count: int) -> int:
+            names = [F'a{index}' for index in range(count)]
+            declarations = ', '.join(names)
+            chain = ' = '.join(names)
+            ast = _parse(F'var {declarations}; {chain} = globalThis;')
+            return lines_executed(lambda: assembly.build_semantic_model(ast))
+
+        self.assertWorkGrowsLinearly(work, 100)
+
+    @wontfix('a call argument written as a chain of hundreds of `||` operands is a shape made up for a review')
+    def test_an_argument_written_as_a_chain_of_ors_costs_work_growing_linearly_with_its_length(self):
+        def work(count: int) -> int:
+            chain = ' || '.join(F'a{index}' for index in range(count))
+            ast = _parse(F'f({chain});')
+            return lines_executed(lambda: assembly.build_semantic_model(ast))
+
+        self.assertWorkGrowsLinearly(work, 100)
+
+
 class TestWhatAKeptModelHandsOut(KeptAnalysisTest):
 
     def test_the_reads_a_pass_held_across_an_update_are_the_ones_it_took(self):

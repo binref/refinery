@@ -485,27 +485,23 @@ class Binding:
     @property
     def has_global_member_write(self) -> bool:
         """
-        Whether the binding is written through a member access on a global-object alias
-        (`globalThis.x = ...`), recorded as a `JsMemberExpression` write site rather than a referencing
-        identifier (see the class docstring). Only a global ever carries such a write, so the answer is
-        always false for a lexical binding.
-
-        The access is tested by what it is on and not by its being a member access, because a parameter
-        of a sloppy function carries member-access writes too — through the `arguments` object that
-        aliases it — and those reach one function's own parameter rather than the global object.
+        Whether the binding is written through a member access on what may be the global object
+        (`globalThis.x = ...`, or `g.x = ...` where `g` holds it), recorded as a
+        `JsMemberExpression` write site rather than a referencing identifier (see the class
+        docstring). Only a global ever carries such a write, so the answer is always false for a
+        lexical binding (`_is_global_alias_access`).
         """
         return any(_is_global_alias_access(write) for write in self.writes)
 
     @property
     def has_member_reference(self) -> bool:
         """
-        Whether the binding is read or written through a member access on a global-object alias
-        (`globalThis.x`), recorded as a `JsMemberExpression` reference rather than a referencing
-        identifier (see the class docstring). Such a binding is reachable through the global object, so
-        a caller must not treat it as an ordinary local — it cannot be relocated into a function.
-
-        As with `has_global_member_write`, an access through a mapped `arguments` object is not one of
-        these: it reaches a parameter, which no other function can name.
+        Whether the binding is read or written through a member access on what may be the global
+        object (`globalThis.x`), recorded as a `JsMemberExpression` reference rather than a
+        referencing identifier (see the class docstring). Such a binding is reachable through the
+        global object, so a caller must not treat it as an ordinary local — it cannot be relocated
+        into a function. An access through a mapped `arguments` object is not one of these: it
+        reaches a parameter, which no other function can name (`_is_global_alias_access`).
         """
         return any(_is_global_alias_access(ref) for ref in (*self.reads, *self.writes))
 
@@ -3596,9 +3592,10 @@ def forwarded_operands(node: Node) -> tuple[Node | None, ...] | None:
     The operands whose value *node* may evaluate to, where *node* is a form that hands the value of
     an operand on unchanged: the expression in parentheses, either operand of `&&`, `||` and `??`,
     either branch of a conditional, the last expression of a sequence, and the right side of an
-    assignment. `None` where *node* is no such form. Every walk through these forms asks this, down
-    from a value (`refinery.lib.scripts.js.analysis.intrinsics.denoting_leaves`) and up from an
-    operand (`call_whose_argument_may_be`), so that no walk knows a form another one does not.
+    assignment. `None` where *node* is no such form. The walks that ask which value an expression
+    may have ask this: down from a value (`object_leaves`,
+    `refinery.lib.scripts.js.analysis.intrinsics.denoting_leaves`) and up from an operand
+    (`call_whose_argument_may_be`).
     """
     if isinstance(node, JsParenthesizedExpression):
         return (node.expression,)
@@ -3613,7 +3610,19 @@ def forwarded_operands(node: Node) -> tuple[Node | None, ...] | None:
     return None
 
 
-def object_leaves(node: Node | None) -> list[Node]:
+class _Below(NamedTuple):
+    """
+    The mark a walk through the forms that hand a value on leaves on its stack below the operands
+    of *assignment*: once the walk takes it, what it found from the index *start* on is what it
+    found below the assignment (`object_leaves`,
+    `refinery.lib.scripts.js.analysis.intrinsics.denoting_leaves`,
+    `refinery.lib.scripts.js.analysis.intrinsics.value_sources`).
+    """
+    assignment: JsAssignmentExpression
+    start: int
+
+
+def object_leaves(node: Node | None, known: dict[Node, tuple[Node, ...]] | None = None) -> list[Node]:
     """
     Every node that may give *node* its value, looking through the forms that hand the value of an
     operand on (`forwarded_operands`), in source order, but for the left operand of `&&`: that one
@@ -3621,13 +3630,26 @@ def object_leaves(node: Node | None) -> list[Node]:
     global object, it comes from one of the others. A node of no such form is its own leaf, a member
     access included. Every reading of whether a value may be the global object asks its test of
     each leaf, so that `(c ? map : globalThis)[k]--` is a store that may replace any global.
+
+    Where *known* is given, the leaves of every assignment the walk passes are kept in it and taken
+    from it: the stores of `a = b = c = globalThis` each ask for the leaves of the value they store,
+    and with *known* shared between them, each assignment is walked once.
     """
     leaves: list[Node] = []
-    pending: list[Node | None] = [node]
+    pending: list[Node | None | _Below] = [node]
     while pending:
         cursor = pending.pop()
+        if isinstance(cursor, _Below):
+            if known is not None:
+                known[cursor.assignment] = tuple(leaves[cursor.start:])
+            continue
         if cursor is None:
             continue
+        if known is not None and isinstance(cursor, JsAssignmentExpression):
+            if (found := known.get(cursor)) is not None:
+                leaves.extend(found)
+                continue
+            pending.append(_Below(cursor, len(leaves)))
         if (operands := forwarded_operands(cursor)) is None:
             leaves.append(cursor)
             continue
@@ -3647,14 +3669,19 @@ def may_be_spelled_as_the_global_object(node: Node | None) -> bool:
 
 def _is_global_alias_access(node: Node) -> bool:
     """
-    Whether *node* is a member access on a global-object alias, which is the one kind of access that
-    reaches a binding no lexical name of its own is written for. An access on a mapped `arguments`
-    object is the other, and reaches a parameter of the one function that holds it. The base is
-    asked through the forms that hand a value on (`object_leaves`).
+    Whether *node*, a reference a binding carries, is a member access through the global object,
+    which is the one kind of access that reaches a binding no lexical name of its own is written
+    for. A binding carries a member access for one other reason: an element of a mapped `arguments`
+    object reaches a parameter of the one function that holds it, and that access is spelled on the
+    name (`SemanticModel._record_arguments_alias_references`). Every other one is recorded because
+    its base may be the global object (`SemanticModel._member_uses_in`), a name the file gives the
+    object and the forms that hand a value on included, and is not judged a second time by its
+    spelling alone: `g.x = 1` after `var g = globalThis` writes `x` as `globalThis.x = 1` does.
     """
-    return isinstance(node, JsMemberExpression) and any(
-        may_be_global_object_base(leaf) for leaf in object_leaves(node.object)
-    )
+    if not isinstance(node, JsMemberExpression):
+        return False
+    base = strip_parens(node.object)
+    return not isinstance(base, JsIdentifier) or base.name != 'arguments'
 
 
 def _enclosing_member_access(node: Node) -> JsMemberExpression | None:
@@ -8332,10 +8359,10 @@ class SemanticModel:
         Every binding the text gives the global object, directly or through any number of other
         names, read from `binding_values` for each declared name that a value which may be the
         object is stored into (`refinery.lib.scripts.js.analysis.pieces.holder_store`); no other
-        value is the object or a name passing it on. A value is the object when it is spelled as
-        one, and `A || B` is it whenever `A` is: every spelling of the object is truthy, so the
-        guard a program writes to survive a host lacking the name it prefers evaluates to the object
-        wherever that name exists. A value that is a name passes on whatever that name holds.
+        value is the object or a name passing it on. A value may be the object where a node that
+        may give it its value (`object_leaves`) is spelled as one, so that the guard `A || B` and
+        the choice `c ? A : B` a program writes to survive a host lacking the name it prefers may be
+        the object wherever `A` is. Such a node that is a name passes on whatever that name holds.
 
         What each such name is given is kept across updates (`_holding_of`) and read again only for
         the names a unit recorded again stores into, those whose record the update changed, and
@@ -8351,8 +8378,9 @@ class SemanticModel:
             judge.update(candidates)
             judge.update(results)
         changed = False
+        stored: dict[Node, tuple[Node, ...]] = {}
         for binding in judge:
-            result = self._holding_of(binding) if binding in candidates and binding.declarations else None
+            result = self._holding_of(binding, stored) if binding in candidates and binding.declarations else None
             if result == results.get(binding):
                 continue
             changed = True
@@ -8379,18 +8407,22 @@ class SemanticModel:
         self._update.holders_flipped = found ^ before
         return found
 
-    def _holding_of(self, binding: Binding) -> tuple[bool, tuple[Binding, ...]]:
+    def _holding_of(
+        self,
+        binding: Binding,
+        known: dict[Node, tuple[Node, ...]],
+    ) -> tuple[bool, tuple[Binding, ...]]:
         """
         Whether a value the text stores under *binding* may be the global object, and the declared
         names whose values its values pass on (`_bindings_holding_the_global_object`). Each node
-        that may give a value its value is asked (`object_leaves`), so that a name given
-        `typeof window !== 'undefined' ? window : globalThis` holds the object.
+        that may give a value its value is asked (`object_leaves`, which *known* is handed to), so
+        that a name given `typeof window !== 'undefined' ? window : globalThis` holds the object.
         """
         values, _ = self.binding_values(binding, ignore_dynamic_rebinds=True)
         direct = False
         sources: list[Binding] = []
         for value in values:
-            for leaf in object_leaves(value):
+            for leaf in object_leaves(value, known):
                 if self._base_is_the_global_object(leaf):
                     direct = True
                 elif isinstance(leaf, JsIdentifier):

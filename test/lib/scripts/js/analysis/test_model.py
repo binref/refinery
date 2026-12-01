@@ -1650,6 +1650,24 @@ class TestWhichBindingsAreReachedThroughTheGlobalObject(TestBase):
             (False, True),
         )
 
+    def test_a_global_written_through_a_name_given_the_global_object_is(self):
+        self.assertEqual(
+            self._reached_through_the_global_object('var x; var g = globalThis; g.x = 1;', 'x'),
+            (True, True),
+        )
+
+    def test_a_global_written_through_a_name_a_conditional_gives_the_global_object_is(self):
+        self.assertEqual(
+            self._reached_through_the_global_object('var x; var g = c ? {} : globalThis; g.x = 1;', 'x'),
+            (True, True),
+        )
+
+    def test_a_global_written_through_a_conditional_naming_a_name_given_the_global_object_is(self):
+        self.assertEqual(
+            self._reached_through_the_global_object('var x; var g = globalThis; (c ? {} : g).x = 1;', 'x'),
+            (True, True),
+        )
+
 
 class TestWhenAHandedApplyReceiverIsObserved(TestBase):
 
