@@ -7,7 +7,7 @@ from __future__ import annotations
 from test import TestBase, opportunity
 from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import Reading, before_and_after
-from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.node.oracle import host_behavior, requires_node
 from test.lib.scripts.js.run import folded
 
 
@@ -105,6 +105,35 @@ A_NAME_HOLDS_THE_GLOBAL_OBJECT = {
           || this;
         console.log(root.q);
         """),
+    'a write through the name inside a called function': a_program("""
+        var g = 1;
+        var w = globalThis;
+        function f() { w.g = 2; }
+        f();
+        console.log(g);
+        """),
+    'a write through the name inside a callback': a_program("""
+        var g = 1;
+        var w = globalThis;
+        [0].forEach(function () { w.g = 2; });
+        console.log(g);
+        """),
+    'a write through a global object a body answers, read by a function': a_program("""
+        function A(i) { return K + i; }
+        var K = 'x';
+        var g = Function('return this')();
+        g.K = 'y';
+        console.log(A(0));
+        """),
+    'a write through a local name in a function expression called with an argument': a_program("""
+        var x = 1;
+        (function (w) {
+          var g = globalThis;
+          g.x = 2;
+          return w;
+        })({});
+        console.log(x);
+        """),
 }
 
 
@@ -116,6 +145,24 @@ class TestANameHoldingTheGlobalObjectReachesTheGlobals(TestBase):
             with self.subTest(label):
                 before, after = before_and_after(source, Reading.SCRIPT)
                 self.assertEqual(after, before)
+
+    def test_a_write_through_a_name_holding_it_in_a_function_behaves_the_way_the_host_does_under_either_model(self):
+        rows = {
+            'a name holding globalThis': (
+                'var k = 5; var G = globalThis; function f() { G.k = 1; } f(); console.log(k);'
+            ),
+            'a name holding the global object a body answers': (
+                "var k = 5; function f() { var g = Function('return this')(); g.k = 7; } f(); console.log(k);"
+            ),
+        }
+        self.assertEqual(
+            {
+                (label, strict): host_behavior(folded(source, strict=strict))
+                for label, source in rows.items()
+                for strict in (False, True)
+            },
+            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
 
 
 A_NAME_THAT_MAY_HOLD_THE_GLOBAL_OBJECT = {

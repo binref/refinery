@@ -2294,37 +2294,6 @@ class TestANameTheFileInstallsOnTheGlobalObjectHoldsIt(TestBase):
     pass
 
 
-A_GLOBAL_REACHED_INSIDE_A_CALL_THROUGH_A_NAME_HOLDING_THE_GLOBAL_OBJECT = {
-    'a write inside a called function': Program(
-        a_program("""
-            var g = 1;
-            var w = globalThis;
-            function f() { w.g = 2; }
-            f();
-            console.log(g);
-            """),
-        prints('2'),
-        Reading.SCRIPT,
-    ),
-    'a write inside a callback': Program(
-        a_program("""
-            var g = 1;
-            var w = globalThis;
-            [0].forEach(function () { w.g = 2; });
-            console.log(g);
-            """),
-        prints('2'),
-        Reading.SCRIPT,
-    ),
-}
-
-
-@requires_node
-@one_expected_failure_per_program(A_GLOBAL_REACHED_INSIDE_A_CALL_THROUGH_A_NAME_HOLDING_THE_GLOBAL_OBJECT, todo)
-class TestAGlobalReachedInsideACallThroughANameHoldingTheGlobalObjectIsReachedThere(TestBase):
-    pass
-
-
 A_DECLARATION_ALSO_READ_THROUGH_THE_GLOBAL_OBJECT = {
     'a namespace read through the object': Program(
         a_program("""
@@ -3365,27 +3334,6 @@ class TestAConstantDefinedBeforeTheHostGetsControlIsFoldedIntoAnEntryPoint(TestB
             ('function onload' in output, 'K[0]' in output),
             (True, False),
         )
-
-
-A_GLOBAL_WRITTEN_THROUGH_A_FOUND_GLOBAL_OBJECT = {
-    'a scalar read by a function': Program(
-        a_program("""
-            function A(i) { return K + i; }
-            var K = 'x';
-            var g = Function('return this')();
-            g.K = 'y';
-            console.log(A(0));
-            """),
-        prints('y0'),
-        Reading.SCRIPT,
-    ),
-}
-
-
-@requires_node
-@one_expected_failure_per_program(A_GLOBAL_WRITTEN_THROUGH_A_FOUND_GLOBAL_OBJECT, todo)
-class TestAGlobalWrittenThroughAFoundGlobalObjectChangesTheVariable(TestBase):
-    pass
 
 
 A_CLOSURE_A_NESTED_RUN_REPLACED = {
@@ -5109,29 +5057,6 @@ class TestAReflectiveIntrinsicReplacedUnderARuntimeKeyIsNotInlined(TestBase):
     pass
 
 
-A_GLOBAL_STORED_THROUGH_A_LOCAL_HOLDING_THE_GLOBAL_OBJECT = {
-    'in a function expression called with an argument': Program(
-        a_program("""
-            var x = 1;
-            (function (w) {
-              var g = globalThis;
-              g.x = 2;
-              return w;
-            })({});
-            console.log(x);
-            """),
-        prints('2'),
-        Reading.SCRIPT,
-    ),
-}
-
-
-@requires_node
-@one_expected_failure_per_program(A_GLOBAL_STORED_THROUGH_A_LOCAL_HOLDING_THE_GLOBAL_OBJECT, todo)
-class TestAGlobalStoredThroughALocalHoldingTheGlobalObjectIsRead(TestBase):
-    pass
-
-
 A_BUILT_IN_A_BASE_CONSTRUCTOR_RETURNS_WRITTEN_THROUGH_THE_RECEIVER = {
     inspect.cleandoc('''
         function A() { return Math; }
@@ -5532,29 +5457,6 @@ class TestTheTrustingModelReadsCodeThroughWhichTheGlobalObjectEscapesAsOpaque(Te
         self.assertEqual(
             {label: host_behavior(folded(source, strict=False), prelude=host) for label, source in rows.items()},
             {label: host_behavior(source, prelude=host) for label, source in rows.items()},
-        )
-
-
-@requires_node
-class TestAWriteThroughANameHoldingTheGlobalObjectInAFunctionIsKept(TestBase):
-
-    @todo
-    def test_under_either_model(self):
-        rows = {
-            'a name holding globalThis': (
-                'var k = 5; var G = globalThis; function f() { G.k = 1; } f(); console.log(k);'
-            ),
-            'a name holding the global object a body answers': (
-                "var k = 5; function f() { var g = Function('return this')(); g.k = 7; } f(); console.log(k);"
-            ),
-        }
-        self.assertEqual(
-            {
-                (label, strict): host_behavior(folded(source, strict=strict))
-                for label, source in rows.items()
-                for strict in (False, True)
-            },
-            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
         )
 
 
