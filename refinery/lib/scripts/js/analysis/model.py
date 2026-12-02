@@ -6531,9 +6531,9 @@ class SemanticModel:
         scope = self.scope_of(node)
         if scope is None:
             return True
-        return any(
-            owner is None or owner.contains(scope)
-            for owner in self._var_scopes_of_evals_before(node)
+        return self._an_eval_before_declares(
+            node,
+            lambda owner: owner is None or owner.contains(scope),
         )
 
     def direct_eval_declares_below(self, node: Node, outer: Scope) -> bool:
@@ -6546,45 +6546,48 @@ class SemanticModel:
         scope = self.scope_of(node)
         if scope is None:
             return True
-        return any(
-            owner is None or owner.contains(scope) and outer.contains(owner, strict=True)
-            for owner in self._var_scopes_of_evals_before(node)
+        return self._an_eval_before_declares(
+            node,
+            lambda owner: owner is None or (
+                owner.contains(scope)
+                and outer.contains(owner, strict=True)
+            ),
         )
 
-    def _var_scopes_of_evals_before(self, node: Node) -> list[Scope | None]:
+    def _an_eval_before_declares(self, node: Node, where: Callable[[Scope | None], bool]) -> bool:
         """
-        The var scope of every direct `eval` that can have run before *node* is evaluated, or `None`
-        where the scope of one is unknown: all of them but those whose own argument holds *node*,
-        which is evaluated before its `eval` runs (`free_name_reachable_by_direct_eval`).
+        Whether *where* holds of the var scope of a direct `eval` that can have run before *node* is
+        evaluated, or of `None` where the scope of one is unknown: of any of them but those whose
+        own argument holds *node*, which is evaluated before its `eval` runs
+        (`free_name_reachable_by_direct_eval`).
         """
         sites = self._direct_eval_sites(self.root)
-        if not sites:
-            return []
-        return self._var_scopes_of_these_evals_before(node, sites)
+        return bool(sites) and self._one_of_these_evals_before_declares(node, sites, where)
 
     @read_path(ReadKind.WHOLE)
-    def _var_scopes_of_these_evals_before(
+    def _one_of_these_evals_before_declares(
         self,
         node: Node,
         sites: Sequence[Node],
-    ) -> list[Scope | None]:
+        where: Callable[[Scope | None], bool],
+    ) -> bool:
         """
-        `_var_scopes_of_evals_before` where the program holds the direct `eval` sites *sites*:
-        whether the argument of one holds *node* is read off every node above *node*, a read of the
-        whole program.
+        `_an_eval_before_declares` where the program holds the direct `eval` sites *sites*: whether
+        the argument of one holds *node* is read off every node above *node*, a read of the whole
+        program.
         """
         enclosing = {id(node)}
         cursor = node.parent
         while cursor is not None:
             enclosing.add(id(cursor))
             cursor = cursor.parent
-        scopes: list[Scope | None] = []
         for site in sites:
             if any(id(argument) in enclosing for argument in getattr(site, 'arguments', ())):
                 continue
             site_scope = self.scope_of(site)
-            scopes.append(site_scope.var_scope if site_scope is not None else None)
-        return scopes
+            if where(site_scope.var_scope if site_scope is not None else None):
+                return True
+        return False
 
     def bare_name_reaches_the_host(self, name: str, at: Node) -> bool:
         """

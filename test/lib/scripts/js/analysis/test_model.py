@@ -4,7 +4,7 @@ import inspect
 
 from collections.abc import MutableMapping, MutableSequence, MutableSet
 
-from test import TestBase, backlog, opportunity
+from test import TestBase, backlog, lines_executed, opportunity
 from test.lib.scripts.js.analysis.write_positions import WRITE_POSITIONS
 
 from refinery.lib.scripts import Node
@@ -1421,6 +1421,24 @@ class TestFreeNameReachableByDirectEval(TestBase):
 
     def test_indirect_eval_declares_onto_the_global_object(self):
         self.assertFalse(self._reachable('function g(){ (0, eval)(payload); return q; }', 'q'))
+
+    def test_asking_whether_a_direct_eval_may_have_declared_a_name_read_after_many_of_them_costs_work_not_growing_with_them(self):
+        def work(count: int) -> int:
+            ast, model = _model(F'{"eval(payload); " * count}function g(){{ return q; }}')
+            read = next(n for n in ast.walk() if isinstance(n, JsIdentifier) and n.name == 'q')
+            self.assertTrue(model.free_name_reachable_by_direct_eval(read))
+            return lines_executed(lambda: model.free_name_reachable_by_direct_eval(read))
+
+        self.assertWorkDoesNotGrow(work, 20)
+
+    def test_asking_whether_a_direct_eval_declares_a_name_below_a_scope_after_many_of_them_costs_work_not_growing_with_them(self):
+        def work(count: int) -> int:
+            ast, model = _model(F'function g(){{ {"eval(payload); " * count}return q; }}')
+            read = next(n for n in ast.walk() if isinstance(n, JsIdentifier) and n.name == 'q')
+            self.assertTrue(model.direct_eval_declares_below(read, model.root_scope))
+            return lines_executed(lambda: model.direct_eval_declares_below(read, model.root_scope))
+
+        self.assertWorkDoesNotGrow(work, 20)
 
 
 def _alias_sites(source: str, name: str) -> tuple[list[str], list[str], list[str]]:
