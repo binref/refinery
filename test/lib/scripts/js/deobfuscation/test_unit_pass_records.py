@@ -631,6 +631,72 @@ class _FoldingWhereTheGraphsPlaceTheFirstStoreInF(_Recording):
         return _now()
 
 
+def _statement_before(node: JsReturnStatement) -> Node:
+    body = node.parent
+    assert body is not None and isinstance(statements := getattr(body, 'body', None), list)
+    statement = statements[statements.index(node) - 1]
+    assert isinstance(statement, JsExpressionStatement) and statement.expression is not None
+    return statement.expression
+
+
+class _FoldingWhereTheValueOfXIsStoredBeforeItIsRead(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if not _string_returned(node, 'later'):
+            return None
+        models = _models(self, node)
+        x = models.model.lookup('x', models.model.root_scope)
+        value = None if x is None else models.model.singular_value(x)
+        if value is None or not models.dominance.runs_before(value, _statement_before(node)):
+            return None
+        return _now()
+
+
+_X_STORED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F = (
+    "console.log(g()); var x = 1; function f() { x; return 'later'; } function g() { return f(); }"
+    ' function u() { return 5; } console.log(u());'
+)
+
+_X_STORED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F_AND_K = (
+    "console.log(g()); var x = 1; function f() { x; return 'later'; } function k() { x; return 'later'; }"
+    ' function g() { return f() + k(); } function u() { return 5; } console.log(u());'
+)
+
+_X_STORED_AFTER_THE_CALL_OF_A_METHOD_READING_IT = (
+    "var o = {}; o.m = function () { x; return 'later'; }; function g() { return o.m(); }"
+    ' console.log(g()); var x = 1; function u() { return 5; } console.log(u());'
+)
+
+_UNRELATED = ' var unrelated = 3;'
+
+
+def _after_an_edit_in_u(source: str, pass_type: type[Transformer]) -> JsScript:
+    ast = _parsed(source)
+    _looks_of(ast, pass_type)
+    set_value(_literal_in(ast, 'u'), 'value', 6.0)
+    _looks_of(ast, pass_type)
+    return ast
+
+
+def _unrelated_changed(ast: JsScript) -> None:
+    statement = ast.body[-1]
+    assert isinstance(statement, JsVariableDeclaration) and statement.declarations[0].init is not None
+    set_value(statement.declarations[0].init, 'value', 4.0)
+
+
+def _body_replaced_by(ast: JsScript, name: str, source: str) -> None:
+    body = _named(ast, name).body
+    assert body is not None
+    set_child_list(body, 'body', list(_parsed(source).body))
+
+
+def _swapped_at_the_top(ast: JsScript, first: int, second: int) -> None:
+    body = list(ast.body)
+    body[first], body[second] = body[second], body[first]
+    set_child_list(ast, 'body', body)
+
+
 class _EmptyingGOnceAFoldIsMade(Transformer):
 
     def visit_JsScript(self, node: JsScript):
@@ -1096,6 +1162,65 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _FoldingWhereXIsDeadOnEntryToF)
         set_value(_literal_in(ast, 'u'), 'value', 6.0)
         self.assertEqual(_looks_of(ast, _FoldingWhereXIsDeadOnEntryToF), ['u'])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_a_store_precedes_its_function_is_taken_again_when_the_caller_stops_calling_it(self):
+        ast = _after_an_edit_in_u(_X_STORED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
+        _emptied(ast, 'g')
+        _looks_of(ast, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
+        self.assertIn("return 'now'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_a_store_precedes_its_function_is_taken_again_when_the_store_is_moved_before_the_call(self):
+        ast = _after_an_edit_in_u(_X_STORED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
+        _swapped_at_the_top(ast, 0, 1)
+        _looks_of(ast, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
+        self.assertIn("return 'now'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_a_store_precedes_its_function_is_not_taken_again_after_an_edit_in_a_third_function(self):
+        ast = _after_an_edit_in_u(_X_STORED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
+        set_value(_literal_in(ast, 'u'), 'value', 7.0)
+        self.assertEqual(_looks_of(ast, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead), ['u'])
+
+    @opportunity
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_a_store_precedes_its_function_is_not_taken_again_after_an_unrelated_edit_at_the_top(self):
+        ast = _after_an_edit_in_u(_X_STORED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F + _UNRELATED, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
+        _unrelated_changed(ast)
+        self.assertEqual(_looks_of(ast, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead), ['JsVariableDeclaration'])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_a_store_precedes_its_function_is_taken_again_when_another_function_starts_calling_it(self):
+        ast = _after_an_edit_in_u(_X_STORED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
+        _body_replaced_by(ast, 'u', 'return f();')
+        self.assertIn('f', _looks_of(ast, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_two_looks_whose_answers_share_what_one_search_worked_out_are_taken_again_when_what_it_read_changes(self):
+        ast = _after_an_edit_in_u(_X_STORED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F_AND_K, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
+        _emptied(ast, 'g')
+        _looks_of(ast, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
+        self.assertEqual(_printed(ast).count("return 'now'"), 2)
+
+    @a_property_of_the_kept_looks_themselves
+    def test_two_looks_whose_answers_share_what_one_search_worked_out_are_not_taken_again_after_an_edit_in_a_third_function(self):
+        ast = _after_an_edit_in_u(_X_STORED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F_AND_K, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
+        set_value(_literal_in(ast, 'u'), 'value', 7.0)
+        self.assertEqual(_looks_of(ast, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead), ['u'])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_a_store_precedes_a_method_is_taken_again_when_the_call_through_the_object_goes(self):
+        ast = _after_an_edit_in_u(_X_STORED_AFTER_THE_CALL_OF_A_METHOD_READING_IT, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
+        _emptied(ast, 'g')
+        _looks_of(ast, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
+        self.assertIn("return 'now'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_a_store_precedes_a_method_is_not_taken_again_after_an_edit_in_a_third_function(self):
+        ast = _after_an_edit_in_u(_X_STORED_AFTER_THE_CALL_OF_A_METHOD_READING_IT, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
+        set_value(_literal_in(ast, 'u'), 'value', 7.0)
+        self.assertEqual(_looks_of(ast, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead), ['u'])
 
     @a_property_of_the_kept_looks_themselves
     def test_a_look_that_found_no_node_of_the_graphs_for_an_expression_of_another_function_is_taken_again_when_an_edit_gives_it_one(self):

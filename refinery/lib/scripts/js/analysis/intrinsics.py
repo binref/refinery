@@ -521,7 +521,15 @@ class IntrinsicWrites:
         `refinery.lib.scripts.js.analysis.effects.EffectModel.trusted_prototype` asks of the owner
         alone.
         """
-        return all(name not in self.names for name in (owner, *roots))
+        return not any(self.name_written(name) for name in (owner, *roots))
+
+    @read_path(ReadKind.WRITTEN, subject='name')
+    def name_written(self, name: str) -> bool:
+        """
+        Whether the scan finds the global *name* written: bound by the program, assigned, or written
+        on (`names`).
+        """
+        return name in self.names
 
     def chain_roots_unwritten(self, value_type: type) -> bool:
         """

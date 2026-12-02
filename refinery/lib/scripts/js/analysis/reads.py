@@ -196,6 +196,7 @@ _NO_NAMES: frozenset[str] = frozenset()
 _NO_FACTS: frozenset[ProgramFact | EffectFact | RunFact] = frozenset()
 _NO_TAKEN: Mapping[int, ReadNotes] = MappingProxyType({})
 _KINDS: dict[frozenset[ReadKind], frozenset[ReadKind]] = {}
+_A_NAME_WHOLE = (ReadKind.RESOLUTION, ReadKind.VALUES, ReadKind.REFERENCES)
 _FACT_SETS: dict[frozenset[ProgramFact | EffectFact | RunFact], frozenset[ProgramFact | EffectFact | RunFact]] = {}
 
 
@@ -279,6 +280,14 @@ class ReadNotes:
                 noted[subject] = _kinds(kinds | {kind})
         else:
             setattr(self, place, _added(getattr(self, place), subject))
+
+    def read_name(self, binding: Binding) -> None:
+        """
+        Note that what *binding* is, what it holds and where it is read and written were read: what
+        an answer reads of a name it reasons about as a whole.
+        """
+        for kind in _A_NAME_WHOLE:
+            self.read(binding, kind)
 
     def reads(self) -> Iterator[tuple[Hashable, ReadKind]]:
         """
@@ -817,6 +826,21 @@ class NotedAnswers(Generic[_Key, _Answer]):
             held = self._held[key] = (answer, notes)
         _hand_on(held[1])
         return held[0]
+
+    def kept(self, key: _Key) -> tuple[_Answer, ReadNotes] | None:
+        """
+        The answer kept for *key* with the notes of what computing it read, handed to no
+        computation, or `None` where none is kept: for a computation that takes the notes into its
+        own, such as one search that answers for many keys (`keep`).
+        """
+        return self._held.get(key)
+
+    def keep(self, key: _Key, answer: _Answer, notes: ReadNotes) -> None:
+        """
+        Keep *answer* for *key* with *notes*, the notes of what working it out read, where one
+        computation works out the answers to many keys at once.
+        """
+        self._held[key] = (answer, notes)
 
     def __contains__(self, key: object) -> bool:
         return key in self._held

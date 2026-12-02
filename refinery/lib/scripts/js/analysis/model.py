@@ -558,13 +558,7 @@ class AnnexBCopy:
         exported, or carried by an object the program hands a call. Reflection is not asked here:
         `SemanticModel.reflection_can_reach` answers for *block* whatever reaches *var*.
         """
-        var = self.var
-        return bool(
-            var.reads
-            or var.dynamic_refs
-            or var.exported
-            or var.reachable_through_a_handed_object
-        )
+        return _referenced(self.var) or _reached(self.var)
 
 
 @dataclass(frozen=True)
@@ -1569,11 +1563,28 @@ def annex_b_suppressor_names(
     return frozenset(suppressed)
 
 
+@read_path(ReadKind.RESOLUTION, subject='binding')
 def _copy_made_by(binding: Binding, declaration: Node | None) -> AnnexBCopy | None:
     """
     The copy Annex B makes of the block binding *binding* where *declaration* runs, if any.
     """
     return next((copy for copy in binding.copies_made if copy.declaration is declaration), None)
+
+
+@read_path(ReadKind.REFERENCES, subject='binding')
+def _referenced(binding: Binding) -> bool:
+    """
+    Whether *binding* is read, or named inside a `with` body.
+    """
+    return bool(binding.reads or binding.dynamic_refs)
+
+
+@read_path(ReadKind.RESOLUTION, subject='binding')
+def _reached(binding: Binding) -> bool:
+    """
+    Whether *binding* is exported, or carried by an object the program hands a call.
+    """
+    return binding.exported or binding.reachable_through_a_handed_object
 
 
 def declaration_named_by(name: Node) -> JsFunctionDeclaration | JsClassDeclaration | None:

@@ -39,7 +39,7 @@ statement is enough, and the dominance queries `dominates`, `strictly_dominates`
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterable, Iterator, Sequence
 
 from refinery.lib.scripts import Node
@@ -48,14 +48,11 @@ from refinery.lib.scripts.analysis.dominance import DominatorModel
 from refinery.lib.scripts.js.analysis.cfg import (
     CfgNode,
     ControlFlowGraph,
-    ControlFlowModel,
+    JsControlFlowModel,
     build_control_flow_model,
     evaluated_part,
 )
-from refinery.lib.scripts.js.analysis.evaluation import (
-    enclosing_run,
-    evaluated_whenever_completed,
-)
+from refinery.lib.scripts.js.analysis.evaluation import evaluated_whenever_completed
 from refinery.lib.scripts.js.analysis.intrinsics import (
     SPECIES_KEYS,
     IntrinsicWrites,
@@ -63,12 +60,14 @@ from refinery.lib.scripts.js.analysis.intrinsics import (
 )
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
+    FunctionNames,
     SemanticModel,
     enclosing_operator,
     is_invocation_target,
     is_member_write_target,
     is_simple_assignment_target,
 )
+from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, ReadNotes, noting, read_path
 from refinery.lib.scripts.js.keys import key_may_be, key_text
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
@@ -136,6 +135,25 @@ def _may_hand_out_the_prototype(access: JsMemberExpression) -> bool:
     )
 
 
+@dataclass(eq=False)
+class _DominanceAnswers:
+    """
+    The answers a dominance model gave to the questions asked of it, each with the notes of what
+    working it out read: the points no invocation of each function precedes (*reference_points*);
+    for each definition and function, whether every invocation of the function comes after the
+    definition (*invocation_orders*); for each activation, whether a function is entered from it
+    (*entered_from*); the hand-over of the object each name holds (*hand_overs*); whether the
+    statement evaluating a site evaluates it whenever it completes (*runs_with_its_node*); and the
+    calls each definition lifts to (*lifts*).
+    """
+    reference_points: NotedAnswers[Node, list[Node | _HandOver] | None] = field(default_factory=NotedAnswers)
+    invocation_orders: dict[Node | CfgNode, NotedAnswers[Node | _HandOver, bool]] = field(default_factory=dict)
+    entered_from: dict[Node, NotedAnswers[Node, bool]] = field(default_factory=dict)
+    hand_overs: NotedAnswers[Binding, _HandOver | None] = field(default_factory=NotedAnswers)
+    runs_with_its_node: NotedAnswers[Node, bool] = field(default_factory=NotedAnswers)
+    lifts: NotedAnswers[Node, list[tuple[Node, Node]]] = field(default_factory=NotedAnswers)
+
+
 class DominanceModel(DominatorModel):
     """
     Dominator relations for the per-function control-flow graphs of one script, built over a
@@ -146,28 +164,32 @@ class DominanceModel(DominatorModel):
     says whether the program writes the prototype chain a plain object reads through, and the
     semantic model what the file is and which of its bindings code outside it may reach
     (`refinery.lib.scripts.js.analysis.model.SemanticModel.callable_from_outside`).
+
+    Every answer the model keeps for many questions is kept, in one place (`_DominanceAnswers`),
+    with the notes of what working it out read
+    (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`), which every question taking it is
+    handed: the graphs of the runs whose code it read, the names whose references, values or
+    standing it read, and the facts of the program. The answers one search works out together are
+    kept with the notes of what the search read for each (`_solve_invocation_orders`, `_entered`).
     """
 
     def __init__(
         self,
         model: SemanticModel,
-        control_flow: ControlFlowModel | None = None,
+        control_flow: JsControlFlowModel | None = None,
         *,
         intrinsic_writes: IntrinsicWrites | None = None,
     ):
         flow = control_flow if control_flow is not None else build_control_flow_model(model.root)
         super().__init__(flow)
+        self._runs = flow
         self.model = model
         if intrinsic_writes is None:
             intrinsic_writes = build_intrinsic_writes(model)
         self.intrinsic_writes = intrinsic_writes
-        self._reference_points_cache: dict[Node, list[Node | _HandOver] | None] = {}
-        self._invocation_orders: dict[Node | CfgNode, dict[Node | _HandOver, bool]] = {}
-        self._entered_from: dict[Node, dict[Node, bool]] = {}
-        self._hand_overs: dict[Binding, _HandOver | None] = {}
-        self._runs_with_its_node_cache: dict[Node, bool] = {}
-        self._lifts_cache: dict[Node, list[tuple[Node, Node]]] = {}
+        self._answers = _DominanceAnswers()
 
+    @read_path(ReadKind.GRAPH)
     def completes_before(self, definition: Node, point: Node) -> bool:
         """
         Whether *definition* has run on every run that reaches *point*, both in one graph: the
@@ -242,6 +264,7 @@ class DominanceModel(DominatorModel):
             evaluated_part(graph, a.element)
         )
 
+    @read_path(ReadKind.GRAPH)
     def runs_before_function(self, definition: Node, function: Node) -> bool:
         """
         Whether *definition* is guaranteed to have executed before any invocation of *function* — so
@@ -274,6 +297,7 @@ class DominanceModel(DominatorModel):
         """
         return self._runs_with_its_node(definition) and self._ordered(definition, function)
 
+    @read_path(ReadKind.GRAPH)
     def runs_before_every_invocation(self, definition: Node, function: Node) -> bool:
         """
         Whether *definition* is guaranteed to run before every invocation of *function*, and
@@ -290,6 +314,7 @@ class DominanceModel(DominatorModel):
             return False
         return any(self._entered(owner, function) for _, owner in self._lifts(definition))
 
+    @read_path(ReadKind.GRAPH)
     def runs_before(self, definition: Node, reference: Node) -> bool:
         """
         Whether *definition* is guaranteed to have executed before *reference* is evaluated — the
@@ -309,6 +334,7 @@ class DominanceModel(DominatorModel):
             and self._runs_after(definition, reference)
         )
 
+    @read_path(ReadKind.GRAPH)
     def runs_before_all(self, definition: Node, references: Iterable[Node]) -> bool:
         """
         Whether *definition* is guaranteed to run before every reference in *references* — `runs_before`
@@ -318,6 +344,7 @@ class DominanceModel(DominatorModel):
             return False
         return all(self._runs_after(definition, reference) for reference in references)
 
+    @read_path(ReadKind.GRAPH)
     def cannot_precede(self, reference: Node, anchor: Node) -> bool:
         """
         Whether *reference* cannot run before *anchor* on any run on which *anchor* runs: the
@@ -333,6 +360,7 @@ class DominanceModel(DominatorModel):
             return False
         return self._runs_after(anchor, reference)
 
+    @read_path(ReadKind.GRAPH)
     def by_activation(self, nodes: Iterable[Node]) -> dict[Node, list[Node]]:
         """
         The *nodes*, grouped by the activation evaluating each (`_activation_of`), in the order
@@ -343,6 +371,7 @@ class DominanceModel(DominatorModel):
             grouped.setdefault(self._activation_of(node), []).append(node)
         return grouped
 
+    @read_path(ReadKind.GRAPH)
     def none_can_precede(self, grouped: dict[Node, list[Node]], anchor: Node) -> bool:
         """
         Whether `cannot_precede` holds of *anchor* and every node of *grouped* other than *anchor*
@@ -369,6 +398,7 @@ class DominanceModel(DominatorModel):
                 return False
         return True
 
+    @read_path(ReadKind.GRAPH)
     def callee_established_before(self, call: JsCallExpression | JsNewExpression) -> bool:
         """
         Whether the name *call* reads its callee through holds its `singular_value` before *call*
@@ -381,6 +411,7 @@ class DominanceModel(DominatorModel):
             return False
         return self.binding_established_before(self.model.resolve(callee), call)
 
+    @read_path(ReadKind.VALUES, subject='binding')
     def binding_established_before(self, binding: Binding | None, reference: Node) -> bool:
         """
         Whether *binding*'s `singular_value` is in place before *reference* runs: every node in its
@@ -404,17 +435,17 @@ class DominanceModel(DominatorModel):
         has a node for a statement, a loop head and a declarator and none for the parts of an
         expression, so an ordering against that node answers for *site* only where the node
         evaluates it on every run
-        (`refinery.lib.scripts.js.analysis.evaluation.evaluated_whenever_completed`). Memoized by
-        identity, since every ordering query of one definition asks it again for each reference.
+        (`refinery.lib.scripts.js.analysis.evaluation.evaluated_whenever_completed`). Kept per
+        site, since every ordering query of one definition asks it again for each reference.
         """
-        cached = self._runs_with_its_node_cache.get(site)
-        if cached is None:
-            located = self.locate(site)
-            element = None if located is None else located[1].element
-            cached = element is not None and evaluated_whenever_completed(site, element)
-            self._runs_with_its_node_cache[site] = cached
-        return cached
+        return self._answers.runs_with_its_node.answer(site, lambda _: self._compute_runs_with_its_node(site))
 
+    def _compute_runs_with_its_node(self, site: Node) -> bool:
+        located = self.locate(site)
+        element = None if located is None else located[1].element
+        return element is not None and evaluated_whenever_completed(site, element)
+
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def past_dead_zone(self, binding: Binding, reference: Node) -> bool:
         """
         Whether *reference* is guaranteed to run past *binding*'s temporal dead zone: every
@@ -440,19 +471,16 @@ class DominanceModel(DominatorModel):
         """
         located = self.locate(definition)
         key: Node | CfgNode = definition if located is None else located[1]
-        orders = self._invocation_orders.setdefault(key, {})
-        ordered = orders.get(function)
-        if ordered is None:
-            self._solve_invocation_orders(definition, function, orders)
-            ordered = orders[function]
-        return ordered
+        orders = self._answers.invocation_orders.setdefault(key, NotedAnswers())
+        return orders.answer(function, lambda notes: self._solve_invocation_orders(definition, function, orders, notes))
 
     def _solve_invocation_orders(
         self,
         definition: Node,
         function: Node,
-        orders: dict[Node | _HandOver, bool],
-    ):
+        orders: NotedAnswers[Node | _HandOver, bool],
+        notes: ReadNotes,
+    ) -> bool:
         """
         Solve `_ordered` for *function* and for every function a reference point of it lies in,
         one strongly connected component of that graph at a time: Tarjan's algorithm, kept on an
@@ -471,48 +499,56 @@ class DominanceModel(DominatorModel):
         lies outside every component the node belongs to, so it leaves each of them unordered
         however the other points stand. Every other component is stored only once every component
         it reaches is, which is what makes each stored answer final.
+
+        What the search reads for a node is noted apart from what it reads for any other: the
+        answer of a component is kept in *orders* with the notes of its members and of the
+        components they reach, and *notes*, those of the answer for *function*, take them.
         """
         index: dict[Node | _HandOver, int] = {}
         lowlink: dict[Node | _HandOver, int] = {}
         ordered: dict[Node | _HandOver, bool] = {}
+        read: dict[Node | _HandOver, ReadNotes] = {}
         stack: list[Node | _HandOver] = []
         frames: list[tuple[Node | _HandOver, Iterator[Node | _HandOver]]] = []
 
         def open_frame(opened: Node | _HandOver):
             index[opened] = lowlink[opened] = len(index)
             stack.append(opened)
-            if self._created_after(definition, opened):
-                points = ()
-            else:
-                points = self._reference_points(opened)
+            with noting(read.setdefault(opened, ReadNotes())):
+                if self._created_after(definition, opened):
+                    points = ()
+                else:
+                    points = self._reference_points(opened)
             ordered[opened] = points is not None
             frames.append((opened, iter(points or ())))
 
         open_frame(function)
         while frames:
             current, points = frames[-1]
-            for point in points:
-                if not ordered[current]:
-                    break
-                if isinstance(point, _HandOver):
-                    activation: Node | _HandOver = point
-                else:
-                    activation = self._activation_of(point)
-                    if (site := self._site_in(definition, activation)) is not None:
-                        if not self._statement_completes_before(site, point):
+            with noting(read[current]):
+                for point in points:
+                    if not ordered[current]:
+                        break
+                    if isinstance(point, _HandOver):
+                        activation: Node | _HandOver = point
+                    else:
+                        activation = self._activation_of(point)
+                        if (site := self._site_in(definition, activation)) is not None:
+                            if not self._statement_completes_before(site, point):
+                                ordered[current] = False
+                            continue
+                        if activation is self.model.root:
                             ordered[current] = False
-                        continue
-                    if activation is self.model.root:
-                        ordered[current] = False
-                        continue
-                if (known := orders.get(activation)) is not None:
-                    if not known:
-                        ordered[current] = False
-                elif activation not in index:
-                    open_frame(activation)
-                    break
-                else:
-                    lowlink[current] = min(lowlink[current], index[activation])
+                            continue
+                    if (known := orders.kept(activation)) is not None:
+                        read[current].took(known[1])
+                        if not known[0]:
+                            ordered[current] = False
+                    elif activation not in index:
+                        open_frame(activation)
+                        break
+                    else:
+                        lowlink[current] = min(lowlink[current], index[activation])
             if frames[-1][0] is not current:
                 continue
             frames.pop()
@@ -521,14 +557,22 @@ class DominanceModel(DominatorModel):
                 while not members or members[-1] is not current:
                     members.append(stack.pop())
                 answer = all(ordered[member] for member in members)
+                found = ReadNotes()
                 for member in members:
-                    orders[member] = answer
+                    found.took(read[member])
+                for member in members:
+                    orders.keep(member, answer, found)
             if frames:
                 parent = frames[-1][0]
-                if current in orders:
-                    ordered[parent] = ordered[parent] and orders[current]
+                if (kept := orders.kept(current)) is not None:
+                    read[parent].took(kept[1])
+                    ordered[parent] = ordered[parent] and kept[0]
                 else:
                     lowlink[parent] = min(lowlink[parent], lowlink[current])
+        solved = orders.kept(function)
+        assert solved is not None
+        notes.took(solved[1])
+        return solved[0]
 
     def _created_after(self, definition: Node, activation: Node | _HandOver) -> bool:
         """
@@ -551,12 +595,24 @@ class DominanceModel(DominatorModel):
         its own creation for a function bound to nothing. The accesses of a `_HandOver` hand an
         object on and never enter a function, so a method no code in the file obtains stays
         unentered however often its object is handed over. Answers are kept per activation, since
-        the question does not depend on the definition.
+        the question does not depend on the definition, each with the notes of the search that
+        found it.
         """
-        known = self._entered_from.setdefault(owner, {})
-        answer = known.get(function)
-        if answer is not None:
-            return answer
+        known = self._answers.entered_from.setdefault(owner, NotedAnswers())
+        return known.answer(function, lambda notes: self._search_entered(owner, function, known, notes))
+
+    def _search_entered(
+        self,
+        owner: Node,
+        function: Node,
+        known: NotedAnswers[Node, bool],
+        notes: ReadNotes,
+    ) -> bool:
+        """
+        Search the activations whose reference points enter *function*, for `_entered`. Where none
+        lies in *owner*, each activation the search met is not entered from it either, and is kept
+        so in *known* with *notes*, the notes of the search.
+        """
         seen: set[Node] = {function}
         pending: list[Node] = [function]
         while pending:
@@ -565,18 +621,19 @@ class DominanceModel(DominatorModel):
                 if isinstance(point, _HandOver):
                     continue
                 activation = self._activation_of(point)
-                if activation is owner or known.get(activation) is True:
-                    known[function] = True
+                if activation is owner:
                     return True
-                if (
-                    activation is not self.model.root
-                    and activation not in seen
-                    and known.get(activation) is None
-                ):
+                if (kept := known.kept(activation)) is not None:
+                    notes.took(kept[1])
+                    if kept[0]:
+                        return True
+                    continue
+                if activation is not self.model.root and activation not in seen:
                     seen.add(activation)
                     pending.append(activation)
         for node in seen:
-            known[node] = False
+            if node is not function:
+                known.keep(node, False, notes)
         return False
 
     def _reference_points(self, activation: Node | _HandOver) -> Sequence[Node | _HandOver] | None:
@@ -616,22 +673,26 @@ class DominanceModel(DominatorModel):
         loading a library calls by name
         (`refinery.lib.scripts.js.analysis.model.SemanticModel.called_from_outside`).
 
-        Memoized by identity: the enumeration is a pure function of *activation* and the model,
-        both fixed for the model's lifetime — the whole DominanceModel is rebuilt when the tree
-        version advances — so every `runs_before*` caller shares one result per function instead of
-        recomputing it per reference and per query.
+        Kept per function with the notes of what finding the points read
+        (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`): the code around the function, in
+        the run creating it, and what each of its names is, holds and where it is read
+        (`names_of`). The enumeration is a function of *activation* and the model, both
+        fixed for the model's lifetime — the whole DominanceModel is rebuilt when the tree version
+        advances — so every `runs_before*` caller shares one result per function instead of
+        recomputing it per reference and per query. The points a `_HandOver` holds are taken as
+        they are: the answer that listed the hand-over took the notes of finding them
+        (`_hand_over`, `_member_reference_points`).
         """
         if isinstance(activation, _HandOver):
             return activation.points
-        cache = self._reference_points_cache
-        if activation not in cache:
-            cache[activation] = self._compute_reference_points(activation)
-        return cache[activation]
+        return self._answers.reference_points.answer(
+            activation, lambda notes: self._compute_reference_points(activation, notes)
+        )
 
-    def _compute_reference_points(self, function: Node) -> list[Node | _HandOver] | None:
+    def _compute_reference_points(self, function: Node, notes: ReadNotes) -> list[Node | _HandOver] | None:
         if not isinstance(function, FUNCTION_NODES):
             return [function]
-        names = self.model.function_names(function)
+        names = self.names_of(function, notes)
         if self.model.callable_from_outside(function):
             return None
         if self._installed_value_escapes(function):
@@ -655,11 +716,45 @@ class DominanceModel(DominatorModel):
             points.extend(
                 site
                 for site in self.model.reflection_surface_sites(name)
-                if not site.is_descendant_of(function)
+                if not self._runs_inside(site, function)
             )
             if name.exported or self.model.called_from_outside(name):
                 points.append(self.model.root)
         return points
+
+    def names_of(self, function: Node, notes: ReadNotes) -> FunctionNames | None:
+        """
+        The names of *function*
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.function_names`), with what finding
+        them reads noted in *notes*: the code around *function* (`read_around`) and each name as a
+        whole (`refinery.lib.scripts.js.analysis.reads.ReadNotes.read_name`). The semantic model
+        holds no graph, so the answers of the flow models that reason about the names of a function
+        ask them here.
+        """
+        self.read_around(function)
+        names = self.model.function_names(function)
+        for name in () if names is None else names.bindings:
+            notes.read_name(name)
+        return names
+
+    def read_around(self, element: Node) -> None:
+        """
+        Note, in the computation in progress, the graph of the run evaluating *element*, before
+        code around *element* is read: that code is code of the run, which its graph is drawn from.
+        """
+        self._activation_of(element)
+
+    def _runs_inside(self, element: Node, function: Node) -> bool:
+        """
+        Whether *element* stands in *function*: *function* is among the runs around the run
+        evaluating it (`_activation_of`), which climbing to it reads the graphs of.
+        """
+        run = self._activation_of(element)
+        while run is not self.model.root:
+            if run is function:
+                return True
+            run = self._activation_of(run)
+        return False
 
     @staticmethod
     def _installed_value_escapes(function: Node) -> bool:
@@ -712,7 +807,7 @@ class DominanceModel(DominatorModel):
         points: list[Node | _HandOver] = [hand_over]
         points.extend(hand_over.reads.get(key, ()))
         points.extend(hand_over.unnamed)
-        points.extend(site for site in hand_over.surfaces if not site.is_descendant_of(function))
+        points.extend(site for site in hand_over.surfaces if not self._runs_inside(site, function))
         if hand_over.exported:
             points.append(self.model.root)
         return points
@@ -750,17 +845,19 @@ class DominanceModel(DominatorModel):
         a bare value. Nothing can call a function through the object before the access that hands
         the object over has run, so such an access is a point rather than a reason to refuse, for
         the reason a reflective surface is one.
-        """
-        if binding in self._hand_overs:
-            return self._hand_overs[binding]
-        hand_over = self._compute_hand_over(binding)
-        self._hand_overs[binding] = hand_over
-        return hand_over
 
-    def _compute_hand_over(self, binding: Binding) -> _HandOver | None:
+        Kept per binding with the notes of what finding it read: what the binding is, holds and
+        where it is read, the code around the literal and around each read, in the runs evaluating
+        them, the names whose writes the scan is asked about, and the facts of the program.
+        """
+        return self._answers.hand_overs.answer(binding, lambda notes: self._compute_hand_over(binding, notes))
+
+    def _compute_hand_over(self, binding: Binding, notes: ReadNotes) -> _HandOver | None:
+        notes.read_name(binding)
         literal = self.model.singular_value(binding)
         if not isinstance(literal, JsObjectExpression):
             return None
+        self.read_around(literal)
         if (
             binding.dynamic_refs
             or self.model.importer_may_run_first(binding)
@@ -769,6 +866,7 @@ class DominanceModel(DominatorModel):
             return None
         accesses: list[JsMemberExpression] = []
         for read in binding.reads:
+            self.read_around(read)
             node = read
             access = node.parent
             while isinstance(access, JsParenthesizedExpression):
@@ -834,27 +932,45 @@ class DominanceModel(DominatorModel):
         (`_completes_before_exit`), the call has returned only after the site ran, so the call,
         in its own activation, orders the site for every point there. A generator or an `async`
         function returns before its body has run, and holds no such site; the statement evaluating
-        the call must evaluate it whenever it completes (`_runs_with_its_node`). Memoized.
+        the call must evaluate it whenever it completes (`_runs_with_its_node`). Kept per
+        definition with the notes of what finding the calls read.
         """
-        if (lifts := self._lifts_cache.get(definition)) is not None:
-            return lifts
+        return self._answers.lifts.answer(definition, lambda _: self._compute_lifts(definition))
+
+    def _compute_lifts(self, definition: Node) -> list[tuple[Node, Node]]:
         site = definition
         owner = self._activation_of(definition)
         lifts = [(site, owner)]
-        while (
-            isinstance(owner, (JsFunctionExpression, JsArrowFunctionExpression))
-            and not is_generator_function(owner)
-            and not is_async_function(owner)
-            and isinstance(call := enclosing_operator(owner), JsCallExpression)
-            and strip_parens(call.callee) is owner
-            and self._completes_before_exit(owner, site)
-            and self._runs_with_its_node(call)
-        ):
+        while (call := self._call_returning_after(owner, site)) is not None:
             site = call
             owner = self._activation_of(call)
             lifts.append((site, owner))
-        self._lifts_cache[definition] = lifts
         return lifts
+
+    def _call_returning_after(self, owner: Node, site: Node) -> JsCallExpression | None:
+        """
+        The call that runs *owner* where the program writes it, a function expression that is no
+        generator and not `async`, where every run of *owner* that returns rather than throws has
+        evaluated *site* and the statement evaluating the call evaluates it whenever it completes;
+        `None` where there is no such call. Finding the call reads the code around *owner*, in the
+        run creating it.
+        """
+        if (
+            not isinstance(owner, (JsFunctionExpression, JsArrowFunctionExpression))
+            or is_generator_function(owner)
+            or is_async_function(owner)
+        ):
+            return None
+        self.read_around(owner)
+        call = enclosing_operator(owner)
+        if (
+            not isinstance(call, JsCallExpression)
+            or strip_parens(call.callee) is not owner
+            or not self._completes_before_exit(owner, site)
+            or not self._runs_with_its_node(call)
+        ):
+            return None
+        return call
 
     def _activation_of(self, element: Node) -> Node:
         """
@@ -863,15 +979,15 @@ class DominanceModel(DominatorModel):
         run owner does. This is the unit `runs_before_function` reasons about: a reference in a
         function's body *or its parameter defaults* runs when that function is invoked, and one in
         the initializer of a field when an instance is constructed, so each attributes to its run,
-        never to the statement that merely declares it in the enclosing graph.
+        never to the statement that merely declares it in the enclosing graph. Finding it reads the
+        graph of that run (`refinery.lib.scripts.js.analysis.cfg.JsControlFlowModel.run_of`).
         """
-        run = enclosing_run(element)
-        return run if run is not None else self.model.root
+        return self._runs.run_of(element)
 
 
 def build_dominance(
     model: SemanticModel,
-    control_flow: ControlFlowModel | None = None,
+    control_flow: JsControlFlowModel | None = None,
     *,
     intrinsic_writes: IntrinsicWrites | None = None,
 ) -> DominanceModel:

@@ -909,19 +909,141 @@ class _CountingTheRunsOfTheProgramFromOuter(UnitTransformer):
         return self.generic_visit(node)
 
 
-class _AskingWhetherItsReturnRunsBeforeItself(UnitTransformer):
+def _named_at_the_top(transformer: Transformer, node: Node, name: str) -> Binding:
+    model = _models(transformer, node).model
+    binding = model.lookup(name, model.root_scope)
+    assert binding is not None
+    return binding
+
+
+def _returned(function: JsFunctionDeclaration) -> Node:
+    assert function.body is not None
+    statement = function.body.body[-1]
+    assert isinstance(statement, JsReturnStatement) and statement.argument is not None
+    return statement.argument
+
+
+def _first_statement(function: JsFunctionDeclaration) -> Node:
+    assert function.body is not None
+    return function.body.body[0]
+
+
+def _is_named(node: JsFunctionDeclaration, name: str) -> bool:
+    return node.id is not None and node.id.name == name
+
+
+_X_READ_IN_F_WHICH_G_CALLS = (
+    'var x = 1; function f() { return x; } function g() { return f(); } console.log(g());'
+)
+
+
+class _AskingWhetherTheValueOfXIsStoredBeforeFReadsIt(UnitTransformer):
     asks = True
 
-    def visit_JsReturnStatement(self, node: JsReturnStatement):
-        _models(self, node).dominance.runs_before(node, node)
-        return None
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            models = _models(self, node)
+            value = models.model.singular_value(_named_at_the_top(self, node, 'x'))
+            assert value is not None
+            models.dominance.runs_before(value, _returned(node))
+        return self.generic_visit(node)
+
+
+class _AskingWhetherXIsEstablishedBeforeFReadsIt(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            _models(self, node).dominance.binding_established_before(_named_at_the_top(self, node, 'x'), _returned(node))
+        return self.generic_visit(node)
+
+
+_X_READ_IN_F_AROUND_A_CALL_OF_H = (
+    'var x = 1; function h() { x = 2; } function f() { var y = x; h(); return x; } console.log(f());'
+)
+
+
+class _AskingWhetherTheFirstStatementOfFNeverRunsAndWhetherItCompletes(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            dominance = _models(self, node).dominance
+            statement = _first_statement(node)
+            dominance.never_runs(statement)
+            dominance.completes(statement)
+            dominance.strictly_dominates(statement, _returned(node))
+        return self.generic_visit(node)
+
+
+_X_READ_IN_A_METHOD_THAT_SETUP_INSTALLS_ON_AN_OBJECT_DECLARED_AT_THE_TOP = (
+    'var x; var o = {};'
+    " function setup() { o.m = function () { x; return 'later'; }; }"
+    ' function g() { return o.m(); }'
+    ' function main() { setup(); x = 1; g(); } main();'
+)
+
+_X_READ_IN_A_METHOD_THAT_SETUP_INSTALLS_ON_AN_OBJECT_DECLARED_IN_MAIN = (
+    'var x; function main() { var o = {};'
+    " function setup() { o.m = function () { x; return 'later'; }; }"
+    ' function g() { return o.m(); }'
+    ' setup(); x = 1; g(); } main();'
+)
+
+
+class _AskingWhetherTheStoreOfXRunsBeforeTheMethodReadsIt(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionExpression(self, node: JsFunctionExpression):
+        models = _models(self, node)
+        value = models.model.singular_value(_named_at_the_top(self, node, 'x'))
+        assert value is not None and node.body is not None
+        read = node.body.body[0]
+        assert isinstance(read, JsExpressionStatement) and read.expression is not None
+        models.dominance.runs_before(value, read.expression)
+        return self.generic_visit(node)
+
+
+_X_STORED_IN_A_FUNCTION_KEPT_IN_A_NAME_AND_READ_IN_F = (
+    'var x; var h = function () { x = 1; }; function f() { return x; } h(); console.log(f());'
+)
+
+_F_NAMED_BY_A_COMPUTED_READ_OF_THE_GLOBAL_OBJECT_IN_K = (
+    "var x = 1; function f() { return x; } function k(s) { return globalThis[s]; } console.log(f(), k('f'));"
+)
+
+
+class TestALookAsksTheFlowModelsUnderTheNotesOfWhatTheirAnswersRead(TestBase):
+
+    def test_a_look_asking_whether_a_value_is_stored_before_another_function_reads_it_is_not_refused(self):
+        _looked_at_under_every_check(_X_READ_IN_F_WHICH_G_CALLS, _AskingWhetherTheValueOfXIsStoredBeforeFReadsIt)
+
+    def test_a_look_asking_whether_a_name_is_established_before_its_function_reads_it_is_not_refused(self):
+        _looked_at_under_every_check(_X_READ_IN_F_WHICH_G_CALLS, _AskingWhetherXIsEstablishedBeforeFReadsIt)
+
+    def test_a_look_asking_whether_a_statement_of_its_function_never_runs_or_completes_is_not_refused(self):
+        _looked_at_under_every_check(_X_READ_IN_F_AROUND_A_CALL_OF_H, _AskingWhetherTheFirstStatementOfFNeverRunsAndWhetherItCompletes)
+
+    def test_a_look_asking_whether_a_store_precedes_a_method_another_function_installs_on_an_object_at_the_top_is_not_refused(self):
+        _looked_at_under_every_check(
+            _X_READ_IN_A_METHOD_THAT_SETUP_INSTALLS_ON_AN_OBJECT_DECLARED_AT_THE_TOP,
+            _AskingWhetherTheStoreOfXRunsBeforeTheMethodReadsIt,
+        )
+
+    def test_a_look_asking_whether_a_store_precedes_a_method_a_nested_function_installs_on_an_object_of_its_caller_is_not_refused(self):
+        _looked_at_under_every_check(
+            _X_READ_IN_A_METHOD_THAT_SETUP_INSTALLS_ON_AN_OBJECT_DECLARED_IN_MAIN,
+            _AskingWhetherTheStoreOfXRunsBeforeTheMethodReadsIt,
+        )
+
+    def test_a_look_asking_whether_a_store_in_a_function_kept_in_a_name_runs_before_another_function_reads_it_is_not_refused(self):
+        _looked_at_under_every_check(_X_STORED_IN_A_FUNCTION_KEPT_IN_A_NAME_AND_READ_IN_F, _AskingWhetherTheValueOfXIsStoredBeforeFReadsIt)
+
+    def test_a_look_asking_whether_a_store_precedes_a_function_a_computed_read_of_globalThis_may_name_is_not_refused(self):
+        _looked_at_under_every_check(_F_NAMED_BY_A_COMPUTED_READ_OF_THE_GLOBAL_OBJECT_IN_K, _AskingWhetherTheValueOfXIsStoredBeforeFReadsIt)
 
 
 class TestALookReadsAGraphOnlyUnderTheNoteOfItsOwner(TestBase):
-
-    def test_a_look_asking_the_ordering_model_which_keeps_its_answers_without_notes_is_refused(self):
-        with self.assertRaises(UnitReadRefused):
-            _looked_at_under_every_check(_NESTED_FUNCTIONS, _AskingWhetherItsReturnRunsBeforeItself)
 
     def test_a_look_reading_the_graph_of_another_function_outside_the_finders_of_the_graphs_is_refused(self):
         with self.assertRaises(UnitReadRefused):

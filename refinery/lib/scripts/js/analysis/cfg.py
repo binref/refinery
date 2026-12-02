@@ -290,6 +290,17 @@ class JsControlFlowModel(ControlFlowModel):
         self.graph_of(self._run_evaluating(element) if located is None else located[0].owner)
         return located
 
+    @read_path(ReadKind.GRAPH)
+    def run_of(self, element: Node) -> Node:
+        """
+        The owner of the run that evaluates *element*: a function, a field that runs at each
+        construction, or the script. Finding it climbs the own code of that run, which its graph is
+        drawn from, so it reads that graph.
+        """
+        run = self._run_evaluating(element)
+        self.graph_of(run)
+        return run
+
     def _run_evaluating(self, element: Node) -> Node:
         """
         The owner of the run that evaluates *element*: a function, a field that runs at each

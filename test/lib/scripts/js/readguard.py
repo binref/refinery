@@ -72,7 +72,9 @@ its own computations only. What the check reads back of a unit once it is done i
 model either (`test.lib.scripts.guard.exempting`), as the unit may have moved the tree on.
 
 Every such unit is computed with the answers the semantic model and the effect model keep emptied,
-so that none of them hides a read from these checks. An answer a model keeps without notes beside
+and a look with those of the flow models that keep their answers with notes as well
+(`_FLOW_MODELS`), so that none of them hides a read from these checks, whoever worked it out first.
+An answer a model keeps without notes beside
 it notes nothing where it is taken again, so what finding it noted has to be noted by the
 innermost read path around the question at every call: the fact of its subject, a fact of the
 program it names, or a read at or below the body it names. Anything else would be noted only by
@@ -166,7 +168,6 @@ _KEPT_FOR_A_QUESTION: dict[type, tuple[str, dict[str, ReadKind]]] = {
 }
 
 _UNNOTED_FLOW_MODELS: tuple[type, ...] = (
-    DominanceModel,
     ReachingModel,
     DefiniteAssignmentModel,
     TamperingModel,
@@ -176,6 +177,17 @@ The flow models whose answers are kept for a version without the notes of what w
 read: a look taking one would hand a second look the answer and none of its reads, so a look reads
 none of them.
 """
+
+_FLOW_MODELS: tuple[type, ...] = (
+    DominanceModel,
+)
+"""
+The flow models whose answers to the questions asked of them are kept for a version, each in one
+place (`_answers`): a look works out again every answer it takes from them, so that none hides a
+read from the check, whoever asked first.
+"""
+
+_answers_of_the_look: dict[int, tuple[object, object]] = {}
 
 _units: list[set[int]] = []
 _inside = [0]
@@ -755,19 +767,22 @@ and its locator. Read outside a read path, each hands a look graphs that no note
 @contextlib.contextmanager
 def _looking() -> Generator[None, None, None]:
     """
-    Refuse, while a look is computed, every answer of the flow models that keep their answers
-    without notes (`_UNNOTED_FLOW_MODELS`), and every read of the control-flow model outside its
-    finders (`_BEYOND_THE_FINDERS`). The classes are watched while a look is on the stack alone,
-    which is where either is refused.
+    While a look is computed, give every flow model that keeps its answers with notes
+    (`_FLOW_MODELS`) answers of the look's own, empty when the look begins and dropped when it
+    ends; refuse every answer of the flow models that keep theirs without notes
+    (`_UNNOTED_FLOW_MODELS`), and every read of the control-flow model outside its finders
+    (`_BEYOND_THE_FINDERS`). The classes are watched while a look is on the stack alone.
     """
     _looks[0] += 1
     restore: list[tuple[type, typing.Callable | None]] = []
     if _looks[0] == 1:
-        for kind in (*_UNNOTED_FLOW_MODELS, JsControlFlowModel):
+        for kind in (*_FLOW_MODELS, *_UNNOTED_FLOW_MODELS, JsControlFlowModel):
             restore.append((kind, kind.__dict__.get('__getattribute__')))
             read = kind.__getattribute__
             if kind is JsControlFlowModel:
                 setattr(kind, '__getattribute__', _read_through_the_finders(read))
+            elif kind in _FLOW_MODELS:
+                setattr(kind, '__getattribute__', _answered_in_the_look(read))
             else:
                 setattr(kind, '__getattribute__', _read_with_notes(kind, read))
     try:
@@ -779,6 +794,19 @@ def _looking() -> Generator[None, None, None]:
                 delattr(kind, '__getattribute__')
             else:
                 setattr(kind, '__getattribute__', getter)
+        if not _looks[0]:
+            _answers_of_the_look.clear()
+
+
+def _answered_in_the_look(read: typing.Callable[..., object]):
+    def get(self, name: str):
+        if name != '_answers':
+            return read(self, name)
+        held = _answers_of_the_look.get(id(self))
+        if held is None:
+            held = _answers_of_the_look[id(self)] = (self, type(read(self, name))())
+        return held[1]
+    return get
 
 
 def _read_with_notes(kind: type, read: typing.Callable[..., object]):
