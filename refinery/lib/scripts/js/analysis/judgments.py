@@ -2160,7 +2160,7 @@ class EffectJudgments:
         use = FunctionUse.IN_PLACE
         if self.model.reached_without_a_read(name):
             use = FunctionUse.TOUCHED
-        self.model.read_around_the_references_of(name)
+        self.model.read_around_the_reads_of(name)
         for read in self.model.reads_of(name):
             if read in spared:
                 continue
@@ -2198,7 +2198,7 @@ class EffectJudgments:
         use = FunctionUse.IN_PLACE
         names = frozenset({key})
         reads = self.model.reads_of(binding)
-        self.model.read_around_the_references_of(binding)
+        self.model.read_around_the_reads_of(binding)
         for read in reads:
             member = enclosing_operator(read)
             if not isinstance(member, JsMemberExpression) or strip_parens(member.object) is not read:

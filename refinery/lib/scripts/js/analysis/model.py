@@ -4239,6 +4239,7 @@ class StoredAnswers:
     code_load_sites: list[Node] | None = None
     dynamic_rebind_sites: dict[Binding, list[Node] | None] = field(default_factory=dict)
     code_around_references: dict[Binding, ReadNotes] = field(default_factory=dict)
+    code_around_reads: dict[Binding, ReadNotes] = field(default_factory=dict)
     code_around_dynamic_references: dict[Binding, ReadNotes | None] = field(default_factory=dict)
     names_read: set[str] | None = None
     values_through_calls: dict[Binding, tuple[list[Node], bool]] = field(default_factory=dict)
@@ -4654,6 +4655,30 @@ class SemanticModel:
                 notes.looked_at(unit)
             for reference in (*binding.reads, *binding.writes):
                 if id(reference) not in recorded and (unit := self.unit_of(reference)) is not None:
+                    notes.looked_at(unit)
+            if self._built:
+                stored[binding] = notes
+        read_the_code_in(notes)
+
+    def read_around_the_reads_of(self, binding: Binding) -> None:
+        """
+        Note, in the computation in progress where it notes the code around a node, that the code of
+        every unit holding a read of *binding* was looked at: what a question that follows only the
+        reads of a name reads of the code around them, leaving out the code around its writes
+        (`read_around_the_references_of`). The units are found once per name and handed on in one
+        step (`refinery.lib.scripts.js.analysis.reads.read_the_code_in`).
+        """
+        if not notes_the_code_around():
+            return
+        stored = self._answers.code_around_reads
+        notes = stored.get(binding)
+        if notes is None:
+            notes = ReadNotes()
+            recorded = self.units_of_the_references_of(binding)
+            for read in binding.reads:
+                if (unit := recorded.get(id(read))) is None:
+                    unit = self.unit_of(read)
+                if unit is not None:
                     notes.looked_at(unit)
             if self._built:
                 stored[binding] = notes

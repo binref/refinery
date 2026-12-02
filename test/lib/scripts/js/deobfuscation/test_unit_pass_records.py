@@ -749,6 +749,18 @@ class _FoldingInFWhereAHoldsAContainerNoCodeChanges(_Recording):
         return _now()
 
 
+class _FoldingInFWhereHIsLeftInPlace(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if not _string_returned(node, 'later'):
+            return None
+        models = _models(self, node)
+        if not models.effects.function_object_untouched(_named(models.model.root, 'h')):
+            return None
+        return _now()
+
+
 class _FoldingInAFunctionHeldInANamedK(_Recording):
     asks = True
 
@@ -820,6 +832,11 @@ _X_READ_BY_G = (
 _A_WRITTEN_BY_G = (
     "var a = [1]; function f() { return 'later'; } function g() { a[0] = 2; } function u() { return 5; }"
     ' console.log(f(), g, u());'
+)
+
+_H_HELD_IN_K_TOUCHED_BY_T_AND_STORED_BY_W = (
+    "function h() { return 1; } var k = h; function f() { k(); return 'later'; } function t() { k.x = 1; }"
+    ' function w() { k = 2; } function u() { return 5; } console.log(f(), t, w, u());'
 )
 
 _A_FUNCTION_HELD_IN_H_INSIDE_O = (
@@ -1414,6 +1431,19 @@ class TestTheLooksOfAUnitPass(TestBase):
         ast = _after_an_edit_in_u(_A_WRITTEN_BY_G, _FoldingInFWhereAHoldsAContainerNoCodeChanges)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingInFWhereAHoldsAContainerNoCodeChanges), ['u'])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_a_function_held_in_a_name_is_left_in_place_is_taken_again_when_the_function_touching_it_stops(self):
+        ast = _after_an_edit_in_u(_H_HELD_IN_K_TOUCHED_BY_T_AND_STORED_BY_W, _FoldingInFWhereHIsLeftInPlace)
+        _emptied(ast, 't')
+        _looks_of(ast, _FoldingInFWhereHIsLeftInPlace)
+        self.assertIn("return 'now'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_a_function_held_in_a_name_is_left_in_place_is_not_taken_again_after_an_edit_around_a_store(self):
+        ast = _after_an_edit_in_u(_H_HELD_IN_K_TOUCHED_BY_T_AND_STORED_BY_W, _FoldingInFWhereHIsLeftInPlace)
+        set_value(_literal_in(ast, 'w'), 'value', 3.0)
+        self.assertEqual(_looks_of(ast, _FoldingInFWhereHIsLeftInPlace), ['w'])
 
     @a_property_of_the_kept_looks_themselves
     def test_a_look_that_asked_the_names_of_its_function_is_taken_again_when_the_code_around_it_gives_it_another(self):
