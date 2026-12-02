@@ -809,7 +809,7 @@ _A_FUNCTION_INSIDE_O = (
 
 _A_DIRECT_EVAL_IN_E_AND_A_FREE_NAME_RETURNED_BY_F = (
     'function e(s) { eval(s); } function f() { return undefined; } function u() { return 5; }'
-    " console.log(e, f(), u());"
+    ' console.log(e, f(), u());'
 )
 
 _X_READ_BY_G = (

@@ -833,8 +833,8 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         Whether the value of *node* is thrown away (`value_is_discarded`): where the script's own
         completion value is kept (`refinery.lib.scripts.js.options.preserves_script_return`), an
         expression statement that may supply it
-        (`refinery.lib.scripts.js.deobfuscation.helpers.reaches_script_completion`) hands its value
-        to whoever evaluated the script.
+        (`refinery.lib.scripts.js.analysis.completion.reaches_script_completion`) hands its value to
+        whoever evaluated the script.
         """
         if not value_is_discarded(node):
             return False
@@ -1110,7 +1110,10 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         return unreachable
 
     def _referenced_outside(
-        self, parent: Node, body: list[Statement], functions: dict[str, JsFunctionDeclaration],
+        self,
+        parent: Node,
+        body: list[Statement],
+        functions: dict[str, JsFunctionDeclaration],
     ) -> frozenset[str]:
         """
         Which of *functions* the model resolves a reference to from outside the statement list
@@ -1192,7 +1195,7 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         Whether a function declared in *block* may give the script its value: Node takes a
         block-level declaration in sloppy code for the value of a script whose completion its
         position reaches
-        (`refinery.lib.scripts.js.deobfuscation.helpers.reaches_script_completion`), where an
+        (`refinery.lib.scripts.js.analysis.completion.reaches_script_completion`), where an
         `eval` of the same text does not. That is a block of the script's own code, outside every
         function, in the mode of the block; a directive of the declaration's own body does not
         change it.

@@ -432,15 +432,14 @@ class _Held:
     What a question naming its subject reads under its own note: where it asks of the code around a
     node, the reads of the nodes of the unit holding that node (*unit*), or every read for a question
     `_AROUND_ITS_UNIT` names and for a node of no unit of the model (*around*); for a question about
-    the code of a function, the reads at or
-    below that function (*walked*), but where it stands; for a question about a binding, the fields
-    but `parent` of its declarations and references (*own*), where the kind reads them, each field
-    of the nodes from one of its declarations up to the node holding the statement list it stands
-    in that the way down leads through, and `parent` of each of them but that node (*declaring*),
-    where the kind reads what declares the binding, and the reads at or below a node the model
-    watches for another value stored (*stored*), down to the roots of the units nested there, but
-    where the watched node stands, where the kind reads what the binding stores. A question of
-    any other kind reads nothing of the tree under its note.
+    the code of a function, the reads at or below that function (*walked*), but where it stands;
+    for a question about a binding, the fields but `parent` of its declarations and references
+    (*own*), where the kind reads them, each field of the nodes from one of its declarations up to
+    the node holding the statement list it stands in that the way down leads through, and `parent`
+    of each of them but that node (*declaring*), where the kind reads what declares the binding,
+    and the reads at or below a node the model watches for another value stored (*stored*), down
+    to the roots of the units nested there, but where the watched node stands, where the kind reads
+    what the binding stores. A question of any other kind reads nothing of the tree under its note.
     """
     around: bool = False
     unit: set[int] | None = None

@@ -610,11 +610,11 @@ class RunRecords:
 class _EffectAnswers:
     """
     The answers an effect model gave to the questions asked of it, each kept for the model that
-    gave it: whether a binding's dead zone ends before every read the model orders, whether a value
-    is immutable, whether a function reads its own `arguments`, whether a writer of a binding
-    escapes, whether a function escapes, kept with the notes of what deciding it read
-    (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`), since the last steps of many runs take
-    it, how a function or a name is used, and whether the program may run code it does not hold.
+    gave it: whether a binding's dead zone ends before every read the model orders, and, each kept
+    with the notes of what deciding it read (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`)
+    since many askers take it, whether a value is immutable, whether a function reads its own
+    `arguments`, whether a writer of a binding escapes, whether a function escapes, how a function
+    or a name is used, and whether the program may run code it does not hold.
     """
     dead_zone_safe: dict[int, bool] = field(default_factory=dict)
     immutable: NotedAnswers[tuple[int, frozenset[str] | None, bool], bool] = field(
