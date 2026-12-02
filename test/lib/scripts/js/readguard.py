@@ -71,15 +71,17 @@ its own computations only. What the check reads back of a unit once it is done i
 model either (`test.lib.scripts.guard.exempting`), as the unit may have moved the tree on.
 
 Every such unit is computed with the answers the semantic model and the effect model keep emptied,
-and a look with those of the flow models as well (`_FLOW_MODELS`), so that none of them hides a
-read from these checks, whoever worked it out first. An answer a model keeps without notes beside
-it notes nothing where it is taken again, so what finding it noted has to be noted by the
-innermost read path around the question at every call: the fact of its subject, a fact of the
-program it names, or a read at or below the body it names. Anything else would be noted only by
-the first unit to ask, and hidden from every unit taking the answer later. An answer of a model
-built for every version of the tree (`refinery.lib.scripts.js.analysis.reads.ReadKind.VERSION`)
-hides nothing: a unit that noted it asks it again at every update, and nothing read inside the
-read path of such an answer is noted or checked.
+and a look with those of the flow models as well (`_FLOW_MODELS`), so that none of them hides a read
+from these checks, whoever worked it out first; what is computed for no one, apart or unchecked,
+works with the answers of the model itself. An answer a model keeps without notes beside it notes
+nothing where it is taken again, so what finding it noted has to be noted by the innermost read path
+around the question at every call: the fact of its subject, a fact of the program it names, or a
+read at or below the body it names. Anything else would be noted only by the first unit to ask, and
+hidden from every unit taking the answer later. The answers a flow model keeps without notes are
+watched in a look as well. An answer of a model built for every version of the tree
+(`refinery.lib.scripts.js.analysis.reads.ReadKind.VERSION`) hides nothing: a unit that noted it asks
+it again at every update, and nothing read inside the read path of such an answer is noted or
+checked.
 """
 from __future__ import annotations
 
@@ -90,7 +92,7 @@ import sys
 import typing
 import weakref
 
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Generator, Iterable
 
 from test.lib.scripts import guard
@@ -174,10 +176,13 @@ _FLOW_MODELS: tuple[type, ...] = (
 """
 The flow models whose answers to the questions asked of them are kept for a version, each in one
 place (`_answers`): a look works out again every answer it takes from them, so that none hides a
-read from the check, whoever asked first.
+read from the check, whoever asked first, and an answer one keeps without notes beside it is watched
+as those of the semantic model are (`_answers_of_a_look`).
 """
 
 _answers_of_the_look: dict[int, tuple[object, object]] = {}
+
+_WATCHED_FLOW_ANSWERS: dict[type, type] = {}
 
 _units: list[set[int]] = []
 _inside = [0]
@@ -757,10 +762,11 @@ and its locator. Read outside a read path, each hands a look graphs that no note
 @contextlib.contextmanager
 def _looking() -> Generator[None, None, None]:
     """
-    While a look is computed, give every flow model (`_FLOW_MODELS`) answers of the look's own,
-    empty when the look begins and dropped when it ends, and refuse every read of the control-flow
-    model outside its finders (`_BEYOND_THE_FINDERS`). The classes are watched while a look is on
-    the stack alone.
+    While a look is computed, give every flow model (`_FLOW_MODELS`) answers of the look's own in
+    every computation the look checks, empty when the look begins, watched where a model keeps them
+    without notes (`_answers_of_a_look`) and dropped when the look ends, and refuse every read of
+    the control-flow model outside its finders (`_BEYOND_THE_FINDERS`). The classes are watched
+    while a look is on the stack alone.
     """
     _looks[0] += 1
     restore: list[tuple[type, typing.Callable | None]] = []
@@ -787,13 +793,28 @@ def _looking() -> Generator[None, None, None]:
 
 def _answered_in_the_look(read: typing.Callable[..., object]):
     def get(self, name: str):
-        if name != '_answers':
+        if name != '_answers' or not _checked():
             return read(self, name)
         held = _answers_of_the_look.get(id(self))
         if held is None:
-            held = _answers_of_the_look[id(self)] = (self, type(read(self, name))())
+            held = _answers_of_the_look[id(self)] = (self, _answers_of_a_look(type(read(self, name)))())
         return held[1]
     return get
+
+
+def _answers_of_a_look(kind: type) -> type:
+    """
+    The type of the answers a look gives a flow model whose answers are of the type *kind*: for
+    answers kept in the fields of a dataclass, the one whose maps and single answers are watched as
+    those of the semantic model are (`_watched`), so that an answer the model keeps without the
+    notes of what finding it read is refused where it would hide them from a later question
+    (`_hidden`).
+    """
+    if not is_dataclass(kind):
+        return kind
+    if (watched := _WATCHED_FLOW_ANSWERS.get(kind)) is None:
+        watched = _WATCHED_FLOW_ANSWERS[kind] = _watched(kind)
+    return watched
 
 
 def _read_through_the_finders(read: typing.Callable[..., object]):

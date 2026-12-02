@@ -60,6 +60,8 @@ from refinery.lib.scripts.js.model import (
     JsMemberExpression,
     JsReturnStatement,
     JsScript,
+    JsUnaryExpression,
+    JsUpdateExpression,
     JsVariableDeclarator,
     JsYieldExpression,
     is_async_function,
@@ -602,14 +604,25 @@ def _assigned_value(site: JsMemberExpression, node: CfgNode) -> Node | None:
     The value expression of the assignment storing through *site*, evaluated at *node*, or `None`
     when the store is spelled by no assignment — a `delete`, an update, or a loop head — whose
     operands are the member alone. The innermost assignment whose target holds the site is the one;
-    a store written as the value of another assignment (`x = g[k] = v`) is its own.
+    a store written as the value of another assignment (`x = g[k] = v`) is its own, and so is one an
+    update or a `delete` spells in the target of another (`(g[k]++).p = v`), which completes before
+    that assignment evaluates its value.
     """
     cursor: Node = site
     while cursor is not node.element:
         parent = cursor.parent
-        if parent is None:
+        if parent is None or _stores_through_its_operand(parent):
             return None
         if isinstance(parent, JsAssignmentExpression):
             return None if cursor is parent.right else parent.right
         cursor = parent
     return None
+
+
+def _stores_through_its_operand(node: Node) -> bool:
+    """
+    Whether *node* is an update or a `delete`, each of which stores through its operand.
+    """
+    if isinstance(node, JsUpdateExpression):
+        return True
+    return isinstance(node, JsUnaryExpression) and node.operator == 'delete'

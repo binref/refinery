@@ -146,32 +146,37 @@ class NoteIndex:
 
     def take(self, holder: Owner | int, notes: ReadNotes | None) -> None:
         """
-        Index *notes*, held by *holder*, which has none indexed.
+        Index *notes*, held by *holder*, which has none indexed, and the notes of every answer they
+        take through any number of answers that the index holds no notes of yet, one after the
+        other: an answer may take another through a chain of any length.
         """
         if notes is None:
             return
-        key = _stored(holder)
         subjects = self.subjects
-        for subject, kind in notes.reads():
-            _put(subjects[kind], subject, key)
-        for looked in notes.units:
-            _put(self.units, looked, key)
-        for fact in notes.facts:
-            _put(self.facts, fact, key)
-        if notes.whole:
-            self.whole.add(key)
-        result = not isinstance(key, int)
-        for taken in notes.taken.values():
-            noted = id(taken)
-            takers = self.takers.get(noted)
-            if takers is None:
-                self.takers[noted] = {key}
-                self.results[noted] = int(result)
-                self.taken[noted] = taken
-                self.take(noted, taken)
-            elif key not in takers:
-                takers.add(key)
-                self.results[noted] += result
+        pending: list[tuple[Owner | int, ReadNotes]] = [(holder, notes)]
+        while pending:
+            holding, held = pending.pop()
+            key = _stored(holding)
+            for subject, kind in held.reads():
+                _put(subjects[kind], subject, key)
+            for looked in held.units:
+                _put(self.units, looked, key)
+            for fact in held.facts:
+                _put(self.facts, fact, key)
+            if held.whole:
+                self.whole.add(key)
+            result = not isinstance(key, int)
+            for taken in held.taken.values():
+                noted = id(taken)
+                takers = self.takers.get(noted)
+                if takers is None:
+                    self.takers[noted] = {key}
+                    self.results[noted] = int(result)
+                    self.taken[noted] = taken
+                    pending.append((noted, taken))
+                elif key not in takers:
+                    takers.add(key)
+                    self.results[noted] += result
 
     def drop(self, holder: Owner | int, notes: ReadNotes | None) -> None:
         """

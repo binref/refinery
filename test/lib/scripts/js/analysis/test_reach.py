@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sys
+
 from test import TestBase, lines_executed
 from test.lib.scripts.js.printing import function_named
 
@@ -83,6 +85,21 @@ class TestTheNotesOfThePartAndOfTheLastStepOfOneFunction(TestBase):
         index.drop((Holder.PART, f), part)
         self.assertEqual(_written(model, index, a), set())
         self.assertEqual(_written(model, index, b), {(Holder.LAST_STEP, f)})
+
+
+class TestTheNotesOfAnswersTakenOneFromAnother(TestBase):
+
+    def test_a_result_taking_answers_through_a_chain_deeper_than_the_interpreter_stack_is_reached_by_what_the_last_one_read(self):
+        model = _model()
+        f = function_named(model.root, 'f')
+        a = model.root_scope.bindings['a']
+        chain = [ReadNotes() for _ in range(sys.getrecursionlimit() + 1)]
+        for taker, taken in zip(chain, chain[1:]):
+            taker.took(taken)
+        chain[-1].read(a, ReadKind.VALUES)
+        index = NoteIndex()
+        index.take((Holder.PART, f), chain[0])
+        self.assertEqual(_written(model, index, a), {(Holder.PART, f)})
 
 
 class TestWhatAChangeOfTheEffectModelReaches(TestBase):

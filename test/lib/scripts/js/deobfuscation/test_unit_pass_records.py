@@ -662,7 +662,7 @@ def _initializer_of_the_first_statement(node: JsReturnStatement) -> Node:
     return declaration.declarations[0].init
 
 
-class _FoldingWhereTheReadOfXIsEstablished(_Recording):
+class _FoldingWhereTheReadBeforeTheReturnIsEstablished(_Recording):
     asks = True
 
     def visit_JsReturnStatement(self, node: JsReturnStatement):
@@ -1316,16 +1316,16 @@ class TestTheLooksOfAUnitPass(TestBase):
 
     @a_property_of_the_kept_looks_themselves
     def test_a_look_that_asked_whether_a_read_is_past_the_dead_zone_of_its_name_is_taken_again_when_the_caller_stops_calling_it(self):
-        ast = _after_an_edit_in_u(_A_LET_DECLARED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F, _FoldingWhereTheReadOfXIsEstablished)
+        ast = _after_an_edit_in_u(_A_LET_DECLARED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F, _FoldingWhereTheReadBeforeTheReturnIsEstablished)
         _emptied(ast, 'g')
-        _looks_of(ast, _FoldingWhereTheReadOfXIsEstablished)
+        _looks_of(ast, _FoldingWhereTheReadBeforeTheReturnIsEstablished)
         self.assertIn("return 'now'", _printed(ast))
 
     @a_property_of_the_kept_looks_themselves
     def test_a_look_that_asked_whether_a_read_is_past_the_dead_zone_of_its_name_is_not_taken_again_after_an_edit_in_a_third_function(self):
-        ast = _after_an_edit_in_u(_A_LET_DECLARED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F, _FoldingWhereTheReadOfXIsEstablished)
+        ast = _after_an_edit_in_u(_A_LET_DECLARED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F, _FoldingWhereTheReadBeforeTheReturnIsEstablished)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
-        self.assertEqual(_looks_of(ast, _FoldingWhereTheReadOfXIsEstablished), ['u'])
+        self.assertEqual(_looks_of(ast, _FoldingWhereTheReadBeforeTheReturnIsEstablished), ['u'])
 
     @a_property_of_the_kept_looks_themselves
     def test_a_look_that_asked_whether_a_value_reaches_a_read_unchanged_is_taken_again_when_the_function_writing_it_stops(self):
@@ -1383,17 +1383,17 @@ class TestTheLooksOfAUnitPass(TestBase):
 
     @a_property_of_the_kept_looks_themselves
     def test_a_look_that_asked_whether_a_read_of_an_undeclared_name_is_established_is_taken_again_when_the_write_precedes_the_call(self):
-        ast = _after_an_edit_in_u(_V_WRITTEN_AFTER_THE_CALL_OF_F, _FoldingWhereTheReadOfXIsEstablished)
+        ast = _after_an_edit_in_u(_V_WRITTEN_AFTER_THE_CALL_OF_F, _FoldingWhereTheReadBeforeTheReturnIsEstablished)
         _swapped_at_the_top(ast, 1, 2)
-        _looks_of(ast, _FoldingWhereTheReadOfXIsEstablished)
+        _looks_of(ast, _FoldingWhereTheReadBeforeTheReturnIsEstablished)
         self.assertIn("return 'now'", _printed(ast))
 
     @opportunity
     @a_property_of_the_kept_looks_themselves
     def test_a_look_that_asked_whether_a_read_of_an_undeclared_name_is_established_is_not_taken_again_after_an_edit_elsewhere(self):
-        ast = _after_an_edit_in_u(_V_WRITTEN_AFTER_THE_CALL_OF_F, _FoldingWhereTheReadOfXIsEstablished)
+        ast = _after_an_edit_in_u(_V_WRITTEN_AFTER_THE_CALL_OF_F, _FoldingWhereTheReadBeforeTheReturnIsEstablished)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
-        self.assertEqual(_looks_of(ast, _FoldingWhereTheReadOfXIsEstablished), ['u'])
+        self.assertEqual(_looks_of(ast, _FoldingWhereTheReadBeforeTheReturnIsEstablished), ['u'])
 
     @a_property_of_the_kept_looks_themselves
     def test_a_look_that_found_no_node_of_the_graphs_for_an_expression_of_another_function_is_taken_again_when_an_edit_gives_it_one(self):

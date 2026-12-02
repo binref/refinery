@@ -527,7 +527,7 @@ class IntrinsicWrites:
     def name_written(self, name: str) -> bool:
         """
         Whether the scan finds the global *name* written: bound by the program, assigned, or written
-        on (`names`).
+        on (`IntrinsicWrites.names`).
         """
         return name in self.names
 

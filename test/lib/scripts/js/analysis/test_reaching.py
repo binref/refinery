@@ -258,6 +258,25 @@ class TestReaching(TestBase):
             "var x = 'ab'; var k = e; globalThis[k] = x.length;"
         ))
 
+    def test_does_not_reach_inside_the_value_of_an_assignment_whose_target_updates_or_deletes_through_this_first(self):
+        for source in (
+            'var x = 1; function f(k) { var y = x; (this[k]++).p = x; return y; } f(e);',
+            'var x = 1; function f(k, o) { var y = x; o[this[k]++] = x; return y; } f(e, {});',
+            'var x = 1; function f(k, o) { var y = x; o[--this[k]] = x; return y; } f(e, {});',
+            'x = 1; function f(k, o) { var y = x; o[delete this[k]] = x; return y; } f(e, {});',
+        ):
+            with self.subTest(source):
+                ast = JsParser(source).parse()
+                cache = ModelCache(ast)
+                x = self._reference(cache, ast, 'x')
+                self.assertFalse(cache.reaching.value_preserved(x, x.reads[0], x.reads[1]))
+
+    def test_reaches_inside_the_value_of_a_write_through_this_in_a_function(self):
+        ast = JsParser('var x = 1; function f(k) { var y = x; this[k] = x; return y; } f(e);').parse()
+        cache = ModelCache(ast)
+        x = self._reference(cache, ast, 'x')
+        self.assertTrue(cache.reaching.value_preserved(x, x.reads[0], x.reads[1]))
+
     def test_does_not_reach_inside_the_key_of_a_store_on_a_cycle(self):
         self.assertFalse(self._query(
             "var x = 'ab'; var k = e; for (var i = 0; i < 2; i++) { globalThis[x.length && k] = 0; }"

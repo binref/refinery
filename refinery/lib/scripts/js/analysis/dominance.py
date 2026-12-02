@@ -67,7 +67,13 @@ from refinery.lib.scripts.js.analysis.model import (
     is_member_write_target,
     is_simple_assignment_target,
 )
-from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, ReadNotes, noting, read_path
+from refinery.lib.scripts.js.analysis.reads import (
+    NotedAnswers,
+    ReadKind,
+    ReadNotes,
+    noting,
+    read_path,
+)
 from refinery.lib.scripts.js.keys import key_may_be, key_text
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
@@ -676,12 +682,12 @@ class DominanceModel(DominatorModel):
         Kept per function with the notes of what finding the points read
         (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`): the code around the function, in
         the run creating it, and what each of its names is, holds and where it is read
-        (`names_of`). The enumeration is a function of *activation* and the model, both
-        fixed for the model's lifetime — the whole DominanceModel is rebuilt when the tree version
-        advances — so every `runs_before*` caller shares one result per function instead of
-        recomputing it per reference and per query. The points a `_HandOver` holds are taken as
-        they are: the answer that listed the hand-over took the notes of finding them
-        (`_hand_over`, `_member_reference_points`).
+        (`DominanceModel.names_of`). The enumeration is a function of *activation* and the model,
+        both fixed for the model's lifetime — the whole DominanceModel is rebuilt when the tree
+        version advances — so every `runs_before*` caller shares one result per function instead of
+        recomputing it per reference and per query. The points a `_HandOver` holds are taken as they
+        are: the answer that listed the hand-over took the notes of finding them (`_hand_over`,
+        `_member_reference_points`).
         """
         if isinstance(activation, _HandOver):
             return activation.points
@@ -726,10 +732,10 @@ class DominanceModel(DominatorModel):
         """
         The names of *function*
         (`refinery.lib.scripts.js.analysis.model.SemanticModel.function_names`), with what finding
-        them reads noted in *notes*: the code around *function* (`read_around`) and each name as a
-        whole (`refinery.lib.scripts.js.analysis.reads.ReadNotes.read_name`). The semantic model
-        holds no graph, so the answers of the flow models that reason about the names of a function
-        ask them here.
+        them reads noted in *notes*: the code around *function* (`DominanceModel.read_around`) and
+        each name as a whole (`refinery.lib.scripts.js.analysis.reads.ReadNotes.read_name`). The
+        semantic model holds no graph, so the answers of the flow models that reason about the names
+        of a function ask them here.
         """
         self.read_around(function)
         names = self.model.function_names(function)

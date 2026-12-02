@@ -46,6 +46,7 @@ from refinery.lib.scripts.js.model import (
     JsNumericLiteral,
     JsReturnStatement,
     JsScript,
+    JsStaticBlock,
     JsVariableDeclaration,
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions
@@ -979,14 +980,14 @@ class _AskingWhetherTheFirstStatementOfFNeverRunsAndWhetherItCompletes(UnitTrans
 
 _X_READ_IN_A_METHOD_THAT_SETUP_INSTALLS_ON_AN_OBJECT_DECLARED_AT_THE_TOP = (
     'var x; var o = {};'
-    " function setup() { o.m = function () { x; return 'later'; }; }"
+    ' function setup() { o.m = function () { x; return "later"; }; }'
     ' function g() { return o.m(); }'
     ' function main() { setup(); x = 1; g(); } main();'
 )
 
 _X_READ_IN_A_METHOD_THAT_SETUP_INSTALLS_ON_AN_OBJECT_DECLARED_IN_MAIN = (
     'var x; function main() { var o = {};'
-    " function setup() { o.m = function () { x; return 'later'; }; }"
+    ' function setup() { o.m = function () { x; return "later"; }; }'
     ' function g() { return o.m(); }'
     ' setup(); x = 1; g(); } main();'
 )
@@ -1010,7 +1011,7 @@ _X_STORED_IN_A_FUNCTION_KEPT_IN_A_NAME_AND_READ_IN_F = (
 )
 
 _F_NAMED_BY_A_COMPUTED_READ_OF_THE_GLOBAL_OBJECT_IN_K = (
-    "var x = 1; function f() { return x; } function k(s) { return globalThis[s]; } console.log(f(), k('f'));"
+    'var x = 1; function f() { return x; } function k(s) { return globalThis[s]; } console.log(f(), k("f"));'
 )
 
 _A_LET_READ_IN_F_WHICH_G_CALLS = 'let x = 1; function f() { return x; } function g() { return f(); } console.log(g());'
@@ -1083,11 +1084,11 @@ _X_READ_IN_F_WHICH_CALLS_NOTHING = 'var x = 1; function f() { var y = x; return 
 _X_OF_O_INCREMENTED_IN_F_NESTED_IN_O = 'function o() { var x; function f() { x++; return x; } return f(); } console.log(o());'
 
 _X_READ_AFTER_A_STORE_THROUGH_THE_GLOBAL_OBJECT_IN_F_NESTED_IN_O = (
-    "var x = 1; function o() { function f(k) { var y = x; globalThis[k] = 2; return x; } return f('z'); } console.log(o());"
+    'var x = 1; function o() { function f(k) { var y = x; globalThis[k] = 2; return x; } return f("z"); } console.log(o());'
 )
 
 _X_READ_BESIDE_A_STORE_THROUGH_THE_GLOBAL_OBJECT_IN_F_NESTED_IN_O = (
-    "var x = 1; function o() { function f(k) { var y = x; return (globalThis[k] = 2) && x; } return f('z'); } console.log(o());"
+    'var x = 1; function o() { function f(k) { var y = x; return (globalThis[k] = 2) && x; } return f("z"); } console.log(o());'
 )
 
 
@@ -1151,6 +1152,31 @@ class _AskingOverTheWholeProgramWhetherTheBuiltInsAreIntactWhereFReturns(Transfo
         f = next(item for item in node.body if isinstance(item, JsFunctionDeclaration) and _is_named(item, 'f'))
         _models(self, node).builtins_intact_at(_returned(f))
         return None
+
+
+class _HoldingTheModelsThenAskingWhetherTheBuiltInsAreIntactWhereFReturns(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            models = _models(self, node)
+            models.hold('_tampering')
+            models.builtins_intact_at(_returned(node))
+        return self.generic_visit(node)
+
+
+_A_STATIC_BLOCK_IN_A_FUNCTION_CALLED_WHERE_IT_IS_WRITTEN = (
+    '(function f() { var a = 1; class C { static { var b = 2; } } return a; })();'
+)
+
+
+class _AskingWhetherTheStaticBlockRunsAtMostOnce(UnitTransformer):
+    asks = True
+    reach = Reach.AROUND
+
+    def visit_JsStaticBlock(self, node: JsStaticBlock):
+        _models(self, node).tampering.at_most_once(node.body[0])
+        return self.generic_visit(node)
 
 
 class TestALookAsksTheFlowModelsUnderTheNotesOfWhatTheirAnswersRead(TestBase):
@@ -1234,6 +1260,17 @@ class TestALookAsksTheFlowModelsUnderTheNotesOfWhatTheirAnswersRead(TestBase):
                 _X_READ_IN_F_WHICH_G_CALLS,
                 _AskingOverTheWholeProgramWhetherTheBuiltInsAreIntactWhereFReturns,
                 _AskingWhetherTheBuiltInsAreIntactWhereFReturns,
+            )
+
+    def test_a_look_asking_whether_the_built_ins_are_intact_at_a_point_after_holding_the_models_is_refused(self):
+        with self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(_X_READ_IN_F_WHICH_G_CALLS, _HoldingTheModelsThenAskingWhetherTheBuiltInsAreIntactWhereFReturns)
+
+    def test_a_look_asking_whether_its_code_runs_at_most_once_which_is_kept_without_notes_is_refused(self):
+        with self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(
+                _A_STATIC_BLOCK_IN_A_FUNCTION_CALLED_WHERE_IT_IS_WRITTEN,
+                _AskingWhetherTheStaticBlockRunsAtMostOnce,
             )
 
 

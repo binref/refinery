@@ -151,8 +151,8 @@ class DefiniteAssignmentModel:
         """
         Whether a write to *binding* has certainly completed before *reference* is evaluated. Facts
         hold at statement entry, so a write in *reference*'s own statement never vouches for it.
-        Whether the model tracks the binding at all is read off the binding where it is no name
-        the program never declares, is never written, is carried by an object handed to a call or
+        Whether the model tracks the binding at all is read off the binding where it is no name the
+        program never declares, is never written, is carried by an object handed to a call or
         reflection can reach it; otherwise the answer reads the whole program (`_tracks`). Whether
         the model tracks a name is the one answer it keeps for many questions, with the notes of
         what that read.

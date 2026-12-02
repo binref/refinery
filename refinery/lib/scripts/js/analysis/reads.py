@@ -831,7 +831,7 @@ class NotedAnswers(Generic[_Key, _Answer]):
         """
         The answer kept for *key* with the notes of what computing it read, handed to no
         computation, or `None` where none is kept: for a computation that takes the notes into its
-        own, such as one search that answers for many keys (`keep`).
+        own, such as one search that answers for many keys (`NotedAnswers.keep`).
         """
         return self._held.get(key)
 
