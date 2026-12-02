@@ -506,6 +506,7 @@ class Binding:
         return any(_is_global_alias_access(ref) for ref in (*self.reads, *self.writes))
 
     @property
+    @read_path(ReadKind.VALUES, subject='self')
     def store_sites(self) -> list[ReferenceNode]:
         """
         Every node whose execution stores into the binding, whatever it stores: each recorded write,
@@ -4698,11 +4699,19 @@ class SemanticModel:
             return False
         if (
             (init is not None or each_iteration)
-            and not binding.is_lexical
-            and not self._stores_into_without_throwing(binding, declarator)
+            and not self._declarator_stores_without_throwing(binding, declarator)
         ):
             return False
         return init is None or self.evaluation_cannot_throw(init, store_cannot_throw)
+
+    @read_path(ReadKind.RESOLUTION, subject='binding')
+    def _declarator_stores_without_throwing(self, binding: Binding, declarator: JsVariableDeclarator) -> bool:
+        """
+        Whether the store *declarator* makes into *binding* throws on no run: that of a lexical
+        binding is what creates it, and any other is a store into a declared name
+        (`_stores_into_without_throwing`).
+        """
+        return binding.is_lexical or self._stores_into_without_throwing(binding, declarator)
 
     def evaluation_cannot_throw(
         self,
@@ -4761,7 +4770,13 @@ class SemanticModel:
             return self.evaluation_cannot_throw(node.right, store_cannot_throw)
         return False
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def _stores_into_without_throwing(self, binding: Binding, store: Node) -> bool:
+        """
+        Whether the store into *binding* at *store* throws on no run: a store into a binding of a
+        kind that takes any value is refused only where the binding may be absent, or is a name of
+        the top of the script stored into by strict code.
+        """
         if binding.kind not in _BINDINGS_A_STORE_CANNOT_REFUSE or binding.may_be_absent:
             return False
         return binding.scope is not self.root_scope or not strict_at(store)

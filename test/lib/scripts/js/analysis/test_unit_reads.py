@@ -42,6 +42,7 @@ from refinery.lib.scripts.js.model import (
     JsFunctionDeclaration,
     JsFunctionExpression,
     JsIdentifier,
+    JsLogicalExpression,
     JsNumericLiteral,
     JsReturnStatement,
     JsScript,
@@ -1012,6 +1013,112 @@ _F_NAMED_BY_A_COMPUTED_READ_OF_THE_GLOBAL_OBJECT_IN_K = (
     "var x = 1; function f() { return x; } function k(s) { return globalThis[s]; } console.log(f(), k('f'));"
 )
 
+_A_LET_READ_IN_F_WHICH_G_CALLS = 'let x = 1; function f() { return x; } function g() { return f(); } console.log(g());'
+
+
+class _AskingWhetherFReadsXPastItsDeadZone(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            models = _models(self, node)
+            models.dominance.past_dead_zone(_named_at_the_top(self, node, 'x'), _returned(node))
+            read = _returned(node)
+            assert isinstance(read, JsIdentifier)
+            models.read_established(read)
+        return self.generic_visit(node)
+
+
+class _AskingWhetherTheValueOfXReachesTheReturnOfFUnchanged(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            models = _models(self, node)
+            x = _named_at_the_top(self, node, 'x')
+            declaration = _first_statement(node)
+            assert isinstance(declaration, JsVariableDeclaration)
+            definition = declaration.declarations[0].init
+            assert definition is not None
+            models.reaching.value_preserved(x, definition, _returned(node))
+            models.reaching.foreign_kills(x, node)
+            models.reaching.reaching_store(x, _returned(node))
+        return self.generic_visit(node)
+
+
+_X_DECLARED_WITHOUT_A_VALUE_AND_STORED_IN_F = (
+    'var x; function h() { x = 2; } function f() { x = 1; h(); return x; } console.log(f());'
+)
+
+
+class _AskingWhereOtherCodeMayChangeXInF(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            _models(self, node).reaching.foreign_kills(_named_at_the_top(self, node, 'x'), node)
+        return self.generic_visit(node)
+
+
+_A_NAME_NO_DECLARATION_BINDS = 'function f() { return v; } v = 1; console.log(f());'
+
+
+class _AskingWhetherTheReadOfVInFIsEstablished(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            read = _returned(node)
+            assert isinstance(read, JsIdentifier)
+            _models(self, node).read_established(read)
+        return self.generic_visit(node)
+
+
+_X_READ_IN_F_AROUND_A_CALL_OF_H_WRITING_IT_THROUGH_THE_GLOBAL_OBJECT = (
+    'var x = 1; function h() { globalThis.x = 2; } function f() { var y = x; h(); return x; } console.log(f());'
+)
+
+_X_READ_IN_F_WHICH_CALLS_NOTHING = 'var x = 1; function f() { var y = x; return x; } console.log(f());'
+
+_X_OF_O_INCREMENTED_IN_F_NESTED_IN_O = 'function o() { var x; function f() { x++; return x; } return f(); } console.log(o());'
+
+_X_READ_AFTER_A_STORE_THROUGH_THE_GLOBAL_OBJECT_IN_F_NESTED_IN_O = (
+    "var x = 1; function o() { function f(k) { var y = x; globalThis[k] = 2; return x; } return f('z'); } console.log(o());"
+)
+
+_X_READ_BESIDE_A_STORE_THROUGH_THE_GLOBAL_OBJECT_IN_F_NESTED_IN_O = (
+    "var x = 1; function o() { function f(k) { var y = x; return (globalThis[k] = 2) && x; } return f('z'); } console.log(o());"
+)
+
+
+class _AskingWhetherTheValueOfXAfterItsIncrementReachesTheReturnOfF(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            models = _models(self, node)
+            statement = _first_statement(node)
+            read = _returned(node)
+            assert isinstance(read, JsIdentifier)
+            x = models.model.resolve(read)
+            assert isinstance(statement, JsExpressionStatement) and statement.expression is not None and x is not None
+            models.reaching.value_preserved(x, statement.expression, read)
+        return self.generic_visit(node)
+
+
+class _AskingWhetherTheValueOfXReachesItsReadBesideTheStoreOfF(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            declaration = _first_statement(node)
+            assert isinstance(declaration, JsVariableDeclaration)
+            definition = declaration.declarations[0].init
+            returned = _returned(node)
+            assert definition is not None and isinstance(returned, JsLogicalExpression) and returned.right is not None
+            _models(self, node).reaching.value_preserved(_named_at_the_top(self, node, 'x'), definition, returned.right)
+        return self.generic_visit(node)
+
 
 class TestALookAsksTheFlowModelsUnderTheNotesOfWhatTheirAnswersRead(TestBase):
 
@@ -1041,6 +1148,42 @@ class TestALookAsksTheFlowModelsUnderTheNotesOfWhatTheirAnswersRead(TestBase):
 
     def test_a_look_asking_whether_a_store_precedes_a_function_a_computed_read_of_globalThis_may_name_is_not_refused(self):
         _looked_at_under_every_check(_F_NAMED_BY_A_COMPUTED_READ_OF_THE_GLOBAL_OBJECT_IN_K, _AskingWhetherTheValueOfXIsStoredBeforeFReadsIt)
+
+    def test_a_look_asking_whether_its_function_reads_a_name_past_its_dead_zone_is_not_refused(self):
+        _looked_at_under_every_check(_A_LET_READ_IN_F_WHICH_G_CALLS, _AskingWhetherFReadsXPastItsDeadZone)
+
+    def test_a_look_asking_whether_a_value_reaches_a_read_unchanged_what_may_change_it_and_which_store_it_reads_is_not_refused(self):
+        _looked_at_under_every_check(_X_READ_IN_F_AROUND_A_CALL_OF_H, _AskingWhetherTheValueOfXReachesTheReturnOfFUnchanged)
+
+    def test_a_look_asking_where_other_code_may_change_a_name_declared_without_a_value_is_not_refused(self):
+        _looked_at_under_every_check(_X_DECLARED_WITHOUT_A_VALUE_AND_STORED_IN_F, _AskingWhereOtherCodeMayChangeXInF)
+
+    def test_a_look_asking_whether_a_read_of_a_name_no_declaration_binds_is_established_is_not_refused(self):
+        _looked_at_under_every_check(_A_NAME_NO_DECLARATION_BINDS, _AskingWhetherTheReadOfVInFIsEstablished)
+
+    def test_a_look_asking_whether_a_value_reaches_a_read_unchanged_where_a_callee_writes_it_through_globalThis_is_not_refused(self):
+        _looked_at_under_every_check(
+            _X_READ_IN_F_AROUND_A_CALL_OF_H_WRITING_IT_THROUGH_THE_GLOBAL_OBJECT,
+            _AskingWhetherTheValueOfXReachesTheReturnOfFUnchanged,
+        )
+
+    def test_a_look_asking_whether_a_value_reaches_a_read_unchanged_in_a_function_calling_nothing_is_not_refused(self):
+        _looked_at_under_every_check(_X_READ_IN_F_WHICH_CALLS_NOTHING, _AskingWhetherTheValueOfXReachesTheReturnOfFUnchanged)
+
+    def test_a_look_asking_whether_a_value_reaches_a_read_from_an_increment_of_a_name_of_the_enclosing_function_is_not_refused(self):
+        _looked_at_under_every_check(_X_OF_O_INCREMENTED_IN_F_NESTED_IN_O, _AskingWhetherTheValueOfXAfterItsIncrementReachesTheReturnOfF)
+
+    def test_a_look_asking_whether_a_value_reaches_a_read_after_a_store_through_the_global_object_in_a_nested_function_is_not_refused(self):
+        _looked_at_under_every_check(
+            _X_READ_AFTER_A_STORE_THROUGH_THE_GLOBAL_OBJECT_IN_F_NESTED_IN_O,
+            _AskingWhetherTheValueOfXReachesTheReturnOfFUnchanged,
+        )
+
+    def test_a_look_asking_whether_a_value_reaches_a_read_beside_a_store_through_globalThis_in_a_nested_function_is_not_refused(self):
+        _looked_at_under_every_check(
+            _X_READ_BESIDE_A_STORE_THROUGH_THE_GLOBAL_OBJECT_IN_F_NESTED_IN_O,
+            _AskingWhetherTheValueOfXReachesItsReadBesideTheStoreOfF,
+        )
 
 
 class TestALookReadsAGraphOnlyUnderTheNoteOfItsOwner(TestBase):

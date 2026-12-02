@@ -57,6 +57,7 @@ from refinery.lib.scripts.js.analysis.model import (
     enclosing_operator,
     is_invocation_target,
 )
+from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, ReadNotes, read_path
 from refinery.lib.scripts.js.keys import key_text
 from refinery.lib.scripts.js.model import (
     LOGICAL_ASSIGNMENT_OPERATORS,
@@ -131,16 +132,11 @@ class DefiniteAssignmentModel:
         self._tracked: dict[int, Binding] = {}
         self._by_name: dict[str, Binding] = {}
         for binding in model.root_scope.bindings.values():
-            if binding.kind is not BindingKind.IMPLICIT_GLOBAL:
-                continue
-            if not binding.writes:
-                continue
-            if binding.reachable_through_a_handed_object:
-                continue
-            if model.reflection_can_reach(binding):
+            if self._untracked_for_the_name_alone(binding):
                 continue
             self._tracked[id(binding)] = binding
             self._by_name[binding.name] = binding
+        self._answers: NotedAnswers[Binding, bool] = NotedAnswers()
         self._in_facts: dict[int, frozenset[Binding]] = {}
         self._parts: dict[int, list[Node]] = {}
         self._effects: dict[int, tuple[frozenset[Binding], bool]] = {}
@@ -150,12 +146,18 @@ class DefiniteAssignmentModel:
         if self._tracked:
             self._solve()
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def definitely_assigned_at(self, binding: Binding | None, reference: Node) -> bool:
         """
         Whether a write to *binding* has certainly completed before *reference* is evaluated. Facts
         hold at statement entry, so a write in *reference*'s own statement never vouches for it.
+        Whether the model tracks the binding at all is read off the binding where it is no name
+        the program never declares, is never written, is carried by an object handed to a call or
+        reflection can reach it; otherwise the answer reads the whole program (`_tracks`). Whether
+        the model tracks a name is the one answer it keeps for many questions, with the notes of
+        what that read.
         """
-        if binding is None or id(binding) not in self._tracked:
+        if binding is None or not self._answers.answer(binding, lambda notes: self._tracks(binding, notes)):
             return False
         located = self._flow.locate(reference)
         if located is None:
@@ -174,6 +176,34 @@ class DefiniteAssignmentModel:
         this one has never seen, and every answer would silently be `False`.
         """
         return self.definitely_assigned_at(self.model.resolve(node), node)
+
+    def _tracks(self, binding: Binding, notes: ReadNotes) -> bool:
+        """
+        Whether the model tracks *binding*, with the notes of what that reads: what the binding is,
+        holds and where it is written, and whether reflection can reach it, for a binding these
+        alone leave untracked; the whole program for any other, as a `delete` anywhere may untrack
+        it, and the facts of a tracked one are those of the whole program.
+        """
+        for kind in (ReadKind.RESOLUTION, ReadKind.VALUES):
+            notes.read(binding, kind)
+        if self._untracked_for_the_name_alone(binding):
+            return False
+        notes.whole = True
+        return id(binding) in self._tracked
+
+    def _untracked_for_the_name_alone(self, binding: Binding) -> bool:
+        """
+        Whether the model leaves *binding* untracked for a reason that reading the name alone
+        settles: it is no name of the script the program never declares, it is never written, it is
+        carried by an object handed to a call, or reflection can reach it.
+        """
+        return (
+            binding.kind is not BindingKind.IMPLICIT_GLOBAL
+            or binding.scope is not self.model.root_scope
+            or not binding.writes
+            or binding.reachable_through_a_handed_object
+            or self.model.reflection_can_reach(binding)
+        )
 
     def _untrack_deleted(self):
         """

@@ -168,8 +168,6 @@ _KEPT_FOR_A_QUESTION: dict[type, tuple[str, dict[str, ReadKind]]] = {
 }
 
 _UNNOTED_FLOW_MODELS: tuple[type, ...] = (
-    ReachingModel,
-    DefiniteAssignmentModel,
     TamperingModel,
 )
 """
@@ -180,6 +178,8 @@ none of them.
 
 _FLOW_MODELS: tuple[type, ...] = (
     DominanceModel,
+    ReachingModel,
+    DefiniteAssignmentModel,
 )
 """
 The flow models whose answers to the questions asked of them are kept for a version, each in one

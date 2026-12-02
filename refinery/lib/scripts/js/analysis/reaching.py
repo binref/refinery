@@ -37,6 +37,7 @@ any of them.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from refinery.lib.scripts import Node
@@ -47,6 +48,7 @@ from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import EffectModel
 from refinery.lib.scripts.js.analysis.evaluation import walk_run
 from refinery.lib.scripts.js.analysis.model import Binding
+from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, ReadNotes, read_path
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
     JsAssignmentExpression,
@@ -127,6 +129,23 @@ class _Changes(NamedTuple):
     opaque: tuple[tuple[JsMemberExpression, CfgNode], ...]
 
 
+@dataclass(eq=False)
+class _ReachingAnswers:
+    """
+    The answers a reaching model gave to the questions asked of it: for each binding and graph, its
+    *kills*, the sites that may change it (*changes*) and the order of its stores (*orders*); for
+    each graph, the calls and suspensions of its body (*events*) and the callee of each call
+    (*writers*), each with the notes of what working it out read; and whether each node of a graph
+    stands on a cycle (*cycles*), which is worked out from that graph alone.
+    """
+    kills: NotedAnswers[tuple[Binding, ControlFlowGraph], _Kills | None] = field(default_factory=NotedAnswers)
+    changes: NotedAnswers[tuple[Binding, ControlFlowGraph], _Changes | None] = field(default_factory=NotedAnswers)
+    events: NotedAnswers[ControlFlowGraph, _BodyEvents] = field(default_factory=NotedAnswers)
+    writers: NotedAnswers[ControlFlowGraph, _CallWriters] = field(default_factory=NotedAnswers)
+    cycles: dict[int, bool] = field(default_factory=dict)
+    orders: NotedAnswers[tuple[Binding, ControlFlowGraph], DefinitionOrder[Node] | None] = field(default_factory=NotedAnswers)
+
+
 class ReachingModel:
     """
     Reaching-value verdicts for one script, built over a
@@ -135,20 +154,24 @@ class ReachingModel:
     a definition is the value observed at a use with `ReachingModel.value_preserved`, and where code
     other than a body's own statements may change a binding with `ReachingModel.foreign_kills`.
     Build through `build_reaching`.
+
+    Every answer kept for many questions is kept, in one place (`_ReachingAnswers`), with the notes
+    of what working it out read (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`): what the
+    binding is, holds and where it is read and written, the graphs of the runs where its stores and
+    its hazards stand and of those around its writes through the global object, the summaries of
+    the functions a body calls and the functions that may write the binding. What is worked out
+    from one graph alone, whether a node stands on a cycle and what reaches what, is kept with no
+    notes: a question reaches that graph through a finder, which notes it.
     """
 
     def __init__(self, dominance: DominanceModel, effects: EffectModel):
         self.dominance = dominance
         self.effects = effects
         self.model = effects.model
-        self._kill_cache: dict[tuple[int, int], _Kills | None] = {}
-        self._change_cache: dict[tuple[int, int], _Changes | None] = {}
-        self._event_cache: dict[int, _BodyEvents] = {}
-        self._writer_cache: dict[int, _CallWriters] = {}
-        self._cycle_cache: dict[int, bool] = {}
-        self._order_cache: dict[tuple[int, int], DefinitionOrder[Node] | None] = {}
+        self._answers = _ReachingAnswers()
         self._between = ReachabilityQuery(dominance, Projection.MAY)
 
+    @read_path(ReadKind.VALUES, subject='binding')
     def value_preserved(self, binding: Binding, definition: Node, use: Node) -> bool:
         """
         Whether the value *binding* holds where *definition* is evaluated is the value observed at *use*:
@@ -183,10 +206,11 @@ class ReachingModel:
         opaque = {
             id(node)
             for site, node in kills.opaque
-            if self._store_kills_the_use(site, node, use)
+            if self._store_kills_the_use(site, node, use, node_u)
         }
         return not opaque or not self._between.any_between(graph_d, node_d, node_u, opaque)
 
+    @read_path(ReadKind.VALUES, subject='binding')
     def reaching_store(self, binding: Binding, use: Node) -> Node | None:
         """
         The one site that stores into *binding*
@@ -212,18 +236,17 @@ class ReachingModel:
         """
         The store sites of *binding* in *graph* ordered for `reaching_store`, or `None` where its
         kills cannot be listed (`_changes`) or a store lies in another graph, which no order here
-        places. Memoized per binding and graph.
+        places. Kept per binding and graph.
         """
-        key = (id(binding), id(graph))
-        if key in self._order_cache:
-            return self._order_cache[key]
-        changes = self._changes(binding, graph)
-        order = None
-        if changes is not None and len(changes.stores) == len(binding.store_sites):
-            order = self._between.order(graph, list(changes.stores))
-        self._order_cache[key] = order
-        return order
+        return self._answers.orders.answer((binding, graph), lambda _: self._compute_store_order(binding, graph))
 
+    def _compute_store_order(self, binding: Binding, graph: ControlFlowGraph) -> DefinitionOrder[Node] | None:
+        changes = self._changes(binding, graph)
+        if changes is None or len(changes.stores) != len(binding.store_sites):
+            return None
+        return self._between.order(graph, list(changes.stores))
+
+    @read_path(ReadKind.VALUES, subject='binding')
     def foreign_kills(self, binding: Binding, owner: Node) -> list[Node] | None:
         """
         The sites in the body of *owner*, a function or the script, at which *binding* may change
@@ -249,13 +272,10 @@ class ReachingModel:
         a function that escapes, through a global-object alias, or through a name a dynamic scope
         resolves at runtime, so its value must be treated as volatile everywhere. The answer is
         fixed for the model's lifetime and holds for every definition and use alike, so it is
-        memoized per binding and graph, and both the definition's own store and the per-use
-        exemption an opaque write can earn are applied by the caller.
+        kept per binding and graph, and both the definition's own store and the per-use exemption
+        an opaque write can earn are applied by the caller.
         """
-        key = (id(binding), id(graph))
-        if key not in self._kill_cache:
-            self._kill_cache[key] = self._compute_kill_nodes(binding, graph)
-        return self._kill_cache[key]
+        return self._answers.kills.answer((binding, graph), lambda _: self._compute_kill_nodes(binding, graph))
 
     def _compute_kill_nodes(self, binding: Binding, graph: ControlFlowGraph) -> _Kills | None:
         """
@@ -279,14 +299,13 @@ class ReachingModel:
 
     def _changes(self, binding: Binding, graph: ControlFlowGraph) -> _Changes | None:
         """
-        The sites of *graph* at which *binding* may change value, memoized per graph.
+        The sites of *graph* at which *binding* may change value, kept per binding and graph with
+        the notes of what finding them read: what the binding is, holds and where it is read and
+        written, and what each question below reads.
         """
-        key = (id(binding), id(graph))
-        if key not in self._change_cache:
-            self._change_cache[key] = self._compute_changes(binding, graph)
-        return self._change_cache[key]
+        return self._answers.changes.answer((binding, graph), lambda notes: self._compute_changes(binding, graph, notes))
 
-    def _compute_changes(self, binding: Binding, graph: ControlFlowGraph) -> _Changes | None:
+    def _compute_changes(self, binding: Binding, graph: ControlFlowGraph, notes: ReadNotes) -> _Changes | None:
         """
         The sites of *graph* at which *binding* may change value, or `None` where they cannot be
         listed.
@@ -323,9 +342,10 @@ class ReachingModel:
 
         the calls `f(1)` and `f(2)` leave `x` holding `2` when the first one resumes.
         """
+        notes.read_name(binding)
         if (
             binding.has_indefinite_write
-            or binding.has_global_member_write
+            or self._written_through_the_global_object(binding)
             or self.effects.mutators_escape(binding)
         ):
             return None
@@ -367,6 +387,18 @@ class ReachingModel:
                 foreign.append((call, node))
         return _Changes(tuple(stores), tuple(foreign), tuple(opaque))
 
+    def _written_through_the_global_object(self, binding: Binding) -> bool:
+        """
+        Whether *binding* is written through a member access on what may be the global object
+        (`refinery.lib.scripts.js.analysis.model.Binding.has_global_member_write`), which reads the
+        code around each write spelled as a member access, in the run evaluating it
+        (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.read_around`).
+        """
+        for write in binding.writes:
+            if isinstance(write, JsMemberExpression):
+                self.dominance.read_around(write)
+        return binding.has_global_member_write
+
     def _located_hazards(
         self, sites: list[Node], graph: ControlFlowGraph,
     ) -> tuple[list[tuple[Node, CfgNode]], list[tuple[JsMemberExpression, CfgNode]]] | None:
@@ -389,85 +421,90 @@ class ReachingModel:
         return plain, opaque
 
     def _store_kills_the_use(
-        self, site: JsMemberExpression, node: CfgNode, use: Node,
+        self, site: JsMemberExpression, node: CfgNode, use: Node, used: CfgNode,
     ) -> bool:
         """
         Whether the opaque write at *site*, evaluated at *node*, may change the binding's value
-        before *use* runs. It may not when *use* is part of what that store is computed from — the
-        member object, the computed key, or the assigned value, which §13.15.5 evaluates before the
-        store, the last step of every assignment form — and the store's node is not on a cycle, where
-        a later iteration's store precedes the next evaluation of the same operands.
+        before *use*, evaluated at *used*, runs. It may not when *use* is part of what that store
+        is computed from — the member object, the computed key, or the assigned value, which
+        §13.15.5 evaluates before the store, the last step of every assignment form — and the
+        store's node is not on a cycle, where a later iteration's store precedes the next
+        evaluation of the same operands. What the store is computed from is evaluated at its own
+        node, so a use evaluated at another node is no part of it.
         """
-        if not _precedes_the_store(site, use):
+        if used is not node or not _precedes_the_store(site, use, node):
             return True
         return self._on_a_cycle(node)
 
     def _on_a_cycle(self, node: CfgNode) -> bool:
-        cached = self._cycle_cache.get(id(node))
+        cycles = self._answers.cycles
+        cached = cycles.get(id(node))
         if cached is None:
             cached = any(
                 id(node) in self._between.reachable(successor, forward=True)
                 for successor in node.successors
             )
-            self._cycle_cache[id(node)] = cached
+            cycles[id(node)] = cached
         return cached
 
     def _body_events(self, graph: ControlFlowGraph) -> _BodyEvents:
         """
-        The calls and suspensions of *graph*'s body, found in one walk of it and memoized per graph.
+        The calls and suspensions of *graph*'s body, found in one walk of it and kept per graph with
+        the notes of the graphs the walk read.
         """
-        cached = self._event_cache.get(id(graph))
-        if cached is None:
-            cached = _BodyEvents([], [])
-            owner = graph.owner
-            awaits_what_it_returns = (
-                isinstance(owner, FUNCTION_NODES)
-                and is_async_function(owner)
-                and is_generator_function(owner)
-            )
-            for node in walk_run(owner):
-                if isinstance(node, JsCallExpression):
-                    located = self.dominance.locate(node)
-                    if located is None:
-                        cached.calls.append((node, None))
-                    elif located[0] is graph:
-                        cached.calls.append((node, located[1]))
-                elif (
-                    isinstance(node, (JsAwaitExpression, JsYieldExpression))
-                    or (isinstance(node, JsForOfStatement) and node.is_await)
-                    or (
-                        awaits_what_it_returns
-                        and isinstance(node, JsReturnStatement)
-                        and node.argument is not None
-                    )
-                ):
-                    located = self.dominance.locate(node)
-                    if located is None:
-                        cached.suspensions.append((node, None))
-                    elif located[0] is graph:
-                        cached.suspensions.append((node, located[1]))
-                        if isinstance(node, JsForOfStatement):
-                            cached.suspensions.extend(_exits_that_close(graph, node))
-            self._event_cache[id(graph)] = cached
-        return cached
+        return self._answers.events.answer(graph, lambda notes: self._compute_body_events(graph, notes))
+
+    def _compute_body_events(self, graph: ControlFlowGraph, notes: ReadNotes) -> _BodyEvents:
+        events = _BodyEvents([], [])
+        owner = graph.owner
+        notes.read(owner, ReadKind.GRAPH)
+        awaits_what_it_returns = (
+            isinstance(owner, FUNCTION_NODES)
+            and is_async_function(owner)
+            and is_generator_function(owner)
+        )
+        for node in walk_run(owner):
+            if isinstance(node, JsCallExpression):
+                located = self.dominance.locate(node)
+                if located is None:
+                    events.calls.append((node, None))
+                elif located[0] is graph:
+                    events.calls.append((node, located[1]))
+            elif (
+                isinstance(node, (JsAwaitExpression, JsYieldExpression))
+                or (isinstance(node, JsForOfStatement) and node.is_await)
+                or (
+                    awaits_what_it_returns
+                    and isinstance(node, JsReturnStatement)
+                    and node.argument is not None
+                )
+            ):
+                located = self.dominance.locate(node)
+                if located is None:
+                    events.suspensions.append((node, None))
+                elif located[0] is graph:
+                    events.suspensions.append((node, located[1]))
+                    if isinstance(node, JsForOfStatement):
+                        events.suspensions.extend(_exits_that_close(graph, node))
+        return events
 
     def _call_writers(self, graph: ControlFlowGraph) -> _CallWriters:
         """
-        The calls of *graph*'s body grouped by the function they run, memoized per graph: each
-        callee is resolved once, so a binding is asked about once per function the body calls and
-        not once per call.
+        The calls of *graph*'s body grouped by the function they run, kept per graph with the notes
+        of what resolving them read: each callee is resolved once, so a binding is asked about once
+        per function the body calls and not once per call.
         """
-        cached = self._writer_cache.get(id(graph))
-        if cached is None:
-            cached = _CallWriters({}, [])
-            for call, node in self._body_events(graph).calls:
-                target = self.effects.static_callee(call)
-                if target is not None:
-                    cached.stated.setdefault(target, []).append((call, node))
-                elif self.effects.a_name_this_file_binds_holds_the_callee(call):
-                    cached.unstated.append((call, node))
-            self._writer_cache[id(graph)] = cached
-        return cached
+        return self._answers.writers.answer(graph, lambda _: self._compute_call_writers(graph))
+
+    def _compute_call_writers(self, graph: ControlFlowGraph) -> _CallWriters:
+        writers = _CallWriters({}, [])
+        for call, node in self._body_events(graph).calls:
+            target = self.effects.static_callee(call)
+            if target is not None:
+                writers.stated.setdefault(target, []).append((call, node))
+            elif self.effects.a_name_this_file_binds_holds_the_callee(call):
+                writers.unstated.append((call, node))
+        return writers
 
     def _shared_by_every_run(self, binding: Binding, graph: ControlFlowGraph) -> bool:
         """
@@ -540,44 +577,39 @@ def _exits_that_close(
     return exits
 
 
-def _precedes_the_store(site: JsMemberExpression, use: Node) -> bool:
+def _precedes_the_store(site: JsMemberExpression, use: Node, node: CfgNode) -> bool:
     """
-    Whether *use* is evaluated as part of computing the store *site* spells — it lies inside the
-    member object, the computed key, or the assigned value of the assignment holding it.
+    Whether *use* is evaluated as part of computing the store *site* spells, both evaluated at
+    *node* — it lies inside the member object, the computed key, or the assigned value of the
+    assignment holding it.
     """
     regions: list[Node] = [site.object, site.property]
-    assigned = _assigned_value(site)
+    assigned = _assigned_value(site, node)
     if assigned is not None:
         regions.append(assigned)
     cursor: Node | None = use
     while cursor is not None:
         if any(cursor is region for region in regions):
             return True
+        if cursor is node.element:
+            return False
         cursor = cursor.parent
     return False
 
 
-def _assigned_value(site: JsMemberExpression) -> Node | None:
+def _assigned_value(site: JsMemberExpression, node: CfgNode) -> Node | None:
     """
-    The value expression of the assignment storing through *site*, or `None` when the store is
-    spelled by no assignment — a `delete`, an update, or a loop head — whose operands are the member
-    alone. The innermost assignment whose target holds the site is the one; a store written as the
-    value of another assignment (`x = g[k] = v`) is its own.
+    The value expression of the assignment storing through *site*, evaluated at *node*, or `None`
+    when the store is spelled by no assignment — a `delete`, an update, or a loop head — whose
+    operands are the member alone. The innermost assignment whose target holds the site is the one;
+    a store written as the value of another assignment (`x = g[k] = v`) is its own.
     """
     cursor: Node = site
-    while True:
+    while cursor is not node.element:
         parent = cursor.parent
         if parent is None:
             return None
         if isinstance(parent, JsAssignmentExpression):
-            return None if _is_within(parent.right, cursor) else parent.right
+            return None if cursor is parent.right else parent.right
         cursor = parent
-
-
-def _is_within(ancestor: Node, node: Node) -> bool:
-    cursor: Node | None = node
-    while cursor is not None:
-        if cursor is ancestor:
-            return True
-        cursor = cursor.parent
-    return False
+    return None
