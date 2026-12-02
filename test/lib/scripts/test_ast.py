@@ -28,6 +28,7 @@ from refinery.lib.scripts import (
     _clone_node,
     _remove_from_parent,
     _replace_in_parent,
+    attached_since,
     canonical,
     edited_since,
     mutation_epoch,
@@ -99,6 +100,43 @@ class _MarkedTree:
         self.inner = _Holder(child=self.leaf, items=[self.listed])
         self.sibling = _Holder(child=_Leaf(name='c'), items=[self.clauses])
         self.root = _Holder(items=[self.inner, self.sibling])
+
+
+class TestAttachedSinceAnEpoch(TestBase):
+
+    def test_a_node_whose_holder_let_go_of_it_after_the_epoch_is_no_longer_attached(self):
+        leaf = _Leaf(name='a')
+        holder = _Holder(child=leaf)
+        root = _Holder(items=[holder])
+        epoch = tree_version(root)
+        set_child(holder, 'child', None)
+        self.assertFalse(attached_since(leaf, epoch))
+        self.assertTrue(attached_since(holder, epoch))
+
+    def test_placing_the_nodes_of_a_tree_in_one_search_answers_as_placing_each_alone(self):
+        tree = _MarkedTree()
+        nodes = list(tree.root.walk())
+        epoch = tree_version(tree.root)
+        set_child(tree.inner, 'child', None)
+        set_child_list(tree.sibling, 'items', [])
+        placed: dict[int, bool] = {}
+        self.assertEqual(
+            [attached_since(node, epoch, placed) for node in nodes],
+            [attached_since(node, epoch) for node in nodes],
+        )
+
+    def test_placing_every_node_of_a_chain_in_one_search_costs_work_linear_in_its_length(self):
+        def work(count: int) -> int:
+            node: Node = _Leaf(name='a')
+            nodes: list[Node] = [node]
+            for _ in range(count):
+                node = _Holder(child=node)
+                nodes.append(node)
+            epoch = tree_version(node)
+            placed: dict[int, bool] = {}
+            return lines_executed(lambda: [attached_since(item, epoch, placed) for item in nodes])
+
+        self.assertWorkGrowsLinearly(work, 100)
 
 
 class TestTreeVersionContract(unittest.TestCase):

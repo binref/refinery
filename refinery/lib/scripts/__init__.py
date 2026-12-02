@@ -1054,18 +1054,31 @@ def is_attached(node: Node) -> bool:
     return True
 
 
-def attached_since(node: Node, epoch: int) -> bool:
+def attached_since(node: Node, epoch: int, placed: dict[int, bool] | None = None) -> bool:
     """
     Whether *node*, which its tree held at *epoch*, is held by it still, as `is_attached` tells.
     Only a node an edit wrote after *epoch* (`written_since`) can have let go of a child, so only
     those along the climb are asked whether they still hold it: where no edit since then wrote a
-    node above *node*, the climb costs its depth and no more.
+    node above *node*, the climb costs its depth and no more. Where *placed* is given, it holds the
+    answer for every node the climbs before it passed over the tree as it still stands, and keeps
+    the answer for the nodes this climb passes: a climb ends where it reaches one of them, so the
+    climbs of one search cost the nodes they pass once.
     """
+    passed: list[Node] = []
+    attached = True
     while (parent := node.parent) is not None:
+        if placed is not None and (known := placed.get(id(node))) is not None:
+            attached = known
+            break
+        passed.append(node)
         if written_since(parent, epoch) and node not in parent.children():
-            return False
+            attached = False
+            break
         node = parent
-    return True
+    if placed is not None:
+        for item in passed:
+            placed[id(item)] = attached
+    return attached
 
 
 def owning_list(node: Node) -> tuple[Node, str] | None:

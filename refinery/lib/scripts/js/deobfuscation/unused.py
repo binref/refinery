@@ -40,9 +40,17 @@ This transformer performs seven phases:
 """
 from __future__ import annotations
 
-from typing import Callable, Iterable, Iterator, NamedTuple
+from typing import AbstractSet, Callable, Iterable, Iterator, NamedTuple
 
-from refinery.lib.scripts import ListRemoval, Node, _replace_in_parent, set_child, tree_root
+from refinery.lib.scripts import (
+    ListRemoval,
+    Node,
+    _replace_in_parent,
+    attached_since,
+    set_child,
+    tree_root,
+    tree_version,
+)
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.completion import (
     definitely_answers_the_completion,
@@ -68,6 +76,8 @@ from refinery.lib.scripts.js.analysis.model import (
     may_be_global_object_base,
     names_read_in,
     object_leaves,
+    outside_every_function,
+    strict_at,
 )
 from refinery.lib.scripts.js.analysis.reaching import ReachingModel
 from refinery.lib.scripts.js.builtins import PROTOTYPE_METHODS
@@ -126,7 +136,6 @@ from refinery.lib.scripts.js.options import preserves_script_return
 from refinery.lib.scripts.js.strict import (
     is_bare_string_statement,
     is_use_strict_directive,
-    strict_mode_at,
 )
 from refinery.lib.scripts.js.values import OBJECT_VALUE_TYPES
 
@@ -407,6 +416,36 @@ def _stores_the_same_value(first: Node, second: Node) -> bool:
     return left is not None and left == second.value
 
 
+def _right_sides_around(
+    reads: AbstractSet[int],
+    rhs_owner: dict[int, Binding],
+    right_sides: list[Node],
+) -> dict[int, tuple[Node, ...]]:
+    """
+    For each node whose identity is in *reads* and that stands in one of the right-hand sides
+    *right_sides* of the candidate stores *rhs_owner* maps to their bindings, every such right-hand
+    side holding it, the outermost first. The right-hand sides are walked from the top down, so that
+    nothing outside them is read: a read standing elsewhere is held by none.
+    """
+    nested: set[int] = set()
+    for right in right_sides:
+        for node in right.walk():
+            if node is not right and id(node) in rhs_owner:
+                nested.add(id(node))
+    around: dict[int, tuple[Node, ...]] = {}
+    for right in right_sides:
+        if id(right) in nested:
+            continue
+        pending: list[tuple[Node, tuple[Node, ...]]] = [(right, (right,))]
+        while pending:
+            node, holding = pending.pop()
+            if id(node) in reads:
+                around[id(node)] = holding
+            for child in node.children():
+                pending.append((child, (*holding, child) if id(child) in rhs_owner else holding))
+    return around
+
+
 class _GlobalMemberStore(NamedTuple):
     """
     A store-class statement `base.key = value`: the global property it stores, the value it stores
@@ -428,6 +467,7 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
     def __init__(self):
         super().__init__()
         self._cache: ModelCache | None = None
+        self._epoch = 0
 
     def visit_JsScript(self, node: JsScript):
         """
@@ -455,6 +495,7 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         while True:
             previously_changed = self.changed
             self.changed = False
+            self._epoch = tree_version(node)
             cache = model_cache(self, node)
             with cache.pinned():
                 cache.warm('_liveness')
@@ -533,7 +574,7 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
                 if (
                     binding is None
                     or binding.kind is not BindingKind.VAR
-                    or binding.dynamic_refs
+                    or model.dynamic_references(binding)
                     or model.reflection_can_reach(binding)
                 ):
                     continue
@@ -896,14 +937,13 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
             insert_after_prologue(body, [declaration])
         self.mark_changed()
 
-    @staticmethod
-    def _declarators_of(binding: Binding) -> list[JsVariableDeclarator] | None:
+    def _declarators_of(self, binding: Binding) -> list[JsVariableDeclarator] | None:
         """
         The `var` declarators that introduce *binding* at script scope, or `None` if any declaration
         site is not a plain declarator, so the binding cannot be cleanly relocated.
         """
         declarators: list[JsVariableDeclarator] = []
-        for site in binding.declarations:
+        for site in self.model.declarations_of(binding):
             declarator = site.parent
             if not isinstance(declarator, JsVariableDeclarator):
                 return None
@@ -1046,7 +1086,8 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         if not functions:
             return set()
         roots = self._host_entrypoints(functions)
-        roots |= self._referenced_outside(body, functions)
+        if not isinstance(parent, JsScript):
+            roots |= self._referenced_outside(parent, body, functions)
         roots |= self._seen_without_their_names(functions)
         reachable, write_only_stmts = _reachable_functions(body, functions, roots, self._is_removable)
         unreachable = set(functions.keys()) - reachable
@@ -1069,7 +1110,7 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         return unreachable
 
     def _referenced_outside(
-        self, body: list[Statement], functions: dict[str, JsFunctionDeclaration],
+        self, parent: Node, body: list[Statement], functions: dict[str, JsFunctionDeclaration],
     ) -> frozenset[str]:
         """
         Which of *functions* the model resolves a reference to from outside the statement list
@@ -1077,27 +1118,73 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         reference only when *body* is all of the function's scope. A function declared in a block
         is copied into the enclosing function by Annex B (§B.3.3), and a call after the block
         reaches it from a list that walk never sees, as does a host reading the copy at the top of a
-        script (`refinery.lib.scripts.js.analysis.model.SemanticModel.annex_b_copy_observed`).
+        script (`refinery.lib.scripts.js.analysis.model.SemanticModel.annex_b_copy_observed`). A
+        reference an earlier stage of the sweep took out of the tree references nothing any more,
+        as a model built after that stage would say, and is passed over. A reference the code of a
+        unit outside the one holding *parent* records stands outside; one in that unit or below it
+        is followed up to a statement of *body* or the root of that unit, and one judged as a whole
+        is looked for in the statements of *body*.
         """
+        model = self.model
+        holder = model.unit_of(parent)
         members = {id(stmt) for stmt in body}
+        walked: set[int] | None = None
+        placed: dict[int, bool] = {}
         names: set[str] = set()
         for name, func in functions.items():
             if not isinstance(func.id, JsIdentifier):
                 continue
-            binding = self.model.binding_of(func.id)
+            binding = model.binding_of(func.id)
             if binding is None:
                 continue
-            if self.model.annex_b_copy_observed(func):
+            if model.annex_b_copy_observed(func):
                 names.add(name)
                 continue
-            for reference in self.model.references(binding):
-                cursor: Node | None = reference
-                while cursor is not None and id(cursor) not in members:
-                    cursor = cursor.parent
-                if cursor is None:
+            if not (references := model.references(binding)):
+                continue
+            units = model.units_of_the_references_of(binding)
+            for reference in references:
+                if not attached_since(reference, self._epoch, placed):
+                    continue
+                if (unit := units.get(id(reference))) is not None:
+                    outside = (
+                        not self._at_or_below(unit, holder)
+                        or not self._in_one_of(reference, members, holder)
+                    )
+                else:
+                    if walked is None:
+                        walked = {id(node) for stmt in body for node in stmt.walk()}
+                    outside = id(reference) not in walked
+                if outside:
                     names.add(name)
                     break
         return frozenset(names)
+
+    def _at_or_below(self, unit: Node, holder: Node | None) -> bool:
+        """
+        Whether *unit* is *holder* or a unit nested in it, as the model lists its units.
+        """
+        tree = self.model.units
+        cursor: Node | None = unit
+        while cursor is not None:
+            if cursor is holder:
+                return True
+            cursor = tree.holding(cursor)
+        return False
+
+    @staticmethod
+    def _in_one_of(node: Node, members: set[int], holder: Node | None) -> bool:
+        """
+        Whether *node*, which stands in the code of *holder* or of a unit nested in it, stands in
+        one of the statements whose identities are *members*: the climb from it ends at one of them,
+        or at *holder*.
+        """
+        cursor: Node | None = node
+        while cursor is not None and id(cursor) not in members:
+            if cursor is holder:
+                return False
+            cursor = cursor.parent
+        return cursor is not None
 
     @staticmethod
     def _may_give_the_script_its_value(block: JsBlockStatement) -> bool:
@@ -1110,7 +1197,7 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         function, in the mode of the block; a directive of the declaration's own body does not
         change it.
         """
-        return enclosing_function(block) is None and not strict_mode_at(block)
+        return outside_every_function(block) and not strict_at(block)
 
     def _host_entrypoints(self, functions: dict[str, JsFunctionDeclaration]) -> frozenset[str]:
         """
@@ -1213,7 +1300,7 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
             if fully and self._every_store_goes(binding, removed):
                 eliminated.add(binding)
         names = {binding.name for binding in eliminated}
-        declared = {decl for binding in eliminated for decl in binding.declarations}
+        declared = {decl for binding in eliminated for decl in self.model.declarations_of(binding)}
         if lists.apply():
             self.mark_changed()
         for stmt in preserved:
@@ -1234,9 +1321,9 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         """
         return all(
             id(write) in removed
-            for write in binding.writes
+            for write in self.model.writes_of(binding)
             if isinstance(write, JsIdentifier)
-        ) and not any(self.model.dynamic_reference_may_store(ref) for ref in binding.dynamic_refs)
+        ) and not self.model.a_dynamic_reference_may_store(binding)
 
     def _dead_store_bindings(
         self,
@@ -1254,11 +1341,14 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         nothing observes the value. A read nested arbitrarily deep inside a candidate's right-hand side
         (for instance within an assigned function body) is covered by the outermost candidate, which is
         what distinguishes a read inside a dead store from one inside a live function declaration.
-        A read goes with its store only where *lists* can take that store out of a list.
+        A read goes with its store only where *lists* can take that store out of a list. A read an
+        earlier stage of the sweep took out of the tree reads nothing any more, as a model built
+        after that stage would say, and is passed over.
         """
         candidates = set(stores)
         rhs_owner: dict[int, Binding] = {}
         rhs_names: dict[int, frozenset[str]] = {}
+        right_sides: list[Node] = []
         all_statements: list[JsExpressionStatement] = []
         for binding, statements in stores.items():
             for stmt in statements:
@@ -1266,8 +1356,22 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
                 expr = stmt.expression
                 if isinstance(expr, JsAssignmentExpression) and expr.right is not None:
                     rhs_owner[id(expr.right)] = binding
+                    right_sides.append(expr.right)
                     rhs_names[id(stmt)] = frozenset(collect_identifier_names(expr.right))
         in_a_list = {id(stmt) for stmt in all_statements if lists.owning_list(stmt) is not None}
+        reads = {binding: self.model.reads_of(binding) for binding in candidates}
+        around = _right_sides_around(
+            {id(read) for found in reads.values() for read in found},
+            rhs_owner,
+            right_sides,
+        )
+        placed: dict[int, bool] = {}
+        gone = {
+            id(read)
+            for found in reads.values()
+            for read in found
+            if id(read) not in around and not attached_since(read, self._epoch, placed)
+        }
         live: set[Binding] = set()
         removable: dict[int, bool] = {}
         rhs_verdicts: dict[int, bool] = {}
@@ -1284,12 +1388,17 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
                     rhs_verdicts[id(expr.right)] = verdict and id(stmt) in in_a_list
             grown = set(live)
             for binding in candidates - live:
-                for read in binding.reads:
-                    owner = self._covering_store(read, rhs_owner)
-                    if owner is None or owner is binding:
+                for read in reads[binding]:
+                    if id(read) in gone:
+                        continue
+                    holding = around.get(id(read), ())
+                    if not holding or rhs_owner[id(holding[0])] is binding:
                         grown.add(binding)
                         break
-                    if not self._read_deleted(read, rhs_owner, rhs_verdicts, assumed_dead):
+                    if not any(
+                        rhs_owner[id(right)] in assumed_dead and rhs_verdicts.get(id(right), False)
+                        for right in holding
+                    ):
                         grown.add(binding)
                         break
             newly_live = grown - live
@@ -1302,41 +1411,6 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
                 if rhs_names.get(id(stmt), frozenset()) & newly_names
             ]
         return candidates - live, removable
-
-    @staticmethod
-    def _read_deleted(
-        read: Node,
-        rhs_owner: dict[int, Binding],
-        rhs_verdicts: dict[int, bool],
-        assumed_dead: set[Binding],
-    ) -> bool:
-        cursor: Node | None = read
-        while cursor is not None:
-            owner = rhs_owner.get(id(cursor))
-            if (
-                owner is not None
-                and owner in assumed_dead
-                and rhs_verdicts.get(id(cursor), False)
-            ):
-                return True
-            cursor = cursor.parent
-        return False
-
-    @staticmethod
-    def _covering_store(node: Node, rhs_owner: dict[int, Binding]) -> Binding | None:
-        """
-        The candidate binding whose assignment right-hand side encloses *node*, taken at the outermost
-        such right-hand side, or `None` when *node* lies outside every candidate right-hand side.
-        Removing that binding's assignment would delete *node* along with it.
-        """
-        owner: Binding | None = None
-        cursor: Node | None = node
-        while cursor is not None:
-            found = rhs_owner.get(id(cursor))
-            if found is not None:
-                owner = found
-            cursor = cursor.parent
-        return owner
 
     def _remove_dead_destructuring(
         self, parent: Node, body: list[Statement], defunct: set[str],
@@ -1388,7 +1462,7 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
             if not lists.remove(stmt):
                 continue
             removed.update(targets)
-        declared = [(binding.name, binding.declarations) for binding in removed]
+        declared = [(binding.name, self.model.declarations_of(binding)) for binding in removed]
         if not lists.apply():
             return set()
         removed_names = {name for name, _ in declared}
@@ -1725,7 +1799,11 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
             return False
         if self.model.stores_elsewhere(decl.id):
             return False
-        unreferenced = binding is not None and not binding.reads and not binding.writes
+        unreferenced = (
+            binding is not None
+            and not self.model.reads_of(binding)
+            and not self.model.writes_of(binding)
+        )
         if decl.init is None:
             return decl.id in dead or unreferenced
         return unreferenced and self._is_removable(decl.init)

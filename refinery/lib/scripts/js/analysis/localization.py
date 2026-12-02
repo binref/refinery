@@ -86,7 +86,7 @@ def localization_target(
         return None
     if model.reached_from_outside(binding):
         return None
-    if not all(isinstance(ref, JsIdentifier) for ref in (*binding.reads, *binding.writes)):
+    if not all(isinstance(ref, JsIdentifier) for ref in model.references(binding)):
         return None
     function = liveness.pseudo_local_owner(binding)
     if function is None:
@@ -153,7 +153,7 @@ def _a_store_creates_a_property(model: SemanticModel, effects: EffectModel, bind
     """
     if any(
         model.may_run_as_strict(ref) or is_delete_operand(ref)
-        for ref in (*binding.reads, *binding.writes)
+        for ref in model.references(binding)
     ):
         return False
     return not effects.installed_under(binding.name)
