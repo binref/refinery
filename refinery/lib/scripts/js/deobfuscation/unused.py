@@ -44,6 +44,10 @@ from typing import Callable, Iterable, Iterator, NamedTuple
 
 from refinery.lib.scripts import ListRemoval, Node, _replace_in_parent, set_child, tree_root
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
+from refinery.lib.scripts.js.analysis.completion import (
+    definitely_answers_the_completion,
+    reaches_script_completion,
+)
 from refinery.lib.scripts.js.analysis.effects import EffectModel
 from refinery.lib.scripts.js.analysis.liveness import LivenessModel
 from refinery.lib.scripts.js.analysis.localization import localizable_bindings
@@ -58,9 +62,11 @@ from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
     annex_b_suppressor_names,
     enclosing_function,
+    is_binding_site,
     is_simple_assignment_target,
     is_the_this_of_a_script,
     may_be_global_object_base,
+    names_read_in,
     object_leaves,
 )
 from refinery.lib.scripts.js.analysis.reaching import ReachingModel
@@ -70,12 +76,9 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     access_key,
     coerces_uninterceptably,
     collect_identifier_names,
-    definitely_answers_the_completion,
     denoted_value,
     extract_literal_value,
     insert_after_prologue,
-    is_binding_site,
-    reaches_script_completion,
     remove_declarator,
     walk_scope,
 )
@@ -425,7 +428,6 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
     def __init__(self):
         super().__init__()
         self._cache: ModelCache | None = None
-        self._names_read_in_the_script: set[str] | None = None
 
     def visit_JsScript(self, node: JsScript):
         """
@@ -457,7 +459,6 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
             with cache.pinned():
                 cache.warm('_liveness')
                 self._cache = cache
-                self._names_read_in_the_script = None
                 discarded_values = self._remove_discarded_completions(node)
                 self._remove_stores_of_undefined(node)
                 self._remove_dead_stores(node)
@@ -1377,11 +1378,11 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
             candidates.append((node, owned, writes_a_global))
         if not candidates:
             return set()
-        read_in_scope = self._names_read_in(parent)
+        read_in_scope = names_read_in(parent)
         lists = ListRemoval()
         removed: set[Binding] = set()
         for stmt, targets, writes_a_global in candidates:
-            read_names = self._names_read_in_script(parent) if writes_a_global else read_in_scope
+            read_names = self.model.names_read_in_the_program() if writes_a_global else read_in_scope
             if any(t.name in read_names for t in targets):
                 continue
             if not lists.remove(stmt):
@@ -1404,30 +1405,6 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
             self._remove_empty_declarators(parent, body, dead_declarations)
         self.mark_changed()
         return {name for name, _ in dead}
-
-    def _names_read_in_script(self, node: Node) -> set[str]:
-        """
-        The names read anywhere in the script holding *node*, found once per sweep, the first time
-        the sweep needs them. The sweep's edits only take reads away, so an answer found earlier in
-        the sweep may still name a read that is gone, which keeps a write the next sweep takes.
-        """
-        if self._names_read_in_the_script is None:
-            self._names_read_in_the_script = self._names_read_in(tree_root(node))
-        return self._names_read_in_the_script
-
-    @staticmethod
-    def _names_read_in(root: Node) -> set[str]:
-        """
-        The name of every identifier under *root* that stands neither where a binding is declared
-        nor as the target of a plain assignment.
-        """
-        return {
-            node.name
-            for node in root.walk()
-            if isinstance(node, JsIdentifier)
-            and not is_binding_site(node)
-            and not is_simple_assignment_target(node)
-        }
 
     def _remove_dead_global_properties(
         self, parent: JsScript, defunct: set[str],

@@ -21,10 +21,10 @@ from refinery.lib.scripts import (
     set_child_list,
 )
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
+from refinery.lib.scripts.js.analysis.completion import reaches_script_completion
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     ScriptLevelTransformer,
     declares_a_self_disabling_wrapper,
-    reaches_script_completion,
     self_disabling_wrapper_calls,
 )
 from refinery.lib.scripts.js.model import (

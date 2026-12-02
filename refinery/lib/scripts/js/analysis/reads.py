@@ -82,6 +82,9 @@ __all__ = [
     'noting_the_run',
     'read_path',
     'read_paths',
+    'notes_the_code_around',
+    'read_the_code_in',
+    'read_the_code_of',
     'settle_every_standing',
     'share',
     'watching',
@@ -183,6 +186,11 @@ class ReadKind(enum.Enum):
     construction, and what is worked out from that graph alone
     (`refinery.lib.scripts.js.analysis.cfg.JsControlFlowModel`), read of its owner: the own code
     of the owner, which the graph is drawn from, down to the roots of the runs nested in it.
+    """
+    WHOLE = 'whole'
+    """
+    The whole program, such as a walk of all of it: noted as such (`ReadNotes.whole`), so that a
+    computation reading it is computed again at every later version.
     """
 
 
@@ -631,6 +639,7 @@ NOTED: dict[ReadKind, Noted] = {
     ReadKind.WRITERS      : Noted('bindings', (Reported(EffectChange, lambda report: report.writers), _DROPPED)),
     ReadKind.ONE_FUNCTION : _binding(_grouped(ReadKind.ONE_FUNCTION)),
     ReadKind.GRAPH        : Noted('functions', (Reported(FlowChange, lambda report: report.graphs),), stands=_itself),
+    ReadKind.WHOLE        : Noted(None),
 }
 """
 How the notes keep the reads of each kind, and which reports of the states kept across edits name
@@ -789,6 +798,36 @@ def _hand_on(notes: ReadNotes) -> None:
         _frames[-1].took(notes)
 
 
+def notes_the_code_around() -> bool:
+    """
+    Whether the computation in progress notes the code around a node (`ReadKind.STANDING`), where
+    `read_the_code_of` and `read_the_code_in` note: a question finds the units it would note only
+    where this holds.
+    """
+    return bool(_frames) and ReadKind.STANDING in _noted[-1]
+
+
+def read_the_code_of(unit: Node | None) -> None:
+    """
+    Note, in the computation in progress where it notes the code around a node
+    (`notes_the_code_around`), that the code of *unit* was looked at: a question that reads the code
+    around a node, wherever the node stands, says so of the unit holding it.
+    """
+    if unit is not None and notes_the_code_around():
+        _frames[-1].looked_at(unit)
+
+
+def read_the_code_in(notes: ReadNotes | None) -> None:
+    """
+    Note, in the computation in progress where it notes the code around a node
+    (`notes_the_code_around`), that the code of every unit *notes* looked at was looked at, in one
+    step whatever their number: the units holding the references of one name, which a model finds
+    once and every question reading the code around those references hands on.
+    """
+    if notes is not None and notes_the_code_around():
+        _frames[-1].took(notes)
+
+
 def share(notes: ReadNotes) -> None:
     """
     Hand *notes* to the computation in progress, and the notes of that computation to *notes*: the
@@ -935,9 +974,10 @@ def read_path(
     whose answer is a fact of its own notes the facts *yes* where it answers true and the facts *no*
     where it answers false. A read path of the answers of a model built for every version
     (`ReadKind.VERSION`) names its subject, notes nothing of what it reads itself, and refuses to be
-    read by a computation that is not asked again for it at every update. A read path naming a
-    subject for a kind of read that is noted as the facts it names (`NOTED`) is refused. A read
-    path that notes nothing is returned as it is.
+    read by a computation that is not asked again for it at every update. A read path of the whole
+    program (`ReadKind.WHOLE`) notes that, every call made while a unit is computed with notes. A
+    read path naming a subject for a kind of read that is noted as the facts it names (`NOTED`) is
+    refused. A read path that notes nothing is returned as it is.
     """
     noted_facts = frozenset(facts)
     yes_facts = frozenset(yes)
@@ -955,7 +995,7 @@ def read_path(
 
     def declare(function: _Function) -> _Function:
         kind_asked = _kind_asked(function, kind)
-        if subject is None and not noted_facts and not answered:
+        if subject is None and not noted_facts and not answered and kind is not ReadKind.WHOLE:
             _READ_PATHS.append(ReadPath(function, kind, None, noted_facts, lambda args, kwargs: (None, kind_asked(args, kwargs))))
             return function
         name, _, rest = (subject or '').partition('.')
@@ -980,6 +1020,8 @@ def read_path(
                     notes.read(item, read)
             if noted_facts:
                 notes.read_facts(noted_facts)
+            if read is ReadKind.WHOLE:
+                notes.whole = True
             if read is not ReadKind.VERSION:
                 answer = function(*args, **kwargs)
                 if answered:

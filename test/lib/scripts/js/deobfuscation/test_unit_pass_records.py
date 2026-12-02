@@ -17,6 +17,7 @@ from refinery.lib.scripts.analysis import units as units_module
 from refinery.lib.scripts.js.analysis import assembly, records, summaries
 from refinery.lib.scripts.js.analysis import reach as reach_module
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
+from refinery.lib.scripts.js.analysis.completion import reaches_script_completion
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
 from refinery.lib.scripts.js.analysis.model import strict_at
 from refinery.lib.scripts.js.analysis.reads import ReadKind
@@ -38,6 +39,7 @@ from refinery.lib.scripts.js.model import (
     JsScript,
     JsStringLiteral,
     JsVariableDeclaration,
+    JsVariableDeclarator,
     value_is_discarded,
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions
@@ -721,6 +723,82 @@ class _FoldingWhereEveryCallOfItsFunctionDiscardsTheValue(_Recording):
         return _now()
 
 
+class _FoldingInFWhereXIsDead(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if not _string_returned(node, 'later'):
+            return None
+        models = _models(self, node)
+        x = models.model.lookup('x', models.model.root_scope)
+        if x is None or not x.is_dead:
+            return None
+        return _now()
+
+
+class _FoldingInAFunctionHeldInANamedK(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if not _string_returned(node, 'later'):
+            return None
+        function = _function_returning(node)
+        names = _models(self, node).model.function_names(function)
+        if names is None or names.own.name != 'k':
+            return None
+        return _now()
+
+
+class _FoldingInFWhereItsReturnGivesTheScriptItsValue(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        root = scripts.tree_root(node)
+        if not _string_returned(node, 'later') or not isinstance(root, JsScript) or not reaches_script_completion(node, root):
+            return None
+        return _now()
+
+
+class _FoldingInFWhereADirectEvalMayHaveDeclaredTheNameItReturns(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        argument = node.argument
+        if not isinstance(argument, JsIdentifier) or not _models(self, node).model.free_name_reachable_by_direct_eval(argument):
+            return None
+        return _now()
+
+
+class _FoldingInFWhereItsCodeIsStrict(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if not _string_returned(node, 'later') or not strict_at(node):
+            return None
+        return _now()
+
+
+_A_FUNCTION_INSIDE_O = (
+    "function o() { function f() { return 'later'; } return f(); } function u() { return 5; }"
+    ' console.log(o(), u());'
+)
+
+_A_DIRECT_EVAL_IN_E_AND_A_FREE_NAME_RETURNED_BY_F = (
+    'function e(s) { eval(s); } function f() { return undefined; } function u() { return 5; }'
+    " console.log(e, f(), u());"
+)
+
+_X_READ_BY_G = (
+    "var x = 1; function f() { return 'later'; } function g() { return x; } function u() { return 5; }"
+    ' console.log(f(), g, u());'
+)
+
+_A_FUNCTION_HELD_IN_H_INSIDE_O = (
+    "function o() { var h = function () { return 'later'; }; return h(); } function u() { return 5; }"
+    ' console.log(o(), u());'
+)
+
+
 _G_RETURNED_BY_F = (
     "function g() { return 'later'; } function f() { return g(); } function u() { return 5; }"
     ' console.log(f(), u());'
@@ -1246,6 +1324,61 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _FoldingWhereXIsDeadOnEntryToFHoldingLivenessAcrossTheSweep)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingWhereXIsDeadOnEntryToFHoldingLivenessAcrossTheSweep), ['u'])
+
+    @opportunity
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_its_return_gives_the_script_its_value_is_not_taken_again_after_an_edit_in_a_third_function(self):
+        ast = _after_an_edit_in_u(_A_FUNCTION_INSIDE_O, _FoldingInFWhereItsReturnGivesTheScriptItsValue)
+        set_value(_literal_in(ast, 'u'), 'value', 7.0)
+        self.assertEqual(_looks_of(ast, _FoldingInFWhereItsReturnGivesTheScriptItsValue), ['u'])
+
+    @opportunity
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_an_eval_in_another_function_declared_a_name_is_not_taken_again_after_an_edit_in_a_third(self):
+        options = DeobfuscationOptions(trust_eval=False)
+        ast = _parsed(_A_DIRECT_EVAL_IN_E_AND_A_FREE_NAME_RETURNED_BY_F)
+        _looks_of(ast, _FoldingInFWhereADirectEvalMayHaveDeclaredTheNameItReturns, options=options)
+        set_value(_literal_in(ast, 'u'), 'value', 6.0)
+        _looks_of(ast, _FoldingInFWhereADirectEvalMayHaveDeclaredTheNameItReturns, options=options)
+        set_value(_literal_in(ast, 'u'), 'value', 7.0)
+        self.assertEqual(_looks_of(ast, _FoldingInFWhereADirectEvalMayHaveDeclaredTheNameItReturns, options=options), ['u'])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_its_code_is_strict_is_taken_again_when_the_function_around_it_becomes_strict(self):
+        ast = _after_an_edit_in_u(_A_FUNCTION_INSIDE_O, _FoldingInFWhereItsCodeIsStrict)
+        body = _named(ast, 'o').body
+        assert body is not None
+        set_child_list(body, 'body', [_parsed("'use strict';").body[0], *body.body])
+        _looks_of(ast, _FoldingInFWhereItsCodeIsStrict)
+        self.assertIn("return 'now'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_a_name_is_dead_is_taken_again_when_the_function_reading_it_stops(self):
+        ast = _after_an_edit_in_u(_X_READ_BY_G, _FoldingInFWhereXIsDead)
+        _emptied(ast, 'g')
+        _looks_of(ast, _FoldingInFWhereXIsDead)
+        self.assertIn("return 'now'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_a_name_is_dead_is_not_taken_again_after_an_edit_in_a_third_function(self):
+        ast = _after_an_edit_in_u(_X_READ_BY_G, _FoldingInFWhereXIsDead)
+        set_value(_literal_in(ast, 'u'), 'value', 7.0)
+        self.assertEqual(_looks_of(ast, _FoldingInFWhereXIsDead), ['u'])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_the_names_of_its_function_is_taken_again_when_the_code_around_it_gives_it_another(self):
+        ast = _after_an_edit_in_u(_A_FUNCTION_HELD_IN_H_INSIDE_O, _FoldingInAFunctionHeldInANamedK)
+        declarator = next(node for node in _named(ast, 'o').walk() if isinstance(node, JsVariableDeclarator))
+        assert isinstance(declarator.id, JsIdentifier)
+        set_value(declarator.id, 'name', 'k')
+        _looks_of(ast, _FoldingInAFunctionHeldInANamedK)
+        self.assertIn("return 'now'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_the_names_of_its_function_is_not_taken_again_after_an_edit_in_a_third_function(self):
+        ast = _after_an_edit_in_u(_A_FUNCTION_HELD_IN_H_INSIDE_O, _FoldingInAFunctionHeldInANamedK)
+        set_value(_literal_in(ast, 'u'), 'value', 7.0)
+        self.assertEqual(_looks_of(ast, _FoldingInAFunctionHeldInANamedK), ['u'])
 
     @opportunity
     @a_property_of_the_kept_looks_themselves

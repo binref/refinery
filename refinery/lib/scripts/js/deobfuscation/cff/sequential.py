@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 from refinery.lib.scripts import Node, Statement, set_child_list
 from refinery.lib.scripts.js.analysis.cache import model_cache
+from refinery.lib.scripts.js.analysis.completion import reaches_script_completion
 from refinery.lib.scripts.js.analysis.model import SemanticModel
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     BodyProcessingTransformer,
@@ -17,7 +18,6 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     binding_has_references,
     is_while_true,
     preserve_script_end_value,
-    reaches_script_completion,
     string_value,
 )
 from refinery.lib.scripts.js.model import (

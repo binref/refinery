@@ -28,6 +28,7 @@ from typing import Callable, Iterator, NamedTuple
 
 from refinery.lib.scripts import Node, Statement, _remove_from_parent, _replace_in_parent
 from refinery.lib.scripts.js.analysis.cache import model_cache
+from refinery.lib.scripts.js.analysis.completion import reaches_script_completion
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import EffectModel
 from refinery.lib.scripts.js.analysis.model import (
@@ -44,7 +45,6 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     integer_literal,
     make_string_literal,
     nothing_still_names,
-    reaches_script_completion,
     remove_declarator,
     walk_scope,
 )

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from refinery.lib.scripts import set_body, set_value
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
+from refinery.lib.scripts.js.analysis.completion import reaches_script_completion
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
     is_direct_eval_call,
@@ -23,7 +24,6 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     inlined_declarations_safe,
     nothing_still_names,
     preserve_script_end_value,
-    reaches_script_completion,
     references_receiver_this,
     rename_binding,
     sanitize_inlined_body,

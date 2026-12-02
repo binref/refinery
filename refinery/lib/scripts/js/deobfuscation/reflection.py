@@ -21,6 +21,7 @@ from refinery.lib.scripts import (
 )
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
+from refinery.lib.scripts.js.analysis.completion import reaches_script_completion
 from refinery.lib.scripts.js.analysis.effects import EffectModel, side_effect_free
 from refinery.lib.scripts.js.analysis.model import (
     REFLECTIVE_INTRINSICS,
@@ -59,7 +60,6 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     names_this_realms_global_object,
     nothing_still_names,
     preserve_script_end_value,
-    reaches_script_completion,
     references_receiver_this,
     remove_declarator,
     rename_binding,

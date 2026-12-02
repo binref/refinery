@@ -63,7 +63,16 @@ from refinery.lib.scripts.js.analysis.environment import (
     node_require_runs_no_code,
 )
 from refinery.lib.scripts.js.analysis.evaluation import evaluated_later
-from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, ReadNotes, apart, read_path
+from refinery.lib.scripts.js.analysis.reads import (
+    NotedAnswers,
+    ReadKind,
+    ReadNotes,
+    apart,
+    notes_the_code_around,
+    read_path,
+    read_the_code_in,
+    read_the_code_of,
+)
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS, stands_at_the_top
 from refinery.lib.scripts.js.builtins import OBJECT_PROTOTYPE_MEMBERS, PURE_INTRINSIC_ROOTS
 from refinery.lib.scripts.js.keys import (
@@ -413,6 +422,7 @@ class Binding:
         return self.kind is BindingKind.IMPLICIT_GLOBAL
 
     @property
+    @read_path(ReadKind.RESOLUTION, subject='self')
     def seen_without_a_spelling(self) -> bool:
         """
         Whether code the identifier references do not show sees the binding, by what the model
@@ -447,6 +457,7 @@ class Binding:
         return self.kind in (BindingKind.LET, BindingKind.CONST, BindingKind.CLASS)
 
     @property
+    @read_path(ReadKind.RESOLUTION, subject='self')
     def is_dead(self) -> bool:
         """
         Whether no use observes the binding's value: it is read through no resolved reference, named
@@ -456,9 +467,10 @@ class Binding:
         exported one, whose value an importer reads across the module boundary, so removers need not
         rely on a separate reflection gate to keep such a binding.
         """
-        return not self.reads and not self.dynamic_refs and not self.exported
+        return not self.is_read and not self.dynamic_refs and not self.exported
 
     @property
+    @read_path(ReadKind.VALUES, subject='self')
     def has_indefinite_write(self) -> bool:
         """
         Whether some access writes the binding at a point where what it stores, or whether it stores
@@ -1059,6 +1071,33 @@ def is_member_write_target(member: Node) -> bool:
     if isinstance(governor, (JsForInStatement, JsForOfStatement)):
         return strip_parens(governor.left) is target
     return False
+
+
+def is_binding_site(node: JsIdentifier) -> bool:
+    """
+    Return whether this identifier is in a binding position (variable declarator id or function
+    declaration name) rather than a reference/read position.
+    """
+    p = node.parent
+    if isinstance(p, JsVariableDeclarator) and p.id is node:
+        return True
+    if isinstance(p, JsFunctionDeclaration) and p.id is node:
+        return True
+    return False
+
+
+def names_read_in(root: Node) -> set[str]:
+    """
+    The name of every identifier under *root* that stands neither where a binding is declared
+    (`is_binding_site`) nor as the target of a plain assignment (`is_simple_assignment_target`).
+    """
+    return {
+        node.name
+        for node in root.walk()
+        if isinstance(node, JsIdentifier)
+        and not is_binding_site(node)
+        and not is_simple_assignment_target(node)
+    }
 
 
 def is_simple_assignment_target(node: Node) -> bool:
@@ -4145,6 +4184,19 @@ def strict_at(node: Node) -> bool:
     return strict_mode_at(node)
 
 
+@read_path(ReadKind.STANDING, subject='node')
+def outside_every_function(node: Node) -> bool:
+    """
+    Whether the code at *node* stands outside every function, static block and field initializer:
+    the unit holding it (`refinery.lib.scripts.js.analysis.units.MODEL_UNITS`) is a statement at the
+    top of the program or the program itself, which the climb to that unit finds without reading
+    past it. Asked as what the code around *node* is: a function made or removed around it builds
+    the unit holding *node* again.
+    """
+    unit = covering_unit(MODEL_UNITS, node)
+    return not isinstance(unit, (*FUNCTION_NODES, JsStaticBlock, JsPropertyDefinition))
+
+
 _FOLLOWED = (
     ReadKind.VALUES,
     ReadKind.RESOLUTION,
@@ -4186,6 +4238,9 @@ class StoredAnswers:
     module_exports_unread: NotedAnswers[None, bool] = field(default_factory=NotedAnswers)
     code_load_sites: list[Node] | None = None
     dynamic_rebind_sites: dict[Binding, list[Node] | None] = field(default_factory=dict)
+    code_around_references: dict[Binding, ReadNotes] = field(default_factory=dict)
+    code_around_dynamic_references: dict[Binding, ReadNotes | None] = field(default_factory=dict)
+    names_read: set[str] | None = None
     values_through_calls: dict[Binding, tuple[list[Node], bool]] = field(default_factory=dict)
     shown_calls: NotedAnswers[tuple[Node, bool], tuple[list[ShownCall], bool]] = field(default_factory=NotedAnswers)
     table_ways: dict[JsObjectExpression, _Way | None] = field(default_factory=dict)
@@ -4317,6 +4372,15 @@ class SemanticModel:
                 return self.scope_of(part)
         return None
 
+    @read_path(ReadKind.CALLEE, subject='function')
+    def arguments_declared_by(self, function: Node) -> Binding | None:
+        """
+        The binding of the `arguments` object the scope of the parameters of *function* holds, where
+        the model made one, which the code of *function* decides.
+        """
+        scope = self.parameter_scope(function)
+        return None if scope is None else scope.bindings.get('arguments')
+
     def parameter_scope(self, func: Node) -> Scope | None:
         """
         The scope holding *func*'s parameters and the `arguments` object a call gives it, which is
@@ -4435,6 +4499,7 @@ class SemanticModel:
             return None
         return self.lookup(ref.name, self._node_scope.get(ref))
 
+    @read_path(ReadKind.REFERENCES, subject='binding')
     def references(
         self, binding: Binding, *, exclude: Node | None = None,
     ) -> list[ReferenceNode]:
@@ -4447,6 +4512,27 @@ class SemanticModel:
         if exclude is None:
             return nodes
         return [n for n in nodes if n is not exclude and not n.is_descendant_of(exclude)]
+
+    @read_path(ReadKind.REFERENCES, subject='binding')
+    def reads_of(self, binding: Binding) -> tuple[ReferenceNode, ...]:
+        """
+        Every read of *binding* (`Binding.reads`).
+        """
+        return tuple(binding.reads)
+
+    @read_path(ReadKind.REFERENCES, subject='binding')
+    def writes_of(self, binding: Binding) -> tuple[ReferenceNode, ...]:
+        """
+        Every write of *binding* that names the value it stores (`Binding.writes`).
+        """
+        return tuple(binding.writes)
+
+    @read_path(ReadKind.RESOLUTION, subject='binding')
+    def declarations_of(self, binding: Binding) -> tuple[JsIdentifier, ...]:
+        """
+        Every identifier that declares *binding* (`Binding.declarations`).
+        """
+        return tuple(binding.declarations)
 
     def _per_unit_groups(self) -> tuple[_ReferenceGroup, ...]:
         """
@@ -4465,6 +4551,19 @@ class SemanticModel:
             if (listed := group.of.get(unit, {}).get(binding)) is not None:
                 for _, kind, node in _uses_of(listed):
                     yield kind, node
+
+    @read_path(ReadKind.REFERENCES, subject='binding')
+    def units_of_the_references_of(self, binding: Binding) -> dict[int, Node]:
+        """
+        For every reference of *binding* the code of a unit records, that unit, by the identity of
+        the reference. A reference judged as a whole, through the global object handed on or a copy
+        Annex B makes, has none here.
+        """
+        found: dict[int, Node] = {}
+        for unit in self.units_referencing(binding):
+            for _, node in self._references_in(unit, binding):
+                found[id(node)] = unit
+        return found
 
     def units_referencing(self, binding: Binding) -> set[Node]:
         """
@@ -4504,6 +4603,85 @@ class SemanticModel:
         """
         return ref in self._misdirected or reference_role(ref) is not Role.READ
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
+    def a_dynamic_reference_may_store(self, binding: Binding) -> bool:
+        """
+        Whether a reference to *binding* a `with` body resolves at runtime may store into it
+        (`dynamic_reference_may_store`), which reads the code around each such reference
+        (`read_around_the_dynamic_references_of`).
+        """
+        self.read_around_the_dynamic_references_of(binding)
+        return any(self.dynamic_reference_may_store(ref) for ref in binding.dynamic_refs)
+
+    @read_path(ReadKind.WHOLE)
+    def names_read_in_the_program(self) -> set[str]:
+        """
+        The names read anywhere in the program (`names_read_in`), a walk of the whole program,
+        found the first time they are asked over the tree as it then stands and kept while the
+        model is. A caller that only takes reads away from the tree meanwhile, such as a sweep
+        holding this model, is handed names of reads that may be gone, never fewer than are left.
+        """
+        if (names := self._answers.names_read) is None:
+            names = self._answers.names_read = names_read_in(self.root)
+        return names
+
+    def read_around(self, node: Node) -> None:
+        """
+        Note, in the computation in progress where it notes the code around a node, that the code of
+        the unit holding *node* was looked at
+        (`refinery.lib.scripts.js.analysis.reads.read_the_code_of`). The unit is found only there.
+        """
+        if notes_the_code_around():
+            read_the_code_of(self.unit_of(node))
+
+    def read_around_the_references_of(self, binding: Binding) -> None:
+        """
+        Note, in the computation in progress where it notes the code around a node, that the code of
+        every unit holding a reference of *binding* was looked at: what a question reads of the code
+        around the references of a name. The units are those the model records the references in
+        (`units_of_the_references_of`), and the unit holding each reference judged as a whole; they
+        are found once per name and handed on in one step
+        (`refinery.lib.scripts.js.analysis.reads.read_the_code_in`).
+        """
+        if not notes_the_code_around():
+            return
+        stored = self._answers.code_around_references
+        notes = stored.get(binding)
+        if notes is None:
+            notes = ReadNotes()
+            recorded = self.units_of_the_references_of(binding)
+            for unit in recorded.values():
+                notes.looked_at(unit)
+            for reference in (*binding.reads, *binding.writes):
+                if id(reference) not in recorded and (unit := self.unit_of(reference)) is not None:
+                    notes.looked_at(unit)
+            if self._built:
+                stored[binding] = notes
+        read_the_code_in(notes)
+
+    def read_around_the_dynamic_references_of(self, binding: Binding) -> None:
+        """
+        Note, in the computation in progress where it notes the code around a node, that the code of
+        every unit holding a reference of *binding* a `with` body resolves at runtime was looked at:
+        what a question reads of the code around those references. The units are found once per name
+        and handed on in one step (`refinery.lib.scripts.js.analysis.reads.read_the_code_in`).
+        """
+        if not notes_the_code_around():
+            return
+        stored = self._answers.code_around_dynamic_references
+        if binding in stored:
+            notes = stored[binding]
+        else:
+            notes = None
+            for reference in binding.dynamic_refs:
+                if (unit := self.unit_of(reference)) is not None:
+                    notes = notes or ReadNotes()
+                    notes.looked_at(unit)
+            if self._built:
+                stored[binding] = notes
+        read_the_code_in(notes)
+
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def dynamic_references(
         self, binding: Binding, *, exclude: Node | None = None,
     ) -> list[JsIdentifier]:
@@ -4816,6 +4994,14 @@ class SemanticModel:
         own = self._invocation_binding(function)
         if own is None:
             return None
+        return self._names_given(own, function)
+
+    @read_path(ReadKind.RESOLUTION, subject='own')
+    def _names_given(self, own: Binding, function: Node) -> FunctionNames:
+        """
+        The names of `function_names` where *own* is the own name of *function*: what *own* is
+        decides whether Annex B copies it into a second name.
+        """
         copy = None
         if isinstance(function, JsFunctionDeclaration):
             copy = _copy_made_by(own, function)
@@ -4825,7 +5011,25 @@ class SemanticModel:
 
     def _invocation_binding(self, function: Node) -> Binding | None:
         """
-        The own name of `function_names`.
+        The own name of `function_names`: the name a function declaration declares, or the one the
+        code around a function expression gives it.
+        """
+        if isinstance(function, JsFunctionDeclaration):
+            return self._name_declared(function)
+        return self._name_given_around(function)
+
+    @read_path(ReadKind.STANDING, subject='function')
+    def _name_declared(self, function: JsFunctionDeclaration) -> Binding | None:
+        """
+        The name the function declaration *function* declares, which its own code spells.
+        """
+        return None if function.id is None else self.binding_of(function.id)
+
+    @read_path(ReadKind.STANDING, subject='function.parent')
+    def _name_given_around(self, function: Node) -> Binding | None:
+        """
+        The name the code around the function expression *function* gives it: the one declarator
+        it initializes, or a lone assignment storing it into a name.
         """
         binding = self._naming_binding(function)
         if binding is not None:
@@ -5449,6 +5653,7 @@ class SemanticModel:
                 channels.append((write, stored))
         return channels, complete
 
+    @read_path(ReadKind.VALUES, subject='binding')
     def binding_value_sites(self, binding: Binding | None) -> list[ReferenceNode] | None:
         """
         Every node whose execution stores into *binding* (`Binding.store_sites`), or `None` where a
@@ -5571,14 +5776,13 @@ class SemanticModel:
         block = self.binding_of(declaration.id)
         if block is None:
             return True
-        return any(
+        copy = _copy_made_by(block, declaration)
+        return copy is not None and (
             copy.observed
-            or copy.var.writes
+            or bool(self.writes_of(copy.var))
             or copy.var.has_indefinite_write
             or self.reflection_can_reach(copy.var)
             or self.reached_from_outside(copy.var)
-            for copy in block.copies_made
-            if copy.declaration is declaration
         )
 
     def declaration_may_land(
@@ -5776,6 +5980,7 @@ class SemanticModel:
             and (self.host_reaches_global(name) or self.environment.holds(name))
         )
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def named_by_the_host(self, binding: Binding) -> bool:
         """
         Whether a host may reach *binding* by name: the host *environment* reads the property of
@@ -5790,6 +5995,7 @@ class SemanticModel:
             return True
         return self.called_by_name(binding)
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def kept_by_the_host(self, binding: Binding) -> bool:
         """
         Whether *binding* is a property of the global object that keeps a value of its own when the
@@ -5822,6 +6028,7 @@ class SemanticModel:
             )
         )
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def called_by_the_host(self, binding: Binding) -> bool:
         """
         Whether a host may call the function *binding* holds: the host *environment* calls the
@@ -5834,6 +6041,7 @@ class SemanticModel:
             return True
         return self.called_by_name(binding)
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def called_by_name(self, binding: Binding) -> bool:
         """
         Whether a host calls *binding* by its name, which the analyst declared one it calls
@@ -5846,6 +6054,7 @@ class SemanticModel:
             binding, self.global_code_finds
         )
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def _is_the_global_property(self, binding: Binding) -> bool:
         """
         Whether *binding* is the property of the global object under its name
@@ -5855,6 +6064,7 @@ class SemanticModel:
         """
         return _itself_or_its_annex_b_copy(binding, self.reaches_global_object)
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def reached_from_outside(self, binding: Binding) -> bool:
         """
         Whether code outside the file may reach *binding* by name at some point through the global
@@ -5872,6 +6082,7 @@ class SemanticModel:
             or self.called_from_outside(binding)
         )
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def called_from_outside(self, binding: Binding) -> bool:
         """
         Whether code outside the file may call the function *binding* holds, by its name through
@@ -5893,6 +6104,7 @@ class SemanticModel:
             )
         )
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def reached_without_a_read(self, binding: Binding) -> bool:
         """
         Whether code may reach *binding* where no read of it in the file stands: an importer reads
@@ -5911,6 +6123,7 @@ class SemanticModel:
             or self.reached_from_outside(binding)
         )
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def seen_without_its_name(self, binding: Binding) -> bool:
         """
         Whether code of the program may see *binding* in a way no identifier spelling its name
@@ -5926,6 +6139,7 @@ class SemanticModel:
         """
         return binding.seen_without_a_spelling or self.reflection_can_reach(binding)
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def importer_may_run_first(self, binding: Binding) -> bool:
         """
         Whether *binding* is exported from a module an importer can run in before its body has
@@ -6133,7 +6347,7 @@ class SemanticModel:
         (`global_code_finds`), or the binding leaves its name to a global where it is absent
         (`_leaves_its_name_to_a_global`).
         """
-        return self.global_code_finds(binding) or self._leaves_its_name_to_a_global(binding)
+        return self._finds_in_global_code(binding) or self._leaves_its_name_to_a_global(binding)
 
     def _global_object_may_hold(self, binding: Binding) -> bool:
         """
@@ -6337,22 +6551,40 @@ class SemanticModel:
             for owner in self._var_scopes_of_evals_before(node)
         )
 
-    def _var_scopes_of_evals_before(self, node: Node) -> Iterator[Scope | None]:
+    def _var_scopes_of_evals_before(self, node: Node) -> list[Scope | None]:
         """
         The var scope of every direct `eval` that can have run before *node* is evaluated, or `None`
         where the scope of one is unknown: all of them but those whose own argument holds *node*,
         which is evaluated before its `eval` runs (`free_name_reachable_by_direct_eval`).
+        """
+        sites = self._direct_eval_sites(self.root)
+        if not sites:
+            return []
+        return self._var_scopes_of_these_evals_before(node, sites)
+
+    @read_path(ReadKind.WHOLE)
+    def _var_scopes_of_these_evals_before(
+        self,
+        node: Node,
+        sites: Sequence[Node],
+    ) -> list[Scope | None]:
+        """
+        `_var_scopes_of_evals_before` where the program holds the direct `eval` sites *sites*:
+        whether the argument of one holds *node* is read off every node above *node*, a read of the
+        whole program.
         """
         enclosing = {id(node)}
         cursor = node.parent
         while cursor is not None:
             enclosing.add(id(cursor))
             cursor = cursor.parent
-        for site in self._direct_eval_sites(self.root):
+        scopes: list[Scope | None] = []
+        for site in sites:
             if any(id(argument) in enclosing for argument in getattr(site, 'arguments', ())):
                 continue
             site_scope = self.scope_of(site)
-            yield site_scope.var_scope if site_scope is not None else None
+            scopes.append(site_scope.var_scope if site_scope is not None else None)
+        return scopes
 
     def bare_name_reaches_the_host(self, name: str, at: Node) -> bool:
         """
@@ -6395,6 +6627,7 @@ class SemanticModel:
         built: while it is, the references made through objects aliasing a binding are still being
         recorded, and an answer taken then would depend on how far that had got.
         """
+        self.read_around_the_dynamic_references_of(binding)
         stored = self._answers.dynamic_rebind_sites
         if binding in stored:
             return stored[binding]
@@ -6414,10 +6647,7 @@ class SemanticModel:
             sites.extend(self._unread_source_sites(self.root))
         else:
             sites.extend(self._unread_source_sites(owner.node))
-        sites.extend(
-            ref for ref in self.dynamic_references(binding)
-            if self.dynamic_reference_may_store(ref)
-        )
+        sites.extend(ref for ref in binding.dynamic_refs if self.dynamic_reference_may_store(ref))
         return sites
 
     def binding_maybe_reassigned_dynamically(self, binding: Binding) -> bool:
@@ -6553,6 +6783,7 @@ class SemanticModel:
         """
         return not binding.writes and not self.binding_maybe_reassigned_dynamically(binding)
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def reaches_global_object(self, binding: Binding) -> bool:
         """
         Whether *binding* is a property of the global object at runtime, which a read through the
@@ -6565,6 +6796,7 @@ class SemanticModel:
             binding.kind is BindingKind.IMPLICIT_GLOBAL or binding.is_hoisted
         )
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def global_code_finds(self, binding: Binding) -> bool:
         """
         Whether code running in the global scope finds *binding* under its name, in every way the
@@ -6574,6 +6806,12 @@ class SemanticModel:
         a `let`, `const` or `class` as much as a `var` or a function. A binding of a block nested
         below the top scope, and anything a module of either kind scopes to the file, is found by no
         such code.
+        """
+        return self._finds_in_global_code(binding)
+
+    def _finds_in_global_code(self, binding: Binding) -> bool:
+        """
+        `global_code_finds` for a question that reads what *binding* is already.
         """
         if binding.scope is not self.root_scope:
             return False

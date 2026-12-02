@@ -40,7 +40,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from refinery.lib.scripts import Node
+from refinery.lib.scripts import Node, Statement
 from refinery.lib.scripts.analysis.cfg import Projection
 from refinery.lib.scripts.analysis.reaching import DefinitionOrder, ReachabilityQuery
 from refinery.lib.scripts.js.analysis.cfg import CfgNode, ControlFlowGraph
@@ -49,6 +49,7 @@ from refinery.lib.scripts.js.analysis.effects import EffectModel
 from refinery.lib.scripts.js.analysis.evaluation import walk_run
 from refinery.lib.scripts.js.analysis.model import Binding
 from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, ReadNotes, read_path
+from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
     JsAssignmentExpression,
@@ -521,18 +522,21 @@ class ReachingModel:
     @staticmethod
     def _definition_write(definition: Node) -> Node | None:
         """
-        The identifier a value expression is assigned to — the declarator or `=` target *definition* is
-        the initializer of — so the reaching query can exclude that write from the binding's kills. `None`
-        when *definition* is not the value of a single-identifier declarator or assignment.
+        The identifier a value expression is assigned to — the declarator or `=` target *definition*
+        is the initializer of — so the reaching query can exclude that write from the binding's
+        kills. `None` when *definition* is not the value of a single-identifier declarator or
+        assignment. The search ends at the statement holding *definition* and at the root of the
+        unit holding it, neither of which is the value of a declarator or an assignment.
         """
-        cursor: Node | None = definition
-        while cursor is not None:
-            parent = cursor.parent
+        cursor = definition
+        while (parent := cursor.parent) is not None:
             if isinstance(parent, JsVariableDeclarator) and parent.init is cursor:
                 return parent.id if isinstance(parent.id, JsIdentifier) else None
             if isinstance(parent, JsAssignmentExpression) and parent.right is cursor:
                 left = strip_parens(parent.left)
                 return left if isinstance(left, JsIdentifier) else None
+            if isinstance(parent, Statement) or MODEL_UNITS.is_unit(parent):
+                return None
             cursor = parent
         return None
 

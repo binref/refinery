@@ -416,11 +416,23 @@ def _fields_holding(node: Node, child: Node) -> set[str]:
     return held
 
 
+_AROUND_ITS_UNIT = frozenset({
+    'refinery.lib.scripts.js.analysis.model.strict_at',
+})
+"""
+The questions about the code around a node that read past the unit holding it what the model builds
+that unit again for where it changes: the strictness of the code around the unit, which its piece
+records.
+"""
+
+
 @dataclass(eq=False)
 class _Held:
     """
-    What a question naming its subject reads under its own note: every read where it asks of the
-    code around a node (*around*); for a question about the code of a function, the reads at or
+    What a question naming its subject reads under its own note: where it asks of the code around a
+    node, the reads of the nodes of the unit holding that node (*unit*), or every read for a question
+    `_AROUND_ITS_UNIT` names and for a node of no unit of the model (*around*); for a question about
+    the code of a function, the reads at or
     below that function (*walked*), but where it stands; for a question about a binding, the fields
     but `parent` of its declarations and references (*own*), where the kind reads them, each field
     of the nodes from one of its declarations up to the node holding the statement list it stands
@@ -431,6 +443,7 @@ class _Held:
     any other kind reads nothing of the tree under its note.
     """
     around: bool = False
+    unit: set[int] | None = None
     walked: Node | None = None
     own: set[int] = field(default_factory=set)
     declaring: dict[int, set[str]] = field(default_factory=dict)
@@ -438,10 +451,17 @@ class _Held:
     graph: tuple[Node, Node] | None = None
 
     @classmethod
-    def of(cls, model: SemanticModel, subject: object, kind: ReadKind) -> _Held:
+    def of(cls, model: SemanticModel, subject: object, kind: ReadKind, path: ReadPath) -> _Held:
         noted = NOTED[kind]
         if noted.around:
-            return cls(around=True)
+            function = path.function
+            name = F'{function.__module__}.{function.__qualname__}'
+            if name in _AROUND_ITS_UNIT or not isinstance(subject, Node):
+                return cls(around=True)
+            unit = subject if subject in model.pieces else covering_unit(MODEL_UNITS, subject)
+            if unit is model.root or unit not in model.pieces:
+                return cls(around=True)
+            return cls(unit=_unit_of(model, unit))
         if noted.body and isinstance(subject, Node):
             return cls(walked=subject)
         if kind is ReadKind.GRAPH and isinstance(subject, Node):
@@ -474,6 +494,8 @@ class _Held:
     def holds(self, node: Node, name: str) -> bool:
         if self.around:
             return True
+        if self.unit is not None:
+            return id(node) in self.unit
         if self.graph is not None:
             return _graph_holds(*self.graph, node, name)
         if self.walked is not None:
@@ -554,7 +576,7 @@ def _own_read(node: Node, name: str) -> bool:
     _unchecked[0] += 1
     try:
         if question.held is None:
-            question.held = _Held.of(_part().model, question.subject, question.kind)
+            question.held = _Held.of(_part().model, question.subject, question.kind, question.path)
         return question.held.holds(node, name)
     finally:
         _unchecked[0] -= 1
@@ -899,9 +921,9 @@ def _reads_part(kinds: Iterable[ReadKind], published: Published) -> bool:
 
 
 def _hidden(fill: _Fill, after: ReadNotes) -> list[str]:
-    if after.whole:
-        return []
     before = fill.before
+    if before.whole:
+        return []
     asked = fill.asked
     if asked is not None and asked.kind is ReadKind.VERSION:
         return []
@@ -909,7 +931,8 @@ def _hidden(fill: _Fill, after: ReadNotes) -> list[str]:
     walked: set[Node] = set()
     if asked is not None and asked.subject is not None and NOTED[asked.kind].body:
         walked.add(typing.cast(Node, asked.subject))
-    found: list[str] = []
+    whole = after.whole and (asked is None or asked.kind is not ReadKind.WHOLE)
+    found: list[str] = ['the whole program'] if whole else []
     for read, kind in after.reads():
         if before.noted(read, kind) or covers(walked, read, kind):
             continue

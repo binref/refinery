@@ -49,7 +49,9 @@ from refinery.lib.scripts import (
     tree_root,
 )
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
+from refinery.lib.scripts.js.analysis.completion import definitely_answers_the_completion
 from refinery.lib.scripts.js.analysis.effects import side_effect_free
+from refinery.lib.scripts.js.analysis.evaluation import walk_scope
 from refinery.lib.scripts.js.analysis.intrinsics import ESCAPE_WATCHED_ROOTS, PROTOTYPE_OWNERS
 from refinery.lib.scripts.js.analysis.model import (
     FUNCTION_NODES,
@@ -59,6 +61,7 @@ from refinery.lib.scripts.js.analysis.model import (
     Scope,
     SemanticModel,
     enclosing_operator,
+    is_binding_site,
     is_invocation_target,
     is_member_write_target,
     is_use_position,
@@ -87,13 +90,11 @@ from refinery.lib.scripts.js.model import (
     JsBinaryExpression,
     JsBlockStatement,
     JsBooleanLiteral,
-    JsBreakStatement,
     JsCallExpression,
     JsCatchClause,
     JsClassDeclaration,
     JsClassExpression,
     JsConditionalExpression,
-    JsContinueStatement,
     JsEmptyStatement,
     JsExportSpecifier,
     JsExpressionStatement,
@@ -104,7 +105,6 @@ from refinery.lib.scripts.js.model import (
     JsFunctionExpression,
     JsFunctionNode,
     JsIdentifier,
-    JsLabeledStatement,
     JsLogicalExpression,
     JsMemberExpression,
     JsNewExpression,
@@ -122,7 +122,6 @@ from refinery.lib.scripts.js.model import (
     JsStringLiteral,
     JsTaggedTemplateExpression,
     JsThisExpression,
-    JsThrowStatement,
     JsUnaryExpression,
     JsVariableDeclaration,
     JsVariableDeclarator,
@@ -1001,19 +1000,6 @@ def is_write_target(node: JsIdentifier) -> bool:
     return False
 
 
-def is_binding_site(node: JsIdentifier) -> bool:
-    """
-    Return whether this identifier is in a binding position (variable declarator id or function
-    declaration name) rather than a reference/read position.
-    """
-    p = node.parent
-    if isinstance(p, JsVariableDeclarator) and p.id is node:
-        return True
-    if isinstance(p, JsFunctionDeclaration) and p.id is node:
-        return True
-    return False
-
-
 def is_reference(node: JsIdentifier) -> bool:
     """
     Whether this identifier reads or writes a binding rather than declaring one or naming something
@@ -1502,38 +1488,6 @@ def is_nullish(node: Node, model: SemanticModel, uninterceptable: Callable[[Valu
     return value is None or value is JS_NULL
 
 
-def definitely_answers_the_completion(stmt: Statement) -> bool:
-    """
-    Whether evaluating *stmt* certainly supplies a value — the value the statement list it stands
-    in answers when nothing behind it does, which is what an `eval` of the file receives and what a
-    function hands its caller when control falls off its end. A statement this answers for is one
-    no statement ahead of it can be answering, so a reader deciding whether an inert statement may
-    go finds here the shadow it needs to drop it.
-
-    An expression statement supplies one even where evaluating it throws: the throw is what the
-    program does then, and no earlier statement was the answer. A `return` supplies its function's
-    value and a `throw` aborts, and neither leaves an earlier statement answering. A block or a
-    label passes the question inward, unless a `break` or `continue` can carry control out of it
-    before the value is reached: such a jump completes the block empty and lets the enclosing
-    construct answer from an earlier value, so a block that holds one is not certain to answer and
-    is refused. Everything else — a declaration, an empty statement, a `debugger`, and every
-    conditional or iterative construct, whose run may skip the value it guards — answers `False`,
-    which keeps the statement ahead of it standing.
-    """
-    if isinstance(stmt, (JsExpressionStatement, JsReturnStatement, JsThrowStatement)):
-        return True
-    if isinstance(stmt, JsBlockStatement):
-        if any(
-            isinstance(node, (JsBreakStatement, JsContinueStatement))
-            for node in walk_scope(stmt)
-        ):
-            return False
-        return any(definitely_answers_the_completion(inner) for inner in stmt.body)
-    if isinstance(stmt, JsLabeledStatement):
-        return stmt.body is not None and definitely_answers_the_completion(stmt.body)
-    return False
-
-
 def body_completes_empty(statements: list[Statement]) -> bool:
     """
     Whether a statement list run to its end supplies no completion value, so an `eval` of it hands
@@ -1544,40 +1498,6 @@ def body_completes_empty(statements: list[Statement]) -> bool:
     unless the body ends in a `return x` (`body_returns_undefined`).
     """
     return not any(definitely_answers_the_completion(stmt) for stmt in statements)
-
-
-def reaches_script_completion(stmt: Node, root: JsScript) -> bool:
-    """
-    Whether *stmt* can supply *root*'s top-level completion value — the value an `eval` of the whole
-    script receives. Climbing from *stmt* to the script, at each statement-list ancestor a later
-    sibling that certainly answers the completion (`definitely_answers_the_completion`) shadows
-    everything before it, so *stmt*'s value can never reach the end and the answer is `False`. A
-    conditional or iterative ancestor is passed through: its branch may or may not run, so a statement
-    it guards is conservatively still able to reach the completion. A function boundary is the end of
-    the walk: a statement inside a function supplies that function's return, not the script's, so a
-    body reached through a function node never reaches the script completion. Only a *reachable* later
-    sibling can shadow: the scan for one stops at a `break` or `continue`, which ends the block's
-    straight-line run so nothing behind it executes — the value the abrupt exit carries out to the
-    loop it targets is the one standing when it runs, which the climb then follows into that loop.
-    This is the position every pass that would drop or rewrite a completion-supplying statement must
-    spare under `preserve_script_return`.
-    """
-    node: Node = stmt
-    while node is not root:
-        parent = node.parent
-        if parent is None or isinstance(parent, JsFunctionNode):
-            return False
-        body = get_body(parent)
-        if body is not None:
-            index = next((k for k, s in enumerate(body) if s is node), None)
-            if index is not None:
-                for later in body[index + 1:]:
-                    if definitely_answers_the_completion(later):
-                        return False
-                    if isinstance(later, (JsBreakStatement, JsContinueStatement)):
-                        break
-        node = parent
-    return True
 
 
 def body_returns_undefined(statements: list[Statement]) -> bool:
@@ -2580,28 +2500,6 @@ def try_inline_trivial_function(
             return None
         inlined.append(substituted)
     return inlined[0] if len(inlined) == 1 else JsSequenceExpression(expressions=inlined)
-
-
-def walk_scope(root: Node, *, include_root_body: bool = False) -> Iterator[Node]:
-    """
-    Walk the AST under *root* without descending into nested function bodies. Function boundary
-    nodes are yielded (so their identifiers can be inspected) but their subtrees are suppressed.
-    Children are visited in source order. The walk is textual: it enters the initializer of a class
-    field, which runs at each construction rather than where it is written; the nodes one run
-    evaluates are those `refinery.lib.scripts.js.analysis.evaluation.walk_run` yields.
-
-    When *include_root_body* is True and *root* is itself a function, its body IS traversed (only
-    inner functions are skipped). This is useful when *root* represents the scope being analyzed.
-    """
-    stack: list[Node] = [root]
-    while stack:
-        node = stack.pop()
-        yield node
-        if isinstance(node, FUNCTION_NODES):
-            if not (include_root_body and node is root):
-                continue
-        cc = node.children()
-        stack.extend(reversed(cc))
 
 
 def collect_identifier_names(node: Node) -> set[str]:

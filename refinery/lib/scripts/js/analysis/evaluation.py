@@ -23,6 +23,7 @@ from typing import Callable, Iterator, NamedTuple
 
 from refinery.lib.scripts import Node, child_fields
 from refinery.lib.scripts.js.model import (
+    FUNCTION_NODES,
     LOGICAL_ASSIGNMENT_OPERATORS,
     JsArrayExpression,
     JsArrayPattern,
@@ -100,6 +101,7 @@ __all__ = [
     'evaluation_of',
     'owns_a_run',
     'walk_run',
+    'walk_scope',
 ]
 
 
@@ -423,6 +425,28 @@ def walk_run(owner: Node) -> Iterator[Node]:
         stack.extend(
             child for child in reversed(node.children()) if not evaluated_later(node, child)
         )
+
+
+def walk_scope(root: Node, *, include_root_body: bool = False) -> Iterator[Node]:
+    """
+    Walk the AST under *root* without descending into nested function bodies. Function boundary
+    nodes are yielded (so their identifiers can be inspected) but their subtrees are suppressed.
+    Children are visited in source order. The walk is textual: it enters the initializer of a class
+    field, which runs at each construction rather than where it is written; the nodes one run
+    evaluates are those `refinery.lib.scripts.js.analysis.evaluation.walk_run` yields.
+
+    When *include_root_body* is True and *root* is itself a function, its body IS traversed (only
+    inner functions are skipped). This is useful when *root* represents the scope being analyzed.
+    """
+    stack: list[Node] = [root]
+    while stack:
+        node = stack.pop()
+        yield node
+        if isinstance(node, FUNCTION_NODES):
+            if not (include_root_body and node is root):
+                continue
+        cc = node.children()
+        stack.extend(reversed(cc))
 
 
 def enclosing_run(node: Node) -> Node | None:

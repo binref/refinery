@@ -8,6 +8,7 @@ from typing import Callable
 from unittest import mock
 
 from test import TestBase, lines_executed, todo
+from test.lib.scripts.js import readguard
 from test.lib.scripts.js.readguard import UnitReadRefused, computing, guarding
 from test.lib.scripts.keptcheck import checks
 
@@ -18,12 +19,13 @@ from refinery.lib.scripts.js.analysis import reads as reads_module
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.changes import Published, RunFact
+from refinery.lib.scripts.js.analysis.completion import reaches_script_completion
 from refinery.lib.scripts.js.analysis.effects import EffectModel, build_effects
 from refinery.lib.scripts.js.analysis.environment import FileKind
 from refinery.lib.scripts.js.analysis.evaluation import walk_run
 from refinery.lib.scripts.js.analysis.intrinsics import build_intrinsic_writes
 from refinery.lib.scripts.js.analysis.judgments import EffectJudgments
-from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
+from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel, outside_every_function, strict_at
 from refinery.lib.scripts.js.analysis.reads import (
     PARTS_READ,
     KindOf,
@@ -37,6 +39,7 @@ from refinery.lib.scripts.js.deobfuscation import _Run
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,
+    JsBlockStatement,
     JsCallExpression,
     JsExpressionStatement,
     JsFunctionDeclaration,
@@ -355,6 +358,14 @@ class TestAUnitReadsOutsideItselfOnlyThroughAReadPath(TestBase):
 
 
 class TestAReadPathIsDeclaredOnlyForReadsItCanNote(TestBase):
+
+    def test_every_read_path_of_refinery_is_declared_in_an_analysis(self):
+        for path in reads_module.read_paths():
+            module = path.function.__module__
+            if not module.startswith('refinery.'):
+                continue
+            with self.subTest(path.function.__qualname__):
+                self.assertTrue(module.startswith(('refinery.lib.scripts.analysis.', 'refinery.lib.scripts.js.analysis.')))
 
     def test_a_read_path_naming_a_subject_for_a_kind_noted_as_the_facts_it_names_is_refused_where_it_is_declared(self):
         for label, kind in {
@@ -1179,6 +1190,138 @@ class _AskingWhetherTheStaticBlockRunsAtMostOnce(UnitTransformer):
         return self.generic_visit(node)
 
 
+_X_READ_IN_G_AND_ASKED_ABOUT_IN_F = (
+    'var x = [1]; function f() { return 0; } function g() { return x[0]; } console.log(f(), g());'
+)
+
+_A_FUNCTION_EXPRESSION_HELD_IN_A_NAME_AT_THE_TOP = (
+    'var h = function () { return 0; }; function g() { return h(); } console.log(g());'
+)
+
+_A_FUNCTION_DECLARED_IN_A_BLOCK_AND_CALLED_AFTER_IT = (
+    'function f() { { function k() { return 0; } } return k(); } console.log(f());'
+)
+
+_A_STATEMENT_AT_THE_TOP_BEFORE_ANOTHER = 'function f() { return 0; } f(); console.log(f());'
+
+
+def _asking_in_f(ask: Callable[[ModelCache, Binding], object]) -> type[UnitTransformer]:
+    class _AskingInF(UnitTransformer):
+        asks = True
+
+        def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+            if _is_named(node, 'f'):
+                ask(_models(self, node), _named_at_the_top(self, node, 'x'))
+            return self.generic_visit(node)
+    return _AskingInF
+
+
+class _AskingTheNamesOfTheFunctionHeldInH(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionExpression(self, node: JsFunctionExpression):
+        names = _models(self, node).model.function_names(node)
+        assert names is not None
+        for binding in names.bindings:
+            binding.exported
+        return self.generic_visit(node)
+
+
+class _AskingWhetherTheCopyOfKIsObserved(UnitTransformer):
+    asks = True
+    reach = Reach.NESTED
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            block = next(item for item in node.walk() if isinstance(item, JsFunctionDeclaration) and _is_named(item, 'k'))
+            _models(self, node).model.annex_b_copy_observed(block)
+        return self.generic_visit(node)
+
+
+class _AskingWhetherTheCallAtTheTopReachesTheCompletionOfTheScript(UnitTransformer):
+    asks = True
+
+    def visit_JsExpressionStatement(self, node: JsExpressionStatement):
+        root = scripts.tree_root(node)
+        assert isinstance(root, JsScript)
+        if node.parent is root:
+            reaches_script_completion(node, root)
+        return None
+
+
+_A_FUNCTION_DECLARED_IN_A_FUNCTION_CALLED_WHERE_IT_IS_WRITTEN = (
+    '(function () { function g() { return 1; } return g(); })();'
+)
+
+_A_FREE_NAME_READ_IN_F_NESTED_IN_O = 'function o() { function f() { return undefined; } return f(); } console.log(o());'
+
+
+class _AskingWhetherTheValueOfGReachesItsCallUnchanged(UnitTransformer):
+    asks = True
+    reach = Reach.NESTED
+
+    def visit_JsFunctionExpression(self, node: JsFunctionExpression):
+        models = _models(self, node)
+        declaration = next(item for item in node.walk() if isinstance(item, JsFunctionDeclaration))
+        assert declaration.id is not None
+        g = models.model.binding_of(declaration.id)
+        assert g is not None
+        call = _returned_from(node)
+        models.reaching.value_preserved(g, declaration, call)
+        return self.generic_visit(node)
+
+
+class _AskingWhetherADirectEvalMayHaveDeclaredTheNameFReads(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            _models(self, node).model.free_name_reachable_by_direct_eval(_returned(node))
+        return self.generic_visit(node)
+
+
+def _returned_from(function: JsFunctionExpression) -> Node:
+    assert function.body is not None
+    statement = function.body.body[-1]
+    assert isinstance(statement, JsReturnStatement) and statement.argument is not None
+    return statement.argument
+
+
+_A_BLOCK_IN_A_STATIC_BLOCK = 'class K { static { { var a = 1; } } } function f() { return 0; } f();'
+
+_A_STRICT_SCRIPT_CALLING_F = "'use strict'; function f() { return 0; } f();"
+
+
+class _AskingWhetherTheCodeOfFIsStrict(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            strict_at(_returned(node))
+        return self.generic_visit(node)
+
+
+class _AskingWhetherFIsReachedWithoutItsName(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            _models(self, node).model.reached_without_its_name(node)
+        return self.generic_visit(node)
+
+
+_A_FUNCTION_DECLARED_IN_A_BLOCK_AT_THE_TOP = '{ function k() { return 0; } } if (1) { function m() { return 1; } } console.log(1);'
+
+
+class _AskingWhetherABlockMayGiveTheScriptItsValue(UnitTransformer):
+    asks = True
+
+    def visit_JsBlockStatement(self, node: JsBlockStatement):
+        if outside_every_function(node):
+            strict_at(node)
+        return self.generic_visit(node)
+
+
 class TestALookAsksTheFlowModelsUnderTheNotesOfWhatTheirAnswersRead(TestBase):
 
     def test_a_look_asking_whether_a_value_is_stored_before_another_function_reads_it_is_not_refused(self):
@@ -1272,6 +1415,65 @@ class TestALookAsksTheFlowModelsUnderTheNotesOfWhatTheirAnswersRead(TestBase):
                 _A_STATIC_BLOCK_IN_A_FUNCTION_CALLED_WHERE_IT_IS_WRITTEN,
                 _AskingWhetherTheStaticBlockRunsAtMostOnce,
             )
+
+
+class TestALookAsksTheModelAndTheEffectModelUnderTheNotesOfWhatTheirQuestionsRead(TestBase):
+
+    def test_a_look_asking_where_a_name_of_another_function_is_referenced_is_not_refused(self):
+        _looked_at_under_every_check(_X_READ_IN_G_AND_ASKED_ABOUT_IN_F, _asking_in_f(lambda models, x: models.model.references(x)))
+
+    def test_a_look_asking_whether_a_name_another_function_reads_is_dead_is_not_refused(self):
+        _looked_at_under_every_check(_X_READ_IN_G_AND_ASKED_ABOUT_IN_F, _asking_in_f(lambda models, x: x.is_dead))
+
+    def test_a_look_asking_where_a_name_gets_its_values_is_not_refused(self):
+        _looked_at_under_every_check(_X_READ_IN_G_AND_ASKED_ABOUT_IN_F, _asking_in_f(lambda models, x: models.model.binding_value_sites(x)))
+
+    def test_a_look_asking_whether_some_access_writes_a_name_without_saying_what_is_not_refused(self):
+        _looked_at_under_every_check(_X_READ_IN_G_AND_ASKED_ABOUT_IN_F, _asking_in_f(lambda models, x: x.has_indefinite_write))
+
+    def test_a_look_asking_whether_code_outside_the_file_reaches_a_name_is_not_refused(self):
+        _looked_at_under_every_check(
+            _X_READ_IN_G_AND_ASKED_ABOUT_IN_F,
+            _asking_in_f(lambda models, x: models.model.reached_from_outside(x)),
+        )
+
+    def test_a_look_asking_the_names_of_its_function_which_the_code_around_it_gives_is_not_refused(self):
+        _looked_at_under_every_check(_A_FUNCTION_EXPRESSION_HELD_IN_A_NAME_AT_THE_TOP, _AskingTheNamesOfTheFunctionHeldInH)
+
+    def test_a_look_asking_whether_the_copy_annex_b_makes_of_a_function_declared_in_a_block_is_observed_is_not_refused(self):
+        _looked_at_under_every_check(_A_FUNCTION_DECLARED_IN_A_BLOCK_AND_CALLED_AFTER_IT, _AskingWhetherTheCopyOfKIsObserved)
+
+    def test_a_look_asking_whether_a_statement_at_the_top_gives_the_script_its_value_is_not_refused(self):
+        _looked_at_under_every_check(_A_STATEMENT_AT_THE_TOP_BEFORE_ANOTHER, _AskingWhetherTheCallAtTheTopReachesTheCompletionOfTheScript)
+
+    def test_a_look_asking_whether_a_block_stands_outside_every_function_and_is_strict_is_not_refused(self):
+        _looked_at_under_every_check(_A_FUNCTION_DECLARED_IN_A_BLOCK_AT_THE_TOP, _AskingWhetherABlockMayGiveTheScriptItsValue)
+
+    def test_a_look_asking_whether_a_block_in_a_static_block_stands_outside_every_function_is_not_refused(self):
+        _looked_at_under_every_check(_A_BLOCK_IN_A_STATIC_BLOCK, _AskingWhetherABlockMayGiveTheScriptItsValue)
+
+    def test_a_look_asking_whether_its_code_is_strict_where_the_script_says_so_is_not_refused(self):
+        _looked_at_under_every_check(_A_STRICT_SCRIPT_CALLING_F, _AskingWhetherTheCodeOfFIsStrict)
+
+    def test_a_question_about_the_code_around_a_node_that_reads_past_the_unit_holding_it_is_refused(self):
+        with mock.patch.object(readguard, '_AROUND_ITS_UNIT', frozenset()):
+            with self.assertRaises(UnitReadRefused):
+                _looked_at_under_every_check(_A_STRICT_SCRIPT_CALLING_F, _AskingWhetherTheCodeOfFIsStrict)
+
+    def test_a_look_taking_an_answer_kept_without_notes_whose_finding_read_the_whole_program_is_refused(self):
+        walk = read_path(ReadKind.WHOLE)(lambda: False)
+        with mock.patch.object(model_module, 'arguments_name_their_function', lambda function: walk()):
+            with self.assertRaises(UnitReadRefused):
+                _looked_at_under_every_check(_X_READ_IN_G_AND_ASKED_ABOUT_IN_F, _AskingWhetherFIsReachedWithoutItsName)
+
+    def test_a_look_asking_whether_a_function_its_function_declares_reaches_a_read_unchanged_is_not_refused(self):
+        _looked_at_under_every_check(
+            _A_FUNCTION_DECLARED_IN_A_FUNCTION_CALLED_WHERE_IT_IS_WRITTEN,
+            _AskingWhetherTheValueOfGReachesItsCallUnchanged,
+        )
+
+    def test_a_look_asking_whether_a_direct_eval_may_have_declared_a_name_it_reads_is_not_refused(self):
+        _looked_at_under_every_check(_A_FREE_NAME_READ_IN_F_NESTED_IN_O, _AskingWhetherADirectEvalMayHaveDeclaredTheNameFReads)
 
 
 class TestALookReadsAGraphOnlyUnderTheNoteOfItsOwner(TestBase):
@@ -1413,6 +1615,31 @@ class TestTheWorkOfTheNotes(TestBase):
             return lines_executed(notes.every_fact)
 
         self.assertWorkDoesNotGrow(work, 100)
+
+    def test_asking_again_inside_a_unit_whether_a_name_may_be_rebound_costs_work_not_growing_with_its_with_references(self):
+        def work(count: int) -> int:
+            ast = _parse(F'var o = {{}}, x = 0; with (o) {{ {" ".join("x = x + 1;" for _ in range(count))} }} function f() {{ return x; }}')
+            model = build_semantic_model(ast)
+            x = model.lookup('x', model.root_scope)
+            assert x is not None
+            with reads_module.computing(model, _function(ast, 'f'), ReadNotes()):
+                model.binding_maybe_reassigned_dynamically(x)
+                return lines_executed(lambda: model.binding_maybe_reassigned_dynamically(x))
+
+        self.assertWorkDoesNotGrow(work, 100)
+
+    def test_asking_again_in_a_unit_whether_a_name_may_be_rebound_costs_work_not_growing_with_the_functions_naming_it_in_a_with_body(self):
+        def work(count: int) -> int:
+            functions = ' '.join(F'function w{index}() {{ with (o) {{ x = x + 1; }} }}' for index in range(count))
+            ast = _parse(F'var o = {{}}, x = 0; {functions} function f() {{ return x; }}')
+            model = build_semantic_model(ast)
+            x = model.lookup('x', model.root_scope)
+            assert x is not None
+            with reads_module.computing(model, _function(ast, 'f'), ReadNotes()):
+                model.binding_maybe_reassigned_dynamically(x)
+                return lines_executed(lambda: model.binding_maybe_reassigned_dynamically(x))
+
+        self.assertWorkDoesNotGrow(work, 50)
 
 
 class TestTheNotesUnderTheOldestSupportedPython(TestBase):
