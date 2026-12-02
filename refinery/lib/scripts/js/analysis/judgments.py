@@ -617,13 +617,19 @@ class _EffectAnswers:
     it, how a function or a name is used, and whether the program may run code it does not hold.
     """
     dead_zone_safe: dict[int, bool] = field(default_factory=dict)
-    immutable: dict[tuple[int, frozenset[str] | None, bool], bool] = field(default_factory=dict)
-    uses_arguments: dict[int, bool] = field(default_factory=dict)
+    immutable: NotedAnswers[tuple[int, frozenset[str] | None, bool], bool] = field(
+        default_factory=NotedAnswers,
+    )
+    uses_arguments: NotedAnswers[int, bool] = field(default_factory=NotedAnswers)
     mutators_escape: NotedAnswers[Binding, bool] = field(default_factory=NotedAnswers)
     escapes: NotedAnswers[Node, bool] = field(default_factory=NotedAnswers)
-    function_uses: dict[tuple[Node, frozenset[Node]], FunctionUse] = field(default_factory=dict)
-    name_uses: dict[tuple[Binding, int, frozenset[Node]], FunctionUse] = field(default_factory=dict)
-    runs_code_it_does_not_hold: bool | None = None
+    function_uses: NotedAnswers[tuple[Node, frozenset[Node]], FunctionUse] = field(
+        default_factory=NotedAnswers,
+    )
+    name_uses: NotedAnswers[tuple[Binding, int, frozenset[Node]], FunctionUse] = field(
+        default_factory=NotedAnswers,
+    )
+    runs_code_it_does_not_hold: NotedAnswers[None, bool] = field(default_factory=NotedAnswers)
 
 
 def _weakest(left: _FreshKind, right: _FreshKind) -> _FreshKind:
@@ -909,14 +915,18 @@ class EffectJudgments:
         if exclude is not None:
             return self._immutable_container(
                 binding, set(), inert_methods, exclude, direct_eval_ordered)
-        key = (id(binding), inert_methods, direct_eval_ordered)
-        cached = self._answers.immutable.get(key)
-        if cached is None:
-            cached = self._immutable_container(
-                binding, set(), inert_methods, None, direct_eval_ordered)
-            self._answers.immutable[key] = cached
-        return cached
+        return self._answers.immutable.answer(
+            (id(binding), inert_methods, direct_eval_ordered),
+            lambda _: self._immutable_container(
+                binding,
+                set(),
+                inert_methods,
+                None,
+                direct_eval_ordered,
+            ),
+        )
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def _immutable_container(
         self,
         binding: Binding,
@@ -933,6 +943,21 @@ class EffectJudgments:
         visiting = visiting | {key}
         if self._dynamic_scope_mutates(binding, inert_methods, exclude, direct_eval_ordered):
             return False
+        return self._references_keep_container(binding, visiting, inert_methods, exclude)
+
+    @read_path(ReadKind.REFERENCES, subject='binding')
+    def _references_keep_container(
+        self,
+        binding: Binding,
+        visiting: set[int],
+        inert_methods: frozenset[str] | None,
+        exclude: Node | None,
+    ) -> bool:
+        """
+        Whether no reference of *binding* changes the container it holds (`_immutable_container`),
+        reading the code around each, which the unit holding it covers.
+        """
+        self.model.read_around_the_references_of(binding)
         for ref in self.model.references(binding, exclude=exclude):
             role = container_reference_role(ref)
             if role is ContainerRole.MEMBER_WRITE:
@@ -991,6 +1016,7 @@ class EffectJudgments:
         """
         if not direct_eval_ordered and self.model.local_reachable_by_direct_eval(binding):
             return True
+        self.model.read_around_the_dynamic_references_of(binding)
         for ref in self.model.dynamic_references(binding, exclude=exclude):
             role = container_reference_role(ref)
             if role is ContainerRole.MEMBER_READ:
@@ -1088,19 +1114,16 @@ class EffectJudgments:
         so it is exempt. When the callee can reach `arguments`, the escape is treated as mutable. The
         answer is a structural property of the callee, so it is memoized per function.
         """
-        cached = self._answers.uses_arguments.get(id(func))
-        if cached is None:
-            cached = self._compute_callee_uses_arguments(func)
-            self._answers.uses_arguments[id(func)] = cached
-        return cached
+        return self._answers.uses_arguments.answer(
+            id(func),
+            lambda notes: self._compute_callee_uses_arguments(func, notes),
+        )
 
-    def _compute_callee_uses_arguments(self, func: Node) -> bool:
+    def _compute_callee_uses_arguments(self, func: Node, notes: ReadNotes) -> bool:
+        notes.read(func, ReadKind.CALLEE)
         if isinstance(func, JsArrowFunctionExpression):
             return False
-        func_scope = self.model.parameter_scope(func)
-        if func_scope is None:
-            return False
-        binding = func_scope.bindings.get('arguments')
+        binding = self.model.arguments_declared_by(func)
         if binding is None:
             return False
         if self.model.references(binding):
@@ -1799,11 +1822,13 @@ class EffectJudgments:
     def may_run_code_it_does_not_hold(self) -> bool:
         """
         Whether the program may run code its text does not hold
-        (`refinery.lib.scripts.js.analysis.foreign.may_run_code_it_does_not_hold`), asked once.
+        (`refinery.lib.scripts.js.analysis.foreign.may_run_code_it_does_not_hold`), asked once and
+        kept with the notes of that walk of the whole program.
         """
-        if (answer := self._answers.runs_code_it_does_not_hold) is None:
-            self._answers.runs_code_it_does_not_hold = answer = may_run_code_it_does_not_hold(self.model)
-        return answer
+        return self._answers.runs_code_it_does_not_hold.answer(
+            None,
+            lambda _: may_run_code_it_does_not_hold(self.model),
+        )
 
     @read_path(ReadKind.WRITTEN, subject='name')
     def _name_written(self, name: str) -> bool:
@@ -2076,13 +2101,19 @@ class EffectJudgments:
         aside. The answer is fixed for the model's lifetime, so it is memoized per function and set
         of spared reads: every conversion of a function the interpreter folds asks it again.
         """
-        key = (function, spared)
-        use = self._answers.function_uses.get(key)
-        if use is None:
-            use = self._answers.function_uses[key] = self._compute_function_use(function, spared)
-        return use
+        return self._answers.function_uses.answer(
+            (function, spared),
+            lambda _: self._compute_function_use(function, spared),
+        )
 
+    @read_path(ReadKind.CALLEE, subject='function')
     def _compute_function_use(self, function: Node, spared: frozenset[Node]) -> FunctionUse:
+        """
+        `_function_use` worked out: what the code of *function* and the code around it, where it is
+        written, let a use of it do.
+        """
+        if function.parent is not None:
+            self.model.read_around(function.parent)
         use = FunctionUse.IN_PLACE
         if self.model.reached_without_its_name(function):
             use = FunctionUse.TOUCHED
@@ -2115,19 +2146,27 @@ class EffectJudgments:
         `FunctionUse.TOUCHED` at least. Memoized: a parameter is asked once for every read that
         hands a function to it.
         """
-        key = (name, depth, spared)
-        use = self._answers.name_uses.get(key)
-        if use is None:
-            use = FunctionUse.IN_PLACE
-            if self.model.reached_without_a_read(name):
-                use = FunctionUse.TOUCHED
-            for read in name.reads:
-                if read in spared:
-                    continue
-                use = max(use, self._function_read_use(read, depth))
-                if use is FunctionUse.CONVERSION:
-                    break
-            self._answers.name_uses[key] = use
+        return self._answers.name_uses.answer(
+            (name, depth, spared),
+            lambda _: self._compute_name_use(name, spared, depth),
+        )
+
+    @read_path(ReadKind.REFERENCES, subject='name')
+    def _compute_name_use(self, name: Binding, spared: frozenset[Node], depth: int) -> FunctionUse:
+        """
+        `_name_use` worked out: what each read of *name*, and the code around it, lets a use of the
+        function it holds do.
+        """
+        use = FunctionUse.IN_PLACE
+        if self.model.reached_without_a_read(name):
+            use = FunctionUse.TOUCHED
+        self.model.read_around_the_references_of(name)
+        for read in self.model.reads_of(name):
+            if read in spared:
+                continue
+            use = max(use, self._function_read_use(read, depth))
+            if use is FunctionUse.CONVERSION:
+                break
         return use
 
     def _method_use(self, function: Node) -> FunctionUse | None:
@@ -2158,7 +2197,9 @@ class EffectJudgments:
             return FunctionUse.TOUCHED
         use = FunctionUse.IN_PLACE
         names = frozenset({key})
-        for read in binding.reads:
+        reads = self.model.reads_of(binding)
+        self.model.read_around_the_references_of(binding)
+        for read in reads:
             member = enclosing_operator(read)
             if not isinstance(member, JsMemberExpression) or strip_parens(member.object) is not read:
                 use = max(use, FunctionUse.TOUCHED)

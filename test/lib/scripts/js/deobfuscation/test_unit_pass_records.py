@@ -736,6 +736,19 @@ class _FoldingInFWhereXIsDead(_Recording):
         return _now()
 
 
+class _FoldingInFWhereAHoldsAContainerNoCodeChanges(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if not _string_returned(node, 'later'):
+            return None
+        models = _models(self, node)
+        a = models.model.lookup('a', models.model.root_scope)
+        if a is None or not models.effects.binding_is_immutable_container(a):
+            return None
+        return _now()
+
+
 class _FoldingInAFunctionHeldInANamedK(_Recording):
     asks = True
 
@@ -745,6 +758,17 @@ class _FoldingInAFunctionHeldInANamedK(_Recording):
         function = _function_returning(node)
         names = _models(self, node).model.function_names(function)
         if names is None or names.own.name != 'k':
+            return None
+        return _now()
+
+
+class _FoldingInFWhereTheProgramRunsNoCodeItDoesNotHold(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if not _string_returned(node, 'later'):
+            return None
+        if _models(self, node).effects.may_run_code_it_does_not_hold():
             return None
         return _now()
 
@@ -793,9 +817,18 @@ _X_READ_BY_G = (
     ' console.log(f(), g, u());'
 )
 
+_A_WRITTEN_BY_G = (
+    "var a = [1]; function f() { return 'later'; } function g() { a[0] = 2; } function u() { return 5; }"
+    ' console.log(f(), g, u());'
+)
+
 _A_FUNCTION_HELD_IN_H_INSIDE_O = (
     "function o() { var h = function () { return 'later'; }; return h(); } function u() { return 5; }"
     ' console.log(o(), u());'
+)
+
+_A_CALL_OF_A_GLOBAL_NOTHING_DEFINES = (
+    "function f() { return 'later'; } function u() { return 5; } mystery(); console.log(f(), u());"
 )
 
 
@@ -839,6 +872,10 @@ _X_STORED_AFTER_THE_CALL_OF_A_METHOD_READING_IT = (
 )
 
 _UNRELATED = ' var unrelated = 3;'
+
+
+def _calls_mystery(statement: Node) -> bool:
+    return isinstance(statement, JsExpressionStatement) and 'mystery' in _printed(statement)
 
 
 def _after_an_edit_in_u(source: str, pass_type: type[Transformer]) -> JsScript:
@@ -1366,6 +1403,19 @@ class TestTheLooksOfAUnitPass(TestBase):
         self.assertEqual(_looks_of(ast, _FoldingInFWhereXIsDead), ['u'])
 
     @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_a_name_holds_a_container_no_code_changes_is_taken_again_when_the_function_writing_it_stops(self):
+        ast = _after_an_edit_in_u(_A_WRITTEN_BY_G, _FoldingInFWhereAHoldsAContainerNoCodeChanges)
+        _emptied(ast, 'g')
+        _looks_of(ast, _FoldingInFWhereAHoldsAContainerNoCodeChanges)
+        self.assertIn("return 'now'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_a_name_holds_a_container_no_code_changes_is_not_taken_again_after_an_edit_in_a_third_function(self):
+        ast = _after_an_edit_in_u(_A_WRITTEN_BY_G, _FoldingInFWhereAHoldsAContainerNoCodeChanges)
+        set_value(_literal_in(ast, 'u'), 'value', 7.0)
+        self.assertEqual(_looks_of(ast, _FoldingInFWhereAHoldsAContainerNoCodeChanges), ['u'])
+
+    @a_property_of_the_kept_looks_themselves
     def test_a_look_that_asked_the_names_of_its_function_is_taken_again_when_the_code_around_it_gives_it_another(self):
         ast = _after_an_edit_in_u(_A_FUNCTION_HELD_IN_H_INSIDE_O, _FoldingInAFunctionHeldInANamedK)
         declarator = next(node for node in _named(ast, 'o').walk() if isinstance(node, JsVariableDeclarator))
@@ -1379,6 +1429,13 @@ class TestTheLooksOfAUnitPass(TestBase):
         ast = _after_an_edit_in_u(_A_FUNCTION_HELD_IN_H_INSIDE_O, _FoldingInAFunctionHeldInANamedK)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingInAFunctionHeldInANamedK), ['u'])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_the_program_may_run_code_it_does_not_hold_is_taken_again_when_a_call_of_an_unknown_global_goes(self):
+        ast = _after_an_edit_in_u(_A_CALL_OF_A_GLOBAL_NOTHING_DEFINES, _FoldingInFWhereTheProgramRunsNoCodeItDoesNotHold)
+        set_child_list(ast, 'body', [statement for statement in ast.body if not _calls_mystery(statement)])
+        _looks_of(ast, _FoldingInFWhereTheProgramRunsNoCodeItDoesNotHold)
+        self.assertIn("return 'now'", _printed(ast))
 
     @opportunity
     @a_property_of_the_kept_looks_themselves

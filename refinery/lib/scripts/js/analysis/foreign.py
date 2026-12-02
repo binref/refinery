@@ -25,6 +25,7 @@ from refinery.lib.scripts.js.analysis.model import (
     object_leaves,
     reference_role,
 )
+from refinery.lib.scripts.js.analysis.reads import ReadKind, read_path
 from refinery.lib.scripts.js.keys import call_argument, key_is, key_may_be, key_named
 from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,
@@ -60,6 +61,7 @@ break inside `javascript:` leave it a `javascript:` address.
 """
 
 
+@read_path(ReadKind.WHOLE)
 def may_run_code_it_does_not_hold(model: SemanticModel) -> bool:
     """
     Whether the file of *model* may run code its text does not hold, in one of these shapes:
@@ -82,7 +84,7 @@ def may_run_code_it_does_not_hold(model: SemanticModel) -> bool:
 
     A method of these shapes is found wherever the file reads it to call it, in place or handed
     on: its `call`, `apply` and `bind`, and a name it is stored under, call it as it is called in
-    place (`_may_be_called_with`).
+    place (`_may_be_called_with`). The search walks the whole program, which it notes.
     """
     if model.has_reflection_surface() or model.imports_code() or model.code_load_sites():
         return True

@@ -7,7 +7,7 @@ from typing import Callable
 
 from unittest import mock
 
-from test import TestBase, lines_executed, todo
+from test import TestBase, lines_executed
 from test.lib.scripts.js import readguard
 from test.lib.scripts.js.readguard import UnitReadRefused, computing, guarding
 from test.lib.scripts.keptcheck import checks
@@ -314,10 +314,11 @@ class TestAUnitReadsOutsideItselfOnlyThroughAReadPath(TestBase):
     def test_a_part_whose_notes_are_cut_below_what_the_index_of_its_references_covers_is_refused(self):
         model = build_semantic_model(_parse('function g(o) { o.x = 1; } function h() { g(Math); }'))
 
-        def cut_every_binding(notes: ReadNotes, bindings, kinds) -> None:
+        def cut_every_binding_and_every_answer_taken(notes: ReadNotes, bindings, kinds) -> None:
             notes.bindings = {}
+            notes.taken = {}
 
-        with guarding(), mock.patch.object(ReadNotes, 'leave_out', cut_every_binding):
+        with guarding(), mock.patch.object(ReadNotes, 'leave_out', cut_every_binding_and_every_answer_taken):
             with self.assertRaises(UnitReadRefused):
                 build_intrinsic_writes(model)
 
@@ -570,8 +571,8 @@ def _described_reads(ast: JsScript, notes: ReadNotes) -> set[tuple[str, str]]:
 
 def _noted_asking_alone_and_after_another_asked(
     source: str,
-    first: Callable[[EffectModel, SemanticModel], object],
-    second: Callable[[EffectModel, SemanticModel], object],
+    first: Callable[[EffectModel, SemanticModel], Callable[[], object]],
+    second: Callable[[EffectModel, SemanticModel], Callable[[], object]],
 ) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
     noted: list[set[tuple[str, str]]] = []
     for warmed in (False, True):
@@ -579,11 +580,13 @@ def _noted_asking_alone_and_after_another_asked(
         model = build_semantic_model(ast)
         effects = build_effects(model)
         if warmed:
+            ask = first(effects, model)
             with reads_module.computing(model, _function(ast, 'f'), ReadNotes()):
-                first(effects, model)
+                ask()
+        ask = second(effects, model)
         notes = ReadNotes()
         with reads_module.computing(model, _function(ast, 'g'), notes):
-            second(effects, model)
+            ask()
         noted.append(_described_reads(ast, notes))
     return noted[0], noted[1]
 
@@ -603,56 +606,57 @@ _TWO_ASKERS = 'function f() { return 1; } function g() { return 2; } f(); g();'
 
 class TestAnAnswerTheEffectModelKeepsForManyAskers(TestBase):
 
-    @todo
     def test_whether_the_program_may_run_code_it_does_not_hold_notes_for_a_second_asker_all_it_notes_alone(self):
-        def asked(effects: EffectModel, model: SemanticModel) -> object:
-            return effects.may_run_code_it_does_not_hold()
+        def asked(effects: EffectModel, model: SemanticModel) -> Callable[[], object]:
+            return effects.may_run_code_it_does_not_hold
         alone, second = _noted_asking_alone_and_after_another_asked(_TWO_ASKERS, asked, asked)
         self.assertTrue(alone)
         self.assertLessEqual(alone, second)
 
-    @todo
     def test_whether_a_name_holds_a_container_no_code_changes_notes_for_a_second_asker_all_it_notes_alone(self):
         source = 'function use(x) { return x.length; } var a = []; use(a); ' + _TWO_ASKERS
 
-        def asked(effects: EffectModel, model: SemanticModel) -> object:
-            return effects.binding_is_immutable_container(_named_binding(model, 'a'))
+        def asked(effects: EffectModel, model: SemanticModel) -> Callable[[], object]:
+            a = _named_binding(model, 'a')
+            return lambda: effects.binding_is_immutable_container(a)
         alone, second = _noted_asking_alone_and_after_another_asked(source, asked, asked)
         self.assertTrue(alone)
         self.assertLessEqual(alone, second)
 
-    @todo
     def test_whether_a_callee_reads_its_own_arguments_notes_for_a_second_asker_all_it_notes_alone(self):
         source = 'function use(x) { return x.length; } var a = [], b = []; use(a); use(b); ' + _TWO_ASKERS
 
-        def first(effects: EffectModel, model: SemanticModel) -> object:
-            return effects.binding_is_immutable_container(_named_binding(model, 'a'))
+        def first(effects: EffectModel, model: SemanticModel) -> Callable[[], object]:
+            a = _named_binding(model, 'a')
+            return lambda: effects.binding_is_immutable_container(a)
 
-        def second(effects: EffectModel, model: SemanticModel) -> object:
-            return effects.binding_is_immutable_container(_named_binding(model, 'b'))
+        def second(effects: EffectModel, model: SemanticModel) -> Callable[[], object]:
+            b = _named_binding(model, 'b')
+            return lambda: effects.binding_is_immutable_container(b)
         alone, after = _noted_asking_alone_and_after_another_asked(source, first, second)
         self.assertTrue(alone)
         self.assertLessEqual(alone, after)
 
-    @todo
     def test_what_a_use_of_a_function_may_do_to_it_notes_for_a_second_asker_all_it_notes_alone(self):
         source = 'function h() { return 1; } var k = h; k(); ' + _TWO_ASKERS
 
-        def asked(effects: EffectModel, model: SemanticModel) -> object:
-            return effects.function_object_untouched(_declared_function(model, 'h'))
+        def asked(effects: EffectModel, model: SemanticModel) -> Callable[[], object]:
+            h = _declared_function(model, 'h')
+            return lambda: effects.function_object_untouched(h)
         alone, second = _noted_asking_alone_and_after_another_asked(source, asked, asked)
         self.assertTrue(alone)
         self.assertLessEqual(alone, second)
 
-    @todo
     def test_what_a_read_of_a_name_may_do_to_the_function_it_holds_notes_for_a_second_asker_all_it_notes_alone(self):
         source = 'function h() { return 1; } function i() { return 2; } var k = h; k = i; k(); ' + _TWO_ASKERS
 
-        def first(effects: EffectModel, model: SemanticModel) -> object:
-            return effects.function_object_untouched(_declared_function(model, 'h'))
+        def first(effects: EffectModel, model: SemanticModel) -> Callable[[], object]:
+            h = _declared_function(model, 'h')
+            return lambda: effects.function_object_untouched(h)
 
-        def second(effects: EffectModel, model: SemanticModel) -> object:
-            return effects.function_object_untouched(_declared_function(model, 'i'))
+        def second(effects: EffectModel, model: SemanticModel) -> Callable[[], object]:
+            i = _declared_function(model, 'i')
+            return lambda: effects.function_object_untouched(i)
         alone, after = _noted_asking_alone_and_after_another_asked(source, first, second)
         self.assertTrue(alone)
         self.assertLessEqual(alone, after)
@@ -1238,6 +1242,15 @@ class _AskingWhetherTheCopyOfKIsObserved(UnitTransformer):
         return self.generic_visit(node)
 
 
+class _AskingWhetherTheProgramMayRunCodeItDoesNotHold(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            _models(self, node).effects.may_run_code_it_does_not_hold()
+        return self.generic_visit(node)
+
+
 class _AskingWhetherTheCallAtTheTopReachesTheCompletionOfTheScript(UnitTransformer):
     asks = True
 
@@ -1437,11 +1450,20 @@ class TestALookAsksTheModelAndTheEffectModelUnderTheNotesOfWhatTheirQuestionsRea
             _asking_in_f(lambda models, x: models.model.reached_from_outside(x)),
         )
 
+    def test_a_look_asking_whether_a_name_another_function_reads_holds_a_container_no_code_changes_is_not_refused(self):
+        _looked_at_under_every_check(
+            _X_READ_IN_G_AND_ASKED_ABOUT_IN_F,
+            _asking_in_f(lambda models, x: models.effects.binding_is_immutable_container(x)),
+        )
+
     def test_a_look_asking_the_names_of_its_function_which_the_code_around_it_gives_is_not_refused(self):
         _looked_at_under_every_check(_A_FUNCTION_EXPRESSION_HELD_IN_A_NAME_AT_THE_TOP, _AskingTheNamesOfTheFunctionHeldInH)
 
     def test_a_look_asking_whether_the_copy_annex_b_makes_of_a_function_declared_in_a_block_is_observed_is_not_refused(self):
         _looked_at_under_every_check(_A_FUNCTION_DECLARED_IN_A_BLOCK_AND_CALLED_AFTER_IT, _AskingWhetherTheCopyOfKIsObserved)
+
+    def test_a_look_asking_whether_the_program_may_run_code_it_does_not_hold_is_not_refused(self):
+        _looked_at_under_every_check(_X_READ_IN_G_AND_ASKED_ABOUT_IN_F, _AskingWhetherTheProgramMayRunCodeItDoesNotHold)
 
     def test_a_look_asking_whether_a_statement_at_the_top_gives_the_script_its_value_is_not_refused(self):
         _looked_at_under_every_check(_A_STATEMENT_AT_THE_TOP_BEFORE_ANOTHER, _AskingWhetherTheCallAtTheTopReachesTheCompletionOfTheScript)
@@ -1640,6 +1662,25 @@ class TestTheWorkOfTheNotes(TestBase):
                 return lines_executed(lambda: model.binding_maybe_reassigned_dynamically(x))
 
         self.assertWorkDoesNotGrow(work, 50)
+
+    def test_asking_whether_a_name_read_all_through_one_long_expression_holds_an_unchanged_container_costs_work_linear_in_its_reads(self):
+        def work(count: int) -> int:
+            model = build_semantic_model(_parse(F'var t = [1]; function f() {{ return {" + ".join(["t[0]"] * count)}; }} f();'))
+            effects = build_effects(model)
+            t = model.lookup('t', model.root_scope)
+            assert t is not None
+            return lines_executed(lambda: effects.binding_is_immutable_container(t))
+
+        self.assertWorkGrowsLinearly(work, 100)
+
+    def test_asking_whether_a_function_called_throughout_one_long_expression_is_left_in_place_costs_work_linear_in_its_calls(self):
+        def work(count: int) -> int:
+            ast = _parse(F'function h(n) {{ return n; }} function f() {{ return {" + ".join(["h(0)"] * count)}; }} f();')
+            effects = build_effects(build_semantic_model(ast))
+            h = _function(ast, 'h')
+            return lines_executed(lambda: effects.function_object_untouched(h))
+
+        self.assertWorkGrowsLinearly(work, 100)
 
 
 class TestTheNotesUnderTheOldestSupportedPython(TestBase):
