@@ -52,8 +52,7 @@ the locator of the graphs where an element stands
 element, whether the locator places it or not. Either has to be covered by a note of that graph
 (`refinery.lib.scripts.js.analysis.reads.ReadKind.GRAPH`) or by a body walked at or above its
 owner. Such a note covers the own code of the owner: the nodes its run evaluates, down to the roots
-of the runs nested in it (`_graph_holds`). A look reads none of the flow models that keep their
-answers without notes (`_UNNOTED_FLOW_MODELS`).
+of the runs nested in it (`_graph_holds`).
 
 A look of a pass that looks at one unit at a time
 (`refinery.lib.scripts.js.deobfuscation.unitpass.Look`) is checked as such a unit, whose code is the
@@ -72,9 +71,8 @@ its own computations only. What the check reads back of a unit once it is done i
 model either (`test.lib.scripts.guard.exempting`), as the unit may have moved the tree on.
 
 Every such unit is computed with the answers the semantic model and the effect model keep emptied,
-and a look with those of the flow models that keep their answers with notes as well
-(`_FLOW_MODELS`), so that none of them hides a read from these checks, whoever worked it out first.
-An answer a model keeps without notes beside
+and a look with those of the flow models as well (`_FLOW_MODELS`), so that none of them hides a
+read from these checks, whoever worked it out first. An answer a model keeps without notes beside
 it notes nothing where it is taken again, so what finding it noted has to be noted by the
 innermost read path around the question at every call: the fact of its subject, a fact of the
 program it names, or a read at or below the body it names. Anything else would be noted only by
@@ -167,19 +165,11 @@ _KEPT_FOR_A_QUESTION: dict[type, tuple[str, dict[str, ReadKind]]] = {
     EffectState     : ('the effect model', {'summaries': ReadKind.SUMMARY, 'writers': ReadKind.WRITERS}),
 }
 
-_UNNOTED_FLOW_MODELS: tuple[type, ...] = (
-    TamperingModel,
-)
-"""
-The flow models whose answers are kept for a version without the notes of what working them out
-read: a look taking one would hand a second look the answer and none of its reads, so a look reads
-none of them.
-"""
-
 _FLOW_MODELS: tuple[type, ...] = (
     DominanceModel,
     ReachingModel,
     DefiniteAssignmentModel,
+    TamperingModel,
 )
 """
 The flow models whose answers to the questions asked of them are kept for a version, each in one
@@ -767,24 +757,21 @@ and its locator. Read outside a read path, each hands a look graphs that no note
 @contextlib.contextmanager
 def _looking() -> Generator[None, None, None]:
     """
-    While a look is computed, give every flow model that keeps its answers with notes
-    (`_FLOW_MODELS`) answers of the look's own, empty when the look begins and dropped when it
-    ends; refuse every answer of the flow models that keep theirs without notes
-    (`_UNNOTED_FLOW_MODELS`), and every read of the control-flow model outside its finders
-    (`_BEYOND_THE_FINDERS`). The classes are watched while a look is on the stack alone.
+    While a look is computed, give every flow model (`_FLOW_MODELS`) answers of the look's own,
+    empty when the look begins and dropped when it ends, and refuse every read of the control-flow
+    model outside its finders (`_BEYOND_THE_FINDERS`). The classes are watched while a look is on
+    the stack alone.
     """
     _looks[0] += 1
     restore: list[tuple[type, typing.Callable | None]] = []
     if _looks[0] == 1:
-        for kind in (*_FLOW_MODELS, *_UNNOTED_FLOW_MODELS, JsControlFlowModel):
+        for kind in (*_FLOW_MODELS, JsControlFlowModel):
             restore.append((kind, kind.__dict__.get('__getattribute__')))
             read = kind.__getattribute__
             if kind is JsControlFlowModel:
                 setattr(kind, '__getattribute__', _read_through_the_finders(read))
-            elif kind in _FLOW_MODELS:
-                setattr(kind, '__getattribute__', _answered_in_the_look(read))
             else:
-                setattr(kind, '__getattribute__', _read_with_notes(kind, read))
+                setattr(kind, '__getattribute__', _answered_in_the_look(read))
     try:
         yield
     finally:
@@ -806,14 +793,6 @@ def _answered_in_the_look(read: typing.Callable[..., object]):
         if held is None:
             held = _answers_of_the_look[id(self)] = (self, type(read(self, name))())
         return held[1]
-    return get
-
-
-def _read_with_notes(kind: type, read: typing.Callable[..., object]):
-    def get(self, name: str):
-        if name[0] != '_' and _checked() and _part().look:
-            refuse(F'an answer of the {kind.__name__}, which keeps its answers without the notes of what they read, in a look')
-        return read(self, name)
     return get
 
 

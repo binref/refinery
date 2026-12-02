@@ -60,6 +60,7 @@ from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
     _pattern_reflective_exposure,
 )
+from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, ReadNotes, read_path
 from refinery.lib.scripts.js.keys import (
     NO_IS_STRICTER,
     KeyAssumptions,
@@ -366,8 +367,9 @@ class _TamperingAnswers:
     and the *sites*, or `None` where it vouches for no anchor (`TamperingModel.find_sites`), with
     how often each is *listed* and the sites *grouped* by the activation evaluating each; whether
     the built-ins are intact at each anchor; whether each activation, and every one up to the script
-    root, is invoked at most once (*once*); where the value of each function flows; and the single
-    value a binding holds at a point.
+    root, is invoked at most once (*once*); where the value of each function flows (*flows*) and
+    whether nothing can run it but what its flow lists (*complete*), each with the notes of what
+    finding it read; and the single value a binding holds at a point.
     """
     found: bool = False
     sites: list[Node] | None = None
@@ -375,7 +377,8 @@ class _TamperingAnswers:
     grouped: dict[Node, list[Node]] = field(default_factory=dict)
     intact_at: dict[int, bool] = field(default_factory=dict)
     once: dict[Node | None, bool] = field(default_factory=dict)
-    flows: dict[int, _Flow] = field(default_factory=dict)
+    flows: NotedAnswers[Node, _Flow] = field(default_factory=NotedAnswers)
+    complete: NotedAnswers[Node, bool] = field(default_factory=NotedAnswers)
     positioned: dict[tuple[int, int], Node | None] = field(default_factory=dict)
 
 
@@ -642,11 +645,16 @@ class TamperingModel:
         script-scope name under any opaque surface (executable text in the global scope can
         re-invoke it by name), or a function-local name reflection can reach in its own scope. A
         function whose enumeration is complete is one whose listed invocations are every way its
-        body runs.
+        body runs. Kept per function with the notes of what finding it read: the code around the
+        function, what each of its names is, holds and where it is read, and the facts of the
+        program.
         """
+        return self._answers.complete.answer(function, lambda notes: self._compute_enumeration_is_complete(function, notes))
+
+    def _compute_enumeration_is_complete(self, function: Node, notes: ReadNotes) -> bool:
+        names = self.dominance.names_of(function, notes)
         if self.model.callable_from_outside(function):
             return False
-        names = self.model.function_names(function)
         for binding in () if names is None else names.bindings:
             owner = binding.scope.var_scope
             if owner is None or owner.kind is ScopeKind.SCRIPT:
@@ -656,6 +664,7 @@ class TamperingModel:
                 return False
         return True
 
+    @read_path(ReadKind.CALLS)
     def every_invocation_discards_the_value(
         self, function: Node, value_discarded: Callable[[Node], bool],
     ) -> bool:
@@ -683,18 +692,19 @@ class TamperingModel:
     def _invocations_of(self, function: Node) -> _Flow:
         """
         The positions *function*'s value reaches: the reads of the name it is invoked through, or
-        the function node itself when no name pins it — the immediate-invocation form. Memoized per
-        function; the reads are model facts, fixed for the model's lifetime.
+        the function node itself when no name pins it — the immediate-invocation form. Kept per
+        function with the notes of what finding them read: the code around the function and around
+        every position the value reaches, in the runs evaluating them, and what each name the value
+        is stored in is, holds and where it is read.
         """
-        cached = self._answers.flows.get(id(function))
-        if cached is None:
-            names = self.model.function_names(function)
-            frontier = list(names.reads) if names is not None else [function]
-            cached = self._flow(frontier, through_constructions=False)
-            self._answers.flows[id(function)] = cached
-        return cached
+        return self._answers.flows.answer(function, lambda notes: self._compute_invocations_of(function, notes))
 
-    def _flow(self, frontier: list[Node], *, through_constructions: bool) -> _Flow:
+    def _compute_invocations_of(self, function: Node, notes: ReadNotes) -> _Flow:
+        names = self.dominance.names_of(function, notes)
+        frontier: list[Node] = [*names.reads] if names is not None else [function]
+        return self._flow(frontier, through_constructions=False, notes=notes)
+
+    def _flow(self, frontier: list[Node], *, through_constructions: bool, notes: ReadNotes | None = None) -> _Flow:
         """
         The one forward value-flow walk: every position that obtains a value the walk follows. The
         positions are read the same way whichever value is flowing — the callee of a call or `new`
@@ -707,7 +717,9 @@ class TamperingModel:
         *frontier* holds the nodes whose positions the walk starts from — the reads of a binding,
         or a value expression. A binding the walk follows must have its reads enumerable: dynamic
         references a `with` body records, or a write nothing attributes, make the flow escape
-        rather than guess at what runs.
+        rather than guess at what runs. Where the walk is made for an answer kept with *notes*, it
+        notes in them the code around every position, in the run evaluating it, and what each name
+        it follows is, holds and where it is read.
         """
         invocations: list[Node] = []
         escapes: list[Node] = []
@@ -718,6 +730,8 @@ class TamperingModel:
             if id(node) in visited:
                 continue
             visited.add(id(node))
+            if notes is not None:
+                self.dominance.read_around(node)
             cursor = node
             parent = cursor.parent
             while isinstance(parent, JsParenthesizedExpression):
@@ -741,7 +755,7 @@ class TamperingModel:
                     continue
                 invocations.append(parent)
                 continue
-            reads = self._stored_reads(parent, cursor)
+            reads = self._stored_reads(parent, cursor, notes)
             if reads is None:
                 escapes.append(node)
             else:
@@ -749,7 +763,7 @@ class TamperingModel:
         return _Flow(invocations, escapes)
 
     def _stored_reads(
-        self, parent: Node, node: Node,
+        self, parent: Node, node: Node, notes: ReadNotes | None = None,
     ) -> list[Node] | None:
         """
         The reads of the binding *node* is stored into by *parent* — a declarator initializer or
@@ -776,6 +790,8 @@ class TamperingModel:
             return []
         else:
             return None
+        if binding is not None and notes is not None:
+            notes.read_name(binding)
         if binding is None or binding.dynamic_refs or binding.has_indefinite_write:
             return None
         return list(binding.reads)

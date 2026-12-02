@@ -1120,6 +1120,39 @@ class _AskingWhetherTheValueOfXReachesItsReadBesideTheStoreOfF(UnitTransformer):
         return self.generic_visit(node)
 
 
+_G_CALLED_IN_F_AND_IN_K = (
+    'function g() { return 1; } function f() { return g(); } function k() { g(); } console.log(f(), k());'
+)
+
+_G_STORED_IN_H_AND_CALLED_THROUGH_IT = 'function g() { return 1; } var h = g; function f() { h(); } console.log(f());'
+
+
+class _AskingWhetherEveryCallOfGDiscardsItsValue(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'g'):
+            _models(self, node).tampering.every_invocation_discards_the_value(node, lambda _: True)
+        return self.generic_visit(node)
+
+
+class _AskingWhetherTheBuiltInsAreIntactWhereFReturns(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            _models(self, node).builtins_intact_at(_returned(node))
+        return self.generic_visit(node)
+
+
+class _AskingOverTheWholeProgramWhetherTheBuiltInsAreIntactWhereFReturns(Transformer):
+
+    def visit_JsScript(self, node: JsScript):
+        f = next(item for item in node.body if isinstance(item, JsFunctionDeclaration) and _is_named(item, 'f'))
+        _models(self, node).builtins_intact_at(_returned(f))
+        return None
+
+
 class TestALookAsksTheFlowModelsUnderTheNotesOfWhatTheirAnswersRead(TestBase):
 
     def test_a_look_asking_whether_a_value_is_stored_before_another_function_reads_it_is_not_refused(self):
@@ -1184,6 +1217,24 @@ class TestALookAsksTheFlowModelsUnderTheNotesOfWhatTheirAnswersRead(TestBase):
             _X_READ_BESIDE_A_STORE_THROUGH_THE_GLOBAL_OBJECT_IN_F_NESTED_IN_O,
             _AskingWhetherTheValueOfXReachesItsReadBesideTheStoreOfF,
         )
+
+    def test_a_look_asking_whether_every_call_of_its_function_discards_its_value_is_not_refused(self):
+        _looked_at_under_every_check(_G_CALLED_IN_F_AND_IN_K, _AskingWhetherEveryCallOfGDiscardsItsValue)
+
+    def test_a_look_asking_whether_every_call_of_its_function_discards_its_value_where_another_name_holds_it_is_not_refused(self):
+        _looked_at_under_every_check(_G_STORED_IN_H_AND_CALLED_THROUGH_IT, _AskingWhetherEveryCallOfGDiscardsItsValue)
+
+    def test_a_look_asking_whether_the_built_ins_are_intact_at_a_point_is_refused(self):
+        with self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(_X_READ_IN_F_WHICH_G_CALLS, _AskingWhetherTheBuiltInsAreIntactWhereFReturns)
+
+    def test_a_look_asking_whether_the_built_ins_are_intact_at_a_point_the_program_asked_about_before_the_look_is_refused(self):
+        with self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(
+                _X_READ_IN_F_WHICH_G_CALLS,
+                _AskingOverTheWholeProgramWhetherTheBuiltInsAreIntactWhereFReturns,
+                _AskingWhetherTheBuiltInsAreIntactWhereFReturns,
+            )
 
 
 class TestALookReadsAGraphOnlyUnderTheNoteOfItsOwner(TestBase):

@@ -38,6 +38,7 @@ from refinery.lib.scripts.js.model import (
     JsScript,
     JsStringLiteral,
     JsVariableDeclaration,
+    value_is_discarded,
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.parser import JsParser
@@ -702,6 +703,29 @@ class _FoldingWhereNoOtherCodeChangesXInF(_Recording):
         return _now() if _string_returned(node, 'later') else None
 
 
+def _function_returning(node: JsReturnStatement) -> Node:
+    body = node.parent
+    assert body is not None and body.parent is not None
+    return body.parent
+
+
+class _FoldingWhereEveryCallOfItsFunctionDiscardsTheValue(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if not _string_returned(node, 'later'):
+            return None
+        tampering = _models(self, node).tampering
+        if not tampering.every_invocation_discards_the_value(_function_returning(node), value_is_discarded):
+            return None
+        return _now()
+
+
+_G_RETURNED_BY_F = (
+    "function g() { return 'later'; } function f() { return g(); } function u() { return 5; }"
+    ' console.log(f(), u());'
+)
+
 _A_LET_DECLARED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F = (
     "console.log(g()); let x = 1; function f() { x; return 'later'; } function g() { return f(); }"
     ' function u() { return 5; } console.log(u());'
@@ -1328,6 +1352,34 @@ class TestTheLooksOfAUnitPass(TestBase):
         ast = _after_an_edit_in_u(_X_WRITTEN_THROUGH_H_WHICH_F_AND_K_ASK_ABOUT, _FoldingWhereNoOtherCodeChangesXInF)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingWhereNoOtherCodeChangesXInF), ['u'])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_every_call_discards_its_value_is_taken_again_when_a_caller_stops_using_it(self):
+        ast = _after_an_edit_in_u(_G_RETURNED_BY_F, _FoldingWhereEveryCallOfItsFunctionDiscardsTheValue)
+        body = _named(ast, 'f').body
+        assert body is not None
+        set_child_list(body, 'body', [_parsed('g();').body[0]])
+        _looks_of(ast, _FoldingWhereEveryCallOfItsFunctionDiscardsTheValue)
+        self.assertIn("return 'now'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_every_call_discards_its_value_is_taken_again_when_another_function_starts_using_it(self):
+        ast = _after_an_edit_in_u(_G_RETURNED_BY_F, _FoldingWhereEveryCallOfItsFunctionDiscardsTheValue)
+        _body_replaced_by(ast, 'u', 'return g();')
+        self.assertIn('g', _looks_of(ast, _FoldingWhereEveryCallOfItsFunctionDiscardsTheValue))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_every_call_discards_its_value_is_not_taken_again_after_an_edit_in_a_third_function(self):
+        ast = _after_an_edit_in_u(_G_RETURNED_BY_F, _FoldingWhereEveryCallOfItsFunctionDiscardsTheValue)
+        set_value(_literal_in(ast, 'u'), 'value', 7.0)
+        self.assertEqual(_looks_of(ast, _FoldingWhereEveryCallOfItsFunctionDiscardsTheValue), ['u'])
+
+    @opportunity
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_every_call_discards_its_value_is_not_taken_again_after_an_unrelated_edit_at_the_top(self):
+        ast = _after_an_edit_in_u(_G_RETURNED_BY_F + _UNRELATED, _FoldingWhereEveryCallOfItsFunctionDiscardsTheValue)
+        _unrelated_changed(ast)
+        self.assertEqual(_looks_of(ast, _FoldingWhereEveryCallOfItsFunctionDiscardsTheValue), ['JsVariableDeclaration'])
 
     @a_property_of_the_kept_looks_themselves
     def test_a_look_that_asked_whether_a_read_of_an_undeclared_name_is_established_is_taken_again_when_the_write_precedes_the_call(self):
