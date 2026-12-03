@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from test import TestBase, opportunity
+from test import TestBase, lines_executed, opportunity
 from test.lib.scripts.js.printing import function_named
 
 from refinery.lib.scripts.js.analysis.liveness import build_liveness
@@ -274,3 +274,16 @@ class TestLiveness(TestBase):
     def test_nothing_is_live_around_an_element_no_graph_places(self):
         ast, lv = self._build('var f = function (a = g()) { return a; };')
         self.assertIsNone(lv.live_around(self._call(ast, 'g')))
+
+
+class TestTheCostOfSolvingLiveness(TestBase):
+
+    @opportunity
+    def test_a_function_holding_no_variable_liveness_tracks_costs_nothing_to_solve_however_large(self):
+        def work(size: int) -> int:
+            body = ' '.join('use(g);' for _ in range(size))
+            ast = JsParser(F'var g = 1; function f() {{ {body} }} f(); use(g);').parse()
+            liveness = build_liveness(build_semantic_model(ast))
+            return lines_executed(liveness.solve_every_graph)
+
+        self.assertWorkDoesNotGrow(work, 10)

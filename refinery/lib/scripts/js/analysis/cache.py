@@ -53,7 +53,13 @@ from refinery.lib.scripts.js.analysis.intrinsics import (
     WriteSpeculation,
 )
 from refinery.lib.scripts.js.analysis.judgments import RunRecords
-from refinery.lib.scripts.js.analysis.liveness import LivenessModel, build_liveness
+from refinery.lib.scripts.js.analysis.liveness import (
+    LivenessModel,
+    LivenessState,
+    build_liveness_state,
+    liveness_states_agree,
+    update_liveness,
+)
 from refinery.lib.scripts.js.analysis.model import ModelOptions, SemanticModel
 from refinery.lib.scripts.js.analysis.reaching import ReachingModel, build_reaching
 from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadNotes, apart, share
@@ -120,6 +126,19 @@ def _served_scan_state(cache: ModelCache) -> ScanState:
 def _served_effects(kept: KeptEffects, cache: ModelCache) -> EffectModel:
     record_assumed_keys(kept)
     return EffectModel(cache.model, cache.dominance, cache.intrinsic_writes, cache.records, kept.state)
+
+
+def _served_liveness(state: LivenessState, cache: ModelCache) -> LivenessModel:
+    liveness = LivenessModel(
+        cache.model,
+        cache.control_flow,
+        cache.binding_records,
+        cache.described,
+        state,
+    )
+    if cache._holds():
+        liveness.solve_every_graph()
+    return liveness
 
 
 _BESIDE_THE_MODEL: frozenset[type[ReportChain]] = frozenset({RecordChange, ScanChange, EffectChange})
@@ -204,7 +223,9 @@ class ModelCache(ModelCacheBase):
     # edit costs the graphs of the runs it touched (`update_control_flow_model`). The records of
     # the bindings are derived from the semantic model and follow the reports of its updates
     # (`update_records`), the write scan those of the records, and the effect model those of all
-    # three (`update_kept_effects`).
+    # three (`update_kept_effects`). Liveness keeps the solve of the graph of each function until
+    # the reports of the model, the records and the graphs reach what solving it read
+    # (`update_liveness`).
     _KEPT = {
         '_model': KeptSlot(
             frozenset({Input.TREE, Input.OPTIONS}),
@@ -236,6 +257,13 @@ class ModelCache(ModelCacheBase):
             kept_effects_agree,
             base=_served_scan_state,
             serve=_served_effects,
+        ),
+        '_liveness': KeptSlot(
+            frozenset({Input.TREE, Input.OPTIONS}),
+            update_liveness,
+            liveness_states_agree,
+            base=_served_record_state,
+            serve=_served_liveness,
         ),
     }
 
@@ -541,16 +569,11 @@ class ModelCache(ModelCacheBase):
     def liveness(self) -> LivenessModel:
         """
         The `refinery.lib.scripts.js.analysis.liveness.LivenessModel` for this root, for the version
-        of the tree the models it reads describe. Served while a pin holds the models, it has every
-        graph solved (`_read_whole`).
+        of the tree the models it reads describe, over the solves kept across edits
+        (`refinery.lib.scripts.js.analysis.liveness.update_liveness`). Served while a pin holds the
+        models, it solves the graph of every function it holds no solve of (`_read_whole`).
         """
-        return self._lazy('_liveness', self._built_liveness)
-
-    def _built_liveness(self) -> LivenessModel:
-        liveness = build_liveness(self.model, self.control_flow, self.binding_records, self._described)
-        if self._holds():
-            liveness.solve_every_graph()
-        return liveness
+        return self._derived('_liveness', lambda: build_liveness_state(self))
 
     @property
     def dominance(self) -> DominanceModel:
@@ -598,11 +621,11 @@ class ModelCache(ModelCacheBase):
         """
         The tampering model finds its sites
         (`refinery.lib.scripts.js.analysis.tampering.TamperingModel.find_sites`), which it otherwise
-        finds at its first question, and liveness solves every graph
-        (`refinery.lib.scripts.js.analysis.liveness.LivenessModel.solve_every_graph`), which it
-        otherwise solves at the first question about it. Either reads the tree apart from the
-        computation that holds it, as a model is built: what a block holding them reads is what it
-        asks.
+        finds at its first question, and liveness solves the graph of every function it holds no
+        solve of (`refinery.lib.scripts.js.analysis.liveness.LivenessModel.solve_every_graph`),
+        which it otherwise solves at the first question about it. Either reads the tree apart from
+        the computation that holds it, as a model is built: what a block holding them reads is what
+        it asks.
         """
         if slot == '_tampering' and (tampering := self._tampering) is not None:
             with self._building():

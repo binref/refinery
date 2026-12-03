@@ -279,6 +279,32 @@ class NoteIndex:
                 found.add((Holder.PART, holder))
         return found
 
+    def holdings(self) -> dict[tuple[str, object], dict[Owner, frozenset[ReadKind]]]:
+        """
+        What the index holds, each holder taken to the results it stands for, so that two indexes
+        built over the same notes compare equal however their answers kept for many are held: per
+        read of a subject, unit looked at, fact and the whole program, the results whose notes name
+        it, with the kinds of read they name of a subject.
+        """
+        owned: dict[tuple[str, object], dict[Owner, frozenset[ReadKind]]] = {}
+
+        def add(where: tuple[str, object], holder: _Key, kinds: frozenset[ReadKind]) -> None:
+            entry = owned.setdefault(where, {})
+            for owner in self.owners_of([holder]):
+                entry[owner] = entry.get(owner, frozenset()) | kinds
+
+        for kind, held_of in self.subjects.items():
+            for subject, held in held_of.items():
+                for holder in holders(held):
+                    add(('subject', subject), holder, frozenset({kind}))
+        for category, entries in (('unit', self.units), ('fact', self.facts)):
+            for key, held in entries.items():
+                for holder in holders(held):
+                    add((category, key), holder, frozenset())
+        for holder in self.whole:
+            add(('whole', None), holder, frozenset())
+        return owned
+
 
 def reached(
     index: NoteIndex,

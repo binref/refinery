@@ -27,6 +27,12 @@ ask where it is live there. The tracking is kept separate from `LivenessModel.is
 which retains its strict function-local candidacy, so widening the dataflow never widens what
 counts as a removable dead store.
 
+A cache keeps the solve of the graph of each function across edits (`LivenessState`,
+`update_liveness`) until an edit reaches what solving it read: the graph, what it read of a binding,
+or the names in the code of the function, which the model looks up again where a declaration around
+them changes. A round of a pass after an edit then solves the graphs the edit reached, not every
+graph of the program. The graphs of the script and of fields track no binding and are never solved.
+
 The public surface — `LivenessModel.live_in`, `LivenessModel.live_out`,
 `LivenessModel.live_around`, `LivenessModel.node_of`, `LivenessModel.is_dead_store`,
 `LivenessModel.dead_stores`, `LivenessModel.is_dead_on_entry`, `LivenessModel.pseudo_local_owner`,
@@ -35,6 +41,10 @@ layers.
 """
 from __future__ import annotations
 
+import typing
+import weakref
+
+from dataclasses import dataclass, field
 from typing import Iterator, NamedTuple
 
 from refinery.lib.scripts import Node, tree_version
@@ -44,10 +54,19 @@ from refinery.lib.scripts.js.analysis.cfg import (
     ControlFlowGraph,
     JsControlFlowModel,
     build_control_flow_model,
+    report_of,
+)
+from refinery.lib.scripts.js.analysis.changes import (
+    FlowChange,
+    ModelChange,
+    RecordChange,
+    ReportChain,
+    Standing,
 )
 from refinery.lib.scripts.js.analysis.evaluation import (
     evaluated_later,
     evaluated_whenever_completed,
+    owns_a_run,
 )
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
@@ -60,13 +79,26 @@ from refinery.lib.scripts.js.analysis.model import (
     is_use_position,
     reference_role,
 )
-from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, read_path
+from refinery.lib.scripts.js.analysis.reach import Holder, NoteIndex, reached
+from refinery.lib.scripts.js.analysis.reads import (
+    NotedAnswers,
+    ReadKind,
+    ReadNotes,
+    computing,
+    read_path,
+    settle_every_standing,
+)
 from refinery.lib.scripts.js.analysis.records import BindingRecords, build_records
 from refinery.lib.scripts.js.model import (
+    FUNCTION_NODES,
     JsAssignmentExpression,
     JsIdentifier,
     JsVariableDeclarator,
 )
+from refinery.lib.scripts.modelcache import ChangeSet
+
+if typing.TYPE_CHECKING:
+    from refinery.lib.scripts.js.analysis.cache import ModelCache
 
 _CANDIDATE_KINDS = (BindingKind.VAR, BindingKind.LET)
 
@@ -88,6 +120,67 @@ class _Found(NamedTuple):
     tracked: dict[Binding, bool]
 
 
+_READS: frozenset[type[ReportChain]] = frozenset({ModelChange, RecordChange, FlowChange})
+"""
+The states whose reports a liveness kept across edits reads (`LivenessState.standing`): the
+semantic model, the records of its bindings and the graphs.
+"""
+
+
+def tracks_bindings(owner: Node) -> bool:
+    """
+    Whether the graph of *owner* can track a binding, which only the graph of a function can: a
+    local it tracks is one of the function whose body scope is a function's
+    (`LivenessModel._trackable`), and the one function holding every reference of a script-scope
+    name is a function (`LivenessModel.pseudo_local_owner`). The scope of the script and the scope
+    a field runs in are no function's, so every live set of their graphs is empty.
+    """
+    return isinstance(owner, FUNCTION_NODES)
+
+
+class Solve(NamedTuple):
+    """
+    The solve of the graph of one function: the graph solved, and the bindings live on entry to
+    and on exit from each of its nodes, by the identity of the node.
+    """
+    graph: ControlFlowGraph
+    live_in: dict[int, frozenset[Binding]]
+    live_out: dict[int, frozenset[Binding]]
+
+
+def _no_cache() -> ModelCache | None:
+    return None
+
+
+@dataclass(eq=False)
+class LivenessState:
+    """
+    What liveness keeps across edits (`refinery.lib.scripts.modelcache.KeptSlot`): the solve of
+    every graph solved so far, kept with the notes of what solving it read (*solved*); the notes,
+    indexed by what they name (*index*); the owners of the graphs that track a binding
+    (`tracks_bindings`) and are not solved yet (*due*); where the state stands in the reports of
+    the semantic model, of the records and of the graphs (*standing*); and the cache that built the
+    state or last brought it up to date, held weakly (*cache*), over whose models the reuse check
+    solves a state built from scratch (`liveness_states_agree`).
+    """
+    due: set[Node]
+    standing: Standing | None = None
+    cache: typing.Callable[[], ModelCache | None] = _no_cache
+    solved: NotedAnswers[Node, Solve] = field(default_factory=NotedAnswers)
+    index: NoteIndex = field(default_factory=NoteIndex)
+
+    def forget(self, owner: Node) -> None:
+        """
+        Forget the solve of the graph of *owner* and its notes, so that the graph is due again.
+        """
+        held = self.solved.kept(owner)
+        if held is None:
+            return
+        self.solved.forget(owner)
+        self.index.drop((Holder.PART, owner), held[1])
+        self.due.add(owner)
+
+
 class LivenessModel:
     """
     Flow-sensitive live-variable sets and dead-store verdicts for one script, built over a
@@ -95,14 +188,16 @@ class LivenessModel:
     with `live_in` and `live_out`, find the node standing for an AST element with `node_of`, and ask
     whether a write is dead with `is_dead_store`. Build through `build_liveness`.
 
-    The graph of a function is solved at the first question about it. The live sets are kept for
-    the version of the tree the models it reads describe (*version*, by default the version the
-    tree stands at), and the notes of what solving each graph read with it
-    (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`): the graph, what each binding it tracks
-    is, and the one function holding every reference of each script-scope name it tracks. A solve
-    asked once the tree moved past that version is refused: the graph and the tree no longer
-    agree. A model held across edits has every graph solved before the first one
-    (`solve_every_graph`).
+    The graph of a function is solved at the first question about it; the graphs of the script
+    and of fields track no binding (`tracks_bindings`) and are never solved. Each solve is kept
+    with the notes of what it read (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`): the
+    graph, what each binding it tracks is, the one function holding every reference of each
+    script-scope name it tracks, and the code of its function, whose names it resolves. A model
+    held across edits has every graph solved before the first one (`solve_every_graph`). The
+    solves are kept in *state*, which a cache keeps across edits (`update_liveness`); a model built
+    without one starts from none. The model answers for the version of the tree the models it
+    reads describe (*version*, by default the version the tree stands at): a solve asked once the
+    tree moved past that version is refused, as the graph and the tree no longer agree.
     """
 
     def __init__(
@@ -111,21 +206,20 @@ class LivenessModel:
         control_flow: JsControlFlowModel | None = None,
         records: BindingRecords | None = None,
         version: int | None = None,
+        state: LivenessState | None = None,
     ):
         self.model = model
         self._flow = control_flow if control_flow is not None else build_control_flow_model(model.root)
         self._records = records if records is not None else BindingRecords(build_records(model))
         self._version = tree_version(model.root) if version is None else version
-        self._live_in: dict[int, frozenset[Binding]] = {}
-        self._live_out: dict[int, frozenset[Binding]] = {}
-        self._solved: NotedAnswers[Node, None] = NotedAnswers()
+        self._state = LivenessState(_functions(self._flow)) if state is None else state
 
     def solve_every_graph(self) -> None:
         """
-        Solve the graph of every function, the script and every field that runs at each
-        construction, as the tree stands at the version the models describe.
+        Solve the graph of every function not solved yet, as the tree stands at the version the
+        models describe.
         """
-        for owner in self._flow.owners():
+        for owner in list(self._state.due):
             self._solving(owner)
 
     def live_in(self, node: CfgNode) -> frozenset[Binding]:
@@ -133,31 +227,87 @@ class LivenessModel:
         The bindings live on entry to *node* — those that may be read before being overwritten on some
         path that begins at *node*.
         """
-        self._solving(node.graph.owner)
-        return self._live_in.get(id(node), frozenset())
+        if (solve := self._solve_of(node.graph)) is None:
+            return frozenset()
+        return solve.live_in.get(id(node), frozenset())
 
     def live_out(self, node: CfgNode) -> frozenset[Binding]:
         """
         The bindings live on exit from *node* — those that may be read on some path that leaves it,
         including the path taken if *node* throws.
         """
-        self._solving(node.graph.owner)
-        return self._live_out.get(id(node), frozenset())
+        if (solve := self._solve_of(node.graph)) is None:
+            return frozenset()
+        return solve.live_out.get(id(node), frozenset())
 
-    def _solving(self, owner: Node) -> None:
+    def _solve_of(self, graph: ControlFlowGraph) -> Solve | None:
         """
-        Solve the graph of *owner* at the first question about it, and hand on the notes of what
-        solving it read at every question.
+        The solve of *graph*, or `None` where it tracks no binding (`tracks_bindings`). The solve
+        kept for its owner is refused where it is not of *graph*: an update that kept it missed
+        the graph built again.
         """
-        self._solved.answer(owner, lambda notes: self._solve(owner))
+        owner = graph.owner
+        if not tracks_bindings(owner):
+            return None
+        solve = self._solving(owner)
+        if solve.graph is not graph:
+            raise RuntimeError('liveness kept the solve of another graph of the same function')
+        return solve
+
+    def _solving(self, owner: Node) -> Solve:
+        """
+        The solve of the graph of *owner*, a function, made at the first question about it; the
+        notes of what solving it read are handed on at every question. The notes of a new solve
+        are kept as a result kept across edits holds them
+        (`refinery.lib.scripts.js.analysis.reads.settle_every_standing`) and indexed by what they
+        name.
+        """
+        state = self._state
+        new = owner not in state.solved
+        solve = state.solved.answer(owner, lambda notes: self._computed(owner, notes))
+        if new and (held := state.solved.kept(owner)) is not None:
+            notes = held[1]
+            settle_every_standing(notes, self.model.unit_of)
+            state.index.take((Holder.PART, owner), notes)
+            state.due.discard(owner)
+        return solve
+
+    def _computed(self, owner: Node, notes: ReadNotes) -> Solve:
+        """
+        Solve the graph of *owner* as the result of its unit, noting in *notes* what solving it
+        reads: with the graph and what it reads of the bindings, the code of every unit the
+        graph holds the code of (`_units_run_with`), whose names it resolves and which the model
+        looks up again where a declaration around them changes.
+        """
+        with computing(self.model, owner, notes):
+            for unit in self._units_run_with(owner):
+                notes.looked_at(unit)
+            return self._solve(owner)
+
+    def _units_run_with(self, owner: Node) -> list[Node]:
+        """
+        The units of the semantic model whose code the run of the function *owner* evaluates: the
+        function and every unit nested in it, at any depth, that owns no run of its own, such as
+        a static block. The code around a unit that owns a run, such as the name of a function
+        declared in it, is code of the unit it is nested in.
+        """
+        units = self.model.units
+        found = [owner]
+        pending = [owner]
+        while pending:
+            for unit in units.nested_in(pending.pop()):
+                if not owns_a_run(unit):
+                    found.append(unit)
+                    pending.append(unit)
+        return found
 
     @read_path(ReadKind.GRAPH, subject='owner')
-    def _solve(self, owner: Node) -> None:
+    def _solve(self, owner: Node) -> Solve:
         if tree_version(self.model.root) != self._version:
             raise RuntimeError('liveness is asked to solve a graph after the tree moved past the version its models describe')
         graph = self._flow.graph_of(owner)
         if graph is None:
-            return
+            raise LookupError('liveness is asked to solve the graph of a node that owns none')
         owner_scope = self.model.function_scope(owner)
         found = _Found({}, {})
 
@@ -165,8 +315,7 @@ class LivenessModel:
             return self._node_sets(_graph, node, owner_scope, found)
 
         live_in, live_out = solve_liveness(graph, node_sets)
-        self._live_in.update(live_in)
-        self._live_out.update(live_out)
+        return Solve(graph, live_in, live_out)
 
     def live_around(self, element: Node) -> frozenset[Binding] | None:
         """
@@ -468,3 +617,107 @@ def build_liveness(
     version the tree stands at).
     """
     return LivenessModel(model, control_flow, records, version)
+
+
+def _functions(flow: JsControlFlowModel) -> set[Node]:
+    """
+    The owners of the graphs of *flow* that track a binding (`tracks_bindings`).
+    """
+    return {owner for owner in flow.owners() if tracks_bindings(owner)}
+
+
+def _standing(models: ModelCache) -> Standing:
+    return Standing.at(
+        _READS,
+        models.model_without_the_scan.change,
+        models.binding_records.change,
+        report_of(models.control_flow),
+    )
+
+
+def build_liveness_state(models: ModelCache) -> LivenessState:
+    """
+    The liveness of the program of the cache *models* kept across edits, with no graph solved yet,
+    standing at the reports of the models the cache serves.
+    """
+    return LivenessState(
+        _functions(models.control_flow),
+        _standing(models),
+        weakref.ref(models),
+    )
+
+
+def update_liveness(state: LivenessState, changes: ChangeSet) -> LivenessState:
+    """
+    Make *state* the liveness of its program as it now stands, from the reports of the updates of
+    the semantic model, of the records and of the graphs since the ones it stands at. A solve is
+    forgotten where the rules of the index of notes reach it
+    (`refinery.lib.scripts.js.analysis.reach.reached`): its graph was built again or dropped,
+    something it read of a binding changed, or the model built its function again, made it or
+    looked up again what the names in its code resolve to. The graphs of the functions the report
+    of the graphs names that are not dropped are due, with those of the solves forgotten. Where
+    what changed in the model, in the records or in the graphs is not known, every solve is
+    forgotten.
+    """
+    models = typing.cast('ModelCache', changes.models)
+    now = _standing(models)
+    changed = None if state.standing is None else state.standing.until(now)
+    if changed is None or not changed.knows(ModelChange, RecordChange, FlowChange):
+        return build_liveness_state(models)
+    model = models.model_without_the_scan
+    for _, owner in reached(state.index, model, changed, frozenset()):
+        state.forget(owner)
+    flow = models.control_flow
+    for owner in changed.known(FlowChange).graphs:
+        if tracks_bindings(owner) and flow.graph_of(owner) is not None:
+            state.due.add(owner)
+        else:
+            state.due.discard(owner)
+    state.standing = now
+    state.cache = weakref.ref(models)
+    return state
+
+
+def liveness_states_agree(kept: LivenessState, fresh: LivenessState) -> bool:
+    """
+    Whether every solve *kept*, a liveness updated in place, holds is what *fresh*, with no graph
+    solved, solves over the models of the cache that built it: a solve of the graph those models
+    hold for its owner, with the same live sets at every node and notes that cover the same reads;
+    whether the graphs due in *kept* are those of every function it holds no solve of; and whether
+    the index of *kept* holds the notes of its solves and nothing else.
+    """
+    functions = set(fresh.due)
+    solved = set(kept.solved)
+    if kept.due != functions - solved or not solved <= functions:
+        return False
+    rebuilt = NoteIndex()
+    for owner in solved:
+        if (held := kept.solved.kept(owner)) is not None:
+            rebuilt.take((Holder.PART, owner), held[1])
+    if kept.index.holdings() != rebuilt.holdings():
+        return False
+    if kept.index.taken.keys() != rebuilt.taken.keys():
+        return False
+    if (models := fresh.cache()) is None:
+        return False
+    checking = LivenessModel(
+        models.model_without_the_scan,
+        models.control_flow,
+        models.binding_records,
+        models.described,
+        fresh,
+    )
+    for owner in solved:
+        mine = kept.solved.kept(owner)
+        theirs = checking._solving(owner)
+        notes = fresh.solved.kept(owner)
+        if mine is None or notes is None:
+            return False
+        if (
+            mine[0].graph is not theirs.graph
+            or mine[0].live_in != theirs.live_in
+            or mine[0].live_out != theirs.live_out
+            or mine[1].uncovered() != notes[1].uncovered()
+        ):
+            return False
+    return True

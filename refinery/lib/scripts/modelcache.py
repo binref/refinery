@@ -239,6 +239,14 @@ class ModelCacheBase:
         return self._pins > 0 and self.holding
 
     @property
+    def described(self) -> int:
+        """
+        The version of the tree the models this cache serves describe: the version the tree stands
+        at, or inside a pin the version the pin holds the models of.
+        """
+        return self._described
+
+    @property
     def pinning(self) -> bool:
         """
         Whether a block holds the models of this cache now (`pinned`), whether or not its pin

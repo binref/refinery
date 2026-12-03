@@ -59,7 +59,7 @@ from refinery.lib.scripts.js.analysis.model import (
     reference_role,
 )
 from refinery.lib.scripts.js.analysis.pieces import Piece, Region
-from refinery.lib.scripts.js.analysis.reach import Holder, NoteIndex, Owner, holders, reached
+from refinery.lib.scripts.js.analysis.reach import Holder, NoteIndex, holders, reached
 from refinery.lib.scripts.js.analysis.reads import (
     ReadKind,
     ReadNotes,
@@ -1391,31 +1391,6 @@ def record_assumed_keys(kept: KeptEffects) -> None:
     kept.recorded = True
 
 
-def _index_owned(index: NoteIndex) -> dict[tuple[str, object], dict[object, frozenset[ReadKind]]]:
-    """
-    What the index holds, each holder taken to the results it stands for, so that two indexes built
-    over the same notes compare equal however their answers kept for many are held.
-    """
-    owned: dict[tuple[str, object], dict[object, frozenset[ReadKind]]] = {}
-
-    def add(where: tuple[str, object], holder: Node | Owner | int, kinds: frozenset[ReadKind]) -> None:
-        entry = owned.setdefault(where, {})
-        for owner in index.owners_of([holder]):
-            entry[owner] = entry.get(owner, frozenset()) | kinds
-
-    for kind, held_of in index.subjects.items():
-        for subject, held in held_of.items():
-            for holder in holders(held):
-                add(('subject', subject), holder, frozenset({kind}))
-    for category, entries in (('unit', index.units), ('fact', index.facts)):
-        for key, held in entries.items():
-            for holder in holders(held):
-                add((category, key), holder, frozenset())
-    for holder in index.whole:
-        add(('whole', None), holder, frozenset())
-    return owned
-
-
 def _covered(notes: ReadNotes | None) -> ReadNotes:
     """
     What *notes* and every note they took read, but what a walk of a body they note covers
@@ -1478,7 +1453,7 @@ def kept_effects_agree(kept: KeptEffects, fresh: KeptEffects) -> bool:
         return False
     if any(mine.dead_zones.get(binding) != answer for binding, answer in other.dead_zones.items()):
         return False
-    if _index_owned(mine.index) != _index_owned(_index_of(mine)):
+    if mine.index.holdings() != _index_of(mine).holdings():
         return False
     a, b = kept.state, fresh.state
     return (

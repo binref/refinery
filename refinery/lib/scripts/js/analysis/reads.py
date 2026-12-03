@@ -881,8 +881,17 @@ class NotedAnswers(Generic[_Key, _Answer]):
         """
         self._held[key] = (answer, notes)
 
+    def forget(self, key: _Key) -> None:
+        """
+        Forget the answer kept for *key*, if one is.
+        """
+        self._held.pop(key, None)
+
     def __contains__(self, key: object) -> bool:
         return key in self._held
+
+    def __iter__(self) -> Iterator[_Key]:
+        return iter(self._held)
 
     def __len__(self) -> int:
         return len(self._held)
