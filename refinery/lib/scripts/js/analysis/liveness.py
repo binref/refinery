@@ -193,9 +193,9 @@ class LivenessModel:
     with the notes of what it read (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`): the
     graph, what each binding it tracks is, the one function holding every reference of each
     script-scope name it tracks, and the code of its function, whose names it resolves. A model
-    held across edits has every graph solved before the first one (`solve_every_graph`). The
-    solves are kept in *state*, which a cache keeps across edits (`update_liveness`); a model built
-    without one starts from none. The model answers for the version of the tree the models it
+    held across edits has every function's graph solved before the first one (`solve_every_graph`).
+    The solves are kept in *state*, which a cache keeps across edits (`update_liveness`); a model
+    built without one starts from none. The model answers for the version of the tree the models it
     reads describe (*version*, by default the version the tree stands at): a solve asked once the
     tree moved past that version is refused, as the graph and the tree no longer agree.
     """
@@ -277,8 +277,11 @@ class LivenessModel:
         Solve the graph of *owner* as the result of its unit, noting in *notes* what solving it
         reads: with the graph and what it reads of the bindings, the code of every unit the
         graph holds the code of (`_units_run_with`), whose names it resolves and which the model
-        looks up again where a declaration around them changes.
+        looks up again where a declaration around them changes. A solve asked once the tree moved
+        past the version the models describe is refused before it reads anything.
         """
+        if tree_version(self.model.root) != self._version:
+            raise RuntimeError('liveness is asked to solve a graph after the tree moved past the version its models describe')
         with computing(self.model, owner, notes):
             for unit in self._units_run_with(owner):
                 notes.looked_at(unit)
@@ -303,8 +306,6 @@ class LivenessModel:
 
     @read_path(ReadKind.GRAPH, subject='owner')
     def _solve(self, owner: Node) -> Solve:
-        if tree_version(self.model.root) != self._version:
-            raise RuntimeError('liveness is asked to solve a graph after the tree moved past the version its models describe')
         graph = self._flow.graph_of(owner)
         if graph is None:
             raise LookupError('liveness is asked to solve the graph of a node that owns none')

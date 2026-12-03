@@ -190,8 +190,8 @@ def _seen_over_the_same_model(kept: _Seen, fresh: _Seen) -> bool:
     return kept.model is fresh.model
 
 
-def _served_model(models: ModelCache) -> SemanticModel:
-    return models.model
+def _over_the_model(models: ModelCache) -> tuple[object, ...]:
+    return (models.model,)
 
 
 class _SeeingCache(ModelCache):
@@ -203,7 +203,7 @@ class _SeeingCache(ModelCache):
             frozenset({Input.TREE, Input.OPTIONS}),
             _see_again,
             _seen_over_the_same_model,
-            base=_served_model,
+            bases=_over_the_model,
         ),
     }
     _seen: _Seen | None

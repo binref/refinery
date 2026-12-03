@@ -98,8 +98,8 @@ from refinery.lib.scripts.modelcache import Input, KeptSlot, ModelCacheBase
 _T = TypeVar('_T')
 
 
-def _served_semantic_model(cache: ModelCache) -> SemanticModel:
-    return cache._semantic_model()
+def _over_the_semantic_model(cache: ModelCache) -> tuple[object, ...]:
+    return (cache._semantic_model(),)
 
 
 def _served_records(state: RecordState, cache: ModelCache) -> BindingRecords:
@@ -108,6 +108,14 @@ def _served_records(state: RecordState, cache: ModelCache) -> BindingRecords:
 
 def _served_record_state(cache: ModelCache) -> RecordState:
     return cache.binding_records._state
+
+
+def _over_the_records(cache: ModelCache) -> tuple[object, ...]:
+    return (_served_record_state(cache),)
+
+
+def _over_the_records_and_the_graphs(cache: ModelCache) -> tuple[object, ...]:
+    return (_served_record_state(cache), cache.control_flow.locator)
 
 
 def _served_writes(state: ScanState, cache: ModelCache) -> IntrinsicWrites:
@@ -121,6 +129,10 @@ def _served_scan_state(cache: ModelCache) -> ScanState:
     if state is None:
         raise RuntimeError('the write scan a cache serves carries no state')
     return state
+
+
+def _over_the_scan(cache: ModelCache) -> tuple[object, ...]:
+    return (_served_scan_state(cache),)
 
 
 def _served_effects(kept: KeptEffects, cache: ModelCache) -> EffectModel:
@@ -236,14 +248,14 @@ class ModelCache(ModelCacheBase):
             frozenset({Input.TREE, Input.OPTIONS}),
             update_records,
             records_agree,
-            base=_served_semantic_model,
+            bases=_over_the_semantic_model,
             serve=_served_records,
         ),
         '_intrinsic_writes': KeptSlot(
             frozenset({Input.TREE, Input.OPTIONS}),
             update_scan,
             scans_agree,
-            base=_served_record_state,
+            bases=_over_the_records,
             serve=_served_writes,
         ),
         '_control_flow': KeptSlot(
@@ -255,14 +267,14 @@ class ModelCache(ModelCacheBase):
             frozenset({Input.TREE, Input.OPTIONS}),
             update_kept_effects,
             kept_effects_agree,
-            base=_served_scan_state,
+            bases=_over_the_scan,
             serve=_served_effects,
         ),
         '_liveness': KeptSlot(
             frozenset({Input.TREE, Input.OPTIONS}),
             update_liveness,
             liveness_states_agree,
-            base=_served_record_state,
+            bases=_over_the_records_and_the_graphs,
             serve=_served_liveness,
         ),
     }
@@ -271,7 +283,8 @@ class ModelCache(ModelCacheBase):
     # moved tree: `model`/`control_flow` from `root`, `binding_records`, which reads the values of
     # every binding at build, `intrinsic_writes`/`effects`/`assignment` which re-walk `model.root`
     # at build, and `liveness`, which walks the element subtrees of a graph when it solves it: at
-    # the first question about it, and for every graph where a pin holds it (`_read_whole`).
+    # the first question about it, and for the graph of every function it holds no solve of where a
+    # pin holds it (`_read_whole`).
     # `dominance` and `reaching` build purely from held base models — the former is built by
     # warming `effects` all the same, as the ordering base its summary computation reads.
     # `tampering` reads the tree for its sites when first asked, and when its slot is held
@@ -512,7 +525,7 @@ class ModelCache(ModelCacheBase):
         if FlowChange in reads:
             if FlowChange in asked:
                 self.control_flow
-            flow = self._kept_as_it_stands('_control_flow', None)
+            flow = self._kept_as_it_stands('_control_flow', ())
             positions[FlowChange] = _position(flow, report_of)
         if not reads & _BESIDE_THE_MODEL:
             return Standing(reads, positions)
@@ -524,22 +537,22 @@ class ModelCache(ModelCacheBase):
             self.effects
         elif ScanChange in asking:
             self._held_intrinsic_writes()
-        scan = self._kept_as_it_stands('_intrinsic_writes', records._state)
+        scan = self._kept_as_it_stands('_intrinsic_writes', (records._state,))
         if ScanChange in reads:
             positions[ScanChange] = _position(scan, lambda state: state.change)
         if EffectChange in reads:
-            effects = None if scan is None else self._kept_as_it_stands('_effects', scan[0])
+            effects = None if scan is None else self._kept_as_it_stands('_effects', (scan[0],))
             positions[EffectChange] = _position(effects, lambda kept: kept.state.change)
         return Standing(reads, positions)
 
-    def _kept_as_it_stands(self, slot: str, base: object) -> tuple[Any, bool] | None:
+    def _kept_as_it_stands(self, slot: str, bases: tuple[object, ...]) -> tuple[Any, bool] | None:
         """
         The state the tree keeps for the kept *slot*, updated for no edit and built by no one, and
         whether it is the state of the tree as it stands; `None` where the tree keeps none, keeps
-        one bound to another base than *base*, or keeps one the pin of another cache took.
+        one bound to other bases than *bases*, or keeps one the pin of another cache took.
         """
         held = kept_results(self.root).get(self._kept_key(self._KEPT[slot]))
-        if held is None or held.base is not base:
+        if held is None or not held.stands_over(bases):
             return None
         if any(server is not self and server._took(slot, held.state) for server in held.servers):
             return None

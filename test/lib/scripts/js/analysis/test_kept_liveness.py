@@ -7,6 +7,7 @@ from typing import Callable, TypeVar
 from unittest import mock
 
 from test import lines_executed
+from test.lib.scripts import guard
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 from refinery.lib.scripts import Node, _remove_from_parent, set_child, set_child_list
@@ -358,6 +359,31 @@ class TestKeptLivenessAnswersAsOneBuiltFromScratch(KeptAnalysisTest):
             lambda ast: set_child_list(_function(ast, 'f'), 'params', [JsIdentifier(name='a')]),
         )
 
+    def test_answers_follow_a_cache_serving_other_graphs_of_the_same_tree_where_pins_hold_nothing(self):
+        ast = _parse('function f() { var x = 1; x = 2; return x; } f();')
+        pinning = ModelCache(ast)
+        pinning.control_flow
+        with mock.patch.object(ModelCacheBase, 'holding', False), pinning.pinned():
+            set_child(_returned(_function(ast, 'f')), 'argument', _zero())
+            first = ModelCache(ast)
+            _every_answer(first, first.liveness)
+            self._assertKeptAnswersAsFresh(ModelCache(ast))
+
+
+class TestALivenessAskedOnceTheTreeMoved(KeptAnalysisTest):
+
+    def test_it_refuses_where_the_model_it_reads_was_brought_up_to_date_without_its_function(self):
+        ast = _parse('function f() { var x = 1; x = 2; return x; } function g() { return 0; } f(); g();')
+        cache = ModelCache(ast)
+        liveness = cache.liveness
+        if (graph := cache.control_flow.graph_of(_function(ast, 'f'))) is None:
+            raise LookupError('f')
+        entry = graph.entry
+        _remove_from_parent(_function(ast, 'f'))
+        ModelCache(ast).model
+        with guard.exempting(), self.assertRaisesRegex(RuntimeError, 'after the tree moved'):
+            liveness.live_in(entry)
+
 
 class TestTheCostOfKeepingLiveness(KeptAnalysisTest):
 
@@ -399,7 +425,7 @@ class TestTheCostOfKeepingLiveness(KeptAnalysisTest):
             ast = _parse(F'{top} var w = 1; w = 2; use(w);')
             cache = ModelCache(ast)
             _solve_every_graph(cache)
-            calls = [node for node in ast.walk() if isinstance(node, JsCallExpression)]
+            calls = [node for node in ast.walk_in_order() if isinstance(node, JsCallExpression)]
             set_child_list(calls[-1], 'arguments', [_zero()])
             cache.control_flow
             cache.binding_records

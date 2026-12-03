@@ -219,8 +219,8 @@ def _update_lengths_wrongly(state: _Lengths, changes: ChangeSet) -> _Lengths:
     return state
 
 
-def _served_listing(models: _DerivedCache) -> _Listing:
-    return models.listing
+def _over_the_listing(models: _DerivedCache) -> tuple[object, ...]:
+    return (models.listing,)
 
 
 def _serve_lengths(state: _Lengths, models: _DerivedCache) -> _Served:
@@ -236,7 +236,7 @@ class _DerivedCache(ModelCacheBase):
             frozenset({Input.TREE}),
             _update_lengths,
             operator.eq,
-            base=_served_listing,
+            bases=_over_the_listing,
             serve=_serve_lengths,
         ),
     }
@@ -264,7 +264,7 @@ class _WrongDerivedCache(_DerivedCache):
             frozenset({Input.TREE}),
             _update_lengths_wrongly,
             operator.eq,
-            base=_served_listing,
+            bases=_over_the_listing,
             serve=_serve_lengths,
         ),
     }

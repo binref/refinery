@@ -91,31 +91,38 @@ class KeptSlot:
     that pin reads it again. An update that raises leaves nothing for a later read; the cache drops
     the kept model before the error leaves it, and the next read builds one from scratch.
 
-    A model derived from the model of another slot names, as *base*, what gives that model as a
-    cache serves it. The tree then keeps the state of the derived model, bound to the base model
-    it was last built or updated over, which the slot of the base updates in place: a cache that
-    serves another base model builds the state from scratch. *serve* composes the model a cache
-    serves from the kept state and that cache, at every serve, so that no model, record or answer
-    of the cache that served the state before survives into the next one; *update* and *agree*
-    read states. A slot that names no base keeps the model it serves.
+    A model derived from the models of other slots names, as *bases*, what the slot of each of
+    those models updates in place, as a cache serves it: the model, its state, or the part of it a
+    model made by an update takes over. The tree then keeps the state of the derived model, bound
+    to the bases it was last built or updated over: a cache that serves another for any of them
+    builds the state from scratch. *serve* composes the model a cache serves from the kept state
+    and that cache, at every serve, so that no model, record or answer of the cache that served
+    the state before survives into the next one; *update* and *agree* read states. A slot that
+    names no bases keeps the model it serves.
     """
     inputs: frozenset[Input]
     update: Callable[[Any, ChangeSet], Any]
     agree: Callable[[Any, Any], bool]
-    base: Callable[[Any], object] | None = None
+    bases: Callable[[Any], tuple[object, ...]] | None = None
     serve: Callable[[Any, Any], Any] = _served_as_kept
 
 
 class _KeptEntry(NamedTuple):
     """
     What the tree keeps for a kept slot: its *state*, the *epoch* the state describes, every cache
-    that served it, held weakly, and the base model the state is bound to, where the slot names a
-    base (`KeptSlot`).
+    that served it, held weakly, and the bases the state is bound to, none where the slot names
+    no bases (`KeptSlot`).
     """
     state: object
     epoch: int
     servers: weakref.WeakSet[ModelCacheBase]
-    base: object | None
+    bases: tuple[object, ...]
+
+    def stands_over(self, bases: tuple[object, ...]) -> bool:
+        """
+        Whether the state is bound to *bases*: as many, each the very object.
+        """
+        return len(bases) == len(self.bases) and all(a is b for a, b in zip(bases, self.bases))
 
 
 class ModelCacheBase:
@@ -132,7 +139,7 @@ class ModelCacheBase:
 
     The tree keeps one model per kept slot, and per the options it was built under where the slot
     reads them (`Input.OPTIONS`), together with the epoch it describes and every cache that served
-    it, held weakly; for a slot whose model is derived from another, it keeps the state of the
+    it, held weakly; for a slot whose model is derived from others, it keeps the state of the
     model, which every serve composes with the cache serving it (`KeptSlot`). A kept model the pin
     of another live cache took is not updated while that pin lasts: a cache reading it is refused
     (`ForeignPin`), and where pins hold nothing (`holding`), a read that would update it is
@@ -500,33 +507,34 @@ class ModelCacheBase:
         """
         The state of the current tree for the kept *slot*: the one the tree keeps, updated from the
         edits since it was built where there were any, or one built from scratch where the tree
-        keeps none or keeps one bound to another base model than the one this cache serves. Kept
-        again with the epoch it describes, the caches serving it and its base model. Inside a pin
-        that holds nothing, read while the tree stands past the version of the pin, it is built
-        from scratch and not kept: a model the block took at its version keeps its answers. So is a
-        state derived from a base model whose build reads the tree (`_ROOT_SLOTS`), inside any pin
-        the tree has moved past: it would read the tree as it stands over a base the pin holds from
-        an earlier one, and the next read after the pin updates the kept state from where it stood.
+        keeps none or keeps one bound to other bases than this cache serves (`KeptSlot`). Kept
+        again with the epoch it describes, the caches serving it and its bases.
+        Inside a pin that holds nothing, read while the tree stands past the version of the pin, it
+        is built from scratch and not kept: a model the block took at its version keeps its
+        answers. So is a state derived from base models whose build reads the tree (`_ROOT_SLOTS`),
+        inside any pin the tree has moved past: it would read the tree as it stands over bases the
+        pin holds from an earlier one, and the next read after the pin updates the kept state from
+        where it stood.
 
         A state the pin of another live cache took (`_took`) is not updated while that pin lasts.
         Where pins hold their models, reading it is refused (`ForeignPin`); where they hold
         nothing, a read past the edits since it was kept is answered by a state built from
-        scratch, which nobody keeps. A state derived from a base model is read, inside a pin that
-        holds its models while the tree stands past the version of the pin, over the base the pin
+        scratch, which nobody keeps. A state derived from base models is read, inside a pin that
+        holds its models while the tree stands past the version of the pin, over the bases the pin
         holds, and is kept as of that version: the first read after the pin updates it again.
         """
         if (
             self._pins
             and tree_version(self.root) != self._pin_version
-            and (not self.holding or kept.base is not None and slot in self._root_slots())
+            and (not self.holding or kept.bases is not None and slot in self._root_slots())
         ):
             return build()
         store = kept_results(self.root)
         key = self._kept_key(kept)
         epoch = mutation_epoch()
-        base = None if kept.base is None else kept.base(self)
+        bases = () if kept.bases is None else kept.bases(self)
         pinned = self._pin_version
-        if base is not None and self._pins and pinned is not None and tree_version(self.root) != pinned:
+        if bases and self._pins and pinned is not None and tree_version(self.root) != pinned:
             epoch = pinned
         held: _KeptEntry | None = store.get(key)
         if held is not None:
@@ -536,7 +544,7 @@ class ModelCacheBase:
                     raise ForeignPin(F'the kept model in slot {slot!r} is held by the pin of another cache')
                 if moved:
                     return build()
-            if held.base is not base:
+            if not held.stands_over(bases):
                 held = None
         if held is None:
             state = build()
@@ -555,7 +563,7 @@ class ModelCacheBase:
                         F'the kept model in slot {slot!r} differs from one built from scratch'
                     )
         servers.add(self)
-        store[key] = _KeptEntry(state, epoch, servers, base)
+        store[key] = _KeptEntry(state, epoch, servers, bases)
         self._states[slot] = state
         if self._pins:
             self._taken[slot] = state
