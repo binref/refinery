@@ -364,7 +364,7 @@ class ReadNotes:
             return
         noted = self._map('bindings')
         for binding in bindings:
-            if (held := noted.get(binding)) is None:
+            if (held := noted.get(binding)) is None or held.isdisjoint(kinds):
                 continue
             if rest := held - kinds:
                 noted[binding] = _kinds(rest)

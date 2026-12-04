@@ -56,8 +56,9 @@ when it starts:
 The first sweep is worked out before the run; where the run edits the tree before it, it looks at
 the units those edits reached as well, and at none they removed. A pass that promises to need no
 second run after its own change stands at the reports of the tree it left. A pass that asks for its
-due units while it holds its models, and a look of a pass that declares it asks no analysis that
-asks one, are refused (`UnitPassRefused`). What a look told the run is told again at the end of
+due units while it holds its models, a look at a unit the model lists that is not due in its sweep,
+and a look of a pass that declares it asks no analysis that asks one, are refused
+(`UnitPassRefused`). What a look told the run is told again at the end of
 every run that did not look at its unit. The observer of a run is called apart from it
 (`JsPassRecords.observing`), so that what it reads is no read of the pass.
 
@@ -128,8 +129,9 @@ class PassRecordDisagrees(RuntimeError):
 
 class UnitPassRefused(RuntimeError):
     """
-    Raised where a unit pass asks for its due units while it holds its models, or where a look of a
-    unit pass that declares it asks no analysis asks one.
+    Raised where a unit pass asks for its due units while it holds its models, where it looks at a
+    unit the model lists that is not due in its sweep, or where a look of a unit pass that declares
+    it asks no analysis asks one.
     """
 
 
@@ -318,10 +320,11 @@ class _LookBlocks:
     """
     The blocks the looks of one run of the unit pass *transformer* are computed in
     (`refinery.lib.scripts.js.analysis.reads.computing`), each under the semantic model the sweep it
-    belongs to started under, with the notes of its unit for that sweep, which leave out the reads of
-    the kinds the pass declares of the bindings the code of the unit references: the records find
-    the unit by those (`refinery.lib.scripts.js.analysis.reach.reached`). A unit the model does not
-    list, such as one of a program the pass parsed apart, is looked at in no block.
+    belongs to started under, with the notes of its unit for that sweep, which leave out, once they
+    are kept, the reads of the kinds the pass declares of the bindings the code of the unit
+    references: the records find the unit by those
+    (`refinery.lib.scripts.js.analysis.reach.reached`). A unit the model does not list, such as one
+    of a program the pass parsed apart, is looked at in no block.
     """
 
     def __init__(self, models: ModelCache, transformer: type[UnitTransformer]):
@@ -331,6 +334,14 @@ class _LookBlocks:
         self._tree: UnitTree | None = None
         self._fresh: dict[Node, ReadNotes] = {}
         self._looked_at: set[Node] = set()
+        self._due_now: set[Node] = set()
+
+    def _sweeping(self, due: list[Node]) -> list[Node]:
+        """
+        Hold *due* as the units the sweep starting now looks at, and give it back.
+        """
+        self._due_now = set(due)
+        return due
 
     def _units_of_another_program(self, program: Node) -> list[Node] | None:
         """
@@ -352,6 +363,8 @@ class _LookBlocks:
         if not tree.knows(unit):
             yield
             return
+        if unit not in self._due_now:
+            raise UnitPassRefused(F'{self._transformer.__name__} looks at a {type(unit).__name__} that is not due')
         notes = self._fresh.get(unit)
         if notes is None:
             notes = self._fresh[unit] = ReadNotes()
@@ -359,8 +372,6 @@ class _LookBlocks:
         transformer = self._transformer
         with computing(Look(model, transformer.reach), unit, notes, transformer.kinds):
             yield
-            if transformer.kinds and notes.bindings:
-                notes.leave_out(model._bindings_referenced_in(unit), transformer.kinds)
 
 
 class _Looks(_LookBlocks):
@@ -378,6 +389,7 @@ class _Looks(_LookBlocks):
         self._looked: _Looked | None = None
         self._first: list[Node] | None = None
         self._first_at = 0
+        self._swept_at = 0
         self._spared = False
         self.spares = False
 
@@ -406,15 +418,16 @@ class _Looks(_LookBlocks):
             return units
         first, self._first = self._first, None
         if first is not None and tree_version(self._models.root) == self._first_at:
-            return first
+            return self._sweeping(first)
         if self._models.pinning:
             raise UnitPassRefused(F'{self._transformer.__name__} asks which units are due while it holds its models')
         later = self._due()
         if first is None:
-            return later
+            return self._sweeping(later)
         tree = self._tree
         assert tree is not None
-        return tree.in_look_order({unit for unit in (*first, *later) if tree.knows(unit)})
+        known = {unit for unit in (*first, *later) if tree.knows(unit)}
+        return self._sweeping(tree.in_look_order(known))
 
     def finish(self, outside: ReadNotes) -> None:
         """
@@ -422,6 +435,9 @@ class _Looks(_LookBlocks):
         every look, and tell the run again what the last look at each unit the run did not look at
         told it (`tell_again`). Where the run ended under another semantic model than the one its
         last sweep started under, the notes are kept as well, and the next run looks at every unit.
+        Where the run left the tree as its last sweep found it, the pass stands at the reports of
+        the states as they now stand: the looks of that sweep may have built a state the sweep
+        found unbuilt, and they read it as it stands now.
         """
         looked = self._looked
         if looked is None:
@@ -432,6 +448,8 @@ class _Looks(_LookBlocks):
             raise UnitPassRefused(F'{self._transformer.__name__} declares that it asks no analysis, and its run did')
         settle_every_standing(outside, model.unit_of)
         looked.keep_outside(outside or None)
+        if tree_version(self._models.root) == self._swept_at:
+            looked.standing = self._now(looked.index)
         self.tell_again()
 
     def tell_again(self) -> None:
@@ -519,6 +537,7 @@ class _Looks(_LookBlocks):
         looked = held
         looked.standing = now
         self._looked = looked
+        self._swept_at = tree_version(models.root)
         tree = self._tree = model.units
         self._spared = due is not None
         if due is None:
@@ -526,14 +545,22 @@ class _Looks(_LookBlocks):
         return tree.in_look_order(self._closed(due, model))
 
     def _fold(self, looked: _Looked, model: SemanticModel) -> None:
+        """
+        Keep in *looked* the notes of the looks of the sweep before, each unit's once: they leave
+        out the reads of the kinds the pass declares of the bindings the code of the unit references
+        under *model*, by which the records find the unit.
+        """
         fresh, self._fresh = self._fresh, {}
-        asks = self._transformer.asks
+        transformer = self._transformer
+        kinds = transformer.kinds
         for unit, notes in fresh.items():
+            if kinds and notes.bindings:
+                notes.leave_out(model._bindings_referenced_in(unit), kinds)
             if not notes:
                 looked.forget(unit)
                 continue
-            if not asks and _asks_an_analysis(notes):
-                raise UnitPassRefused(F'{self._transformer.__name__} declares that it asks no analysis, and a look of it did')
+            if not transformer.asks and _asks_an_analysis(notes):
+                raise UnitPassRefused(F'{transformer.__name__} declares that it asks no analysis, and a look of it did')
             settle_every_standing(notes, model.unit_of)
             looked.keep(unit, notes)
 
@@ -623,7 +650,7 @@ class _EveryLook(_LookBlocks):
         self._fresh = {}
         model = self._model = self._models.model_without_the_scan
         tree = self._tree = model.units
-        return tree.in_look_order()
+        return self._sweeping(tree.in_look_order())
 
     def told(self) -> dict[Node, frozenset[RunFact]]:
         """

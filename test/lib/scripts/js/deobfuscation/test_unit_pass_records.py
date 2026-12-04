@@ -272,6 +272,16 @@ class _HoldingItsModelsAcrossItsSweeps(_Recording):
             self.sweep(program)
 
 
+class _LookingAtGInEverySweep(_Recording):
+
+    def run(self, program: Node) -> None:
+        for unit in self.due(program):
+            with self.looking(unit):
+                pass
+        with self.looking(_named(program, 'g')):
+            pass
+
+
 class _SayingItAsksNothingAndAsking(_Recording):
 
     def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
@@ -1189,6 +1199,14 @@ class TestTheLooksOfAUnitPass(TestBase):
         with self.assertRaises(UnitPassRefused):
             _looks_of(_parsed(_THREE_FUNCTIONS), _HoldingItsModelsAcrossItsSweeps)
 
+    @a_property_of_the_kept_looks_themselves
+    def test_a_pass_looking_at_a_unit_that_is_not_due_is_refused(self):
+        ast = _parsed(_THREE_FUNCTIONS)
+        _looks_of(ast, _LookingAtGInEverySweep)
+        set_value(_literal_in(ast, 'f'), 'value', 7.0)
+        with self.assertRaises(UnitPassRefused):
+            _looks_of(ast, _LookingAtGInEverySweep)
+
     def test_a_pass_saying_it_asks_no_analysis_and_asking_one_is_refused_in_the_run(self):
         with self.assertRaises(UnitPassRefused):
             _looks_of(_parsed('var counter = 0; function f() { return 1; }'), _SayingItAsksNothingAndAsking)
@@ -1467,7 +1485,6 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _FoldingInFWhereTheProgramRunsNoCodeItDoesNotHold)
         self.assertIn("return 'now'", _printed(ast))
 
-    @opportunity
     @a_property_of_the_kept_looks_themselves
     def test_a_look_that_read_the_graph_of_another_function_is_not_taken_again_after_the_first_edit_in_a_third(self):
         ast = _parsed(_A_JUMP_PAST_THE_STORE_OF_X_IN_F)
