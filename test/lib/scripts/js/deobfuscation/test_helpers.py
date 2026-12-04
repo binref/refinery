@@ -7,12 +7,13 @@ from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.printing import printed
 
-from refinery.lib.scripts import Transformer
+from refinery.lib.scripts import Transformer, _clone_node, set_child
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.model import is_use_position
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     Landing,
     binding_has_references,
+    collect_identifier_names,
     declares_a_watched_name,
     extract_literal_value,
     insert_after_prologue,
@@ -26,6 +27,8 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
 from refinery.lib.scripts.js.lexer import decode_js_string_body
 from refinery.lib.scripts.js.model import (
     Expression,
+    JsAssignmentExpression,
+    JsBinaryExpression,
     JsBlockStatement,
     JsExportSpecifier,
     JsExpressionStatement,
@@ -761,3 +764,29 @@ class TestCodeThatDeclaresANameTheIntrinsicWriteScanWatches(TestJsDeobfuscator):
         ):
             with self.subTest(source=source):
                 self.assertFalse(self._declares(source))
+
+
+def _the_value_stored_by(statement: object) -> JsBinaryExpression:
+    assert isinstance(statement, JsExpressionStatement)
+    store = statement.expression
+    assert isinstance(store, JsAssignmentExpression)
+    value = store.right
+    assert isinstance(value, JsBinaryExpression)
+    return value
+
+
+class TestTheNamesCodeSpells(TestJsDeobfuscator):
+
+    def test_a_copy_of_code_edited_after_its_names_were_asked_spells_the_names_the_edit_left(self):
+        value = _the_value_stored_by(JsParser('z = x + 1;').parse().body[0])
+        self.assertEqual(collect_identifier_names(value), {'x'})
+        set_child(value, 'left', JsIdentifier(name='y'))
+        self.assertEqual(collect_identifier_names(_clone_node(value)), {'y'})
+
+    def test_code_in_a_copy_of_its_statement_made_after_an_edit_of_it_spells_the_names_the_edit_left(self):
+        statement = JsParser('z = x + 1;').parse().body[0]
+        value = _the_value_stored_by(statement)
+        self.assertEqual(collect_identifier_names(value), {'x'})
+        set_child(value, 'left', JsIdentifier(name='y'))
+        copied = _the_value_stored_by(_clone_node(statement))
+        self.assertEqual(collect_identifier_names(copied), {'y'})

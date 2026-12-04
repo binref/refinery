@@ -1547,8 +1547,9 @@ def _clone_node(node: _N) -> _N:
     Deep-clone a node tree downward without following parent pointers. The copy carries the
     original's instance `__dict__`, whose children memo names the original's children rather than
     the clones, so it is dropped before the cloned child fields are installed; whose edit marks
-    record edits made to the original, which a copy has not had; and whose `kept_results` describe
-    the original's tree.
+    record edits made to the original, which a copy has not had; whose `kept_results` describe
+    the original's tree; and whose stashes (`set_stash`) describe the original at the edit marks
+    it had when they were kept, which the copy no longer has.
     """
     clone = copy.copy(node)
     clone.parent = None
@@ -1558,7 +1559,10 @@ def _clone_node(node: _N) -> _N:
     clone._edited_here = 0
     clone._edited_below = 0
     clone._unadopted = False
-    vars(clone).pop('_kept_results', None)
+    extras = vars(clone)
+    extras.pop('_kept_results', None)
+    for stash in _STASHES:
+        extras.pop(stash, None)
     for field_name, kind in _classify_fields(type(node)):
         if kind == Kind.ChildNode:
             value = getattr(node, field_name)
