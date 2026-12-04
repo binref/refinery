@@ -45,8 +45,10 @@ from refinery.lib.scripts import (
     _replace_in_parent,
     set_body,
     set_child,
+    set_stash,
     set_value,
     tree_root,
+    tree_version,
 )
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.completion import definitely_answers_the_completion
@@ -2502,12 +2504,24 @@ def try_inline_trivial_function(
     return inlined[0] if len(inlined) == 1 else JsSequenceExpression(expressions=inlined)
 
 
-def collect_identifier_names(node: Node) -> set[str]:
+_NAMES_SPELLED = '_names_spelled'
+
+
+def collect_identifier_names(node: Node) -> frozenset[str]:
     """
-    Collect the names of all `refinery.lib.scripts.js.model.JsIdentifier` nodes in the subtree
-    rooted at *node*.
+    The names of all `refinery.lib.scripts.js.model.JsIdentifier` nodes in the subtree rooted at
+    *node*. They are kept on *node* with the version of the code below it
+    (`refinery.lib.scripts.tree_version`), which every edit at or below *node* moves on, and
+    collected again only once it moved: a later run asks this of code no edit reached at no cost
+    that grows with that code.
     """
-    return {n.name for n in node.walk() if isinstance(n, JsIdentifier)}
+    version = tree_version(node)
+    kept: tuple[int, frozenset[str]] | None = getattr(node, _NAMES_SPELLED, None)
+    if kept is not None and kept[0] == version:
+        return kept[1]
+    names = frozenset(n.name for n in node.walk() if isinstance(n, JsIdentifier))
+    set_stash(node, _NAMES_SPELLED, (version, names))
+    return names
 
 
 def function_binds_name(func: Node, name: str) -> bool:

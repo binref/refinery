@@ -4535,6 +4535,20 @@ class SemanticModel:
         """
         return tuple(binding.declarations)
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
+    def declarators_of(self, binding: Binding) -> list[JsVariableDeclarator] | None:
+        """
+        The variable declarators whose names declare *binding*, or `None` where one of its
+        declarations is no such declarator: the code around each declaration is read.
+        """
+        declarators: list[JsVariableDeclarator] = []
+        for site in binding.declarations:
+            self.read_around(site)
+            if not isinstance(declarator := site.parent, JsVariableDeclarator):
+                return None
+            declarators.append(declarator)
+        return declarators
+
     def _per_unit_groups(self) -> tuple[_ReferenceGroup, ...]:
         """
         The groups of references kept per unit: those of the identifiers, of the member accesses
@@ -5168,6 +5182,7 @@ class SemanticModel:
             for read in block.reads
         )
 
+    @read_path(ReadKind.VALUES, subject='binding')
     def binding_values(
         self, binding: Binding | None, *, ignore_dynamic_rebinds: bool = False,
     ) -> tuple[list[Node], bool]:

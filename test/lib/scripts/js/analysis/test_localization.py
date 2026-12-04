@@ -6,7 +6,7 @@ from test.lib.scripts.js.printing import function_named
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
-from refinery.lib.scripts.js.analysis.localization import localizable_bindings, localization_target
+from refinery.lib.scripts.js.analysis.localization import localization_target
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 
@@ -79,7 +79,7 @@ class TestLocalization(TestBase):
             with self.subTest(source=source):
                 self.assertStays(source)
 
-    def test_localizable_bindings_lists_each_pseudo_global_with_its_function(self):
+    def test_two_pseudo_globals_of_one_function_each_localize_there(self):
         ast, cache = self._build(
             'var a, b;'
             ' function f() { a = []; b = 0; while (b < 3) { a.push(b); b = b + 1; } return a; }'
@@ -88,11 +88,8 @@ class TestLocalization(TestBase):
         f = function_named(ast, 'f')
         bindings = cache.model.root_scope.bindings
         self.assertEqual(
-            localizable_bindings(cache.liveness, cache.reaching),
-            [
-                (bindings['a'], f),
-                (bindings['b'], f),
-            ],
+            [localization_target(cache.liveness, cache.reaching, bindings[name]) for name in 'ab'],
+            [f, f],
         )
 
     def test_a_var_read_after_the_body_waits_while_another_run_may_store_it_stays(self):

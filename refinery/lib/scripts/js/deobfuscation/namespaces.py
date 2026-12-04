@@ -194,7 +194,7 @@ class JsNamespaceFlattening(BatchedScopeTransformer):
     def __init__(self):
         super().__init__()
         self._root: JsScript | None = None
-        self._spelled: set[str] | None = None
+        self._spelled: frozenset[str] | None = None
 
     def visit_JsScript(self, node: JsScript):
         self._root = node
@@ -479,7 +479,7 @@ class JsNamespaceFlattening(BatchedScopeTransformer):
                 names[key] = variable
         return names
 
-    def _spelled_names(self) -> set[str]:
+    def _spelled_names(self) -> frozenset[str]:
         """
         Every name an identifier of the script spells, read once per invocation and only once a key
         needs another name (`_variable_names`). A name an earlier plan of the invocation writes into

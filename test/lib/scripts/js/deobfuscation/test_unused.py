@@ -4,7 +4,17 @@ import functools
 import inspect
 import threading
 
-from test import TestBase, fastest_processor_time, lines_executed, opportunity, processor_time_ratio, wontfix
+from typing import Callable
+
+from test import (
+    TestBase,
+    a_property_of_the_pin_itself,
+    fastest_processor_time,
+    lines_executed,
+    opportunity,
+    processor_time_ratio,
+    wontfix,
+)
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
@@ -16,10 +26,11 @@ from test.lib.scripts.js.differential import (
     what_each_script_prints,
 )
 from test.lib.scripts.js.node.oracle import JsEvaluation, behavior, completion_values, requires_node
-from test.lib.scripts.js.printing import printed
-from test.lib.scripts.js.run import folded
+from test.lib.scripts.js.printing import function_named, printed
+from test.lib.scripts.js.run import deobfuscate_with_only, folded
+from test.lib.scripts.keptcheck import checks
 
-from refinery.lib.scripts import mutation_epoch
+from refinery.lib.scripts import Node, Transformer, mutation_epoch, set_child_list, set_value
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.deobfuscation import helpers, unused
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
@@ -27,7 +38,15 @@ from refinery.lib.scripts.js.deobfuscation.unused import (
     JsUnusedCodeRemoval,
     _destructuring_target_safe,
 )
-from refinery.lib.scripts.js.model import JsAssignmentExpression
+from refinery.lib.scripts.js.model import (
+    JsAssignmentExpression,
+    JsBlockStatement,
+    JsFunctionExpression,
+    JsIdentifier,
+    JsNumericLiteral,
+    JsScript,
+    JsVariableDeclarator,
+)
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 
@@ -4685,3 +4704,195 @@ class TestFunctionDeclarationsNestedInEachOther(TestBase):
     )
     def test_the_work_of_the_pass_itself_grows_linearly_with_the_depth_its_functions_nest_to(self):
         self.assertWorkGrowsLinearly(self._work, 25)
+
+
+def _body_replaced(function: Node, source: str) -> None:
+    body = getattr(function, 'body', None)
+    assert isinstance(body, JsBlockStatement)
+    set_child_list(body, 'body', list(JsParser(source).parse().body))
+
+
+def _first_function_expression(ast: JsScript) -> JsFunctionExpression:
+    return next(node for node in ast.walk() if isinstance(node, JsFunctionExpression))
+
+
+def _declarator_named(ast: JsScript, name: str) -> JsVariableDeclarator:
+    return next(
+        node for node in ast.walk()
+        if isinstance(node, JsVariableDeclarator)
+        and isinstance(node.id, JsIdentifier)
+        and node.id.name == name
+    )
+
+
+_SMALL = 'var small = function () { var y = 1; y = y + 1; return y; };'
+
+
+def _small_returns_zero(ast: JsScript) -> None:
+    small = _declarator_named(ast, 'small').init
+    assert isinstance(small, JsFunctionExpression)
+    _body_replaced(small, 'var y = 1; return 0;')
+
+
+def _calling_its_own_function(k: int) -> str:
+    return F'function f{k}() {{ return use({k}); }} f{k}();'
+
+
+def _literal_of(ast: JsScript, name: str) -> Node:
+    literal = _declarator_named(ast, name).init
+    assert isinstance(literal, JsNumericLiteral)
+    return literal
+
+
+def _editing_once(edit: Callable[[JsScript], None] | None) -> type[Transformer]:
+    class EditingOnce(Transformer):
+        done = edit is None
+
+        def visit_JsScript(self, node: JsScript):
+            if not EditingOnce.done:
+                EditingOnce.done = True
+                assert edit is not None
+                edit(node)
+                self.mark_changed()
+            return None
+
+    return EditingOnce
+
+
+class TestALaterRunOfTheRemovalAfterAnEdit(TestBase):
+
+    def _assertLeavesWhatARunFromScratchLeaves(self, source: str, edit: Callable[[JsScript], None]):
+        ast = JsParser(source).parse()
+        deobfuscate_with_only(ast, JsUnusedCodeRemoval)
+        edit(ast)
+        edited = JsSynthesizer().convert(ast)
+        deobfuscate_with_only(ast, JsUnusedCodeRemoval)
+        fresh = deobfuscate_with_only(JsParser(edited).parse(), JsUnusedCodeRemoval)
+        self.assertNotEqual(JsSynthesizer().convert(ast), edited)
+        self.assertEqual(JsSynthesizer().convert(ast), JsSynthesizer().convert(fresh))
+
+    def test_a_top_level_function_is_removed_once_its_last_caller_stops_calling_it(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function g() { return 1; } function h() { return g(); } console.log(h());',
+            lambda ast: _body_replaced(function_named(ast, 'h'), 'return 2;'),
+        )
+
+    def test_a_script_variable_moves_into_the_one_function_left_reading_it_once_another_stops(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'var x; function f() { x = 1; return x; } function h() { return x; }'
+            ' console.log(f(), h());',
+            lambda ast: _body_replaced(function_named(ast, 'h'), 'return 2;'),
+        )
+
+    def test_a_local_is_removed_once_the_function_nested_in_its_function_stops_reading_it(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function f() { var y = 1; function g() { return y; } return g() + 1; }'
+            ' console.log(f());',
+            lambda ast: _body_replaced(function_named(ast, 'g'), 'return 0;'),
+        )
+
+    def test_a_return_goes_once_every_call_of_its_function_comes_to_throw_its_value_away(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            "(function () { function f() { console.log('f'); var t = 2; return t; }"
+            ' function h() { var v = f(); console.log(v); } h(); })();',
+            lambda ast: _body_replaced(function_named(ast, 'h'), 'f(); console.log(1);'),
+        )
+
+    def test_a_repeated_store_on_the_global_object_goes_once_the_object_is_pristine(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function k() { window.r = 1; window.r = 1; }'
+            ' function f() { window[String(Math.random())] = 1; }'
+            ' f(); k(); console.log(r);',
+            lambda ast: _body_replaced(function_named(ast, 'f'), ''),
+        )
+
+    def test_a_function_declared_in_a_function_is_removed_once_a_method_inside_stops_spelling_its_name(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function outer() { function g() { return 1; }'
+            ' var o = { m: function () { var p = { g: 2 }; return p.g; } }; return o; }'
+            ' console.log(outer());',
+            lambda ast: _body_replaced(_first_function_expression(ast), 'return 2;'),
+        )
+
+    def test_a_top_level_function_is_removed_once_a_method_stops_spelling_its_name(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function g() { return 1; }'
+            ' var o = { m: function () { var p = { g: 2 }; return p.g; } }; console.log(o);',
+            lambda ast: _body_replaced(_first_function_expression(ast), 'return 2;'),
+        )
+
+    @staticmethod
+    def _later_run(source: str, edit: Callable[[JsScript], None]) -> int:
+        def call(editing: Callable[[JsScript], None] | None) -> int:
+            ast = JsParser(source).parse()
+            passes = (JsUnusedCodeRemoval, _editing_once(editing))
+            return lines_executed(lambda: deobfuscate_with_only(ast, *passes))
+
+        with checks(on=False):
+            call(edit)
+            return call(edit) - call(None)
+
+    @staticmethod
+    def _big(size: int) -> str:
+        body = ' '.join(F'var x{k} = {k}; x{k} = x{k} + 1; use(x{k});' for k in range(size))
+        return (
+            'function shown() { console.log(0); } shown();'
+            F' var big = function () {{ {body} }}; big();'
+        )
+
+    @a_property_of_the_pin_itself
+    def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_function_however_large(self):
+        def work(size: int) -> int:
+            return self._later_run(
+                F'{self._big(size)} {_SMALL} console.log(small());',
+                _small_returns_zero,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @a_property_of_the_pin_itself
+    def test_an_edit_at_the_top_costs_a_later_run_nothing_for_a_function_no_edit_touched_however_large(self):
+        def work(size: int) -> int:
+            return self._later_run(
+                F'{self._big(size)} var flag = 1; console.log(flag);',
+                lambda ast: set_value(_literal_of(ast, 'flag'), 'value', 2.0),
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @opportunity
+    @a_property_of_the_pin_itself
+    def test_an_edit_in_one_function_costs_a_later_run_nothing_for_the_functions_beside_it_in_a_function_however_many(self):
+        def work(count: int) -> int:
+            others = ' '.join(_calling_its_own_function(k) for k in range(count))
+            return self._later_run(
+                F'(function () {{ {others} {_SMALL} console.log(small()); }})();',
+                _small_returns_zero,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @a_property_of_the_pin_itself
+    def test_an_edit_in_a_function_nested_in_another_costs_a_later_run_work_linear_in_the_blocks_of_the_other(self):
+        def work(count: int) -> int:
+            blocks = ' '.join(
+                F'if (use({k})) {{ var a{k} = use({k}); use(a{k}); }}' for k in range(count)
+            )
+            return self._later_run(
+                F'function outer() {{ {blocks} {_SMALL} return small(); }} console.log(outer());',
+                _small_returns_zero,
+            )
+
+        self.assertWorkGrowsLinearly(work, 100)
+
+    @opportunity
+    @a_property_of_the_pin_itself
+    def test_an_edit_in_one_function_costs_a_later_run_nothing_for_the_functions_beside_it_however_many(self):
+        def work(count: int) -> int:
+            others = ' '.join(_calling_its_own_function(k) for k in range(count))
+            return self._later_run(
+                F'{others} {_SMALL} console.log(small());',
+                _small_returns_zero,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)

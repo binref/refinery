@@ -40,7 +40,8 @@ This transformer performs seven phases:
 """
 from __future__ import annotations
 
-from typing import AbstractSet, Callable, Iterable, Iterator, NamedTuple
+from itertools import groupby
+from typing import AbstractSet, Callable, Iterable, Iterator, NamedTuple, Sequence
 
 from refinery.lib.scripts import (
     ListRemoval,
@@ -56,9 +57,10 @@ from refinery.lib.scripts.js.analysis.completion import (
     definitely_answers_the_completion,
     reaches_script_completion,
 )
+from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import EffectModel
 from refinery.lib.scripts.js.analysis.liveness import LivenessModel
-from refinery.lib.scripts.js.analysis.localization import localizable_bindings
+from refinery.lib.scripts.js.analysis.localization import localization_target
 from refinery.lib.scripts.js.analysis.model import (
     FUNCTION_NODES,
     GLOBAL_OBJECT_ALIASES,
@@ -69,7 +71,6 @@ from refinery.lib.scripts.js.analysis.model import (
     ScopeKind,
     SemanticModel,
     annex_b_suppressor_names,
-    enclosing_function,
     is_binding_site,
     is_simple_assignment_target,
     is_the_this_of_a_script,
@@ -80,9 +81,10 @@ from refinery.lib.scripts.js.analysis.model import (
     strict_at,
 )
 from refinery.lib.scripts.js.analysis.reaching import ReachingModel
+from refinery.lib.scripts.js.analysis.reads import ReadKind
+from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.builtins import PROTOTYPE_METHODS
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    BodyProcessingTransformer,
     access_key,
     coerces_uninterceptably,
     collect_identifier_names,
@@ -107,6 +109,7 @@ from refinery.lib.scripts.js.model import (
     JsExpressionStatement,
     JsForStatement,
     JsFunctionDeclaration,
+    JsFunctionNode,
     JsIdentifier,
     JsIfStatement,
     JsLabeledStatement,
@@ -132,12 +135,14 @@ from refinery.lib.scripts.js.model import (
     strip_parens,
     value_is_discarded,
 )
+from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.options import preserves_script_return
 from refinery.lib.scripts.js.strict import (
     is_bare_string_statement,
     is_use_strict_directive,
 )
 from refinery.lib.scripts.js.values import OBJECT_VALUE_TYPES
+from refinery.lib.scripts.unitpass import Reach
 
 
 def _global_alias_read_names(model: SemanticModel, root: Node) -> frozenset[str]:
@@ -287,7 +292,7 @@ def _reachable_functions(
     a dict mapping each unreachable write-only function name to the statements that are its only
     references.
     """
-    named: list[tuple[Statement, set[str]]] = []
+    named: list[tuple[Statement, frozenset[str]]] = []
     naming: dict[str, list[Statement]] = {}
     for stmt in body:
         if isinstance(stmt, JsFunctionDeclaration):
@@ -310,13 +315,11 @@ def _reachable_functions(
     frontier = list(reachable)
     while frontier:
         name = frontier.pop()
-        names = collect_identifier_names(functions[name])
-        for stmt in write_only.get(name, ()):
-            names |= collect_identifier_names(stmt)
-        for ident_name in names:
-            if ident_name in functions and ident_name not in reachable:
-                reachable.add(ident_name)
-                frontier.append(ident_name)
+        for spelling in (functions[name], *write_only.get(name, ())):
+            for ident_name in collect_identifier_names(spelling) & functions.keys():
+                if ident_name not in reachable:
+                    reachable.add(ident_name)
+                    frontier.append(ident_name)
     return reachable, {name: stmts for name, stmts in write_only.items() if name not in reachable}
 
 
@@ -456,26 +459,160 @@ class _GlobalMemberStore(NamedTuple):
     base: JsIdentifier
 
 
-class JsUnusedCodeRemoval(BodyProcessingTransformer):
+def _global_member_store_form(
+    stmt: Statement,
+) -> tuple[JsMemberExpression, Node, JsIdentifier] | None:
+    """
+    The member written, the value stored and the base read of *stmt* where it has the form of a
+    store-class statement (`JsUnusedCodeRemoval._global_member_store`): an expression statement
+    `global.key = value` whose base is spelled with a same-realm global name, whose key the text
+    states, and whose value is a bare name or a literal. Whether nothing binds the base where it
+    stands is the model's to say.
+    """
+    if not isinstance(stmt, JsExpressionStatement):
+        return None
+    expr = stmt.expression
+    if not isinstance(expr, JsAssignmentExpression) or expr.operator != '=':
+        return None
+    target = strip_parens(expr.left)
+    value = strip_parens(expr.right)
+    if not isinstance(target, JsMemberExpression):
+        return None
+    if not isinstance(value, (
+        JsIdentifier,
+        JsStringLiteral,
+        JsNumericLiteral,
+        JsBooleanLiteral,
+        JsNullLiteral,
+    )):
+        return None
+    base = strip_parens(target.object)
+    if not isinstance(base, JsIdentifier) or base.name not in SAME_REALM_GLOBAL_OBJECT_ALIASES:
+        return None
+    if access_key(target) is None:
+        return None
+    return target, value, base
+
+
+def _holds_two_global_member_stores(body: list[Statement]) -> bool:
+    """
+    Whether *body* holds two statements of the form of a store-class statement
+    (`_global_member_store_form`), as a store repeating another needs.
+    """
+    forms = (stmt for stmt in body if _global_member_store_form(stmt) is not None)
+    return next(forms, None) is not None and next(forms, None) is not None
+
+
+def _store_into_a_name(statement: Statement) -> JsAssignmentExpression | None:
+    """
+    The store `x = value` into a name that *statement* makes as a whole, or `None`.
+    """
+    if (
+        isinstance(statement, JsExpressionStatement)
+        and isinstance(store := statement.expression, JsAssignmentExpression)
+        and store.operator == '='
+        and isinstance(store.left, JsIdentifier)
+    ):
+        return store
+    return None
+
+
+def _plain_store_target(node: JsExpressionStatement | JsVariableDeclarator) -> JsIdentifier | None:
+    """
+    The name a store of *node* writes where *node* stores a value into a name: a statement `x =
+    value` and a declarator `var x = value`; `None` for any other.
+    """
+    if isinstance(node, JsVariableDeclarator):
+        if isinstance(target := node.id, JsIdentifier) and node.init is not None:
+            return target
+        return None
+    if (store := _store_into_a_name(node)) is not None:
+        target = store.left
+        assert isinstance(target, JsIdentifier)
+        return target
+    return None
+
+
+class _CodeDue(NamedTuple):
+    """
+    The code of the units due in one sweep, walked once at its start: for each unit, the nodes
+    holding a statement list in its code (*lists*: the program for the program, the blocks of its
+    code for another unit) and the expression statements and variable declarators of its code
+    (*stores*); and every block of their code with the unit holding it, in the order a walk of the
+    whole tree finishes them, the program last (*finished*): a block after the blocks inside it and
+    after the units nested in it before it, the blocks of a unit nested in another between the
+    blocks of the code around it as the text places them. A unit not due is not entered: the records
+    of a pass that reads the units nested in its unit hold every unit around a unit due to be due.
+    """
+    lists: dict[Node, list[JsScript | JsBlockStatement]]
+    stores: dict[Node, list[JsExpressionStatement | JsVariableDeclarator]]
+    finished: list[tuple[Node, JsScript | JsBlockStatement]]
+
+    @classmethod
+    def of(cls, program: JsScript, due: Sequence[Node]) -> _CodeDue:
+        """
+        The code of the units *due* of *program* as the tree now holds it.
+        """
+        code = cls({}, {}, [])
+        wanted = {id(unit) for unit in due}
+        if id(program) not in wanted:
+            return code
+        is_unit = MODEL_UNITS.is_unit
+        kinds = MODEL_UNITS.nested_kinds
+        stack: list[tuple[Node, Node, bool]] = [(program, program, False)]
+        while stack:
+            node, unit, finished = stack.pop()
+            if finished:
+                if isinstance(node, JsBlockStatement):
+                    code.finished.append((unit, node))
+                continue
+            if isinstance(node, (JsScript, JsBlockStatement)):
+                code.lists.setdefault(unit, []).append(node)
+            elif isinstance(node, (JsExpressionStatement, JsVariableDeclarator)):
+                code.stores.setdefault(unit, []).append(node)
+            stack.append((node, unit, True))
+            top = node is program
+            for child in reversed(node.children()):
+                if (top or isinstance(child, kinds)) and is_unit(child):
+                    if id(child) in wanted:
+                        stack.append((child, child, False))
+                    continue
+                stack.append((child, unit, False))
+        code.finished.append((program, program))
+        return code
+
+
+class JsUnusedCodeRemoval(UnitTransformer):
     """
     Remove function declarations that are never referenced from live code, and remove assignments
     to variables that are never read in the outer scope.
+
+    The pass looks at one unit of the semantic model at a time
+    (`refinery.lib.scripts.js.deobfuscation.unitpass`), and a look reads the units nested in its
+    unit: each stage of a sweep decides about the code of a unit in the look at that unit, and the
+    look at the program decides about the list of top-level statements. A sweep looks only at the
+    units due when it starts; with every unit due, it makes the edits a sweep over the whole program
+    makes, in the same order.
     """
 
     self_converging = True
+    reach = Reach.NESTED
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION, ReadKind.ONE_FUNCTION})
 
     def __init__(self):
         super().__init__()
         self._cache: ModelCache | None = None
         self._epoch = 0
 
-    def visit_JsScript(self, node: JsScript):
+    def run(self, program: Node) -> None:
         """
-        Sweep the whole script until a fixpoint, each sweep holding the models of the tree it
-        started on through `refinery.lib.scripts.modelcache.ModelCacheBase.pinned`, with every
+        Sweep the units due until a sweep changes nothing, each sweep holding the models of the tree
+        it started on through `refinery.lib.scripts.modelcache.ModelCacheBase.pinned`, with every
         model that reads the tree when it is built warmed at the sweep's start, liveness included.
         Transitive deadness falls out of the loop rather than needing the pipeline: the next sweep,
-        over models rebuilt for the edited tree, takes whatever the held answers held back.
+        over models brought up to date for the edited tree, takes whatever the held answers held
+        back, at the units the edits of the sweep before reached.
 
         A held answer is never more permissive than one from models rebuilt after the sweep's own
         edits, because those edits only take facts away. They remove statements, declarators and
@@ -492,30 +629,70 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         asked. The tampering model enumerates invocations over the live tree when asked, so it is
         asked only by the first stage, before any edit.
         """
+        if not isinstance(program, JsScript):
+            return
         while True:
             previously_changed = self.changed
             self.changed = False
-            self._epoch = tree_version(node)
-            cache = model_cache(self, node)
+            due = self.due(program)
+            self._epoch = tree_version(program)
+            cache = model_cache(self, program)
             with cache.pinned():
                 cache.warm('_liveness')
                 self._cache = cache
-                discarded_values = self._remove_discarded_completions(node)
-                self._remove_stores_of_undefined(node)
-                self._remove_dead_stores(node)
-                self._remove_redundant_global_stores(node)
-                self._remove_empty_statements(node)
-                self._localize_pseudo_globals(node)
-                self.generic_visit(node)
-                self._process_body(node, node.body)
-                self._state_discarded_values(node, discarded_values)
+                self._sweep(program, due)
             pass_changed = self.changed
             # Carry the cumulative change flag without going through the setter: this is bookkeeping,
             # not a tree mutation, so it must not drop the shared model cache.
             self._changed = previously_changed or pass_changed
             if not pass_changed:
                 break
-        return None
+
+    def _sweep(self, program: JsScript, due: Sequence[Node]):
+        """
+        One sweep over the units *due* of *program*: each stage looks at every one of them still in
+        the tree before the next stage begins.
+        """
+        code = _CodeDue.of(program, due)
+        discarded_values = self._remove_discarded_completions(due)
+        self._remove_stores_of_undefined(due, code)
+        self._remove_dead_stores(due, code)
+        self._remove_redundant_global_stores(due, code)
+        self._remove_empty_statements(due, code)
+        self._localize_pseudo_globals(due)
+        placed: dict[int, bool] = {}
+        for _, run in groupby(code.finished, key=lambda finished: id(finished[0])):
+            blocks = list(run)
+            holders = [
+                holder for _, holder in blocks if attached_since(holder, self._epoch, placed)
+            ]
+            if not holders:
+                continue
+            with self.looking(blocks[0][0]):
+                for holder in holders:
+                    self._process_body(holder, holder.body)
+        self._state_discarded_values(program, discarded_values)
+
+    def _standing(self, due: Sequence[Node]) -> Iterator[Node]:
+        """
+        The units of *due* that the tree still holds: an earlier stage of the sweep may have
+        removed a unit, as a statement at the top.
+        """
+        epoch = self._epoch
+        for unit in due:
+            if attached_since(unit, epoch):
+                yield unit
+
+    def _own_lists(self, unit: Node, code: _CodeDue) -> Iterator[list[Statement]]:
+        """
+        Every statement list the code of *unit* runs in order that the tree still holds: the list
+        of the top-level statements for the program, and the list of each block of its code for
+        another unit.
+        """
+        placed: dict[int, bool] = {}
+        for holder in code.lists.get(unit, ()):
+            if attached_since(holder, self._epoch, placed):
+                yield holder.body
 
     @property
     def model(self) -> SemanticModel:
@@ -537,7 +714,7 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         assert self._cache is not None
         return self._cache.reaching
 
-    def _remove_stores_of_undefined(self, root: JsScript):
+    def _remove_stores_of_undefined(self, due: Sequence[Node], code: _CodeDue):
         """
         Drop `x = undefined` where the `var` it stores holds `undefined` already, so its other
         value is the one it ever holds: the store moving a declaration leaves where a `var` without
@@ -548,53 +725,71 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         scope, and every other way a value reaches the `var`
         (`refinery.lib.scripts.js.analysis.model.SemanticModel.binding_value_sites`) runs after it
         (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.runs_before`). A `var` given no
-        other value keeps the store, which then gives it its one value.
+        other value keeps the store, which then gives it its one value. The look at a unit is opened
+        only where its lists hold a store into a name.
         """
         assert self._cache is not None
         model = self.model
         dominance = self._cache.dominance
         removals: list[Statement] = []
-        for body in self._statement_lists(root):
-            for statement in body:
-                if (
-                    not isinstance(statement, JsExpressionStatement)
-                    or not isinstance(store := statement.expression, JsAssignmentExpression)
-                    or store.operator != '='
-                    or not isinstance(target := store.left, JsIdentifier)
-                ):
-                    continue
-                known, value = denoted_value(
-                    store.right,
-                    model,
-                    lambda converted: coerces_uninterceptably(self.effects, converted),
-                )
-                if not known or value is not None:
-                    continue
-                binding = model.resolve(target)
-                if (
-                    binding is None
-                    or binding.kind is not BindingKind.VAR
-                    or model.dynamic_references(binding)
-                    or model.reflection_can_reach(binding)
-                ):
-                    continue
-                scope = binding.scope
-                owner = statement.parent
-                if isinstance(owner, JsBlockStatement) and isinstance(owner.parent, FUNCTION_NODES):
-                    owner = owner.parent
-                if owner is not scope.node or not (
-                    scope.kind is ScopeKind.FUNCTION
-                    or (scope.kind is ScopeKind.SCRIPT and model.file_kind.scopes_declarations_to_the_file)
-                ):
-                    continue
-                if (sites := model.binding_value_sites(binding)) is None:
-                    continue
-                others = [site for site in sites if site is not target]
-                if others and all(dominance.runs_before(statement, site) for site in others):
-                    removals.append(statement)
+        for unit in self._standing(due):
+            stores = [
+                (statement, store)
+                for body in self._own_lists(unit, code)
+                for statement in body
+                if (store := _store_into_a_name(statement)) is not None
+            ]
+            if not stores:
+                continue
+            with self.looking(unit):
+                for statement, store in stores:
+                    if self._stores_undefined_needlessly(statement, store, model, dominance):
+                        removals.append(statement)
         self._remove_all(statement for statement in removals if statement.parent is not None)
 
-    def _remove_dead_stores(self, root: JsScript):
+    def _stores_undefined_needlessly(
+        self,
+        statement: Statement,
+        store: JsAssignmentExpression,
+        model: SemanticModel,
+        dominance: DominanceModel,
+    ) -> bool:
+        """
+        Whether `_remove_stores_of_undefined` drops *statement*, which makes the store *store* into
+        a name.
+        """
+        target = store.left
+        assert isinstance(target, JsIdentifier)
+        known, value = denoted_value(
+            store.right,
+            model,
+            lambda converted: coerces_uninterceptably(self.effects, converted),
+        )
+        if not known or value is not None:
+            return False
+        binding = model.resolve(target)
+        if (
+            binding is None
+            or binding.kind is not BindingKind.VAR
+            or model.dynamic_references(binding)
+            or model.reflection_can_reach(binding)
+        ):
+            return False
+        scope = binding.scope
+        owner = statement.parent
+        if isinstance(owner, JsBlockStatement) and isinstance(owner.parent, FUNCTION_NODES):
+            owner = owner.parent
+        if owner is not scope.node or not (
+            scope.kind is ScopeKind.FUNCTION
+            or (scope.kind is ScopeKind.SCRIPT and model.file_kind.scopes_declarations_to_the_file)
+        ):
+            return False
+        if (sites := model.binding_value_sites(binding)) is None:
+            return False
+        others = [site for site in sites if site is not target]
+        return bool(others) and all(dominance.runs_before(statement, site) for site in others)
+
+    def _remove_dead_stores(self, due: Sequence[Node], code: _CodeDue):
         """
         Drop writes whose stored value the flow-sensitive liveness proves dead while the binding is
         still read elsewhere — the case the binding-level sweep in `_remove_dead_variables` cannot see,
@@ -607,40 +802,35 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         another store's value. A dead assignment statement is dropped when its right-hand side is
         itself removable and otherwise kept as a bare expression for its effect; a dead declarator
         initializer is dropped only when removable, leaving `var x;` so the still-live binding keeps
-        its declaration.
+        its declaration. The look at a unit is opened only where its code holds such a store.
         """
-        assignments: list[JsExpressionStatement] = []
-        declarators: list[JsVariableDeclarator] = []
-        for node in root.walk():
-            if isinstance(node, JsExpressionStatement):
-                expr = node.expression
-                if (
-                    isinstance(expr, JsAssignmentExpression)
-                    and expr.operator == '='
-                    and isinstance(expr.left, JsIdentifier)
-                    and self._is_flow_dead_store(expr.left)
-                ):
-                    assignments.append(node)
-            elif isinstance(node, JsVariableDeclarator):
-                if (
-                    isinstance(node.id, JsIdentifier)
-                    and node.init is not None
-                    and self._is_flow_dead_store(node.id)
-                ):
-                    declarators.append(node)
         lists = ListRemoval()
         kept_for_effect: list[JsExpressionStatement] = []
-        for stmt in assignments:
-            expr = stmt.expression
-            assert isinstance(expr, JsAssignmentExpression)
-            if expr.right is None or self._is_removable(expr.right):
-                lists.remove(stmt)
-            else:
-                kept_for_effect.append(stmt)
-        cleared = [
-            decl for decl in declarators
-            if decl.init is not None and self._is_removable(decl.init)
-        ]
+        cleared: list[JsVariableDeclarator] = []
+        placed: dict[int, bool] = {}
+        for unit in self._standing(due):
+            stores = [
+                (node, target)
+                for node in code.stores.get(unit, ())
+                if (target := _plain_store_target(node)) is not None
+                and attached_since(node, self._epoch, placed)
+            ]
+            if not stores:
+                continue
+            with self.looking(unit):
+                for node, target in stores:
+                    if not self._is_flow_dead_store(target):
+                        continue
+                    if isinstance(node, JsVariableDeclarator):
+                        if node.init is not None and self._is_removable(node.init):
+                            cleared.append(node)
+                        continue
+                    expr = node.expression
+                    assert isinstance(expr, JsAssignmentExpression)
+                    if expr.right is None or self._is_removable(expr.right):
+                        lists.remove(node)
+                    else:
+                        kept_for_effect.append(node)
         if lists.apply():
             self.mark_changed()
         for stmt in kept_for_effect:
@@ -663,7 +853,7 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         binding = self.model.binding_of(write) or self.model.resolve(write)
         return binding is not None and binding.is_read
 
-    def _remove_redundant_global_stores(self, root: JsScript):
+    def _remove_redundant_global_stores(self, due: Sequence[Node], code: _CodeDue):
         """
         Drop a store to a member of the global object whose value an earlier store in the same
         unbroken run of such stores already left there. The run — every consecutive store-class
@@ -691,46 +881,52 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         Such a duplicate goes only where a store the run keeps ahead of it already read the same
         base: control reaches the duplicate only after that read succeeded, and nothing in a run
         of stores takes a property off the global object.
+
+        The run of stores is read over one statement list, the script body or a block's, and the
+        question whether the global object is pristine is asked in the look at a unit whose code
+        holds such a duplicate. The look at a unit is opened only where one of its lists holds two
+        statements of the form of such a store.
         """
-        if not self.effects.global_pristine:
-            return
-        removals: list[JsExpressionStatement] = []
-        for body in self._statement_lists(root):
-            stored: dict[str, Node] = {}
-            bases_read: set[str] = set()
-            for stmt in body:
-                store = self._global_member_store(stmt)
-                if store is None:
-                    stored = {}
-                    bases_read = set()
-                    continue
-                stored = {
-                    key: held for key, held in stored.items()
-                    if not (isinstance(held, JsIdentifier) and held.name == store.key)
-                }
-                if (
-                    stored.get(store.key) is not None
-                    and _stores_the_same_value(stored[store.key], store.value)
-                    and (
-                        store.base.name in bases_read
-                        or not self.model.read_may_throw(store.base)
-                    )
-                ):
-                    removals.append(stmt)
-                else:
-                    stored[store.key] = store.value
-                    bases_read.add(store.base.name)
+        removals: list[Statement] = []
+        for unit in self._standing(due):
+            own = self._own_lists(unit, code)
+            bodies = [body for body in own if _holds_two_global_member_stores(body)]
+            if not bodies:
+                continue
+            with self.looking(unit):
+                found = [stmt for body in bodies for stmt in self._redundant_global_stores_in(body)]
+                if found and self.effects.global_pristine:
+                    removals.extend(found)
         self._remove_all(removals)
 
-    @staticmethod
-    def _statement_lists(root: JsScript) -> Iterator[list[Statement]]:
+    def _redundant_global_stores_in(self, body: list[Statement]) -> Iterator[Statement]:
         """
-        Every statement list the script runs in order: the script body and each block's, the one
-        unit a run of consecutive stores is read over.
+        The statements of *body* that `_remove_redundant_global_stores` drops.
         """
-        for node in root.walk():
-            if isinstance(node, (JsScript, JsBlockStatement)):
-                yield node.body
+        stored: dict[str, Node] = {}
+        bases_read: set[str] = set()
+        for stmt in body:
+            store = self._global_member_store(stmt)
+            if store is None:
+                stored = {}
+                bases_read = set()
+                continue
+            stored = {
+                key: held for key, held in stored.items()
+                if not (isinstance(held, JsIdentifier) and held.name == store.key)
+            }
+            if (
+                stored.get(store.key) is not None
+                and _stores_the_same_value(stored[store.key], store.value)
+                and (
+                    store.base.name in bases_read
+                    or not self.model.read_may_throw(store.base)
+                )
+            ):
+                yield stmt
+            else:
+                stored[store.key] = store.value
+                bases_read.add(store.base.name)
 
     def _global_member_store(self, stmt: Statement) -> _GlobalMemberStore | None:
         """
@@ -739,34 +935,15 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         it stands, whose key the text states, and whose value is a bare name or a literal. `None`
         for any other statement, which breaks a store run.
         """
-        if not isinstance(stmt, JsExpressionStatement):
+        if (form := _global_member_store_form(stmt)) is None:
             return None
-        expr = stmt.expression
-        if not isinstance(expr, JsAssignmentExpression) or expr.operator != '=':
-            return None
-        target = strip_parens(expr.left)
-        value = strip_parens(expr.right)
-        if not isinstance(target, JsMemberExpression):
-            return None
-        if not isinstance(value, (
-            JsIdentifier,
-            JsStringLiteral,
-            JsNumericLiteral,
-            JsBooleanLiteral,
-            JsNullLiteral,
-        )):
-            return None
-        base = strip_parens(target.object)
-        if not isinstance(base, JsIdentifier) or base.name not in SAME_REALM_GLOBAL_OBJECT_ALIASES:
-            return None
-        if access_key(target) is None:
-            return None
+        target, value, base = form
         name = self.model.global_alias_member_name(target)
         if name is None:
             return None
         return _GlobalMemberStore(name, value, base)
 
-    def _remove_discarded_completions(self, root: JsScript) -> list[JsReturnStatement]:
+    def _remove_discarded_completions(self, due: Sequence[Node]) -> list[JsReturnStatement]:
         """
         Drop the value of the `return` ending the body of a function whose every invocation throws
         its completion value away (`_value_goes_nowhere`); control falls off the end either way. A
@@ -785,48 +962,68 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         (`refinery.lib.scripts.js.deobfuscation.helpers.denoted_value`): it settles its promise with
         the value, which reads `then` off an object, and that read runs code where the value is one
         with a getter.
+
+        The `return` ending the body of a function is code of that function's unit, so it is
+        decided in the look at the function.
         """
-        assert self._cache is not None
         removals: list[JsReturnStatement] = []
         statements: list[JsReturnStatement] = []
-        for node in root.walk():
-            if not isinstance(node, JsReturnStatement) or node.argument is None:
-                continue
-            function = enclosing_function(node)
+        for function in self._standing(due):
             if not isinstance(function, FUNCTION_NODES):
                 continue
             body = function.body
-            if not isinstance(body, JsBlockStatement) or not body.body or body.body[-1] is not node:
+            if not isinstance(body, JsBlockStatement) or not body.body:
                 continue
-            if function.is_async:
-                constant, value = denoted_value(
-                    node.argument,
-                    self.model,
-                    lambda converted: coerces_uninterceptably(self.effects, converted),
-                )
-                if not constant or isinstance(value, OBJECT_VALUE_TYPES):
-                    continue
-            removable = self._is_removable(node.argument)
-            if not removable and not isinstance(strip_parens(node.argument), JsAssignmentExpression):
+            node = body.body[-1]
+            if not isinstance(node, JsReturnStatement) or node.argument is None:
                 continue
-            names = self.model.function_names(function)
-            if names is not None and any(
-                name.exported
-                or (owner := name.scope.var_scope) is None
-                or owner.kind is ScopeKind.SCRIPT
-                for name in names.bindings
-            ):
+            with self.looking(function):
+                verdict = self._discarded_completion(function, node)
+            if verdict is None:
                 continue
-            if not self._cache.tampering.every_invocation_discards_the_value(
-                function, self._value_goes_nowhere,
-            ):
-                continue
-            if removable:
+            if verdict:
                 removals.append(node)
             else:
                 statements.append(node)
         self._remove_all(removals)
         return statements
+
+    def _discarded_completion(
+        self,
+        function: JsFunctionNode,
+        node: JsReturnStatement,
+    ) -> bool | None:
+        """
+        For the `return` *node* ending the body of *function*, `None` where it stays, `True` where
+        its value costs nothing and it goes, and `False` where it becomes the statement of its
+        expression (`_remove_discarded_completions`).
+        """
+        assert self._cache is not None
+        assert node.argument is not None
+        if function.is_async:
+            constant, value = denoted_value(
+                node.argument,
+                self.model,
+                lambda converted: coerces_uninterceptably(self.effects, converted),
+            )
+            if not constant or isinstance(value, OBJECT_VALUE_TYPES):
+                return None
+        removable = self._is_removable(node.argument)
+        if not removable and not isinstance(strip_parens(node.argument), JsAssignmentExpression):
+            return None
+        names = self.model.function_names(function)
+        if names is not None and any(
+            name.exported
+            or (owner := name.scope.var_scope) is None
+            or owner.kind is ScopeKind.SCRIPT
+            for name in names.bindings
+        ):
+            return None
+        if not self._cache.tampering.every_invocation_discards_the_value(
+            function, self._value_goes_nowhere,
+        ):
+            return None
+        return removable
 
     def _value_goes_nowhere(self, node: Node) -> bool:
         """
@@ -861,7 +1058,7 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
             if _replace_in_parent(node, JsExpressionStatement(expression=node.argument)):
                 self.mark_changed()
 
-    def _remove_empty_statements(self, root: JsScript):
+    def _remove_empty_statements(self, due: Sequence[Node], code: _CodeDue):
         """
         Drop an empty statement standing in a statement list: it executes nothing, so removing it
         changes no run. One standing as the whole body of a branch or a loop is not a member of a
@@ -871,22 +1068,23 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         form a jump can target from within, or it carries comments, which are content rather than
         residue, or the file ended inside it, which the output has to keep saying. A `debugger`
         statement goes the same way: without a debugger it has no observable effect (§14.16), and
-        its completion is empty.
+        its completion is empty. The stage asks the model nothing, and opens no look.
         """
         removals: list[Statement] = []
-        for body in self._statement_lists(root):
-            for stmt in body:
-                if isinstance(stmt, (JsEmptyStatement, JsDebuggerStatement)):
-                    removals.append(stmt)
-                elif (
-                    isinstance(stmt, JsBlockStatement)
-                    and not stmt.body
-                    and stmt.terminated
-                    and not isinstance(stmt.parent, JsLabeledStatement)
-                    and not stmt.leading_comments
-                    and not stmt.trailing_comments
-                ):
-                    removals.append(stmt)
+        for unit in self._standing(due):
+            for body in self._own_lists(unit, code):
+                for stmt in body:
+                    if isinstance(stmt, (JsEmptyStatement, JsDebuggerStatement)):
+                        removals.append(stmt)
+                    elif (
+                        isinstance(stmt, JsBlockStatement)
+                        and not stmt.body
+                        and stmt.terminated
+                        and not isinstance(stmt.parent, JsLabeledStatement)
+                        and not stmt.leading_comments
+                        and not stmt.trailing_comments
+                    ):
+                        removals.append(stmt)
         self._remove_all(removals)
 
     def _remove_all(self, statements: Iterable[Statement]):
@@ -899,56 +1097,97 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
         if lists.apply():
             self.mark_changed()
 
-    def _localize_pseudo_globals(self, root: JsScript):
+    def _localize_pseudo_globals(self, due: Sequence[Node]):
         """
         Relocate a script-scope `var`, or a name no declaration binds, that behaves as one
         function's local into that function
-        (`refinery.lib.scripts.js.analysis.localization.localizable_bindings`): a global the
+        (`refinery.lib.scripts.js.analysis.localization.localization_target`): a global the
         obfuscator hoisted or left undeclared, every run of the function reading only what that run
         stored. The script-scope declarator of a `var` is removed, and a bare `var` for the name is
         hoisted into the function body, where the later sweeps act on the tightened scope; the next
-        pass, over a fresh model, sees it as a local.
+        pass, over a fresh model, sees it as a local. The names a function takes are declared in
+        the order the script declares or first names them.
+
+        Such a name is decided in the look at the one function whose code holds every reference
+        of it (`refinery.lib.scripts.js.analysis.liveness.LivenessModel.pseudo_local_owner`): the
+        look at a function asks that of every script-scope name its code references, and a name
+        no function holds every reference of moves nowhere.
 
         Targets are gathered from the pass-start models before any mutation. Relocating one binding
         removes no reference to another, and a localization candidate is never a dead-store
         candidate (one is script-scope, the other strictly function-local), so the batch stays
         mutually consistent.
         """
-        relocations: dict[int, tuple[JsBlockStatement, list[str]]] = {}
+        relocations: list[tuple[JsBlockStatement, list[Binding]]] = []
         declarators: list[JsVariableDeclarator] = []
-        for binding, function in localizable_bindings(self.liveness, self.reaching):
-            body = getattr(function, 'body', None)
-            if not isinstance(body, JsBlockStatement):
+        for function in self._standing(due):
+            if (
+                not isinstance(function, FUNCTION_NODES)
+                or not isinstance(body := function.body, JsBlockStatement)
+            ):
                 continue
-            sites = [] if binding.kind is BindingKind.IMPLICIT_GLOBAL else self._declarators_of(binding)
-            if sites is None:
-                continue
-            declarators.extend(sites)
-            relocations.setdefault(id(body), (body, []))[1].append(binding.name)
+            taken: list[Binding] = []
+            with self.looking(function):
+                for binding in self._names_of_the_script_in(function):
+                    if (sites := self._sites_taken_into(function, binding)) is not None:
+                        taken.append(binding)
+                        declarators.extend(sites)
+            if taken:
+                relocations.append((body, taken))
         if not relocations:
             return
         for declarator in declarators:
             remove_declarator(declarator)
-        for body, names in relocations.values():
+        order: dict[int, int] = {}
+        for body, taken in relocations:
+            if len(taken) > 1:
+                if not order:
+                    declared = taken[0].scope.bindings.values()
+                    order.update((id(binding), index) for index, binding in enumerate(declared))
+                taken.sort(key=lambda binding: order[id(binding)])
             declaration = JsVariableDeclaration(
                 kind=JsVarKind.VAR,
-                declarations=[JsVariableDeclarator(id=JsIdentifier(name=name)) for name in names],
+                declarations=[
+                    JsVariableDeclarator(id=JsIdentifier(name=binding.name)) for binding in taken
+                ],
             )
             insert_after_prologue(body, [declaration])
         self.mark_changed()
+
+    def _names_of_the_script_in(self, function: Node) -> Iterator[Binding]:
+        """
+        Every binding of the script's scope the code of *function* references.
+        """
+        model = self.model
+        root_scope = model.root_scope
+        for binding in model.bindings_referenced_in(function):
+            if binding.scope is root_scope:
+                yield binding
+
+    def _sites_taken_into(
+        self,
+        function: Node,
+        binding: Binding,
+    ) -> list[JsVariableDeclarator] | None:
+        """
+        Where *binding*, a binding of the script's scope, moves into *function* from: the
+        declarators that leave the script with it, none for a name no declaration binds; `None`
+        where it does not move there.
+        """
+        if self.liveness.pseudo_local_owner(binding) is not function:
+            return None
+        if localization_target(self.liveness, self.reaching, binding) is not function:
+            return None
+        if binding.kind is BindingKind.IMPLICIT_GLOBAL:
+            return []
+        return self._declarators_of(binding)
 
     def _declarators_of(self, binding: Binding) -> list[JsVariableDeclarator] | None:
         """
         The `var` declarators that introduce *binding* at script scope, or `None` if any declaration
         site is not a plain declarator, so the binding cannot be cleanly relocated.
         """
-        declarators: list[JsVariableDeclarator] = []
-        for site in self.model.declarations_of(binding):
-            declarator = site.parent
-            if not isinstance(declarator, JsVariableDeclarator):
-                return None
-            declarators.append(declarator)
-        return declarators or None
+        return self.model.declarators_of(binding) or None
 
     def _is_removable(self, node: Node, defunct: set[str] | None = None) -> bool:
         """
@@ -1360,7 +1599,7 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
                 if isinstance(expr, JsAssignmentExpression) and expr.right is not None:
                     rhs_owner[id(expr.right)] = binding
                     right_sides.append(expr.right)
-                    rhs_names[id(stmt)] = frozenset(collect_identifier_names(expr.right))
+                    rhs_names[id(stmt)] = collect_identifier_names(expr.right)
         in_a_list = {id(stmt) for stmt in all_statements if lists.owning_list(stmt) is not None}
         reads = {binding: self.model.reads_of(binding) for binding in candidates}
         around = _right_sides_around(
@@ -1628,7 +1867,7 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
                 if stmt.id.name not in defunct:
                     functions[stmt.id.name] = stmt
         if functions and preserved:
-            stmt_names: dict[int, set[str]] = {
+            stmt_names: dict[int, frozenset[str]] = {
                 id(stmt): collect_identifier_names(stmt)
                 for stmt in body
                 if not isinstance(stmt, JsFunctionDeclaration)
@@ -1649,7 +1888,7 @@ class JsUnusedCodeRemoval(BodyProcessingTransformer):
                             continue
                         if isinstance(stmt, JsFunctionDeclaration):
                             continue
-                        names_in_stmt = stmt_names.get(id(stmt), set())
+                        names_in_stmt = stmt_names.get(id(stmt), frozenset())
                         if name not in names_in_stmt:
                             continue
                         has_reference = True

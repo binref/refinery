@@ -35,8 +35,13 @@ class Kind(enum.IntEnum):
 _SKIP_FIELDS = frozenset(('offset', 'parent', 'leading_comments', 'trailing_comments', 'errors'))
 
 #: The names under which `set_stash` keeps what a pass knows about a node beside the tree: the
-#: resolution `refinery.lib.scripts.js.deobfuscation.stringarray` keeps on scope nodes.
-_STASHES = frozenset(('_stringarray_cache',))
+#: resolution `refinery.lib.scripts.js.deobfuscation.stringarray` keeps on scope nodes, and the
+#: names the identifiers below a node spell
+#: (`refinery.lib.scripts.js.deobfuscation.helpers.collect_identifier_names`).
+_STASHES = frozenset((
+    '_stringarray_cache',
+    '_names_spelled',
+))
 
 #: Names that may appear in a node's instance `__dict__` although no dataclass field declares them:
 #: the `Node.children` memo, the two edit marks `tree_version` and `edited_since` read, the

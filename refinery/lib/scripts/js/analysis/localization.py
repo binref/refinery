@@ -103,22 +103,6 @@ def localization_target(
     return function
 
 
-def localizable_bindings(
-    liveness: LivenessModel,
-    reaching: ReachingModel,
-) -> list[tuple[Binding, Node]]:
-    """
-    Every script-scope binding that can be relocated into a function, each paired with that
-    function, in the order the script declares or first names them.
-    """
-    result: list[tuple[Binding, Node]] = []
-    for binding in liveness.model.root_scope.bindings.values():
-        function = localization_target(liveness, reaching, binding)
-        if function is not None:
-            result.append((binding, function))
-    return result
-
-
 def _dead_where_another_run_may_write(
     liveness: LivenessModel,
     reaching: ReachingModel,
