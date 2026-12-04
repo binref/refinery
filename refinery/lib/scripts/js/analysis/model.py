@@ -4575,6 +4575,14 @@ class SemanticModel:
             units.update(group.users.get(binding))
         return units
 
+    def bindings_referenced_in(self, unit: Node) -> set[Binding]:
+        """
+        The bindings the code of *unit* references, as the model records them per unit: the code of
+        *unit* is read (`refinery.lib.scripts.js.analysis.reads.read_the_code_of`).
+        """
+        read_the_code_of(unit)
+        return self._bindings_referenced_in(unit)
+
     def _bindings_referenced_in(self, unit: Node) -> set[Binding]:
         """
         The bindings the code of *unit* records references of in a group kept per unit.

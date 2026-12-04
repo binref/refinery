@@ -104,6 +104,7 @@ from refinery.lib.scripts.analysis.units import covering_unit
 from refinery.lib.scripts.js.analysis import reads
 from refinery.lib.scripts.js.analysis.changes import EffectFact, ProgramFact, Published, RecordChange, RunFact
 from refinery.lib.scripts.js.analysis.assignment import DefiniteAssignmentModel
+from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.cfg import JsControlFlowModel
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.evaluation import enclosing_run
@@ -226,6 +227,7 @@ class _Part:
     left_out: typing.AbstractSet[ReadKind]
     judgments: EffectJudgments | None
     look: bool = False
+    nested: bool = False
     seen: dict[int, _Read] = field(default_factory=dict)
     missed: dict[tuple[int, str, object], _Fill] = field(default_factory=dict)
     stored: list[tuple[_Fill, ReadNotes]] = field(default_factory=list)
@@ -981,6 +983,8 @@ def _uncovered(part: _Part, read: _Read) -> list[str]:
     for binding, name in read.fields:
         if _below(binding.scope.node, notes.bodies):
             continue
+        if _of_another_tree_or_built_where_pins_hold_nothing(binding, model):
+            continue
         published = _PART_OF_FIELD[name]
         if _reads_part(notes.bindings.get(binding, ()), published):
             continue
@@ -988,7 +992,7 @@ def _uncovered(part: _Part, read: _Read) -> list[str]:
             read.notes is part.notes
             and part.unit is not None
             and _reads_part(part.left_out, published)
-            and binding in model._bindings_referenced_in(part.unit)
+            and _referenced_in_the_part(part, binding)
         ):
             continue
         found.append(F'the {name} of {binding.name!r}, noted as {sorted(kind.value for kind in notes.bindings.get(binding, ()))}')
@@ -1009,6 +1013,54 @@ def _uncovered(part: _Part, read: _Read) -> list[str]:
             continue
         found.append(F'{type(node).__name__} in {"no unit" if unit is None else type(unit).__name__}')
     return found
+
+
+def _of_another_tree_or_built_where_pins_hold_nothing(
+    binding: Binding,
+    model: SemanticModel,
+) -> bool:
+    """
+    Whether *binding* is one of a model of another tree than the one *model* describes, or, where
+    pins hold nothing (`refinery.lib.scripts.modelcache.ModelCacheBase.holding`), of another model
+    of that tree that a cache served (`test.lib.scripts.guard.served`). A model of another tree, as
+    one of code the part took from a string, answers from that tree alone. Where pins hold nothing,
+    a part reads the models the cache builds again once the tree moved during its sweep; where they
+    hold, the same read is of the model the part was computed under, and judged there. Any other
+    model of the tree, as one no cache served, is judged against the notes of the part.
+    """
+    scope = binding.scope
+    while scope.parent is not None:
+        scope = scope.parent
+    if scope is model.root_scope:
+        return False
+    if scope.node is not model.root:
+        return True
+    return not ModelCache.holding and guard.served(scope)
+
+
+def _referenced_in_the_part(part: _Part, binding: Binding) -> bool:
+    """
+    Whether the code of the unit of *part* references *binding*, or, for a look of a pass that reads
+    the units nested in its unit, the code of one of those: the records of such a pass find a unit
+    by what the bindings its code references are, and hold every unit around a unit due to be due.
+    """
+    model = part.model
+    unit = part.unit
+    assert unit is not None
+    if binding in model._bindings_referenced_in(unit):
+        return True
+    if not part.nested:
+        return False
+    units = model.units
+    if not units.knows(unit):
+        return False
+    pending = list(units.nested_in(unit))
+    while pending:
+        inner = pending.pop()
+        if binding in model._bindings_referenced_in(inner):
+            return True
+        pending.extend(units.nested_in(inner))
+    return False
 
 
 def _own_code(unit: Node) -> set[int]:
@@ -1073,7 +1125,8 @@ def _guarded_part(
         own = _own_nodes_of_a_look(look, unit)
     else:
         own = set() if unit is None else _unit_of(model, unit)
-    part = _Part(model, unit, notes, own, left_out, judgments, look is not None)
+    nested = look is not None and Reach.NESTED in look.reach
+    part = _Part(model, unit, notes, own, left_out, judgments, look is not None, nested)
     answers = model._answers
     watched = model._answers = _WatchedAnswers()
     effect_answers = None

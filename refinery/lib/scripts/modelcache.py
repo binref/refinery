@@ -292,9 +292,10 @@ class ModelCacheBase:
 
     def _served(self, slot: str, value: object) -> None:
         """
-        Called where *slot* is filled with *value*, built, updated or taken from the tree. Nothing
-        happens here; the test suite checks every read of what a cache served against the tree
-        version it describes, and learns that version here.
+        Called where *slot* is filled with *value*, built, updated or taken from the tree, apart
+        from the computation that asked, as a build is (`_building`). Nothing happens here; the test
+        suite checks every read of what a cache served against the tree version it describes, and
+        learns that version here.
         """
 
     @contextmanager
@@ -492,7 +493,8 @@ class ModelCacheBase:
             ):
                 self._late_fill = slot
             setattr(self, slot, value)
-            self._served(slot, value)
+            with self._building():
+                self._served(slot, value)
         return value
 
     def _building(self) -> AbstractContextManager[object]:

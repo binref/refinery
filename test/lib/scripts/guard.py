@@ -83,6 +83,18 @@ def _check(holder: object, name: str) -> None:
     )
 
 
+def served(value: object) -> bool:
+    """
+    Whether a JavaScript cache served *value*, a model or a scope or binding of a semantic model,
+    while the reads of what such caches serve were checked (`install`).
+    """
+    try:
+        state = object.__getattribute__(value, '__dict__')
+    except AttributeError:
+        return False
+    return _STAMP in state
+
+
 @contextlib.contextmanager
 def exempting() -> Generator[None, None, None]:
     """

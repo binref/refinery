@@ -1529,7 +1529,137 @@ class TestALookReadsAGraphOnlyUnderTheNoteOfItsOwner(TestBase):
             _looked_at_under_every_check(_NESTED_FUNCTIONS, _CountingTheRunsOfTheProgramFromOuter)
 
 
+_X_READ_ONLY_IN_A_FUNCTION_NESTED_IN_OUTER = (
+    'var x = 1; function outer() { function inner() { return x; } return inner(); }'
+    ' console.log(outer());'
+)
+
+_X_READ_ONLY_IN_A_FUNCTION_BESIDE_OUTER = (
+    'var x = 1; function outer() { function inner() { return 0; } return inner(); }'
+    ' function g() { return x; } console.log(outer(), g());'
+)
+
+
+class _ReadingWhatXIsFromOuter(UnitTransformer):
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'outer'):
+            _named_at_the_top(self, node, 'x').kind
+        return self.generic_visit(node)
+
+
+class _ReadingWhatXIsFromOuterAndTheUnitsNestedInIt(_ReadingWhatXIsFromOuter):
+    reach = Reach.NESTED
+
+
+_X_READ_IN_F = 'var x = 1; function f() { return x; } console.log(f());'
+
+
+def _reading_from_f_what_x_is_in(model: SemanticModel) -> type[UnitTransformer]:
+    x = model.lookup('x', model.root_scope)
+    assert x is not None
+
+    class ReadingFromFWhatXIsInAModelOfItsOwn(UnitTransformer):
+        asks = True
+        kinds = frozenset({ReadKind.RESOLUTION})
+
+        def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+            if _is_named(node, 'f'):
+                x.kind
+            return self.generic_visit(node)
+
+    return ReadingFromFWhatXIsInAModelOfItsOwn
+
+
+def _put_a_read_of_x_first_into(function: JsFunctionDeclaration) -> None:
+    body = function.body
+    assert body is not None
+    scripts.set_body(body, [JsExpressionStatement(expression=JsIdentifier(name='x')), *body.body])
+
+
+class _PuttingAReadOfXIntoFAndThenReadingWhatXIs(UnitTransformer):
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f') and node.body is not None and len(node.body.body) == 1:
+            _put_a_read_of_x_first_into(node)
+            self.mark_changed()
+            _named_at_the_top(self, node, 'x').kind
+        return None
+
+
+_X_READ_IN_G_BESIDE_F = (
+    'var x = 1; function f() { return 0; } function g() { return x; } console.log(f(), g());'
+)
+
+
+def _returning_from_f_whether_the_code_of_g_references_x(
+    g: JsFunctionDeclaration,
+) -> type[UnitTransformer]:
+
+    class ReturningFromFWhetherTheCodeOfGReferencesX(UnitTransformer):
+        asks = True
+
+        def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+            if not _is_named(node, 'f'):
+                return None
+            x = _named_at_the_top(self, node, 'x')
+            wanted = 2 if x in _models(self, node).model.bindings_referenced_in(g) else 3
+            returned = _returned(node)
+            if isinstance(returned, JsNumericLiteral) and returned.value != wanted:
+                statement = _first_statement(node)
+                scripts.set_child(statement, 'argument', JsNumericLiteral(value=wanted))
+                self.mark_changed()
+            return None
+
+    return ReturningFromFWhetherTheCodeOfGReferencesX
+
+
 class TestALookReadsOutsideItsUnitOnlyAsItsPassDeclares(TestBase):
+
+    def test_a_look_reading_which_names_the_code_of_another_unit_references_is_taken_again_once_that_code_changes(self):
+        ast = _parse(_X_READ_IN_G_BESIDE_F)
+        g = _function(ast, 'g')
+        looks = _returning_from_f_whether_the_code_of_g_references_x(g)
+        pipeline = DeobfuscationPipeline([TransformerGroup('looks', looks)])
+        options = DeobfuscationOptions(trust_eval=True)
+        _Run.over(ast, options, pipeline=pipeline).deobfuscated(None)
+        self.assertEqual(getattr(_returned(_function(ast, 'f')), 'value'), 2)
+        scripts.set_child(_first_statement(g), 'argument', JsNumericLiteral(value=5))
+        _Run.over(ast, options, pipeline=pipeline).deobfuscated(None)
+        self.assertEqual(getattr(_returned(_function(ast, 'f')), 'value'), 3)
+
+    def test_a_look_reading_what_a_name_only_a_function_nested_in_its_unit_reads_is_refused_unless_its_pass_reads_nested_units(self):
+        source = _X_READ_ONLY_IN_A_FUNCTION_NESTED_IN_OUTER
+        with self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(source, _ReadingWhatXIsFromOuter)
+        _looked_at_under_every_check(source, _ReadingWhatXIsFromOuterAndTheUnitsNestedInIt)
+
+    def test_a_look_of_a_pass_reading_nested_units_reading_what_a_name_only_a_function_beside_its_unit_reads_is_refused(self):
+        with self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(
+                _X_READ_ONLY_IN_A_FUNCTION_BESIDE_OUTER,
+                _ReadingWhatXIsFromOuterAndTheUnitsNestedInIt,
+            )
+
+    def test_a_look_reading_what_a_name_is_in_a_model_of_its_own_tree_that_no_cache_served_is_refused(self):
+        ast = _parse(_X_READ_IN_F)
+        looks = _reading_from_f_what_x_is_in(build_semantic_model(ast))
+        pipeline = DeobfuscationPipeline([TransformerGroup('looks', looks)])
+        options = DeobfuscationOptions(trust_eval=True)
+        with checks(), self.assertRaises(UnitReadRefused):
+            _Run.over(ast, options, pipeline=pipeline).deobfuscated(None)
+
+    def test_a_look_reading_what_a_name_is_in_a_model_of_another_tree_is_not_refused(self):
+        other = build_semantic_model(_parse(_X_READ_IN_F))
+        _looked_at_under_every_check(_X_READ_IN_F, _reading_from_f_what_x_is_in(other))
+
+    def test_a_look_editing_its_unit_and_then_reading_what_a_name_of_it_is_is_not_refused_where_pins_hold_nothing(self):
+        with mock.patch.object(ModelCache, 'holding', False):
+            _looked_at_under_every_check(_X_READ_IN_F, _PuttingAReadOfXIntoFAndThenReadingWhatXIs)
 
     def test_a_look_reading_the_names_the_write_scan_finds_outside_a_question_naming_the_name_is_refused(self):
         with self.assertRaises(UnitReadRefused):
