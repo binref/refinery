@@ -370,7 +370,7 @@ class _LookBlocks:
             notes = self._fresh[unit] = ReadNotes()
         self._looked_at.add(unit)
         transformer = self._transformer
-        with computing(Look(model, transformer.reach), unit, notes, transformer.kinds):
+        with computing(Look(model, transformer.reach, transformer.nested_stops), unit, notes, transformer.kinds):
             yield
 
 
@@ -610,16 +610,28 @@ class _Looks(_LookBlocks):
         return settlement is not None and settlement.settled(tree_version(models.root))
 
     def _closed(self, due: set[Node], model: SemanticModel) -> set[Node]:
+        """
+        The units *due* the tree lists, with every unit whose look reads one of them: for a pass
+        reading the units nested in its unit, each unit around one that holds it through units of
+        none of the kinds the pass leaves to their own looks, the unit due included
+        (`refinery.lib.scripts.unitpass.UnitTransformer.nested_stops`); for a pass reading the units
+        around its unit, every unit nested in one.
+        """
         tree = model.units
         known = {unit for unit in due if tree.knows(unit)}
         closed = set(known)
         reach = self._transformer.reach
         if Reach.NESTED in reach:
+            stops = self._transformer.nested_stops
             for unit in known:
-                cursor = tree.holding(unit)
-                while cursor is not None and cursor not in closed:
-                    closed.add(cursor)
-                    cursor = tree.holding(cursor)
+                cursor = unit
+                while (
+                    not isinstance(cursor, stops)
+                    and (holder := tree.holding(cursor)) is not None
+                    and holder not in closed
+                ):
+                    closed.add(holder)
+                    cursor = holder
         if Reach.AROUND in reach:
             below = set(known)
             pending = list(known)

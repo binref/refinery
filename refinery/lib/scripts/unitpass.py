@@ -3,12 +3,13 @@ Passes that look at one unit of a program at a time, the units being those a lan
 programs into (`refinery.lib.scripts.analysis.units`).
 
 The run of such a pass (`UnitTransformer.run`) is the pass's own: by default one sweep. A sweep
-(`UnitTransformer.sweep`) asks which units are due now and looks at each of them, every unit after
-the units nested in it and the units nested in one unit in source order; a unit an earlier look of
-the sweep removed is not looked at. A pass with work of its own before, between or after its sweeps
-writes its own run. A pass may also take the due units (`UnitTransformer.due`) and look at each of
-them in several stages, every stage over all of them; each look is then a block the pass opens
-around its work on that unit (`UnitTransformer.looking`).
+(`UnitTransformer.sweep`) asks which units are due now and looks at each of them
+(`UnitTransformer.look_at_each`), every unit after the units nested in it and the units nested in
+one unit in source order; a unit an earlier look of the sweep removed is not looked at. A pass with
+work of its own before, between or after its sweeps writes its own run, and one with work between
+asking which units are due and looking at them its own sweep. A pass may also take the due units
+(`UnitTransformer.due`) and look at each of them in several stages, every stage over all of them;
+each look is then a block the pass opens around its work on that unit (`UnitTransformer.looking`).
 
 The look the base class gives a visitor (`UnitTransformer.look`) visits the unit from its root and
 stops at the root of every unit nested in it: a unit root is looked at whole by its own look and by
@@ -50,7 +51,8 @@ __all__ = [
 class Reach(enum.Flag):
     """
     What a look of a unit pass reads beyond the code of its unit: the units nested in it (*NESTED*),
-    the units around it (*AROUND*), both, or neither.
+    the units around it (*AROUND*), both, or neither. A pass reading the units nested in its unit
+    may leave the units of some kinds to their own looks (`UnitTransformer.nested_stops`).
     """
     NESTED = enum.auto()
     AROUND = enum.auto()
@@ -80,12 +82,17 @@ class Looks(Protocol):
 class UnitTransformer(Transformer):
     """
     A pass that looks at one unit of a program at a time, under the unit rule of its language
-    (*units*), declaring what a look reads beyond the code of its unit (*reach*). The records of the
-    pass give it its looks (*looks*); a pass that has none looks at every unit.
+    (*units*), declaring what a look reads beyond the code of its unit (*reach*). Where a look reads
+    the units nested in its unit, *nested_stops* are the kinds of nested unit it leaves to their
+    own looks: it reads the root of such a unit, as the code around the unit holds it, and nothing
+    below the root, so a look reads a unit nested in its unit only where no root of such a kind
+    stands between them. The records of the pass give it its looks (*looks*); a pass that has none
+    looks at every unit.
     """
 
     units: ClassVar[UnitRule]
     reach: ClassVar[Reach] = Reach(0)
+    nested_stops: ClassVar[tuple[type[Node], ...]] = ()
 
     def __init__(self):
         super().__init__()
@@ -116,11 +123,18 @@ class UnitTransformer(Transformer):
 
     def sweep(self, program: Node) -> None:
         """
-        Look at every unit of *program* that is due when the sweep starts (`due`), in that order,
-        each in its block (`looking`), but at none an earlier look of the sweep removed.
+        Look at every unit of *program* that is due when the sweep starts (`due`), as
+        `look_at_each` does.
+        """
+        self.look_at_each(program, self.due(program))
+
+    def look_at_each(self, program: Node, due: Sequence[Node]) -> None:
+        """
+        Look at every unit of *due*, the units of *program* due in this sweep, in that order, each
+        in its block (`looking`), but at none an earlier look of the sweep removed.
         """
         epoch = tree_version(program)
-        for unit in self.due(program):
+        for unit in due:
             if tree_version(program) != epoch and not attached_since(unit, epoch):
                 continue
             with self.looking(unit):

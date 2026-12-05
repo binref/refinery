@@ -348,7 +348,7 @@ class ReachingModel:
         notes.read_name(binding)
         if (
             binding.has_indefinite_write
-            or self._written_through_the_global_object(binding)
+            or self.model.written_through_the_global_object(binding, self.dominance.read_around)
             or self.effects.mutators_escape(binding)
         ):
             return None
@@ -389,18 +389,6 @@ class ReachingModel:
                     return None
                 foreign.append((call, node))
         return _Changes(tuple(stores), tuple(foreign), tuple(opaque))
-
-    def _written_through_the_global_object(self, binding: Binding) -> bool:
-        """
-        Whether *binding* is written through a member access on what may be the global object
-        (`refinery.lib.scripts.js.analysis.model.Binding.has_global_member_write`), which reads the
-        code around each write spelled as a member access, in the run evaluating it
-        (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.read_around`).
-        """
-        for write in binding.writes:
-            if isinstance(write, JsMemberExpression):
-                self.dominance.read_around(write)
-        return binding.has_global_member_write
 
     def _located_hazards(
         self, sites: list[Node], graph: ControlFlowGraph,

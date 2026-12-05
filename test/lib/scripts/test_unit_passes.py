@@ -13,6 +13,7 @@ from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS, RUN_UNITS
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
+    FUNCTION_NODES,
     JsArrowFunctionExpression,
     JsBlockStatement,
     JsExpressionStatement,
@@ -22,6 +23,7 @@ from refinery.lib.scripts.js.model import (
 )
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
+from refinery.lib.scripts.unitpass import Reach
 
 _EVERY_KIND_OF_UNIT = inspect.cleandoc('''
     var top = 1;
@@ -256,6 +258,25 @@ class TestTheDeclarationOfAUnitPass(TestBase):
         with self.assertRaises(TypeError):
             class _LookingAtRuns(UnitTransformer):
                 units = RUN_UNITS
+
+    def test_leaving_nested_units_to_their_own_looks_while_reading_none_is_refused_where_the_pass_is_defined(self):
+        with self.assertRaises(TypeError):
+            class _StoppingAtFunctionsItNeverReads(UnitTransformer):
+                nested_stops = FUNCTION_NODES
+
+    def test_leaving_to_their_own_looks_a_kind_no_nested_unit_can_be_is_refused_where_the_pass_is_defined(self):
+        with self.assertRaises(TypeError):
+            class _StoppingAtBlocks(UnitTransformer):
+                reach = Reach.NESTED
+                nested_stops = (JsBlockStatement,)
+
+    def test_reading_nested_units_down_to_the_functions_is_accepted(self):
+        try:
+            class _ReadingItsScope(UnitTransformer):
+                reach = Reach.NESTED
+                nested_stops = FUNCTION_NODES
+        except TypeError as error:
+            self.fail(F'the declaration was refused: {error}')
 
     def test_naming_kinds_of_fact_units_are_found_by_is_accepted(self):
         class _AskingValues(UnitTransformer):

@@ -58,8 +58,10 @@ A look of a pass that looks at one unit at a time
 (`refinery.lib.scripts.js.deobfuscation.unitpass.Look`) is checked as such a unit, whose code is the
 code the pass reads as its own: the root of its unit and every node below it down to the roots of
 the units nested in it, those roots included; every node below its root where the pass reads the
-units nested in its unit, and the own code of every unit above it where the pass reads the units
-around it. A node built while a unit is computed is its own, and so is a copy made then
+units nested in its unit, down to the roots of those of the kinds it leaves to their own looks
+(`refinery.lib.scripts.unitpass.UnitTransformer.nested_stops`), those roots included; and the own
+code of every unit above it where the pass reads the units around it. A node built while a unit is
+computed is its own, and so is a copy made then
 (`refinery.lib.scripts._clone_node`), whose original is read as any node is. A walk that takes the
 children of a node from their memo (`refinery.lib.scripts.Node.walk`) reads them of that node as
 asking for its children does. A read made through
@@ -228,6 +230,7 @@ class _Part:
     judgments: EffectJudgments | None
     look: bool = False
     nested: bool = False
+    stops: tuple[type[Node], ...] = ()
     seen: dict[int, _Read] = field(default_factory=dict)
     missed: dict[tuple[int, str, object], _Fill] = field(default_factory=dict)
     stored: list[tuple[_Fill, ReadNotes]] = field(default_factory=list)
@@ -1041,8 +1044,9 @@ def _of_another_tree_or_built_where_pins_hold_nothing(
 def _referenced_in_the_part(part: _Part, binding: Binding) -> bool:
     """
     Whether the code of the unit of *part* references *binding*, or, for a look of a pass that reads
-    the units nested in its unit, the code of one of those: the records of such a pass find a unit
-    by what the bindings its code references are, and hold every unit around a unit due to be due.
+    the units nested in its unit, the code of one of those it reads: the records of such a pass find
+    a unit by what the bindings its code references are, and hold every unit around a unit due that
+    reads it to be due.
     """
     model = part.model
     unit = part.unit
@@ -1054,12 +1058,12 @@ def _referenced_in_the_part(part: _Part, binding: Binding) -> bool:
     units = model.units
     if not units.knows(unit):
         return False
-    pending = list(units.nested_in(unit))
+    pending = [inner for inner in units.nested_in(unit) if not isinstance(inner, part.stops)]
     while pending:
         inner = pending.pop()
         if binding in model._bindings_referenced_in(inner):
             return True
-        pending.extend(units.nested_in(inner))
+        pending.extend(nested for nested in units.nested_in(inner) if not isinstance(nested, part.stops))
     return False
 
 
@@ -1078,16 +1082,31 @@ def _own_code(unit: Node) -> set[int]:
     return own
 
 
+def _nested_code(unit: Node, stops: tuple[type[Node], ...]) -> set[int]:
+    """
+    The nodes a look at *unit* reads where its pass reads the units nested in it: every node below
+    it down to the roots of the nested units of the kinds *stops*, those roots included.
+    """
+    own = {id(unit)}
+    pending = list(unit.children())
+    while pending:
+        node = pending.pop()
+        own.add(id(node))
+        if not (isinstance(node, stops) and MODEL_UNITS.is_unit(node)):
+            pending.extend(node.children())
+    return own
+
+
 def _own_nodes_of_a_look(look: Look, unit: Node) -> set[int]:
     """
     The nodes the look *look* at *unit* reads as its own: the own code of the unit, every node below
-    it where the pass reads the units nested in it, and the own code of every unit above it where
-    the pass reads the units around it.
+    it down to the units its pass leaves to their own looks where the pass reads the units nested in
+    it, and the own code of every unit above it where the pass reads the units around it.
     """
     _unchecked[0] += 1
     try:
         if Reach.NESTED in look.reach:
-            own = {id(node) for node in unit.walk()}
+            own = _nested_code(unit, look.stops)
         else:
             own = _own_code(unit)
         if Reach.AROUND in look.reach:
@@ -1126,7 +1145,8 @@ def _guarded_part(
     else:
         own = set() if unit is None else _unit_of(model, unit)
     nested = look is not None and Reach.NESTED in look.reach
-    part = _Part(model, unit, notes, own, left_out, judgments, look is not None, nested)
+    stops = () if look is None else look.stops
+    part = _Part(model, unit, notes, own, left_out, judgments, look is not None, nested, stops)
     answers = model._answers
     watched = model._answers = _WatchedAnswers()
     effect_answers = None

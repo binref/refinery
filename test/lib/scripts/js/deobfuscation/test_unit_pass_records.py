@@ -27,6 +27,7 @@ from refinery.lib.scripts.js.deobfuscation import unitpass as js_unitpass
 from refinery.lib.scripts.js.deobfuscation.passrecords import JsPassRecords, PassRecordDisagrees, UnitPassRefused
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
+    FUNCTION_NODES,
     JsAssignmentExpression,
     JsBinaryExpression,
     JsBreakStatement,
@@ -143,6 +144,23 @@ class _ReadingNestedUnits(_Recording):
 
 class _ReadingUnitsAround(_Recording):
     reach = Reach.AROUND
+
+
+class _ReadingNestedUnitsDownToFunctions(_Recording):
+    reach = Reach.NESTED
+    nested_stops = FUNCTION_NODES
+
+
+class _ReadingAroundTheReadsOfX(_ReadingNestedUnitsDownToFunctions):
+    asks = True
+
+    def visit_JsVariableDeclarator(self, node: JsVariableDeclarator):
+        if isinstance(node.id, JsIdentifier) and node.id.name == 'x':
+            model = _models(self, node).model
+            binding = model.binding_of(node.id)
+            assert binding is not None
+            model.reading_around_the_reads_of(binding, lambda read: read.parent)
+        return self.generic_visit(node)
 
 
 class _ReadingTheValuesOfItsNames(_Recording):
@@ -1080,6 +1098,40 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _ReadingNestedUnits)
         set_value(_literal_in(ast, 'inner'), 'value', 10.0)
         self.assertEqual(_looks_of(ast, _ReadingNestedUnits), ['inner', 'outer', 'program'])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_pass_reading_nested_units_down_to_the_functions_looks_at_no_unit_around_an_edited_function(self):
+        ast = _parsed('function outer() { function inner() { return 1; } return 2; } function other() { return 3; }')
+        _looks_of(ast, _ReadingNestedUnitsDownToFunctions)
+        set_value(_literal_in(ast, 'inner'), 'value', 10.0)
+        self.assertEqual(_looks_of(ast, _ReadingNestedUnitsDownToFunctions), ['inner'])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_pass_reading_nested_units_down_to_the_functions_looks_at_the_function_around_an_edited_static_block(self):
+        ast = _parsed('function outer() { class C { static { use(1); } } return C; } function other() { return 3; }')
+        _looks_of(ast, _ReadingNestedUnitsDownToFunctions)
+        set_value(_literal_in(ast, 'outer'), 'value', 10.0)
+        self.assertEqual(_looks_of(ast, _ReadingNestedUnitsDownToFunctions), ['JsStaticBlock', 'outer'])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_pass_reading_nested_units_down_to_the_functions_looks_at_the_program_around_an_edited_statement(self):
+        ast = _parsed('var a = 1; function other() { return 3; }')
+        _looks_of(ast, _ReadingNestedUnitsDownToFunctions)
+        literal = next(node for node in ast.body[0].walk() if isinstance(node, JsNumericLiteral))
+        set_value(literal, 'value', 10.0)
+        self.assertEqual(_looks_of(ast, _ReadingNestedUnitsDownToFunctions), ['JsVariableDeclaration', 'program'])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_reading_around_the_reads_of_a_name_is_taken_again_once_a_unit_holding_one_changes_and_not_once_another_does(self):
+        ast = _parsed(
+            'function outer() { var x = 1; function inner() { return x + 1; }'
+            ' function other() { return 2; } return inner() + other(); }'
+        )
+        _looks_of(ast, _ReadingAroundTheReadsOfX)
+        set_value(_literal_in(ast, 'other'), 'value', 20.0)
+        self.assertEqual(_looks_of(ast, _ReadingAroundTheReadsOfX), ['other'])
+        set_value(_literal_in(ast, 'inner'), 'value', 10.0)
+        self.assertEqual(_looks_of(ast, _ReadingAroundTheReadsOfX), ['inner', 'outer'])
 
     @a_property_of_the_kept_looks_themselves
     def test_a_pass_reading_the_units_around_also_looks_at_the_units_nested_in_the_edited_one(self):

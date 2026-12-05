@@ -38,6 +38,7 @@ from refinery.lib.scripts.js.analysis.summaries import build_summaries, last_ste
 from refinery.lib.scripts.js.deobfuscation import _Run
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
+    FUNCTION_NODES,
     JsAssignmentExpression,
     JsBlockStatement,
     JsCallExpression,
@@ -51,6 +52,7 @@ from refinery.lib.scripts.js.model import (
     JsScript,
     JsStaticBlock,
     JsVariableDeclaration,
+    JsVariableDeclarator,
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.parser import JsParser
@@ -704,6 +706,46 @@ class _ReadingANestedFunction(UnitTransformer):
 
 class _ReadingANestedFunctionAndSayingSo(_ReadingANestedFunction):
     reach = Reach.NESTED
+
+
+class _ReadingANestedFunctionDownToTheFunctions(_ReadingANestedFunction):
+    reach = Reach.NESTED
+    nested_stops = FUNCTION_NODES
+
+
+class _ReadingAStaticBlockOfItsFunction(UnitTransformer):
+    reach = Reach.NESTED
+    nested_stops = FUNCTION_NODES
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        for inner in node.walk():
+            if isinstance(inner, JsStaticBlock):
+                inner.body
+        return self.generic_visit(node)
+
+
+class _ReadingAroundTheReadsOfX(UnitTransformer):
+    asks = True
+    reach = Reach.NESTED
+    nested_stops = FUNCTION_NODES
+    asking_the_model = True
+
+    def visit_JsVariableDeclarator(self, node: JsVariableDeclarator):
+        if not isinstance(node.id, JsIdentifier) or node.id.name != 'x':
+            return self.generic_visit(node)
+        model = _models(self, node).model
+        binding = model.binding_of(node.id)
+        assert binding is not None
+        if self.asking_the_model:
+            model.reading_around_the_reads_of(binding, lambda read: read.parent)
+        else:
+            for read in model.reads_of(binding):
+                read.parent
+        return self.generic_visit(node)
+
+
+class _ReadingAroundTheReadsOfXOnItsOwn(_ReadingAroundTheReadsOfX):
+    asking_the_model = False
 
 
 class _WalkingANestedFunction(UnitTransformer):
@@ -1687,6 +1729,22 @@ class TestALookReadsOutsideItsUnitOnlyAsItsPassDeclares(TestBase):
         with self.assertRaises(UnitReadRefused):
             _looked_at_under_every_check(_NESTED_FUNCTIONS, _ReadingANestedFunction)
         _looked_at_under_every_check(_NESTED_FUNCTIONS, _ReadingANestedFunctionAndSayingSo)
+
+    def test_a_look_reading_below_the_root_of_a_nested_function_is_refused_where_its_pass_leaves_functions_to_their_own_looks(self):
+        with self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(_NESTED_FUNCTIONS, _ReadingANestedFunctionDownToTheFunctions)
+
+    def test_a_look_reading_a_static_block_of_its_function_is_answered_where_its_pass_reads_nested_units_down_to_the_functions(self):
+        _looked_at_under_every_check(
+            'function outer() { class C { static { use(1); } } return C; } console.log(outer());',
+            _ReadingAStaticBlockOfItsFunction,
+        )
+
+    def test_a_look_reading_the_code_around_the_reads_of_a_name_in_a_nested_function_is_answered_inside_the_question_about_them(self):
+        source = 'function outer() { var x = 1; function inner() { return x; } return inner(); } console.log(outer());'
+        with self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(source, _ReadingAroundTheReadsOfXOnItsOwn)
+        _looked_at_under_every_check(source, _ReadingAroundTheReadsOfX)
 
     def test_a_look_walking_below_the_root_of_a_nested_unit_is_refused_at_the_read_unless_its_pass_declares_it(self):
         with self.assertRaises(UnitReadRefused):

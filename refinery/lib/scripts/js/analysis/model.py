@@ -423,6 +423,14 @@ class Binding:
 
     @property
     @read_path(ReadKind.RESOLUTION, subject='self')
+    def declared_kind(self) -> BindingKind:
+        """
+        The kind of the binding (`kind`), asked as what the binding is.
+        """
+        return self.kind
+
+    @property
+    @read_path(ReadKind.RESOLUTION, subject='self')
     def seen_without_a_spelling(self) -> bool:
         """
         Whether code the identifier references do not show sees the binding, by what the model
@@ -4648,6 +4656,32 @@ class SemanticModel:
             names = self._answers.names_read = names_read_in(self.root)
         return names
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
+    def receives_a_copy(self, binding: Binding) -> bool:
+        """
+        Whether Annex B copies a block binding of a function declared in a block into *binding*
+        (`Binding.copies_received`).
+        """
+        return bool(binding.copies_received)
+
+    @read_path(ReadKind.VALUES, subject='binding')
+    def written_through_the_global_object(
+        self,
+        binding: Binding,
+        read_around: Callable[[Node], None] | None = None,
+    ) -> bool:
+        """
+        Whether *binding* is written through a member access on what may be the global object
+        (`Binding.has_global_member_write`), which reads the code around each write spelled as a
+        member access: what *read_around* notes of it, by default the code of the unit holding it
+        (`read_around`).
+        """
+        note = self.read_around if read_around is None else read_around
+        for write in binding.writes:
+            if isinstance(write, JsMemberExpression):
+                note(write)
+        return binding.has_global_member_write
+
     def read_around(self, node: Node) -> None:
         """
         Note, in the computation in progress where it notes the code around a node, that the code of
@@ -4705,6 +4739,26 @@ class SemanticModel:
             if self._built:
                 stored[binding] = notes
         read_the_code_in(notes)
+
+    @read_path(ReadKind.REFERENCES, subject='binding')
+    def reading_around_the_reads_of(self, binding: Binding, read: Callable[[ReferenceNode], object]) -> None:
+        """
+        Hand *read* every read of *binding* in turn (`Binding.reads`), for a question that reads the
+        code around each, such as the run evaluating it and whether a member access reads through
+        it: the code of every unit holding a read of *binding* is read
+        (`read_around_the_reads_of`).
+        """
+        self.read_around_the_reads_of(binding)
+        for node in binding.reads:
+            read(node)
+
+    @read_path(ReadKind.CALLEE, subject='unit')
+    def reading_the_code_below(self, unit: Node, read: Callable[[], object]) -> None:
+        """
+        Run *read*, which reads the code of *unit* and of every unit below it, as a question judging
+        a function by its code reads it (`refinery.lib.scripts.js.analysis.reads.ReadKind.CALLEE`).
+        """
+        read()
 
     def read_around_the_dynamic_references_of(self, binding: Binding) -> None:
         """
