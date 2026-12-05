@@ -26,11 +26,11 @@ from test.lib.scripts.js.differential import (
     what_each_script_prints,
 )
 from test.lib.scripts.js.node.oracle import JsEvaluation, behavior, completion_values, requires_node
-from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named, printed
+from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named, printed, value_set
 from test.lib.scripts.js.run import deobfuscate_with_only, editing_once, folded
 from test.lib.scripts.keptcheck import checks
 
-from refinery.lib.scripts import Node, mutation_epoch, set_value
+from refinery.lib.scripts import Node, mutation_epoch
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.deobfuscation import helpers, unused
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
@@ -4823,7 +4823,7 @@ class TestALaterRunOfTheRemovalAfterAnEdit(TestBase):
         def work(size: int) -> int:
             return self._later_run(
                 F'{self._big(size)} var flag = 1; console.log(flag);',
-                lambda ast: functools.partial(set_value, _literal_of(ast, 'flag'), 'value', 2.0),
+                lambda ast: functools.partial(value_set, _literal_of(ast, 'flag'), 'value', 2.0),
             )
 
         self.assertWorkDoesNotGrow(work, 10)

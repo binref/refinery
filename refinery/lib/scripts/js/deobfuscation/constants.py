@@ -15,7 +15,6 @@ from refinery.lib.scripts import (
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import EffectModel
-from refinery.lib.scripts.js.analysis.evaluation import enclosing_run
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
     BindingKind,
@@ -564,8 +563,10 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
         reached: dict[JsIdentifier, int | None] = {}
         if removals:
             model = cache.model
-            model.reading_the_code_below(unit, lambda: reached.update(
-                _reached_by_standing_identifiers(scope, removals, bindings, decl_ids, model)))
+            model.reading_the_code_below(
+                unit,
+                lambda: reached.update(_reached_by_standing_identifiers(scope, removals, bindings, decl_ids, model)),
+            )
         self._submit(_ScopePlan(
             unit,
             scope,
@@ -926,10 +927,14 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
         model's question about them reads it
         (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_around_the_reads_of`): no
         walk goes below the scope, so a look decides here without reading the functions nested in
-        its scope that read none of its constants.
+        its scope that read none of its constants. The run evaluating a read is found by the
+        question of the control-flow model, which reads the graph of that run
+        (`refinery.lib.scripts.js.analysis.cfg.JsControlFlowModel.run_of`): from a read in a
+        static block, finding it climbs code of the function around the block.
         """
         effects = cache.effects
         dominance = cache.dominance
+        runs = cache.control_flow
         model = effects.model
 
         called_funcs = _collect_called_functions(scope, effects)
@@ -955,7 +960,7 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
 
         outer = model.scope_of(scope)
         assert outer is not None
-        owner = enclosing_run(scope)
+        owner = runs.run_of(scope)
 
         def run_admitted(run: Node, binding: Binding, entry: _CandidateEntry) -> bool:
             if binding in const_like:
@@ -991,8 +996,8 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
                     member, element = None, None
                 else:
                     return
-                run = enclosing_run(node)
-                if run is None or run is owner or model.is_shadowed(node.name, node, outer):
+                run = runs.run_of(node)
+                if run is owner or model.is_shadowed(node.name, node, outer):
                     return
                 reads.append(_CrossingRead(node, member, element, run))
 

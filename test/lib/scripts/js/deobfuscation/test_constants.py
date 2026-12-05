@@ -3306,3 +3306,30 @@ class TestNodePrintsTheSameAboutAReadNoValueCanTakeThePlaceOf(TestBase):
 
     def test_each_program_still_prints_what_it_pins(self):
         each_program_still_prints_what_it_pins(self, A_READ_NO_VALUE_CAN_TAKE_THE_PLACE_OF)
+
+
+A_CONSTANT_READ_IN_A_STATIC_BLOCK_OF_A_NESTED_FUNCTION_AND_LEFT = {
+    'a constant of a block': (
+        'function main() { { let k = 1; var g = function () { class C { static { use(k); } } return C; };'
+        ' use(g()); } } main();'
+    ),
+    'a table the program changes': (
+        'function main() { const t = [1, 2]; t.push(3); function g() { class C { static { use(t[1]); } } return C; }'
+        ' return g(); } main();'
+    ),
+    'a function nothing calls': (
+        'function main() { var k = 1; function g() { class C { static { use(k); } } return C; } use(0); } main();'
+    ),
+    'a function called before the value': (
+        'function main() { var k; function g() { class C { static { use(k); } } return C; } g(); k = 1; return g(); }'
+        ' main();'
+    ),
+}
+
+
+class TestAConstantReadInAStaticBlockOfANestedFunctionAndLeft(TestBase):
+
+    def test_the_look_at_the_scope_of_the_constant_reads_only_what_its_notes_cover(self):
+        for label, source in A_CONSTANT_READ_IN_A_STATIC_BLOCK_OF_A_NESTED_FUNCTION_AND_LEFT.items():
+            with self.subTest(label=label), checks():
+                deobfuscate_with_only(JsParser(source).parse(), JsConstantInlining)

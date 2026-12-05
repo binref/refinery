@@ -9,11 +9,13 @@ from typing import Iterable, Iterator, NamedTuple
 
 from refinery.lib.scripts import (
     Node,
+    is_attached,
     is_well_formed,
     owning_field,
     owning_list,
     set_child,
     set_child_list,
+    set_value,
 )
 from refinery.lib.scripts.js.lexer import JsLexer
 from refinery.lib.scripts.js.model import (
@@ -135,9 +137,18 @@ def declarator_named(root: Node, name: str) -> JsVariableDeclarator:
 
 def body_replaced(holder: Node, source: str) -> None:
     """
-    Replace the statements of the body of *holder*, a function or a static block, with those of
-    *source*.
+    Replace the statements of the body of *holder*, a function or a static block that its program
+    still holds, with those of *source*.
     """
     body = holder if isinstance(holder, JsStaticBlock) else getattr(holder, 'body', None)
     assert isinstance(body, (JsBlockStatement, JsStaticBlock))
+    assert is_attached(body), F'the {type(holder).__name__} to edit is no longer part of its program'
     set_child_list(body, 'body', list(JsParser(source).parse().body))
+
+
+def value_set(node: Node, field: str, value: object) -> None:
+    """
+    Set the value field *field* of *node*, a node that its program still holds, to *value*.
+    """
+    assert is_attached(node), F'the {type(node).__name__} to edit is no longer part of its program'
+    set_value(node, field, value)

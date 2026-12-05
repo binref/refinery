@@ -7,7 +7,7 @@ from typing import Callable
 
 from unittest import mock
 
-from test import TestBase, lines_executed
+from test import TestBase, backlog, lines_executed
 from test.lib.scripts.js import readguard
 from test.lib.scripts.js.readguard import UnitReadRefused, computing, guarding
 from test.lib.scripts.keptcheck import checks
@@ -37,6 +37,7 @@ from refinery.lib.scripts.js.analysis.reads import (
 from refinery.lib.scripts.js.analysis.summaries import build_summaries, last_step
 from refinery.lib.scripts.js.deobfuscation import _Run
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
+from refinery.lib.scripts.js.deobfuscation.unused import JsUnusedCodeRemoval
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
     JsAssignmentExpression,
@@ -902,6 +903,16 @@ class _ReadingTheGraphOfInnerFromOuterThroughItsFinder(UnitTransformer):
 
 
 _A_STORE_OVERWRITTEN = 'function f() { var y; y = 1; y = 2; return y; } console.log(f());'
+_A_STORE_OVERWRITTEN_BESIDE_RUNS_IN_A_STATIC_BLOCK = {
+    'a function': (
+        'function f() { var y; y = 1; y = 2; class C { static { (function () { use(y); })(); } } return C; }'
+        ' console.log(f());'
+    ),
+    'a field of a class': (
+        'function f() { var y; y = 1; y = 2; class C { static { use(class { x = y; }); } } return C; }'
+        ' console.log(f());'
+    ),
+}
 
 
 class _AskingWhetherAStoreOfItsFunctionIsDead(UnitTransformer):
@@ -1551,6 +1562,15 @@ class TestALookReadsAGraphOnlyUnderTheNoteOfItsOwner(TestBase):
 
     def test_a_look_asking_whether_a_store_of_its_function_is_dead_is_not_refused(self):
         _looked_at_under_every_check(_A_STORE_OVERWRITTEN, _AskingWhetherAStoreOfItsFunctionIsDead)
+
+    @backlog
+    def test_the_liveness_a_pass_holds_for_a_function_with_runs_in_a_static_block_is_solved_without_a_refusal(self):
+        for label, source in _A_STORE_OVERWRITTEN_BESIDE_RUNS_IN_A_STATIC_BLOCK.items():
+            with self.subTest(label=label):
+                try:
+                    _looked_at_under_every_check(source, JsUnusedCodeRemoval)
+                except UnitReadRefused as refusal:
+                    self.fail(F'solving the liveness was refused: {refusal}')
 
     def test_a_look_asking_the_locator_of_the_graphs_outside_their_finders_for_the_node_of_an_expression_is_refused(self):
         with self.assertRaises(UnitReadRefused):
