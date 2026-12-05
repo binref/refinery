@@ -2,7 +2,18 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, a_property_of_the_batch_itself, backlog, lines_executed, opportunity, todo
+from types import ModuleType
+from typing import Callable
+
+from test import (
+    TestBase,
+    a_property_of_the_batch_itself,
+    a_property_of_the_pin_itself,
+    backlog,
+    lines_executed,
+    opportunity,
+    todo,
+)
 from test.lib.scripts import a_program
 from test.lib.scripts.guard import guarding
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
@@ -19,11 +30,15 @@ from test.lib.scripts.js.differential import (
     what_each_script_prints,
 )
 from test.lib.scripts.js.node.oracle import behavior, requires_node
-from test.lib.scripts.js.run import deobfuscate_source, folded
+from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named
+from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_with_only, editing_once, folded
+from test.lib.scripts.keptcheck import checks
 
-from refinery.lib.scripts import TREE_RECURSION_DEPTH
+from refinery.lib.scripts import TREE_RECURSION_DEPTH, set_child_list
 from refinery.lib.scripts.js.analysis.cache import ModelCache
+from refinery.lib.scripts.js.deobfuscation import constants
 from refinery.lib.scripts.js.deobfuscation.constants import JsConstantInlining
+from refinery.lib.scripts.js.model import JsFunctionExpression, JsScript, JsStaticBlock
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 from refinery.lib.tools import RecursionDepth
@@ -2962,3 +2977,332 @@ class TestAChainOfSumsConvertsItsOperandOnce(TestBase):
     def test_the_deobfuscation_converts_it_once_as_well(self):
         source = A_CHAIN_OF_SUMS_OVER_AN_OBJECT_THAT_COUNTS_ITS_CONVERSIONS
         self.assertEqual(behavior(folded(source, strict=False)), behavior(source))
+
+
+def _the_static_block_of(ast: JsScript) -> JsStaticBlock:
+    return next(node for node in ast.walk() if isinstance(node, JsStaticBlock))
+
+
+def _top_statement_replaced(ast: JsScript, index: int, source: str) -> None:
+    statements = list(ast.body)
+    statements[index] = JsParser(source).parse().body[0]
+    set_child_list(ast, 'body', statements)
+
+
+_SMALL = 'var small = function () { var y = 1; y = y + 1; return y; };'
+
+
+def _making_small_return_zero(ast: JsScript) -> Callable[[], None]:
+    small = declarator_named(ast, 'small').init
+    assert isinstance(small, JsFunctionExpression)
+    return lambda: body_replaced(small, 'var y = 1; return 0;')
+
+
+def _stores_and_reads(size: int) -> str:
+    return ' '.join(F'var x{k} = {k}; x{k} = x{k} + 1; use(x{k});' for k in range(size))
+
+
+def _methods_reading_k(count: int) -> str:
+    return ' '.join(F'obj.f{i} = function () {{ return k + {i}; }};' for i in range(count))
+
+
+def _making_e_use_two(ast: JsScript) -> Callable[[], None]:
+    e = function_named(ast, 'e')
+    return lambda: body_replaced(e, 'use(2); return k;')
+
+
+class TestALaterRunOfTheInliningAfterAnEdit(TestBase):
+
+    def _assertLeavesWhatARunFromScratchLeaves(self, source: str, edit: Callable[[JsScript], None]):
+        ast = JsParser(source).parse()
+        deobfuscate_with_only(ast, JsConstantInlining)
+        edit(ast)
+        edited = JsSynthesizer().convert(ast)
+        deobfuscate_with_only(ast, JsConstantInlining)
+        fresh = deobfuscate_with_only(JsParser(edited).parse(), JsConstantInlining)
+        self.assertNotEqual(JsSynthesizer().convert(ast), edited)
+        self.assertEqual(JsSynthesizer().convert(ast), JsSynthesizer().convert(fresh))
+
+    def test_a_constant_is_inlined_into_a_function_once_a_function_it_calls_stops_writing_it(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function main() { var k = 1; function h() { k = 2; } function f() { h(); return k; } return f(); }'
+            ' console.log(main());',
+            lambda ast: body_replaced(function_named(ast, 'h'), 'return 0;'),
+        )
+
+    def test_a_table_element_is_inlined_into_a_function_once_another_function_stops_reassigning_it(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function main() { var t = [5, 6]; function r() { return t[1]; }'
+            ' function d() { r = function () { return 0; }; } d(); return r(); } console.log(main());',
+            lambda ast: body_replaced(function_named(ast, 'd'), 'return 0;'),
+        )
+
+    def test_a_store_is_inlined_at_a_read_once_a_function_called_between_them_stops_writing_the_name(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function main() { var k = 1; k = 2; function g() { k = 3; } g(); return k; } console.log(main());',
+            lambda ast: body_replaced(function_named(ast, 'g'), 'return 0;'),
+        )
+
+    def test_an_expression_is_inlined_at_its_use_once_a_function_called_before_it_stops_writing_what_it_reads(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function main(p) { function h() { p = 0; } var t = p + 1; h(); return t; } console.log(main(1));',
+            lambda ast: body_replaced(function_named(ast, 'h'), 'return 0;'),
+        )
+
+    def test_a_constant_is_inlined_into_a_function_an_edit_made_read_it(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function main() { function g() { return k; } g(); var k = 1; function f() { return 0; } return f(); }'
+            ' console.log(main());',
+            lambda ast: body_replaced(function_named(ast, 'f'), 'return k;'),
+        )
+
+    def test_a_constant_is_inlined_into_a_static_block_an_edit_made_read_it(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function main() { var k = 1; class C { static { use(0); } } return C; } console.log(main());',
+            lambda ast: body_replaced(_the_static_block_of(ast), 'use(k);'),
+        )
+
+    def test_a_constant_is_inlined_into_a_function_once_a_static_block_stops_calling_a_function_writing_it(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function main() { var k = 1; function h() { k = 2; } function f() { return k; }'
+            ' class C { static { h(); } } return f(); } console.log(main());',
+            lambda ast: body_replaced(_the_static_block_of(ast), 'use(0);'),
+        )
+
+    def test_a_constant_of_the_script_is_inlined_into_a_function_once_a_statement_at_the_top_stops_calling_a_function_writing_it(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'var k = 1; function h() { k = 2; } function f() { return k; } h(); console.log(f());',
+            lambda ast: _top_statement_replaced(ast, 3, 'use(0);'),
+        )
+
+    def test_a_constant_of_the_script_is_inlined_into_a_statement_an_edit_at_the_top_made_read_it(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'var k = 1; function f() { return 0; } use(0); console.log(f());',
+            lambda ast: _top_statement_replaced(ast, 2, 'use(k);'),
+        )
+
+    @staticmethod
+    def _later_run(
+        source: str,
+        located: Callable[[JsScript], Callable[[], None]],
+        *modules: ModuleType,
+    ) -> int:
+        def call(editing: bool) -> int:
+            ast = JsParser(source).parse()
+            edit = located(ast)
+            passes = (JsConstantInlining, editing_once((lambda _: edit()) if editing else None))
+            return lines_executed(lambda: deobfuscate_with_only(ast, *passes), *modules)
+
+        with checks(on=False):
+            call(True)
+            return call(True) - call(False)
+
+    @a_property_of_the_pin_itself
+    def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_function_however_large(self):
+        def work(size: int) -> int:
+            return self._later_run(
+                F'var big = function () {{ {_stores_and_reads(size)} }}; big(); {_SMALL} console.log(small());',
+                _making_small_return_zero,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @a_property_of_the_pin_itself
+    def test_an_edit_in_a_function_costs_the_pass_itself_nothing_for_the_function_around_it_however_large(self):
+        def work(size: int) -> int:
+            return self._later_run(
+                F'var big = function () {{ {_stores_and_reads(size)} {_SMALL} return small(); }}; console.log(big());',
+                _making_small_return_zero,
+                constants,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @a_property_of_the_pin_itself
+    def test_an_edit_at_the_top_costs_a_later_run_nothing_for_a_function_no_edit_touched_however_large(self):
+        def work(size: int) -> int:
+            return self._later_run(
+                F'var big = function () {{ {_stores_and_reads(size)} }}; big(); use(0);',
+                lambda ast: lambda: _top_statement_replaced(ast, 2, 'use(1);'),
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @opportunity
+    @a_property_of_the_pin_itself
+    def test_an_edit_of_one_statement_costs_the_pass_itself_nothing_for_the_statements_beside_it_however_many(self):
+        def work(size: int) -> int:
+            return self._later_run(
+                F'{_stores_and_reads(size)} use(0);',
+                lambda ast: lambda: _top_statement_replaced(ast, 3 * size, 'use(1);'),
+                constants,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @opportunity
+    @a_property_of_the_pin_itself
+    def test_an_edit_beside_a_read_of_a_constant_costs_the_pass_itself_nothing_for_the_other_functions_reading_it(self):
+        def work(size: int) -> int:
+            return self._later_run(
+                F'var k = 5; var obj = {{}}; function install() {{ {_methods_reading_k(size)}'
+                ' function e() { use(1); return k; } obj.e = e; } install(); console.log(obj.e());',
+                _making_e_use_two,
+                constants,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @opportunity
+    @a_property_of_the_pin_itself
+    def test_an_edit_at_the_top_letting_a_declarator_go_costs_a_later_run_nothing_for_a_function_no_edit_touched(self):
+        def work(size: int) -> int:
+            return self._later_run(
+                F'var big = function () {{ {_stores_and_reads(size)} }}; big(); var a = f(); use(a);',
+                lambda ast: lambda: _top_statement_replaced(ast, 2, 'var a = 1;'),
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+
+A_FUNCTION_IN_A_DESTRUCTURING_TARGET = {
+    'a constant read in a function written as a default': Program(
+        'function main() { var k = 1; var a; [a = function () { return k; }] = []; return a(); } console.log(main());',
+        ('1\n', None),
+    ),
+    'a constant read in a function written in a computed key': Program(
+        'function main() { var k = 1; var a; ({ [(function () { return k; })()]: a } = { 1: 7 }); return a; }'
+        ' console.log(main());',
+        ('7\n', None),
+    ),
+    'a name written by a function called in a default': Program(
+        'function main() { var k = 1; var a; [a = function () { k = 2; return 0; }()] = []; return k; }'
+        ' console.log(main());',
+        ('2\n', None),
+    ),
+    'a name written by a function called in a computed key': Program(
+        'function main() { var k = 1; var a; ({ [(function () { k = 2; return 1; })()]: a } = { 1: 7 });'
+        ' return k + a; } console.log(main());',
+        ('9\n', None),
+    ),
+}
+
+
+class TestAFunctionInADestructuringTarget(TestJsDeobfuscator):
+
+    def test_the_look_at_the_scope_of_the_target_reads_none_of_the_function(self):
+        for label, program in A_FUNCTION_IN_A_DESTRUCTURING_TARGET.items():
+            with self.subTest(label=label), checks():
+                deobfuscate_with_only(JsParser(program.text).parse(), JsConstantInlining)
+
+    def test_a_constant_the_function_reads_is_inlined_into_it(self):
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                function main() {
+                  var a;
+                  [a = function() {
+                    return 1;
+                  }] = [];
+                  return a();
+                }
+                console.log(main());
+                """
+            ),
+            self._inline(A_FUNCTION_IN_A_DESTRUCTURING_TARGET['a constant read in a function written as a default'].text),
+        )
+
+    def test_a_name_the_function_writes_where_the_target_calls_it_is_not_inlined_after_the_call(self):
+        for label in (
+            'a name written by a function called in a default',
+            'a name written by a function called in a computed key',
+        ):
+            source = A_FUNCTION_IN_A_DESTRUCTURING_TARGET[label].text
+            with self.subTest(label=label):
+                self.assertEqual(JsSynthesizer().convert(JsParser(source).parse()), self._inline(source))
+
+
+@requires_node
+class TestNodePrintsTheSameAboutAFunctionInADestructuringTarget(TestBase):
+
+    def test_node_prints_what_each_program_pins(self):
+        node_prints_what_each_program_pins(self, A_FUNCTION_IN_A_DESTRUCTURING_TARGET)
+
+    def test_each_program_still_prints_what_it_pins(self):
+        each_program_still_prints_what_it_pins(self, A_FUNCTION_IN_A_DESTRUCTURING_TARGET)
+
+
+A_READ_NO_VALUE_CAN_TAKE_THE_PLACE_OF = {
+    'a shorthand property named __proto__': Program(
+        'function f(c) { var __proto__ = 1; if (c) __proto__ = 2; console.log(__proto__); __proto__ = 3;'
+        ' return Object.keys({ __proto__ }).length; }'
+        ' function h() { var x = 4; var y = x; var z = y; return z + z; } console.log(f(0), h());',
+        ('1\n1 8\n', None),
+    ),
+    'a name in the export list of a module': Program(
+        'let b = 1; if (globalThis.c) b = 2; console.log(b); b = 3;'
+        ' function h() { var a = 1; var p = a; var q = p; var r = q; return r + r; }'
+        ' console.log(h()); export { b };',
+        ('1\n2\n', None),
+        Reading.ES_MODULE,
+    ),
+}
+
+
+class TestAReadNoValueCanTakeThePlaceOf(TestJsDeobfuscator):
+
+    def _inline_with_records(self, source: str) -> str:
+        ast = JsParser(source).parse()
+        deobfuscate_with_only(ast, JsConstantInlining)
+        return JsSynthesizer().convert(ast)
+
+    def test_the_read_stays_while_a_chain_of_copies_beside_it_is_inlined(self):
+        for label, expected in (
+            (
+                'a shorthand property named __proto__',
+                """
+                function f(c) {
+                  var __proto__ = 1;
+                  if (c) {
+                    __proto__ = 2;
+                  }
+                  console.log(__proto__);
+                  __proto__ = 3;
+                  return Object.keys({ __proto__ }).length;
+                }
+                function h() {
+                  return 4 + 4;
+                }
+                console.log(f(0), h());
+                """,
+            ),
+            (
+                'a name in the export list of a module',
+                """
+                let b = 1;
+                if (globalThis.c) {
+                  b = 2;
+                }
+                console.log(b);
+                b = 3;
+                function h() {
+                  return 1 + 1;
+                }
+                console.log(h());
+                export { b };
+                """,
+            ),
+        ):
+            source = A_READ_NO_VALUE_CAN_TAKE_THE_PLACE_OF[label].text
+            with self.subTest(label=label):
+                self.assertEqual(inspect.cleandoc(expected), self._inline_with_records(source))
+
+
+@requires_node
+class TestNodePrintsTheSameAboutAReadNoValueCanTakeThePlaceOf(TestBase):
+
+    def test_node_prints_what_each_program_pins(self):
+        node_prints_what_each_program_pins(self, A_READ_NO_VALUE_CAN_TAKE_THE_PLACE_OF)
+
+    def test_each_program_still_prints_what_it_pins(self):
+        each_program_still_prints_what_it_pins(self, A_READ_NO_VALUE_CAN_TAKE_THE_PLACE_OF)

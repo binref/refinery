@@ -26,8 +26,9 @@ from refinery.lib.scripts.js.analysis.model import (
     stored_value,
 )
 from refinery.lib.scripts.js.analysis.reaching import ReachingModel
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    BatchedScopeTransformer,
+    BatchedScopeUnitTransformer,
     collect_identifier_names,
     is_literal,
     names_global_value,
@@ -47,7 +48,6 @@ from refinery.lib.scripts.js.model import (
     JsClassExpression,
     JsForInStatement,
     JsForOfStatement,
-    JsFunctionDeclaration,
     JsFunctionExpression,
     JsIdentifier,
     JsMemberExpression,
@@ -72,10 +72,11 @@ from refinery.lib.scripts.js.values import GLOBAL_VALUE_NAMES
 
 def _identifiers_in(pattern: Node) -> list[JsIdentifier]:
     """
-    Every identifier in the subtree of a destructuring pattern or a loop head: the variables it
-    assigns to, and the names its defaults and computed keys read.
+    Every identifier of a destructuring pattern or a loop head outside the functions it holds: the
+    variables it assigns to, and the names its defaults and computed keys read where they stand. A
+    function written in a default or a key is a scope of its own, whose code its own look reads.
     """
-    return [n for n in pattern.walk() if isinstance(n, JsIdentifier)]
+    return [n for n in walk_scope(pattern) if isinstance(n, JsIdentifier)]
 
 
 class _CandidateEntry(NamedTuple):
@@ -85,9 +86,27 @@ class _CandidateEntry(NamedTuple):
 
 
 class _Substitution(NamedTuple):
+    """
+    One read or index access (*target*) to replace with *value*, the value of *binding*; for a read
+    of a binding stored again, the declarator of that binding (*stored_again*), whose value the
+    fold may leave dead.
+    """
     target: Node
     value: Node
     binding: Binding
+    stored_again: JsVariableDeclarator | None = None
+
+
+class _CrossingRead(NamedTuple):
+    """
+    A read of a constant in a run other than the one of the scope declaring it, with what the code
+    around it says: the computed member access it is the object of (*member*) and the constant the
+    access names (*element*), both `None` for a plain read, and the run evaluating it (*run*).
+    """
+    node: JsIdentifier
+    member: JsMemberExpression | None
+    element: Node | None
+    run: Node
 
 
 class _DeclaratorRemoval(NamedTuple):
@@ -97,12 +116,13 @@ class _DeclaratorRemoval(NamedTuple):
 
 class _ScopePlan(NamedTuple):
     """
-    The edits one scope decided in a round. *reached* maps every identifier standing in the scope
-    when the round decided, and spelling the name of a proposed removal, to the index of the removal
-    whose binding it reaches on the round's model, or to `None` where it reaches another binding:
-    the answer the round's model gives about the identifiers the round leaves standing, taken as
-    nodes before the edits.
+    The edits one scope decided in a round, in the look at *unit*. *reached* maps every
+    identifier standing in the scope when the round decided, and spelling the name of a proposed
+    removal, to the index of the removal whose binding it reaches on the round's model, or to `None`
+    where it reaches another binding: the answer the round's model gives about the identifiers the
+    round leaves standing, taken as nodes before the edits.
     """
+    unit: Node
     scope: Node
     substitutions: list[_Substitution]
     declarator_removals: list[_DeclaratorRemoval]
@@ -201,7 +221,7 @@ def _every_write_is_located(
     escapes writes it.
     """
     return (
-        not binding.has_global_member_write
+        not model.written_through_the_global_object(binding)
         and model.binding_dynamic_rebind_sites(binding) is not None
         and not model.reached_from_outside(binding)
         and not effects.mutators_escape(binding)
@@ -400,16 +420,25 @@ def _reader_qualifies(
     return dominance.runs_before_every_invocation(value, reader)
 
 
-class JsConstantInlining(BatchedScopeTransformer[_ScopePlan]):
+class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
     """
     Inline variables that are assigned once and never mutated. Literal-valued variables are inlined
     at all use sites; single-use variables with side-effect-free initializers are inlined when no
     intervening mutation could alter the referenced identifiers. All-literal arrays declared with
     `const` are inlined element-by-element when accessed with numeric literal indices.
 
-    One invocation decides in rounds: each round traverses the tree once, every scope decides one
-    round of edits against the model snapshot the round opened with, and the round's plans apply
-    once the traversal ends, inner scopes first. A round that lands no edit ends the invocation.
+    The pass is a batched scope pass that looks at one unit at a time
+    (`refinery.lib.scripts.js.deobfuscation.helpers.BatchedScopeUnitTransformer`). A look reads the
+    code of its scope, which covers the static blocks and the initializers of fields in it, and for
+    the script the statements at the top, and notes the code of each such unit as read, so that an
+    edit there makes the look due. The constants that cross into a nested function are found at the
+    reads of each constant, whose units the look notes as read as well. With every unit due, the
+    pass makes the edits a pass over the whole program makes.
+
+    One invocation decides in sweeps: each sweep looks at the units due when it starts, every scope
+    decides one round of edits against the models of the tree the sweep's decisions read, and the
+    sweep's plans apply once its last look ends, in the order of the looks, inner scopes first. A
+    sweep that lands no edit ends the invocation.
 
     Every edit the batch applies removes something — a read, an index access, a declarator — and
     installs no binding, so the emission registry has no reader here: the one bare name a
@@ -446,57 +475,79 @@ class JsConstantInlining(BatchedScopeTransformer[_ScopePlan]):
       read of `p` past `f()`. The plan holds a copy made at decision and writes what it checked.
     """
 
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+
     def __init__(self, max_inline_length: int = 64):
         super().__init__()
         self.max_inline_length = max_inline_length
         self._root: JsScript | None = None
         self._edits_applied = 0
-        self._folded_from: list[JsVariableDeclarator] = []
+        self._left_dead: dict[Node, dict[JsVariableDeclarator, None]] = {}
 
-    def visit_JsScript(self, node: JsScript):
-        self._root = node
-        self._folded_from = []
+    def run(self, program: Node) -> None:
+        """
+        Sweep until a sweep lands no edit.
+        """
+        if not isinstance(program, JsScript):
+            return
+        self._root = program
+        self._left_dead = {}
         while True:
             self._edits_applied = 0
-            asked, self._folded_from = self._folded_from, []
-            self._clear_dead_values(node, asked)
-            super().visit_JsScript(node)
+            self.sweep(program)
             if not self._edits_applied:
                 break
-        return None
 
-    def _clear_dead_values(self, root: JsScript, declarators: list[JsVariableDeclarator]) -> None:
+    def sweep(self, program: Node) -> None:
         """
-        Clear the value of each declarator of *declarators*, the declarators of bindings stored
-        again whose reads the previous round folded, where no read observes it any more: the
-        flow-sensitive liveness proves the store dead
-        (`refinery.lib.scripts.js.analysis.liveness.LivenessModel.is_dead_store`) while the binding
-        is still read, and dropping the value runs nothing. `var b = 'a'` becomes `var b;`. The
-        round that folded the reads could not see this, since its reads were still standing, and a
-        round's edits only remove reads, so a value dead on this round's tree stays dead.
+        Ask which units are due, clear the values the folds of the sweep before left dead
+        (`_clear_dead_values`), and look at the units due.
         """
-        if not declarators:
+        due = self.due(program)
+        self._clear_dead_values(program)
+        self.look_at_each(program, due)
+
+    def _clear_dead_values(self, root: Node) -> None:
+        """
+        Clear the value of each declarator of a binding stored again whose reads a fold of the sweep
+        before replaced, where no read observes it any more: the flow-sensitive liveness proves the
+        store dead (`refinery.lib.scripts.js.analysis.liveness.LivenessModel.is_dead_store`) while
+        the binding is still read, and dropping the value runs nothing. `var b = 'a'` becomes
+        `var b;`. The sweep that folded the reads could not see this, since its reads were still
+        standing, and a sweep's edits only remove reads, so a value dead on this sweep's tree stays
+        dead. Each declarator is decided in the look at the unit whose look decided the fold, which
+        the fold edited, and the values clear once every such look has ended.
+        """
+        left_dead, self._left_dead = self._left_dead, {}
+        if not left_dead:
             return
+        assert isinstance(root, JsScript)
         cache = model_cache(self, root)
-        model = cache.model
-        liveness = cache.liveness
         cleared: list[JsVariableDeclarator] = []
-        for declarator in dict.fromkeys(declarators):
-            init = declarator.init
-            if init is None or not is_attached(declarator) or not isinstance(declarator.id, JsIdentifier):
+        for unit, declarators in left_dead.items():
+            held = [declarator for declarator in declarators if is_attached(declarator)]
+            if not held:
                 continue
-            if not model.knows(declarator.id) or not is_literal(init):
-                continue
-            binding = model.binding_of(declarator.id)
-            if binding is None or not binding.is_read or not liveness.is_dead_store(declarator.id):
-                continue
-            cleared.append(declarator)
+            with self.looking(unit):
+                model = cache.model
+                liveness = cache.liveness
+                for declarator in held:
+                    init = declarator.init
+                    if init is None or not isinstance(declarator.id, JsIdentifier):
+                        continue
+                    if not model.knows(declarator.id) or not is_literal(init):
+                        continue
+                    binding = model.binding_of(declarator.id)
+                    if binding is None or not binding.is_read or not liveness.is_dead_store(declarator.id):
+                        continue
+                    cleared.append(declarator)
         for declarator in cleared:
             set_child(declarator, 'init', None)
             self.mark_changed()
             self._edits_applied += 1
 
-    def _process_scope(self, scope: Node) -> None:
+    def _process_scope(self, unit: Node, scope: Node) -> None:
         assert self._root is not None
         cache = model_cache(self, self._root)
         candidates, mutated, stored_again = self._collect_candidates(scope, cache.effects)
@@ -504,18 +555,19 @@ class JsConstantInlining(BatchedScopeTransformer[_ScopePlan]):
             return
         decl_ids = _candidate_decl_ids(candidates)
         substitutions = self._decide_constants(scope, candidates, decl_ids, cache) if candidates else []
-        folded = self._decide_stored_again(scope, stored_again, cache)
-        substitutions.extend(folded)
-        self._folded_from.extend(stored_again[sub.binding] for sub in folded)
+        substitutions.extend(self._decide_stored_again(scope, stored_again, cache))
         if not substitutions and candidates:
             substitutions = self._decide_expressions(scope, candidates, mutated, decl_ids, cache)
         if not substitutions:
             return
         removals, bindings = self._decide_dead_declarators(candidates, substitutions, cache)
-        reached = {}
+        reached: dict[JsIdentifier, int | None] = {}
         if removals:
-            reached = _reached_by_standing_identifiers(scope, removals, bindings, decl_ids, cache.model)
+            model = cache.model
+            model.reading_the_code_below(unit, lambda: reached.update(
+                _reached_by_standing_identifiers(scope, removals, bindings, decl_ids, model)))
         self._submit(_ScopePlan(
+            unit,
             scope,
             [sub._replace(value=_clone_node(sub.value)) for sub in substitutions],
             removals,
@@ -652,7 +704,7 @@ class JsConstantInlining(BatchedScopeTransformer[_ScopePlan]):
 
         stored_again = {
             binding: decl for binding, decl in declared.items()
-            if binding.kind in (BindingKind.VAR, BindingKind.LET)
+            if binding.declared_kind in (BindingKind.VAR, BindingKind.LET)
             and binding in rejected
             and binding not in unfit
             and _every_write_is_located(binding, model, effects)
@@ -689,7 +741,7 @@ class JsConstantInlining(BatchedScopeTransformer[_ScopePlan]):
                 continue
             if len(value.value) <= self.max_inline_length:
                 continue
-            if len(binding.reads) + len(binding.dynamic_refs) > 1:
+            if len(model.reads_of(binding)) + len(model.dynamic_references(binding)) > 1:
                 bloat_blocked.add(binding)
 
         constants = {
@@ -785,12 +837,12 @@ class JsConstantInlining(BatchedScopeTransformer[_ScopePlan]):
                 isinstance(stored, JsStringLiteral)
                 and stored.value is not None
                 and len(stored.value) > self.max_inline_length
-                and len(binding.reads) + len(binding.dynamic_refs) > 1
+                and len(model.reads_of(binding)) + len(model.dynamic_references(binding)) > 1
             ):
                 continue
             if not reaching.value_preserved(binding, stored, node):
                 continue
-            substitutions.append(_Substitution(node, value, binding))
+            substitutions.append(_Substitution(node, value, binding, stored_again[binding]))
         return substitutions
 
     @staticmethod
@@ -869,6 +921,12 @@ class JsConstantInlining(BatchedScopeTransformer[_ScopePlan]):
         — a name read once can be stored and invoked arbitrarily later, past the hazard — so the
         reads that fold on the located hazards are the same-function ones, which the reaching
         query answers at the use itself.
+
+        The reads are those the model lists of each constant, the code around each read as the
+        model's question about them reads it
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_around_the_reads_of`): no
+        walk goes below the scope, so a look decides here without reading the functions nested in
+        its scope that read none of its constants.
         """
         effects = cache.effects
         dominance = cache.dominance
@@ -881,7 +939,7 @@ class JsConstantInlining(BatchedScopeTransformer[_ScopePlan]):
             binding: entry for binding, entry in constants.items()
             if not (
                 model.binding_maybe_reassigned_dynamically(binding)
-                or binding.copies_received
+                or model.receives_a_copy(binding)
                 or (a_callee_is_unstated and effects.some_function_can_mutate(binding))
                 or any(effects.function_can_mutate(func, binding) for func in called_funcs)
             )
@@ -899,64 +957,69 @@ class JsConstantInlining(BatchedScopeTransformer[_ScopePlan]):
         assert outer is not None
         owner = enclosing_run(scope)
 
-        def reader_admitted(node: JsIdentifier, binding: Binding, entry: _CandidateEntry) -> bool:
-            enclosing = enclosing_run(node)
-            if enclosing is None or enclosing is owner:
-                return False
+        def run_admitted(run: Node, binding: Binding, entry: _CandidateEntry) -> bool:
             if binding in const_like:
-                if not dominance.runs_before_function(entry.value, enclosing):
-                    return False
-            elif not _reader_qualifies(entry.value, enclosing, binding, effects, dominance):
-                return False
-            return not model.is_shadowed(node.name, node, outer)
+                return dominance.runs_before_function(entry.value, run)
+            return _reader_qualifies(entry.value, run, binding, effects, dominance)
 
-        names = {binding.name for binding in crossing}
+        written: dict[Binding, tuple[bool, Node | None]] = {}
+
+        def value_written(binding: Binding, entry: _CandidateEntry) -> tuple[bool, Node | None]:
+            if (known := written.get(binding)) is None:
+                alias = _is_intrinsic_alias_value(effects, entry.value)
+                known = written[binding] = (alias, entry.value if alias else _constant_node(entry.value, model))
+            return known
+
         substitutions: list[_Substitution] = []
-        for node in scope.walk():
-            if isinstance(node, JsMemberExpression) and node.computed:
-                obj = node.object
-                if isinstance(obj, JsIdentifier) and obj.name in names and id(obj) not in decl_ids:
-                    binding = model.resolve(obj)
-                    entry = crossing.get(binding) if binding is not None else None
+        for binding, entry in crossing.items():
+            reads: list[_CrossingRead] = []
+
+            def read_around(
+                node: Node,
+                binding: Binding = binding,
+                entry: _CandidateEntry = entry,
+                reads: list[_CrossingRead] = reads,
+            ) -> None:
+                if not isinstance(node, JsIdentifier) or id(node) in decl_ids:
+                    return
+                parent = node.parent
+                if isinstance(parent, JsMemberExpression) and parent.object is node and parent.computed:
+                    member, element = parent, self._index_access_element(parent, entry, model)
+                    if element is None:
+                        return
+                elif reference_role(node) is Role.READ and value_written(binding, entry)[1] is not None:
+                    member, element = None, None
+                else:
+                    return
+                run = enclosing_run(node)
+                if run is None or run is owner or model.is_shadowed(node.name, node, outer):
+                    return
+                reads.append(_CrossingRead(node, member, element, run))
+
+            model.reading_around_the_reads_of(binding, read_around)
+            if not reads:
+                continue
+            intrinsic_alias, value = value_written(binding, entry)
+            for read in reads:
+                if model.resolve(read.node) is not binding:
+                    continue
+                if read.member is not None:
                     if (
-                        binding is not None
-                        and entry is not None
-                        and self._index_array_immutable(obj, effects)
-                        and reader_admitted(obj, binding, entry)
+                        read.element is not None
+                        and effects.binding_is_immutable_container(binding)
+                        and run_admitted(read.run, binding, entry)
                     ):
-                        element = self._index_access_element(node, entry, model)
-                        if element is not None:
-                            substitutions.append(_Substitution(node, element, binding))
-                continue
-            if not isinstance(node, JsIdentifier) or node.name not in names:
-                continue
-            if id(node) in decl_ids:
-                continue
-            parent = node.parent
-            if reference_role(node) is not Role.READ:
-                continue
-            if isinstance(parent, JsMemberExpression) and parent.object is node and parent.computed:
-                continue
-            if isinstance(parent, JsVariableDeclarator) and parent.id is node:
-                continue
-            if isinstance(parent, (JsFunctionDeclaration, JsFunctionExpression)) and parent.id is node:
-                continue
-            binding = model.resolve(node)
-            if binding is None or (entry := crossing.get(binding)) is None:
-                continue
-            intrinsic_alias = _is_intrinsic_alias_value(effects, entry.value)
-            value = entry.value if intrinsic_alias else _constant_node(entry.value, model)
-            if value is None:
-                continue
-            if not reader_admitted(node, binding, entry):
-                continue
-            if (
-                intrinsic_alias
-                and isinstance(entry.value, JsIdentifier)
-                and model.lookup(entry.value.name, model.scope_of(node)) is not None
-            ):
-                continue
-            substitutions.append(_Substitution(node, value, binding))
+                        substitutions.append(_Substitution(read.member, read.element, binding))
+                    continue
+                if value is None or not run_admitted(read.run, binding, entry):
+                    continue
+                if (
+                    intrinsic_alias
+                    and isinstance(entry.value, JsIdentifier)
+                    and model.lookup(entry.value.name, model.scope_of(read.node)) is not None
+                ):
+                    continue
+                substitutions.append(_Substitution(read.node, value, binding))
         return substitutions
 
     def _decide_expressions(
@@ -1084,7 +1147,7 @@ class JsConstantInlining(BatchedScopeTransformer[_ScopePlan]):
             if (
                 binding.seen_without_a_spelling
                 or model.reachable_by_opaque_reflection(binding)
-                or bool(binding.dynamic_refs)
+                or bool(model.dynamic_references(binding))
             ):
                 continue
             removals.append(_DeclaratorRemoval(entry.declarator, binding.name))
@@ -1103,6 +1166,8 @@ class JsConstantInlining(BatchedScopeTransformer[_ScopePlan]):
                 continue
             self.mark_changed()
             self._edits_applied += 1
+            if sub.stored_again is not None:
+                self._left_dead.setdefault(plan.unit, {})[sub.stored_again] = None
         if plan.declarator_removals:
             referenced = _still_referenced(plan)
             for position, removal in enumerate(plan.declarator_removals):

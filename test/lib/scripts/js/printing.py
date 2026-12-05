@@ -1,6 +1,6 @@
 """
-Parse, print and search hand-written programs, and tell which characters of a program its print
-lost.
+Parse, print, search and edit hand-written programs, and tell which characters of a program its
+print lost.
 """
 from __future__ import annotations
 
@@ -16,7 +16,15 @@ from refinery.lib.scripts import (
     set_child_list,
 )
 from refinery.lib.scripts.js.lexer import JsLexer
-from refinery.lib.scripts.js.model import JsErrorNode, JsFunctionDeclaration, JsParenthesizedExpression
+from refinery.lib.scripts.js.model import (
+    JsBlockStatement,
+    JsErrorNode,
+    JsFunctionDeclaration,
+    JsIdentifier,
+    JsParenthesizedExpression,
+    JsStaticBlock,
+    JsVariableDeclarator,
+)
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 from refinery.lib.scripts.js.token import JsTokenKind
@@ -116,3 +124,20 @@ def function_named(root: Node, name: str) -> JsFunctionDeclaration:
         if isinstance(node, JsFunctionDeclaration) and node.id is not None and node.id.name == name:
             return node
     raise AssertionError(F'no function named {name}')
+
+
+def declarator_named(root: Node, name: str) -> JsVariableDeclarator:
+    for node in root.walk_in_order():
+        if isinstance(node, JsVariableDeclarator) and isinstance(node.id, JsIdentifier) and node.id.name == name:
+            return node
+    raise AssertionError(F'no declarator of {name}')
+
+
+def body_replaced(holder: Node, source: str) -> None:
+    """
+    Replace the statements of the body of *holder*, a function or a static block, with those of
+    *source*.
+    """
+    body = holder if isinstance(holder, JsStaticBlock) else getattr(holder, 'body', None)
+    assert isinstance(body, (JsBlockStatement, JsStaticBlock))
+    set_child_list(body, 'body', list(JsParser(source).parse().body))

@@ -3,7 +3,8 @@ Run the deobfuscator over a hand-written program and return the text it writes:
 `deobfuscate_source` calls the library once, `folded` runs the unit `refinery.djs`, which
 repeats that call until nothing changes, and `deobfuscate_within` calls the library in a
 process of its own that is stopped after a deadline. `deobfuscate_with_only` makes one call of the
-library over a tree with a pipeline of nothing but the passes it is given.
+library over a tree with a pipeline of nothing but the passes it is given, among which
+`editing_once` makes one edit.
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import subprocess
 import sys
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from refinery.lib.scripts import Transformer
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
@@ -49,6 +50,25 @@ def deobfuscate_with_only(
     pipeline = DeobfuscationPipeline([TransformerGroup('probe', *transformers)])
     _Run.over(ast, options or DeobfuscationOptions(trust_eval=True), pipeline=pipeline).deobfuscated(None)
     return ast
+
+
+def editing_once(edit: Callable[[JsScript], None] | None) -> type[Transformer]:
+    """
+    A pass for `deobfuscate_with_only` that makes *edit* to the program the first time it runs and
+    nothing afterwards, or nothing at all where *edit* is `None`.
+    """
+    class EditingOnce(Transformer):
+        done = edit is None
+
+        def visit_JsScript(self, node: JsScript):
+            if not EditingOnce.done:
+                EditingOnce.done = True
+                assert edit is not None
+                edit(node)
+                self.mark_changed()
+            return None
+
+    return EditingOnce
 
 
 def deobfuscate_for_node(source: str) -> str:

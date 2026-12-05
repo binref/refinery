@@ -1425,6 +1425,18 @@ A_NAME_A_GLOBAL_WRITE_UNDER_A_RUNTIME_KEY_REPLACES = {
         prints('5'),
         Reading.SCRIPT,
     ),
+    'a constant': Program(
+        inspect.cleandoc('''
+            var k = 1;
+            var x = "k";
+            function g() { globalThis[x] = 2; }
+            function f() { return k; }
+            g();
+            console.log(f());
+        '''),
+        prints('2'),
+        Reading.SCRIPT,
+    ),
 }
 
 

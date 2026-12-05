@@ -80,6 +80,7 @@ from refinery.lib.scripts.js.builtins import (
     PROTOTYPE_FUNCTIONS,
     PROTOTYPE_METHODS,
 )
+from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.keys import UNHELD, key_text
 from refinery.lib.scripts.js.lexer import is_identifier_name
 from refinery.lib.scripts.js.model import (
@@ -168,6 +169,7 @@ from refinery.lib.scripts.js.values import (
     to_boolean,
     to_string,
 )
+from refinery.lib.scripts.unitpass import Reach
 
 _Plan = TypeVar('_Plan')
 
@@ -3113,38 +3115,43 @@ class BodyProcessingTransformer(Transformer):
         self.mark_changed()
 
 
+def scope_decided_at(node: Node) -> Node | None:
+    """
+    The scope a scope pass decides for at *node*: the script for the script, the body of a function
+    whose body is a block (`refinery.lib.scripts.js.model.FUNCTION_NODES`) for that function, and
+    none at any other node.
+    """
+    if isinstance(node, JsScript):
+        return node
+    if isinstance(node, FUNCTION_NODES) and isinstance(body := node.body, JsBlockStatement):
+        return body
+    return None
+
+
 class ScopeProcessingTransformer(Transformer):
     """
-    Base for transforms that process at function-scope boundaries. Visits
-    `refinery.lib.scripts.js.model.JsScript` and each function body
-    (`refinery.lib.scripts.js.model.JsFunctionDeclaration`,
-    `refinery.lib.scripts.js.model.JsFunctionExpression`,
-    `refinery.lib.scripts.js.model.JsArrowFunctionExpression`). Subclasses may override either
-    `_process_scope` or `_process_scope_body`.
+    Base for transforms that process at function-scope boundaries: it visits the whole program and
+    processes every scope (`scope_decided_at`) once the scopes nested in it are processed, the
+    script last. Subclasses may override either `_process_scope` or `_process_scope_body`.
     """
 
-    def visit_JsScript(self, node: JsScript):
+    def _visit_and_process(self, node: Node):
         self.generic_visit(node)
-        self._process_scope(node)
+        if (scope := scope_decided_at(node)) is not None:
+            self._process_scope(scope)
         return None
+
+    def visit_JsScript(self, node: JsScript):
+        return self._visit_and_process(node)
 
     def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
-        self.generic_visit(node)
-        if isinstance(node.body, JsBlockStatement):
-            self._process_scope(node.body)
-        return None
+        return self._visit_and_process(node)
 
     def visit_JsFunctionExpression(self, node: JsFunctionExpression):
-        self.generic_visit(node)
-        if isinstance(node.body, JsBlockStatement):
-            self._process_scope(node.body)
-        return None
+        return self._visit_and_process(node)
 
     def visit_JsArrowFunctionExpression(self, node: JsArrowFunctionExpression):
-        self.generic_visit(node)
-        if isinstance(node.body, JsBlockStatement):
-            self._process_scope(node.body)
-        return None
+        return self._visit_and_process(node)
 
     def _process_scope(self, scope: Node) -> None:
         body = get_body(scope)
@@ -3275,12 +3282,12 @@ class PinnedTransformer(Transformer):
         """
 
 
-class BatchedScopeTransformer(BatchedTransformer, ScopeProcessingTransformer, Generic[_Plan]):
+class ScopePlanBatch(BatchedTransformer, Generic[_Plan]):
     """
-    Intermediate base for scope-processing transforms in the regime of `BatchedTransformer` whose
-    decisions are plans: each is collected as it is decided, and the whole batch is applied once
-    the traversal ends. A batched scope pass emits bindings, and a plan lands after every other
-    plan was decided, so it owes two obligations beyond the regime's:
+    The batch of a scope pass in the regime of `BatchedTransformer` whose decisions are plans: each
+    is handed to the batch as it is decided (`_submit`), and the plans the batch holds apply in the
+    order they were decided (`_apply_plans`). A batched scope pass emits bindings, and a plan lands
+    after every other plan of its batch was decided, so it owes two obligations beyond the regime's:
 
     - Every binding the batch emits or exposes — the `var` and `function` declarations it installs,
       and the bare identifiers its rewrites create — is registered through `emits` at decision time,
@@ -3297,23 +3304,22 @@ class BatchedScopeTransformer(BatchedTransformer, ScopeProcessingTransformer, Ge
         self._plans: list[_Plan] = []
         self._emitted: dict[Node, set[str]] = {}
 
-    def visit_JsScript(self, node: JsScript):
+    def _open_batch(self) -> None:
+        """
+        Start a batch that holds no plan and has registered no binding.
+        """
         self._plans.clear()
         self._emitted.clear()
-        super().visit_JsScript(node)
-        for plan in self._plans:
-            self._apply_plan(plan)
-        self._plans.clear()
-        return None
 
     def _submit(self, plan: _Plan) -> None:
+        raise NotImplementedError
+
+    def _apply_plans(self) -> None:
         """
-        Hand one decided plan to the batch. Batched, it joins the plans applied at the end of the
-        invocation; with `batching` off, it applies at once, against the tree its decision read.
+        Apply the plans the batch holds, in the order they were decided, and hold none.
         """
-        if self.batching:
-            self._plans.append(plan)
-        else:
+        plans, self._plans = self._plans, []
+        for plan in plans:
             self._apply_plan(plan)
 
     def _apply_plan(self, plan: _Plan) -> None:
@@ -3332,6 +3338,76 @@ class BatchedScopeTransformer(BatchedTransformer, ScopeProcessingTransformer, Ge
         Whether an earlier plan of this batch already binds *name* in *scope*.
         """
         return name in self._emitted.get(scope, ())
+
+
+class BatchedScopeTransformer(ScopePlanBatch[_Plan], ScopeProcessingTransformer):
+    """
+    A batched scope pass (`ScopePlanBatch`) that visits the whole program: the batch opens where the
+    visit enters the script and its plans apply once the visit ends.
+    """
+
+    def visit_JsScript(self, node: JsScript):
+        self._open_batch()
+        super().visit_JsScript(node)
+        self._apply_plans()
+        return None
+
+    def _submit(self, plan: _Plan) -> None:
+        """
+        Hand one decided plan to the batch. Batched, it joins the plans applied at the end of the
+        invocation; with `batching` off, it applies at once, against the tree its decision read.
+        """
+        if self.batching:
+            self._plans.append(plan)
+        else:
+            self._apply_plan(plan)
+
+
+class BatchedScopeUnitTransformer(ScopePlanBatch[_Plan], UnitTransformer):
+    """
+    A batched scope pass (`ScopePlanBatch`) that looks at one unit of the semantic model at a time
+    (`refinery.lib.scripts.js.deobfuscation.unitpass`). Its scopes are those a
+    `ScopeProcessingTransformer` processes (`scope_decided_at`): the look at the program decides for
+    the script, the look at a function whose body is a block for that body, and a look at any other
+    unit decides nothing, its code belonging to the scope around it. A look reads the units nested
+    in its unit down to the functions, each the unit of a scope of its own (`nested_stops`). A plan
+    may edit code outside the unit of the look that decided it, such as the code of a function
+    nested in it, so none applies inside a look: the batch opens where a sweep starts looking at its
+    units, and its plans apply once the last look ends, or, with `batching` off, the plans of each
+    look once that look ends, against the tree its decisions read.
+    """
+
+    reach = Reach.NESTED
+    nested_stops = FUNCTION_NODES
+
+    def look_at_each(self, program: Node, due: Sequence[Node]) -> None:
+        self._open_batch()
+        super().look_at_each(program, due)
+        self._apply_plans()
+
+    @contextmanager
+    def looking(self, unit: Node) -> Generator[None, None, None]:
+        with super().looking(unit):
+            yield
+        if not self.batching:
+            self._apply_plans()
+
+    def look(self, program: Node, unit: Node) -> None:
+        if (scope := scope_decided_at(unit)) is not None:
+            self._process_scope(unit, scope)
+
+    def _submit(self, plan: _Plan) -> None:
+        """
+        Hand one decided plan to the batch, which applies it once the look deciding it ends at the
+        earliest.
+        """
+        self._plans.append(plan)
+
+    def _process_scope(self, unit: Node, scope: Node) -> None:
+        """
+        Decide for *scope* in the look at *unit*, handing each plan decided to the batch.
+        """
+        raise NotImplementedError
 
 
 class ScriptLevelTransformer(Transformer):
