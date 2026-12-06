@@ -4,9 +4,11 @@ stands in the reports of their updates. The states that report are the semantic 
 (`refinery.lib.scripts.js.analysis.assembly.update_semantic_model`, `ModelChange`), the records of
 its bindings (`refinery.lib.scripts.js.analysis.records.update_records`, `RecordChange`), the write
 scan (`refinery.lib.scripts.js.analysis.writescan.update_scan`, `ScanChange`), the effect model
-(`refinery.lib.scripts.js.analysis.summaries.update_kept_effects`, `EffectChange`) and the
+(`refinery.lib.scripts.js.analysis.summaries.update_kept_effects`, `EffectChange`), the
 control-flow model (`refinery.lib.scripts.js.analysis.cfg.update_control_flow_model`,
-`FlowChange`), each named by the type of its reports. A reader of some of them stands at one report
+`FlowChange`) and the sites of the built-ins check
+(`refinery.lib.scripts.js.analysis.tampering.update_tampering`, `TamperingChange`), each named by
+the type of its reports. A reader of some of them stands at one report
 of each (`Standing`) and reads what changed up to a later standing (`Standing.until`, `Changed`) to
 find what it has to work out again.
 """
@@ -28,6 +30,7 @@ __all__ = [
     'Changed',
     'EffectChange',
     'EffectFact',
+    'Fact',
     'FlowChange',
     'ModelChange',
     'Nowhere',
@@ -40,6 +43,8 @@ __all__ = [
     'RunFact',
     'ScanChange',
     'Standing',
+    'TamperingChange',
+    'TamperingFact',
     'Unknown',
 ]
 
@@ -174,6 +179,27 @@ class RunFact(enum.Enum):
     UNSETTLED = 'unsettled'
     REFUSED = 'refused'
     DEFERRED = 'deferred'
+
+
+class TamperingFact(enum.Enum):
+    """
+    A fact of the built-ins check (`refinery.lib.scripts.js.analysis.tampering.TamperingModel`)
+    about the sites of the whole program, the points at which a built-in may be replaced or code
+    may run: whether the check vouches for no point, because the program holds what no ordering
+    places or stores on the global object it cannot list (*UNPLACED*); whether the program holds
+    two sites or more (*MANY_SITES*); and the sites themselves, each with the run evaluating it and
+    as often as it is listed (*SITES*).
+    """
+    UNPLACED = 'unplaced'
+    MANY_SITES = 'many_sites'
+    SITES = 'sites'
+
+
+Fact = ProgramFact | EffectFact | RunFact | TamperingFact
+"""
+A fact a computation notes by its name: of the semantic model, of the effect model, of the state of
+the deobfuscation run, or of the built-ins check.
+"""
 
 
 _NO_BINDINGS: Mapping = MappingProxyType({})
@@ -461,6 +487,31 @@ class FlowChange(ReportChain['FlowChange']):
         for report in reports:
             graphs.update(report.graphs)
         return FlowChange(frozenset(graphs))
+
+
+@dataclass(eq=False)
+class TamperingChange(ReportChain['TamperingChange']):
+    """
+    What one update of the sites a built-ins check keeps across edits
+    (`refinery.lib.scripts.js.analysis.tampering.update_tampering`) changed: the facts of the check
+    whose value differs from what they were when the sites were last found (`facts`). The update
+    makes the report, and the first finding of the sites after it names the facts
+    (`refinery.lib.scripts.js.analysis.tampering.TamperingState.report`): a reader that names a fact
+    of the check has the sites found before it reads the report. The reports of the updates of the
+    sites form a chain (`ReportChain`).
+    """
+    facts: frozenset[TamperingFact] = frozenset()
+    later: TamperingChange | None = None
+
+    @classmethod
+    def folded(cls, reports: Iterable[TamperingChange]) -> TamperingChange:
+        """
+        The facts any of *reports* names as changed.
+        """
+        facts: set[TamperingFact] = set()
+        for report in reports:
+            facts.update(report.facts)
+        return TamperingChange(frozenset(facts))
 
 
 @dataclass(frozen=True, eq=False)

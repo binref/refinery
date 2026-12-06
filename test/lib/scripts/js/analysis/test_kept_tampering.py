@@ -3,12 +3,14 @@ from __future__ import annotations
 from typing import Callable, TypeVar
 from unittest import mock
 
-from test import lines_executed, todo
+from test import lines_executed, opportunity
+from test.lib.scripts.js.sitecheck import UnreportedSitesChange
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 from refinery.lib.scripts import Node, set_child, set_child_list
 from refinery.lib.scripts.js.analysis.cache import ModelCache
-from refinery.lib.scripts.js.analysis.tampering import TamperingModel
+from refinery.lib.scripts.js.analysis.changes import ModelChange, RecordChange, TamperingChange, TamperingFact, Unknown
+from refinery.lib.scripts.js.analysis.tampering import TamperingModel, _Gathered
 from refinery.lib.scripts.js.model import (
     JsBlockStatement,
     JsCallExpression,
@@ -291,6 +293,52 @@ class TestKeptSitesAnswerAsOnesFoundFromScratch(KeptAnalysisTest):
         )
 
 
+class TestTheFactsOfTheSitesAreReported(KeptAnalysisTest):
+
+    def test_a_finding_after_an_update_whose_report_does_not_name_that_the_sites_changed_fails(self):
+        ast = _parse('function k(x) { return 0; } function f() { k(globalThis); k(globalThis); } function g() { return 1; } f(); g();')
+        cache = ModelCache(ast)
+        _find_the_sites(cache)
+        with mock.patch.object(_Gathered, '_move', lambda self, site, times: None):
+            set_child_list(_body(_function(ast, 'g')), 'body', list(_parse('k(globalThis); return 1;').body))
+            with self.assertRaises(UnreportedSitesChange):
+                _find_the_sites(cache)
+
+    def test_an_edit_after_which_a_site_is_reached_less_often_reports_no_change_of_the_sites(self):
+        ast = _parse("function f() { var h = Function('a'); h = Function('b'); h(); } f(); console.log([1, 2].join());")
+        reads = frozenset({ModelChange, RecordChange, TamperingChange})
+        cache = ModelCache(ast)
+        before = cache.standing(reads, reads)
+        body = _body(_function(ast, 'f'))
+        set_child_list(body, 'body', [body.body[0], body.body[2]])
+        after = cache.standing(reads, reads)
+        self.assertNotIn(TamperingFact.SITES, before.until(after).known(TamperingChange).facts)
+
+
+class TestAReaderOfTheSitesStandsOnlyWhereItReadsWhatChanged(KeptAnalysisTest):
+
+    def test_a_reader_standing_while_the_run_assumes_does_not_read_that_the_sites_stayed_where_a_site_came(self):
+        ast = _parse(
+            'function k(x) { return 0; } function f() { return [1, 2].join(); } function u() { return 5; }'
+            ' u(); console.log(f()); function w(o) { return o; } w(Object.prototype);'
+        )
+        reads = frozenset({ModelChange, RecordChange, TamperingChange})
+        cache = ModelCache(ast)
+        join = _the_join(ast)
+        self.assertTrue(cache.builtins_intact_at(join))
+        before = cache.standing(reads, reads)
+        with cache.speculating():
+            set_child_list(_body(_function(ast, 'u')), 'body', list(_parse('k(globalThis); return 5;').body))
+            cache.effects
+            cache.tampering.at_most_once(join)
+            between = cache.standing(reads, reads)
+            read = [before.until(between).of(TamperingChange)]
+            self.assertFalse(cache.builtins_intact_at(join))
+            after = cache.standing(reads, reads)
+            read.append(between.until(after).of(TamperingChange))
+        self.assertTrue(any(isinstance(report, Unknown) or TamperingFact.SITES in report.facts for report in read))
+
+
 class TestTheCostOfKeepingTheSites(KeptAnalysisTest):
 
     def setUp(self):
@@ -319,7 +367,7 @@ class TestTheCostOfKeepingTheSites(KeptAnalysisTest):
         cache.effects
         cache.dominance
         cache.cycles
-        return lines_executed(lambda: cache.tampering.find_sites())
+        return lines_executed(lambda: cache.tampering)
 
     def test_two_parses_of_one_program_cost_answering_at_a_point_the_same(self):
         others = ' '.join(F'function f{index}() {{ k(globalThis); }}' for index in range(24))
@@ -366,7 +414,6 @@ class TestTheCostOfKeepingTheSites(KeptAnalysisTest):
 
         self.assertWorkDoesNotGrow(work, 10)
 
-    @todo
     def test_an_edit_in_a_statement_where_code_may_run_costs_finding_the_sites_nothing_for_the_places_in_the_others(self):
         def work(count: int) -> int:
             others = ' '.join(F'eval(s{index});' for index in range(count))
@@ -394,6 +441,23 @@ class TestTheCostOfKeepingTheSites(KeptAnalysisTest):
                 F'var o = {{}}; function k(x) {{ return 0; }} function big() {{ {body} }}'
                 ' function small() { return use(1); } big(); small(); console.log([1, 2].join());'
             )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @opportunity
+    def test_an_edit_in_one_function_costs_asking_whether_a_point_at_the_end_of_a_chain_of_calls_runs_once_nothing_for_the_chain(self):
+        def work(length: int) -> int:
+            chain = ' '.join(F'function f{index}() {{ return f{index - 1}(); }}' for index in range(1, length + 1))
+            ast = _parse(F'function f0() {{ return [1, 2].join(); }} {chain} f{length}(); function small() {{ return use(1); }} small();')
+            cache = ModelCache(ast)
+            _find_the_sites(cache)
+            point = _the_join(ast)
+            cache.tampering.at_most_once(point)
+            returned = next(node for node in _function(ast, 'small').walk() if isinstance(node, JsReturnStatement))
+            set_child(returned, 'argument', _zero())
+            for slot in ('model', 'control_flow', 'binding_records', 'effects', 'dominance', 'cycles', 'tampering'):
+                getattr(cache, slot)
+            return lines_executed(lambda: cache.tampering.at_most_once(point))
 
         self.assertWorkDoesNotGrow(work, 10)
 

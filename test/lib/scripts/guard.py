@@ -6,9 +6,9 @@ what they keep across edits, so a model kept that way may be served by several o
 public attribute past that raises where it is made. A kept slot's own update and its comparison
 with a build from scratch read the state they update, and are exempt.
 
-A tampering model reads the tree for its sites when first asked, so the version a pin holds does not
-cover that read. A model whose sites are first asked for after the tree moved past the version its
-models describe fails here, where a run outside the suite trusts no built-in (`as_shipped`,
+A tampering model reads the tree for its sites when it is made, so the version a pin holds does not
+cover that read. A model made after the tree moved past the version its models describe fails
+here, where a run outside the suite trusts no built-in (`as_shipped`,
 `refinery.lib.scripts.js.analysis.tampering.TamperingModel.check_sites_found_in_time`).
 """
 from __future__ import annotations
@@ -111,8 +111,8 @@ def exempting() -> Generator[None, None, None]:
 @contextlib.contextmanager
 def as_shipped() -> Generator[None, None, None]:
     """
-    Let a tampering model whose sites are first asked for after the tree moved answer in the block
-    as a run outside the suite does, trusting no built-in.
+    Let a tampering model made after the tree moved answer in the block as a run outside the suite
+    does, trusting no built-in.
     """
     checking = TamperingModel.check_sites_found_in_time
     TamperingModel.check_sites_found_in_time = False

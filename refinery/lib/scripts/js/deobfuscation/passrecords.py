@@ -95,6 +95,7 @@ from refinery.lib.scripts.js.analysis.changes import (
     RunFact,
     ScanChange,
     Standing,
+    TamperingChange,
     Unknown,
 )
 from refinery.lib.scripts.js.analysis.model import SemanticModel
@@ -231,7 +232,14 @@ _LOOKING: frozenset[type[ReportChain]] = frozenset({ModelChange})
 The states the records of a pass that asks no analysis read the reports of.
 """
 
-_ASKING: frozenset[type[ReportChain]] = frozenset({ModelChange, RecordChange, ScanChange, EffectChange, FlowChange})
+_ASKING: frozenset[type[ReportChain]] = frozenset({
+    ModelChange,
+    RecordChange,
+    ScanChange,
+    EffectChange,
+    FlowChange,
+    TamperingChange,
+})
 """
 The states the records of a pass that asks an analysis read the reports of.
 """

@@ -49,6 +49,7 @@ from typing import (
 from refinery.lib.scripts.js.analysis.changes import (
     EffectChange,
     EffectFact,
+    Fact,
     FlowChange,
     ModelChange,
     ProgramFact,
@@ -58,6 +59,8 @@ from refinery.lib.scripts.js.analysis.changes import (
     ReportChain,
     RunFact,
     ScanChange,
+    TamperingChange,
+    TamperingFact,
 )
 
 if TYPE_CHECKING:
@@ -137,7 +140,10 @@ class ReadKind(enum.Enum):
     """
     CALLS = 'calls'
     """
-    The calls of a function whose parameters or return the unit follows.
+    The calls of a function: those whose parameters or return the unit follows, the positions its
+    value reaches, and whether anything but those can run it. Noted as no fact of its own: what the
+    question reads of the names and code it follows is noted where it is read, and the read check
+    holds the reads inside it to those notes when the unit is done.
     """
     PROGRAM = 'program'
     """
@@ -201,11 +207,11 @@ _NO_FUNCTIONS: Mapping[Node, frozenset[ReadKind]] = MappingProxyType({})
 _NO_KINDS: frozenset[ReadKind] = frozenset()
 _NO_NODES: frozenset[Node] = frozenset()
 _NO_NAMES: frozenset[str] = frozenset()
-_NO_FACTS: frozenset[ProgramFact | EffectFact | RunFact] = frozenset()
+_NO_FACTS: frozenset[Fact] = frozenset()
 _NO_TAKEN: Mapping[int, ReadNotes] = MappingProxyType({})
 _KINDS: dict[frozenset[ReadKind], frozenset[ReadKind]] = {}
 _A_NAME_WHOLE = (ReadKind.RESOLUTION, ReadKind.VALUES, ReadKind.REFERENCES)
-_FACT_SETS: dict[frozenset[ProgramFact | EffectFact | RunFact], frozenset[ProgramFact | EffectFact | RunFact]] = {}
+_FACT_SETS: dict[frozenset[Fact], frozenset[Fact]] = {}
 
 
 def _kinds(kinds: frozenset[ReadKind]) -> frozenset[ReadKind]:
@@ -266,7 +272,7 @@ class ReadNotes:
     units: AbstractSet[Node] = _NO_NODES
     standing: AbstractSet[Node] = _NO_NODES
     names: AbstractSet[str] = _NO_NAMES
-    facts: AbstractSet[ProgramFact | EffectFact | RunFact] = _NO_FACTS
+    facts: AbstractSet[Fact] = _NO_FACTS
     whole: bool = False
     taken: Mapping[int, ReadNotes] = field(default_factory=lambda: _NO_TAKEN)
 
@@ -334,7 +340,7 @@ class ReadNotes:
         """
         self.units = _added(self.units, unit)
 
-    def read_facts(self, facts: frozenset[ProgramFact | EffectFact | RunFact]) -> None:
+    def read_facts(self, facts: frozenset[Fact]) -> None:
         """
         Note that the facts of the program *facts* were read. The facts notes hold are sets shared
         by every note of the same facts.
@@ -390,12 +396,12 @@ class ReadNotes:
             setattr(self, place, noted)
         return noted
 
-    def every_fact(self) -> set[ProgramFact | EffectFact | RunFact]:
+    def every_fact(self) -> set[Fact]:
         """
         Every fact these notes and the notes they took note, read without joining what else they
         note (`flattened`).
         """
-        facts: set[ProgramFact | EffectFact | RunFact] = set()
+        facts: set[Fact] = set()
         seen: set[int] = set()
         pending: list[ReadNotes] = [self]
         while pending:
@@ -413,7 +419,7 @@ class ReadNotes:
         """
         maps: dict[str, dict] = {place: {} for place in _MAPS}
         sets: dict[str, set] = {place: set() for place in _SETS}
-        facts: set[ProgramFact | EffectFact | RunFact] = set()
+        facts: set[Fact] = set()
         whole = False
         seen: set[int] = set()
         pending: list[ReadNotes] = [self]
@@ -650,15 +656,30 @@ the facts it names, whose reports `FACTS_REPORTED` gives. A walk of a body cover
 the functions that may write a binding: a function that calls one of them may stand anywhere.
 """
 
-FACTS_REPORTED: dict[type[ProgramFact | EffectFact | RunFact], Reported] = {
-    ProgramFact : Reported(ModelChange, lambda report: report.facts),
-    EffectFact  : Reported(EffectChange, lambda report: report.facts),
+FACTS_REPORTED: dict[type[Fact], Reported] = {
+    ProgramFact   : Reported(ModelChange, lambda report: report.facts),
+    EffectFact    : Reported(EffectChange, lambda report: report.facts),
+    TamperingFact : Reported(TamperingChange, lambda report: report.facts),
 }
 """
-Which reports name a change of a fact of each kind: those of the semantic model and those of the
-effect model. No report names a fact of the state of the run
-(`refinery.lib.scripts.js.analysis.changes.RunFact`), which the records of a pass read themselves.
+Which reports name a change of a fact of each kind: those of the semantic model, those of the
+effect model and those of the sites of the built-ins check. No report names a fact of the state of
+the run (`refinery.lib.scripts.js.analysis.changes.RunFact`), which the records of a pass read
+themselves.
 """
+
+
+def _reported_alone() -> None:
+    """
+    Refuse a table of reported facts that misses a kind of fact a computation notes (`Fact`) other
+    than the facts of the state of the run, which the records of a pass read themselves: a fact no
+    report names would never reach the results that read it.
+    """
+    if missing := [kind.__name__ for kind in typing.get_args(Fact) if kind is not RunFact and kind not in FACTS_REPORTED]:
+        raise TypeError(F'no report names a change of the facts of kind {", ".join(missing)}')
+
+
+_reported_alone()
 
 
 def _kept_alone() -> dict[str, ReadKind]:
@@ -924,7 +945,7 @@ class ReadPath(NamedTuple):
     function: Callable
     kind: ReadKind | KindOf
     subject: str | None
-    facts: frozenset[ProgramFact | EffectFact | RunFact]
+    facts: frozenset[Fact]
     asked: Callable[[tuple, dict], tuple[Any, ReadKind]]
 
 
@@ -969,7 +990,7 @@ def _kind_asked(function: Callable, kind: ReadKind | KindOf) -> Callable[[tuple,
 def read_path(
     kind: ReadKind | KindOf,
     subject: str | None = None,
-    facts: Iterable[ProgramFact | EffectFact | RunFact] = (),
+    facts: Iterable[Fact] = (),
     yes: Iterable[RunFact] = (),
     no: Iterable[RunFact] = (),
 ) -> Callable[[_Function], _Function]:

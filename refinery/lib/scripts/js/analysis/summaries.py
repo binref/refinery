@@ -30,11 +30,10 @@ from refinery.lib.scripts.js.analysis.changes import (
     Changed,
     EffectChange,
     EffectFact,
+    Fact,
     ModelChange,
-    ProgramFact,
     RecordChange,
     ReportChain,
-    RunFact,
     ScanChange,
     Standing,
 )
@@ -667,7 +666,7 @@ def part_of(judgments: EffectJudgments, piece: Piece, runs: UnitRuns) -> EffectP
     return EffectPart(contributions, _shared(notes), assumed, kind)
 
 
-_FACTS_ONLY: dict[AbstractSet[ProgramFact | EffectFact | RunFact], ReadNotes] = {}
+_FACTS_ONLY: dict[AbstractSet[Fact], ReadNotes] = {}
 """
 One note for each set of facts that is all a part read, which most parts are.
 """

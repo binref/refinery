@@ -44,7 +44,9 @@ of the effect model reads a fact of the effect model under its note
 (`refinery.lib.scripts.js.analysis.changes.EffectFact`), asks the write scan about a global name
 only inside a read path that names the name (`refinery.lib.scripts.js.analysis.reads.ReadKind`
 `WRITTEN`), and never reads whether the scan follows every write: only the questions of a pass ask
-that.
+that. What the built-ins check found of the sites of the program is read only inside a question
+noting the fact of the check it reads (`refinery.lib.scripts.js.analysis.changes.TamperingFact`,
+`_GATHERED`, `_FOUND`).
 
 A read of a control-flow graph or of a node of one reads the graph of its owner, and a question to
 the locator of the graphs where an element stands
@@ -104,14 +106,21 @@ from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.cfg import CfgNode, ControlFlowGraph, ElementLocator
 from refinery.lib.scripts.analysis.units import covering_unit
 from refinery.lib.scripts.js.analysis import reads
-from refinery.lib.scripts.js.analysis.changes import EffectFact, ProgramFact, Published, RecordChange, RunFact
+from refinery.lib.scripts.js.analysis.changes import (
+    EffectFact,
+    Fact,
+    ProgramFact,
+    Published,
+    RecordChange,
+    TamperingFact,
+)
 from refinery.lib.scripts.js.analysis.assignment import DefiniteAssignmentModel
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.cfg import JsControlFlowModel
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.evaluation import enclosing_run
 from refinery.lib.scripts.js.analysis.reaching import ReachingModel
-from refinery.lib.scripts.js.analysis.tampering import TamperingModel
+from refinery.lib.scripts.js.analysis.tampering import TamperingModel, _Gathered
 from refinery.lib.scripts.js.analysis.intrinsics import IntrinsicWrites
 from refinery.lib.scripts.js.analysis.judgments import EffectJudgments, _EffectAnswers
 from refinery.lib.scripts.js.analysis.model import (
@@ -170,6 +179,31 @@ _KEPT_FOR_A_QUESTION: dict[type, tuple[str, dict[str, ReadKind]]] = {
     EffectState     : ('the effect model', {'summaries': ReadKind.SUMMARY, 'writers': ReadKind.WRITERS}),
 }
 
+_SITES = frozenset({TamperingFact.SITES})
+
+_GATHERED: dict[str, frozenset[TamperingFact]] = {
+    'distinct' : frozenset({TamperingFact.MANY_SITES}),
+    'listed'   : _SITES,
+    'count'    : _SITES,
+    'grouped'  : _SITES,
+    'held'     : _SITES,
+    'moved'    : frozenset(),
+}
+"""
+What the built-ins check gathers of the sites (`refinery.lib.scripts.js.analysis.tampering`), each
+with the facts of the check (`refinery.lib.scripts.js.analysis.changes.TamperingFact`) a question
+reading it may note: read while a unit is computed only inside a question noting one of them. What
+was gathered and let go of since the sites were last found is history no question reads.
+"""
+
+_FOUND: dict[str, frozenset[TamperingFact]] = {
+    '_sites_found': frozenset({TamperingFact.UNPLACED}),
+}
+"""
+What a built-ins check found for its version (`refinery.lib.scripts.js.analysis.tampering`): the
+sites, or none where it vouches for no point, read as `_GATHERED` is.
+"""
+
 _FLOW_MODELS: tuple[type, ...] = (
     DominanceModel,
     ReachingModel,
@@ -201,7 +235,7 @@ class _Read:
     nodes: dict[int, Node] = field(default_factory=dict)
     names: dict[int, set[str]] = field(default_factory=dict)
     fields: set[tuple[Binding, str]] = field(default_factory=set)
-    facts: set[ProgramFact | EffectFact | RunFact] = field(default_factory=set)
+    facts: set[Fact] = field(default_factory=set)
     expected: set[tuple[object, ReadKind]] = field(default_factory=set)
     graphs: dict[int, Node] = field(default_factory=dict)
 
@@ -601,6 +635,22 @@ def _read_in_question(question: _Question, binding: Binding, name: str) -> None:
         refuse(F'the {name} of a binding inside a read path of its {question.kind.value}, noted there as {noted}')
 
 
+def noted_reader(read: typing.Callable[..., object], noted: typing.Mapping[str, frozenset[TamperingFact]]):
+    """
+    A read of what the built-ins check found of the sites (`_GATHERED`, `_FOUND`), refused while a
+    unit is computed outside a question noting one of the facts of the check that may cover it.
+    """
+    def get(self, name: str):
+        if (
+            (facts := noted.get(name)) is not None
+            and _checked()
+            and not (_asked and facts & _asked[-1].path.facts)
+        ):
+            refuse(F'the {name} the built-ins check found, outside a question noting what it reads of the sites')
+        return read(self, name)
+    return get
+
+
 def _effect_part() -> _Part | None:
     if not _checked() or (part := _part()).judgments is None:
         return None
@@ -640,8 +690,12 @@ def _enter() -> None:
         EffectState,
         ControlFlowGraph,
         CfgNode,
+        _Gathered,
+        TamperingModel,
     )
     saved = [(kind, kind.__dict__.get('__getattribute__')) for kind in hooked]
+    gathered_read = _Gathered.__getattribute__
+    tampering_read = TamperingModel.__getattribute__
     graph_read = ControlFlowGraph.__getattribute__
     cfg_node_read = CfgNode.__getattribute__
     node_read = Node.__getattribute__
@@ -763,6 +817,8 @@ def _enter() -> None:
     setattr(GlobalInstalls, '__getattribute__', installs_get)
     setattr(IntrinsicWrites, '__getattribute__', scan_get)
     setattr(EffectState, '__getattribute__', kept_reader(EffectState, state_read))
+    setattr(_Gathered, '__getattribute__', noted_reader(gathered_read, _GATHERED))
+    setattr(TamperingModel, '__getattribute__', noted_reader(tampering_read, _FOUND))
     setattr(ControlFlowGraph, '__getattribute__', graph_get)
     setattr(CfgNode, '__getattribute__', cfg_node_get)
 
@@ -931,7 +987,7 @@ def _hidden(fill: _Fill, after: ReadNotes) -> list[str]:
     asked = fill.asked
     if asked is not None and asked.kind is ReadKind.VERSION:
         return []
-    facts: frozenset[ProgramFact | EffectFact | RunFact] = frozenset() if asked is None else asked.path.facts
+    facts: frozenset[Fact] = frozenset() if asked is None else asked.path.facts
     walked: set[Node] = set()
     if asked is not None and asked.subject is not None and NOTED[asked.kind].body:
         walked.add(typing.cast(Node, asked.subject))

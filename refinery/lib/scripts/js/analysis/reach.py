@@ -18,12 +18,10 @@ from typing import AbstractSet, Callable, Generic, Hashable, Iterable, Iterator,
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.changes import (
     Changed,
-    EffectFact,
+    Fact,
     ModelChange,
-    ProgramFact,
     RecordChange,
     ReportChain,
-    RunFact,
     Unknown,
 )
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
@@ -156,7 +154,7 @@ class NoteIndex:
         kind: {} for kind, noted in NOTED.items() if noted.kept is not None
     })
     units: dict[Node, _Held] = field(default_factory=dict)
-    facts: dict[ProgramFact | EffectFact | RunFact, _Held] = field(default_factory=dict)
+    facts: dict[Fact, _Held] = field(default_factory=dict)
     whole: set[_Key] = field(default_factory=set)
 
     def take(self, holder: Owner | int, notes: ReadNotes | None) -> None:

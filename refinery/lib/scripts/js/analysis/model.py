@@ -5974,27 +5974,19 @@ class SemanticModel:
 
     @read_path(
         ReadKind.PROGRAM,
-        facts=(ProgramFact.IMPORT_DECLARATION, ProgramFact.WITH_STATEMENT, ProgramFact.REFLECTION_SURFACES),
+        facts=(ProgramFact.IMPORT_DECLARATION, ProgramFact.WITH_STATEMENT, ProgramFact.UNREAD_SOURCE_SITES),
     )
     def has_unorderable_construct(self) -> bool:
         """
         Whether the program holds, anywhere, a construct that may rebind or run anything at a point
         no ordering places: a static import declaration, a `with` statement, or a span of source
-        this model never read (`is_unread_source`), which is one of the reflective surfaces, each
-        read as code of the unit holding it (`read_around`). The script itself is a surface only
-        where it is such a span (`ProgramFacts`).
+        this model never read (`is_unread_source`), the script itself among them, as the spans are
+        filed under the script (`_unread_source_sites`).
         """
         facts = self._facts()
         if facts.import_declaration or facts.with_statement:
             return True
-        root = self.root
-        for site in facts.reflection_surfaces:
-            if site is root:
-                return True
-            self.read_around(site)
-            if is_unread_source(site):
-                return True
-        return False
+        return bool(self._unread_source_sites(self.root))
 
     def _facts(self) -> ProgramFacts:
         """

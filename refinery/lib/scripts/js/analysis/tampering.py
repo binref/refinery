@@ -36,15 +36,18 @@ keeps the program-wide question; see the consumers of `ModelCache.builtins_intac
 asking the oracle presupposes.
 
 The sites are those of the tree the models were built for. A pass that asks across its own edits
-names this model among the models it holds, and has the sites enumerated when it starts to hold it
+names this model among the models it holds, which finds the sites when the pass starts to hold it
 and whenever it renews it (`refinery.lib.scripts.modelcache.ModelCacheBase.hold`); no edit removes
 one. The sites in the code of each unit, and those the value of each place where code may run
 reaches, are kept across edits with the notes of what finding them read (`TamperingState`), so an
-enumeration after an edit finds again only those the edit reached (`update_tampering`). Code a
-pass inlines from a string runs where the string was executed; the models allow for any code
+enumeration after an edit finds again only those the edit reached (`update_tampering`). A model
+finds the sites when it is made, and the finding after an update links the report of that update,
+which names the facts of the check whose value changed (`TamperingState.report`); an answer notes
+of the sites only the fact it reads (`refinery.lib.scripts.js.analysis.changes.TamperingFact`).
+Code a pass inlines from a string runs where the string was executed; the models allow for any code
 running there, so the site that executed the string stands for the inlined code until the models
-are rebuilt. Where the tree was edited before the sites were enumerated, they are not enumerated
-from the edited tree, and no anchor is vouched for.
+are rebuilt. A model made after the tree was edited past the version its models describe finds no
+sites, and vouches for no anchor.
 """
 from __future__ import annotations
 
@@ -66,6 +69,8 @@ from refinery.lib.scripts.js.analysis.changes import (
     ReportChain,
     ScanChange,
     Standing,
+    TamperingChange,
+    TamperingFact,
 )
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import AnchoredTrust, EffectModel, side_effect_free
@@ -405,8 +410,8 @@ class _Flow(NamedTuple):
 
 class SitesFoundLate(RuntimeError):
     """
-    Raised under `TamperingModel.check_sites_found_in_time` where the sites of a tampering model are
-    first asked for after the tree moved past the version its models describe.
+    Raised under `TamperingModel.check_sites_found_in_time` where a tampering model is made after
+    the tree moved past the version its models describe.
     """
 
 
@@ -438,16 +443,24 @@ class _Site(NamedTuple):
 class _Gathered:
     """
     Sites gathered from the parts and places that give them: how often each is listed, by its
-    identity (*listed*), how many there are (*count*), the sites grouped by the activation
-    evaluating each, each once, in the order they were first gathered (*grouped*), as
+    identity (*listed*), how many there are (*count*) and how many distinct ones (*distinct*), the
+    sites grouped by the activation evaluating each, each once, in the order they were first
+    gathered (*grouped*), as
     `refinery.lib.scripts.js.analysis.dominance.DominanceModel.none_can_precede` reads them, and
     how often each is gathered in its group, by the identities of the activation and the site
-    (*held*), so that letting go of a site costs the same wherever it stands in its group.
+    (*held*), so that letting go of a site costs the same wherever it stands in its group; and how
+    often each site with its activation was gathered or let go of since the facts of the check were
+    last named (*moved*), each held as it is, so that no other node takes its identity meanwhile,
+    which no answer reads. An answer reads the sites through the questions of this class alone, each
+    of which notes the fact of the check it reads
+    (`refinery.lib.scripts.js.analysis.changes.TamperingFact`).
     """
     listed: Counter[int] = field(default_factory=Counter)
     count: int = 0
+    distinct: int = 0
     grouped: dict[Node, dict[int, Node]] = field(default_factory=dict)
     held: Counter[tuple[int, int]] = field(default_factory=Counter)
+    moved: dict[_Site, int] = field(default_factory=dict)
 
     def add(self, sites: Iterable[_Site], times: int = 1) -> None:
         """
@@ -455,11 +468,15 @@ class _Gathered:
         """
         if not times:
             return
-        for node, activation in sites:
+        for site in sites:
+            node, activation = site
+            if not self.listed[id(node)]:
+                self.distinct += 1
             self.listed[id(node)] += times
             self.count += times
             self.held[id(activation), id(node)] += times
             self.grouped.setdefault(activation, {}).setdefault(id(node), node)
+            self._move(site, times)
 
     def remove(self, sites: Iterable[_Site], times: int = 1) -> None:
         """
@@ -467,12 +484,15 @@ class _Gathered:
         """
         if not times:
             return
-        for node, activation in sites:
+        for site in sites:
+            node, activation = site
+            self._move(site, -times)
             key = id(node)
             if (left := self.listed[key] - times) > 0:
                 self.listed[key] = left
             else:
                 del self.listed[key]
+                self.distinct -= 1
             self.count -= times
             pair = id(activation), key
             if (left := self.held[pair] - times) > 0:
@@ -483,6 +503,55 @@ class _Gathered:
             del group[key]
             if not group:
                 del self.grouped[activation]
+
+    def _move(self, site: _Site, times: int) -> None:
+        if left := self.moved.get(site, 0) + times:
+            self.moved[site] = left
+        else:
+            del self.moved[site]
+
+    def came_or_went(self, moved: dict[_Site, int]) -> bool:
+        """
+        Whether a site, with the activation evaluating it, is gathered now that was not before the
+        moves *moved*, or was and is not: the value of the fact
+        `refinery.lib.scripts.js.analysis.changes.TamperingFact.SITES` changed. A site gathered more
+        or less often is the same site to every answer.
+        """
+        for (node, activation), times in moved.items():
+            now = self.held[id(activation), id(node)]
+            if (now > 0) != (now - times > 0):
+                return True
+        return False
+
+    def many(self) -> bool:
+        """
+        Whether two distinct sites or more are gathered: the value of the fact
+        `refinery.lib.scripts.js.analysis.changes.TamperingFact.MANY_SITES`, which `two_or_more`
+        asks and the report of an update compares (`TamperingState.report`).
+        """
+        return self.distinct >= 2
+
+    @read_path(ReadKind.PROGRAM, facts=(TamperingFact.MANY_SITES,))
+    def two_or_more(self) -> bool:
+        """
+        Whether two sites or more are gathered (`many`).
+        """
+        return self.many()
+
+    @read_path(ReadKind.PROGRAM, facts=(TamperingFact.SITES,))
+    def all_at(self, anchor: Node) -> bool:
+        """
+        Whether every site gathered is *anchor* itself, none gathered included.
+        """
+        return self.listed[id(anchor)] == self.count
+
+    @read_path(ReadKind.PROGRAM, facts=(TamperingFact.SITES,))
+    def none_can_precede(self, anchor: Node, dominance: DominanceModel) -> bool:
+        """
+        Whether no site but *anchor* itself can run before *anchor*
+        (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.none_can_precede`).
+        """
+        return dominance.none_can_precede(self.grouped, anchor)
 
 
 class _Places(NamedTuple):
@@ -511,13 +580,20 @@ class TamperingState:
     are not found yet (*due*); how often each place is listed as last listed (*listed*), with where
     it is first listed (*position*), and the places listed whose sites are not found yet
     (*waiting*); the sites of the parts and places held, each as often as listed, gathered
-    (*gathered*); where the state stands in the reports of the states it reads (*standing*); and the
+    (*gathered*); where the state stands in the reports of the states it reads (*standing*); the
     cache that built the state or last brought it up to date, held weakly (*cache*), over whose
-    models the reuse check finds the sites of a state built from scratch (`tampering_states_agree`).
+    models the reuse check finds the sites of a state built from scratch (`tampering_states_agree`);
+    the last report of the facts of the check (*change*), whether the state was updated since the
+    sites were last found (*unreported*), and whether no anchor was vouched for and whether two
+    sites or more were gathered when the sites were last found (*reported*), or `None` where they
+    were never found.
     """
     due: set[Node]
     standing: Standing | None = None
     cache: Callable[[], ModelCache | None] = _no_cache
+    change: TamperingChange = field(default_factory=TamperingChange)
+    unreported: bool = False
+    reported: tuple[bool, bool] | None = None
     index: NoteIndex = field(default_factory=NoteIndex)
     listed: Counter[Owner] = field(default_factory=Counter)
     position: dict[Owner, int] = field(default_factory=dict)
@@ -591,20 +667,53 @@ class TamperingState:
         for at, place in enumerate(() if places is None else places.listed):
             self.position.setdefault(place, at)
 
+    def updated(self) -> None:
+        """
+        Note that the state was brought up to date with edits, whose report the next finding of the
+        sites makes (`report`).
+        """
+        self.unreported = True
+
+    def report(self, unplaced: bool) -> None:
+        """
+        The sites are found, and no anchor is vouched for where *unplaced* holds. Where the state
+        was updated since the sites were found before, link the report of that update into the
+        chain (`TamperingChange`), complete: it names the facts of the check whose value differs
+        from what it was then. Where no anchor was vouched for then or now, only whether one is
+        vouched for can differ for an answer: every answer reads it before anything else. Where the
+        sites were never found before, every fact may differ.
+        """
+        gathered = self.gathered
+        many = gathered.many()
+        moved, gathered.moved = gathered.moved, {}
+        before, self.reported = self.reported, (unplaced, many)
+        if not self.unreported:
+            return
+        self.unreported = False
+        facts: set[TamperingFact] = set()
+        if before is None:
+            facts.update(TamperingFact)
+        elif before[0] != unplaced:
+            facts.add(TamperingFact.UNPLACED)
+        elif not unplaced:
+            if gathered.came_or_went(moved):
+                facts.add(TamperingFact.SITES)
+            if before[1] != many:
+                facts.add(TamperingFact.MANY_SITES)
+        report = TamperingChange(frozenset(facts))
+        self.change.later = report
+        self.change = report
+
 
 @dataclass(eq=False)
 class _TamperingAnswers:
     """
-    The answers a tampering model gave to the questions asked of it: whether its sites were *found*,
-    and the *sites*, or `None` where it vouches for no anchor (`TamperingModel.find_sites`); whether
-    the built-ins are intact at each anchor; whether each activation, and every one up to the script
-    root, is invoked at most once (*once*); where the value of each function flows (*flows*) and
-    whether nothing can run it but what its flow lists (*complete*); and the single value a binding
-    holds at a point (*positioned*), each with the notes of what finding it read.
+    The answers a tampering model gave to the questions asked of it that many questions share:
+    whether each activation, and every one up to the script root, is invoked at most once (*once*);
+    where the value of each function flows (*flows*) and whether nothing can run it but what its
+    flow lists (*complete*); and the single value a binding holds at a point (*positioned*), each
+    with the notes of what finding it read.
     """
-    found: bool = False
-    sites: _Gathered | None = None
-    intact_at: dict[int, bool] = field(default_factory=dict)
     once: NotedAnswers[Node | None, bool] = field(default_factory=NotedAnswers)
     flows: NotedAnswers[Node, _Flow] = field(default_factory=NotedAnswers)
     complete: NotedAnswers[Node, bool] = field(default_factory=NotedAnswers)
@@ -629,15 +738,16 @@ class TamperingModel:
     A model is made of the models it reads, as the cache serving it serves them, the version of the
     tree they describe, the sites it keeps across edits (*state*, `TamperingState`), and the answers
     to the questions asked of it; it works out nothing beyond them, and a cache builds one for every
-    version of its tree. The sites found in the code of each unit are kept with the notes of what
-    finding them read until an edit reaches what they read (`update_tampering`), and so are the
-    sites the value of each place where code may run reaches; a model built without a state starts
-    from none.
+    version of its tree. It finds the sites when it is made, which the cache does apart from
+    whoever asked for it, so that the state it keeps names in its report what the edits since the
+    sites were last found changed. The sites found in the code of each unit are kept with the notes
+    of what finding them read until an edit reaches what they read (`update_tampering`), and so are
+    the sites the value of each place where code may run reaches; a model built without a state
+    starts from none.
     """
 
-    #: When set, a model asked for its sites for the first time after the tree moved past the
-    #: version its models describe raises `SitesFoundLate` instead of vouching for no anchor. The
-    #: test suite sets it.
+    #: When set, a model made after the tree moved past the version its models describe raises
+    #: `SitesFoundLate` instead of vouching for no anchor. The test suite sets it.
     check_sites_found_in_time: ClassVar[bool] = False
 
     def __init__(
@@ -656,6 +766,18 @@ class TamperingModel:
         self._version = version
         self._state = TamperingState(set(model.pieces)) if state is None else state
         self._answers = _TamperingAnswers()
+        self._late = tree_version(model.root) != version
+        self._sites_found = self._found_sites()
+
+    @property
+    def change(self) -> TamperingChange | None:
+        """
+        The report of the last update of the sites this model is made of, which names the facts of
+        the check that changed (`refinery.lib.scripts.js.analysis.changes.TamperingChange`), or
+        `None` where the model was made after the tree moved past the version its models describe:
+        it found no sites, and the state reports nothing of that version.
+        """
+        return None if self._late else self._state.change
 
     def builtins_intact_at(self, anchor: Node) -> bool:
         """
@@ -666,13 +788,21 @@ class TamperingModel:
         executing at most once — the conjunct the name does not suggest: a site the anchor's
         re-execution could cross on a second run is a site before it, so a call inside a loop or a
         twice-called function is refused wherever a site exists at all. With no sites there is
-        nothing to cross and the answer is `True` without the multiplicity walk.
+        nothing to cross and the answer is `True` without the multiplicity walk. Worked out at every
+        question, in the computation asking, which notes of the sites only the fact of the check the
+        answer reads (`refinery.lib.scripts.js.analysis.changes.TamperingFact`): whether an anchor
+        is vouched for at all, whether two sites or more stand where the anchor may run twice, and
+        the sites themselves where they are ordered against the anchor or fewer than two stand; what
+        it reads besides, the answers it shares with other anchors hand on.
         """
-        cached = self._answers.intact_at.get(id(anchor))
-        if cached is None:
-            cached = self._compute_intact(anchor)
-            self._answers.intact_at[id(anchor)] = cached
-        return cached
+        sites = self._placed_sites()
+        if sites is None:
+            return False
+        if not sites.two_or_more() and sites.all_at(anchor):
+            return True
+        if not self.at_most_once(anchor):
+            return False
+        return sites.none_can_precede(anchor, self.dominance)
 
     def trust_at(self, anchor: Node) -> AnchoredTrust:
         """
@@ -704,46 +834,41 @@ class TamperingModel:
             return True
         return not all(self.dominance.cannot_precede(site, anchor) for site in sites)
 
-    def find_sites(self) -> None:
-        """
-        Find the sites now, and the facts of the whole program the answer of `builtins_intact_at`
-        reads with them, as its first question would. A block that holds this model across its edits
-        has them found before its first edit
-        (`refinery.lib.scripts.modelcache.ModelCacheBase.hold`); found after the tree moved past the
-        version its models describe, there are none, and no anchor is vouched for.
-        """
-        self._found_sites()
-
     def _found_sites(self) -> _Gathered | None:
         """
-        The sites, found at the first call: `None` where no anchor is vouched for, because the tree
-        moved past the version the models describe before the sites were found, or the program
-        holds what no ordering places or the sites cannot be enumerated (`_sites`).
+        The sites, found as the model is made, which a cache does apart from any computation in
+        progress (`refinery.lib.scripts.modelcache.ModelCacheBase._building`): an answer reads of
+        them only what it asks of them. `None` where no anchor is vouched for, because the tree
+        moved past the version the models describe before the model was made, or the program holds
+        what no ordering places or the sites cannot be enumerated (`_sites`).
         """
-        answers = self._answers
-        if not answers.found:
-            if tree_version(self.model.root) != self._version:
-                if self.check_sites_found_in_time:
-                    raise SitesFoundLate(
-                        'the sites of the built-ins check were first asked for after the tree moved'
-                        ' past the version its models describe'
-                    )
-                sites = None
-            else:
-                sites = self._sites()
-            answers.sites = sites
-            answers.found = True
-        return answers.sites
+        if self._late:
+            if self.check_sites_found_in_time:
+                raise SitesFoundLate(
+                    'a model of the built-ins check was made after the tree moved past the version its'
+                    ' models describe'
+                )
+            return None
+        return self._sites()
 
-    def _compute_intact(self, anchor: Node) -> bool:
-        sites = self._found_sites()
-        if sites is None:
-            return False
-        if sites.listed[id(anchor)] == sites.count:
-            return True
-        if not self.at_most_once(anchor):
-            return False
-        return self.dominance.none_can_precede(sites.grouped, anchor)
+    @read_path(ReadKind.PROGRAM, facts=(TamperingFact.UNPLACED,))
+    def _placed_sites(self) -> _Gathered | None:
+        """
+        The sites, or `None` where no anchor is vouched for (`_found_sites`): what an answer reads
+        first, which notes whether an anchor is vouched for, and, of a model made after the tree
+        moved past the version its models describe, that the answer read the whole program, which no
+        report of the sites names: it is worked out again at every later version.
+        """
+        if self._late:
+            self._made_late()
+        return self._sites_found
+
+    @read_path(ReadKind.WHOLE)
+    def _made_late(self) -> None:
+        """
+        Note that what is asked of a model made after the tree moved past the version its models
+        describe reads the whole program.
+        """
 
     def singular_value_at(self, binding: Binding | None, at: Node) -> Node | None:
         """
@@ -865,6 +990,7 @@ class TamperingModel:
         located = self.dominance.locate(point)
         return located is not None and not self._cycles.on_a_cycle(located[0], located[1])
 
+    @read_path(ReadKind.CALLS)
     def _invocation_enumeration_is_complete(self, function: Node) -> bool:
         """
         Whether nothing can run *function* through a channel the invocation enumeration never saw:
@@ -917,6 +1043,7 @@ class TamperingModel:
             return False
         return all(value_discarded(point) for point in flow.invocations)
 
+    @read_path(ReadKind.CALLS)
     def _invocations_of(self, function: Node) -> _Flow:
         """
         The positions *function*'s value reaches: the reads of the name it is invoked through, or
@@ -1048,11 +1175,13 @@ class TamperingModel:
         """
         state = self._state
         if self._places() is None:
+            state.report(True)
             return None
         for unit in self.model.units.in_look_order(state.due):
             self._part(unit)
         for place in sorted(state.waiting, key=state.position.__getitem__):
             self._place(place)
+        state.report(False)
         return state.gathered
 
     def _places(self) -> _Places | None:
@@ -1333,6 +1462,7 @@ def update_tampering(state: TamperingState, changes: ChangeSet) -> TamperingStat
     state.due.update(unit for unit in report.new_units if unit in model.pieces)
     state.standing = now
     state.cache = weakref.ref(models)
+    state.updated()
     return state
 
 
@@ -1347,6 +1477,7 @@ def tampering_states_agree(kept: TamperingState, fresh: TamperingState) -> bool:
     """
     if (models := fresh.cache()) is None:
         return False
+    units = set(fresh.due)
     checking = TamperingModel(
         models.model_without_the_scan,
         models.effects,
@@ -1355,7 +1486,6 @@ def tampering_states_agree(kept: TamperingState, fresh: TamperingState) -> bool:
         models.described,
         fresh,
     )
-    units = set(fresh.due)
     held = set(kept.parts)
     if kept.due != units - held or not held <= units:
         return False

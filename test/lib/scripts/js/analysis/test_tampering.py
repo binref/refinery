@@ -17,6 +17,7 @@ from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.effects import AnchoredTrust
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.analysis.model import Role, enclosing_function, reference_role
+from refinery.lib.scripts.js.analysis.reads import ReadNotes, noting
 from refinery.lib.scripts.js.analysis.tampering import SitesFoundLate, denotes_function_intrinsic
 from refinery.lib.scripts.js.deobfuscation.interpreter import InterpreterError, JsInterpreter
 from refinery.lib.scripts.js.model import (
@@ -1094,14 +1095,14 @@ def _warm_and_build_the_check(cache: ModelCache) -> None:
     cache.tampering
 
 
-_NAMING_THE_CHECK: dict[str, Callable[[ModelCache], None]] = {
+_MAKING_THE_CHECK: dict[str, Callable[[ModelCache], None]] = {
     'warmed with the check named': lambda cache: cache.warm('_tampering'),
     'holding the check': lambda cache: cache.hold('_tampering'),
+    'the check built and not asked': _warm_and_build_the_check,
 }
 
-_NOT_NAMING_THE_CHECK: dict[str, Callable[[ModelCache], None]] = {
+_NOT_MAKING_THE_CHECK: dict[str, Callable[[ModelCache], None]] = {
     'warmed without the check': lambda cache: cache.warm(),
-    'the check built and not asked': _warm_and_build_the_check,
 }
 
 _EDITS = {
@@ -1153,9 +1154,9 @@ class TestTheBuiltinsCheckAnswersForTheTreeTheHeldModelsWereBuiltFor(TestBase):
                 self.assertEqual(self._answers_before_any_edit(source), [True, False])
 
     @a_property_of_the_pin_itself
-    def test_an_edit_of_a_block_that_holds_the_check_leaves_every_answer_as_before_the_edit(self):
+    def test_an_edit_of_a_block_that_made_the_check_before_it_leaves_every_answer_as_before_the_edit(self):
         for label, (source, edit) in _EDITS.items():
-            for naming, hold in _NAMING_THE_CHECK.items():
+            for naming, hold in _MAKING_THE_CHECK.items():
                 with self.subTest(label, naming=naming):
                     self.assertEqual(
                         self._answers_across_the_edit(source, edit, hold),
@@ -1163,16 +1164,31 @@ class TestTheBuiltinsCheckAnswersForTheTreeTheHeldModelsWereBuiltFor(TestBase):
                     )
 
     @a_property_of_the_pin_itself
-    def test_an_edit_before_the_sites_were_found_trusts_no_point(self):
+    def test_an_edit_before_the_check_was_made_trusts_no_point(self):
         for label, (source, edit) in _EDITS.items():
-            for naming, hold in _NOT_NAMING_THE_CHECK.items():
+            for naming, hold in _NOT_MAKING_THE_CHECK.items():
                 with self.subTest(label, naming=naming), as_shipped():
                     self.assertEqual(self._answers_across_the_edit(source, edit, hold), [False, False])
 
     @a_property_of_the_pin_itself
-    def test_in_the_suite_an_edit_before_the_sites_were_found_fails(self):
+    def test_an_answer_of_a_check_made_after_an_edit_in_a_held_block_is_asked_again_at_every_later_version(self):
         for label, (source, edit) in _EDITS.items():
-            for naming, hold in _NOT_NAMING_THE_CHECK.items():
+            with self.subTest(label):
+                ast = JsParser(source).parse()
+                calls = self._splits(ast)
+                cache = ModelCache(ast)
+                notes = ReadNotes()
+                with cache.pinned():
+                    cache.warm()
+                    edit(ast)
+                    with as_shipped(), noting(notes):
+                        cache.builtins_intact_at(calls[0])
+                self.assertTrue(notes.flattened().whole)
+
+    @a_property_of_the_pin_itself
+    def test_in_the_suite_an_edit_before_the_check_was_made_fails(self):
+        for label, (source, edit) in _EDITS.items():
+            for naming, hold in _NOT_MAKING_THE_CHECK.items():
                 with self.subTest(label, naming=naming), guarding(), self.assertRaises(SitesFoundLate):
                     self._answers_across_the_edit(source, edit, hold)
 

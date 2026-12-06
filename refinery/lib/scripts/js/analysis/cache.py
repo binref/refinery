@@ -42,6 +42,7 @@ from refinery.lib.scripts.js.analysis.changes import (
     ReportChain,
     ScanChange,
     Standing,
+    TamperingChange,
 )
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel, build_dominance
@@ -174,7 +175,7 @@ def _served_tampering(state: TamperingState, cache: ModelCache) -> TamperingMode
     )
 
 
-_BESIDE_THE_MODEL: frozenset[type[ReportChain]] = frozenset({RecordChange, ScanChange, EffectChange})
+_BESIDE_THE_MODEL: frozenset[type[ReportChain]] = frozenset({RecordChange, ScanChange, EffectChange, TamperingChange})
 """
 The records of the bindings of the semantic model, and the states kept across edits that read
 them.
@@ -317,9 +318,9 @@ class ModelCache(ModelCacheBase):
     # pin holds it (`_read_whole`).
     # `dominance` and `reaching` build purely from held base models — the former is built by
     # warming `effects` all the same, as the ordering base its summary computation reads.
-    # `tampering` reads the tree for its sites when first asked, and when its slot is held
-    # (`_read_whole`); `reaching`'s call walk no warming can force, and a pass reading it across its
-    # edits owns that.
+    # `tampering` reads the tree for its sites when a model of it is made, which a model made after
+    # the tree moved refuses; `reaching`'s call walk no warming can force, and a pass reading it
+    # across its edits owns that.
     _ROOT_SLOTS = (
         '_model',
         '_binding_records',
@@ -542,12 +543,16 @@ class ModelCache(ModelCacheBase):
         (`refinery.lib.scripts.js.analysis.changes.Standing`), each named by the type of its
         reports, for a reader whose notes name something of the states *asked*. The semantic model
         and the records of its bindings are brought up to date, and the control-flow model where
-        the reader asks it. The write scan is brought up to date where the reader asks it or the
-        effect model, and the effect model where the reader asks it, but never while the run
-        assumes (`assuming`): a build of the scan may end the assumption. The reader stands at the
-        report of the state the tree keeps, which is the report of an earlier version where nothing
-        brought the state up to date, and has nothing to stand at where the tree keeps no state,
-        keeps one bound to another base, or keeps one the pin of another cache took.
+        the reader asks it. The write scan is brought up to date where the reader asks it, the
+        effect model or the sites of the built-ins check, and the effect model where the reader asks
+        it or the sites, but none of these while the run assumes (`assuming`): a build of the scan
+        may end the assumption. The reader stands at the report of the state the tree keeps, which
+        is the report of an earlier version where nothing brought the state up to date, and has
+        nothing to stand at where the tree keeps no state, keeps one bound to another base, or keeps
+        one the pin of another cache took. In the sites of the built-ins check, a reader that asks
+        them stands at the report of the model this cache serves, which found the sites when it was
+        made (`refinery.lib.scripts.js.analysis.tampering.TamperingModel.change`); a reader that
+        does not ask them, or asks while the run assumes, has nothing to stand at in them.
         """
         positions: dict[type[ReportChain], Position] = {}
         if ModelChange in reads:
@@ -573,6 +578,9 @@ class ModelCache(ModelCacheBase):
         if EffectChange in reads:
             effects = None if scan is None else self._kept_as_it_stands('_effects', (scan[0],))
             positions[EffectChange] = _position(effects, lambda kept: kept.state.change)
+        if TamperingChange in reads:
+            sites = self.tampering.change if TamperingChange in asking else None
+            positions[TamperingChange] = Nowhere.NOTHING_TO_STAND_AT if sites is None else At(sites)
         return Standing(reads, positions)
 
     def _kept_as_it_stands(self, slot: str, bases: tuple[object, ...]) -> tuple[Any, bool] | None:
@@ -656,18 +664,13 @@ class ModelCache(ModelCacheBase):
 
     def _read_whole(self, slot: str) -> None:
         """
-        The tampering model finds its sites
-        (`refinery.lib.scripts.js.analysis.tampering.TamperingModel.find_sites`), which it otherwise
-        finds at its first question, and liveness solves the graph of every function it holds no
-        solve of (`refinery.lib.scripts.js.analysis.liveness.LivenessModel.solve_every_graph`),
-        which it otherwise solves at the first question about it. Either reads the tree apart from
-        the computation that holds it, as a model is built: what a block holding them reads is what
-        it asks.
+        Liveness solves the graph of every function it holds no solve of
+        (`refinery.lib.scripts.js.analysis.liveness.LivenessModel.solve_every_graph`), which it
+        otherwise solves at the first question about it, apart from the computation that holds it,
+        as a model is built: what a block holding it reads is what it asks. The built-ins check
+        finds its sites when it is made.
         """
-        if slot == '_tampering' and (tampering := self._tampering) is not None:
-            with self._building():
-                tampering.find_sites()
-        elif slot == '_liveness' and (liveness := self._liveness) is not None:
+        if slot == '_liveness' and (liveness := self._liveness) is not None:
             with self._building():
                 liveness.solve_every_graph()
 

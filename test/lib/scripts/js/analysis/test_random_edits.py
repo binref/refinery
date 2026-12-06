@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import random
+
 from typing import Callable
 from unittest import mock
 
@@ -12,14 +14,27 @@ from test.lib.scripts.js.analysis.editgen import (
     CLASSES_TABLES_AND_THE_HOST,
     EditRun,
     Vocabulary,
+    edit,
+    program,
     summaries_settle_by_round_robin,
 )
+from test.lib.scripts.js.run import deobfuscate_with_only
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
-from refinery.lib.scripts import Node
-from refinery.lib.scripts.js.analysis.cache import ModelCache
+from refinery.lib.scripts import Node, tree_root
+from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.model import is_unread_source, opaque_global_write
-from refinery.lib.scripts.js.model import JsImportDeclaration, JsMemberExpression, JsWithStatement
+from refinery.lib.scripts.js.analysis.tampering import TamperingModel
+from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
+from refinery.lib.scripts.js.model import (
+    JsCallExpression,
+    JsImportDeclaration,
+    JsMemberExpression,
+    JsScript,
+    JsWithStatement,
+)
+from refinery.lib.scripts.js.options import DeobfuscationOptions
+from refinery.lib.scripts.js.parser import JsParser
 
 _STEPS = 8
 
@@ -176,6 +191,67 @@ class TestTheFactsTheBuiltInsCheckReadsAreWhatAWalkOfTheTreeFindsAcrossRandomEdi
 
     def test_seeds_0_to_99_of_block_functions_in_with_and_eval(self):
         _agree(BLOCK_FUNCTIONS_IN_WITH_AND_EVAL, 0, _the_facts_the_built_ins_check_reads_are_what_a_walk_of_the_tree_finds)
+
+
+_SUSPECTING = DeobfuscationOptions()
+
+_ANSWERED: dict[Node, list[tuple[Node, bool]]] = {}
+_LOOKED: list[Node] = []
+
+
+class _AskingTheBuiltInsCheckAtEveryCall(UnitTransformer):
+    asks = True
+
+    def look(self, program: Node, unit: Node) -> None:
+        _LOOKED.append(unit)
+        _ANSWERED[unit] = []
+        self._looked_at = unit
+        super().look(program, unit)
+
+    def visit_JsCallExpression(self, node: JsCallExpression):
+        root = tree_root(node)
+        assert isinstance(root, JsScript)
+        _ANSWERED[self._looked_at].append((node, model_cache(self, root).builtins_intact_at(node)))
+        return self.generic_visit(node)
+
+
+def _no_look_is_spared_whose_answers_changed(ast: JsScript) -> None:
+    cache = ModelCache(ast, _SUSPECTING)
+    scratch = TamperingModel(cache.model, cache.effects, cache.dominance, cache.cycles, cache.described)
+    looked = set(_LOOKED)
+    units = cache.model.pieces
+    for unit, answers in _ANSWERED.items():
+        if unit in looked or unit not in units:
+            continue
+        for anchor, answer in answers:
+            if tree_root(anchor) is ast and scratch.builtins_intact_at(anchor) != answer:
+                raise AssertionError(F'a look at a {type(unit).__name__} was spared whose answer at a call changed')
+
+
+def _looks_asking_the_check_agree(vocabulary: Vocabulary, first: int, count: int) -> None:
+    for seed in range(first, first + count):
+        rng = random.Random(seed)
+        source = program(vocabulary, rng)
+        ast = JsParser(source).parse()
+        steps: list[str] = []
+        _ANSWERED.clear()
+        try:
+            for _ in range(_STEPS):
+                _LOOKED.clear()
+                deobfuscate_with_only(ast, _AskingTheBuiltInsCheckAtEveryCall, options=_SUSPECTING)
+                _no_look_is_spared_whose_answers_changed(ast)
+                steps.append(edit(ast, vocabulary, rng))
+        except Exception as error:
+            raise AssertionError(F'seed {seed}: {source!r}, edits {steps}') from error
+
+
+class TestLooksAskingTheBuiltInsCheckAcrossRandomEdits(KeptAnalysisTest):
+
+    def test_seeds_0_to_99_of_bindings_and_the_global_object_spare_no_look_whose_answers_changed(self):
+        _looks_asking_the_check_agree(BINDINGS_AND_THE_GLOBAL_OBJECT, 0, 100)
+
+    def test_seeds_0_to_99_of_block_functions_in_with_and_eval_spare_no_look_whose_answers_changed(self):
+        _looks_asking_the_check_agree(BLOCK_FUNCTIONS_IN_WITH_AND_EVAL, 0, 100)
 
 
 class TestAnalysesKeptAcrossTheRandomEditsThatFoundADefect(KeptAnalysisTest):

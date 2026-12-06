@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import contextlib
 import gc
 import inspect
 import weakref
 
+from typing import Callable
 from unittest import mock
 
 from test import TestBase, a_property_of_the_kept_looks_themselves, lines_executed, opportunity
@@ -842,6 +844,62 @@ class _FoldingInFWhereItsCodeIsStrict(_Recording):
         return _now()
 
 
+class _FoldingWhereTheBuiltInsAreIntactAtItsReturn(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if not _string_returned(node, 'later') or not _models(self, node).builtins_intact_at(node):
+            return None
+        return _now()
+
+
+class _MarkingWhereTheBuiltInsMayBeReplacedBeforeItsReturn(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if not _string_returned(node, 'later') or _models(self, node).builtins_intact_at(node):
+            return None
+        return _now()
+
+
+class _AskingWhetherEachReturnRunsAtMostOnce(Transformer):
+
+    def visit_JsScript(self, node: JsScript):
+        cache = _models(self, node)
+        for item in node.walk():
+            if isinstance(item, JsReturnStatement):
+                cache.tampering.at_most_once(item)
+        return None
+
+
+def _assuming():
+    return mock.patch.object(ModelCache, 'assuming', new=property(lambda self: True))
+
+
+_A_HAND_OVER_IN_E_BEFORE_F = (
+    "function e() { k(globalThis); } function k(x) { return 0; } function f() { return 'later'; }"
+    ' function u() { return 5; } e(); console.log(f(), u());'
+)
+
+_TWO_HAND_OVERS_IN_E_AND_F_CALLED_TWICE = (
+    "function e() { k(globalThis); k(globalThis); return 1; } function k(x) { return 0; } function f() { return 'later'; }"
+    ' function u() { return 5; } e(); console.log(f(), f(), u());'
+)
+
+_A_WITH_STATEMENT_IN_E = (
+    "function e() { with (o) { k(); } } function f() { return 'later'; } function u() { return 5; }"
+    ' e(); console.log(f(), u());'
+)
+
+_NO_SITE_AND_U_CALLED_BEFORE_F = (
+    "function k(x) { return 0; } function u() { return 5; } function f() { return 'later'; } u(); console.log(f());"
+)
+
+_A_HAND_OVER_AFTER_A_FUNCTION_RUN_WHERE_IT_IS_WRITTEN = (
+    "var a = 1; function k(x) { return 0; } function u() { return 5; }"
+    " console.log((function () { return 'later'; })(), u()); k(globalThis);"
+)
+
 _A_FUNCTION_INSIDE_O = (
     "function o() { function f() { return 'later'; } return f(); } function u() { return 5; }"
     ' console.log(o(), u());'
@@ -1536,6 +1594,128 @@ class TestTheLooksOfAUnitPass(TestBase):
         set_child_list(ast, 'body', [statement for statement in ast.body if not _calls_mystery(statement)])
         _looks_of(ast, _FoldingInFWhereTheProgramRunsNoCodeItDoesNotHold)
         self.assertIn("return 'now'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_the_built_ins_are_intact_at_its_point_is_taken_again_when_the_one_site_before_it_goes(self):
+        ast = _after_an_edit_in_u(_A_HAND_OVER_IN_E_BEFORE_F, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
+        self.assertNotIn("return 'now'", _printed(ast))
+        _emptied(ast, 'e')
+        _looks_of(ast, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
+        self.assertIn("return 'now'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_the_built_ins_are_intact_at_its_point_is_not_taken_again_after_an_edit_in_a_third_function(self):
+        ast = _after_an_edit_in_u(_A_HAND_OVER_IN_E_BEFORE_F, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
+        set_value(_literal_in(ast, 'u'), 'value', 7.0)
+        self.assertEqual(_looks_of(ast, _FoldingWhereTheBuiltInsAreIntactAtItsReturn), ['u'])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_found_its_point_may_run_twice_beside_two_sites_is_not_taken_again_when_a_third_site_comes(self):
+        ast = _after_an_edit_in_u(_TWO_HAND_OVERS_IN_E_AND_F_CALLED_TWICE, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
+        _body_replaced_by(ast, 'u', 'k(globalThis); return 5;')
+        self.assertEqual(_looks_of(ast, _FoldingWhereTheBuiltInsAreIntactAtItsReturn), ['u'])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_found_its_point_may_run_twice_beside_two_sites_is_not_taken_again_after_an_edit_beside_them(self):
+        ast = _after_an_edit_in_u(_TWO_HAND_OVERS_IN_E_AND_F_CALLED_TWICE, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
+        set_value(_literal_in(ast, 'e'), 'value', 2.0)
+        self.assertEqual(_looks_of(ast, _FoldingWhereTheBuiltInsAreIntactAtItsReturn), ['e'])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_found_its_point_may_run_twice_beside_two_sites_is_taken_again_when_every_site_goes(self):
+        ast = _after_an_edit_in_u(_TWO_HAND_OVERS_IN_E_AND_F_CALLED_TWICE, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
+        self.assertNotIn("return 'now'", _printed(ast))
+        _emptied(ast, 'e')
+        _looks_of(ast, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
+        self.assertIn("return 'now'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_asked_whether_the_built_ins_are_intact_at_its_point_is_taken_again_when_a_with_statement_goes(self):
+        ast = _after_an_edit_in_u(_A_WITH_STATEMENT_IN_E, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
+        self.assertNotIn("return 'now'", _printed(ast))
+        _emptied(ast, 'e')
+        _looks_of(ast, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
+        self.assertIn("return 'now'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_at_a_program_holding_a_with_statement_is_not_taken_again_after_an_edit_in_a_third_function(self):
+        ast = _after_an_edit_in_u(_A_WITH_STATEMENT_IN_E, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
+        set_value(_literal_in(ast, 'u'), 'value', 7.0)
+        self.assertEqual(_looks_of(ast, _FoldingWhereTheBuiltInsAreIntactAtItsReturn), ['u'])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_found_the_built_ins_intact_at_its_point_is_taken_again_when_a_site_comes_to_run_before_it(self):
+        ast = _after_an_edit_in_u(
+            _A_HAND_OVER_AFTER_A_FUNCTION_RUN_WHERE_IT_IS_WRITTEN,
+            _MarkingWhereTheBuiltInsMayBeReplacedBeforeItsReturn,
+        )
+        self.assertNotIn("return 'now'", _printed(ast))
+        _swapped_at_the_top(ast, 0, 4)
+        _looks_of(ast, _MarkingWhereTheBuiltInsMayBeReplacedBeforeItsReturn)
+        self.assertIn("return 'now'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_found_the_built_ins_intact_at_its_point_is_taken_again_when_a_site_comes_in_a_function_called_before_it(self):
+        ast = _after_an_edit_in_u(_NO_SITE_AND_U_CALLED_BEFORE_F, _MarkingWhereTheBuiltInsMayBeReplacedBeforeItsReturn)
+        self.assertNotIn("return 'now'", _printed(ast))
+        _body_replaced_by(ast, 'u', 'k(globalThis); return 5;')
+        _looks_of(ast, _MarkingWhereTheBuiltInsMayBeReplacedBeforeItsReturn)
+        self.assertIn("return 'now'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_found_the_built_ins_intact_at_its_point_is_taken_again_when_a_site_comes_before_it_in_a_run_that_assumes(self):
+        ast = _after_an_edit_in_u(_NO_SITE_AND_U_CALLED_BEFORE_F, _MarkingWhereTheBuiltInsMayBeReplacedBeforeItsReturn)
+        _body_replaced_by(ast, 'u', 'k(globalThis); return 5;')
+        with checks(on=False):
+            _driven(ast, _AskingWhetherEachReturnRunsAtMostOnce)
+        with _assuming():
+            _looks_of(ast, _MarkingWhereTheBuiltInsMayBeReplacedBeforeItsReturn)
+        self.assertIn("return 'now'", _printed(ast))
+
+    @a_property_of_the_kept_looks_themselves
+    def test_every_look_asking_the_built_ins_check_agrees_with_a_run_sparing_none_under_every_check(self):
+        def emptying_e(ast: JsScript) -> None:
+            _emptied(ast, 'e')
+
+        def a_site_in_u(ast: JsScript) -> None:
+            _body_replaced_by(ast, 'u', 'k(globalThis); return 5;')
+
+        def a_literal_in(name: str) -> Callable[[JsScript], None]:
+            return lambda ast: set_value(_literal_in(ast, name), 'value', 7.0)
+
+        programs_and_edits = {
+            'the one site before it goes': (_A_HAND_OVER_IN_E_BEFORE_F, emptying_e),
+            'an edit in a third function': (_A_HAND_OVER_IN_E_BEFORE_F, a_literal_in('u')),
+            'every site goes': (_TWO_HAND_OVERS_IN_E_AND_F_CALLED_TWICE, emptying_e),
+            'a third site comes': (_TWO_HAND_OVERS_IN_E_AND_F_CALLED_TWICE, a_site_in_u),
+            'an edit beside two sites': (_TWO_HAND_OVERS_IN_E_AND_F_CALLED_TWICE, a_literal_in('e')),
+            'the program stops holding a with statement': (_A_WITH_STATEMENT_IN_E, emptying_e),
+            'a site comes in a function called before it': (_NO_SITE_AND_U_CALLED_BEFORE_F, a_site_in_u),
+            'a site comes to run before it': (
+                _A_HAND_OVER_AFTER_A_FUNCTION_RUN_WHERE_IT_IS_WRITTEN,
+                lambda ast: _swapped_at_the_top(ast, 0, 4),
+            ),
+        }
+        for label, (source, edit) in programs_and_edits.items():
+            for asking in (_FoldingWhereTheBuiltInsAreIntactAtItsReturn, _MarkingWhereTheBuiltInsMayBeReplacedBeforeItsReturn):
+                for assuming in (False, True):
+                    with self.subTest(label, asking=asking.__name__, assuming=assuming):
+                        ast = _parsed(source)
+                        with checks():
+                            _driven(ast, asking)
+                            edit(ast)
+                            _driven(ast, _AskingWhetherEachReturnRunsAtMostOnce)
+                            with _assuming() if assuming else contextlib.nullcontext():
+                                _driven(ast, asking)
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_found_the_built_ins_intact_at_its_point_is_not_taken_again_after_an_edit_in_a_third_function(self):
+        ast = _after_an_edit_in_u(
+            _A_HAND_OVER_AFTER_A_FUNCTION_RUN_WHERE_IT_IS_WRITTEN,
+            _MarkingWhereTheBuiltInsMayBeReplacedBeforeItsReturn,
+        )
+        set_value(_literal_in(ast, 'u'), 'value', 7.0)
+        self.assertEqual(_looks_of(ast, _MarkingWhereTheBuiltInsMayBeReplacedBeforeItsReturn), ['u'])
 
     @a_property_of_the_kept_looks_themselves
     def test_a_look_that_read_the_graph_of_another_function_is_not_taken_again_after_the_first_edit_in_a_third(self):

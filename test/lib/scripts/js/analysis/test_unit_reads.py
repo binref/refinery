@@ -35,6 +35,7 @@ from refinery.lib.scripts.js.analysis.reads import (
     settle_every_standing,
 )
 from refinery.lib.scripts.js.analysis.summaries import build_summaries, last_step
+from refinery.lib.scripts.js.analysis.tampering import TamperingModel, _Gathered
 from refinery.lib.scripts.js.deobfuscation import _Run
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.deobfuscation.unused import JsUnusedCodeRemoval
@@ -1222,6 +1223,38 @@ class _AskingOverTheWholeProgramWhetherTheBuiltInsAreIntactWhereFReturns(Transfo
         return None
 
 
+class _AskingWhetherWhereFReturnsRunsAtMostOnce(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            _models(self, node).tampering.at_most_once(_returned(node))
+        return self.generic_visit(node)
+
+
+class _AskingTheTrustOfAReadWhereFReturns(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            _models(self, node).trust_at(_returned(node)).chain(list)
+        return self.generic_visit(node)
+
+
+_AN_EVAL_IN_E_CALLED_BEFORE_F = (
+    'function e() { eval(s); } function f() { return [1, 2].join(); } e(); console.log(f());'
+)
+
+_F_RUN_ONCE_BEFORE_TWO_HAND_OVERS_OF_THE_GLOBAL_OBJECT = (
+    'function k(x) { return 0; } (function () { function f() { return [1, 2].join(); }'
+    ' console.log(f()); k(globalThis); k(globalThis); })();'
+)
+
+_F_CALLED_TWICE_BESIDE_TWO_EVALS_IN_E = (
+    'function e() { eval(s); eval(t); } function f() { return [1, 2].join(); } console.log(f(), f()); e();'
+)
+
+
 class _HoldingTheModelsThenAskingWhetherTheBuiltInsAreIntactWhereFReturns(UnitTransformer):
     asks = True
 
@@ -1459,27 +1492,64 @@ class TestALookAsksTheFlowModelsUnderTheNotesOfWhatTheirAnswersRead(TestBase):
     def test_a_look_asking_whether_every_call_of_its_function_discards_its_value_where_another_name_holds_it_is_not_refused(self):
         _looked_at_under_every_check(_G_STORED_IN_H_AND_CALLED_THROUGH_IT, _AskingWhetherEveryCallOfGDiscardsItsValue)
 
-    def test_a_look_asking_whether_the_built_ins_are_intact_at_a_point_is_refused(self):
-        with self.assertRaises(UnitReadRefused):
-            _looked_at_under_every_check(_X_READ_IN_F_WHICH_G_CALLS, _AskingWhetherTheBuiltInsAreIntactWhereFReturns)
+    def test_a_look_asking_whether_the_built_ins_are_intact_at_a_point_is_not_refused(self):
+        _looked_at_under_every_check(_X_READ_IN_F_WHICH_G_CALLS, _AskingWhetherTheBuiltInsAreIntactWhereFReturns)
 
-    def test_a_look_asking_whether_the_built_ins_are_intact_at_a_point_the_program_asked_about_before_the_look_is_refused(self):
-        with self.assertRaises(UnitReadRefused):
+    def test_a_look_asking_whether_the_built_ins_are_intact_at_a_point_the_program_asked_about_before_the_look_is_not_refused(self):
+        _looked_at_under_every_check(
+            _X_READ_IN_F_WHICH_G_CALLS,
+            _AskingOverTheWholeProgramWhetherTheBuiltInsAreIntactWhereFReturns,
+            _AskingWhetherTheBuiltInsAreIntactWhereFReturns,
+        )
+
+    def test_a_look_asking_whether_the_built_ins_are_intact_at_a_point_after_holding_the_models_is_not_refused(self):
+        _looked_at_under_every_check(_X_READ_IN_F_WHICH_G_CALLS, _HoldingTheModelsThenAskingWhetherTheBuiltInsAreIntactWhereFReturns)
+
+    def test_a_look_asking_whether_the_built_ins_are_intact_at_a_point_a_site_in_another_function_may_precede_is_not_refused(self):
+        _looked_at_under_every_check(_AN_EVAL_IN_E_CALLED_BEFORE_F, _AskingWhetherTheBuiltInsAreIntactWhereFReturns)
+
+    def test_a_look_asking_whether_the_built_ins_are_intact_at_a_point_ordered_against_two_sites_is_not_refused(self):
+        _looked_at_under_every_check(
+            _F_RUN_ONCE_BEFORE_TWO_HAND_OVERS_OF_THE_GLOBAL_OBJECT,
+            _AskingWhetherTheBuiltInsAreIntactWhereFReturns,
+        )
+
+    def test_a_look_asking_whether_the_built_ins_are_intact_at_a_point_that_may_run_twice_is_not_refused(self):
+        _looked_at_under_every_check(_F_CALLED_TWICE_BESIDE_TWO_EVALS_IN_E, _AskingWhetherTheBuiltInsAreIntactWhereFReturns)
+
+    def test_a_look_asking_the_trust_of_a_read_at_a_point_is_not_refused(self):
+        _looked_at_under_every_check(_AN_EVAL_IN_E_CALLED_BEFORE_F, _AskingTheTrustOfAReadWhereFReturns)
+
+    def test_a_look_asking_the_built_ins_check_where_whether_it_vouches_for_any_point_is_read_without_a_note_is_refused(self):
+        unnoted = inspect.unwrap(TamperingModel._placed_sites)
+        with mock.patch.object(TamperingModel, '_placed_sites', unnoted), self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(_F_CALLED_TWICE_BESIDE_TWO_EVALS_IN_E, _AskingWhetherTheBuiltInsAreIntactWhereFReturns)
+
+    def test_a_look_asking_the_built_ins_check_where_how_many_sites_stand_is_read_without_a_note_is_refused(self):
+        unnoted = inspect.unwrap(_Gathered.two_or_more)
+        with mock.patch.object(_Gathered, 'two_or_more', unnoted), self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(_F_CALLED_TWICE_BESIDE_TWO_EVALS_IN_E, _AskingWhetherTheBuiltInsAreIntactWhereFReturns)
+
+    def test_a_look_asking_the_built_ins_check_where_a_question_of_how_many_sites_stand_reads_which_sites_stand_is_refused(self):
+        with mock.patch.object(_Gathered, 'many', lambda self: len(self.listed) >= 2), self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(_F_CALLED_TWICE_BESIDE_TWO_EVALS_IN_E, _AskingWhetherTheBuiltInsAreIntactWhereFReturns)
+
+    def test_a_look_asking_the_built_ins_check_where_the_sites_are_ordered_against_the_point_without_a_note_is_refused(self):
+        unnoted = inspect.unwrap(_Gathered.none_can_precede)
+        with mock.patch.object(_Gathered, 'none_can_precede', unnoted), self.assertRaises(UnitReadRefused):
             _looked_at_under_every_check(
-                _X_READ_IN_F_WHICH_G_CALLS,
-                _AskingOverTheWholeProgramWhetherTheBuiltInsAreIntactWhereFReturns,
+                _F_RUN_ONCE_BEFORE_TWO_HAND_OVERS_OF_THE_GLOBAL_OBJECT,
                 _AskingWhetherTheBuiltInsAreIntactWhereFReturns,
             )
-
-    def test_a_look_asking_whether_the_built_ins_are_intact_at_a_point_after_holding_the_models_is_refused(self):
-        with self.assertRaises(UnitReadRefused):
-            _looked_at_under_every_check(_X_READ_IN_F_WHICH_G_CALLS, _HoldingTheModelsThenAskingWhetherTheBuiltInsAreIntactWhereFReturns)
 
     def test_a_look_asking_whether_its_code_runs_at_most_once_is_not_refused(self):
         _looked_at_under_every_check(
             _A_STATIC_BLOCK_IN_A_FUNCTION_CALLED_WHERE_IT_IS_WRITTEN,
             _AskingWhetherTheStaticBlockRunsAtMostOnce,
         )
+
+    def test_a_look_asking_whether_the_code_of_a_function_called_by_its_name_runs_at_most_once_is_not_refused(self):
+        _looked_at_under_every_check(_F_RUN_ONCE_BEFORE_TWO_HAND_OVERS_OF_THE_GLOBAL_OBJECT, _AskingWhetherWhereFReturnsRunsAtMostOnce)
 
 
 class TestALookAsksTheModelAndTheEffectModelUnderTheNotesOfWhatTheirQuestionsRead(TestBase):
