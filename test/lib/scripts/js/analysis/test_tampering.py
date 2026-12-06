@@ -828,6 +828,17 @@ class TestThePositionedAliasHop(TestBase):
         self.assertFalse(self._verdict(source, positioned=True))
 
 
+class TestACallThroughAMethodOfAFunctionIsNoConstruction(TestBase):
+
+    @todo
+    def test_the_built_ins_stay_intact_after_a_call_through_the_methods_of_a_plain_function(self):
+        for method in ('call', 'apply', 'bind'):
+            source = F'function f() {{ return 1; }} function g() {{ return f.{method}(null); }} g(); console.log([1, 2].join());'
+            with self.subTest(method=method):
+                ast = JsParser(source).parse()
+                self.assertTrue(ModelCache(ast).builtins_intact_at(_call_with_property(ast, 'join')))
+
+
 class TestAnAnchoredInterpreterTrustsWhatTheOracleCleared(TestBase):
 
     def _execute(self, source: str, anchor_of, expression_of) -> object:
@@ -1373,6 +1384,44 @@ class TestCodeRunThroughAConstructorReadOffABuiltinOrAnAsyncFunctionIsASite(Test
     @todo
     def test_the_builtins_are_not_trusted_after_the_code_runs(self):
         for label, source in _CODE_RUN_THROUGH_A_CONSTRUCTOR_READ_OFF_A_BUILTIN_OR_AN_ASYNC_FUNCTION.items():
+            with self.subTest(label):
+                ast = JsParser(source).parse()
+                self.assertFalse(ModelCache(ast).builtins_intact_at(_call_with_property(ast, _FROM_CHAR_CODE)))
+
+
+_CODE_RUN_THROUGH_A_CONSTRUCTOR_READ_OFF_A_BASE_THE_CHECK_CANNOT_PLACE = {
+    'the value of a call': inspect.cleandoc("""
+        var c = location.hash;
+        function f() { return []; }
+        f().constructor.constructor(c)();
+        String.fromCharCode(65);
+    """),
+    'the value of a getter': inspect.cleandoc("""
+        var c = location.hash;
+        var o = { get a() { return 1; } };
+        o.a.constructor.constructor(c)();
+        String.fromCharCode(65);
+    """),
+    'the prototype of a function': inspect.cleandoc("""
+        var c = location.hash;
+        Object.getPrototypeOf(function () {}).constructor(c)();
+        String.fromCharCode(65);
+    """),
+    'a function whose constructor the program writes after the call': inspect.cleandoc("""
+        var c = location.hash;
+        function h() {}
+        h.constructor(c)();
+        String.fromCharCode(65);
+        Function.prototype.constructor = 1;
+    """),
+}
+
+
+class TestCodeRunThroughAConstructorReadOffABaseTheCheckCannotPlaceIsASite(TestBase):
+
+    @todo
+    def test_the_builtins_are_not_trusted_after_the_code_runs(self):
+        for label, source in _CODE_RUN_THROUGH_A_CONSTRUCTOR_READ_OFF_A_BASE_THE_CHECK_CANNOT_PLACE.items():
             with self.subTest(label):
                 ast = JsParser(source).parse()
                 self.assertFalse(ModelCache(ast).builtins_intact_at(_call_with_property(ast, _FROM_CHAR_CODE)))

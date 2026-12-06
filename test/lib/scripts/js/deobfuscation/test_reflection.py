@@ -3867,6 +3867,17 @@ class TestAPayloadSpelledByAConversionTheProgramReplaced(TestBase):
         )
 
 
+class TestAJoinAfterCodeBuiltFromTextThatReplacesIt(TestBase):
+
+    @todo
+    def test_the_join_is_not_folded(self):
+        patch = '"Array.prototype.join = function () { return 7; }"'
+        for construction in ('[]["filter"]["constructor"]', 'var k = "constructor"; ""[k][k]'):
+            with self.subTest(construction):
+                source = F'{construction}({patch})(); console.log([1, 2].join());'
+                self.assertIn('[1, 2].join()', deobfuscate_source(source))
+
+
 A_CHARACTER_OUTSIDE_THE_BASIC_PLANE = chr(0x1F36A)
 
 
