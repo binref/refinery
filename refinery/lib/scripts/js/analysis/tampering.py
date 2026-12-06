@@ -543,7 +543,7 @@ class _Gathered:
         """
         Whether every site gathered is *anchor* itself, none gathered included.
         """
-        return self.listed[id(anchor)] == self.count
+        return self.listed.keys() <= {id(anchor)}
 
     @read_path(ReadKind.PROGRAM, facts=(TamperingFact.SITES,))
     def none_can_precede(self, anchor: Node, dominance: DominanceModel) -> bool:
@@ -677,11 +677,11 @@ class TamperingState:
     def report(self, unplaced: bool) -> None:
         """
         The sites are found, and no anchor is vouched for where *unplaced* holds. Where the state
-        was updated since the sites were found before, link the report of that update into the
-        chain (`TamperingChange`), complete: it names the facts of the check whose value differs
-        from what it was then. Where no anchor was vouched for then or now, only whether one is
-        vouched for can differ for an answer: every answer reads it before anything else. Where the
-        sites were never found before, every fact may differ.
+        was updated since the sites were found before, link the report of that update into the chain
+        (`refinery.lib.scripts.js.analysis.changes.TamperingChange`), complete: it names the facts
+        of the check whose value differs from what it was then. Where no anchor was vouched for then
+        or now, only whether one is vouched for can differ for an answer: every answer reads it
+        before anything else. Where the sites were never found before, every fact may differ.
         """
         gathered = self.gathered
         many = gathered.many()
@@ -1539,6 +1539,7 @@ def tampering_states_agree(kept: TamperingState, fresh: TamperingState) -> bool:
     return (
         kept.gathered.listed == gathered.listed
         and kept.gathered.count == gathered.count
+        and kept.gathered.distinct == gathered.distinct
         and kept.gathered.held == gathered.held
         and _grouped_alike(kept.gathered.grouped, gathered.grouped)
     )

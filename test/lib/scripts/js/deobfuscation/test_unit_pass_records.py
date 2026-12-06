@@ -872,32 +872,54 @@ class _AskingWhetherEachReturnRunsAtMostOnce(Transformer):
         return None
 
 
+class _AskingTheSitesInFWhetherArrayIsWrittenInGAndFoldingInU(_Recording):
+    asks = True
+
+    def run(self, program: Node) -> None:
+        while True:
+            self.changed, changed = False, self.changed
+            self.sweep(program)
+            swept = self.changed
+            self.changed = changed or swept
+            if not swept:
+                break
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if _string_returned(node, 'later'):
+            _models(self, node).builtins_intact_at(node)
+        elif _string_returned(node, 'held'):
+            _models(self, node).effects.intrinsic_name_unwritten(JsIdentifier(name='Array'))
+        elif _string_returned(node, 'fold-me'):
+            return JsReturnStatement(argument=make_string_literal('folded'))
+        return None
+
+
 def _assuming():
     return mock.patch.object(ModelCache, 'assuming', new=property(lambda self: True))
 
 
 _A_HAND_OVER_IN_E_BEFORE_F = (
-    "function e() { k(globalThis); } function k(x) { return 0; } function f() { return 'later'; }"
+    'function e() { k(globalThis); } function k(x) { return 0; } function f() { return "later"; }'
     ' function u() { return 5; } e(); console.log(f(), u());'
 )
 
 _TWO_HAND_OVERS_IN_E_AND_F_CALLED_TWICE = (
-    "function e() { k(globalThis); k(globalThis); return 1; } function k(x) { return 0; } function f() { return 'later'; }"
+    'function e() { k(globalThis); k(globalThis); return 1; } function k(x) { return 0; } function f() { return "later"; }'
     ' function u() { return 5; } e(); console.log(f(), f(), u());'
 )
 
 _A_WITH_STATEMENT_IN_E = (
-    "function e() { with (o) { k(); } } function f() { return 'later'; } function u() { return 5; }"
+    'function e() { with (o) { k(); } } function f() { return "later"; } function u() { return 5; }'
     ' e(); console.log(f(), u());'
 )
 
 _NO_SITE_AND_U_CALLED_BEFORE_F = (
-    "function k(x) { return 0; } function u() { return 5; } function f() { return 'later'; } u(); console.log(f());"
+    'function k(x) { return 0; } function u() { return 5; } function f() { return "later"; } u(); console.log(f());'
 )
 
 _A_HAND_OVER_AFTER_A_FUNCTION_RUN_WHERE_IT_IS_WRITTEN = (
-    "var a = 1; function k(x) { return 0; } function u() { return 5; }"
-    " console.log((function () { return 'later'; })(), u()); k(globalThis);"
+    'var a = 1; function k(x) { return 0; } function u() { return 5; }'
+    ' console.log((function () { return "later"; })(), u()); k(globalThis);'
 )
 
 _A_FUNCTION_INSIDE_O = (
@@ -1716,6 +1738,17 @@ class TestTheLooksOfAUnitPass(TestBase):
         )
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _MarkingWhereTheBuiltInsMayBeReplacedBeforeItsReturn), ['u'])
+
+    @a_property_of_the_kept_looks_themselves
+    def test_a_look_that_saw_a_name_written_is_not_taken_again_in_a_later_sweep_for_that_write_where_another_look_asks_the_sites(self):
+        ast = _parsed(
+            'function f() { return "later"; } function g() { return "quiet"; } function u() { return 5; }'
+            ' console.log(f(), g(), u());'
+        )
+        _looks_of(ast, _AskingTheSitesInFWhetherArrayIsWrittenInGAndFoldingInU)
+        _body_replaced_by(ast, 'g', 'Array.x = 1; return "held";')
+        _body_replaced_by(ast, 'u', 'return "fold-me";')
+        self.assertEqual(_looks_of(ast, _AskingTheSitesInFWhetherArrayIsWrittenInGAndFoldingInU), ['g', 'u', 'u'])
 
     @a_property_of_the_kept_looks_themselves
     def test_a_look_that_read_the_graph_of_another_function_is_not_taken_again_after_the_first_edit_in_a_third(self):

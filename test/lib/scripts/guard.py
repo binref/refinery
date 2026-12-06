@@ -7,8 +7,8 @@ public attribute past that raises where it is made. A kept slot's own update and
 with a build from scratch read the state they update, and are exempt.
 
 A tampering model reads the tree for its sites when it is made, so the version a pin holds does not
-cover that read. A model made after the tree moved past the version its models describe fails
-here, where a run outside the suite trusts no built-in (`as_shipped`,
+cover that read. A model made after the tree moved past the version its models describe fails here,
+where a run outside the suite trusts no built-in (`as_shipped`,
 `refinery.lib.scripts.js.analysis.tampering.TamperingModel.check_sites_found_in_time`).
 """
 from __future__ import annotations

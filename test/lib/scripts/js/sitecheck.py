@@ -1,21 +1,21 @@
 """
 The check the test suite makes of the facts the built-ins check reports
 (`refinery.lib.scripts.js.analysis.tampering.TamperingState.report`): every time the sites are found
-and a report is linked, they are taken whole, each with the run evaluating it, and compared with
-what they were when they were found before, which the check keeps beside the state so that it lives
-no longer than the state does. A fact of the check
-(`refinery.lib.scripts.js.analysis.changes.TamperingFact`) whose value differs where the report of
-the update does not name it fails the finding, while `checking` holds. What the check reads, it
-reads where the sites are found, apart from any computation in progress.
+while `checking` holds, they are taken whole, each with the run evaluating it, and kept on the
+state, so that what the check takes lives no longer than the state does. Where a report was linked
+since the sites were last taken, a fact of the check
+(`refinery.lib.scripts.js.analysis.changes.TamperingFact`) whose value differs from what it was
+then, and that no report since then names, fails the finding. What the check reads, it reads where
+the sites are found, apart from any computation in progress.
 """
 from __future__ import annotations
 
 import typing
-import weakref
 
-from collections import Counter
+from typing import NamedTuple
 
-from refinery.lib.scripts.js.analysis.changes import TamperingFact
+from refinery.lib.scripts import Node
+from refinery.lib.scripts.js.analysis.changes import TamperingChange, TamperingFact
 from refinery.lib.scripts.js.analysis.tampering import TamperingState
 
 
@@ -25,37 +25,55 @@ class UnreportedSitesChange(AssertionError):
 
 checking = [True]
 
-_Taken = Counter | None
+_TAKEN = '_sitecheck_taken'
 
-_taken: weakref.WeakKeyDictionary[TamperingState, _Taken] = weakref.WeakKeyDictionary()
+_Sites = frozenset[tuple[Node, Node]] | None
 
 
-def _sites(state: TamperingState, unplaced: bool) -> _Taken:
+class _Taken(NamedTuple):
+    change: TamperingChange
+    sites: _Sites
+
+
+def _sites(state: TamperingState, unplaced: bool) -> _Sites:
     if unplaced:
         return None
-    gathered = state.gathered
-    sites: Counter = Counter()
-    for activation, group in gathered.grouped.items():
-        for key, node in group.items():
-            sites[node, activation] = gathered.held[id(activation), key]
-    return sites
+    return frozenset(
+        (node, activation)
+        for activation, group in state.gathered.grouped.items()
+        for node in group.values()
+    )
 
 
-def _distinct(sites: Counter) -> int:
+def _distinct(sites: frozenset[tuple[Node, Node]]) -> int:
     return len({id(node) for node, _ in sites})
 
 
-def _differing(before: _Taken, after: _Taken) -> set[TamperingFact]:
+def _differing(before: _Sites, after: _Sites) -> set[TamperingFact]:
     if (before is None) != (after is None):
         return {TamperingFact.UNPLACED}
     if before is None or after is None:
         return set()
     differing: set[TamperingFact] = set()
-    if set(before) != set(after):
+    if before != after:
         differing.add(TamperingFact.SITES)
     if (_distinct(before) >= 2) != (_distinct(after) >= 2):
         differing.add(TamperingFact.MANY_SITES)
     return differing
+
+
+def _check(state: TamperingState, unplaced: bool) -> None:
+    kept = vars(state)
+    held: _Taken | None = kept.get(_TAKEN)
+    now = kept[_TAKEN] = _Taken(state.change, _sites(state, unplaced))
+    if held is None or held.change is now.change:
+        return
+    since = held.change.until(now.change)
+    if since is None:
+        raise UnreportedSitesChange('the report the sites were last taken at does not lead to the last report')
+    if missing := _differing(held.sites, now.sites) - since.facts:
+        named = ', '.join(sorted(fact.value for fact in missing))
+        raise UnreportedSitesChange(F'the reports of the updates of the sites do not name {named}')
 
 
 def install() -> typing.Callable[[], None]:
@@ -65,16 +83,9 @@ def install() -> typing.Callable[[], None]:
     report = TamperingState.report
 
     def checked(self: TamperingState, unplaced: bool) -> None:
-        last = self.change
-        known = self in _taken
-        before = _taken.get(self)
         report(self, unplaced)
-        after = _taken[self] = _sites(self, unplaced)
-        if not checking[0] or self.change is last or not known:
-            return
-        if missing := _differing(before, after) - self.change.facts:
-            named = ', '.join(sorted(fact.value for fact in missing))
-            raise UnreportedSitesChange(F'the report of an update of the sites does not name {named}')
+        if checking[0]:
+            _check(self, unplaced)
 
     TamperingState.report = checked
 

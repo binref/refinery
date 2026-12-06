@@ -568,6 +568,7 @@ class ModelCache(ModelCacheBase):
         if RecordChange in reads:
             positions[RecordChange] = At(records.change)
         asking = frozenset() if self.assuming else reads & asked
+        sites = self.tampering.change if TamperingChange in asking else None
         if EffectChange in asking:
             self.effects
         elif ScanChange in asking:
@@ -579,7 +580,6 @@ class ModelCache(ModelCacheBase):
             effects = None if scan is None else self._kept_as_it_stands('_effects', (scan[0],))
             positions[EffectChange] = _position(effects, lambda kept: kept.state.change)
         if TamperingChange in reads:
-            sites = self.tampering.change if TamperingChange in asking else None
             positions[TamperingChange] = Nowhere.NOTHING_TO_STAND_AT if sites is None else At(sites)
         return Standing(reads, positions)
 

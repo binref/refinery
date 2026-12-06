@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import contextlib
 import random
 
-from typing import Callable
+from typing import Callable, Generator
 from unittest import mock
 
 from test.lib.scripts.js import readguard
@@ -215,34 +216,63 @@ class _AskingTheBuiltInsCheckAtEveryCall(UnitTransformer):
         return self.generic_visit(node)
 
 
-def _no_look_is_spared_whose_answers_changed(ast: JsScript) -> None:
+def _no_look_is_spared_whose_answers_changed(ast: JsScript) -> int:
     cache = ModelCache(ast, _SUSPECTING)
     scratch = TamperingModel(cache.model, cache.effects, cache.dominance, cache.cycles, cache.described)
     looked = set(_LOOKED)
     units = cache.model.pieces
+    compared = 0
     for unit, answers in _ANSWERED.items():
         if unit in looked or unit not in units:
             continue
         for anchor, answer in answers:
-            if tree_root(anchor) is ast and scratch.builtins_intact_at(anchor) != answer:
+            if tree_root(anchor) is not ast:
+                continue
+            compared += 1
+            if scratch.builtins_intact_at(anchor) != answer:
                 raise AssertionError(F'a look at a {type(unit).__name__} was spared whose answer at a call changed')
+    return compared
+
+
+@contextlib.contextmanager
+def _trials_leaving_the_looks_as_they_were() -> Generator[None, None, None]:
+    trial = ModelCache.trial
+
+    @contextlib.contextmanager
+    def leaving_the_looks(cache: ModelCache) -> Generator[None, None, None]:
+        looked = list(_LOOKED)
+        answered = dict(_ANSWERED)
+        try:
+            with trial(cache):
+                yield
+        finally:
+            _LOOKED[:] = looked
+            _ANSWERED.clear()
+            _ANSWERED.update(answered)
+
+    with mock.patch.object(ModelCache, 'trial', leaving_the_looks):
+        yield
 
 
 def _looks_asking_the_check_agree(vocabulary: Vocabulary, first: int, count: int) -> None:
-    for seed in range(first, first + count):
-        rng = random.Random(seed)
-        source = program(vocabulary, rng)
-        ast = JsParser(source).parse()
-        steps: list[str] = []
-        _ANSWERED.clear()
-        try:
-            for _ in range(_STEPS):
-                _LOOKED.clear()
-                deobfuscate_with_only(ast, _AskingTheBuiltInsCheckAtEveryCall, options=_SUSPECTING)
-                _no_look_is_spared_whose_answers_changed(ast)
-                steps.append(edit(ast, vocabulary, rng))
-        except Exception as error:
-            raise AssertionError(F'seed {seed}: {source!r}, edits {steps}') from error
+    compared = 0
+    with _trials_leaving_the_looks_as_they_were():
+        for seed in range(first, first + count):
+            rng = random.Random(seed)
+            source = program(vocabulary, rng)
+            ast = JsParser(source).parse()
+            steps: list[str] = []
+            _ANSWERED.clear()
+            try:
+                for _ in range(_STEPS):
+                    _LOOKED.clear()
+                    deobfuscate_with_only(ast, _AskingTheBuiltInsCheckAtEveryCall, options=_SUSPECTING)
+                    compared += _no_look_is_spared_whose_answers_changed(ast)
+                    steps.append(edit(ast, vocabulary, rng))
+            except Exception as error:
+                raise AssertionError(F'seed {seed}: {source!r}, edits {steps}') from error
+    if not compared:
+        raise AssertionError('no answer a look the records spared got was compared with a check built from scratch')
 
 
 class TestLooksAskingTheBuiltInsCheckAcrossRandomEdits(KeptAnalysisTest):

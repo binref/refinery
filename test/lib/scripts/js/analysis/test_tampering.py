@@ -1171,7 +1171,7 @@ class TestTheBuiltinsCheckAnswersForTheTreeTheHeldModelsWereBuiltFor(TestBase):
                     self.assertEqual(self._answers_across_the_edit(source, edit, hold), [False, False])
 
     @a_property_of_the_pin_itself
-    def test_an_answer_of_a_check_made_after_an_edit_in_a_held_block_is_asked_again_at_every_later_version(self):
+    def test_an_answer_of_a_check_made_after_an_edit_in_a_held_block_notes_that_it_read_the_whole_program(self):
         for label, (source, edit) in _EDITS.items():
             with self.subTest(label):
                 ast = JsParser(source).parse()

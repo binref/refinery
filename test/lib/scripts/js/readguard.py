@@ -184,16 +184,17 @@ _SITES = frozenset({TamperingFact.SITES})
 _GATHERED: dict[str, frozenset[TamperingFact]] = {
     'distinct' : frozenset({TamperingFact.MANY_SITES}),
     'listed'   : _SITES,
-    'count'    : _SITES,
+    'count'    : frozenset(),
     'grouped'  : _SITES,
-    'held'     : _SITES,
+    'held'     : frozenset(),
     'moved'    : frozenset(),
 }
 """
 What the built-ins check gathers of the sites (`refinery.lib.scripts.js.analysis.tampering`), each
 with the facts of the check (`refinery.lib.scripts.js.analysis.changes.TamperingFact`) a question
-reading it may note: read while a unit is computed only inside a question noting one of them. What
-was gathered and let go of since the sites were last found is history no question reads.
+reading it may note: read while a unit is computed only inside a question noting one of them. How
+often the sites are listed, and what was gathered and let go of since the sites were last found, no
+question reads: no report names a change of either.
 """
 
 _FOUND: dict[str, frozenset[TamperingFact]] = {

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import gc
+import weakref
+
 from typing import Callable, TypeVar
 from unittest import mock
 
@@ -10,6 +13,7 @@ from test.lib.scripts.keptcheck import KeptAnalysisTest
 from refinery.lib.scripts import Node, set_child, set_child_list
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.changes import ModelChange, RecordChange, TamperingChange, TamperingFact, Unknown
+from refinery.lib.scripts.js.analysis.intrinsics import SpeculationRefuted
 from refinery.lib.scripts.js.analysis.tampering import TamperingModel, _Gathered
 from refinery.lib.scripts.js.model import (
     JsBlockStatement,
@@ -28,7 +32,7 @@ from refinery.lib.scripts.js.model import (
     JsVariableDeclarator,
 )
 from refinery.lib.scripts.js.parser import JsParser
-from refinery.lib.scripts.modelcache import ModelCacheBase
+from refinery.lib.scripts.modelcache import KeptResultDisagrees, ModelCacheBase
 
 _N = TypeVar('_N', bound=Node)
 
@@ -134,6 +138,15 @@ class TestKeptSitesAnswerAsOnesFoundFromScratch(KeptAnalysisTest):
         _find_the_sites(cache)
         self.assertEqual(_every_answer(cache, cache.tampering), _every_answer(cache, _fresh(cache)))
         self.assertEqual(cache.builtins_intact_at(_the_join(ast)), before)
+
+    def test_the_check_refuses_kept_sites_whose_count_of_distinct_sites_drifted(self):
+        ast = _parse('function k(x) { return 0; } function f() { k(globalThis); } function g() { return 1; } f(); g();')
+        cache = ModelCache(ast)
+        _find_the_sites(cache)
+        cache.tampering._state.gathered.distinct += 1
+        set_child_list(_body(_function(ast, 'g')), 'body', list(_parse('return 2;').body))
+        with self.assertRaisesRegex(KeptResultDisagrees, '_tampering'):
+            cache.tampering
 
     def test_a_call_handing_over_the_global_object_that_stops_handing_it_over(self):
         self._assertFollows(
@@ -305,7 +318,7 @@ class TestTheFactsOfTheSitesAreReported(KeptAnalysisTest):
                 _find_the_sites(cache)
 
     def test_an_edit_after_which_a_site_is_reached_less_often_reports_no_change_of_the_sites(self):
-        ast = _parse("function f() { var h = Function('a'); h = Function('b'); h(); } f(); console.log([1, 2].join());")
+        ast = _parse('function f() { var h = Function("a"); h = Function("b"); h(); } f(); console.log([1, 2].join());')
         reads = frozenset({ModelChange, RecordChange, TamperingChange})
         cache = ModelCache(ast)
         before = cache.standing(reads, reads)
@@ -313,6 +326,19 @@ class TestTheFactsOfTheSitesAreReported(KeptAnalysisTest):
         set_child_list(body, 'body', [body.body[0], body.body[2]])
         after = cache.standing(reads, reads)
         self.assertNotIn(TamperingFact.SITES, before.until(after).known(TamperingChange).facts)
+
+    def test_a_tree_whose_sites_the_check_took_is_freed_once_nothing_holds_it(self):
+        def checked() -> weakref.ref[JsScript]:
+            ast = _parse('function k(x) { return 0; } function f() { k(globalThis); } function g() { return 1; } f(); g();')
+            cache = ModelCache(ast)
+            _find_the_sites(cache)
+            set_child_list(_body(_function(ast, 'g')), 'body', list(_parse('k(globalThis); return 1;').body))
+            _find_the_sites(cache)
+            return weakref.ref(ast)
+
+        tree = checked()
+        gc.collect()
+        self.assertIsNone(tree())
 
 
 class TestAReaderOfTheSitesStandsOnlyWhereItReadsWhatChanged(KeptAnalysisTest):
@@ -337,6 +363,22 @@ class TestAReaderOfTheSitesStandsOnlyWhereItReadsWhatChanged(KeptAnalysisTest):
             after = cache.standing(reads, reads)
             read.append(between.until(after).of(TamperingChange))
         self.assertTrue(any(isinstance(report, Unknown) or TamperingFact.SITES in report.facts for report in read))
+
+    def test_a_reader_asking_the_sites_while_the_run_assumes_ends_no_assumption(self):
+        ast = _parse(
+            'var p = [].constructor; function f() { p.x = 1; } function g() { Object.prototype.a = 1; }'
+            ' function h() { return 0; }'
+        )
+        reads = frozenset({ModelChange, RecordChange, TamperingChange})
+        cache = ModelCache(ast)
+        assuming: list[bool] = []
+        with self.assertRaises(SpeculationRefuted):
+            with cache.speculating():
+                cache.intrinsic_writes
+                set_child_list(_body(_function(ast, 'h')), 'body', list(_parse('Object.prototype.b = 1; return 0;').body))
+                cache.standing(reads, reads)
+                assuming.append(cache.assuming)
+        self.assertEqual(assuming, [True])
 
 
 class TestTheCostOfKeepingTheSites(KeptAnalysisTest):

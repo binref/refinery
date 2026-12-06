@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import inspect
+import types
 
-from typing import Callable
+from typing import Callable, Generator
 
 from unittest import mock
 
@@ -1241,8 +1243,13 @@ class _AskingTheTrustOfAReadWhereFReturns(UnitTransformer):
         return self.generic_visit(node)
 
 
-_AN_EVAL_IN_E_CALLED_BEFORE_F = (
-    'function e() { eval(s); } function f() { return [1, 2].join(); } e(); console.log(f());'
+_A_HAND_OVER_IN_E_CALLED_BEFORE_F = (
+    'function k(x) { return 0; } function e() { k(globalThis); } function f() { return [1, 2].join(); }'
+    ' e(); console.log(f());'
+)
+
+_AN_INDIRECT_EVAL_IN_E_CALLED_BEFORE_F = (
+    'function e() { (0, eval)(s); } function f() { return [1, 2].join(); } e(); console.log(f());'
 )
 
 _F_RUN_ONCE_BEFORE_TWO_HAND_OVERS_OF_THE_GLOBAL_OBJECT = (
@@ -1250,9 +1257,26 @@ _F_RUN_ONCE_BEFORE_TWO_HAND_OVERS_OF_THE_GLOBAL_OBJECT = (
     ' console.log(f()); k(globalThis); k(globalThis); })();'
 )
 
-_F_CALLED_TWICE_BESIDE_TWO_EVALS_IN_E = (
-    'function e() { eval(s); eval(t); } function f() { return [1, 2].join(); } console.log(f(), f()); e();'
+_F_CALLED_TWICE_BESIDE_TWO_HAND_OVERS_IN_E = (
+    'function k(x) { return 0; } function e() { k(globalThis); k(globalThis); }'
+    ' function f() { return [1, 2].join(); } console.log(f(), f()); e();'
 )
+
+
+def _every_listing_at(gathered: _Gathered, anchor: Node) -> bool:
+    return gathered.listed[id(anchor)] == gathered.count
+
+
+@contextlib.contextmanager
+def _answering_through(question: Callable, body: Callable) -> Generator[None, None, None]:
+    function = inspect.unwrap(question)
+    assert isinstance(function, types.FunctionType) and isinstance(body, types.FunctionType)
+    code = function.__code__
+    function.__code__ = body.__code__
+    try:
+        yield
+    finally:
+        function.__code__ = code
 
 
 class _HoldingTheModelsThenAskingWhetherTheBuiltInsAreIntactWhereFReturns(UnitTransformer):
@@ -1506,7 +1530,7 @@ class TestALookAsksTheFlowModelsUnderTheNotesOfWhatTheirAnswersRead(TestBase):
         _looked_at_under_every_check(_X_READ_IN_F_WHICH_G_CALLS, _HoldingTheModelsThenAskingWhetherTheBuiltInsAreIntactWhereFReturns)
 
     def test_a_look_asking_whether_the_built_ins_are_intact_at_a_point_a_site_in_another_function_may_precede_is_not_refused(self):
-        _looked_at_under_every_check(_AN_EVAL_IN_E_CALLED_BEFORE_F, _AskingWhetherTheBuiltInsAreIntactWhereFReturns)
+        _looked_at_under_every_check(_A_HAND_OVER_IN_E_CALLED_BEFORE_F, _AskingWhetherTheBuiltInsAreIntactWhereFReturns)
 
     def test_a_look_asking_whether_the_built_ins_are_intact_at_a_point_ordered_against_two_sites_is_not_refused(self):
         _looked_at_under_every_check(
@@ -1515,24 +1539,28 @@ class TestALookAsksTheFlowModelsUnderTheNotesOfWhatTheirAnswersRead(TestBase):
         )
 
     def test_a_look_asking_whether_the_built_ins_are_intact_at_a_point_that_may_run_twice_is_not_refused(self):
-        _looked_at_under_every_check(_F_CALLED_TWICE_BESIDE_TWO_EVALS_IN_E, _AskingWhetherTheBuiltInsAreIntactWhereFReturns)
+        _looked_at_under_every_check(_F_CALLED_TWICE_BESIDE_TWO_HAND_OVERS_IN_E, _AskingWhetherTheBuiltInsAreIntactWhereFReturns)
 
     def test_a_look_asking_the_trust_of_a_read_at_a_point_is_not_refused(self):
-        _looked_at_under_every_check(_AN_EVAL_IN_E_CALLED_BEFORE_F, _AskingTheTrustOfAReadWhereFReturns)
+        _looked_at_under_every_check(_AN_INDIRECT_EVAL_IN_E_CALLED_BEFORE_F, _AskingTheTrustOfAReadWhereFReturns)
 
     def test_a_look_asking_the_built_ins_check_where_whether_it_vouches_for_any_point_is_read_without_a_note_is_refused(self):
         unnoted = inspect.unwrap(TamperingModel._placed_sites)
         with mock.patch.object(TamperingModel, '_placed_sites', unnoted), self.assertRaises(UnitReadRefused):
-            _looked_at_under_every_check(_F_CALLED_TWICE_BESIDE_TWO_EVALS_IN_E, _AskingWhetherTheBuiltInsAreIntactWhereFReturns)
+            _looked_at_under_every_check(_F_CALLED_TWICE_BESIDE_TWO_HAND_OVERS_IN_E, _AskingWhetherTheBuiltInsAreIntactWhereFReturns)
 
     def test_a_look_asking_the_built_ins_check_where_how_many_sites_stand_is_read_without_a_note_is_refused(self):
         unnoted = inspect.unwrap(_Gathered.two_or_more)
         with mock.patch.object(_Gathered, 'two_or_more', unnoted), self.assertRaises(UnitReadRefused):
-            _looked_at_under_every_check(_F_CALLED_TWICE_BESIDE_TWO_EVALS_IN_E, _AskingWhetherTheBuiltInsAreIntactWhereFReturns)
+            _looked_at_under_every_check(_F_CALLED_TWICE_BESIDE_TWO_HAND_OVERS_IN_E, _AskingWhetherTheBuiltInsAreIntactWhereFReturns)
 
     def test_a_look_asking_the_built_ins_check_where_a_question_of_how_many_sites_stand_reads_which_sites_stand_is_refused(self):
         with mock.patch.object(_Gathered, 'many', lambda self: len(self.listed) >= 2), self.assertRaises(UnitReadRefused):
-            _looked_at_under_every_check(_F_CALLED_TWICE_BESIDE_TWO_EVALS_IN_E, _AskingWhetherTheBuiltInsAreIntactWhereFReturns)
+            _looked_at_under_every_check(_F_CALLED_TWICE_BESIDE_TWO_HAND_OVERS_IN_E, _AskingWhetherTheBuiltInsAreIntactWhereFReturns)
+
+    def test_a_look_asking_the_built_ins_check_where_a_question_of_which_sites_stand_reads_how_often_a_site_is_listed_is_refused(self):
+        with _answering_through(_Gathered.all_at, _every_listing_at), self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(_A_HAND_OVER_IN_E_CALLED_BEFORE_F, _AskingWhetherTheBuiltInsAreIntactWhereFReturns)
 
     def test_a_look_asking_the_built_ins_check_where_the_sites_are_ordered_against_the_point_without_a_note_is_refused(self):
         unnoted = inspect.unwrap(_Gathered.none_can_precede)

@@ -671,9 +671,10 @@ themselves.
 
 def _reported_alone() -> None:
     """
-    Refuse a table of reported facts that misses a kind of fact a computation notes (`Fact`) other
-    than the facts of the state of the run, which the records of a pass read themselves: a fact no
-    report names would never reach the results that read it.
+    Refuse a table of reported facts that misses a kind of fact a computation notes
+    (`refinery.lib.scripts.js.analysis.changes.Fact`) other than the facts of the state of the run,
+    which the records of a pass read themselves: a fact no report names would never reach the
+    results that read it.
     """
     if missing := [kind.__name__ for kind in typing.get_args(Fact) if kind is not RunFact and kind not in FACTS_REPORTED]:
         raise TypeError(F'no report names a change of the facts of kind {", ".join(missing)}')

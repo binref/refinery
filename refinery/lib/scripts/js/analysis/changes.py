@@ -4,13 +4,12 @@ stands in the reports of their updates. The states that report are the semantic 
 (`refinery.lib.scripts.js.analysis.assembly.update_semantic_model`, `ModelChange`), the records of
 its bindings (`refinery.lib.scripts.js.analysis.records.update_records`, `RecordChange`), the write
 scan (`refinery.lib.scripts.js.analysis.writescan.update_scan`, `ScanChange`), the effect model
-(`refinery.lib.scripts.js.analysis.summaries.update_kept_effects`, `EffectChange`), the
-control-flow model (`refinery.lib.scripts.js.analysis.cfg.update_control_flow_model`,
-`FlowChange`) and the sites of the built-ins check
-(`refinery.lib.scripts.js.analysis.tampering.update_tampering`, `TamperingChange`), each named by
-the type of its reports. A reader of some of them stands at one report
-of each (`Standing`) and reads what changed up to a later standing (`Standing.until`, `Changed`) to
-find what it has to work out again.
+(`refinery.lib.scripts.js.analysis.summaries.update_kept_effects`, `EffectChange`), the control-flow
+model (`refinery.lib.scripts.js.analysis.cfg.update_control_flow_model`, `FlowChange`) and the sites
+of the built-ins check (`refinery.lib.scripts.js.analysis.tampering.update_tampering`,
+`TamperingChange`), each named by the type of its reports. A reader of some of them stands at one
+report of each (`Standing`) and reads what changed up to a later standing (`Standing.until`,
+`Changed`) to find what it has to work out again.
 """
 from __future__ import annotations
 
@@ -187,8 +186,8 @@ class TamperingFact(enum.Enum):
     about the sites of the whole program, the points at which a built-in may be replaced or code
     may run: whether the check vouches for no point, because the program holds what no ordering
     places or stores on the global object it cannot list (*UNPLACED*); whether the program holds
-    two sites or more (*MANY_SITES*); and the sites themselves, each with the run evaluating it and
-    as often as it is listed (*SITES*).
+    two sites or more (*MANY_SITES*); and the sites themselves, each with the run evaluating it
+    (*SITES*), of which how often a site is listed is no part.
     """
     UNPLACED = 'unplaced'
     MANY_SITES = 'many_sites'
@@ -492,13 +491,14 @@ class FlowChange(ReportChain['FlowChange']):
 @dataclass(eq=False)
 class TamperingChange(ReportChain['TamperingChange']):
     """
-    What one update of the sites a built-ins check keeps across edits
-    (`refinery.lib.scripts.js.analysis.tampering.update_tampering`) changed: the facts of the check
-    whose value differs from what they were when the sites were last found (`facts`). The update
-    makes the report, and the first finding of the sites after it names the facts
-    (`refinery.lib.scripts.js.analysis.tampering.TamperingState.report`): a reader that names a fact
-    of the check has the sites found before it reads the report. The reports of the updates of the
-    sites form a chain (`ReportChain`).
+    What the updates of the sites a built-ins check keeps across edits
+    (`refinery.lib.scripts.js.analysis.tampering.update_tampering`) changed since the sites were
+    last found: the facts of the check whose value differs from what they were then (`facts`). The
+    first finding of the sites after one update or more makes the report and links it, complete
+    (`refinery.lib.scripts.js.analysis.tampering.TamperingState.report`), so that until then the
+    state holds the report of the finding before: a reader that names a fact of the check has the
+    sites found before it reads the report. The reports of the findings form a chain
+    (`ReportChain`).
     """
     facts: frozenset[TamperingFact] = frozenset()
     later: TamperingChange | None = None
