@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Callable, TypeVar
 from unittest import mock
 
-from test import lines_executed
+from test import lines_executed, todo
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 from refinery.lib.scripts import Node, set_child, set_child_list
@@ -19,6 +19,7 @@ from refinery.lib.scripts.js.model import (
     JsIdentifier,
     JsMemberExpression,
     JsNumericLiteral,
+    JsObjectPattern,
     JsReturnStatement,
     JsScript,
     JsStaticBlock,
@@ -267,6 +268,20 @@ class TestKeptSitesAnswerAsOnesFoundFromScratch(KeptAnalysisTest):
             after=True,
         )
 
+    def test_a_destructuring_of_the_global_object_that_comes_to_take_out_the_function_constructor(self):
+        def edit(ast: JsScript):
+            pattern = _first(ast, JsObjectPattern)
+            taken = _first(_parse('const {eval, Function} = globalThis;'), JsObjectPattern).properties[1]
+            set_child_list(pattern, 'properties', [*pattern.properties, taken])
+
+        self._assertFollows(
+            '(function () { const {eval} = globalThis; function later() { eval("1"); }'
+            ' function caller() { Function("x")(); } caller(); console.log([1, 2].join()); later(); })();',
+            edit,
+            before=False,
+            after=False,
+        )
+
     def test_a_call_handing_over_the_global_object_that_stops_inside_a_trial_and_its_undo(self):
         self._assertFollowsInsideATrial(
             'function k(x) { return 0; } function f() { k(globalThis); } f(); console.log([1, 2].join());',
@@ -347,6 +362,17 @@ class TestTheCostOfKeepingTheSites(KeptAnalysisTest):
             return self._work_after(
                 F'{others} f(1); console.log([1, 2].join());',
                 lambda ast: set_child_list(_call_of(ast, 'f'), 'arguments', [_zero()]),
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @todo
+    def test_an_edit_in_a_statement_where_code_may_run_costs_finding_the_sites_nothing_for_the_places_in_the_others(self):
+        def work(count: int) -> int:
+            others = ' '.join(F'eval(s{index});' for index in range(count))
+            return self._work_after(
+                F'eval(s); {others} console.log([1, 2].join());',
+                lambda ast: set_child_list(_call_of(ast, 'eval'), 'arguments', [JsIdentifier(name='t')]),
             )
 
         self.assertWorkDoesNotGrow(work, 10)

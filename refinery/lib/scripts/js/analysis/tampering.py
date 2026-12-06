@@ -503,17 +503,17 @@ def _no_cache() -> ModelCache | None:
 class TamperingState:
     """
     What the built-ins check keeps across edits (`refinery.lib.scripts.modelcache.KeptSlot`): the
-    sites found in the code of each unit so far (*parts*); the places the facts of the program
-    list, or `None` where the stores on the global object cannot be listed (*places*); the sites
-    of each place listed: the store itself (*stores*), or the positions the value of a place where
-    code may run reaches (*flows*); each kept with the notes of what finding it read, which the
-    index holds by what they name (*index*). The units whose sites are not found yet (*due*); how
-    often each place is listed as last listed (*listed*), with where it is first listed
-    (*position*), and the places listed whose sites are not found yet (*waiting*); the sites of
-    the parts and places held, each as often as listed, gathered (*gathered*); where the state
-    stands in the reports of the states it reads (*standing*); and the cache that built the state
-    or last brought it up to date, held weakly (*cache*), over whose models the reuse check finds
-    the sites of a state built from scratch (`tampering_states_agree`).
+    sites found in the code of each unit so far (*parts*); the places the facts of the program list,
+    or `None` where the program holds what no ordering places or the stores on the global object
+    cannot be listed (*places*); the sites of each place listed: the store itself (*stores*), or the
+    positions the value of a place where code may run reaches (*flows*); each kept with the notes of
+    what finding it read, which the index holds by what they name (*index*). The units whose sites
+    are not found yet (*due*); how often each place is listed as last listed (*listed*), with where
+    it is first listed (*position*), and the places listed whose sites are not found yet
+    (*waiting*); the sites of the parts and places held, each as often as listed, gathered
+    (*gathered*); where the state stands in the reports of the states it reads (*standing*); and the
+    cache that built the state or last brought it up to date, held weakly (*cache*), over whose
+    models the reuse check finds the sites of a state built from scratch (`tampering_states_agree`).
     """
     due: set[Node]
     standing: Standing | None = None
@@ -767,7 +767,7 @@ class TamperingModel:
         own case: its eval-surface hazards are the whole-program questions the volatility boolean
         already refuses to freeze it on. `None` whenever any leg fails, the binding holds no
         single spelled value, or its only incompleteness is the nodeless entry write. Memoized per
-        (binding, read) for the model's lifetime, exactly as the site enumeration is — the
+        (binding, read) for the model's lifetime with the notes of what working it out read: the
         recognizer asks the same hops from the site enumeration and the flow walk.
         """
         if binding is None:
@@ -1038,14 +1038,13 @@ class TamperingModel:
         """
         Every point in the program at which a built-in may be replaced or executed code may run, or
         `None` where the program holds what no ordering places or the points cannot be enumerated
-        (`_places`). Found once, by `_found_sites`; the anchor's own
-        call node is excluded by the caller, its rebind routes owned by the gates of the execution
-        that asked. The sites in the code of each unit are those it gives (`_part`), and those of
-        each place the facts of the program list (`_places`) are the store itself or the positions
-        the value of a place where code may run reaches (`_place`); all are kept across edits, and
-        only those not kept are found, the units in the order a pass looks at them and the places
-        in the order listed, so that what an answer reads first does not depend on where a node
-        happens to be held.
+        (`_places`). Found once, by `_found_sites`; the anchor's own call node is excluded by the
+        caller, its rebind routes owned by the gates of the execution that asked. The sites in the
+        code of each unit are those it gives (`_part`), and those of each place the facts of the
+        program list (`_places`) are the store itself or the positions the value of a place where
+        code may run reaches (`_place`); all are kept across edits, and only those not kept are
+        found, the units in the order a pass looks at them and the places in the order listed, so
+        that what an answer reads first does not depend on where a node happens to be held.
         """
         state = self._state
         if self._places() is None:
@@ -1164,7 +1163,7 @@ class TamperingModel:
 
     def _sites_of_a_place(self, place: Owner, notes: ReadNotes) -> tuple[_Site, ...]:
         holder, node = place
-        with computing(self.model, self.model.unit_of(node), notes):
+        with computing(self.model, None, notes):
             if holder is Holder.STORE:
                 return self._with_activations([node])
             return self._with_activations(self._surface_sites(node, notes))
@@ -1177,6 +1176,7 @@ class TamperingModel:
         activation = self.dominance.activation_where_it_stands
         return tuple(_Site(node, activation(node)) for node in nodes)
 
+    @read_path(ReadKind.STANDING, subject='site')
     def _surface_sites(self, site: Node, notes: ReadNotes | None = None) -> list[Node]:
         """
         The sites an opaque reflective surface or a load of code implies. A dynamic `import()`, a
@@ -1186,7 +1186,8 @@ class TamperingModel:
         code it is handed, while a read of `Function` builds with it and the walk continues through
         the construction; a computed read on the global object names an unknown global and is
         followed without the construction continuation, so a call it flows into is a site at that
-        call. Where the sites are found for a result kept with *notes*, the walks note in them what
+        call. It reads the code around *site*, such as the pattern a destructuring takes names out
+        with; where the sites are found for a result kept with *notes*, the walks note in them what
         they read.
         """
         if isinstance(site, (JsImportExpression, JsCallExpression)):
