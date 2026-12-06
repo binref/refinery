@@ -3675,6 +3675,26 @@ class TestTheWorkOfTheKeptEffectModel(KeptAnalysisTest):
             return self._work(source, _body_of(F'f{count}', 'x = 1;'))(count)
         self.assertWorkGrowsLinearly(work, 50)
 
+    def test_two_parses_of_one_program_cost_asking_whether_a_writer_of_a_name_escapes_the_same_after_an_edit_in_each(self):
+        writers = ' '.join(F'function f{index}() {{ x = {index}; }}' for index in range(16))
+        source = F'var x = 0, z = 0; {writers} g(f11); h(x, z);'
+
+        def work() -> int:
+            ast = JsParser(source).parse()
+            cache = ModelCache(ast)
+            cache.effects
+            for index in range(16):
+                _body_of(F'f{index}', F'z = 1; x = {index};')(ast)
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False), \
+                    mock.patch.object(recordcheck, 'checking', [False]), \
+                    mock.patch.object(readguard, 'checking', [False]):
+                effects = cache.effects
+                binding = effects.model.lookup('x', effects.model.root_scope)
+                assert binding is not None
+                return lines_executed(lambda: effects.mutators_escape(binding))
+
+        self.assertEqual(len({work() for _ in range(6)}), 1)
+
 
 def _computed_key(root: Node) -> Node:
     for node in root.walk():

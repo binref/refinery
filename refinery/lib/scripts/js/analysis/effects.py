@@ -508,10 +508,15 @@ class EffectModel(EffectJudgments):
         (`function_escapes`), so a write to *binding* may occur at a point no call site enumerates. When
         true, the places *binding* changes cannot be pinned down, and a caller reasoning about where its
         value survives must treat it as volatile everywhere. Kept per binding with the notes of what
-        finding it read.
+        finding it read. The functions are asked in the order a pass looks at units
+        (`refinery.lib.scripts.analysis.units.UnitTree.in_look_order`), so that how many are asked
+        before one escapes does not depend on where the nodes are held.
         """
         writers = self._state.writers.get(binding, ())
-        return self._answers.mutators_escape.answer(binding, lambda _: any(map(self.function_escapes, writers)))
+        return self._answers.mutators_escape.answer(
+            binding,
+            lambda _: any(map(self.function_escapes, self.model.units.in_look_order(writers))),
+        )
 
     @read_path(ReadKind.WRITERS, subject='binding')
     def some_function_can_mutate(self, binding: Binding) -> bool:
