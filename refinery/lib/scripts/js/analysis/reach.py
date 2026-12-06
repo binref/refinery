@@ -13,7 +13,7 @@ from __future__ import annotations
 import enum
 
 from dataclasses import dataclass, field
-from typing import AbstractSet, Hashable, Iterable
+from typing import AbstractSet, Callable, Generic, Hashable, Iterable, Iterator, TypeVar
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.changes import (
@@ -27,10 +27,18 @@ from refinery.lib.scripts.js.analysis.changes import (
     Unknown,
 )
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
-from refinery.lib.scripts.js.analysis.reads import FACTS_REPORTED, NOTED, ReadKind, ReadNotes
+from refinery.lib.scripts.js.analysis.reads import (
+    FACTS_REPORTED,
+    NOTED,
+    NotedAnswers,
+    ReadKind,
+    ReadNotes,
+    settle_every_standing,
+)
 
 __all__ = [
     'Holder',
+    'KeptAnswers',
     'NoteIndex',
     'Owner',
     'REFERENCED_KINDS',
@@ -41,11 +49,16 @@ __all__ = [
 
 class Holder(enum.Enum):
     """
-    What holds notes beside its node (`Owner`): the part of a unit, or the last step of the summary
-    of a run, which reads the run as a whole.
+    What holds notes beside its node (`Owner`): the part of a unit; the last step of the summary
+    of a run, which reads the run as a whole; the flow of the value of a place where code may run,
+    which reads every position the value reaches; a store on the global object, which reads where
+    it stands; or the places of a program, as its facts list them, held by its root.
     """
     PART = 'part'
     LAST_STEP = 'last_step'
+    FLOW = 'flow'
+    STORE = 'store'
+    PLACES = 'places'
 
 
 Owner = tuple[Holder, Node]
@@ -63,6 +76,8 @@ _Held = _Key | set[_Key]
 """
 The holders of one entry of the index: one holder as it is, several in a set.
 """
+
+_Answer = TypeVar('_Answer')
 
 
 def _stored(holder: Owner | int) -> _Key:
@@ -304,6 +319,77 @@ class NoteIndex:
         for holder in self.whole:
             add(('whole', None), holder, frozenset())
         return owned
+
+
+class KeptAnswers(Generic[_Answer]):
+    """
+    The answers a state kept across edits keeps for one question about nodes
+    (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`), each with the notes of what working it
+    out read, which the index of the state (*index*) holds under the result the node and *holder*
+    are (`Owner`) from the answer being worked out until it is forgotten, settled as a result kept
+    across edits holds them (`refinery.lib.scripts.js.analysis.reads.settle_every_standing`).
+    """
+
+    def __init__(self, index: NoteIndex, holder: Holder):
+        self._answers: NotedAnswers[Node, _Answer] = NotedAnswers()
+        self._index = index
+        self._holder = holder
+
+    def answer(
+        self,
+        node: Node,
+        compute: Callable[[ReadNotes], _Answer],
+        unit_of: Callable[[Node], Node | None],
+        taken: Callable[[_Answer], object] | None = None,
+    ) -> _Answer:
+        """
+        The answer kept for *node*, worked out by *compute* where none is kept, whose notes are then
+        settled, finding the unit holding a node with *unit_of*, and indexed, and *taken* is handed
+        the answer.
+        """
+        answers = self._answers
+        new = node not in answers
+        answer = answers.answer(node, compute)
+        if new and (held := answers.kept(node)) is not None:
+            settle_every_standing(held[1], unit_of)
+            self._index.take((self._holder, node), held[1])
+            if taken is not None:
+                taken(answer)
+        return answer
+
+    def kept(self, node: Node) -> tuple[_Answer, ReadNotes] | None:
+        """
+        The answer kept for *node* with its notes, or `None` where none is kept.
+        """
+        return self._answers.kept(node)
+
+    def forget(self, node: Node) -> tuple[_Answer, ReadNotes] | None:
+        """
+        Forget the answer kept for *node* and take its notes out of the index; the answer forgotten
+        with its notes, or `None` where none was kept.
+        """
+        held = self._answers.kept(node)
+        if held is not None:
+            self._answers.forget(node)
+            self._index.drop((self._holder, node), held[1])
+        return held
+
+    def index_into(self, index: NoteIndex) -> None:
+        """
+        Take the notes of every answer kept into *index*, as the index of the state holds them.
+        """
+        for node in self._answers:
+            if (held := self._answers.kept(node)) is not None:
+                index.take((self._holder, node), held[1])
+
+    def __contains__(self, node: object) -> bool:
+        return node in self._answers
+
+    def __iter__(self) -> Iterator[Node]:
+        return iter(self._answers)
+
+    def __len__(self) -> int:
+        return len(self._answers)
 
 
 def reached(

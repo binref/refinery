@@ -38,29 +38,53 @@ asking the oracle presupposes.
 The sites are those of the tree the models were built for. A pass that asks across its own edits
 names this model among the models it holds, and has the sites enumerated when it starts to hold it
 and whenever it renews it (`refinery.lib.scripts.modelcache.ModelCacheBase.hold`); no edit removes
-one. Code a pass inlines from a string runs where the string was executed; the models allow for any
-code running there, so the site that executed the string stands for the inlined code until the
-models are rebuilt. Where the tree was edited before the sites were enumerated, they are not
-enumerated from the edited tree, and no anchor is vouched for.
+one. The sites in the code of each unit, and those the value of each place where code may run
+reaches, are kept across edits with the notes of what finding them read (`TamperingState`), so an
+enumeration after an edit finds again only those the edit reached (`update_tampering`). Code a
+pass inlines from a string runs where the string was executed; the models allow for any code
+running there, so the site that executed the string stands for the inlined code until the models
+are rebuilt. Where the tree was edited before the sites were enumerated, they are not enumerated
+from the edited tree, and no anchor is vouched for.
 """
 from __future__ import annotations
 
+import functools
+import typing
+import weakref
+
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Callable, ClassVar, Collection, NamedTuple
+from typing import Callable, ClassVar, Collection, Iterable, NamedTuple
 
 from refinery.lib.scripts import Node, tree_version
 from refinery.lib.scripts.analysis.cycles import CycleModel
+from refinery.lib.scripts.js.analysis.changes import (
+    EffectChange,
+    FlowChange,
+    ModelChange,
+    RecordChange,
+    ReportChain,
+    ScanChange,
+    Standing,
+)
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import AnchoredTrust, EffectModel, side_effect_free
-from refinery.lib.scripts.js.analysis.evaluation import enclosing_run
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
     ScopeKind,
     SemanticModel,
     _pattern_reflective_exposure,
 )
-from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, ReadNotes, read_path
+from refinery.lib.scripts.js.analysis.reach import Holder, KeptAnswers, NoteIndex, Owner, reached
+from refinery.lib.scripts.js.analysis.reads import (
+    NotedAnswers,
+    ReadKind,
+    ReadNotes,
+    computing,
+    notes_the_code_around,
+    read_path,
+    read_the_code_of,
+)
 from refinery.lib.scripts.js.keys import (
     NO_IS_STRICTER,
     KeyAssumptions,
@@ -73,6 +97,7 @@ from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,
     JsCallExpression,
     JsExpressionStatement,
+    JsFunctionNode,
     JsIdentifier,
     JsImportExpression,
     JsMemberExpression,
@@ -85,6 +110,10 @@ from refinery.lib.scripts.js.model import (
     strip_parens,
     wraps_return,
 )
+from refinery.lib.scripts.modelcache import ChangeSet
+
+if typing.TYPE_CHECKING:
+    from refinery.lib.scripts.js.analysis.cache import ModelCache
 
 #: How many name-to-value hops the recognizer follows in search of the `Function` intrinsic. A
 #: chain longer than any real spelling of it is a cycle, and the limit answers undecided
@@ -243,8 +272,8 @@ def _denotes_function_intrinsic(
         if value is None and positioned_value is not None:
             value = positioned_value(binding, base)
             if value is not None:
-                return isinstance(value, FUNCTION_NODES) and not wraps_return(value)
-        if not isinstance(value, FUNCTION_NODES) or wraps_return(value):
+                return isinstance(value, FUNCTION_NODES) and not _wraps_return_where(value, model)
+        if not isinstance(value, FUNCTION_NODES) or _wraps_return_where(value, model):
             return False
         return dominance.binding_established_before(binding, member)
 
@@ -269,6 +298,8 @@ def _denotes_function_intrinsic(
             value = positioned_value(binding, expr)
         if value is None:
             return False
+        if isinstance(value, (JsIdentifier, JsMemberExpression, JsParenthesizedExpression)):
+            _read_the_code_holding(value, model)
         verdict = _denotes_function_intrinsic(
             value, model, effects, dominance,
             eval_string=eval_string, read_effect=read_effect,
@@ -292,6 +323,25 @@ def _denotes_function_intrinsic(
             assumptions=model.assumed_keys,
         )
     return False
+
+
+def _wraps_return_where(function: JsFunctionNode, model: SemanticModel) -> bool:
+    """
+    Whether calling the function *function*, the value of a name, gives something other than what
+    it returns (`refinery.lib.scripts.js.model.wraps_return`), read as code of the unit holding it.
+    """
+    _read_the_code_holding(function, model)
+    return wraps_return(function)
+
+
+def _read_the_code_holding(node: Node, model: SemanticModel) -> None:
+    """
+    Note, where the computation in progress notes the code around a node
+    (`refinery.lib.scripts.js.analysis.reads.notes_the_code_around`), that the code of the unit
+    holding *node* was read; the unit is found only there.
+    """
+    if notes_the_code_around():
+        read_the_code_of(model.unit_of(node))
 
 
 def _denotes_function_constructor(
@@ -360,26 +410,205 @@ class SitesFoundLate(RuntimeError):
     """
 
 
+_READS: frozenset[type[ReportChain]] = frozenset({
+    ModelChange,
+    RecordChange,
+    FlowChange,
+    ScanChange,
+    EffectChange,
+})
+"""
+The states whose reports the sites a built-ins check keeps across edits read
+(`TamperingState.standing`): the semantic model, the records of its bindings, the graphs, the write
+scan and the effect model.
+"""
+
+
+class _Site(NamedTuple):
+    """
+    A site of the built-ins check (`TamperingModel`), a point at which a built-in may be replaced or
+    executed code may run (*node*), with the activation evaluating it
+    (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.activation_of`).
+    """
+    node: Node
+    activation: Node
+
+
+@dataclass(eq=False)
+class _Gathered:
+    """
+    Sites gathered from the parts and places that give them: how often each is listed, by its
+    identity (*listed*), how many there are (*count*), the sites grouped by the activation
+    evaluating each, each once, in the order they were first gathered (*grouped*), as
+    `refinery.lib.scripts.js.analysis.dominance.DominanceModel.none_can_precede` reads them, and
+    how often each is gathered in its group, by the identities of the activation and the site
+    (*held*), so that letting go of a site costs the same wherever it stands in its group.
+    """
+    listed: Counter[int] = field(default_factory=Counter)
+    count: int = 0
+    grouped: dict[Node, dict[int, Node]] = field(default_factory=dict)
+    held: Counter[tuple[int, int]] = field(default_factory=Counter)
+
+    def add(self, sites: Iterable[_Site], times: int = 1) -> None:
+        """
+        Gather *sites*, each *times* times.
+        """
+        if not times:
+            return
+        for node, activation in sites:
+            self.listed[id(node)] += times
+            self.count += times
+            self.held[id(activation), id(node)] += times
+            self.grouped.setdefault(activation, {}).setdefault(id(node), node)
+
+    def remove(self, sites: Iterable[_Site], times: int = 1) -> None:
+        """
+        Let go of *sites*, each gathered *times* times before.
+        """
+        if not times:
+            return
+        for node, activation in sites:
+            key = id(node)
+            if (left := self.listed[key] - times) > 0:
+                self.listed[key] = left
+            else:
+                del self.listed[key]
+            self.count -= times
+            pair = id(activation), key
+            if (left := self.held[pair] - times) > 0:
+                self.held[pair] = left
+                continue
+            del self.held[pair]
+            group = self.grouped[activation]
+            del group[key]
+            if not group:
+                del self.grouped[activation]
+
+
+class _Places(NamedTuple):
+    """
+    The places of a program that the facts of the program list, each as often as listed and in
+    the order listed (*listed*): the stores on the global object under a key only the runtime
+    resolves, the opaque reflective surfaces and the loads of code, each the result that holds its
+    sites (`refinery.lib.scripts.js.analysis.reach.Owner`, `Holder.STORE` and `Holder.FLOW`).
+    """
+    listed: tuple[Owner, ...]
+
+
+def _no_cache() -> ModelCache | None:
+    return None
+
+
+@dataclass(eq=False)
+class TamperingState:
+    """
+    What the built-ins check keeps across edits (`refinery.lib.scripts.modelcache.KeptSlot`): the
+    sites found in the code of each unit so far (*parts*); the places the facts of the program
+    list, or `None` where the stores on the global object cannot be listed (*places*); the sites
+    of each place listed: the store itself (*stores*), or the positions the value of a place where
+    code may run reaches (*flows*); each kept with the notes of what finding it read, which the
+    index holds by what they name (*index*). The units whose sites are not found yet (*due*); how
+    often each place is listed as last listed (*listed*), with where it is first listed
+    (*position*), and the places listed whose sites are not found yet (*waiting*); the sites of
+    the parts and places held, each as often as listed, gathered (*gathered*); where the state
+    stands in the reports of the states it reads (*standing*); and the cache that built the state
+    or last brought it up to date, held weakly (*cache*), over whose models the reuse check finds
+    the sites of a state built from scratch (`tampering_states_agree`).
+    """
+    due: set[Node]
+    standing: Standing | None = None
+    cache: Callable[[], ModelCache | None] = _no_cache
+    index: NoteIndex = field(default_factory=NoteIndex)
+    listed: Counter[Owner] = field(default_factory=Counter)
+    position: dict[Owner, int] = field(default_factory=dict)
+    waiting: set[Owner] = field(default_factory=set)
+    gathered: _Gathered = field(default_factory=_Gathered)
+    parts: KeptAnswers[tuple[_Site, ...]] = field(init=False)
+    places: KeptAnswers[_Places | None] = field(init=False)
+    stores: KeptAnswers[tuple[_Site, ...]] = field(init=False)
+    flows: KeptAnswers[tuple[_Site, ...]] = field(init=False)
+
+    def __post_init__(self):
+        index = self.index
+        self.parts = KeptAnswers(index, Holder.PART)
+        self.places = KeptAnswers(index, Holder.PLACES)
+        self.stores = KeptAnswers(index, Holder.STORE)
+        self.flows = KeptAnswers(index, Holder.FLOW)
+
+    def sites_of(self, place: Owner) -> KeptAnswers[tuple[_Site, ...]]:
+        """
+        The sites kept of places of the kind of *place*.
+        """
+        return self.stores if place[0] is Holder.STORE else self.flows
+
+    def forget_part(self, unit: Node) -> None:
+        """
+        Forget the sites found in the code of *unit* and their notes, so that they are due again.
+        """
+        if (held := self.parts.forget(unit)) is not None:
+            self.gathered.remove(held[0])
+            self.due.add(unit)
+
+    def forget_place(self, place: Owner) -> None:
+        """
+        Forget the sites of *place* and their notes, so that they wait to be found again where the
+        place is listed.
+        """
+        if (held := self.sites_of(place).forget(place[1])) is None:
+            return
+        if times := self.listed[place]:
+            self.gathered.remove(held[0], times)
+            self.waiting.add(place)
+
+    def forget_places(self, root: Node) -> None:
+        """
+        Forget the places the facts of the program list and their notes, so that they are listed
+        again.
+        """
+        self.places.forget(root)
+
+    def relist(self, places: _Places | None) -> None:
+        """
+        Make *places* the places listed: the sites of a place no longer listed are forgotten, and
+        those of every place are gathered as often as it is listed; a place listed whose sites are
+        not found waits.
+        """
+        now: Counter[Owner] = Counter(() if places is None else places.listed)
+        before = self.listed
+        for place in [place for place in before if place not in now]:
+            if (held := self.sites_of(place).forget(place[1])) is not None:
+                self.gathered.remove(held[0], before[place])
+            self.waiting.discard(place)
+        for place, times in now.items():
+            if (held := self.sites_of(place).kept(place[1])) is None:
+                self.waiting.add(place)
+            elif (change := times - before[place]) > 0:
+                self.gathered.add(held[0], change)
+            elif change < 0:
+                self.gathered.remove(held[0], -change)
+        self.listed = now
+        self.position = {}
+        for at, place in enumerate(() if places is None else places.listed):
+            self.position.setdefault(place, at)
+
+
 @dataclass(eq=False)
 class _TamperingAnswers:
     """
     The answers a tampering model gave to the questions asked of it: whether its sites were *found*,
-    and the *sites*, or `None` where it vouches for no anchor (`TamperingModel.find_sites`), with
-    how often each is *listed* and the sites *grouped* by the activation evaluating each; whether
+    and the *sites*, or `None` where it vouches for no anchor (`TamperingModel.find_sites`); whether
     the built-ins are intact at each anchor; whether each activation, and every one up to the script
     root, is invoked at most once (*once*); where the value of each function flows (*flows*) and
-    whether nothing can run it but what its flow lists (*complete*), each with the notes of what
-    finding it read; and the single value a binding holds at a point.
+    whether nothing can run it but what its flow lists (*complete*); and the single value a binding
+    holds at a point (*positioned*), each with the notes of what finding it read.
     """
     found: bool = False
-    sites: list[Node] | None = None
-    listed: Counter[int] = field(default_factory=Counter)
-    grouped: dict[Node, list[Node]] = field(default_factory=dict)
+    sites: _Gathered | None = None
     intact_at: dict[int, bool] = field(default_factory=dict)
-    once: dict[Node | None, bool] = field(default_factory=dict)
+    once: NotedAnswers[Node | None, bool] = field(default_factory=NotedAnswers)
     flows: NotedAnswers[Node, _Flow] = field(default_factory=NotedAnswers)
     complete: NotedAnswers[Node, bool] = field(default_factory=NotedAnswers)
-    positioned: dict[tuple[int, int], Node | None] = field(default_factory=dict)
+    positioned: NotedAnswers[tuple[int, int], Node | None] = field(default_factory=NotedAnswers)
 
 
 class TamperingModel:
@@ -394,11 +623,16 @@ class TamperingModel:
     ask which single value a binding holds at one point with
     `singular_value_at` — the positioned value question the same models answer; ask whether every
     invocation of a function discards its completion value with
-    `every_invocation_discards_the_value`. Build through `build_tampering`.
+    `every_invocation_discards_the_value`. A cache serves one for every version of its tree
+    (`refinery.lib.scripts.js.analysis.cache.ModelCache.tampering`).
 
     A model is made of the models it reads, as the cache serving it serves them, the version of the
-    tree they describe, and the answers to the questions asked of it; it works out nothing beyond
-    them, and a cache builds one for every version of its tree.
+    tree they describe, the sites it keeps across edits (*state*, `TamperingState`), and the answers
+    to the questions asked of it; it works out nothing beyond them, and a cache builds one for every
+    version of its tree. The sites found in the code of each unit are kept with the notes of what
+    finding them read until an edit reaches what they read (`update_tampering`), and so are the
+    sites the value of each place where code may run reaches; a model built without a state starts
+    from none.
     """
 
     #: When set, a model asked for its sites for the first time after the tree moved past the
@@ -413,12 +647,14 @@ class TamperingModel:
         dominance: DominanceModel,
         cycles: CycleModel,
         version: int,
+        state: TamperingState | None = None,
     ):
         self.model = model
         self.effects = effects
         self.dominance = dominance
         self._cycles = cycles
         self._version = version
+        self._state = TamperingState(set(model.pieces)) if state is None else state
         self._answers = _TamperingAnswers()
 
     def builtins_intact_at(self, anchor: Node) -> bool:
@@ -478,11 +714,11 @@ class TamperingModel:
         """
         self._found_sites()
 
-    def _found_sites(self) -> list[Node] | None:
+    def _found_sites(self) -> _Gathered | None:
         """
         The sites, found at the first call: `None` where no anchor is vouched for, because the tree
-        moved past the version the models describe before the sites were found, the program holds
-        what no ordering places (`_program_is_clear`), or the sites cannot be enumerated (`_sites`).
+        moved past the version the models describe before the sites were found, or the program
+        holds what no ordering places or the sites cannot be enumerated (`_sites`).
         """
         answers = self._answers
         if not answers.found:
@@ -493,13 +729,8 @@ class TamperingModel:
                         ' past the version its models describe'
                     )
                 sites = None
-            elif self._program_is_clear():
-                sites = self._sites()
             else:
-                sites = None
-            if sites is not None:
-                answers.listed = Counter(id(site) for site in sites)
-                answers.grouped = self.dominance.by_activation(sites)
+                sites = self._sites()
             answers.sites = sites
             answers.found = True
         return answers.sites
@@ -508,11 +739,11 @@ class TamperingModel:
         sites = self._found_sites()
         if sites is None:
             return False
-        if self._answers.listed[id(anchor)] == len(sites):
+        if sites.listed[id(anchor)] == sites.count:
             return True
         if not self.at_most_once(anchor):
             return False
-        return self.dominance.none_can_precede(self._answers.grouped, anchor)
+        return self.dominance.none_can_precede(sites.grouped, anchor)
 
     def singular_value_at(self, binding: Binding | None, at: Node) -> Node | None:
         """
@@ -541,10 +772,10 @@ class TamperingModel:
         """
         if binding is None:
             return None
-        key = (id(binding), id(at))
-        if key not in self._answers.positioned:
-            self._answers.positioned[key] = self._compute_singular_value_at(binding, at)
-        return self._answers.positioned[key]
+        return self._answers.positioned.answer(
+            (id(binding), id(at)),
+            lambda notes: self._compute_singular_value_at(binding, at),
+        )
 
     def _compute_singular_value_at(self, binding: Binding, at: Node) -> Node | None:
         owner = binding.scope.var_scope
@@ -565,16 +796,6 @@ class TamperingModel:
             return None
         return values[0]
 
-    def _program_is_clear(self) -> bool:
-        """
-        Whether the program holds nothing that cannot be ordered against an anchor: no static
-        import declaration, no `with` statement, and no span of source the model never read. Each
-        of these may rebind or invoke anything at a point no dominance question places, so their
-        presence refuses every anchor rather than degrading to an ordering that cannot hold
-        (`refinery.lib.scripts.js.analysis.model.SemanticModel.has_unorderable_construct`).
-        """
-        return not self.model.has_unorderable_construct()
-
     def at_most_once(self, anchor: Node) -> bool:
         """
         Whether *anchor* executes at most once: its own control-flow node is off a cycle, and
@@ -591,21 +812,27 @@ class TamperingModel:
         located = self.dominance.locate(anchor)
         if located is None:
             return False
-        if self._cycles.on_a_cycle(located[0], located[1]):
+        graph, node = located
+        if self._cycles.on_a_cycle(graph, node):
             return False
-        return self._invoked_at_most_once(enclosing_run(anchor))
+        owner = graph.owner
+        return self._invoked_at_most_once(None if owner is self.model.root else owner)
+
+    def _activation(self, point: Node) -> Node | None:
+        """
+        The run owner whose invocation evaluates *point*, or `None` where the script's own run does
+        (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.activation_of`).
+        """
+        activation = self.dominance.activation_of(point)
+        return None if activation is self.model.root else activation
 
     def _invoked_at_most_once(self, function: Node | None) -> bool:
         """
         Whether *function*, and every activation from it up to the script root, is invoked at most
         once, as `at_most_once` states it; `True` for the script root, which *function* is `None`
-        for. Kept per activation.
+        for. Kept per activation with the notes of what finding it read.
         """
-        once = self._answers.once
-        known = once.get(function)
-        if known is None:
-            known = once[function] = self._compute_invoked_at_most_once(function)
-        return known
+        return self._answers.once.answer(function, lambda notes: self._compute_invoked_at_most_once(function))
 
     def _compute_invoked_at_most_once(self, function: Node | None) -> bool:
         seen: set[int] = set()
@@ -619,11 +846,12 @@ class TamperingModel:
             if flow.escapes or len(flow.invocations) != 1:
                 return False
             point = flow.invocations[0]
-            if enclosing_run(point) is function:
+            caller = self._activation(point)
+            if caller is function:
                 return False
             if not self._invocation_is_singly_executed(function, point):
                 return False
-            function = enclosing_run(point)
+            function = caller
         return True
 
     def _invocation_is_singly_executed(self, function: Node, point: Node) -> bool:
@@ -704,6 +932,7 @@ class TamperingModel:
         frontier: list[Node] = [*names.reads] if names is not None else [function]
         return self._flow(frontier, through_constructions=False, notes=notes)
 
+    @read_path(ReadKind.STANDING)
     def _flow(self, frontier: list[Node], *, through_constructions: bool, notes: ReadNotes | None = None) -> _Flow:
         """
         The one forward value-flow walk: every position that obtains a value the walk follows. The
@@ -718,8 +947,9 @@ class TamperingModel:
         or a value expression. A binding the walk follows must have its reads enumerable: dynamic
         references a `with` body records, or a write nothing attributes, make the flow escape
         rather than guess at what runs. Where the walk is made for an answer kept with *notes*, it
-        notes in them the code around every position, in the run evaluating it, and what each name
-        it follows is, holds and where it is read.
+        notes in them the code around every position, as the code of the unit holding what holds
+        the position (`refinery.lib.scripts.js.analysis.model.SemanticModel.read_around`), and what
+        each name it follows is, holds and where it is read.
         """
         invocations: list[Node] = []
         escapes: list[Node] = []
@@ -730,10 +960,10 @@ class TamperingModel:
             if id(node) in visited:
                 continue
             visited.add(id(node))
-            if notes is not None:
-                self.dominance.read_around(node)
             cursor = node
             parent = cursor.parent
+            if notes is not None and parent is not None:
+                self.model.read_around(parent)
             while isinstance(parent, JsParenthesizedExpression):
                 cursor = parent
                 parent = cursor.parent
@@ -744,13 +974,7 @@ class TamperingModel:
                 isinstance(parent, (JsCallExpression, JsNewExpression))
                 and parent.callee is cursor
             ):
-                if (
-                    through_constructions
-                    and denotes_function_intrinsic(
-                        parent.callee, self.model, self.effects, self.dominance,
-                        positioned_value=self.singular_value_at,
-                    ) is True
-                ):
+                if through_constructions and self._constructs_with(parent.callee) is True:
                     pending.append(parent)
                     continue
                 invocations.append(parent)
@@ -792,9 +1016,10 @@ class TamperingModel:
             return None
         if binding is not None and notes is not None:
             notes.read_name(binding)
-        if binding is None or binding.dynamic_refs or binding.has_indefinite_write:
+        model = self.model
+        if binding is None or model.dynamic_references(binding) or binding.has_indefinite_write:
             return None
-        return list(binding.reads)
+        return list(model.reads_of(binding))
 
     def _may_be_global_object(self, node: Node | None) -> bool:
         """
@@ -809,47 +1034,150 @@ class TamperingModel:
             return True
         return self.model.may_be_the_global_object(node)
 
-    def _sites(self) -> list[Node] | None:
+    def _sites(self) -> _Gathered | None:
         """
         Every point in the program at which a built-in may be replaced or executed code may run, or
-        `None` when that cannot be enumerated — the hand-over of the global object to a callee that
-        may write it, a fact with no site to order. Found once, by `_found_sites`; the anchor's own
+        `None` where the program holds what no ordering places or the points cannot be enumerated
+        (`_places`). Found once, by `_found_sites`; the anchor's own
         call node is excluded by the caller, its rebind routes owned by the gates of the execution
-        that asked.
+        that asked. The sites in the code of each unit are those it gives (`_part`), and those of
+        each place the facts of the program list (`_places`) are the store itself or the positions
+        the value of a place where code may run reaches (`_place`); all are kept across edits, and
+        only those not kept are found, the units in the order a pass looks at them and the places
+        in the order listed, so that what an answer reads first does not depend on where a node
+        happens to be held.
         """
-        stores = self.model.opaque_global_write_sites()
-        if stores is None:
+        state = self._state
+        if self._places() is None:
             return None
-        sites: list[Node] = list(stores)
-        root = self.model.root
-        for node in root.walk():
-            if not isinstance(node, (JsCallExpression, JsNewExpression)):
-                continue
-            if any(
-                self._may_be_global_object(argument)
-                for argument in node.arguments
-            ):
-                sites.append(node)
-        for site in self.model.opaque_reflection_sites():
-            sites.extend(self._surface_sites(site))
-        for site in self.model.code_load_sites():
-            sites.extend(self._surface_sites(site))
-        for node in root.walk():
-            if not isinstance(node, (JsCallExpression, JsNewExpression)):
-                continue
-            verdict = denotes_function_intrinsic(
-                node.callee, self.model, self.effects, self.dominance,
-                positioned_value=self.singular_value_at,
-            )
-            if verdict is True:
-                flow = self._flow([node], through_constructions=True)
-                sites.extend(flow.invocations)
-                sites.extend(flow.escapes)
-            elif verdict is None:
-                sites.append(node)
-        return sites
+        for unit in self.model.units.in_look_order(state.due):
+            self._part(unit)
+        for place in sorted(state.waiting, key=state.position.__getitem__):
+            self._place(place)
+        return state.gathered
 
-    def _surface_sites(self, site: Node) -> list[Node]:
+    def _places(self) -> _Places | None:
+        """
+        The places the facts of the program list (`_Places`), listed at the first question after an
+        edit reached what listing them read and kept with the notes of it; the state is brought to
+        the places listed (`TamperingState.relist`). `None` where no anchor is vouched for: the
+        program holds a static import declaration, a `with` statement or a span of source the model
+        never read, each of which may rebind or invoke anything at a point no ordering places
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.has_unorderable_construct`), or the
+        stores on the global object under a key only the runtime resolves cannot be listed: the
+        global object is handed over to a callee that may write it, a fact with no site to order.
+        """
+        state = self._state
+        return state.places.answer(
+            self.model.root,
+            self._listed_places,
+            self.model.unit_of,
+            state.relist,
+        )
+
+    def _listed_places(self, notes: ReadNotes) -> _Places | None:
+        model = self.model
+        with computing(model, None, notes):
+            if model.has_unorderable_construct():
+                return None
+            if (stores := model.opaque_global_write_sites()) is None:
+                return None
+            return _Places((
+                *((Holder.STORE, store) for store in stores),
+                *((Holder.FLOW, place) for place in model.opaque_reflection_sites()),
+                *((Holder.FLOW, place) for place in model.code_load_sites()),
+            ))
+
+    def _part(self, unit: Node) -> tuple[_Site, ...]:
+        """
+        The sites in the code *unit* covers, found at the first question about them and kept with
+        the notes of what finding them read, which are indexed by what they name.
+        """
+        state = self._state
+
+        def took(part: tuple[_Site, ...]) -> None:
+            state.due.discard(unit)
+            state.gathered.add(part)
+
+        return state.parts.answer(
+            unit,
+            functools.partial(self._computed_part, unit),
+            self.model.unit_of,
+            took,
+        )
+
+    def _computed_part(self, unit: Node, notes: ReadNotes) -> tuple[_Site, ...]:
+        """
+        The sites in the code *unit* covers, as the model read it off the unit
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.pieces`), noting in *notes* what
+        finding them reads: every call handing over what may be the global object, every call whose
+        callee no reading of the text decides, and the positions the value of every construction
+        through `Function` reaches.
+        """
+        found: list[Node] = []
+        with computing(self.model, unit, notes):
+            for node in self.model.pieces[unit].walk:
+                if not isinstance(node, (JsCallExpression, JsNewExpression)):
+                    continue
+                if any(self._may_be_global_object(argument) for argument in node.arguments):
+                    found.append(node)
+                verdict = self._constructs_with(node.callee)
+                if verdict is True:
+                    flow = self._flow([node], through_constructions=True, notes=notes)
+                    found.extend(flow.invocations)
+                    found.extend(flow.escapes)
+                elif verdict is None:
+                    found.append(node)
+            return self._with_activations(found)
+
+    @read_path(ReadKind.VALUES)
+    def _constructs_with(self, callee: Node | None) -> bool | None:
+        """
+        Whether *callee* denotes the `Function` intrinsic (`denotes_function_intrinsic`), with the
+        value of a name it reads at the position read where the program-wide value refuses
+        (`singular_value_at`): what the values of the names it follows are.
+        """
+        return denotes_function_intrinsic(
+            callee, self.model, self.effects, self.dominance,
+            positioned_value=self.singular_value_at,
+        )
+
+    def _place(self, place: Owner) -> tuple[_Site, ...]:
+        """
+        The sites of *place*, a place the facts of the program list, found at the first question
+        about them and kept with the notes of what finding them read, which are indexed by what
+        they name: a store on the global object is a site itself, and the sites of a place where
+        code may run are the positions its value reaches (`_surface_sites`).
+        """
+        state = self._state
+
+        def took(sites: tuple[_Site, ...]) -> None:
+            state.waiting.discard(place)
+            state.gathered.add(sites, state.listed[place])
+
+        return state.sites_of(place).answer(
+            place[1],
+            functools.partial(self._sites_of_a_place, place),
+            self.model.unit_of,
+            took,
+        )
+
+    def _sites_of_a_place(self, place: Owner, notes: ReadNotes) -> tuple[_Site, ...]:
+        holder, node = place
+        with computing(self.model, self.model.unit_of(node), notes):
+            if holder is Holder.STORE:
+                return self._with_activations([node])
+            return self._with_activations(self._surface_sites(node, notes))
+
+    def _with_activations(self, nodes: Iterable[Node]) -> tuple[_Site, ...]:
+        """
+        Each of *nodes* with the activation evaluating it, read off where it stands
+        (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.activation_where_it_stands`).
+        """
+        activation = self.dominance.activation_where_it_stands
+        return tuple(_Site(node, activation(node)) for node in nodes)
+
+    def _surface_sites(self, site: Node, notes: ReadNotes | None = None) -> list[Node]:
         """
         The sites an opaque reflective surface or a load of code implies. A dynamic `import()`, a
         string timer and a `require` that loads code run code at their own node; every other surface
@@ -858,7 +1186,8 @@ class TamperingModel:
         code it is handed, while a read of `Function` builds with it and the walk continues through
         the construction; a computed read on the global object names an unknown global and is
         followed without the construction continuation, so a call it flows into is a site at that
-        call.
+        call. Where the sites are found for a result kept with *notes*, the walks note in them what
+        they read.
         """
         if isinstance(site, (JsImportExpression, JsCallExpression)):
             return [site]
@@ -875,7 +1204,8 @@ class TamperingModel:
                 binding = self._destructured_binding(site, name)
                 if binding is None:
                     return [site]
-                flows.append(self._flow(list(binding.reads), through_constructions=follows_construction))
+                reads: list[Node] = list(self.model.reads_of(binding))
+                flows.append(self._flow(reads, through_constructions=follows_construction, notes=notes))
             return [
                 position
                 for flow in flows
@@ -883,7 +1213,7 @@ class TamperingModel:
             ]
         else:
             return [site]
-        flow = self._flow([site], through_constructions=through_constructions)
+        flow = self._flow([site], through_constructions=through_constructions, notes=notes)
         return [*flow.invocations, *flow.escapes]
 
     def _destructured_reflective_names(
@@ -954,17 +1284,157 @@ def _pattern_properties(pattern: Node) -> list[JsProperty]:
     return [prop for prop in pattern.properties if isinstance(prop, JsProperty)]
 
 
-def build_tampering(
-    model: SemanticModel,
-    effects: EffectModel,
-    dominance: DominanceModel,
-    cycles: CycleModel,
-    version: int,
-) -> TamperingModel:
+def _standing(models: ModelCache) -> Standing:
+    return models.standing(_READS, _READS)
+
+
+def build_tampering_state(models: ModelCache) -> TamperingState:
     """
-    Build the `TamperingModel` for a script's analysis models, reusing *dominance* and *cycles* the
-    caller already holds. *version* is the version of the tree the models describe
-    (`refinery.lib.scripts.tree_version`). The host entry points the multiplicity guard refuses are
-    the ones *model* was built under.
+    The sites of the program of the cache *models* kept across edits, none found yet, standing at
+    the reports of the models the cache serves.
     """
-    return TamperingModel(model, effects, dominance, cycles, version)
+    return TamperingState(
+        set(models.model_without_the_scan.pieces),
+        _standing(models),
+        weakref.ref(models),
+    )
+
+
+def update_tampering(state: TamperingState, changes: ChangeSet) -> TamperingState:
+    """
+    Make *state* the sites of its program as it now stands, from the reports of the updates of the
+    states it reads since the ones it stands at. The sites of a unit, or of a place where code may
+    run, are forgotten where the rules of the index of notes reach them
+    (`refinery.lib.scripts.js.analysis.reach.reached`): the model built the unit again, made it or
+    looked up again what the names in its code resolve to, or something finding them read of a
+    binding, a graph or a fact changed. The units the model made are due, and those it dropped are
+    forgotten. The places the facts of the program list are forgotten where what listing them read
+    changed, and listed again at the next question (`TamperingState.relist`). Where what changed in
+    any of the states is not known, the sites are found from scratch.
+    """
+    models = typing.cast('ModelCache', changes.models)
+    now = _standing(models)
+    changed = None if state.standing is None else state.standing.until(now)
+    if changed is None or not changed.knows(*_READS):
+        return build_tampering_state(models)
+    model = models.model_without_the_scan
+    for holder, node in reached(state.index, model, changed, frozenset()):
+        if holder is Holder.PART:
+            state.forget_part(node)
+        elif holder is Holder.PLACES:
+            state.forget_places(node)
+        else:
+            state.forget_place((holder, node))
+    report = changed.known(ModelChange)
+    for unit in report.dropped_units:
+        state.forget_part(unit)
+        state.due.discard(unit)
+    state.due.update(unit for unit in report.new_units if unit in model.pieces)
+    state.standing = now
+    state.cache = weakref.ref(models)
+    return state
+
+
+def tampering_states_agree(kept: TamperingState, fresh: TamperingState) -> bool:
+    """
+    Whether the sites *kept*, a state updated in place, holds for each unit and for each place, and
+    the places it holds listed, are those *fresh*, with none found, finds over the models of the
+    cache that built it, with notes that cover the same reads; whether the units due in *kept* are
+    those of every unit it holds no sites of, and the places waiting those listed it holds no sites
+    of; whether its gathered sites are those of its parts and places, each place as often as it is
+    listed; and whether its index holds the notes of its answers and nothing else.
+    """
+    if (models := fresh.cache()) is None:
+        return False
+    checking = TamperingModel(
+        models.model_without_the_scan,
+        models.effects,
+        models.dominance,
+        models.cycles,
+        models.described,
+        fresh,
+    )
+    units = set(fresh.due)
+    held = set(kept.parts)
+    if kept.due != units - held or not held <= units:
+        return False
+    root = checking.model.root
+    if set(kept.places) - {root}:
+        return False
+    listing = checking._places()
+    listed_now = set(() if listing is None else listing.listed)
+    if (places := kept.places.kept(root)) is not None:
+        if (
+            places[0] != listing
+            or (fresh_places := fresh.places.kept(root)) is None
+            or places[1].uncovered() != fresh_places[1].uncovered()
+            or kept.listed != Counter(() if places[0] is None else places[0].listed)
+        ):
+            return False
+    rebuilt = NoteIndex()
+    for answers in (kept.parts, kept.places, kept.stores, kept.flows):
+        answers.index_into(rebuilt)
+    if (
+        kept.index.holdings() != rebuilt.holdings()
+        or kept.index.taken.keys() != rebuilt.taken.keys()
+    ):
+        return False
+    gathered = _Gathered()
+    for unit in held:
+        if (part := kept.parts.kept(unit)) is None:
+            return False
+        gathered.add(part[0])
+        if not _found_alike(part, checking._part(unit), fresh.parts.kept(unit)):
+            return False
+    places_held: set[Owner] = set()
+    for holder, answers in ((Holder.STORE, kept.stores), (Holder.FLOW, kept.flows)):
+        for node in answers:
+            place = holder, node
+            places_held.add(place)
+            if (sites := answers.kept(node)) is None or not kept.listed[place]:
+                return False
+            gathered.add(sites[0], kept.listed[place])
+            if place not in listed_now:
+                if places is not None:
+                    return False
+                continue
+            if not _found_alike(sites, checking._place(place), fresh.sites_of(place).kept(node)):
+                return False
+    if (
+        kept.waiting != set(kept.listed) - places_held
+        or kept.position.keys() != kept.listed.keys()
+    ):
+        return False
+    return (
+        kept.gathered.listed == gathered.listed
+        and kept.gathered.count == gathered.count
+        and kept.gathered.held == gathered.held
+        and _grouped_alike(kept.gathered.grouped, gathered.grouped)
+    )
+
+
+def _found_alike(
+    kept: tuple[tuple[_Site, ...], ReadNotes],
+    sites: tuple[_Site, ...],
+    fresh: tuple[tuple[_Site, ...], ReadNotes] | None,
+) -> bool:
+    """
+    Whether the sites *kept* with their notes are *sites*, found from scratch, each as often and in
+    the same activation, with notes that cover the reads of those kept with them (*fresh*).
+    """
+    return (
+        fresh is not None
+        and _counted(kept[0]) == _counted(sites)
+        and kept[1].uncovered() == fresh[1].uncovered()
+    )
+
+
+def _counted(sites: Iterable[_Site]) -> Counter[tuple[int, int]]:
+    return Counter((id(node), id(activation)) for node, activation in sites)
+
+
+def _grouped_alike(a: dict[Node, dict[int, Node]], b: dict[Node, dict[int, Node]]) -> bool:
+    """
+    Whether *a* and *b* group the same sites by the same activations.
+    """
+    return a.keys() == b.keys() and all(a[key].keys() == b[key].keys() for key in a)

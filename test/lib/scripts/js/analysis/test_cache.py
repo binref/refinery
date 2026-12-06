@@ -22,7 +22,7 @@ from test.lib.scripts.js.deobfuscation.cff_programs import (
     RECOVERED_FUNCTION_DECLARING_A_NAME_A_SIBLING_DECLARES_CFF,
 )
 from test.lib.scripts.js.run import deobfuscate_source
-from test.lib.scripts.keptcheck import KeptAnalysisTest
+from test.lib.scripts.keptcheck import KeptAnalysisTest, checks
 
 import refinery.lib.scripts.js.analysis.cache as cache_module
 from refinery.lib.scripts import Node, Transformer, _remove_from_parent, canonical, set_body, tree_version
@@ -522,7 +522,8 @@ class TestPinnedModels(KeptAnalysisTest):
 def _work_of(transform: type[Transformer], source: Callable[[int], str]) -> Callable[[int], int]:
     def work(count: int) -> int:
         script = JsParser(source(count)).parse()
-        return lines_executed(lambda: transform().visit(script))
+        with checks(on=False):
+            return lines_executed(lambda: transform().visit(script))
     return work
 
 
@@ -605,7 +606,7 @@ class TestReflectiveInliningWorkGrowsLinearlyWithTheSites(TestBase):
     @todo
     @a_property_of_the_pin_itself
     def test_eval_sites(self):
-        self.assertWorkGrowsLinearly(_work_of(JsReflectionInlining, self._sites), 8)
+        self.assertWorkGrowsLinearly(_work_of(JsReflectionInlining, self._sites), 16)
 
     @a_property_of_the_pin_itself
     def test_retired_temporaries(self):

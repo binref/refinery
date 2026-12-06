@@ -41,6 +41,7 @@ layers.
 """
 from __future__ import annotations
 
+import functools
 import typing
 import weakref
 
@@ -79,14 +80,12 @@ from refinery.lib.scripts.js.analysis.model import (
     is_use_position,
     reference_role,
 )
-from refinery.lib.scripts.js.analysis.reach import Holder, NoteIndex, reached
+from refinery.lib.scripts.js.analysis.reach import Holder, KeptAnswers, NoteIndex, reached
 from refinery.lib.scripts.js.analysis.reads import (
-    NotedAnswers,
     ReadKind,
     ReadNotes,
     computing,
     read_path,
-    settle_every_standing,
 )
 from refinery.lib.scripts.js.analysis.records import BindingRecords, build_records
 from refinery.lib.scripts.js.model import (
@@ -166,19 +165,18 @@ class LivenessState:
     due: set[Node]
     standing: Standing | None = None
     cache: typing.Callable[[], ModelCache | None] = _no_cache
-    solved: NotedAnswers[Node, Solve] = field(default_factory=NotedAnswers)
     index: NoteIndex = field(default_factory=NoteIndex)
+    solved: KeptAnswers[Solve] = field(init=False)
+
+    def __post_init__(self):
+        self.solved = KeptAnswers(self.index, Holder.PART)
 
     def forget(self, owner: Node) -> None:
         """
         Forget the solve of the graph of *owner* and its notes, so that the graph is due again.
         """
-        held = self.solved.kept(owner)
-        if held is None:
-            return
-        self.solved.forget(owner)
-        self.index.drop((Holder.PART, owner), held[1])
-        self.due.add(owner)
+        if self.solved.forget(owner) is not None:
+            self.due.add(owner)
 
 
 class LivenessModel:
@@ -263,14 +261,12 @@ class LivenessModel:
         name.
         """
         state = self._state
-        new = owner not in state.solved
-        solve = state.solved.answer(owner, lambda notes: self._computed(owner, notes))
-        if new and (held := state.solved.kept(owner)) is not None:
-            notes = held[1]
-            settle_every_standing(notes, self.model.unit_of)
-            state.index.take((Holder.PART, owner), notes)
-            state.due.discard(owner)
-        return solve
+        return state.solved.answer(
+            owner,
+            functools.partial(self._computed, owner),
+            self.model.unit_of,
+            lambda _: state.due.discard(owner),
+        )
 
     def _computed(self, owner: Node, notes: ReadNotes) -> Solve:
         """
@@ -692,9 +688,7 @@ def liveness_states_agree(kept: LivenessState, fresh: LivenessState) -> bool:
     if kept.due != functions - solved or not solved <= functions:
         return False
     rebuilt = NoteIndex()
-    for owner in solved:
-        if (held := kept.solved.kept(owner)) is not None:
-            rebuilt.take((Holder.PART, owner), held[1])
+    kept.solved.index_into(rebuilt)
     if kept.index.holdings() != rebuilt.holdings():
         return False
     if kept.index.taken.keys() != rebuilt.taken.keys():

@@ -1475,12 +1475,11 @@ class TestALookAsksTheFlowModelsUnderTheNotesOfWhatTheirAnswersRead(TestBase):
         with self.assertRaises(UnitReadRefused):
             _looked_at_under_every_check(_X_READ_IN_F_WHICH_G_CALLS, _HoldingTheModelsThenAskingWhetherTheBuiltInsAreIntactWhereFReturns)
 
-    def test_a_look_asking_whether_its_code_runs_at_most_once_which_is_kept_without_notes_is_refused(self):
-        with self.assertRaises(UnitReadRefused):
-            _looked_at_under_every_check(
-                _A_STATIC_BLOCK_IN_A_FUNCTION_CALLED_WHERE_IT_IS_WRITTEN,
-                _AskingWhetherTheStaticBlockRunsAtMostOnce,
-            )
+    def test_a_look_asking_whether_its_code_runs_at_most_once_is_not_refused(self):
+        _looked_at_under_every_check(
+            _A_STATIC_BLOCK_IN_A_FUNCTION_CALLED_WHERE_IT_IS_WRITTEN,
+            _AskingWhetherTheStaticBlockRunsAtMostOnce,
+        )
 
 
 class TestALookAsksTheModelAndTheEffectModelUnderTheNotesOfWhatTheirQuestionsRead(TestBase):

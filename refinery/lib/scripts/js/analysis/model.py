@@ -5799,6 +5799,7 @@ class SemanticModel:
             return None
         return channels[0][1]
 
+    @read_path(ReadKind.VALUES, subject='binding')
     def binding_establishment_sites(
         self, binding: Binding | None, *, ignore_dynamic_rebinds: bool = False,
     ) -> list[Node] | None:
@@ -5979,14 +5980,21 @@ class SemanticModel:
         """
         Whether the program holds, anywhere, a construct that may rebind or run anything at a point
         no ordering places: a static import declaration, a `with` statement, or a span of source
-        this model never read (`is_unread_source`), which is one of the reflective surfaces.
+        this model never read (`is_unread_source`), which is one of the reflective surfaces, each
+        read as code of the unit holding it (`read_around`). The script itself is a surface only
+        where it is such a span (`ProgramFacts`).
         """
         facts = self._facts()
-        return (
-            facts.import_declaration
-            or facts.with_statement
-            or any(is_unread_source(site) for site in facts.reflection_surfaces)
-        )
+        if facts.import_declaration or facts.with_statement:
+            return True
+        root = self.root
+        for site in facts.reflection_surfaces:
+            if site is root:
+                return True
+            self.read_around(site)
+            if is_unread_source(site):
+                return True
+        return False
 
     def _facts(self) -> ProgramFacts:
         """

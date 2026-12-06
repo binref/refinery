@@ -40,7 +40,7 @@ statement is enough, and the dominance queries `dominates`, `strictly_dominates`
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Iterable, Iterator, Sequence
+from typing import Iterable, Iterator, Mapping, Sequence
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.cfg import Projection
@@ -52,7 +52,7 @@ from refinery.lib.scripts.js.analysis.cfg import (
     build_control_flow_model,
     evaluated_part,
 )
-from refinery.lib.scripts.js.analysis.evaluation import evaluated_whenever_completed
+from refinery.lib.scripts.js.analysis.evaluation import enclosing_run, evaluated_whenever_completed
 from refinery.lib.scripts.js.analysis.intrinsics import (
     SPECIES_KEYS,
     IntrinsicWrites,
@@ -71,9 +71,12 @@ from refinery.lib.scripts.js.analysis.reads import (
     NotedAnswers,
     ReadKind,
     ReadNotes,
+    notes_the_code_around,
     noting,
     read_path,
+    read_the_code_of,
 )
+from refinery.lib.scripts.js.analysis.units import stands_at_the_top
 from refinery.lib.scripts.js.keys import key_may_be, key_text
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
@@ -367,23 +370,12 @@ class DominanceModel(DominatorModel):
         return self._runs_after(anchor, reference)
 
     @read_path(ReadKind.GRAPH)
-    def by_activation(self, nodes: Iterable[Node]) -> dict[Node, list[Node]]:
-        """
-        The *nodes*, grouped by the activation evaluating each (`_activation_of`), in the order
-        given, for `none_can_precede`.
-        """
-        grouped: dict[Node, list[Node]] = {}
-        for node in nodes:
-            grouped.setdefault(self._activation_of(node), []).append(node)
-        return grouped
-
-    @read_path(ReadKind.GRAPH)
-    def none_can_precede(self, grouped: dict[Node, list[Node]], anchor: Node) -> bool:
+    def none_can_precede(self, grouped: Mapping[Node, Mapping[int, Node]], anchor: Node) -> bool:
         """
         Whether `cannot_precede` holds of *anchor* and every node of *grouped* other than *anchor*
-        itself, the nodes grouped by the activation evaluating each (`by_activation`). Whether
-        *anchor* runs before every invocation of an activation is asked once for all the nodes in
-        it.
+        itself, the nodes grouped by the activation evaluating each (`activation_where_it_stands`),
+        each by its identity. Whether *anchor* runs before every invocation of an activation is
+        asked once for all the nodes in it.
         """
         located = self.locate(anchor)
         orderable = located is not None and located[1].element is not None
@@ -392,7 +384,7 @@ class DominanceModel(DominatorModel):
             for site, owner in self._lifts(anchor):
                 lifted.setdefault(owner, site)
         for owner, nodes in grouped.items():
-            others = [node for node in nodes if node is not anchor]
+            others = [node for node in nodes.values() if node is not anchor]
             if not others:
                 continue
             if not orderable:
@@ -749,6 +741,37 @@ class DominanceModel(DominatorModel):
         code around *element* is read: that code is code of the run, which its graph is drawn from.
         """
         self._activation_of(element)
+
+    def activation_of(self, element: Node) -> Node:
+        """
+        The run owner whose invocation evaluates *element*, or the script root when no run owner
+        does; finding it reads the graph of that run.
+        """
+        return self._activation_of(element)
+
+    @read_path(ReadKind.STANDING)
+    def activation_where_it_stands(self, element: Node) -> Node:
+        """
+        The run owner whose invocation evaluates *element*, or the script root when no run owner
+        does, as `activation_of` finds it, read off where *element* stands rather than off the graph
+        of the run: in the computation in progress where it notes the code around a node, the code
+        of the unit holding *element* and of every unit around that unit up to the run is noted as
+        looked at (`refinery.lib.scripts.js.analysis.reads.read_the_code_of`).
+        """
+        run = enclosing_run(element) or self.model.root
+        if notes_the_code_around():
+            model = self.model
+            unit = model.unit_of(element)
+            read_the_code_of(unit)
+            while (
+                unit is not None
+                and unit is not run
+                and not stands_at_the_top(unit)
+                and (holder := unit.parent) is not None
+            ):
+                unit = model.unit_of(holder)
+                read_the_code_of(unit)
+        return run
 
     def _runs_inside(self, element: Node, function: Node) -> bool:
         """

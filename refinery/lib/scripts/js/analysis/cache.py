@@ -77,7 +77,13 @@ from refinery.lib.scripts.js.analysis.summaries import (
     record_assumed_keys,
     update_kept_effects,
 )
-from refinery.lib.scripts.js.analysis.tampering import TamperingModel, build_tampering
+from refinery.lib.scripts.js.analysis.tampering import (
+    TamperingModel,
+    TamperingState,
+    build_tampering_state,
+    tampering_states_agree,
+    update_tampering,
+)
 from refinery.lib.scripts.js.analysis.writescan import (
     ScanState,
     build_scan,
@@ -151,6 +157,21 @@ def _served_liveness(state: LivenessState, cache: ModelCache) -> LivenessModel:
     if cache._holds():
         liveness.solve_every_graph()
     return liveness
+
+
+def _over_the_records_the_graphs_and_the_scan(cache: ModelCache) -> tuple[object, ...]:
+    return (_served_record_state(cache), cache.control_flow.locator, _served_scan_state(cache))
+
+
+def _served_tampering(state: TamperingState, cache: ModelCache) -> TamperingModel:
+    return TamperingModel(
+        cache.model,
+        cache.effects,
+        cache.dominance,
+        cache.cycles,
+        cache.described,
+        state,
+    )
 
 
 _BESIDE_THE_MODEL: frozenset[type[ReportChain]] = frozenset({RecordChange, ScanChange, EffectChange})
@@ -237,7 +258,9 @@ class ModelCache(ModelCacheBase):
     # (`update_records`), the write scan those of the records, and the effect model those of all
     # three (`update_kept_effects`). Liveness keeps the solve of the graph of each function until
     # the reports of the model, the records and the graphs reach what solving it read
-    # (`update_liveness`).
+    # (`update_liveness`). The built-ins check keeps the sites found in the code of each unit, and
+    # those the value of each place where code may run reaches, until the reports of the states it
+    # reads reach what finding them read (`update_tampering`).
     _KEPT = {
         '_model': KeptSlot(
             frozenset({Input.TREE, Input.OPTIONS}),
@@ -276,6 +299,13 @@ class ModelCache(ModelCacheBase):
             liveness_states_agree,
             bases=_over_the_records_and_the_graphs,
             serve=_served_liveness,
+        ),
+        '_tampering': KeptSlot(
+            frozenset({Input.TREE, Input.OPTIONS}),
+            update_tampering,
+            tampering_states_agree,
+            bases=_over_the_records_the_graphs_and_the_scan,
+            serve=_served_tampering,
         ),
     }
 
@@ -622,13 +652,7 @@ class ModelCache(ModelCacheBase):
         every anchored trust question in a run shares, so no call is ever judged under two
         tampering verdicts at once.
         """
-        return self._lazy('_tampering', lambda: build_tampering(
-            self.model,
-            self.effects,
-            self.dominance,
-            self.cycles,
-            self._described,
-        ))
+        return self._derived('_tampering', lambda: build_tampering_state(self))
 
     def _read_whole(self, slot: str) -> None:
         """
