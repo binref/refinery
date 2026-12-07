@@ -94,6 +94,14 @@ The expressions that evaluate to a value no call can run.
 """
 
 
+def evaluates_to_a_primitive(node: Node | None) -> bool:
+    """
+    Whether the expression *node* evaluates to a primitive whatever its operands are
+    (`_PRIMITIVE_FORMS`).
+    """
+    return isinstance(strip_parens(node), _PRIMITIVE_FORMS)
+
+
 def expression_key(node: Node | None) -> str | None:
     """
     The property key the expression *node* certainly converts to: the string `static_string` reads
@@ -423,4 +431,4 @@ def _may_be_object(argument: Node | None) -> bool:
     """
     if argument is None:
         return False
-    return isinstance(argument, JsSpreadElement) or not isinstance(strip_parens(argument), _PRIMITIVE_FORMS)
+    return isinstance(argument, JsSpreadElement) or not evaluates_to_a_primitive(argument)

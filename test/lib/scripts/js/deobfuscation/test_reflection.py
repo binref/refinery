@@ -5,12 +5,13 @@ import json
 
 from typing import NamedTuple
 
-from test import TestBase, backlog, blocker, opportunity, todo
+from test import TestBase, backlog, blocker, opportunity, todo, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
     Program,
     Reading,
+    each_program_still_prints,
     each_program_still_prints_what_it_pins,
     prints,
 )
@@ -2875,7 +2876,6 @@ class TestAValueComputedWithABuiltinThatCodeFromAStringReplacedIsKept(TestBase):
                 self.assertNotIn('\'x+y\'', text)
                 self.assertIn('a.split(",")', text)
 
-    @todo
     def test_with_no_surface_after_it_the_call_computing_with_split_is_not_folded_with_the_replaced_split(self):
         self.assertNotIn('\'x+y\'', folded(_A_CONSTRUCTION_REPLACING_SPLIT_THEN_A_CONSTRUCTION_CALLING_IT_AND_NO_SURFACE))
 
@@ -3869,13 +3869,186 @@ class TestAPayloadSpelledByAConversionTheProgramReplaced(TestBase):
 
 class TestAJoinAfterCodeBuiltFromTextThatReplacesIt(TestBase):
 
-    @todo
     def test_the_join_is_not_folded(self):
         patch = '"Array.prototype.join = function () { return 7; }"'
-        for construction in ('[]["filter"]["constructor"]', 'var k = "constructor"; ""[k][k]'):
+        source = F'[]["filter"]["constructor"]({patch})(); console.log([1, 2].join());'
+        self.assertIn('[1, 2].join()', deobfuscate_source(source))
+
+    @todo
+    def test_the_join_is_not_folded_where_the_key_constructor_is_held_by_a_name(self):
+        patch = '"Array.prototype.join = function () { return 7; }"'
+        source = F'var k = "constructor"; ""[k][k]({patch})(); console.log([1, 2].join());'
+        self.assertIn('[1, 2].join()', deobfuscate_source(source))
+
+    @todo
+    def test_the_join_is_not_folded_where_a_decoder_spells_the_keys(self):
+        patch = '"Array.prototype.join = function () { return 7; }"'
+        source = inspect.cleandoc(F"""
+            var _0xa = ["constructor", "filter", "join"];
+            var _0xb = function (i) {{ i = i - 0; return _0xa[i]; }};
+            [][_0xb("0x1")][_0xb("0x0")]({patch})();
+            console.log([1, 2][_0xb("0x2")]());
+        """)
+        self.assertNotIn("'1,2'", folded(source))
+
+
+_CONSTRUCTOR_READS_THAT_MAY_BUILD_CODE = {
+    'off a call': 'function f() { return []; } f().constructor.constructor',
+    'off a getter': 'var o = { get a() { return 1; } }; o.a.constructor.constructor',
+    'off the prototype of a function': 'Object.getPrototypeOf(function () {}).constructor',
+    'off a method of arrays': '[].filter.constructor',
+    'off a method of strings': '"".trim.constructor',
+    'off a constructor the language installs': 'Object.constructor',
+    'off an async function': '(async function () {}).constructor',
+    'off a class': '(class {}).constructor',
+    'off an object literal whose prototype is a function': '({ __proto__: function () {} }).constructor',
+}
+
+
+class TestACallAfterCodeBuiltFromTextOfUnknownContent(TestBase):
+
+    def test_the_call_is_not_folded(self):
+        for label, construction in _CONSTRUCTOR_READS_THAT_MAY_BUILD_CODE.items():
+            with self.subTest(label):
+                source = F'var c = location.hash; {construction}(c)(); console.log(String.fromCharCode(65));'
+                self.assertIn('String.fromCharCode(65)', deobfuscate_source(source))
+
+    def test_the_call_is_not_folded_where_the_code_is_built_through_a_method_of_functions(self):
+        for construction in (
+            'f().constructor.constructor.call(null, c)()',
+            'f().constructor.constructor.apply(null, [c])()',
+            'f().constructor.constructor.bind(null, c)()()',
+        ):
             with self.subTest(construction):
-                source = F'{construction}({patch})(); console.log([1, 2].join());'
-                self.assertIn('[1, 2].join()', deobfuscate_source(source))
+                source = F'function f() {{ return []; }} var c = location.hash; {construction}; console.log(String.fromCharCode(65));'
+                self.assertIn('String.fromCharCode(65)', deobfuscate_source(source))
+
+    def test_the_call_is_not_folded_where_the_program_writes_the_constructor_of_functions_after_it(self):
+        source = inspect.cleandoc("""
+            var c = location.hash;
+            function h() {}
+            h.constructor(c)();
+            console.log(String.fromCharCode(65));
+            Function.prototype.constructor = 1;
+        """)
+        self.assertIn('String.fromCharCode(65)', deobfuscate_source(source))
+
+    def test_the_call_is_not_folded_where_a_fold_spells_the_key_constructor(self):
+        source = "function f() {} var c = location.hash; f[atob('Y29uc3RydWN0b3I=')](c)(); console.log(String.fromCharCode(65));"
+        self.assertIn('String.fromCharCode(65)', deobfuscate_source(source))
+
+
+class TestANameAfterCodeBuiltFromTextOfUnknownContent(TestBase):
+
+    def test_keeps_its_declaration_and_its_read(self):
+        source = 'function f() { return []; } var x = 1; f().constructor.constructor(location.hash)(); console.log(x);'
+        output = deobfuscate_source(source)
+        self.assertIn('var x = 1', output)
+        self.assertIn('console.log(x)', output)
+
+
+class TestACallThroughAConstructorReadWithNoArgument(TestBase):
+
+    def test_leaves_the_built_ins_trusted(self):
+        for call in (
+            'this.constructor()',
+            'this.constructor.call(this)',
+            'this.constructor.apply(this)',
+            'this.constructor.apply(this, [])',
+        ):
+            with self.subTest(call):
+                source = F'var o = {{ end: function () {{ return this.prevObject || {call}; }} }}; document.title = String.fromCharCode(104, 105);'
+                self.assertIn("'hi'", deobfuscate_source(source))
+
+
+class TestCodeBuiltThroughAConstructorTheProgramReachesWithoutReadingAMember(TestBase):
+
+    @wontfix('no obfuscator in scope takes `constructor` out of a function by destructuring')
+    def test_the_call_after_code_built_through_a_destructured_constructor_is_not_folded(self):
+        for construction in (
+            'var { constructor: F } = parseInt; F(c)();',
+            'function run({ constructor: F }) { F(c)(); } run(parseInt);',
+        ):
+            with self.subTest(construction):
+                source = F'var c = location.hash; {construction} console.log(String.fromCharCode(65));'
+                self.assertIn('String.fromCharCode(65)', deobfuscate_source(source))
+
+    @wontfix('no obfuscator in scope reads `constructor` through `Reflect.get` or a property descriptor')
+    def test_the_call_after_code_built_through_a_constructor_read_by_reflection_is_not_folded(self):
+        for construction in (
+            'Reflect.get(parseInt, "constructor")(c)();',
+            'Object.getOwnPropertyDescriptor(Function.prototype, "constructor").value(c)();',
+        ):
+            with self.subTest(construction):
+                source = F'var c = location.hash; {construction} console.log(String.fromCharCode(65));'
+                self.assertIn('String.fromCharCode(65)', deobfuscate_source(source))
+
+    @wontfix('no obfuscator in scope gives a prototype of the language another prototype chain')
+    def test_the_call_after_code_built_off_a_literal_whose_prototype_chain_was_replaced_is_not_folded(self):
+        for replacement in (
+            'Object.setPrototypeOf(String.prototype, parseInt);',
+            'String.prototype.__proto__ = parseInt;',
+        ):
+            with self.subTest(replacement):
+                source = (
+                    F'var c = location.hash; delete String.prototype.constructor; {replacement}'
+                    ' "".constructor(c)(); console.log(String.fromCharCode(65));'
+                )
+                self.assertIn('String.fromCharCode(65)', deobfuscate_source(source))
+
+    @wontfix('no obfuscator in scope gives a function a `constructor` of its own and builds code through it')
+    def test_a_string_handed_to_a_constructor_written_on_a_function_stays_a_string(self):
+        for write in (
+            'f.constructor = function (s) { return s; };',
+            'Object.setPrototypeOf(f, { constructor: function (s) { return s; } });',
+        ):
+            with self.subTest(write):
+                source = F'function f(a) {{ return a; }} {write} console.log(f.constructor("return 5")());'
+                self.assertRegex(deobfuscate_source(source), r'''["']return 5["']''')
+
+
+class TestAStringHandedToAMethodOfAFunction(TestBase):
+
+    def test_stays_a_string(self):
+        source = 'function f(a) { return a; } f.run = function (s) { return s; }; console.log(f.run("return 5")());'
+        self.assertRegex(deobfuscate_source(source), r'''["']return 5["']''')
+
+
+#: The constructor of `[].constructor` is `Function`, so the code runs, and it replaces
+#: `Array.prototype.join`, which converting `[5]` to a number calls.
+CODE_RUN_THROUGH_A_CONSTRUCTOR_READ_IN_PLACE = {
+    inspect.cleandoc("""
+        var code = process.argv.length > 99 ? '' : 'Array.prototype.join = function () { return "J"; };';
+        [].constructor.constructor(code)();
+        console.log(-[5]);
+    """): 'NaN\n',
+}
+
+
+@requires_node
+class TestCodeRunThroughAConstructorReadInPlaceIsAReflectionSurface(TestBase):
+
+    def test_the_deobfuscation_prints_what_the_program_prints(self):
+        each_program_still_prints(self, CODE_RUN_THROUGH_A_CONSTRUCTOR_READ_IN_PLACE)
+
+
+A_BUILT_IN_REPLACED_BY_A_CONSTRUCTED_FUNCTION_CALLED_THROUGH_AN_ALIAS = {
+    inspect.cleandoc("""
+        var mk = [].constructor.constructor('Array.prototype.join = function () { return "x"; };');
+        var run = mk;
+        function use() { run(); }
+        function later() { return [1, 2].join('-'); }
+        use();
+        console.log(later());
+    """): 'x\n',
+}
+
+
+@requires_node
+class TestABuiltInReplacedByAConstructedFunctionCalledThroughAnAliasIsNotFolded(TestBase):
+
+    def test_the_deobfuscation_prints_what_the_program_prints(self):
+        each_program_still_prints(self, A_BUILT_IN_REPLACED_BY_A_CONSTRUCTED_FUNCTION_CALLED_THROUGH_AN_ALIAS)
 
 
 A_CHARACTER_OUTSIDE_THE_BASIC_PLANE = chr(0x1F36A)

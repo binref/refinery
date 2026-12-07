@@ -1050,8 +1050,31 @@ class TestSemanticModel(TestBase):
         _, model = _model("var F = (function () {}).constructor; F('x')();")
         self.assertTrue(model.has_reflection_surface())
 
-    def test_an_invoked_constructor_read_is_not_a_reflection_surface(self):
-        _, model = _model("g.toString().constructor(g).search('a');")
+    def test_a_constructor_read_called_on_the_spot_off_a_value_the_model_cannot_type_is_a_reflection_surface(self):
+        for source in (
+            'f().constructor.constructor(c)();',
+            'o.a.constructor.constructor(c)();',
+            '[].filter.constructor(c)();',
+            'h.constructor(c)();',
+            'h.constructor.call(null, c)();',
+            'h.constructor.apply(null, [c])();',
+            'h.constructor.bind(null, c)()();',
+            "g.toString().constructor(g).search('a');",
+        ):
+            with self.subTest(source):
+                _, model = _model(source)
+                self.assertTrue(model.has_reflection_surface())
+
+    def test_a_constructor_read_called_on_the_spot_off_a_literal_is_not_a_reflection_surface(self):
+        _, model = _model('"".constructor(c); [].constructor(c); ({}).constructor(c); (1).constructor(c);')
+        self.assertFalse(model.has_reflection_surface())
+
+    def test_a_constructor_read_called_on_the_spot_off_a_primitive_is_not_a_reflection_surface(self):
+        _, model = _model('("" + c).constructor(c); (!c).constructor(c); (typeof c).constructor(c); (-c).constructor(c);')
+        self.assertFalse(model.has_reflection_surface())
+
+    def test_a_constructor_read_called_with_no_argument_is_not_a_reflection_surface(self):
+        _, model = _model('h.constructor(); h.constructor.call(o); h.constructor.apply(o); h.constructor.apply(o, []);')
         self.assertFalse(model.has_reflection_surface())
 
     def test_a_constructor_read_ending_in_a_plain_key_is_not_a_reflection_surface(self):

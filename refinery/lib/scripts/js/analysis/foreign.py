@@ -17,6 +17,7 @@ from typing import Callable
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.model import (
+    METHODS_RUNNING_A_FUNCTION,
     Role,
     SemanticModel,
     enclosing_operator,
@@ -48,7 +49,6 @@ _CODE_RUNNING_METHODS = frozenset({'insertAdjacentHTML', 'setHTMLUnsafe', '_comp
 _SET_ATTRIBUTE = frozenset({'setAttribute'})
 _SET_ATTRIBUTE_NS = frozenset({'setAttributeNS'})
 _REQUIRE = frozenset({'require'})
-_INVOCATIONS = frozenset({'call', 'apply', 'bind'})
 _LISTENER_RUNNERS = frozenset({'dispatchEvent', 'fireEvent'})
 _LOCATIONS = frozenset({'location'})
 _ADDRESS_OF_A_LOCATION = frozenset({'href'})
@@ -165,7 +165,7 @@ def _requires_another_way(model: SemanticModel, node: Node) -> bool:
         if (
             isinstance(user, JsMemberExpression)
             and strip_parens(user.object) is node
-            and not key_may_be(user, _INVOCATIONS)
+            and not key_may_be(user, METHODS_RUNNING_A_FUNCTION)
         ):
             return False
         return model.may_hold_what_the_host_passed(node)

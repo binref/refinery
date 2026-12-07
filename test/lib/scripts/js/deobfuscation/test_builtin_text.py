@@ -55,18 +55,22 @@ _A_STRING_A_BUILT_IN_WRITES: dict[str, tuple[str, str, str]] = {
         "console.log(RegExp + '', RegExp() + '', new RegExp() + '', RegExp('/') + '', RegExp('a/b') + '', /false/ + '');",
         "console.log('function RegExp() { [native code] }', '/(?:)/', '/(?:)/', '/\\\\//', '/a\\\\/b/', '/false/');",
     ),
-    "console.log([][[] + 'constructor'].constructor('return escape')()([].at));": (
+    "console.log([]['constructor']['constructor']('return escape')()([].at));": (
         'function%20at%28%29%20%7B%20%5Bnative%20code%5D%20%7D\n',
-        "console.log([][[] + 'constructor'].constructor('return escape')()([].at));",
+        "console.log([]['constructor']['constructor']('return escape')()([].at));",
         "console.log('function%20at%28%29%20%7B%20%5Bnative%20code%5D%20%7D');",
     ),
 }
 
 _A_BUILT_IN_REACHED_THROUGH_A_CONSTRUCTED_FUNCTION: dict[str, str] = {
-    "console.log([][[] + 'constructor'].constructor('return escape')()([].at));": (
+    "console.log([]['constructor']['constructor']('return escape')()([].at));": (
         'console.log(escape([].at));'
     ),
 }
+
+_A_BUILT_IN_REACHED_THROUGH_A_KEY_AN_ARRAY_SPELLS = (
+    "console.log([][[] + 'constructor'].constructor('return escape')()([].at));"
+)
 
 _EVERY_HTML_METHOD: dict[str, str] = {
     "console.log('x'.anchor('a\"b'), 'x'.big(), 'x'.blink(), 'x'.bold(), 'x'.fixed(), 'x'.fontcolor('a\"b'), 'x'.fontsize('a\"b'));": (
@@ -141,11 +145,23 @@ class TestAStringABuiltInWrites(TestBase):
                     (universal, named.get(source, universal)),
                 )
 
-    @opportunity
     def test_the_default_deobfuscation_names_a_built_in_reached_through_a_constructed_function(self):
         for source, named in _A_BUILT_IN_REACHED_THROUGH_A_CONSTRUCTED_FUNCTION.items():
             with self.subTest(source=source):
                 self.assertEqual(folded(source, strict=False), named)
+
+    def test_the_sloppy_deobfuscation_in_node_folds_a_built_in_reached_through_a_key_an_array_spells(self):
+        self.assertEqual(
+            folded(_A_BUILT_IN_REACHED_THROUGH_A_KEY_AN_ARRAY_SPELLS, strict=False, environment='node'),
+            "console.log('function%20at%28%29%20%7B%20%5Bnative%20code%5D%20%7D');",
+        )
+
+    @opportunity
+    def test_the_strict_deobfuscation_in_node_folds_a_built_in_reached_through_a_key_an_array_spells(self):
+        self.assertEqual(
+            folded(_A_BUILT_IN_REACHED_THROUGH_A_KEY_AN_ARRAY_SPELLS, strict=True, environment='node'),
+            "console.log('function%20at%28%29%20%7B%20%5Bnative%20code%5D%20%7D');",
+        )
 
     @requires_node
     def test_node_prints_the_same_for_the_text_naming_the_built_in(self):

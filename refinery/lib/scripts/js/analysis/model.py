@@ -82,6 +82,7 @@ from refinery.lib.scripts.js.keys import (
     accessor_installs,
     call_argument,
     concatenation_spells,
+    evaluates_to_a_primitive,
     expression_key,
     key_is,
     key_may_be,
@@ -143,6 +144,7 @@ from refinery.lib.scripts.js.model import (
     JsProperty,
     JsPropertyDefinition,
     JsPropertyKind,
+    JsRegExpLiteral,
     JsRestElement,
     JsReturnStatement,
     JsScript,
@@ -3977,6 +3979,64 @@ def _is_a_named_global_object_base(node: Node | None) -> bool:
     return not isinstance(base, JsThisExpression) and is_global_object_base(base)
 
 
+def _constructor_builds_no_code(node: Node | None) -> bool:
+    """
+    Whether `constructor`, read off the value *node* denotes, is certainly no constructor that
+    builds code from text: *node* evaluates to a primitive
+    (`refinery.lib.scripts.js.keys.evaluates_to_a_primitive`), whose constructor is `String`,
+    `Number`, `BigInt` or `Boolean` or whose read of `constructor` throws, or it is an array or a
+    regular expression literal, or an object literal without a key that may be `constructor` or
+    `__proto__`, whose constructor is `Object`. Any other value may be a function or inherit from
+    one (`({__proto__: f}).constructor` is `Function`), and the `constructor` of a function is
+    `Function` or the constructor of async or generator functions, each of which builds a function
+    from the text it is handed.
+    """
+    if evaluates_to_a_primitive(node):
+        return True
+    node = strip_parens(node)
+    if isinstance(node, (JsArrayExpression, JsRegExpLiteral)):
+        return True
+    if not isinstance(node, JsObjectExpression):
+        return False
+    return all(
+        isinstance(member, JsProperty) and not key_may_be(member, _PROTOTYPE_YIELDING_KEYS)
+        for member in node.properties
+    )
+
+
+METHODS_RUNNING_A_FUNCTION = frozenset({
+    'apply',
+    'bind',
+    'call',
+})
+"""
+The methods every function inherits that call it, or hand out a function that calls it.
+"""
+
+
+def _builds_code_on_the_spot(member: JsMemberExpression) -> bool:
+    """
+    Whether the value *member* reads may build code from text where it is read, off a value whose
+    `constructor` may do so (`_constructor_builds_no_code`): a tagged template, which hands it the
+    text of its strings, or a call, a `new`, or a call of its `call` or `apply` that may hand it an
+    argument (`_invocation`), since a constructor of functions handed none builds an empty one; and
+    a read of a method that runs it (`METHODS_RUNNING_A_FUNCTION`) in any other way, a key not
+    statically known staying conservative. `f().constructor.constructor(code)`,
+    `f().constructor.constructor.call(null, code)` and `[].filter.constructor(code)` build a
+    function from *code* there; `this.constructor()` builds none.
+    """
+    if _constructor_builds_no_code(member.object):
+        return False
+    operator = enclosing_operator(member)
+    if isinstance(operator, JsTaggedTemplateExpression) and strip_parens(operator.tag) is member:
+        return True
+    if (invoked := _invocation(member)) is not None:
+        handed = invoked[0].arguments
+        return handed is None or bool(handed)
+    method = _enclosing_member_access(member)
+    return method is not None and key_may_be(method, METHODS_RUNNING_A_FUNCTION)
+
+
 def _is_reflective_member(
     member: JsMemberExpression,
     assumptions: KeyAssumptions,
@@ -3996,13 +4056,14 @@ def _is_reflective_member(
     `SemanticModel.has_opaque_global_write` instead. On any other base a computed access
     designates a property of one specific object and is not a surface.
 
-    A `constructor` key whose yield flows onward is one more spelling of the read: what it hands
-    out is a constructor — off a function value, the `Function` intrinsic itself — so an alias
-    of it compiles strings the way the named intrinsic does. One only invoked in place or feeding a
-    further non-surface read is left uncounted (`_prototype_surface_escapes`), the measured shape
-    of the obfuscator's own defense payloads, which invoke `.constructor(...)` on values this
-    detector cannot type. A key in *trusted*, which the model takes for no surface
-    (`SemanticModel.trust_eval`), counts for none.
+    A `constructor` key is one more spelling of the read: what it hands out is a constructor — off
+    a function value, the `Function` intrinsic itself — which compiles strings the way the named
+    intrinsic does. It counts where its yield flows onward (`_prototype_surface_escapes`), and where
+    it may build code from text where it is read, called with an argument directly or through
+    `call` or `apply`, or read for `bind`, off a value whose constructor may build code
+    (`_builds_code_on_the_spot`); one feeding a further read of an ordinary key, such as
+    `.constructor.name`, is left uncounted. A key in *trusted*, which the model takes for no
+    surface (`SemanticModel.trust_eval`), counts for none.
     """
     if (
         key_text(member) is None
@@ -4016,7 +4077,7 @@ def _is_reflective_member(
     return (
         'constructor' not in trusted
         and key_may_be(member, _CONSTRUCTOR)
-        and _prototype_surface_escapes(member)
+        and (_prototype_surface_escapes(member) or _builds_code_on_the_spot(member))
         and key_is(member, _CONSTRUCTOR, assumptions)
     )
 
@@ -7225,8 +7286,9 @@ class SemanticModel:
         the surface walk declines to count it. The covered kinds are the ones that run code
         supplied as data this model cannot read: the callee read that spells a direct `eval` call,
         the `Function` intrinsic obtained as a value — a bare read of the name, a member key
-        naming it, a `constructor` key whose yield flows onward, or a destructuring of it out of
-        the global object — and a string timer whose first argument is not a function literal.
+        naming it, a `constructor` key whose yield flows onward or that builds code where it is
+        read, or a destructuring of it out of the global object — and a string timer whose first
+        argument is not a function literal.
 
         What is never trusted is a spelling of `eval` other than a direct call's callee — a value
         read of the bare name, an `eval` member key, a destructuring, or a destructuring key only

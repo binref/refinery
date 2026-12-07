@@ -1499,7 +1499,6 @@ class TestTheSuspectingModelReadsNoCodeThroughWhichTheGlobalObjectEscapes(_EachM
             ),
         })
 
-    @backlog
     def test_code_this_analysis_cannot_read_keeps_every_name(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'the constructor of a function': (

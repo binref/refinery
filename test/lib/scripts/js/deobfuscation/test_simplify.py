@@ -2323,3 +2323,17 @@ class TestFoldingTheItemsOfAListCostsTheirNumber(TestBase):
 
     def test_the_work_grows_linearly_with_the_number_of_folded_items(self):
         self.assertWorkGrowsLinearly(self._work, 100)
+
+
+class TestFoldingKeysOfCallsToConstructorCostsTheirNumber(TestBase):
+
+    @staticmethod
+    def _work(count: int) -> int:
+        calls = ''.join(F'h{k}[["constructor"][0]](c);' for k in range(count))
+        source = F'var seen = "constructor"; var c = location.hash; {calls} console.log(String.fromCharCode(65));'
+        script = JsParser(source).parse()
+        return lines_executed(lambda: JsSimplifications().visit(script))
+
+    @todo
+    def test_the_work_grows_linearly_with_the_number_of_folded_keys(self):
+        self.assertWorkGrowsLinearly(self._work, 16)

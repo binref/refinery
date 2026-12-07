@@ -171,9 +171,14 @@ def denotes_function_intrinsic(
     The one gate every navigation spelling passes first: a program that writes the `constructor`
     key on a chain rooted at `Function` has replaced the intrinsic every navigation hands out, so
     all of them are refused at once. A callee the recognizer declines leaves its construction
-    unrecognized, which is sound for the callers this package serves — the value a construction
-    produces can only reach a callee position through a position the tampering enumeration reads,
-    so an unrecognized spelling costs recall there and never a site.
+    unrecognized. Where the program reads `constructor` as a member, that is sound for the callers
+    this package serves: a read that may build code where it is read, or that is passed on, is a
+    reflection surface of the program
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.opaque_reflection_sites`), and the
+    positions its value reaches are sites of the check, so an unrecognized spelling costs recall
+    there and never a site. A program that reaches a constructor of functions otherwise, by a
+    destructuring, through `Reflect.get` or a property descriptor, or through a prototype chain it
+    replaced, is out of scope.
 
     Every name-to-value hop of an alias chain is ordered against the read that resolves it: the
     name's single value must be established before the hop's identifier is read, or the name
@@ -383,6 +388,8 @@ def _denotes_function_constructor(
     language installs, `[].at`, is one only *builtin_function* can recognize, for the same reason.
     """
     if not _spells_constructor(expr):
+        if _key_is_known(expr):
+            return False
         return resolved_member is not None and resolved_member(expr)
     base = strip_parens(expr.object)
     if base is None:

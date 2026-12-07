@@ -34,7 +34,7 @@ from refinery.lib.scripts.js.model import (
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
-from test import TestBase, a_property_of_the_pin_itself, lines_executed, todo, wontfix
+from test import TestBase, a_property_of_the_pin_itself, lines_executed, wontfix
 from test.lib.scripts.guard import as_shipped, guarding
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
@@ -831,7 +831,6 @@ class TestThePositionedAliasHop(TestBase):
 
 class TestACallThroughAMethodOfAFunctionIsNoConstruction(TestBase):
 
-    @todo
     def test_the_built_ins_stay_intact_after_a_call_through_the_methods_of_a_plain_function(self):
         for method in ('call', 'apply', 'bind'):
             source = F'function f() {{ return 1; }} function g() {{ return f.{method}(null); }} g(); console.log([1, 2].join());'
@@ -1397,7 +1396,6 @@ _CODE_RUN_THROUGH_A_CONSTRUCTOR_READ_OFF_A_BUILTIN_OR_AN_ASYNC_FUNCTION = {
 
 class TestCodeRunThroughAConstructorReadOffABuiltinOrAnAsyncFunctionIsASite(TestBase):
 
-    @todo
     def test_the_builtins_are_not_trusted_after_the_code_runs(self):
         for label, source in _CODE_RUN_THROUGH_A_CONSTRUCTOR_READ_OFF_A_BUILTIN_OR_AN_ASYNC_FUNCTION.items():
             with self.subTest(label):
@@ -1435,12 +1433,27 @@ _CODE_RUN_THROUGH_A_CONSTRUCTOR_READ_OFF_A_BASE_THE_CHECK_CANNOT_PLACE = {
 
 class TestCodeRunThroughAConstructorReadOffABaseTheCheckCannotPlaceIsASite(TestBase):
 
-    @todo
     def test_the_builtins_are_not_trusted_after_the_code_runs(self):
         for label, source in _CODE_RUN_THROUGH_A_CONSTRUCTOR_READ_OFF_A_BASE_THE_CHECK_CANNOT_PLACE.items():
             with self.subTest(label):
                 ast = JsParser(source).parse()
                 self.assertFalse(ModelCache(ast).builtins_intact_at(_call_with_property(ast, _FROM_CHAR_CODE)))
+
+
+_A_CONSTRUCTOR_READ_OFF_A_VALUE_WHOSE_CONSTRUCTOR_BUILDS_NO_CODE = {
+    'a string literal': '"".constructor(c);',
+    'an array literal': '[].constructor(c);',
+    'an object literal': '({}).constructor(c);',
+}
+
+
+class TestAConstructorReadOffAValueWhoseConstructorBuildsNoCodeIsNoSite(TestBase):
+
+    def test_the_builtins_stay_trusted_after_the_call(self):
+        for label, call in _A_CONSTRUCTOR_READ_OFF_A_VALUE_WHOSE_CONSTRUCTOR_BUILDS_NO_CODE.items():
+            with self.subTest(label):
+                ast = JsParser(F'var c = location.hash; {call} String.fromCharCode(65);').parse()
+                self.assertTrue(ModelCache(ast).builtins_intact_at(_call_with_property(ast, _FROM_CHAR_CODE)))
 
 
 class TestAnAnchorRunsAtMostOnce(TestBase):
