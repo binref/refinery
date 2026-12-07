@@ -1077,6 +1077,11 @@ class TestSemanticModel(TestBase):
         _, model = _model('h.constructor(); h.constructor.call(o); h.constructor.apply(o); h.constructor.apply(o, []);')
         self.assertFalse(model.has_reflection_surface())
 
+    @opportunity
+    def test_a_constructor_read_constructed_with_no_argument_is_not_a_reflection_surface(self):
+        _, model = _model('new h.constructor(); new h.constructor; new this.constructor();')
+        self.assertFalse(model.has_reflection_surface())
+
     def test_a_constructor_read_ending_in_a_plain_key_is_not_a_reflection_surface(self):
         _, model = _model("t(''.__proto__.constructor.name);")
         self.assertFalse(model.has_reflection_surface())
