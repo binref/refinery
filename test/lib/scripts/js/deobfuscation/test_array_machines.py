@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, opportunity, wontfix
+from types import ModuleType
+from typing import Callable
+
+from test import TestBase, lines_executed, opportunity, skipped_without_pin, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
@@ -13,11 +16,23 @@ from test.lib.scripts.js.differential import (
     prints,
 )
 from test.lib.scripts.js.node.oracle import behavior, requires_node
-from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_within, folded
+from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named
+from test.lib.scripts.js.run import (
+    deobfuscate_source,
+    deobfuscate_with_only,
+    deobfuscate_within,
+    editing_once,
+    folded,
+)
+from test.lib.scripts.keptcheck import checks
 
-from refinery.lib.scripts.js.deobfuscation.cff import JsStateMachineUnflattening
+from refinery.lib.scripts import set_child_list
+from refinery.lib.scripts.js.deobfuscation import deobfuscate
+from refinery.lib.scripts.js.deobfuscation.cff import JsStateMachineUnflattening, statemachine
 from refinery.lib.scripts.js.deobfuscation.evaluator import JsFunctionEvaluator
+from refinery.lib.scripts.js.model import JsCallExpression, JsFunctionExpression, JsScript
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
+from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 
 PRELUDE = inspect.cleandoc(
@@ -1480,3 +1495,103 @@ class TestAMachineReturningThroughAFlagNoStoreResets(TestBase):
             },
             RECOVERED_WITHOUT_A_RESET,
         )
+
+
+def _summing_without_counting_its_calls(ast: JsScript) -> None:
+    body_replaced(
+        function_named(ast, 'sum'),
+        'for (var total = 0, i = 0; i < array["length"]; i++) { total += array[i]; } return total;',
+    )
+
+
+def _handing_the_machine_one_array(ast: JsScript) -> None:
+    call = declarator_named(ast, 'res').init
+    assert isinstance(call, JsCallExpression)
+    set_child_list(call, 'arguments', call.arguments[:1])
+
+
+def _top_statement_replaced(ast: JsScript, index: int, source: str) -> None:
+    statements = list(ast.body)
+    statements[index] = JsParser(source).parse().body[0]
+    set_child_list(ast, 'body', statements)
+
+
+_SMALL = 'var small = function () { var y = f(); return y; };'
+
+
+def _making_small_return_zero(ast: JsScript) -> Callable[[], None]:
+    small = declarator_named(ast, 'small').init
+    assert isinstance(small, JsFunctionExpression)
+    return lambda: body_replaced(small, 'var y = g(); return 0;')
+
+
+def _plain(size: int) -> str:
+    return ' '.join(F'use(a{k} + b{k}, !c{k}, typeof d{k});' for k in range(size))
+
+
+class TestALaterRunOfTheMachineRecoveryAfterAnEdit(TestBase):
+
+    def _assertLeavesWhatARunFromScratchLeaves(self, source: str, edit: Callable[[JsScript], None]):
+        ast = JsParser(source).parse()
+        deobfuscate(ast)
+        edit(ast)
+        edited = JsSynthesizer().convert(ast)
+        deobfuscate(ast)
+        self.assertNotEqual(JsSynthesizer().convert(ast), edited)
+        self.assertEqual(JsSynthesizer().convert(ast), deobfuscate_source(edited))
+
+    def test_a_machine_is_recovered_once_a_function_elsewhere_stops_its_helper_counting_its_calls(self):
+        self._assertLeavesWhatARunFromScratchLeaves(A_HELPER_THAT_COUNTS_ITS_CALLS, _summing_without_counting_its_calls)
+
+    def test_a_machine_is_recovered_once_an_edit_of_the_function_around_it_hands_it_one_array(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            graded(start='[...slice(0, 3)], 0'),
+            _handing_the_machine_one_array,
+        )
+
+    @staticmethod
+    def _later_run(
+        source: str,
+        located: Callable[[JsScript], Callable[[], None]],
+        *modules: ModuleType,
+    ) -> int:
+        def call(editing: bool) -> int:
+            ast = JsParser(source).parse()
+            edit = located(ast)
+            passes = (JsStateMachineUnflattening, editing_once((lambda _: edit()) if editing else None))
+            return lines_executed(lambda: deobfuscate_with_only(ast, *passes), *modules)
+
+        with checks(on=False):
+            call(True)
+            return call(True) - call(False)
+
+    @skipped_without_pin
+    def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_function_however_large(self):
+        def work(size: int) -> int:
+            return self._later_run(
+                F'var big = function () {{ {_plain(size)} }}; big(); {_SMALL} console.log(small());',
+                _making_small_return_zero,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_at_the_top_costs_a_later_run_nothing_for_a_function_no_edit_touched_however_large(self):
+        def work(size: int) -> int:
+            return self._later_run(
+                F'var big = function () {{ {_plain(size)} }}; big(); use(0);',
+                lambda ast: lambda: _top_statement_replaced(ast, 2, 'use(1 + 1);'),
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_in_a_function_costs_the_pass_itself_nothing_for_the_function_around_it_however_large(self):
+        def work(size: int) -> int:
+            return self._later_run(
+                F'var big = function () {{ {_plain(size)} {_SMALL} return small(); }}; console.log(big());',
+                _making_small_return_zero,
+                statemachine,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)

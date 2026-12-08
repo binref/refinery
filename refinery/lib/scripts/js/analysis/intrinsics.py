@@ -447,6 +447,7 @@ class IntrinsicWrites:
     followable: bool
     state: ScanState | None = None
 
+    @read_path(ReadKind.WRITTEN, subject='name')
     def key_written(self, name: str, key: str) -> bool:
         """
         Whether the program writes the property *key* on a chain rooted at the global *name*:

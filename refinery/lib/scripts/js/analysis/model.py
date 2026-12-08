@@ -4886,6 +4886,15 @@ class SemanticModel:
         """
         return read()
 
+    @read_path(ReadKind.WHOLE)
+    def reading_the_whole_program(self, read: Callable[[], _Read]) -> _Read:
+        """
+        Run *read*, which may read any code of the program and anything of its bindings, as a read
+        of the whole program (`refinery.lib.scripts.js.analysis.reads.ReadKind.WHOLE`), and give
+        what it gives: a computation that reads it is computed again at every later version.
+        """
+        return read()
+
     @read_path(ReadKind.STANDING, subject='unit')
     def reading_the_code_of(self, unit: Node, read: Callable[[], _Read]) -> _Read:
         """

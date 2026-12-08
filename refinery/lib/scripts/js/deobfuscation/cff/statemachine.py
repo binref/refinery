@@ -20,6 +20,7 @@ from refinery.lib.scripts import (
     _clone_node,
     _remove_from_parent,
     _replace_in_parent,
+    set_body,
     set_child,
     set_child_list,
     tree_root,
@@ -40,12 +41,12 @@ from refinery.lib.scripts.js.analysis.model import (
     lexically_declared_names,
     pattern_identifiers,
     references_own_arguments,
+    strict_at,
     walk_receiver_scope,
 )
 from refinery.lib.scripts.js.deobfuscation.admission import CallAdmission
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    BodyProcessingTransformer,
-    PinnedTransformer,
+    PinnedUnitTransformer,
     access_key,
     declares_a_watched_name,
     denoted_value,
@@ -138,7 +139,6 @@ from refinery.lib.scripts.js.numbers import is_negative_zero
 from refinery.lib.scripts.js.strict import (
     directive_prologue,
     keeping_directives,
-    strict_mode_at,
 )
 from refinery.lib.scripts.js.values import (
     BINARY_OPS,
@@ -926,7 +926,7 @@ def _match_generator_cff(body: list[Statement], idx: int, design: _Design) -> _M
         return None
     if _reads_its_own_invocation(stmt):
         return None
-    if strict_mode_at(stmt) and _holds_a_block_function(stmt.body):
+    if strict_at(stmt) and _holds_a_block_function(stmt.body):
         return None
     scope_param_name: str | None = None
     arg_var_name: str | None = None
@@ -1148,7 +1148,7 @@ def _match_array_machine(body: list[Statement], idx: int, design: _Design) -> _M
         return None
     if _reads_its_own_invocation(stmt):
         return None
-    if strict_mode_at(stmt) and _holds_a_block_function(stmt.body):
+    if strict_at(stmt) and _holds_a_block_function(stmt.body):
         return None
     scope_default_props, scope_default_inits = scope_defaults
     call_info = _find_generator_call_site(body, idx, name, plain=True)
@@ -5744,10 +5744,11 @@ class _Calls:
     The calls of the program's own functions a run of the machine makes, run by the shared
     admission (`refinery.lib.scripts.js.deobfuscation.admission.CallAdmission`) on the values the
     run computes. It is asked only about a call of the machine being decided, a node of the tree
-    it holds, and answers each call once for each value of its arguments (`_value_key`). The
-    admission is kept beside the effect model it reads
-    (`refinery.lib.scripts.modelcache.ModelCacheBase.beside`), and built again with the effect
-    model that replaces it: what it derived from one tree is no answer about another.
+    it holds, and answers each call once for each value of its arguments (`_value_key`). Each
+    answer reads the whole program: the admission is worked out over all of it, and a run reads the
+    code and the values of what it calls. The admission is kept beside the effect model it reads
+    (`refinery.lib.scripts.modelcache.ModelCacheBase.beside`), and built again with the effect model
+    that replaces it: what it derived from one tree is no answer about another.
     """
 
     def __init__(self, models: ModelCache, script: JsScript):
@@ -5910,7 +5911,49 @@ class _ArrayDesign(_Design):
 _DESIGNS: tuple[_Design, ...] = (_GeneratorDesign(), _ArrayDesign())
 
 
-class JsStateMachineUnflattening(PinnedTransformer, BodyProcessingTransformer):
+def _may_be_a_machine(function: Node) -> bool:
+    """
+    Whether the code of *function* lets it be the machine of a design (`_Design.match`): it is a
+    function declaration or a function expression of three parameters or more, whose body is a
+    `while` loop with at most one statement behind it. Nothing outside the function is read.
+    """
+    if not isinstance(function, (JsFunctionDeclaration, JsFunctionExpression)):
+        return False
+    if len(function.params) < 3 or (block := function.body) is None:
+        return False
+    code = block.body
+    return 1 <= len(code) <= 2 and isinstance(code[0], JsWhileStatement)
+
+
+def _machine_of(
+    function: JsFunctionDeclaration | JsFunctionExpression,
+) -> tuple[JsScript | JsBlockStatement, list[Statement], _MachineMatch] | None:
+    """
+    The machine *function* is, with its call site, as the first design reading it finds them
+    (`_Design.match`), the statements a script or a function runs that declare it
+    (`_is_a_function_body`), and the node holding them; `None` where it is none. A function
+    declaration declares itself, and a function expression is declared by the statement storing it
+    to a variable (`_held_generator`).
+    """
+    statement: Node | None = function
+    if isinstance(function, JsFunctionExpression):
+        store = function.parent
+        statement = None if store is None else store.parent
+        if not isinstance(statement, JsExpressionStatement):
+            return None
+        if (held := _held_generator(statement)) is None or held[0] is not function:
+            return None
+    assert statement is not None
+    parent = statement.parent
+    if not isinstance(parent, (JsScript, JsBlockStatement)) or not _is_a_function_body(parent):
+        return None
+    body = parent.body
+    index = next(k for k, item in enumerate(body) if item is statement)
+    match = next((match for design in _DESIGNS if (match := design.match(body, index))), None)
+    return None if match is None else (parent, body, match)
+
+
+class JsStateMachineUnflattening(PinnedUnitTransformer):
     """
     Recover original code from functions flattened into a state machine: the body of a function is
     replaced by a call of a machine function, a `while`/`switch` loop whose discriminant is the sum
@@ -5918,7 +5961,15 @@ class JsStateMachineUnflattening(PinnedTransformer, BodyProcessingTransformer):
     several variables, and a plain function whose state is one array of numbers, summed by a
     function of the program, whose values the program's own functions compute (`_Calls`).
 
-    The pass holds the models it reads for an invocation
+    The pass looks at one unit of the semantic model at a time
+    (`refinery.lib.scripts.js.deobfuscation.helpers.PinnedUnitTransformer`): the look at a function
+    decides whether that function is a machine, declared by the statements a script or a function
+    runs, and recovers it there (`look`). A run decides about a function once it has decided about
+    the functions nested in it, which is the order of its looks, and a walk of the whole program
+    made its decisions in that order, at the body declaring a machine once it had visited all of
+    that body: the pass does not walk.
+
+    The pass holds the models it reads for a run
     (`refinery.lib.scripts.js.deobfuscation.helpers.PinnedTransformer`): the semantic model, the
     intrinsic-write scan, and the effect, dominance and tampering models the shared admission of
     calls is built over. A recovery replaces the scaffolding of a machine with code made from
@@ -5944,16 +5995,14 @@ class JsStateMachineUnflattening(PinnedTransformer, BodyProcessingTransformer):
       or a store of a built-in the held models know of runs where it ran.
     """
 
+    walks = False
+    asks = True
     reads = ('_model', '_intrinsic_writes', '_effects', '_dominance', '_tampering')
 
     def __init__(self):
         super().__init__()
         self._edited: dict[Node, list[Node]] = {}
         self._calls: _Calls | None = None
-
-    def visit_JsScript(self, node: JsScript):
-        with self.holding_models(node):
-            return super().visit_JsScript(node)
 
     def _forget_edits(self) -> None:
         self._edited = {}
@@ -5998,108 +6047,111 @@ class JsStateMachineUnflattening(PinnedTransformer, BodyProcessingTransformer):
             scan.chain_roots_unwritten(dict) or not scan.key_written('Object', key)
         )
 
-    def _process_body(self, parent: Node, body: list[Statement]) -> None:
-        if not _is_a_function_body(parent):
+    def look(self, program: Node, unit: Node) -> None:
+        """
+        Recover the machine *unit* is, where its own code lets it be one (`_may_be_a_machine`).
+        Whether it is one, and its recovery, read the whole program
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`): the
+        statements declaring it and its call, the bindings of its scaffolding, which a scope around
+        the function may declare, and the functions of the program the array design runs
+        (`_Calls`).
+        """
+        if _may_be_a_machine(unit):
+            assert isinstance(unit, (JsFunctionDeclaration, JsFunctionExpression))
+            self.held_models().model.reading_the_whole_program(lambda: self._recover(unit))
+
+    def _recover(self, function: JsFunctionDeclaration | JsFunctionExpression) -> None:
+        """
+        Recover *function* where it is the machine of a design (`_machine_of`) and every check lets
+        the recovery go ahead.
+        """
+        if (found := _machine_of(function)) is None:
             return
-        i = 0
-        while i < len(body):
-            match = next((m for design in _DESIGNS if (m := design.match(body, i))), None)
-            if match is None:
-                i += 1
-                continue
-            design = match.design
-            models = self.held_models()
-            removed = match.removed(body)
-            if (
-                self._edited_around(parent, removed)
-                or design.runs_helpers and self._calls is None and self._edited
-            ):
-                self.renew_models()
-            if design.runs_helpers:
-                if self._calls is None:
-                    root = tree_root(parent)
-                    assert isinstance(root, JsScript)
-                    self._calls = _Calls(self.held_models(), root)
-                match.calls = self._calls
-            if not design.read_start(match):
-                i += 1
-                continue
-            model = models.model
-            if _an_observed_copy_may_not_be_made(model, match.machine):
-                i += 1
-                continue
-            if not _scaffolding_is_private(model, body, match, self._provably_absent):
-                i += 1
-                continue
-            if (
-                match.routed
-                and _spells_an_inherited_name_bare(match.switch_stmt, self._provably_absent)
-            ):
-                i += 1
-                continue
-            machine = _extract_state_blocks(match, self._provably_absent)
-            if machine is None:
-                i += 1
-                continue
-            slots = _initial_slots(
-                machine.routing,
-                match.scope_param_name,
-                match.scope_default_inits,
-                set(),
-                {},
-                self._provably_absent,
-            )
-            result = _execute_machine(machine, match, slots, main=True)
-            if result is None:
-                i += 1
-                continue
-            recovered = result.statements
-            main = _Activation(
-                None,
-                match.scope_default_inits,
-                props=match.scope_prop_names,
-                routing=result.settled,
-            )
-            wrappers = _resolve_shared_wrappers(
-                recovered, machine, match, main, result.order, self._provably_absent
-            )
-            if (
-                wrappers is None
-                or not _bind_main_arguments(recovered, match)
-                or not _slots_may_become_variables(match, wrappers, self._provably_absent)
-            ):
-                i += 1
-                continue
-            for activation in wrappers:
-                if activation.function is not None:
-                    _declare_wrapper_scope_vars(activation)
-            recovered = _declare_recovered_scope_vars(recovered, main)
-            if (
-                _leaves_the_generator(recovered, match)
-                or not _declares_only_its_own_names(model, body, match, recovered)
-            ):
-                i += 1
-                continue
-            settled = _settle_returns(
-                recovered,
-                match,
-                body[match.scaffolding_end + 1:],
-                bool(wrappers),
-                result.returns,
-            )
-            if settled is None:
-                i += 1
-                continue
-            recovered = settled
-            for s in recovered:
-                s.parent = parent
-            start = match.machine_index
-            end = match.scaffolding_end
-            reveals = _recovery_reveals(model, models.intrinsic_writes, removed, recovered, match)
-            between = body[start + 1:match.call_start]
-            replacement = body[:start] + between + recovered + body[end + 1:]
-            self._replace_body(parent, replacement)
-            self._note_edit(parent)
-            if reveals:
-                self.renew_models()
-            i = start + len(between) + len(recovered)
+        parent, body, match = found
+        design = match.design
+        models = self.held_models()
+        removed = match.removed(body)
+        if (
+            self._edited_around(parent, removed)
+            or design.runs_helpers and self._calls is None and self._edited
+        ):
+            self.renew_models()
+        if design.runs_helpers:
+            if self._calls is None:
+                root = tree_root(parent)
+                assert isinstance(root, JsScript)
+                self._calls = _Calls(self.held_models(), root)
+            match.calls = self._calls
+        if not design.read_start(match):
+            return
+        model = models.model
+        if _an_observed_copy_may_not_be_made(model, match.machine):
+            return
+        if not _scaffolding_is_private(model, body, match, self._provably_absent):
+            return
+        if (
+            match.routed
+            and _spells_an_inherited_name_bare(match.switch_stmt, self._provably_absent)
+        ):
+            return
+        machine = _extract_state_blocks(match, self._provably_absent)
+        if machine is None:
+            return
+        slots = _initial_slots(
+            machine.routing,
+            match.scope_param_name,
+            match.scope_default_inits,
+            set(),
+            {},
+            self._provably_absent,
+        )
+        result = _execute_machine(machine, match, slots, main=True)
+        if result is None:
+            return
+        recovered = result.statements
+        main = _Activation(
+            None,
+            match.scope_default_inits,
+            props=match.scope_prop_names,
+            routing=result.settled,
+        )
+        wrappers = _resolve_shared_wrappers(
+            recovered, machine, match, main, result.order, self._provably_absent
+        )
+        if (
+            wrappers is None
+            or not _bind_main_arguments(recovered, match)
+            or not _slots_may_become_variables(match, wrappers, self._provably_absent)
+        ):
+            return
+        for activation in wrappers:
+            if activation.function is not None:
+                _declare_wrapper_scope_vars(activation)
+        recovered = _declare_recovered_scope_vars(recovered, main)
+        if (
+            _leaves_the_generator(recovered, match)
+            or not _declares_only_its_own_names(model, body, match, recovered)
+        ):
+            return
+        settled = _settle_returns(
+            recovered,
+            match,
+            body[match.scaffolding_end + 1:],
+            bool(wrappers),
+            result.returns,
+        )
+        if settled is None:
+            return
+        recovered = settled
+        for s in recovered:
+            s.parent = parent
+        start = match.machine_index
+        end = match.scaffolding_end
+        reveals = _recovery_reveals(model, models.intrinsic_writes, removed, recovered, match)
+        between = body[start + 1:match.call_start]
+        replacement = body[:start] + between + recovered + body[end + 1:]
+        set_body(parent, keeping_directives(parent, replacement))
+        self.mark_changed()
+        self._note_edit(parent)
+        if reveals:
+            self.renew_models()
