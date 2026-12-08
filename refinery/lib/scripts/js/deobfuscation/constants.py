@@ -63,6 +63,7 @@ from refinery.lib.scripts.js.model import (
     JsVariableDeclarator,
     JsVarKind,
     JsYieldExpression,
+    stands_in_a_with_body,
     strip_parens,
 )
 from refinery.lib.scripts.js.numbers import exact_integer
@@ -1164,7 +1165,7 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
             if not is_attached(sub.target):
                 continue
             if isinstance(sub.target, JsIdentifier):
-                substituted = substitute_use_position(sub.target, sub.value)
+                substituted = substitute_use_position(sub.target, sub.value, in_a_with_body=stands_in_a_with_body)
             else:
                 substituted = _replace_in_parent(sub.target, sub.value)
             if not substituted:

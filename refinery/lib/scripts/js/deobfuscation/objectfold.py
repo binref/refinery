@@ -832,10 +832,10 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
         """
         call = _call_of(member)
         assert call is not None
-        replacement = try_inline_trivial_function(value, call, transformer=self)
+        replacement = try_inline_trivial_function(value, call, transformer=self, held=None)
         if replacement is not None:
             inert = _an_inlined_call_is_inert(value, call)
-            replacement = spelled_for_the_callee_position(call, replacement)
+            replacement = spelled_for_the_callee_position(call, replacement, answers.model.stands_in_a_with_body)
             self._replace(answers.model, call, replacement)
             return inert and not _joins_a_constant_string(replacement)
         if _function_observes_its_identity(value):
@@ -863,6 +863,6 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
         if not answers.resolve_consistently(value, model.scope_of(member)):
             return None
         inert = _copy_is_inert(value, value_landing(member), handed=False)
-        copy = spelled_for_the_callee_position(member, _clone_node(value))
+        copy = spelled_for_the_callee_position(member, _clone_node(value), model.stands_in_a_with_body)
         self._replace(model, member, copy)
         return inert and not _joins_a_constant_string(copy)

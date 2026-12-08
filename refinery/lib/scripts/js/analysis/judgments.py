@@ -614,7 +614,8 @@ class _EffectAnswers:
     with the notes of what deciding it read (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`)
     since many askers take it, whether a value is immutable, whether a function reads its own
     `arguments`, whether a writer of a binding escapes, whether a function escapes, how a function
-    or a name is used, and whether the program may run code it does not hold.
+    or a name is used, whether the program may run code it does not hold, and the intrinsic every
+    value of a binding denotes.
     """
     dead_zone_safe: dict[int, bool] = field(default_factory=dict)
     immutable: NotedAnswers[tuple[int, frozenset[str] | None, bool], bool] = field(
@@ -630,6 +631,7 @@ class _EffectAnswers:
         default_factory=NotedAnswers,
     )
     runs_code_it_does_not_hold: NotedAnswers[None, bool] = field(default_factory=NotedAnswers)
+    held_intrinsics: NotedAnswers[Binding, str | _GlobalObject | None] = field(default_factory=NotedAnswers)
 
 
 def _weakest(left: _FreshKind, right: _FreshKind) -> _FreshKind:
@@ -1715,6 +1717,28 @@ class EffectJudgments:
             return self.intrinsic_of(node.left)
         return None
 
+    @read_path(ReadKind.VALUES, subject='binding')
+    def intrinsic_held_by(self, binding: Binding) -> str | _GlobalObject | None:
+        """
+        The pristine intrinsic every value of *binding* denotes (`intrinsic_of`), where the model
+        lists every value the binding takes
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.binding_values`), at least one, and
+        all of them denote the same; `None` otherwise. Read as a fact of the values of *binding*
+        wherever they stand, and kept per binding for every asker. Whether a value is in place
+        where it is read is the asker's question.
+        """
+        return self._answers.held_intrinsics.answer(binding, lambda _: self._held_intrinsic(binding))
+
+    @read_path(ReadKind.VALUES, subject='binding')
+    def _held_intrinsic(self, binding: Binding) -> str | _GlobalObject | None:
+        values, complete = self.model.binding_values(binding)
+        if not complete:
+            return None
+        held = {self.intrinsic_of(value) for value in values}
+        if len(held) != 1:
+            return None
+        return held.pop()
+
     def trusted_intrinsic(self, node: Node | None) -> str | None:
         """
         The global name *node* denotes, when that one name is provably still the built-in, or `None`. A
@@ -2503,19 +2527,7 @@ class EffectJudgments:
         binding = self.model.resolve(base)
         if binding is None or self.model.reflection_can_reach(binding):
             return None
-        values, complete = self.model.binding_values(binding)
-        if not complete or not values:
-            return None
-        return binding if all(self._value_is_global_object(value) for value in values) else None
-
-    def _value_is_global_object(self, node: Node | None) -> bool:
-        """
-        Whether *node*, one value a local holds, is provably the global object: the canonical
-        `globalThis`, or a `globalThis || ...` existence guard whose truthy left is exactly it. A host
-        alias that may be `undefined` is excluded, so a read through the local cannot throw on a
-        nullish base.
-        """
-        return self.intrinsic_of(node) is GLOBAL_OBJECT
+        return binding if self.intrinsic_held_by(binding) is GLOBAL_OBJECT else None
 
     def _base_is_safe(self, node: Node) -> bool:
         """

@@ -18,12 +18,10 @@ from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import EffectModel
 from refinery.lib.scripts.js.analysis.environment import GUARANTEED_GLOBALS
-from refinery.lib.scripts.js.analysis.intrinsics import ESCAPE_WATCHED_ROOTS, GLOBAL_OBJECT
+from refinery.lib.scripts.js.analysis.intrinsics import ESCAPE_WATCHED_ROOTS
 from refinery.lib.scripts.js.analysis.model import (
-    FUNCTION_NODES,
     SAME_REALM_GLOBAL_OBJECT_ALIASES,
     Binding,
-    BindingKind,
     ContainerRole,
     Role,
     SemanticModel,
@@ -35,11 +33,12 @@ from refinery.lib.scripts.js.analysis.model import (
     reference_role,
 )
 from refinery.lib.scripts.js.analysis.reaching import ReachingModel
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.builtins import OBJECT_PROTOTYPE_MEMBERS
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     FUNCTION_MEMBERS,
     MAX_RESULT_ARRAY_LEN,
-    PinnedTransformer,
+    PinnedUnitTransformer,
     access_key,
     allocated_object_type,
     coerces_uninterceptably,
@@ -53,6 +52,7 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     is_valid_property_key,
     make_string_literal,
     numeric_value,
+    returns_an_expression,
     spelled_for_the_callee_position,
     string_value,
     try_inline_trivial_function,
@@ -64,7 +64,7 @@ from refinery.lib.scripts.js.deobfuscation.interpreter import (
     RegisteredBuiltin,
     registered_builtin,
 )
-from refinery.lib.scripts.js.keys import expression_key, spelled_upward
+from refinery.lib.scripts.js.keys import expression_key, key_text, spelled_upward
 from refinery.lib.scripts.js.model import (
     LOGICAL_ASSIGNMENT_OPERATORS,
     JsArrayExpression,
@@ -77,6 +77,7 @@ from refinery.lib.scripts.js.model import (
     JsClassExpression,
     JsConditionalExpression,
     JsExpressionStatement,
+    JsFunctionDeclaration,
     JsFunctionExpression,
     JsIdentifier,
     JsLogicalExpression,
@@ -85,12 +86,13 @@ from refinery.lib.scripts.js.model import (
     JsObjectExpression,
     JsParenthesizedExpression,
     JsProperty,
-    JsScript,
     JsSequenceExpression,
     JsSpreadElement,
     JsStringLiteral,
     JsUnaryExpression,
     callee_form_sensitive,
+    is_async_function,
+    is_generator_function,
     object_member_access_runs_accessor,
     static_property_key,
     static_string,
@@ -99,7 +101,7 @@ from refinery.lib.scripts.js.model import (
 from refinery.lib.scripts.js.numbers import canonical_array_index, exact_integer
 from refinery.lib.scripts.js.options import clock_window
 from refinery.lib.scripts.js.precedence import parens_required
-from refinery.lib.scripts.js.strict import joins_directive_prologue, spelling_states
+from refinery.lib.scripts.js.strict import spelling_states
 from refinery.lib.scripts.js.synth import JsSynthesizer, escape_js_string
 from refinery.lib.scripts.js.values import (
     BINARY_OPS,
@@ -114,6 +116,13 @@ if TYPE_CHECKING:
 _OBJECT_PROTO_PROPERTIES = OBJECT_PROTOTYPE_MEMBERS
 
 _EMPTY_OBJECT_PROPERTIES = _OBJECT_PROTO_PROPERTIES
+
+_MEMBERS_OF_A_FUNCTION_WITHOUT_A_PROTOTYPE = FUNCTION_MEMBERS - {'prototype'}
+"""
+The members an arrow function or an async function that is no generator answers for before a
+program writes any: what any function answers for (`FUNCTION_MEMBERS`) but an own `prototype`,
+which only a function that can construct or that is a generator has.
+"""
 
 
 _MIRRORED_COMPARISONS = {
@@ -134,17 +143,11 @@ def _respells(literal: Expression, node: Node) -> bool:
     return synthesizer.convert(literal) == synthesizer.convert(node)
 
 
-def _is_the_object_of_an_in(node: Node) -> bool:
+def _declares_nothing(value: JsClassDeclaration | JsClassExpression) -> bool:
     """
-    Whether *node* is the right operand of an `in`, which reads the keys of the object it names and
-    stores none.
+    Whether the class *value* has no heritage and no member.
     """
-    holder = enclosing_operator(node)
-    return (
-        isinstance(holder, JsBinaryExpression)
-        and holder.operator == 'in'
-        and strip_parens(holder.right) is node
-    )
+    return value.super_class is None and (value.body is None or not value.body.body)
 
 
 def _shows_the_models_a_name(held: ModelCache, replaced: Node, value: str, string: bool) -> bool:
@@ -168,7 +171,66 @@ def _shows_the_models_a_name(held: ModelCache, replaced: Node, value: str, strin
     )
 
 
-class JsSimplifications(PinnedTransformer):
+class JsSimplifications(PinnedUnitTransformer):
+    """
+    Folds what an expression denotes where the program decides it, with the models held for the
+    length of the pass (`refinery.lib.scripts.js.deobfuscation.helpers.PinnedUnitTransformer`) and
+    renewed only where a fold shows them a fact. Rebuilding them per rewrite is what made
+    deobfuscation cost the product of tree size and rewrite count; a fold gate is consulted on
+    nearly every rewrite, so each rewrite paid for a full rebuild of the semantic and effect models.
+
+    Holding them is sound because this pass cannot loosen the facts those models report. It only
+    ever removes bindings, never adds one, so a name reported as locally bound stays bound and
+    reading shadowing from a held model can only over-preserve a global-alias access, never collapse
+    one a local now captures. In the same way it cannot reveal an intrinsic as patched: an install
+    is attributed to every name its target may denote, before any fold collapses the target to a
+    plain name, so the names the write scan finds written
+    (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.names`) and `global_pristine`
+    already account for the rewrites this pass performs. Were that not so, a held model would report
+    a patched built-in as pristine and admit a fold against it.
+
+    "Every name its target may denote" spans two kinds of collapse, and both must already be
+    accounted for. One is syntactic — `0 || Math` names `Math` before the fold that reduces it — and
+    the other is an alias: `var m = Math; m.floor = f` names `Math` though the assignment mentions
+    only `m`, so inlining the alias reveals nothing the held set lacked.
+
+    A write need not be in the file at all for the same argument to be needed. An intrinsic handed
+    to code whose writes cannot be enumerated — `patch(Math)` for an unresolvable `patch` — is
+    recorded as written when it *escapes*, and escaping is decided through the same value-forwarding
+    forms, so a fold that collapses `p(0 || Math)` to `p(Math)` finds the name already recorded.
+    What the pass can do is remove an escape, by deleting a dead branch containing one; that shrinks
+    the set, which is the direction a held answer may safely be stale in.
+
+    A built-in object a read reaches without spelling its owner is one the scan cannot attribute a
+    write through, and a value that may be one is unattributed
+    (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.followable`): a fold that reads
+    such a value away, or collapses a key it was read under to a name the scan does not count,
+    leaves fewer of them, never more.
+
+    Two edits do show the models a fact the held ones lack: a string written where an answer assumed
+    a key it could not read is none of the names its reader looked for, or a string spelling a name
+    whose readers look at every string, which any fold collapsing a key may write (`visit`); and the
+    name of a constructor written where the scan then records a write or a hand-off through it. Such
+    a fold renews the models before the next decision (`cache`).
+
+    The same argument covers the freshness the effect model reports for a container base. A binding
+    is judged fresh only when this pass owns every value it takes, and the pass adds no value to any
+    binding; the array guarantee that an allocating method's result depends on is withdrawn by a
+    write to `constructor` or `__proto__`, where a key this pass cannot read counts as possibly
+    naming one. Folding a computed key to a literal therefore moves that answer from withdrawn to
+    withdrawn — never from granted to withdrawn — which is the direction a held model may be stale
+    in.
+
+    The pin also has to keep every model the window reads consistent with its entry. A model that
+    reads the live tree would otherwise be built at the first gate that consults it, which can fall
+    after an earlier fold's edit, layering it over held base models from an earlier tree — the one
+    state no unpinned run builds, which the pin's exit refuses. Building the models at entry, before
+    the first fold, forecloses that; a model derived only from them stays a pure function of the
+    held bases wherever it is first built.
+    """
+
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
 
     reads = (
         '_model',
@@ -212,11 +274,11 @@ class JsSimplifications(PinnedTransformer):
         """
         Visit *node*, and make a renewal due where the replacement a fold returns for it reads as a
         key *node* did not read as, a string, a number, a boolean or `null`, and that key shows the
-        held models a fact (`_shows_the_models_a_name`). Every fold returns its replacement through here, so a key
-        that `String.fromCharCode`, a `join`, a sequence or a conditional collapses to is seen as
-        surely as one an operator computes. The dispatch of `refinery.lib.scripts.Visitor.visit` is
-        written out rather than called, so that a deep tree costs this pass no more stack than it
-        costs any other transform.
+        held models a fact (`_shows_the_models_a_name`). Every fold returns its replacement through
+        here, so a key that `String.fromCharCode`, a `join`, a sequence or a conditional collapses
+        to is seen as surely as one an operator computes. The dispatch of
+        `refinery.lib.scripts.Visitor.visit` is written out rather than called, so that a deep tree
+        costs this pass no more stack than it costs any other transform.
 
         The check climbs from *node*, which still stands in the tree. A replacement returned while a
         renewal is due is written in its place at once: the walk of
@@ -224,7 +286,9 @@ class JsSimplifications(PinnedTransformer):
         visited all of them, so the renewal the next item's decision makes would otherwise build
         models of the tree the fold has not changed yet, and count itself done. Every other
         replacement is left to the walk, since writing one in place scans the fields of its parent,
-        and a list of folded items would pay its square.
+        and a list of folded items would pay its square, and so is the replacement of the root of
+        the unit looked at, which the look writes once its visit ends
+        (`refinery.lib.scripts.unitpass.UnitTransformer.look`).
         """
         kind = type(node)
         handler = self._dispatch.get(kind)
@@ -238,7 +302,7 @@ class JsSimplifications(PinnedTransformer):
             if value is not None and expression_key(node) != value:
                 string = static_string(replacement) is not None
                 self._renewal_due = _shows_the_models_a_name(self.held_models(), node, value, string)
-        if self._renewal_due:
+        if self._renewal_due and node is not self._unit:
             _replace_in_parent(node, replacement)
         return replacement
 
@@ -271,85 +335,18 @@ class JsSimplifications(PinnedTransformer):
 
     def _global_object_alias_base(self, member: JsMemberExpression) -> bool:
         """
-        Whether *member*'s base is a local single-assigned to the global object whose value reaches this
-        read unchanged — the `var g = globalThis || {}; g.String` idiom. The value must be established
-        before the read (`ReachingModel.value_preserved`), so collapsing `g.String` to `String` cannot
-        turn a not-yet-assigned `undefined.String` into a different result. The bare syntactic-alias case
-        (`globalThis.String`) is handled by `global_alias_member_name`; this covers only the local alias.
+        Whether *member*'s base is a name holding the global object where *member* reads it
+        (`refinery.lib.scripts.js.analysis.reaching.ReachingModel.holds_the_global_object_at`) —
+        the `var g = globalThis || {}; g.String` idiom — so collapsing `g.String` to `String` turns
+        neither a not-yet-assigned `undefined.String` nor a read off another value the name came to
+        hold into a different result. The bare syntactic-alias case (`globalThis.String`) is handled
+        by `global_alias_member_name`; this covers only the alias by name.
         """
         base = member.object
         if not isinstance(base, JsIdentifier) or self._names_a_global(member) is not None:
             return False
         binding = self.model.resolve(base)
-        if binding is None:
-            return False
-        value = self.model.singular_value(binding)
-        if value is None or self.effects.intrinsic_of(value) is not GLOBAL_OBJECT:
-            return False
-        return self.reaching.value_preserved(binding, value, base)
-
-    def visit_JsScript(self, node: JsScript):
-        """
-        Attach the shared model cache for the whole script, then rewrite with the models held for
-        the length of the pass (`refinery.lib.scripts.js.deobfuscation.helpers.PinnedTransformer`),
-        renewed only where a fold shows them a fact. Rebuilding them per rewrite is what made
-        deobfuscation cost the product of tree size and rewrite count; a fold gate is consulted on
-        nearly every rewrite, so each rewrite paid for a full rebuild of the semantic and effect
-        models.
-
-        Holding them is sound because this pass cannot loosen the facts those models report. It only ever
-        removes bindings, never adds one, so a name reported as locally bound stays bound and reading
-        shadowing from a held model can only over-preserve a global-alias access, never collapse one a
-        local now captures. In the same way it cannot reveal an intrinsic as patched: an install is
-        attributed to every name its target may denote, before any fold collapses the target to a plain
-        name, so the names the write scan finds written
-        (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.names`) and `global_pristine`
-        already account for the rewrites this pass performs. Were that not so, a held model would
-        report a patched built-in as pristine and admit a fold against it.
-
-        "Every name its target may denote" spans two kinds of collapse, and both must already be accounted
-        for. One is syntactic — `0 || Math` names `Math` before the fold that reduces it — and the other is
-        an alias: `var m = Math; m.floor = f` names `Math` though the assignment mentions only `m`, so
-        inlining the alias reveals nothing the held set lacked.
-
-        A write need not be in the file at all for the same argument to be needed. An intrinsic handed to
-        code whose writes cannot be enumerated — `patch(Math)` for an unresolvable `patch` — is recorded as
-        written when it *escapes*, and escaping is decided through the same value-forwarding forms, so a
-        fold that collapses `p(0 || Math)` to `p(Math)` finds the name already recorded. What the pass can do
-        is remove an escape, by deleting a dead branch containing one; that shrinks the set, which is the
-        direction a held answer may safely be stale in.
-
-        A built-in object a read reaches without spelling its owner is one the scan cannot attribute
-        a write through, and a value that may be one is unattributed
-        (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.followable`): a fold that
-        reads such a value away, or collapses a key it was read under to a name the scan does not
-        count, leaves fewer of them, never more.
-
-        Two edits do show the models a fact the held ones lack: a string written where an answer
-        assumed a key it could not read is none of the names its reader looked for, or a string
-        spelling a name whose readers look at every string, which any fold collapsing a key may
-        write (`visit`); and the name of a constructor written where the scan then records a write
-        or a hand-off through it. Such a fold renews the models before the next decision
-        (`cache`).
-
-        The same argument covers the freshness the effect model reports for a container base. A binding is
-        judged fresh only when this pass owns every value it takes, and the pass adds no value to any binding;
-        the array guarantee that an allocating method's result depends on is withdrawn by a write to
-        `constructor` or `__proto__`, where a key this pass cannot read counts as possibly naming one. Folding
-        a computed key to a literal therefore moves that answer from withdrawn to withdrawn — never from
-        granted to withdrawn — which is the direction a held model may be stale in.
-
-        The pin also has to keep every model the window reads consistent with its entry. A model that
-        reads the live tree would otherwise be built at the first gate that consults it, which can
-        fall after an earlier fold's edit, layering it over held base models from an earlier tree —
-        the one state no unpinned run builds, which the pin's exit refuses. Building the models at
-        entry, before the first fold, forecloses that; a model derived only from them stays a pure
-        function of the held bases wherever it is first built.
-        """
-        with self.holding_models(node):
-            self.held_models()
-            self.generic_visit(node)
-        return None
+        return binding is not None and self.reaching.holds_the_global_object_at(binding, base)
 
     def _resolves_to_local(self, member: JsMemberExpression, name: str) -> bool:
         """
@@ -363,7 +360,7 @@ class JsSimplifications(PinnedTransformer):
         if scope is None:
             return True
         binding = self.model.lookup(name, scope)
-        return binding is not None and binding.kind is not BindingKind.IMPLICIT_GLOBAL
+        return binding is not None and not binding.is_implicit_global
 
     def _alias_collapse_is_sound(
         self, member: JsMemberExpression, base: JsIdentifier, name: str
@@ -412,11 +409,23 @@ class JsSimplifications(PinnedTransformer):
         """
         if not self.model.read_may_throw(base):
             return True
+        return self.model.reading_the_values_of(binding, lambda: self._written_only_through(binding, base.name))
+
+    def _written_only_through(self, binding: Binding, base: str) -> bool:
+        """
+        Whether *binding* is written, and every write of it, the indefinite ones included, is a
+        member access off the bare name *base*, as `base.x = ...` is: a write through another name
+        or a bare assignment stores without reading *base*. The code around each write spelled as a
+        member access is read where it stands.
+        """
         writes = (*binding.writes, *binding.indefinite_writes)
+        for write in writes:
+            if isinstance(write, JsMemberExpression):
+                self.model.read_around(write)
         return bool(writes) and all(
             isinstance(write, JsMemberExpression)
             and isinstance(write_base := strip_parens(write.object), JsIdentifier)
-            and write_base.name == base.name
+            and write_base.name == base
             for write in writes
         )
 
@@ -468,22 +477,11 @@ class JsSimplifications(PinnedTransformer):
         binding = self.model.resolve(right)
         if binding is None:
             return None
-        value = self.model.singular_value(binding)
-        if value is None:
+        bounded = self.model.reading_the_values_of(binding, lambda: self._bounded_members(binding))
+        if bounded is None:
             return None
+        receiver_type, members = bounded
         if not self.dominance.binding_established_before(binding, right):
-            return None
-        if isinstance(value, FUNCTION_NODES):
-            members, receiver_type = FUNCTION_MEMBERS, JsFunctionExpression
-        elif isinstance(value, (JsClassDeclaration, JsClassExpression)):
-            if value.super_class is not None:
-                return None
-            if value.body is not None and value.body.body:
-                return None
-            members, receiver_type = FUNCTION_MEMBERS, JsFunctionExpression
-        elif isinstance(value, JsObjectExpression) and not value.properties:
-            members, receiver_type = _EMPTY_OBJECT_PROPERTIES, dict
-        else:
             return None
         state = self._own_property_stores(binding, right)
         if state is None:
@@ -524,6 +522,46 @@ class JsSimplifications(PinnedTransformer):
         written, `o.__proto__.k = 1` giving every object a `k`, so a use of it is `None`, and so is
         a read under a computed key that is not a string literal, which may spell it.
         """
+        state = self.model.reading_the_references_of(binding, lambda: self._own_property_state(binding))
+        if state is None:
+            return None
+        stores, any_store = state
+        present = {name for name, value in stores if self.dominance.runs_before(value, read)}
+        return present, any_store
+
+    def _bounded_members(self, binding: Binding) -> tuple[type, frozenset[str]] | None:
+        """
+        Where the one value of *binding* has a property set bounded by its type, that type and the
+        members it answers for before a program writes any: a function, whose own `prototype` only
+        a function that can construct or that is a generator has, a class with no heritage and no
+        member, whose constructor is a function value (`JsFunctionExpression` for both), or an
+        object literal with no property (`dict`); `None` for any other value. Whether a function is
+        async or a generator, and what a class declares, is read in the code of the function or the
+        class.
+        """
+        value = self.model.singular_value(binding)
+        if isinstance(value, JsArrowFunctionExpression):
+            return JsFunctionExpression, _MEMBERS_OF_A_FUNCTION_WITHOUT_A_PROTOTYPE
+        if isinstance(value, (JsFunctionDeclaration, JsFunctionExpression)):
+            if self.model.reading_the_code_of(value, lambda: is_async_function(value) and not is_generator_function(value)):
+                return JsFunctionExpression, _MEMBERS_OF_A_FUNCTION_WITHOUT_A_PROTOTYPE
+            return JsFunctionExpression, FUNCTION_MEMBERS
+        if isinstance(value, (JsClassDeclaration, JsClassExpression)):
+            if not self.model.reading_the_code_of(value, lambda: _declares_nothing(value)):
+                return None
+            return JsFunctionExpression, FUNCTION_MEMBERS
+        if isinstance(value, JsObjectExpression) and not value.properties:
+            return dict, _EMPTY_OBJECT_PROPERTIES
+        return None
+
+    def _own_property_state(self, binding: Binding) -> tuple[tuple[tuple[str, Node], ...], bool] | None:
+        """
+        The own-property stores on the value of *binding* that no `delete` can undo, each as the key
+        it installs and the value it stores, and whether the value receives any own-property store
+        at all; `None` where a reference uses the value in a way that may give it a key no spelling
+        shows (`_own_property_stores`). Keys are read by the one key reader of the pass
+        (`refinery.lib.scripts.js.keys.key_text`).
+        """
         stores: list[tuple[str, Node]] = []
         deleted: set[str] = set()
         unbounded_delete = False
@@ -533,16 +571,15 @@ class JsSimplifications(PinnedTransformer):
             if not isinstance(member, JsMemberExpression) or member.object is not ref:
                 if isinstance(ref, JsIdentifier) and reference_role(ref) is Role.WRITE:
                     continue
-                if _is_the_object_of_an_in(ref):
+                holder = enclosing_operator(ref)
+                if (
+                    isinstance(holder, JsBinaryExpression)
+                    and holder.operator == 'in'
+                    and strip_parens(holder.right) is ref
+                ):
                     continue
                 return None
-            prop = member.property
-            if member.computed:
-                name = prop.value if isinstance(prop, JsStringLiteral) else None
-            elif isinstance(prop, JsIdentifier):
-                name = prop.name
-            else:
-                name = None
+            name = key_text(member)
             if name == '__proto__':
                 return None
             parent = member.parent
@@ -567,13 +604,9 @@ class JsSimplifications(PinnedTransformer):
                     deleted.add(name)
             elif is_member_write_target(member) or is_invocation_target(member) or name is None:
                 return None
-        present: set[str] = set()
-        for name, value in stores:
-            if name in deleted or unbounded_delete:
-                continue
-            if self.dominance.runs_before(value, read):
-                present.add(name)
-        return present, any_store
+        if unbounded_delete:
+            return (), any_store
+        return tuple((name, value) for name, value in stores if name not in deleted), any_store
 
     def visit_JsBinaryExpression(self, node: JsBinaryExpression):
         self.generic_visit(node)
@@ -742,11 +775,16 @@ class JsSimplifications(PinnedTransformer):
         self.generic_visit(node)
         fn = strip_parens(node.callee)
         if isinstance(fn, JsFunctionExpression):
-            self._facts()
-            replacement = try_inline_trivial_function(fn, node, transformer=self)
+            if not self.model.reading_the_code_of(fn, lambda: returns_an_expression(fn)):
+                return None
+            held = self._facts()
+            replacement = self.model.reading_the_code_below(
+                fn,
+                lambda: try_inline_trivial_function(fn, node, transformer=self, held=held),
+            )
             if replacement is None:
                 return None
-            return spelled_for_the_callee_position(node, replacement)
+            return spelled_for_the_callee_position(node, replacement, self.model.stands_in_a_with_body)
         return (
             self._try_fold_static_method(node)
             or self._try_fold_free_function(node)
@@ -903,7 +941,10 @@ class JsSimplifications(PinnedTransformer):
         """
         if kept is None:
             return None
-        receiver_sensitive = is_invocation_target(node) and callee_form_sensitive(kept, node)
+        receiver_sensitive = (
+            is_invocation_target(node)
+            and callee_form_sensitive(kept, node, self.model.stands_in_a_with_body)
+        )
         if not receiver_sensitive and self.effects.is_side_effect_free(
             test, discarded=True, reads_may_throw=True, read_established=self._read_established
         ):
@@ -935,7 +976,7 @@ class JsSimplifications(PinnedTransformer):
         if len(filtered) == len(node.expressions):
             return None
         if len(filtered) == 1:
-            if is_invocation_target(node) and callee_form_sensitive(filtered[0], node):
+            if is_invocation_target(node) and callee_form_sensitive(filtered[0], node, self.model.stands_in_a_with_body):
                 return None
             return filtered[0]
         set_child_list(node, 'expressions', filtered)
@@ -1130,19 +1171,18 @@ class JsSimplifications(PinnedTransformer):
         the character of `p`. Both operands are free of effects, so nothing is discarded by writing
         the character in place of the read.
         """
-        engine = self.model.environment.engine
-        if engine is None or clock_window(self.options) is None or not node.computed:
+        if not node.computed:
             return None
         concatenation = strip_parens(node.object)
         if not isinstance(concatenation, JsBinaryExpression) or concatenation.operator != '+':
             return None
         call = strip_parens(concatenation.right)
-        if (
-            not isinstance(call, JsCallExpression)
-            or call.optional
-            or call.arguments
-            or self.effects.trusted_intrinsic(call.callee) != 'Date'
-        ):
+        if not isinstance(call, JsCallExpression) or call.optional or call.arguments:
+            return None
+        engine = self.model.environment.engine
+        if engine is None or clock_window(self.options) is None:
+            return None
+        if self.effects.trusted_intrinsic(call.callee) != 'Date':
             return None
         known, prefix = self._denoted(concatenation.left)
         if not known or not converts_uninterceptably(prefix):
@@ -1162,8 +1202,9 @@ class JsSimplifications(PinnedTransformer):
     def _stands_in_a_directive_prologue(self, node: Node) -> bool:
         """
         Whether *node* is the whole of a statement that a Directive Prologue would take in were it
-        spelled as a string literal. `joins_directive_prologue` decides that of the statement; what is
-        decided here is that *node* is the whole of one.
+        spelled as a string literal. The model decides that of the statement
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.joins_the_directive_prologue`);
+        what is decided here is that *node* is the whole of one.
 
         The brackets a read stands in are climbed through rather than trusted to keep it out of the
         prologue: `('abc'[0]);` is not a directive, but nothing keeps the printer from spelling the
@@ -1177,7 +1218,7 @@ class JsSimplifications(PinnedTransformer):
             return False
         if strip_parens(statement.expression) is not node:
             return False
-        return joins_directive_prologue(statement)
+        return self.model.joins_the_directive_prologue(statement)
 
     def _folded_array_length(self, node: JsMemberExpression) -> Expression | None:
         """
@@ -1270,31 +1311,52 @@ class JsSimplifications(PinnedTransformer):
         if not isinstance(member, JsMemberExpression):
             return None
         base = member.object
-        key = access_key(member)
+        key = key_text(member)
         if key is None or not isinstance(base, JsIdentifier):
             return None
         binding = self.model.resolve(base)
-        if binding is None or binding.writes or len(binding.declarations) != 1:
+        if binding is None:
+            return None
+        kind = self.model.reading_the_values_of(binding, lambda: self._fresh_container(binding))
+        if kind is None or not self.effects.binding_is_immutable_container(binding, exclude=base):
+            return None
+        if not self.model.reading_the_references_of(binding, lambda: self._only_other_keys_read(binding, base, key)):
+            return None
+        if kind is JsArrayExpression and key == 'length':
+            return None if self.model.may_run_as_strict(node) else False
+        return True
+
+    def _fresh_container(self, binding: Binding) -> type | None:
+        """
+        Where *binding* is declared once and never written, and its one value is a fresh array or
+        object literal none of whose members runs an accessor, the type of that literal,
+        `JsArrayExpression` or `JsObjectExpression`; `None` otherwise.
+        """
+        if binding.writes or len(binding.declarations) != 1:
             return None
         value = self.model.singular_value(binding)
         if not isinstance(value, (JsObjectExpression, JsArrayExpression)):
             return None
         if isinstance(value, JsObjectExpression) and object_member_access_runs_accessor(value):
             return None
-        if not self.effects.binding_is_immutable_container(binding, exclude=node):
-            return None
+        return type(value)
+
+    def _only_other_keys_read(self, binding: Binding, base: Node, key: str) -> bool:
+        """
+        Whether every reference of *binding* other than *base* reads, plainly
+        (`refinery.lib.scripts.js.analysis.model.ContainerRole.MEMBER_READ`), a key other than *key*
+        the key reader of the pass reads (`refinery.lib.scripts.js.keys.key_text`).
+        """
         for reference in self.model.references(binding):
             if reference is base:
                 continue
             access = reference.parent
             if not isinstance(access, JsMemberExpression) or access.object is not reference:
-                return None
-            if access_key(access) in (None, key):
-                return None
+                return False
+            if key_text(access) in (None, key):
+                return False
             if container_reference_role(reference) is not ContainerRole.MEMBER_READ:
-                return None
-        if isinstance(value, JsArrayExpression) and key == 'length':
-            return None if self.model.may_run_as_strict(node) else False
+                return False
         return True
 
     def _typeof_of_global_read(self, operand: Node | None) -> str | None:

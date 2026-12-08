@@ -69,6 +69,7 @@ from refinery.lib.scripts.js.analysis.model import (
     is_use_position,
     pattern_identifiers,
     reference_role,
+    strict_at,
     tolerates_unresolvable,
     walk_receiver_scope,
 )
@@ -131,6 +132,7 @@ from refinery.lib.scripts.js.model import (
     JsVarKind,
     JsWhileStatement,
     callee_form_sensitive,
+    stands_in_a_with_body,
     strip_parens,
     wraps_return,
 )
@@ -146,7 +148,6 @@ from refinery.lib.scripts.js.strict import (
     is_prologue_host,
     keeping_directives,
     statement_list,
-    strict_mode_at,
 )
 from refinery.lib.scripts.js.synth import escape_js_string
 from refinery.lib.scripts.js.token import FUTURE_RESERVED, KEYWORDS
@@ -1896,6 +1897,26 @@ def expression_a_call_answers(func: JsFunctionNode) -> ReturnedExpression | None
     for which parameter, and whether the site runs in the mode of the body differ per site and are
     not decided here.
     """
+    answered = _returned_by_its_shape(func)
+    if answered is None:
+        return None
+    if any(_param_written(part, set(answered.param_names)) for part in answered.parts):
+        return None
+    return answered
+
+
+def returns_an_expression(func: JsFunctionNode) -> bool:
+    """
+    Whether the shape of *func* lets a call of it answer an expression
+    (`expression_a_call_answers`): a call that answers the value the body returns, a body of
+    expression statements ending in a `return` of a value, and parameters that are all plain names.
+    It reads the code of *func* and nothing below a function nested in it, which
+    `expression_a_call_answers` goes on to read.
+    """
+    return _returned_by_its_shape(func) is not None
+
+
+def _returned_by_its_shape(func: JsFunctionNode) -> ReturnedExpression | None:
     if wraps_return(func):
         return None
     body = func.body
@@ -1912,8 +1933,6 @@ def expression_a_call_answers(func: JsFunctionNode) -> ReturnedExpression | None
     parts.append(stmt.argument)
     param_names = extract_identifier_params(func.params)
     if param_names is None:
-        return None
-    if any(_param_written(part, set(param_names)) for part in parts):
         return None
     return ReturnedExpression(tuple(parts), param_names)
 
@@ -2092,6 +2111,7 @@ def substitute_params(
     params: Sequence[Node],
     arguments: Sequence[Node],
     transformer: Transformer,
+    held: ModelCache | None,
 ) -> Node:
     """
     Deep-clone *expression* and replace every reference to one of the function parameters *params* with
@@ -2101,8 +2121,11 @@ def substitute_params(
     identifiers rather than the outer parameter's. When *expression* nests no scope, no name under it
     can be rebound, so a parameter's references are exactly the use-position identifiers carrying its
     name and are substituted directly; only when it does nest a scope is a semantic model built to
-    resolve each occurrence against the binding it reads, taken from the shared analysis cache of
-    *transformer*.
+    resolve each occurrence against the binding it reads, taken from the models a pass holds
+    (*held*), or, where the caller holds none, from the shared analysis cache of *transformer* over
+    the script holding *expression*, which the climb to it reads. A pass whose looks note what they
+    read hands the models it holds. Each name is substituted with no regard for a `with` body around
+    it: the clone stands in no tree.
     """
     cloned = _clone_node(expression)
     mapping = {
@@ -2117,13 +2140,15 @@ def substitute_params(
     if not _introduces_nested_scope(expression):
         for node in list(cloned.walk()):
             if isinstance(node, JsIdentifier) and node.name in mapping and is_use_position(node):
-                substitute_use_position(node, _clone_node(mapping[node.name]))
+                substitute_use_position(node, _clone_node(mapping[node.name]), in_a_with_body=stands_in_a_with_body)
         return cloned
-    root = expression
-    while root.parent is not None:
-        root = root.parent
-    assert isinstance(root, JsScript)
-    model = model_cache(transformer, root).model
+    if held is None:
+        root = expression
+        while root.parent is not None:
+            root = root.parent
+        assert isinstance(root, JsScript)
+        held = model_cache(transformer, root)
+    model = held.model
     bindings = {
         param.name: model.binding_of(param)
         for param in params
@@ -2136,7 +2161,7 @@ def substitute_params(
         if binding is None or model.resolve(original) is not binding:
             continue
         if isinstance(clone, JsIdentifier) and clone.name == original.name:
-            substitute_use_position(clone, _clone_node(mapping[original.name]))
+            substitute_use_position(clone, _clone_node(mapping[original.name]), in_a_with_body=stands_in_a_with_body)
     return cloned
 
 
@@ -2159,7 +2184,11 @@ def _introduces_nested_scope(node: Node) -> bool:
     )
 
 
-def spelled_for_the_callee_position(position: Node, replacement: Node) -> Node:
+def spelled_for_the_callee_position(
+    position: Node,
+    replacement: Node,
+    in_a_with_body: Callable[[Node], bool],
+) -> Node:
     """
     The expression to write where *position* stands so that *replacement* reaches its value there
     without changing the call it lands in. Where *position* is a call's callee (or a tagged
@@ -2172,9 +2201,10 @@ def spelled_for_the_callee_position(position: Node, replacement: Node) -> Node:
 
     Every pass that drops a value into a slot another node occupied shares this, so a member or a
     bare `eval` cannot become a receiver-bound or direct call at one substitution site while being
-    neutralized at another.
+    neutralized at another. Whether *position* stands in a `with` body is *in_a_with_body*'s answer
+    (`refinery.lib.scripts.js.model.callee_form_sensitive`).
     """
-    if is_invocation_target(position) and callee_form_sensitive(replacement, position):
+    if is_invocation_target(position) and callee_form_sensitive(replacement, position, in_a_with_body):
         assert isinstance(replacement, Expression)
         return JsSequenceExpression(expressions=[
             JsNumericLiteral(value=0, raw='0'),
@@ -2183,7 +2213,13 @@ def spelled_for_the_callee_position(position: Node, replacement: Node) -> Node:
     return replacement
 
 
-def substitute_use_position(node: JsIdentifier, replacement: Node, *, as_spelled: bool = False) -> bool:
+def substitute_use_position(
+    node: JsIdentifier,
+    replacement: Node,
+    *,
+    in_a_with_body: Callable[[Node], bool],
+    as_spelled: bool = False,
+) -> bool:
     """
     Put *replacement* where *node* reads a binding, and report whether it did. That *node* reads one
     is the caller's to establish, and it takes a model: a name bound by a destructuring pattern is
@@ -2223,7 +2259,7 @@ def substitute_use_position(node: JsIdentifier, replacement: Node, *, as_spelled
     the reading for a value put where a read stood. A caller that instead re-spells the reference
     itself — the flattening recovery qualifying a name to the namespaced home it was recovered
     from, whose member form is the very call being restored — passes `as_spelled=True` and takes
-    the form it wrote.
+    the form it wrote. Whether *node* stands in a `with` body is *in_a_with_body*'s answer.
 
     The answer is what a caller announcing a change has to read. A pass that reports one for a
     substitution this declined is a pass that reports one every round, and the fixpoint it sits in
@@ -2244,7 +2280,7 @@ def substitute_use_position(node: JsIdentifier, replacement: Node, *, as_spelled
         set_value(parent, 'shorthand', False)
         return True
     if not as_spelled:
-        replacement = spelled_for_the_callee_position(node, replacement)
+        replacement = spelled_for_the_callee_position(node, replacement, in_a_with_body)
     return _replace_in_parent(node, replacement)
 
 
@@ -2346,7 +2382,7 @@ def rename_binding(binding: Binding, name: str) -> None:
         parent = reference.parent
         if isinstance(parent, JsProperty) and parent.shorthand:
             spelled = JsIdentifier(name=name, offset=reference.offset)
-            written_out = substitute_use_position(reference, spelled)
+            written_out = substitute_use_position(reference, spelled, in_a_with_body=stands_in_a_with_body)
             assert written_out
         else:
             set_value(reference, 'name', name)
@@ -2417,6 +2453,7 @@ def host_landing_names(
 def _effect_oracles(
     transformer: Transformer,
     node: Node,
+    held: ModelCache | None,
 ) -> tuple[
     Callable[[JsCallExpression | JsNewExpression], bool] | None,
     Callable[[Node], bool] | None,
@@ -2432,23 +2469,34 @@ def _effect_oracles(
     drop the argument or move a bare one under a `typeof`. Each oracle reads the cache at the moment
     it is invoked rather than binding a model here: the models are built only when an argument
     actually needs one, and a caller that mutates the tree between inline attempts pays for a
-    rebuild only where an oracle is consulted after the mutation.
+    rebuild only where an oracle is consulted after the mutation. A pass that holds the models of
+    the script (*held*) is answered from those, and the script is not climbed to.
     """
-    root = tree_root(node)
-    if not isinstance(root, JsScript):
-        return None, None, None, None
+    if held is None:
+        root = tree_root(node)
+        if not isinstance(root, JsScript):
+            return None, None, None, None
+        script = root
+
+        def models() -> ModelCache:
+            return model_cache(transformer, script)
+    else:
+        cache = held
+
+        def models() -> ModelCache:
+            return cache
 
     def call_pure(call: JsCallExpression | JsNewExpression) -> bool:
-        return model_cache(transformer, root).effects.is_pure_call(call)
+        return models().effects.is_pure_call(call)
 
     def read_effect(read: Node) -> bool:
-        return model_cache(transformer, root).model.read_has_dynamic_effect(read)
+        return models().model.read_has_dynamic_effect(read)
 
     def call_established(call: JsCallExpression | JsNewExpression) -> bool:
-        return model_cache(transformer, root).call_established(call)
+        return models().call_established(call)
 
     def arg_may_throw(node: Node) -> bool:
-        cache = model_cache(transformer, root)
+        cache = models()
         return not cache.effects.is_side_effect_free(
             node, reads_may_throw=True, read_established=cache.read_established)
 
@@ -2460,23 +2508,25 @@ def try_inline_trivial_function(
     call: JsCallExpression,
     *,
     transformer: Transformer,
+    held: ModelCache | None,
 ) -> Node | None:
     """
     If *func* is a trivial wrapper (a return, with nothing but expression statements ahead of it,
-    whose expressions use only the function's parameters), substitute the arguments of *call* into
-    a clone of each expression the body evaluates. Returns the inlined expression, the sequence of
+    whose expressions use only the function's parameters), substitute the arguments of *call* into a
+    clone of each expression the body evaluates. Returns the inlined expression, the sequence of
     those clones where there is more than one, or `None` when the function is not such a wrapper or
-    when substituting the arguments would change what they do. The body is inlined only where
-    *call* runs in the mode the body runs in: a store to a frozen object throws in strict code and
-    does nothing elsewhere.
+    when substituting the arguments would change what they do. The body is inlined only where *call*
+    runs in the mode the body runs in: a store to a frozen object throws in strict code and does
+    nothing elsewhere.
 
     Admission is `is_safe_iife_inline`, which is where the rule against dropping, duplicating,
-    conditionalizing, or reordering an argument's evaluation lives; the effect oracles sharpening
-    it are taken from *transformer*'s shared analysis cache, admitting a provably pure call
-    argument the syntactic reading counts as effectful. The object fold and the IIFE fold both
-    inline through this function. It is not the only substitution of call arguments into a body:
-    the call-wrapper inliner and the evaluator's irreducible-call splice admit under their own,
-    differently shaped rules.
+    conditionalizing, or reordering an argument's evaluation lives; the effect oracles sharpening it
+    are taken from the models a pass holds (*held*), or, where the caller holds none, from
+    *transformer*'s shared analysis cache, admitting a provably pure call argument the syntactic
+    reading counts as effectful. A pass whose looks note what they read hands the models it holds.
+    The object fold and the IIFE fold both inline through this function. It is not the only
+    substitution of call arguments into a body: the call-wrapper inliner and the evaluator's
+    irreducible-call splice admit under their own, differently shaped rules.
 
     Which functions have a return expression to inline at all is `expression_a_call_answers`, which
     is where the refusal to inline an async function or a generator lives.
@@ -2484,7 +2534,7 @@ def try_inline_trivial_function(
     answered = expression_a_call_answers(func)
     if answered is None:
         return None
-    if strict_mode_at(func) != strict_mode_at(call):
+    if strict_at(func) != strict_at(call):
         return None
     call_args = call.arguments
     parts, param_names = answered.parts, answered.param_names
@@ -2492,14 +2542,14 @@ def try_inline_trivial_function(
         return None
     if not all(is_closed_expression(part, set(param_names)) for part in parts):
         return None
-    call_pure, read_effect, call_established, arg_may_throw = _effect_oracles(transformer, func)
+    call_pure, read_effect, call_established, arg_may_throw = _effect_oracles(transformer, func, held)
     if not is_safe_iife_inline(
         parts, param_names, call_args, call_pure, read_effect, call_established, arg_may_throw,
     ):
         return None
     inlined: list[Expression] = []
     for part in parts:
-        substituted = substitute_params(part, func.params, call_args, transformer=transformer)
+        substituted = substitute_params(part, func.params, call_args, transformer=transformer, held=held)
         if not isinstance(substituted, Expression):
             return None
         inlined.append(substituted)
@@ -3408,6 +3458,38 @@ class BatchedScopeUnitTransformer(ScopePlanBatch[_Plan], UnitTransformer):
         Decide for *scope* in the look at *unit*, handing each plan decided to the batch.
         """
         raise NotImplementedError
+
+
+class PinnedUnitTransformer(PinnedTransformer, UnitTransformer):
+    """
+    A pass that holds its models across its own edits (`PinnedTransformer`) and looks at one unit
+    of the semantic model at a time (`refinery.lib.scripts.js.deobfuscation.unitpass`). Its run
+    asks which units are due before it holds the models, since the records ask the cache for the
+    tree as it stands, which a pin would not give them, and then looks at them in one sweep with
+    the models held.
+
+    A renewal inside the sweep holds the models of the tree as it then stands, while the records
+    stand at the reports of the tree the sweep started on: a fact the renewal shows is a change
+    since then, which makes the units whose looks noted it due at the next run, so a look may be
+    taken again and none is missed.
+
+    A decision such a pass makes in one unit may rest on what a fold it made in another unit showed
+    the models, which is why it renews, so it walks
+    (`refinery.lib.scripts.unitpass.UnitTransformer.walks`): its decisions come in the order of one
+    walk of the whole program, and where every unit is due it decides what that walk decides. The
+    replacement a handler gives for the root of the unit looked at is installed by the look
+    (`refinery.lib.scripts.unitpass.UnitTransformer.look`), and the one it gives for the root of a
+    unit looked at where the visit reached it by the visit of the code around that unit.
+    """
+
+    walks = True
+
+    def run(self, program: Node) -> None:
+        assert isinstance(program, JsScript)
+        due = self.due(program)
+        with self.holding_models(program):
+            self.held_models()
+            self.look_at_each(program, due)
 
 
 class ScriptLevelTransformer(Transformer):

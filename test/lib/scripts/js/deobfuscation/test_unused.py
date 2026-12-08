@@ -28,7 +28,7 @@ from test.lib.scripts.js.differential import (
 from test.lib.scripts.js.node.oracle import JsEvaluation, behavior, completion_values, requires_node
 from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named, printed, value_set
 from test.lib.scripts.js.run import deobfuscate_with_only, editing_once, folded
-from test.lib.scripts.keptcheck import checks
+from test.lib.scripts.keptcheck import KeptAnalysisTest, checks
 
 from refinery.lib.scripts import Node, mutation_epoch
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
@@ -169,6 +169,32 @@ class TestUnusedCodeRemoval(TestJsDeobfuscator):
             """
         )
         self.assertIn(self._remove_unused(source), (source, without_the_binding))
+
+    def test_dead_global_alias_read_in_a_function_called_after_establishment_removed(self):
+        source = inspect.cleandoc(
+            """
+            var g = globalThis || {};
+            function f() {
+              var d = g.TextDecoder;
+              return 1;
+            }
+            console.log(f());
+            """
+        )
+        self.assertNotIn('TextDecoder', self._remove_unused(source))
+
+    def test_dead_global_alias_read_in_a_function_called_before_establishment_preserved(self):
+        source = inspect.cleandoc(
+            """
+            function f() {
+              var d = g.TextDecoder;
+              return 1;
+            }
+            console.log(f());
+            var g = globalThis || {};
+            """
+        )
+        self.assertIn('g.TextDecoder', self._remove_unused(source))
 
     def test_a_read_ending_the_directive_prologue_goes_only_after_the_literal_behind_it(self):
         """
@@ -4864,3 +4890,22 @@ class TestALaterRunOfTheRemovalAfterAnEdit(TestBase):
             )
 
         self.assertWorkDoesNotGrow(work, 10)
+
+
+class TestADeadReadThroughANameHoldingTheGlobalObject(KeptAnalysisTest):
+
+    @staticmethod
+    def _removed(source: str) -> str:
+        return JsSynthesizer().convert(deobfuscate_with_only(JsParser(source).parse(), JsUnusedCodeRemoval))
+
+    def test_it_goes_where_a_loop_reads_the_name_the_code_before_the_loop_sets(self):
+        self.assertEqual(
+            'while (h()) {\n  console.log(1);\n}',
+            self._removed('var g = globalThis; while (h()) { var s = g.Math; console.log(1); }'),
+        )
+
+    def test_it_stays_where_a_function_called_before_the_name_is_set_reads_it(self):
+        self.assertIn(
+            'g.Math',
+            self._removed('function f() { var s = g.Math; return 1; } console.log(f()); var g = globalThis;'),
+        )

@@ -2,18 +2,31 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, lines_executed, opportunity, todo
+from types import ModuleType
+from typing import Callable
+
+from test import TestBase, a_property_of_the_pin_itself, lines_executed, opportunity, todo
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
-from test.lib.scripts.js.run import folded_expression
+from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named
+from test.lib.scripts.js.run import deobfuscate_with_only, editing_once, folded_expression
+from test.lib.scripts.keptcheck import KeptAnalysisTest, checks
 
-from refinery.lib.scripts import Expression, tree_version
+from refinery.lib.scripts import Expression, set_child, set_child_list, tree_version
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.helpers import MAX_RESULT_ARRAY_LEN, is_literal
+from refinery.lib.scripts.js.deobfuscation import simplify
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
-from refinery.lib.scripts.js.model import JsCallExpression, JsExpressionStatement
+from refinery.lib.scripts.js.model import (
+    JsCallExpression,
+    JsClassDeclaration,
+    JsExpressionStatement,
+    JsFunctionExpression,
+    JsIdentifier,
+    JsScript,
+)
 from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
@@ -1166,6 +1179,71 @@ class TestGlobalAliasStripping(TestJsDeobfuscator):
             self._simplify(source),
         )
 
+    def test_local_global_object_alias_member_not_stripped_where_code_built_from_text_may_store_the_name(self):
+        source = inspect.cleandoc(
+            """
+            var e = globalThis;
+            Function(payload)();
+            console.log(e.String.fromCharCode(72, 105));
+            """
+        )
+        self.assertEqual(source, self._simplify(source))
+
+    def test_local_global_object_alias_member_not_stripped_where_a_store_through_it_under_a_computed_key_may_rebind_it(self):
+        source = inspect.cleandoc(
+            """
+            var e = globalThis;
+            e[name] = value;
+            console.log(e.String.fromCharCode(72, 105));
+            """
+        )
+        self.assertEqual(source, self._simplify(source))
+
+    def test_local_global_object_alias_member_not_stripped_where_a_store_on_the_global_object_may_rebind_it(self):
+        source = inspect.cleandoc(
+            """
+            var g = globalThis;
+            globalThis[k] = 1;
+            console.log(typeof g.String);
+            """
+        )
+        self.assertEqual(source, self._simplify(source))
+
+    def test_local_global_object_alias_member_stripped_in_a_function_called_after_the_alias_is_set(self):
+        source = inspect.cleandoc(
+            """
+            var g = globalThis;
+            function f() {
+              return typeof g.String;
+            }
+            console.log(f());
+            """
+        )
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                var g = globalThis;
+                function f() {
+                  return 'function';
+                }
+                console.log(f());
+                """
+            ),
+            self._simplify(source),
+        )
+
+    def test_local_global_object_alias_member_not_stripped_in_a_function_called_before_the_alias_is_set(self):
+        source = inspect.cleandoc(
+            """
+            function f() {
+              return typeof g.String;
+            }
+            console.log(f());
+            var g = globalThis;
+            """
+        )
+        self.assertEqual(source, self._simplify(source))
+
     def test_in_operator_folds_absent_key_for_established_empty_object(self):
         source = inspect.cleandoc(
             """
@@ -1294,6 +1372,49 @@ class TestGlobalAliasStripping(TestJsDeobfuscator):
                 obj.x = 1;
                 delete obj.x;
                 var a = false;
+                """
+            ),
+            self._simplify(source),
+        )
+
+    def test_in_operator_finds_no_prototype_on_an_arrow_or_an_async_function(self):
+        for function in ('() => 1', 'async function() {}'):
+            with self.subTest(function=function):
+                self.assertEqual(
+                    F'var f = {function};\nvar a = false;',
+                    self._simplify(F"var f = {function}; var a = 'prototype' in f;"),
+                )
+
+    def test_in_operator_finds_a_prototype_on_a_generator_function(self):
+        self.assertEqual(
+            'var f = function*() {};\nvar a = true;',
+            self._simplify("var f = function*() {}; var a = 'prototype' in f;"),
+        )
+
+    def test_in_operator_finds_a_length_on_an_arrow_function(self):
+        self.assertEqual(
+            'var f = () => 1;\nvar a = true;',
+            self._simplify("var f = () => 1; var a = 'length' in f;"),
+        )
+
+    def test_delete_of_a_key_no_other_read_spells_is_dropped_where_another_read_is_under_a_number(self):
+        source = inspect.cleandoc(
+            """
+            function f() {
+              var o = { a: 1, 1: 2 };
+              delete o.a;
+              return o[1];
+            }
+            """
+        )
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                function f() {
+                  var o = { a: 1, 1: 2 };
+                  true;
+                  return o[1];
+                }
                 """
             ),
             self._simplify(source),
@@ -1686,6 +1807,25 @@ class TestMembershipOverAnObjectGainingAKeyOtherwiseIsLeftStanding(TestJsDeobfus
             """
         )
         self.assertEqual(source, self._simplify(source))
+
+    def test_a_key_stored_under_a_number_is_present_once_the_store_has_run(self):
+        source = inspect.cleandoc(
+            """
+            var obj = {};
+            obj[1] = 2;
+            var a = '1' in obj;
+            """
+        )
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                var obj = {};
+                obj[1] = 2;
+                var a = true;
+                """
+            ),
+            self._simplify(source),
+        )
 
 
 A_PROTOTYPE_AN_OBJECT_REPLACES_OR_HANDS_OUT = {
@@ -2337,3 +2477,221 @@ class TestFoldingKeysOfCallsToConstructorCostsTheirNumber(TestBase):
     @todo
     def test_the_work_grows_linearly_with_the_number_of_folded_keys(self):
         self.assertWorkGrowsLinearly(self._work, 16)
+
+
+class TestAReadStandingAloneAtTheTopAfterAStatementTheSameRunFoldsToAString(TestJsDeobfuscator):
+
+    def test_it_is_left_where_written_as_a_string_it_would_continue_the_prologue(self):
+        self.assertEqual("'ab';\n'abc'[0];\nuse(1);", self._simplify("'a' + 'b'; 'abc'[0]; use(1);"))
+
+
+_PATCHING_TRIM = "('String.prototype.trim = function () { return 1; }')()"
+
+
+class TestACallOfABuiltInAfterCodeBuiltFromTextThatPatchesIt(TestJsDeobfuscator):
+
+    def test_it_stays_in_a_function_declared_after_the_patch(self):
+        source = (
+            F"function outer() {{ ''[['constructor'][0]][['constructor'][0]]{_PATCHING_TRIM};"
+            " function inner() { return ' a '.trim(); } return inner(); } console.log(outer());"
+        )
+        self.assertIn("return ' a '.trim();", self._simplify(source))
+
+    @todo
+    def test_it_stays_in_a_function_declared_before_the_patch(self):
+        source = (
+            "function inner() { return ' a '.trim(); }"
+            F" ''[['constructor'][0]][['constructor'][0]]{_PATCHING_TRIM}; console.log(inner());"
+        )
+        self.assertIn("return ' a '.trim();", self._simplify(source))
+
+    @todo
+    def test_it_stays_where_the_patch_reads_its_key_through_a_name(self):
+        source = (
+            F"var c = ['con', 'structor'].join(''); ''[c][c]{_PATCHING_TRIM};"
+            " function inner() { return ' a '.trim(); } console.log(inner());"
+        )
+        self.assertIn("return ' a '.trim();", self._simplify(source))
+
+
+class TestAFunctionCalledOnTheSpotAsTheCalleeOfACall(KeptAnalysisTest):
+
+    def test_it_is_inlined_where_its_body_returns_the_parameter_called(self):
+        ast = JsParser(
+            'function outer() { function inner(g) { return (function (a) { return a; })(g)(); } return inner; }'
+            ' console.log(outer());'
+        ).parse()
+        deobfuscate_with_only(ast, JsSimplifications)
+        self.assertIn('return g();', JsSynthesizer().convert(ast))
+
+
+def _top_statements_inserted(ast: JsScript, index: int, source: str) -> None:
+    statements = list(ast.body)
+    statements[index:index] = JsParser(source).parse().body
+    set_child_list(ast, 'body', statements)
+
+
+def _top_statement_replaced(ast: JsScript, index: int, source: str) -> None:
+    statements = list(ast.body)
+    statements[index] = JsParser(source).parse().body[0]
+    set_child_list(ast, 'body', statements)
+
+
+def _the_function_expression_of(ast: JsScript) -> JsFunctionExpression:
+    return next(node for node in ast.walk() if isinstance(node, JsFunctionExpression))
+
+
+def _the_class_body_emptied(ast: JsScript) -> None:
+    declaration = next(node for node in ast.walk() if isinstance(node, JsClassDeclaration))
+    assert isinstance(declaration, JsClassDeclaration) and declaration.body is not None
+    set_child_list(declaration.body, 'body', [])
+
+
+_SMALL = 'var small = function () { var y = f(); return y; };'
+
+
+def _making_small_return_zero(ast: JsScript) -> Callable[[], None]:
+    small = declarator_named(ast, 'small').init
+    assert isinstance(small, JsFunctionExpression)
+    return lambda: body_replaced(small, 'var y = g(); return 0;')
+
+
+def _unfoldable(size: int) -> str:
+    return ' '.join(F'use(a{k} + b{k}, !c{k}, typeof d{k});' for k in range(size))
+
+
+def _reading_built_ins(size: int) -> str:
+    return ' '.join(F'use(String.fromCharCode(x{k}), Math.max(y{k}, 1), "ab".charAt(z{k}));' for k in range(size))
+
+
+class TestALaterRunOfTheSimplificationsAfterAnEdit(TestBase):
+
+    def _assertLeavesWhatARunFromScratchLeaves(self, source: str, edit: Callable[[JsScript], None]):
+        ast = JsParser(source).parse()
+        deobfuscate_with_only(ast, JsSimplifications)
+        edit(ast)
+        edited = JsSynthesizer().convert(ast)
+        deobfuscate_with_only(ast, JsSimplifications)
+        fresh = deobfuscate_with_only(JsParser(edited).parse(), JsSimplifications)
+        self.assertNotEqual(JsSynthesizer().convert(ast), edited)
+        self.assertEqual(JsSynthesizer().convert(ast), JsSynthesizer().convert(fresh))
+
+    def test_a_read_through_the_global_object_folds_once_a_function_elsewhere_writes_the_name(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function main() { w(); return globalThis.g0; } function w() { return 0; } console.log(main());',
+            lambda ast: body_replaced(function_named(ast, 'w'), 'globalThis.g0 = 8;'),
+        )
+
+    def test_a_membership_folds_once_a_function_elsewhere_stops_storing_the_key(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'var o = {}; function s() { o.k = 1; } function main() { return "k" in o; } s(); console.log(main());',
+            lambda ast: body_replaced(function_named(ast, 's'), 'return 0;'),
+        )
+
+    def test_a_deletion_folds_once_a_function_nested_beside_it_stops_reading_the_key(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function main() { var o = {k: 1, j: 2}; function r() { return o.k; } delete o.k; return [r, o.j]; }'
+            ' console.log(main());',
+            lambda ast: body_replaced(function_named(ast, 'r'), 'return o.j;'),
+        )
+
+    def test_a_read_off_an_alias_folds_once_the_alias_comes_to_hold_the_global_object(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'var g = h(); console.log(typeof g.String);',
+            lambda ast: set_child(declarator_named(ast, 'g'), 'init', JsIdentifier(name='globalThis')),
+        )
+
+    def test_a_read_standing_alone_at_the_top_folds_once_a_statement_put_before_it_ends_the_prologue(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            "'abc'[0]; use(1);",
+            lambda ast: _top_statements_inserted(ast, 0, 'use(0);'),
+        )
+
+    def test_a_function_called_on_the_spot_is_inlined_once_its_body_comes_to_return_a_parameter(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function main() { return (function (a) { use(a); return a; })(1); } console.log(main());',
+            lambda ast: body_replaced(_the_function_expression_of(ast), 'return a;'),
+        )
+
+    def test_a_membership_folds_once_another_pass_empties_the_class_it_asks_about(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            "class C { static m() { return 1; } } function main() { return 'x' in C; } console.log(main());",
+            _the_class_body_emptied,
+        )
+
+    @staticmethod
+    def _later_run(
+        source: str,
+        located: Callable[[JsScript], Callable[[], None]],
+        *modules: ModuleType,
+    ) -> int:
+        def call(editing: bool) -> int:
+            ast = JsParser(source).parse()
+            edit = located(ast)
+            passes = (JsSimplifications, editing_once((lambda _: edit()) if editing else None))
+            return lines_executed(lambda: deobfuscate_with_only(ast, *passes), *modules)
+
+        with checks(on=False):
+            call(True)
+            return call(True) - call(False)
+
+    @a_property_of_the_pin_itself
+    def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_function_however_large(self):
+        def work(size: int) -> int:
+            return self._later_run(
+                F'var big = function () {{ {_unfoldable(size)} }}; big(); {_SMALL} console.log(small());',
+                _making_small_return_zero,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @a_property_of_the_pin_itself
+    def test_an_edit_at_the_top_costs_a_later_run_nothing_for_a_function_no_edit_touched_however_large(self):
+        def work(size: int) -> int:
+            return self._later_run(
+                F'var big = function () {{ {_unfoldable(size)} }}; big(); use(0);',
+                lambda ast: lambda: _top_statement_replaced(ast, 2, 'use(1 + 1);'),
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @a_property_of_the_pin_itself
+    def test_an_edit_in_a_function_costs_the_pass_itself_nothing_for_the_function_around_it_however_large(self):
+        def work(size: int) -> int:
+            return self._later_run(
+                F'var big = function () {{ {_unfoldable(size)} {_SMALL} return small(); }}; console.log(big());',
+                _making_small_return_zero,
+                simplify,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @a_property_of_the_pin_itself
+    def test_an_edit_in_a_function_called_on_the_spot_costs_the_pass_itself_nothing_for_the_function_around_it(self):
+        def work(size: int) -> int:
+            return self._later_run(
+                F'var big = function () {{ {_unfoldable(size)} (function () {{ {_SMALL} console.log(small()); }})(); }};'
+                ' big();',
+                _making_small_return_zero,
+                simplify,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+
+class TestACallOfTheSimplificationsWhereTheProgramStoresOnTheGlobalObjectUnderAComputedKey(TestBase):
+
+    @staticmethod
+    def _call(source: str) -> int:
+        with checks(on=False):
+            ast = JsParser(source).parse()
+            return lines_executed(lambda: deobfuscate_with_only(ast, JsSimplifications), simplify)
+
+    @todo
+    @a_property_of_the_pin_itself
+    def test_the_store_costs_the_pass_nothing_for_a_function_with_nothing_to_fold_however_large(self):
+        def work(size: int) -> int:
+            program = F'var big = function () {{ {_reading_built_ins(size)} }}; big(); {_SMALL} console.log(small());'
+            return self._call(F'globalThis[key()] = 1; {program}') - self._call(program)
+
+        self.assertWorkDoesNotGrow(work, 10)

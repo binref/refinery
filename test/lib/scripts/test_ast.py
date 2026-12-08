@@ -139,6 +139,20 @@ class TestAttachedSinceAnEpoch(TestBase):
         self.assertWorkGrowsLinearly(work, 100)
 
 
+class TestTheSearchForEdits(TestBase):
+
+    @backlog
+    def test_finding_an_edit_in_a_long_list_costs_nothing_for_the_items_no_edit_reached(self):
+        def work(count: int) -> int:
+            items: list[Node] = [_Leaf(name=F'n{k}') for k in range(count)]
+            root = _Holder(items=[_Holder(items=items)])
+            epoch = tree_version(root)
+            set_value(items[0], 'name', 'x')
+            return lines_executed(lambda: edited_since(root, epoch))
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+
 class TestTreeVersionContract(unittest.TestCase):
     """
     Every structural edit has to advance the counter of the tree it edits, because

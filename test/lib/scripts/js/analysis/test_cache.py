@@ -25,6 +25,7 @@ from test.lib.scripts.js.run import deobfuscate_source
 from test.lib.scripts.keptcheck import KeptAnalysisTest, checks
 
 import refinery.lib.scripts.js.analysis.cache as cache_module
+import refinery.lib.scripts.js.analysis.reads as reads_module
 from refinery.lib.scripts import Node, Transformer, _remove_from_parent, canonical, set_body, tree_version
 from refinery.lib.scripts.analysis.cfg import ElementLocator
 from refinery.lib.scripts.js.analysis.cache import ModelCache
@@ -1371,16 +1372,17 @@ class TestAHeldModelPlacesEveryNodeWhereItWasBuilt(KeptAnalysisTest):
                 return answer
             compared += 1
             moved: list[tuple[Node, Node | None]] = []
-            cursor: Node | None = element
-            while cursor is not None and (held := parents.get(id(cursor))) is not None:
-                moved.append((cursor, cursor.parent))
-                cursor.parent = held[1]
-                cursor = held[1]
-            try:
-                then = original_locate(self, element)
-            finally:
-                for node, parent in moved:
-                    node.parent = parent
+            with reads_module.apart():
+                cursor: Node | None = element
+                while cursor is not None and (held := parents.get(id(cursor))) is not None:
+                    moved.append((cursor, cursor.parent))
+                    cursor.parent = held[1]
+                    cursor = held[1]
+                try:
+                    then = original_locate(self, element)
+                finally:
+                    for node, parent in moved:
+                        node.parent = parent
             if answer is not None and (then is None or then[1] is not answer[1]):
                 misplaced.append(type(element).__name__)
             return answer

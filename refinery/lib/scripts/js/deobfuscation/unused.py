@@ -1238,14 +1238,12 @@ class JsUnusedCodeRemoval(UnitTransformer):
 
     def _alias_established(self, binding: Binding, member: JsMemberExpression) -> bool:
         """
-        Whether *binding*'s single global-valued definition reaches *member*'s base unchanged, so the
-        alias holds the global object where it is read and the read cannot throw on a nullish base.
+        Whether *binding*'s one value is the one *member* reads its base off
+        (`refinery.lib.scripts.js.analysis.reaching.ReachingModel.holds_its_value_at`), so a read
+        through a local holding the global object or a function cannot throw on a nullish base.
         """
-        value = self.model.singular_value(binding)
         base = member.object
-        if value is None or base is None:
-            return False
-        return self.reaching.value_preserved(binding, value, base)
+        return base is not None and self.reaching.holds_its_value_at(binding, base)
 
     def _reflection_reachable(self, binding: Binding | None) -> bool:
         """

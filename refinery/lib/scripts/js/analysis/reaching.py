@@ -47,6 +47,7 @@ from refinery.lib.scripts.js.analysis.cfg import CfgNode, ControlFlowGraph
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import EffectModel
 from refinery.lib.scripts.js.analysis.evaluation import walk_run
+from refinery.lib.scripts.js.analysis.intrinsics import GLOBAL_OBJECT
 from refinery.lib.scripts.js.analysis.model import Binding
 from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, ReadNotes, read_path
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
@@ -212,6 +213,32 @@ class ReachingModel:
             if self._store_kills_the_use(site, node, use, node_u)
         }
         return not opaque or not self._between.any_between(graph_d, node_d, node_u, opaque)
+
+    def holds_the_global_object_at(self, binding: Binding, read: Node) -> bool:
+        """
+        Whether *binding* holds the global object where *read* runs, wherever the two stand: every
+        value it takes is the global object
+        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.intrinsic_held_by`), and it
+        holds its one value there (`holds_its_value_at`).
+        """
+        return self.effects.intrinsic_held_by(binding) is GLOBAL_OBJECT and self.holds_its_value_at(binding, read)
+
+    @read_path(ReadKind.VALUES, subject='binding')
+    def holds_its_value_at(self, binding: Binding, read: Node) -> bool:
+        """
+        Whether *binding* holds its one value where *read* runs, wherever the two stand: no
+        reflective surface may give it another
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.binding_reflection_kill_sites`), as a
+        store on the global object under a key the program computes, or code built from text, may
+        where the binding is a global, and the value is in place before *read* runs
+        (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.binding_established_before`,
+        which a binding with more than one value does not answer). No store of the binding puts
+        another value in it, and none outside its stores can.
+        """
+        return (
+            self.model.binding_reflection_kill_sites(binding) == []
+            and self.dominance.binding_established_before(binding, read)
+        )
 
     @read_path(ReadKind.VALUES, subject='binding')
     def reaching_store(self, binding: Binding, use: Node) -> Node | None:

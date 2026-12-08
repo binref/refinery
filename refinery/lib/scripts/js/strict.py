@@ -378,6 +378,17 @@ def promoted_use_strict(statements: list[Statement]) -> list[JsExpressionStateme
     return promoted
 
 
+def prologue_end(host: Node) -> Node | None:
+    """
+    The first statement of *host*, a prologue host (`is_prologue_host`), that its Directive Prologue
+    does not take in: the one statement there that would enter the prologue were it spelled as a
+    string literal (`joins_directive_prologue`), or `None` where the prologue takes in every one.
+    """
+    body = statement_list(host) or []
+    index = len(directive_prologue(host))
+    return body[index] if index < len(body) else None
+
+
 def joins_directive_prologue(statement: Statement) -> bool:
     """
     Whether *statement* would enter the Directive Prologue of the body that holds it were it spelled as

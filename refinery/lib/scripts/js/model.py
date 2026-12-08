@@ -13,7 +13,7 @@ import enum
 import functools
 
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 from refinery.lib.scripts import Expression, Node, Statement
 from refinery.lib.scripts.js.numbers import integer_of_numeral, js_number_to_string, to_js_number
@@ -906,7 +906,7 @@ def sole_statement(node: Node | None) -> Node | None:
     return node
 
 
-def _stands_in_a_with_body(node: Node) -> bool:
+def stands_in_a_with_body(node: Node) -> bool:
     """
     Whether *node* lies in the body of a `with` statement at any depth, function boundaries
     included: a free name there, and in any closure written there, is looked up on the statement's
@@ -920,7 +920,11 @@ def _stands_in_a_with_body(node: Node) -> bool:
     return False
 
 
-def callee_form_sensitive(callee: Node | None, position: Node) -> bool:
+def callee_form_sensitive(
+    callee: Node | None,
+    position: Node,
+    in_a_with_body: Callable[[Node], bool],
+) -> bool:
     """
     Whether a call invoking *callee* directly, written where *position* stands, means something a
     call reaching the same value through a neutral spelling does not. The language has three such
@@ -931,14 +935,18 @@ def callee_form_sensitive(callee: Node | None, position: Node) -> bool:
     so only these three forms constrain what may stand in a callee position.
 
     The `with` body is read off the tree as it stands rather than off the scopes of the semantic
-    model, because every caller asks while it edits, and a node a pass has just written has no scope.
+    model, because every caller asks while it edits, and a node a pass has just written has no
+    scope: *in_a_with_body* answers it, `stands_in_a_with_body` for a caller that notes nothing it
+    reads, and the semantic model's question, which notes the code it climbs through
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.stands_in_a_with_body`), for a pass whose
+    looks note what they read.
     """
     inner = strip_parens(callee)
     if isinstance(inner, JsMemberExpression):
         return True
     if not isinstance(inner, JsIdentifier):
         return False
-    return inner.name == 'eval' or _stands_in_a_with_body(position)
+    return inner.name == 'eval' or in_a_with_body(position)
 
 
 def names_a_property(node: Node) -> bool:

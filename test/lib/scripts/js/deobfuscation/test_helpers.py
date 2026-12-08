@@ -42,6 +42,7 @@ from refinery.lib.scripts.js.model import (
     JsVariableDeclaration,
     JsVariableDeclarator,
     JsVarKind,
+    stands_in_a_with_body,
 )
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer, escape_js_string
@@ -470,7 +471,11 @@ class TestTheOneGateEverySubstitutionGoesThrough(TestJsDeobfuscator):
         for node in tree.walk():
             if isinstance(node, JsIdentifier):
                 found.setdefault(id(node), node)
-        answer = substitute_use_position(list(found.values())[index], make_numeric_literal(5))
+        answer = substitute_use_position(
+            list(found.values())[index],
+            make_numeric_literal(5),
+            in_a_with_body=stands_in_a_with_body,
+        )
         return answer, JsSynthesizer().convert(tree)
 
     def _substituted_by_name(self, source: str, name: str) -> tuple[bool, str]:
@@ -488,7 +493,9 @@ class TestTheOneGateEverySubstitutionGoesThrough(TestJsDeobfuscator):
         ][0]
         node = shorthand.value
         assert isinstance(node, JsIdentifier)
-        answer = substitute_use_position(node, make_numeric_literal(5))
+        answer = substitute_use_position(
+            node, make_numeric_literal(5), in_a_with_body=stands_in_a_with_body
+        )
         return is_use_position(node), answer, JsSynthesizer().convert(tree)
 
     def _refused_positions(self) -> dict[tuple[str, int], str]:
@@ -527,7 +534,9 @@ class TestTheOneGateEverySubstitutionGoesThrough(TestJsDeobfuscator):
         ][0]
         node = specifier.local
         assert isinstance(node, JsIdentifier)
-        answer = substitute_use_position(node, make_numeric_literal(5))
+        answer = substitute_use_position(
+            node, make_numeric_literal(5), in_a_with_body=stands_in_a_with_body
+        )
         return is_use_position(node), answer, JsSynthesizer().convert(tree)
 
     def test_an_export_list_is_refused_although_it_is_read(self):
@@ -558,6 +567,7 @@ class TestTheOneGateEverySubstitutionGoesThrough(TestJsDeobfuscator):
             function.params,
             [make_numeric_literal(5)],
             Transformer(),
+            held=None,
         )
         self.assertEqual(JsSynthesizer().convert(substituted), '{ a: 5 }')
 
@@ -570,7 +580,9 @@ class TestASubstitutedCalleeKeepsTheCallTheNameMade(TestJsDeobfuscator):
         callee = next(n for n in ast.walk() if isinstance(n, JsIdentifier) and n.name == 'f')
         statement = JsParser(F'{replacement};').parse().body[0]
         assert isinstance(statement, JsExpressionStatement) and statement.expression is not None
-        substitute_use_position(callee, statement.expression, **kwargs)
+        substitute_use_position(
+            callee, statement.expression, in_a_with_body=stands_in_a_with_body, **kwargs
+        )
         return JsSynthesizer().convert(ast)
 
     def test_a_member_written_for_a_callee_is_called_behind_a_sequence(self):

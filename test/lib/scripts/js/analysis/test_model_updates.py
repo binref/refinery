@@ -1342,6 +1342,47 @@ class TestWhatAnUpdateReports(KeptAnalysisTest):
         _prepend(_body(ast, 'w'), 'var f;')
         self.assertEqual(cache.model.change.relooked_units, {_function(ast, 'g')})
 
+    def test_it_names_a_unit_reading_a_name_through_the_global_object_once_a_write_elsewhere_makes_the_script_bind_it(self):
+        ast = _parse('''
+            function w() { return 0; }
+            function g() { return globalThis.x; }
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        _prepend(_body(ast, 'w'), 'globalThis.x = 1;')
+        self.assertIn(_function(ast, 'g'), cache.model.change.relooked_units)
+
+    def test_a_statement_put_before_the_prologue_builds_again_the_statement_that_ended_it(self):
+        ast = _parse('''
+            'abc';
+            f();
+            h();
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        ended = ast.body[1]
+        _prepend(ast, 'g();')
+        self.assertIn(ended, cache.model.change.rebuilt_units)
+
+    def test_a_statement_written_as_a_string_at_the_top_builds_again_the_statement_that_comes_to_end_the_prologue(self):
+        ast = _parse('''
+            g();
+            f();
+            h();
+        ''')
+        cache = ModelCache(ast)
+        cache.model
+        ending = ast.body[1]
+        set_child_list(ast, 'body', [_statement("'abc';"), *ast.body[1:]])
+        self.assertIn(ending, cache.model.change.rebuilt_units)
+
+    def test_an_added_import_of_a_module_that_runs_code_reports_that_the_file_imports_code(self):
+        ast = _parse('f();')
+        cache = ModelCache(ast)
+        cache.model
+        _prepend(ast, "import './setup.js';")
+        self.assertIn(ProgramFact.IMPORTS_CODE, cache.model.change.facts)
+
     def test_an_edit_inside_a_function_reports_nothing_of_its_name(self):
         ast = _parse('''
             function s() { return 1; }

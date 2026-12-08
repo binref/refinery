@@ -188,6 +188,34 @@ class UnitTree:
         """
         if due is None:
             return self._after_the_units_in_them(self.root, self.nested_in)
+        wanted, leading = self._leading_to(due)
+        found = self._after_the_units_in_them(self.root, lambda unit: leading.get(id(unit), ()))
+        return [unit for unit in found if id(unit) in wanted]
+
+    def in_walk_order(self, due: Iterable[Node] | None = None) -> list[Node]:
+        """
+        The units of *due*, units this tree lists, or the program and every unit where *due* is not
+        given, in the order one walk of the whole tree reaches their roots: each unit before the
+        units nested in it, and the units nested in one unit in source order. Putting *due* in order
+        costs what it costs `in_look_order`.
+        """
+        if due is None:
+            return list(self.units)
+        wanted, leading = self._leading_to(due)
+        found: list[Node] = []
+        stack = [self.root]
+        while stack:
+            unit = stack.pop()
+            if id(unit) in wanted:
+                found.append(unit)
+            stack.extend(reversed(leading.get(id(unit), ())))
+        return found
+
+    def _leading_to(self, due: Iterable[Node]) -> tuple[set[int], dict[int, list[Node]]]:
+        """
+        The identities of the units of *due*, and for the program and every unit above one of them,
+        the units nested in it that lead to one, in source order.
+        """
         wanted: set[int] = set()
         leading: dict[int, dict[int, Node]] = {}
         for unit in due:
@@ -200,9 +228,7 @@ class UnitTree:
                 led[id(cursor)] = cursor
                 cursor = holder
         positions = self._positions
-        ordered = {key: sorted(led.values(), key=lambda node: positions[id(node)]) for key, led in leading.items()}
-        found = self._after_the_units_in_them(self.root, lambda unit: ordered.get(id(unit), ()))
-        return [unit for unit in found if id(unit) in wanted]
+        return wanted, {key: sorted(led.values(), key=lambda node: positions[id(node)]) for key, led in leading.items()}
 
     @staticmethod
     def _after_the_units_in_them(root: Node, inside: Callable[[Node], Sequence[Node]]) -> list[Node]:

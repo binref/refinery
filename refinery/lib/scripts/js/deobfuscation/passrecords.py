@@ -357,7 +357,8 @@ class _LookBlocks:
         """
         if program is self._models.root:
             return None
-        return UnitTree.of(program, self._transformer.units).in_look_order()
+        transformer = self._transformer
+        return transformer.in_its_order(UnitTree.of(program, transformer.units))
 
     @contextlib.contextmanager
     def looking(self, unit: Node) -> Generator[None, None, None]:
@@ -435,7 +436,7 @@ class _Looks(_LookBlocks):
         tree = self._tree
         assert tree is not None
         known = {unit for unit in (*first, *later) if tree.knows(unit)}
-        return self._sweeping(tree.in_look_order(known))
+        return self._sweeping(self._transformer.in_its_order(tree, known))
 
     def finish(self, outside: ReadNotes) -> None:
         """
@@ -549,8 +550,8 @@ class _Looks(_LookBlocks):
         tree = self._tree = model.units
         self._spared = due is not None
         if due is None:
-            return tree.in_look_order()
-        return tree.in_look_order(self._closed(due, model))
+            return transformer.in_its_order(tree)
+        return transformer.in_its_order(tree, self._closed(due, model))
 
     def _fold(self, looked: _Looked, model: SemanticModel) -> None:
         """
@@ -670,7 +671,7 @@ class _EveryLook(_LookBlocks):
         self._fresh = {}
         model = self._model = self._models.model_without_the_scan
         tree = self._tree = model.units
-        return self._sweeping(tree.in_look_order())
+        return self._sweeping(self._transformer.in_its_order(tree))
 
     def told(self) -> dict[Node, frozenset[RunFact]]:
         """

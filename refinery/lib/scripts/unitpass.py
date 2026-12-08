@@ -5,7 +5,10 @@ programs into (`refinery.lib.scripts.analysis.units`).
 The run of such a pass (`UnitTransformer.run`) is the pass's own: by default one sweep. A sweep
 (`UnitTransformer.sweep`) asks which units are due now and looks at each of them
 (`UnitTransformer.look_at_each`), every unit after the units nested in it and the units nested in
-one unit in source order; a unit an earlier look of the sweep removed is not looked at. A pass with
+one unit in source order; a unit an earlier look of the sweep removed is not looked at. A pass that
+walks (`UnitTransformer.walks`) looks at them in the order one walk of the whole program reaches
+them instead, and its look at a unit looks at each due unit nested in it where the visit reaches
+its root. A pass with
 work of its own before, between or after its sweeps writes its own run, and one with work between
 asking which units are due and looking at them its own sweep. A pass may also take the due units
 (`UnitTransformer.due`) and look at each of them in several stages, every stage over all of them;
@@ -22,7 +25,8 @@ own, is `UnitTransformer.look_at_program`, which does nothing unless the pass wr
 
 A visitor may take the given look where none of its handlers hands something down to the handlers
 of the code below it, and none leaves code below it unvisited on purpose: under looks, a nested unit
-is looked at on its own, before the code around it. A look may visit a program the pass parsed
+is looked at on its own, before the code around it, or, where the pass walks, inside the look at the
+code around it but in a look of its own. A look may visit a program the pass parsed
 apart: the pass sweeps that program as one its records keep no looks for, and the look goes on
 bounded as before.
 
@@ -36,7 +40,7 @@ from __future__ import annotations
 import contextlib
 import enum
 
-from typing import Callable, ClassVar, Protocol, Sequence
+from typing import Callable, ClassVar, Iterable, Protocol, Sequence
 
 from refinery.lib.scripts import Node, Transformer, _replace_in_parent, attached_since, tree_version
 from refinery.lib.scripts.analysis.units import UnitRule, UnitTree
@@ -88,31 +92,63 @@ class UnitTransformer(Transformer):
     below the root, so a look reads a unit nested in its unit only where no root of such a kind
     stands between them. The records of the pass give it its looks (*looks*); a pass that has none
     looks at every unit.
+
+    A pass *walks* where a decision it makes in one unit may rest on what an edit it made in another
+    unit showed it in the same run, as a pass holding its models across its edits renews them after
+    such an edit: its sweep makes the looks in the order one walk of the whole program would make
+    its decisions (`refinery.lib.scripts.analysis.units.UnitTree.in_walk_order`), and the look at a
+    unit looks at each due unit nested in it where the visit reaches its root, after the code before
+    it and before the code after it, each in its own block (`looking`). Where every unit is due, its
+    run then makes the decisions of one walk of the whole program, in that order.
     """
 
     units: ClassVar[UnitRule]
     reach: ClassVar[Reach] = Reach(0)
     nested_stops: ClassVar[tuple[type[Node], ...]] = ()
+    walks: ClassVar[bool] = False
 
     def __init__(self):
         super().__init__()
         self.looks: Looks | None = None
         self._unit: Node | None = None
+        self._in_place: set[Node] = set()
         for kind in self.units.nested_kinds:
             self._dispatch[kind] = self._bounded(getattr(self, F'visit_{kind.__name__}', self.generic_visit))
+
+    @classmethod
+    def in_its_order(cls, tree: UnitTree, due: Iterable[Node] | None = None) -> list[Node]:
+        """
+        The units of *due*, units *tree* lists, or the program and every unit where *due* is not
+        given, in the order a sweep of the pass looks at them: the order one walk of the whole
+        program reaches them where the pass `walks`, and every unit after the units nested in it
+        otherwise.
+        """
+        if cls.walks:
+            return tree.in_walk_order(due)
+        return tree.in_look_order(due)
 
     def _bounded(self, handler: Callable[[Node], Node | None]) -> Callable[[Node], Node | None]:
         """
         The handler *handler* of a kind of node the root of a nested unit can be, which visits no
-        such root but that of the unit looked at.
+        such root but that of the unit looked at, and, where the pass walks, that of a unit due in
+        the sweep that it has not looked at yet, which it looks at there in a block of its own.
         """
         is_unit = self.units.is_unit
+        in_place = self._in_place
 
         def visit_unless_the_root_of_a_nested_unit(node: Node) -> Node | None:
             unit = self._unit
             if unit is None or node is unit or not is_unit(node):
                 return handler(node)
-            return None
+            if node not in in_place:
+                return None
+            in_place.discard(node)
+            self._unit = node
+            try:
+                with self.looking(node):
+                    return handler(node)
+            finally:
+                self._unit = unit
         return visit_unless_the_root_of_a_nested_unit
 
     def run(self, program: Node) -> None:
@@ -131,23 +167,34 @@ class UnitTransformer(Transformer):
     def look_at_each(self, program: Node, due: Sequence[Node]) -> None:
         """
         Look at every unit of *due*, the units of *program* due in this sweep, in that order, each
-        in its block (`looking`), but at none an earlier look of the sweep removed.
+        in its block (`looking`), but at none an earlier look of the sweep removed, and, where the
+        pass walks, at none an earlier look looked at where its visit reached the root.
         """
         epoch = tree_version(program)
-        for unit in due:
-            if tree_version(program) != epoch and not attached_since(unit, epoch):
-                continue
-            with self.looking(unit):
-                self.look(program, unit)
+        in_place = self._in_place
+        if self.walks:
+            in_place.update(due)
+        try:
+            for unit in due:
+                if self.walks:
+                    if unit not in in_place:
+                        continue
+                    in_place.discard(unit)
+                if tree_version(program) != epoch and not attached_since(unit, epoch):
+                    continue
+                with self.looking(unit):
+                    self.look(program, unit)
+        finally:
+            in_place.clear()
 
     def due(self, program: Node) -> Sequence[Node]:
         """
-        The units of *program* due now, in the order of looks: what the records tell, and every unit
-        where there are none. Asking starts a sweep.
+        The units of *program* due now, in the order of looks (`in_its_order`): what the records
+        tell, and every unit where there are none. Asking starts a sweep.
         """
         looks = self.looks
         if looks is None:
-            return UnitTree.of(program, self.units).in_look_order()
+            return self.in_its_order(UnitTree.of(program, self.units))
         return looks.due(program)
 
     def looking(self, unit: Node) -> contextlib.AbstractContextManager[object]:

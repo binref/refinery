@@ -439,4 +439,4 @@ class JsFunctionEvaluator(ScriptLevelTransformer):
         for child in node.walk():
             if isinstance(child, JsIdentifier) and child.name in standing:
                 return None
-        return substitute_params(node, params, arguments, transformer=transformer)
+        return substitute_params(node, params, arguments, transformer=transformer, held=None)

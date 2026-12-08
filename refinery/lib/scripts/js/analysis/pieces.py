@@ -92,7 +92,7 @@ from refinery.lib.scripts.js.model import (
     JsWithStatement,
     strip_parens,
 )
-from refinery.lib.scripts.js.strict import has_parameter_expressions, strict_mode_at
+from refinery.lib.scripts.js.strict import has_parameter_expressions, prologue_end, strict_mode_at
 
 __all__ = [
     'copied',
@@ -562,8 +562,10 @@ class ScriptState:
     What the scope of a script is made from, which its model keeps across updates
     (`PieceWalk.script_scope`): the scope itself, `None` until the first build makes it, whatever
     the script holds then or later; the map of the bindings the scope declares, which the scope
-    reads through a view; whether the script is strict; for each name the statements at the top
-    declare lexically, how many do; for each name the scope declares, the statements declaring it
+    reads through a view; whether the script is strict; the first statement at the top its
+    Directive Prologue does not take in (`refinery.lib.scripts.js.strict.prologue_end`); for each
+    name the statements at the top declare lexically, how many do; for each name the scope declares,
+    the statements declaring it
     and what stands first among its declarations (category, statement and index; the statement is
     `None` for what the host binds), which places the binding among the others; for each name, the
     statements at the top with a function declared in a block under it; the scopes each statement
@@ -572,6 +574,7 @@ class ScriptState:
     scope: Scope | None = None
     bindings: dict[str, Binding] = field(default_factory=dict)
     strict: bool = False
+    prologue_end: Node | None = None
     lexical: dict[str, int] = field(default_factory=dict)
     declaring: dict[str, set[Node]] = field(default_factory=dict)
     firsts: dict[str, tuple[int, Node | None, int]] = field(default_factory=dict)
@@ -690,7 +693,11 @@ class Piece:
       where an Annex B copy lands;
     - *block_functions*: for a top-level statement, the names of the functions declared in its
       blocks, whose Annex B copy is stopped by a lexical name at the top of the file;
-    - *script_names*: those of them a lexical declaration at the top of the file declared.
+    - *script_names*: those of them a lexical declaration at the top of the file declared;
+    - *ends_the_prologue*: whether the unit is the first statement at the top of the file its
+      Directive Prologue does not take in (`refinery.lib.scripts.js.strict.prologue_end`), which a
+      question about the statement reads off the statements before it
+      (`refinery.lib.scripts.js.analysis.model.SemanticModel.joins_the_directive_prologue`).
     """
     unit: Node
     standing: Scope
@@ -714,6 +721,7 @@ class Piece:
     strict: bool
     block_functions: frozenset[str]
     script_names: frozenset[str]
+    ends_the_prologue: bool
 
 
 class _OpenPiece:
@@ -731,7 +739,7 @@ class _OpenPiece:
         self.misdirected: list[tuple[Binding, JsIdentifier]] = []
         self.copies: list[AnnexBCopy | Region] = []
 
-    def finished(self, script_names: AbstractSet[str]) -> Piece:
+    def finished(self, script_names: AbstractSet[str], prologue_end: Node | None) -> Piece:
         walk = _source_order(self.unit)
         block_functions: frozenset[str] = frozenset()
         if self.top is not None:
@@ -774,6 +782,7 @@ class _OpenPiece:
             strict=strict_mode_at(self.unit),
             block_functions=block_functions,
             script_names=block_functions.intersection(script_names),
+            ends_the_prologue=self.unit is prologue_end,
         )
 
 
@@ -990,14 +999,16 @@ class PieceWalk:
         self._script_declared: set[str] = set()
         self._piece: _OpenPiece | None = None
         self._pieces: list[_OpenPiece] = []
+        self._prologue_end = prologue_end(model.root)
 
     def keeps_at_the_top(self, statement: Node) -> bool:
         """
         Whether the piece *statement*, a top-level statement, had is kept: it is not to be built
         again, it was the piece of a top-level statement too (and not of a function moved to the
         top, whose piece leaves its name to the code around it), and the facts it was built under
-        hold, which are the strictness of the script and the lexical names at the top of the file
-        its Annex B copies would be stopped by.
+        hold, which are the strictness of the script, the lexical names at the top of the file its
+        Annex B copies would be stopped by, and whether it is the first statement the Directive
+        Prologue does not take in.
         """
         piece = self._old.get(statement)
         return (
@@ -1006,6 +1017,7 @@ class PieceWalk:
             and statement not in self._renew
             and piece.strict == strict_mode_at(statement)
             and piece.block_functions & self._script_names == piece.script_names
+            and piece.ends_the_prologue == (statement is self._prologue_end)
         )
 
     def _keeps(self, unit: Node, standing: Scope) -> bool:
@@ -1065,9 +1077,10 @@ class PieceWalk:
         no longer holds. A statement is asked whether its piece is kept (`keeps_at_the_top`) where
         *update* says an edit reached or made it, the relisting of the script put it at the top, it
         holds a function declared in a block under a name the top came to declare lexically or
-        stopped declaring, or, every statement, where the strictness of the script changed. The
-        lexical names at the top are counted per statement (`ScriptState`), and a climb to the top
-        of the file reads them (`LexicalNameCache`).
+        stopped declaring, it ends the Directive Prologue and did not before or ended it before and
+        does not now, or, every statement, where the strictness of the script changed. The lexical
+        names at the top are counted per statement (`ScriptState`), and a climb to the top of the
+        file reads them (`LexicalNameCache`).
         """
         state = self._state
         root = self.model.root
@@ -1087,6 +1100,13 @@ class PieceWalk:
                 before = {id(statement) for statement in listed}
                 candidates.update(dict.fromkeys(statement for statement in statements if id(statement) not in before))
         state.strict = strict
+        ending = self._prologue_end
+        if ending is not state.prologue_end:
+            candidates.update(dict.fromkeys(
+                statement for statement in (state.prologue_end, ending)
+                if statement is not None and units.holding(statement) is root
+            ))
+            state.prologue_end = ending
         lexical = state.lexical
         present: dict[str, bool] = {}
 
@@ -1285,7 +1305,7 @@ class PieceWalk:
             start = len(self._pieces)
             self._run(self._visit_alone(unit, old.standing), None)
             built.update(id(piece.unit) for piece in self._pieces[start:])
-        finished = {piece.unit: piece.finished(self._script_names) for piece in self._pieces}
+        finished = {piece.unit: piece.finished(self._script_names, self._prologue_end) for piece in self._pieces}
         pieces = self._old
         gone = {unit: pieces[unit] for unit in finished if unit in pieces}
         for unit in update.dropped:

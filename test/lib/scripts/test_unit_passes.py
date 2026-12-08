@@ -8,7 +8,7 @@ from typing import Generator
 
 from test import TestBase
 
-from refinery.lib.scripts import Node, _remove_from_parent, set_body, set_value
+from refinery.lib.scripts import Node, Transformer, _remove_from_parent, set_body, set_value
 from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS, RUN_UNITS
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
@@ -105,6 +105,30 @@ class _RecordingThroughADispatchOfItsOwn(_Recording):
         return handler(node)
 
 
+class _RecordingTheVisits(UnitTransformer):
+
+    walks = True
+
+    def __init__(self):
+        super().__init__()
+        self.visited: list[Node] = []
+
+    def generic_visit(self, node: Node):
+        self.visited.append(node)
+        return super().generic_visit(node)
+
+
+class _RecordingAWalkOfTheWholeProgram(Transformer):
+
+    def __init__(self):
+        super().__init__()
+        self.visited: list[Node] = []
+
+    def generic_visit(self, node: Node):
+        self.visited.append(node)
+        return super().generic_visit(node)
+
+
 class _RenamingA(UnitTransformer):
 
     def visit_JsIdentifier(self, node: JsIdentifier):
@@ -149,6 +173,17 @@ class TestTheLooksOfASweep(TestBase):
         declaration, outer, call = ast.body
         arrow = next(node for node in ast.walk() if isinstance(node, JsArrowFunctionExpression))
         self.assertEqual(swept.looked_at, [declaration, _named(ast, 'inner'), arrow, outer, call, ast])
+
+    def test_of_a_pass_that_walks_visit_the_nodes_in_the_order_one_walk_of_the_whole_program_visits_them(self):
+        ast = _parsed(_EVERY_KIND_OF_UNIT)
+        walk = _RecordingAWalkOfTheWholeProgram()
+        walk.visit(ast)
+        swept = _RecordingTheVisits()
+        swept.visit(ast)
+        self.assertEqual(
+            [id(node) for node in swept.visited],
+            [id(node) for node in walk.visited if node is not ast],
+        )
 
     def test_install_a_node_a_look_returns_in_place_of_the_root_of_its_unit(self):
         class _Replacing(UnitTransformer):

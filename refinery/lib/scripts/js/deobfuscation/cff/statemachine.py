@@ -130,6 +130,7 @@ from refinery.lib.scripts.js.model import (
     is_generator_function,
     object_member_access_runs_accessor,
     sole_statement,
+    stands_in_a_with_body,
     static_string,
     strip_parens,
 )
@@ -3652,7 +3653,7 @@ def _substitute_in_scope(node: Node, env: _StateEnv) -> None:
         ):
             literal = make_numeric_literal(held)
             if literal is not None:
-                substitute_use_position(child, literal)
+                substitute_use_position(child, literal, in_a_with_body=stands_in_a_with_body)
         elif bound.isdisjoint(env):
             _substitute_in_scope(child, env)
         else:
@@ -3919,6 +3920,7 @@ def _qualify_bare_walk(
             substitute_use_position(
                 child,
                 _make_namespace_node([*homes[child.name], child.name]),
+                in_a_with_body=stands_in_a_with_body,
                 as_spelled=True,
             )
             continue
@@ -5042,7 +5044,10 @@ def _rebind_arg_var_in_scope(node: Node, arg_var_name: str, param_name: str) -> 
             continue
         if isinstance(child, JsIdentifier) and child.name == arg_var_name:
             substitute_use_position(
-                child, JsIdentifier(name=param_name, offset=child.offset))
+                child,
+                JsIdentifier(name=param_name, offset=child.offset),
+                in_a_with_body=stands_in_a_with_body,
+            )
             continue
         _rebind_arg_var_in_scope(child, arg_var_name, param_name)
 
@@ -5316,7 +5321,7 @@ def _bind_main_arguments(recovered: list[Statement], match: _MachineMatch) -> bo
     if any(is_member_write_target(read) for read in reads):
         return False
     for read in reads:
-        substitute_use_position(read, make_undefined_expression())
+        substitute_use_position(read, make_undefined_expression(), in_a_with_body=stands_in_a_with_body)
     return True
 
 

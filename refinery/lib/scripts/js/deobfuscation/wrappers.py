@@ -197,6 +197,7 @@ class JsCallWrapperInliner(ScriptLevelTransformer):
                 info.node.params,
                 ast_node.arguments,
                 transformer=self,
+                held=None,
             )
             _replace_in_parent(ast_node, replacement)
             inlined = True

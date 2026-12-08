@@ -218,7 +218,12 @@ read from the check, whoever asked first, and an answer one keeps without notes 
 as those of the semantic model are (`_answers_of_a_look`).
 """
 
-_answers_of_the_look: dict[int, tuple[object, object]] = {}
+_answers_of_the_look: list[dict[int, tuple[object, object]]] = []
+"""
+For each look in progress, innermost last, the answers it gave the flow models (`_looking`): a look
+at a unit nested in the unit of another look, made where the visit of that look reaches its root,
+works out its answers again as well.
+"""
 
 _WATCHED_FLOW_ANSWERS: dict[type, type] = {}
 
@@ -458,10 +463,12 @@ def _fields_holding(node: Node, child: Node) -> set[str]:
 
 _AROUND_ITS_UNIT = frozenset({
     'refinery.lib.scripts.js.analysis.model.strict_at',
+    'refinery.lib.scripts.js.analysis.model.SemanticModel.joins_the_directive_prologue',
 })
 """
 The questions about the code around a node that read past the unit holding it what the model builds
-that unit again for where it changes: the strictness of the code around the unit, which its piece
+that unit again for where it changes: the strictness of the code around the unit, and whether a
+statement at the top of the file is the one its Directive Prologue does not take in, which its piece
 records.
 """
 
@@ -852,6 +859,7 @@ def _looking() -> Generator[None, None, None]:
     while a look is on the stack alone.
     """
     _looks[0] += 1
+    _answers_of_the_look.append({})
     restore: list[tuple[type, typing.Callable | None]] = []
     if _looks[0] == 1:
         for kind in (*_FLOW_MODELS, JsControlFlowModel):
@@ -865,22 +873,22 @@ def _looking() -> Generator[None, None, None]:
         yield
     finally:
         _looks[0] -= 1
+        _answers_of_the_look.pop()
         for kind, getter in restore:
             if getter is None:
                 delattr(kind, '__getattribute__')
             else:
                 setattr(kind, '__getattribute__', getter)
-        if not _looks[0]:
-            _answers_of_the_look.clear()
 
 
 def _answered_in_the_look(read: typing.Callable[..., object]):
     def get(self, name: str):
         if name != '_answers' or not _checked():
             return read(self, name)
-        held = _answers_of_the_look.get(id(self))
+        answers = _answers_of_the_look[-1]
+        held = answers.get(id(self))
         if held is None:
-            held = _answers_of_the_look[id(self)] = (self, _answers_of_a_look(type(read(self, name)))())
+            held = answers[id(self)] = (self, _answers_of_a_look(type(read(self, name)))())
         return held[1]
     return get
 
@@ -1158,9 +1166,13 @@ def _own_nodes_of_a_look(look: Look, unit: Node) -> set[int]:
     """
     The nodes the look *look* at *unit* reads as its own: the own code of the unit, every node below
     it down to the units its pass leaves to their own looks where the pass reads the units nested in
-    it, and the own code of every unit above it where the pass reads the units around it.
+    it, and the own code of every unit above it where the pass reads the units around it. They are
+    found apart from the computation in progress, which is the look at the unit around *unit* where
+    the pass looks at a nested unit where its visit reaches the root
+    (`refinery.lib.scripts.unitpass.UnitTransformer.walks`).
     """
     _unchecked[0] += 1
+    _units.append(_EveryNode())
     try:
         if Reach.NESTED in look.reach:
             own = _nested_code(unit, look.stops)
@@ -1175,6 +1187,7 @@ def _own_nodes_of_a_look(look: Look, unit: Node) -> set[int]:
                 cursor = holder
         return own
     finally:
+        _units.pop()
         _unchecked[0] -= 1
 
 
@@ -1205,11 +1218,15 @@ def _guarded_part(
     stops = () if look is None else look.stops
     part = _Part(model, unit, notes, own, left_out, judgments, look is not None, nested, stops)
     answers = model._answers
-    watched = model._answers = _WatchedAnswers()
     effect_answers = None
-    if judgments is not None:
-        effect_answers = judgments._answers
-        judgments._answers = _WatchedEffectAnswers()
+    _unchecked[0] += 1
+    try:
+        watched = model._answers = _WatchedAnswers()
+        if judgments is not None:
+            effect_answers = judgments._answers
+            judgments._answers = _WatchedEffectAnswers()
+    finally:
+        _unchecked[0] -= 1
     _parts.append(part)
     try:
         with _computing(own), (_looking() if look is not None else contextlib.nullcontext()):
@@ -1220,9 +1237,13 @@ def _guarded_part(
             model._answers = answers
         if judgments is not None and effect_answers is not None:
             judgments._answers = effect_answers
-    with guard.exempting():
-        problems = [problem for read in part.seen.values() for problem in _uncovered(part, read)]
-        problems.extend(problem for fill, after in part.stored for problem in _hidden(fill, after))
+    _units.append(_EveryNode())
+    try:
+        with guard.exempting():
+            problems = [problem for read in part.seen.values() for problem in _uncovered(part, read)]
+            problems.extend(problem for fill, after in part.stored for problem in _hidden(fill, after))
+    finally:
+        _units.pop()
     if problems:
         where = 'the script' if unit is None else type(unit).__name__
         raise UnitReadRefused(F'reads of a part of {where} no note covers: {"; ".join(sorted(set(problems))[:8])}')

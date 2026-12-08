@@ -166,11 +166,12 @@ from refinery.lib.scripts.js.model import (
     JsWithStatement,
     file_ended_inside,
     names_a_property,
+    stands_in_a_with_body,
     strip_parens,
     value_is_discarded,
 )
 from refinery.lib.scripts.js.numbers import canonical_array_index
-from refinery.lib.scripts.js.strict import strict_mode_at
+from refinery.lib.scripts.js.strict import joins_directive_prologue, strict_mode_at
 from refinery.lib.scripts.js.token import RESERVED_WORD_NAMES
 
 if TYPE_CHECKING:
@@ -1811,6 +1812,9 @@ def enclosing_function(node: Node) -> Node | None:
     return None
 
 
+_MODULE_DECLARATIONS = (JsImportDeclaration, JsExportAllDeclaration, JsExportNamedDeclaration)
+
+
 def lets_another_module_run(node: Node) -> bool:
     """
     Whether *node* lets code of another module run after this module is linked and before its body
@@ -2175,6 +2179,19 @@ def opaque_global_write(member: JsMemberExpression, may_be_global: Callable[[Nod
 
 _Key = TypeVar('_Key', bound=Hashable)
 _Item = TypeVar('_Item', bound=Hashable)
+_Read = TypeVar('_Read')
+_Referencing = TypeVar('_Referencing', bound=Node)
+
+
+def _outside(nodes: Iterable[_Referencing], exclude: Node) -> list[_Referencing]:
+    """
+    The nodes of *nodes* that do not lie in the subtree of *exclude*. A name has no node below it,
+    so leaving out the subtree of a name leaves out that name alone, which is found without reading
+    anything above it; for any other node, each of *nodes* climbs to find whether it is below.
+    """
+    if isinstance(exclude, JsIdentifier):
+        return [node for node in nodes if node is not exclude]
+    return [node for node in nodes if node is not exclude and not node.is_descendant_of(exclude)]
 
 
 class _Unresolved(enum.Enum):
@@ -2888,6 +2905,7 @@ class _Fact(enum.Enum):
     """
     WITH_STATEMENT = 'with_statement'
     IMPORT_DECLARATION = 'import_declaration'
+    IMPORTS_CODE = 'imports_code'
     DISPATCH_SURFACE = 'dispatch_surface'
     SPELLS_CALLER = 'spells_caller'
     CONSTRUCTOR_ESCAPES = 'constructor_escapes'
@@ -3145,14 +3163,15 @@ class _UpdateState:
     elsewhere among the others than they did (*reordered*), the units whose record is due, the units
     whose pieces were dropped and not built again (*dropped*), the bindings the update declared
     again or whose record it changed (*touched*), the names the scope of the script came to bind or
-    stopped binding, the names given what may be the global object whose holding it is judged again,
-    the names that came to hold it or stopped holding it, and whether the names deleted off it are
-    found again; and how many of the bindings the build holds are published, and up to which stage
-    (`SemanticModel._publish`). Where the update follows edits made after the epoch *since*,
-    *resolved_again* holds the nodes of the units whose record was due that stand at or above a
-    reference reaching another binding than before, or reaching it another way
-    (`SemanticModel._note_resolved_again`); a model built from scratch has no epoch. *refiled*
-    holds the facts of the program filed in place whose sites changed
+    stopped binding (*root_names*) and the units whose member accesses on the global object name one
+    of them (*named_again*), the names given what may be the global object whose holding it is
+    judged again, the names that came to hold it or stopped holding it, and whether the names
+    deleted off it are found again; and how many of the bindings the build holds are published, and
+    up to which stage (`SemanticModel._publish`). Where the update follows edits made after the
+    epoch *since*, *resolved_again* holds the nodes of the units whose record was due that stand at
+    or above a reference reaching another binding than before, or reaching it another way
+    (`SemanticModel._note_resolved_again`); a model built from scratch has no epoch. *refiled* holds
+    the facts of the program filed in place whose sites changed
     (`SemanticModel._file_reflective_sites`). *moved* holds, for each binding, the units whose
     record of its references changed in a group kept per unit (`note_moved`), and *rejudged* the
     bindings whose references judged as a whole changed.
@@ -3170,6 +3189,7 @@ class _UpdateState:
     moved: dict[Binding, set[Node]] = field(default_factory=dict)
     rejudged: set[Binding] = field(default_factory=set)
     root_names: frozenset[str] = frozenset()
+    named_again: set[Node] = field(default_factory=set)
     holders_due: set[Binding] = field(default_factory=set)
     holders_flipped: frozenset[Binding] = frozenset()
     deletes_changed: bool = False
@@ -4197,6 +4217,8 @@ class ProgramFacts:
       (`SemanticModel._reads_a_wrapper_name_as_global_code`);
     - *with_statement*: whether a `with` statement stands anywhere;
     - *import_declaration*: whether a static import declaration stands anywhere;
+    - *imports_code*: whether the host loads code the text does not hold before the body runs
+      (`SemanticModel.imports_code`);
     - *opaque_global_writes*: the stores on the global object under a key only the runtime resolves;
     - *dispatch_surface*: whether text reaches the prototype surface a dispatch walks;
     - *spells_caller*: whether the program may read the `caller` of a function;
@@ -4212,6 +4234,7 @@ class ProgramFacts:
     read_as_global_code: tuple[tuple[JsIdentifier, str], ...]
     with_statement: bool
     import_declaration: bool
+    imports_code: bool
     opaque_global_writes: tuple[JsMemberExpression, ...]
     dispatch_surface: bool
     spells_caller: bool
@@ -4575,13 +4598,13 @@ class SemanticModel:
     ) -> list[ReferenceNode]:
         """
         Every reference (read or write) bound to *binding*, optionally omitting those that lie within
-        the subtree of *exclude*. Each is a referencing identifier except where an object aliasing the
-        binding stands in for one (see `Binding`).
+        the subtree of *exclude* (`_outside`). Each is a referencing identifier except where an
+        object aliasing the binding stands in for one (see `Binding`).
         """
         nodes = [*binding.reads, *binding.writes]
         if exclude is None:
             return nodes
-        return [n for n in nodes if n is not exclude and not n.is_descendant_of(exclude)]
+        return _outside(nodes, exclude)
 
     @read_path(ReadKind.REFERENCES, subject='binding')
     def reads_of(self, binding: Binding) -> tuple[ReferenceNode, ...]:
@@ -4752,6 +4775,47 @@ class SemanticModel:
         if notes_the_code_around():
             read_the_code_of(self.unit_of(node))
 
+    @read_path(ReadKind.STANDING, subject='statement')
+    def joins_the_directive_prologue(self, statement: Statement) -> bool:
+        """
+        Whether *statement* would enter the Directive Prologue of the body holding it were it
+        spelled as a string literal (`refinery.lib.scripts.js.strict.joins_directive_prologue`),
+        read off the statements before it as they stand. At the top of the program each of them is a
+        unit of its own, and the model builds a statement there again where it comes to be or stops
+        being the one statement the prologue does not take in
+        (`refinery.lib.scripts.js.analysis.pieces.PieceWalk.keeps_at_the_top`), as it does where the
+        strictness around it changes.
+        """
+        return joins_directive_prologue(statement)
+
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.WITH_STATEMENT,))
+    def holds_a_with_statement(self) -> bool:
+        """
+        Whether a `with` statement stands anywhere in the program. A fact of the program
+        (`ProgramFacts`).
+        """
+        return self._facts().with_statement
+
+    @read_path(ReadKind.STANDING)
+    def stands_in_a_with_body(self, node: Node) -> bool:
+        """
+        Whether *node* lies in the body of a `with` statement at any depth, function boundaries
+        included (`refinery.lib.scripts.js.model.stands_in_a_with_body`): never where the program
+        holds none (`holds_a_with_statement`), and otherwise read off where *node* stands, which in
+        the computation in progress where it notes the code around a node notes the code of the
+        unit holding *node* and of every unit around it as looked at
+        (`refinery.lib.scripts.js.analysis.reads.read_the_code_of`).
+        """
+        if not self.holds_a_with_statement():
+            return False
+        if notes_the_code_around():
+            cursor: Node | None = node
+            while cursor is not None:
+                unit = self.unit_of(cursor)
+                read_the_code_of(unit)
+                cursor = None if unit is None else unit.parent
+        return stands_in_a_with_body(node)
+
     def read_around_the_references_of(self, binding: Binding) -> None:
         """
         Note, in the computation in progress where it notes the code around a node, that the code of
@@ -4814,12 +4878,43 @@ class SemanticModel:
             read(node)
 
     @read_path(ReadKind.CALLEE, subject='unit')
-    def reading_the_code_below(self, unit: Node, read: Callable[[], object]) -> None:
+    def reading_the_code_below(self, unit: Node, read: Callable[[], _Read]) -> _Read:
         """
         Run *read*, which reads the code of *unit* and of every unit below it, as a question judging
-        a function by its code reads it (`refinery.lib.scripts.js.analysis.reads.ReadKind.CALLEE`).
+        a function by its code reads it (`refinery.lib.scripts.js.analysis.reads.ReadKind.CALLEE`),
+        and give what it gives.
         """
-        read()
+        return read()
+
+    @read_path(ReadKind.STANDING, subject='unit')
+    def reading_the_code_of(self, unit: Node, read: Callable[[], _Read]) -> _Read:
+        """
+        Run *read*, which reads the code of *unit* and nothing below the roots of the units nested
+        in it, as a question about the code around a node reads it
+        (`refinery.lib.scripts.js.analysis.reads.ReadKind.STANDING`), and give what it gives.
+        """
+        return read()
+
+    @read_path(ReadKind.VALUES, subject='binding')
+    def reading_the_values_of(self, binding: Binding, read: Callable[[], _Read]) -> _Read:
+        """
+        Run *read*, which reads what *binding* is and holds, the code of the values its stores put
+        in it included, as a question of the values of a binding reads them
+        (`refinery.lib.scripts.js.analysis.reads.ReadKind.VALUES`), and give what it gives. A read
+        of the code around a write it makes notes that code itself (`read_around`).
+        """
+        return read()
+
+    @read_path(ReadKind.REFERENCES, subject='binding')
+    def reading_the_references_of(self, binding: Binding, read: Callable[[], _Read]) -> _Read:
+        """
+        Run *read*, which reads the references of *binding* and the code around each of them, as a
+        question of the references of a binding reads them
+        (`refinery.lib.scripts.js.analysis.reads.ReadKind.REFERENCES`), the code of the units
+        holding them noted (`read_around_the_references_of`), and give what it gives.
+        """
+        self.read_around_the_references_of(binding)
+        return read()
 
     def read_around_the_dynamic_references_of(self, binding: Binding) -> None:
         """
@@ -4858,7 +4953,7 @@ class SemanticModel:
         nodes = binding.dynamic_refs
         if exclude is None:
             return list(nodes)
-        return [n for n in nodes if n is not exclude and not n.is_descendant_of(exclude)]
+        return _outside(nodes, exclude)
 
     def read_has_dynamic_effect(self, node: Node) -> bool:
         """
@@ -6060,7 +6155,7 @@ class SemanticModel:
             raise RuntimeError('the facts of the program are read before the build found them')
         return facts
 
-    @read_path(ReadKind.CALLEE, subject='function', facts=(ProgramFact.SPELLS_CALLER,))
+    @read_path(ReadKind.STANDING, subject='function', facts=(ProgramFact.SPELLS_CALLER,))
     def reached_without_its_name(self, function: Node) -> bool:
         """
         Whether *function* may be called, constructed or handed out where no reference of a name
@@ -6069,8 +6164,12 @@ class SemanticModel:
         its own `arguments` (`arguments_name_their_function`); or the body reads `new.target`
         (`references_new_target`), which is the function itself wherever `new` runs it. The one
         answer every reader asking how a function may be invoked or obtained shares, memoized per
-        function.
+        function. The body is read where it shares `arguments` and `new.target` with *function*
+        (`walk_receiver_scope`): the code of *function* and of the arrows and classes nested in it,
+        which are noted as looked at (`_read_the_receiver_scope_of`), and nothing below a regular
+        function nested in it.
         """
+        self._read_the_receiver_scope_of(function)
         cached = self._answers.reached_unnamed.get(function)
         if cached is None:
             cached = self._answers.reached_unnamed[function] = (
@@ -6079,6 +6178,26 @@ class SemanticModel:
                 or references_new_target(function)
             )
         return cached
+
+    def _read_the_receiver_scope_of(self, function: Node) -> None:
+        """
+        Note, in the computation in progress where it notes the code around a node, that the code
+        of every unit nested in *function* that shares its `arguments` and `new.target`
+        (`walk_receiver_scope`) was looked at: the arrows nested in it and the classes, whose
+        heritage and computed keys are read in the code around them, and the units of both kinds
+        nested in those.
+        """
+        if not notes_the_code_around():
+            return
+        units = self.units
+        pending = [function]
+        while pending:
+            if not units.knows(unit := pending.pop()):
+                continue
+            for inner in units.nested_in(unit):
+                if isinstance(inner, (JsArrowFunctionExpression, JsClassDeclaration, JsClassExpression)):
+                    read_the_code_of(inner)
+                    pending.append(inner)
 
     @read_path(ReadKind.PROGRAM, facts=(ProgramFact.SPELLS_CALLER,))
     def spells_caller(self) -> bool:
@@ -7142,23 +7261,32 @@ class SemanticModel:
             answers.code_load_sites = list(self._facts().code_loads)
         return answers.code_load_sites
 
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.IMPORTS_CODE,))
     def imports_code(self) -> bool:
         """
         Whether the file has the host load code its text does not hold before its body runs: an
         `import` or an `export … from` declaration (`lets_another_module_run`) naming a module
-        that is not a built-in one running no code (`specifier_loads_code`). The host links and
+        that is not a built-in one running no code (`_declaration_loads_code`). The host links and
         evaluates every such module before the first statement of the file, wherever the
-        declaration stands, so no point of the file is ordered before the load.
+        declaration stands, so no point of the file is ordered before the load. A fact of the
+        program (`ProgramFacts`).
         """
-        for statement in self.root.body:
-            if not isinstance(statement, (JsImportDeclaration, JsExportAllDeclaration, JsExportNamedDeclaration)):
-                continue
-            if not lets_another_module_run(statement):
-                continue
-            source = statement.source
-            if self.specifier_loads_code(None if source is None else source.value):
-                return True
-        return False
+        return self._facts().imports_code
+
+    def _declaration_loads_code(
+        self,
+        declaration: JsImportDeclaration | JsExportAllDeclaration | JsExportNamedDeclaration,
+    ) -> bool:
+        """
+        Whether *declaration* is an `import` or an `export … from` declaration
+        (`lets_another_module_run`) naming a module that runs code the text does not hold
+        (`specifier_loads_code`). Such a declaration stands only at the top of a module, where it is
+        the whole of the code of its unit.
+        """
+        if not lets_another_module_run(declaration):
+            return False
+        source = declaration.source
+        return self.specifier_loads_code(None if source is None else source.value)
 
     def _host_require_name(self, node: JsIdentifier | JsMemberExpression) -> JsIdentifier | None:
         """
@@ -7440,7 +7568,7 @@ class SemanticModel:
             self._growth.store_again(self._stores_again(built, since))
         self._update = _UpdateState()
         return _UpdateSettled(
-            frozenset(unit for unit in update.due if unit not in built),
+            frozenset(unit for unit in (*update.due, *update.named_again) if unit not in built),
             frozenset(update.refiled),
             MappingProxyType({binding: frozenset(units) for binding, units in update.moved.items()}),
             frozenset(update.rejudged),
@@ -7597,6 +7725,7 @@ class SemanticModel:
             parts.read_as_global_code,
             parts.holds(_Fact.WITH_STATEMENT),
             parts.holds(_Fact.IMPORT_DECLARATION),
+            parts.holds(_Fact.IMPORTS_CODE),
             parts.opaque_writes,
             parts.holds(_Fact.DISPATCH_SURFACE),
             parts.holds(_Fact.SPELLS_CALLER),
@@ -7624,8 +7753,11 @@ class SemanticModel:
         concatenations: list[JsBinaryExpression] = []
         keys: set[str] = set()
         assumed = KeyAssumptions()
-        if piece.top is not None and not isinstance(piece.unit, JsFunctionDeclaration):
+        unit = piece.unit
+        if piece.top is not None and not isinstance(unit, JsFunctionDeclaration):
             facts.add(_Fact.NOT_A_FUNCTION)
+        if piece.runs_another_module and isinstance(unit, _MODULE_DECLARATIONS) and self._declaration_loads_code(unit):
+            facts.add(_Fact.IMPORTS_CODE)
         for index, node in enumerate(piece.walk):
             if not isinstance(node, Node):
                 continue
@@ -8914,7 +9046,9 @@ class SemanticModel:
             named.forget(unit)
         for unit in self._update.dropped:
             group.forget(unit)
-        due = {*self._update.due, *named.naming(self._update.root_names)}
+        named_again = self._update.named_again
+        named_again.update(named.naming(self._update.root_names))
+        due = {*self._update.due, *named_again}
         for binding in self._update.holders_flipped:
             due.update(users.get(binding))
         for unit in due:
