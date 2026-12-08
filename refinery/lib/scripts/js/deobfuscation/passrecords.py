@@ -99,7 +99,13 @@ from refinery.lib.scripts.js.analysis.changes import (
     Unknown,
 )
 from refinery.lib.scripts.js.analysis.model import SemanticModel
-from refinery.lib.scripts.js.analysis.reach import Holder, NoteIndex, holders, reached
+from refinery.lib.scripts.js.analysis.reach import (
+    Holder,
+    NoteIndex,
+    holders,
+    reached,
+    readers_of_the_code_of,
+)
 from refinery.lib.scripts.js.analysis.reads import (
     ReadNotes,
     apart,
@@ -551,7 +557,7 @@ class _Looks(_LookBlocks):
         self._spared = due is not None
         if due is None:
             return transformer.in_its_order(tree)
-        return transformer.in_its_order(tree, self._closed(due, model))
+        return transformer.in_its_order(tree, self._closed(due, model, looked.index))
 
     def _fold(self, looked: _Looked, model: SemanticModel) -> None:
         """
@@ -618,39 +624,82 @@ class _Looks(_LookBlocks):
         settlement = models.records.settlement
         return settlement is not None and settlement.settled(tree_version(models.root))
 
-    def _closed(self, due: set[Node], model: SemanticModel) -> set[Node]:
+    def _closed(self, due: set[Node], model: SemanticModel, index: NoteIndex) -> set[Node]:
         """
         The units *due* the tree lists, with every unit whose look reads one of them: for a pass
         reading the units nested in its unit, each unit around one that holds it through units of
         none of the kinds the pass leaves to their own looks, the unit due included
         (`refinery.lib.scripts.unitpass.UnitTransformer.nested_stops`); for a pass reading the units
-        around its unit, every unit nested in one.
+        around its unit, every unit nested in one. The look at a unit due may change its code before
+        the run comes to a decision that read it, as a run looking at every unit does, so the units
+        reading the code of a unit due are due as well, and so on: every unit whose last look read
+        it, whose notes in *index* say so (`readers_of_the_code_of`), and, for a pass reading the
+        units nested in its unit, the units around it as above. A unit nested in one of these the
+        run looks at before it. For a pass that walks, every unit between a unit due and a unit due
+        nested in it is due as well, so that the look at the one reaches the other where a walk of
+        the whole program does (`refinery.lib.scripts.unitpass.UnitTransformer.walks`).
         """
         tree = model.units
         known = {unit for unit in due if tree.knows(unit)}
         closed = set(known)
-        reach = self._transformer.reach
-        if Reach.NESTED in reach:
-            stops = self._transformer.nested_stops
-            for unit in known:
-                cursor = unit
-                while (
-                    not isinstance(cursor, stops)
-                    and (holder := tree.holding(cursor)) is not None
-                    and holder not in closed
-                ):
-                    closed.add(holder)
-                    cursor = holder
-        if Reach.AROUND in reach:
-            below = set(known)
+        closed |= self._units_around_reading(known, tree, closed)
+        if Reach.AROUND in self._transformer.reach:
             pending = list(known)
             while pending:
                 for inner in tree.nested_in(pending.pop()):
-                    if inner not in below:
-                        below.add(inner)
+                    if inner not in closed:
+                        closed.add(inner)
                         pending.append(inner)
-            closed |= below
+        fresh = set(closed)
+        while fresh:
+            fresh = {
+                unit for holder, unit in index.owners_of(readers_of_the_code_of(index, fresh))
+                if holder is Holder.PART and unit not in closed and tree.knows(unit)
+            }
+            if not fresh and self._transformer.walks:
+                fresh = _between(closed, tree)
+            closed |= fresh
+            fresh |= self._units_around_reading(fresh, tree, closed)
+            closed |= fresh
         return closed
+
+    def _units_around_reading(self, units: set[Node], tree: UnitTree, closed: set[Node]) -> set[Node]:
+        """
+        For a pass reading the units nested in its unit, each unit outside *closed* around one of
+        *units* that holds it through units of none of the kinds the pass leaves to their own looks.
+        """
+        found: set[Node] = set()
+        if Reach.NESTED not in self._transformer.reach:
+            return found
+        stops = self._transformer.nested_stops
+        for unit in units:
+            cursor = unit
+            while (
+                not isinstance(cursor, stops)
+                and (holder := tree.holding(cursor)) is not None
+                and holder not in closed
+                and holder not in found
+            ):
+                found.add(holder)
+                cursor = holder
+        return found
+
+
+def _between(units: set[Node], tree: UnitTree) -> set[Node]:
+    """
+    The units of *tree* outside *units* that stand between a unit of *units* and a unit of *units*
+    nested in it.
+    """
+    found: set[Node] = set()
+    for unit in units:
+        path: list[Node] = []
+        cursor = tree.holding(unit)
+        while cursor is not None and cursor not in units:
+            path.append(cursor)
+            cursor = tree.holding(cursor)
+        if cursor is not None:
+            found.update(path)
+    return found
 
 
 class _EveryLook(_LookBlocks):

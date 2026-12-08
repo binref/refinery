@@ -42,6 +42,7 @@ __all__ = [
     'REFERENCED_KINDS',
     'holders',
     'reached',
+    'readers_of_the_code_of',
 ]
 
 
@@ -390,6 +391,27 @@ class KeptAnswers(Generic[_Answer]):
         return len(self._answers)
 
 
+def readers_of_the_code_of(index: NoteIndex, units: Iterable[Node]) -> set[_Key]:
+    """
+    The holders in *index* whose notes read the code of one of *units*: that looked at the code of
+    the unit, or walked the body of a function at or above it. The functions above the units are
+    found by one climb up the tree from each unit, which ends where an earlier climb passed, so that
+    many units deep in one expression cost one climb.
+    """
+    found: set[_Key] = set()
+    bodies = [index.subjects[kind] for kind in _BODIES]
+    climbed: set[int] = set()
+    for unit in units:
+        found.update(holders(index.units.get(unit)))
+        cursor: Node | None = unit
+        while cursor is not None and id(cursor) not in climbed:
+            climbed.add(id(cursor))
+            for walked in bodies:
+                found.update(holders(walked.get(cursor)))
+            cursor = cursor.parent
+    return found
+
+
 def reached(
     index: NoteIndex,
     model: SemanticModel,
@@ -416,9 +438,7 @@ def reached(
     is not (`refinery.lib.scripts.js.analysis.changes.Changed.known`), and where the notes name
     something only a report of a state the reader does not read names. Where it is not known what
     changed in another state, every result whose notes name something a report of that state names
-    is reached. The functions above the units are found by one climb up the tree from each unit,
-    which ends where an earlier climb passed, so that many units deep in one expression cost one
-    climb.
+    is reached. The results reading the code of the units are found by `readers_of_the_code_of`.
     """
     report = changed.known(ModelChange)
     layer = changed.known(RecordChange)
@@ -442,16 +462,7 @@ def reached(
                 continue
             for subject in reported.subjects(of_state):
                 due.update(holders(entries.get(subject)))
-    bodies = [index.subjects[kind] for kind in _BODIES]
-    climbed: set[int] = set()
-    for unit in (*rebuilt, *report.dropped_units):
-        due.update(holders(index.units.get(unit)))
-        cursor: Node | None = unit
-        while cursor is not None and id(cursor) not in climbed:
-            climbed.add(id(cursor))
-            for walked in bodies:
-                due.update(holders(walked.get(cursor)))
-            cursor = cursor.parent
+    due.update(readers_of_the_code_of(index, (*rebuilt, *report.dropped_units)))
     for kind_of_fact, reported in FACTS_REPORTED.items():
         if not (facts := [fact for fact in index.facts if isinstance(fact, kind_of_fact)]):
             continue
