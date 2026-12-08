@@ -14,7 +14,7 @@ from test import (
     lines_executed,
     todo,
 )
-from test.lib.scripts.guard import guarding
+from test.lib.scripts.guard import HeldModelRead, guarding
 from test.lib.scripts.js.analysis.jsgen import generate
 from test.lib.scripts.js.deobfuscation.cff_programs import (
     PROTOTYPE_KEPT_IN_A_SLOT_BEFORE_A_SIBLING_READS_IT_CFF,
@@ -36,6 +36,7 @@ from refinery.lib.scripts.js.analysis.reads import ReadNotes, noting
 from refinery.lib.scripts.js.deobfuscation import deobfuscate
 from refinery.lib.scripts.js.deobfuscation.cff import JsStateMachineUnflattening
 from refinery.lib.scripts.js.deobfuscation.deadcode import JsDeadCodeElimination
+from refinery.lib.scripts.js.deobfuscation.helpers import BatchedTransformer
 from refinery.lib.scripts.js.deobfuscation.objectfold import JsObjectFold
 from refinery.lib.scripts.js.deobfuscation.reflection import JsReflectionInlining
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
@@ -1261,6 +1262,25 @@ class TestPinnedAndUnpinnedRunsAgree(KeptAnalysisTest):
         for index, source in enumerate(_CORPUS):
             with self.subTest(sample=index):
                 self.assertEqual(deobfuscate_source(source), self._unpinned(source))
+
+
+class TestAnUnpinnedRunApplyingEachPlanAsItIsDecided(KeptAnalysisTest):
+
+    @todo
+    def test_it_reads_no_model_of_an_older_tree_and_reaches_the_output_of_a_pinned_run(self):
+        for seed in (12, 15):
+            source = generate(seed)
+            with (
+                self.subTest(seed=seed),
+                unittest.mock.patch.object(BatchedTransformer, 'batching', False),
+            ):
+                try:
+                    pinned = deobfuscate_source(source)
+                    with _without_the_pin():
+                        unpinned = deobfuscate_source(source)
+                except HeldModelRead as read:
+                    self.fail(F'a model of an older tree was read: {read}')
+                self.assertEqual(pinned, unpinned)
 
 
 class TestAnAnnouncedChangeMovesTheTree(KeptAnalysisTest):
