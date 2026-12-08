@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, a_property_of_the_kept_looks_themselves, lines_executed, opportunity
+from test import TestBase, lines_executed, opportunity, skipped_without_kept_looks
 from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import (
     Program,
@@ -460,7 +460,7 @@ class TestACallOfAFunctionReturningPartsJoinedByCommasIsInlined(TestBase):
 
 class TestStatementsJoinedByCommasAreSplitOneUnitAtATime(TestBase):
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_top_level_sequence_an_edit_makes_is_split_by_the_next_run_whose_work_does_not_grow_with_the_body_of_another_function(self):
         def work(count: int) -> int:
             statements = ' '.join(F'f({index});' for index in range(count))
@@ -477,7 +477,7 @@ class TestStatementsJoinedByCommasAreSplitOneUnitAtATime(TestBase):
         with checks(on=False):
             self.assertWorkDoesNotGrow(work, 20)
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     @opportunity
     def test_a_sequence_an_edit_makes_in_a_function_is_split_by_the_next_run_whose_work_does_not_grow_with_the_top_level_statements(self):
         def work(count: int) -> int:

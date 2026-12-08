@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, a_property_of_the_kept_looks_themselves, lines_executed
+from test import TestBase, lines_executed, skipped_without_kept_looks
 from test.lib.scripts import a_program
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_with_only
@@ -152,7 +152,7 @@ class TestRunningTheDeobfuscatorTwiceDoesNotChangeTheOutput(TestBase):
 
 class TestBodiesAreHeldAsBlocksOneUnitAtATime(TestBase):
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_bare_body_an_edit_makes_in_one_function_is_wrapped_by_the_next_run_whose_work_does_not_grow_with_the_other_functions(self):
         def work(count: int) -> int:
             functions = ' '.join(F'function u{index}(c) {{ if (c) {{ f({index}); }} }}' for index in range(count))

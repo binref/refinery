@@ -9,9 +9,9 @@ from typing import Callable
 
 from test import (
     TestBase,
-    a_property_of_the_batch_itself,
-    a_property_of_the_pin_itself,
     lines_executed,
+    skipped_without_batching,
+    skipped_without_pin,
     todo,
 )
 from test.lib.scripts.guard import HeldModelRead, guarding
@@ -224,7 +224,7 @@ class TestAnAnalysisIsBuiltApartFromWhoAskedForIt(TestBase):
                     )
 
 
-@a_property_of_the_pin_itself
+@skipped_without_pin
 class TestPinnedModels(KeptAnalysisTest):
 
     @staticmethod
@@ -558,27 +558,27 @@ class TestSimplificationWorkGrowsLinearlyWithTheFolds(TestBase):
     def _constructor_names(count: int) -> str:
         return '\n'.join("f(''.constructor.name);" for _ in range(count))
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_gated_folds(self):
         self.assertWorkGrowsLinearly(_work_of(JsSimplifications, self._gated), 20)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_folds_spelling_a_key_the_models_read(self):
         self.assertWorkGrowsLinearly(_work_of(JsSimplifications, self._revealing), 20)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_folds_spelling_constructor_as_a_key(self):
         self.assertWorkGrowsLinearly(_work_of(JsSimplifications, self._constructor_keys), 20)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_constructor_names_no_write_reaches(self):
         self.assertWorkGrowsLinearly(_work_of(JsSimplifications, self._constructor_names), 20)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_folds_spelling_caller_in_an_array(self):
         self.assertWorkGrowsLinearly(_work_of(JsSimplifications, self._caller_strings), 20)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_ungated_folds(self):
         self.assertWorkGrowsLinearly(_work_of(JsSimplifications, self._concat), 20)
 
@@ -606,11 +606,11 @@ class TestReflectiveInliningWorkGrowsLinearlyWithTheSites(TestBase):
         return _transform_root_builds(JsReflectionInlining, source)[1]
 
     @todo
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_eval_sites(self):
         self.assertWorkGrowsLinearly(_work_of(JsReflectionInlining, self._sites), 16)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_retired_temporaries(self):
         self.assertWorkGrowsLinearly(_work_of(JsReflectionInlining, self._temporaries), 8)
 
@@ -668,7 +668,7 @@ def _emptied_body(script: Node, name: str) -> None:
 
 class TestLivenessHeldByAPin(TestBase):
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_liveness_first_asked_inside_a_pin_after_an_edit_there_is_refused_before_it_answers(self):
         script = JsParser(_TWO_STORES_OVERWRITTEN_AND_A_THIRD_FUNCTION).parse()
         cache = ModelCache(script)
@@ -680,7 +680,7 @@ class TestLivenessHeldByAPin(TestBase):
                 answers.append(cache.liveness.is_dead_store(_first_store(script, 'f')))
         self.assertEqual(answers, [])
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_liveness_first_asked_inside_a_pin_before_an_edit_answers_about_another_function_after_it_as_at_the_entry(self):
         script = JsParser(_TWO_STORES_OVERWRITTEN_AND_A_THIRD_FUNCTION).parse()
         cache = ModelCache(script)
@@ -691,7 +691,7 @@ class TestLivenessHeldByAPin(TestBase):
             answers.append(cache.liveness.is_dead_store(_first_store(script, 'g')))
         self.assertEqual(answers, [True, True])
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_liveness_served_before_a_pin_answers_inside_it_about_another_function_after_an_edit_as_at_the_entry(self):
         script = JsParser(_TWO_STORES_OVERWRITTEN_AND_A_THIRD_FUNCTION).parse()
         cache = ModelCache(script)
@@ -759,7 +759,7 @@ class TestWrapperInliningWorkGrowsLinearlyWithTheSites(TestBase):
             F'{calls}\nSINK({", ".join(F"r{i}" for i in range(count))});'
         )
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_call_sites(self):
         self.assertWorkGrowsLinearly(_work_of(JsCallWrapperInliner, self._sites), 8)
 
@@ -790,12 +790,12 @@ class TestDeadCodeRemovalDecidesOnOneModel(TestBase):
         names = ', '.join(F'f{i}' for i in range(count))
         return F'{functions}\nSINK({names});'
 
-    @a_property_of_the_batch_itself
+    @skipped_without_batching
     def test_the_model_is_built_once_however_many_bodies_hold_a_dead_branch(self):
         self.assertEqual(1, _transform_root_builds(JsDeadCodeElimination, self._bodies(2))[0])
         self.assertEqual(1, _transform_root_builds(JsDeadCodeElimination, self._bodies(16))[0])
 
-    @a_property_of_the_batch_itself
+    @skipped_without_batching
     def test_dead_branches_declaring_functions_in_a_module_need_one_model(self):
         module = DeobfuscationOptions(execution=ExecutionModel.module)
         for count in (2, 16):
@@ -832,14 +832,14 @@ class TestUnusedCodeRemovalHoldsTheModelsForASweep(TestBase):
         with _without_the_pin():
             return _transform_root_builds(JsUnusedCodeRemoval, source)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_the_models_are_built_as_often_for_sixteen_bodies_as_for_two(self):
         self.assertEqual(
             _transform_root_builds(JsUnusedCodeRemoval, self._bodies(2))[0],
             _transform_root_builds(JsUnusedCodeRemoval, self._bodies(16))[0],
         )
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_released_models_are_built_more_often_for_sixteen_bodies_than_for_two(self):
         self.assertLess(self._released(self._bodies(2))[0], self._released(self._bodies(16))[0])
 
@@ -906,21 +906,21 @@ class TestGeneratorUnflatteningHoldsTheModelsForARun(TestBase):
         with _without_the_pin():
             return _transform_root_builds(JsStateMachineUnflattening, source)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_the_models_are_built_as_often_for_sixteen_machines_as_for_two(self):
         self.assertEqual(
             self._held(self._machines(2))[0],
             self._held(self._machines(16))[0],
         )
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_a_namespace_member_holding_the_global_object_needs_no_new_models(self):
         self.assertEqual(
             self._held(self._keeping_the_global_object_in_a_namespace(2))[0],
             self._held(self._keeping_the_global_object_in_a_namespace(16))[0],
         )
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_a_slot_holding_a_property_of_the_global_object_needs_no_new_models(self):
         state = 'scope.d = window.document; done = true; return scope.d.title;'
         self.assertEqual(
@@ -928,7 +928,7 @@ class TestGeneratorUnflatteningHoldsTheModelsForARun(TestBase):
             self._held(self._machines(16, state))[0],
         )
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_released_models_are_built_more_often_for_sixteen_machines_than_for_two(self):
         self.assertLess(self._released(self._machines(2))[0], self._released(self._machines(16))[0])
 
@@ -1100,18 +1100,18 @@ class TestObjectFoldingHoldsTheModelsForARun(KeptAnalysisTest):
         with _without_the_pin():
             return _transform_root_builds(JsObjectFold, source)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_the_models_are_built_as_often_for_sixteen_objects_as_for_two(self):
         self.assertEqual(self._held(self._independent(2))[0], self._held(self._independent(16))[0])
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_inlined_call_comparing_the_global_object_needs_no_new_models(self):
         self.assertEqual(
             self._held(self._comparing_the_global_object(2))[0],
             self._held(self._comparing_the_global_object(16))[0],
         )
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_a_name_each_function_binds_anew_needs_no_new_models(self):
         self.assertEqual(
             self._held(self._holding_the_parameter(2))[0],
@@ -1119,7 +1119,7 @@ class TestObjectFoldingHoldsTheModelsForARun(KeptAnalysisTest):
         )
 
     @todo
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_a_value_reading_a_name_nothing_declares_needs_no_new_models(self):
         declaration = '{a: FREE + "/INDEX", b: INDEX}'
         self.assertEqual(
@@ -1127,37 +1127,37 @@ class TestObjectFoldingHoldsTheModelsForARun(KeptAnalysisTest):
             self._held(self._scopes(16, declaration, 'O.a + O.b'))[0],
         )
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_object_declined_for_a_value_it_allocates_needs_no_new_models(self):
         self.assertEqual(
             self._held(self._holding_the_parameter_beside_an_array(2))[0],
             self._held(self._holding_the_parameter_beside_an_array(16))[0],
         )
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_inlined_calls_handing_names_on_to_another_call_need_no_new_models(self):
         self.assertEqual(
             self._held(self._handing_names_on_to_a_call(2))[0],
             self._held(self._handing_names_on_to_a_call(16))[0],
         )
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_strings_copied_into_keys_renew_the_models_at_most_once_per_object(self):
         renewals = self._held(self._copying_strings_into_keys(16))[0] - 1
         self.assertLessEqual(renewals, 16)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_strings_copied_into_keys_between_inlined_calls_renew_the_models_at_most_once_per_object(self):
         renewals = self._held(self._copying_strings_into_keys_between_inlined_calls(16))[0] - 1
         self.assertLessEqual(renewals, 16)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_inlined_calls_reading_members_under_handed_strings_renew_the_models_at_most_once_per_object(self):
         renewals = self._held(self._inlining_calls_that_read_members_under_handed_strings(16))[0] - 1
         self.assertLessEqual(renewals, 16)
 
     @todo
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_a_parameter_copied_into_an_argument_needs_no_new_models(self):
         self.assertEqual(
             self._held(self._reading_a_parameter(2, 'var O = {a: e, b: INDEX};', 'g(O.a, O.b)'))[0],
@@ -1165,7 +1165,7 @@ class TestObjectFoldingHoldsTheModelsForARun(KeptAnalysisTest):
         )
 
     @todo
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_a_parameter_an_inlined_call_hands_into_a_variable_needs_no_new_models(self):
         declarations = 'var O = {or: function (a, b) { return a || b; }}; var x = O.or(e, INDEX);'
         self.assertEqual(
@@ -1174,7 +1174,7 @@ class TestObjectFoldingHoldsTheModelsForARun(KeptAnalysisTest):
         )
 
     @todo
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_a_constant_string_joined_in_an_argument_needs_no_new_models(self):
         self.assertEqual(
             self._held(self._reading_a_parameter(2, 'var O = {a: "he", b: "llo", n: INDEX};', 'g(O.a + O.b, O.n)'))[0],
@@ -1182,7 +1182,7 @@ class TestObjectFoldingHoldsTheModelsForARun(KeptAnalysisTest):
         )
 
     @todo
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_numbers_copied_into_keys_of_a_parameter_need_no_new_models(self):
         self.assertEqual(
             self._held(self._reading_a_parameter(2, 'var O = {i: 0, j: INDEX};', 'e[O.i] + e[O.j]'))[0],
@@ -1190,21 +1190,21 @@ class TestObjectFoldingHoldsTheModelsForARun(KeptAnalysisTest):
         )
 
     @todo
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_a_string_copied_into_a_key_beside_a_joining_call_renews_the_models_at_most_once_per_object(self):
         declarations = 'var O = {m: "log", add: function (a, b) { return a + b; }, k: INDEX};'
         renewals = self._held(self._reading_a_parameter(16, declarations, 'e[O.m](O.add("he", "llo"), O.k)'))[0] - 1
         self.assertLessEqual(renewals, 16)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_released_models_are_built_more_often_for_sixteen_objects_than_for_two(self):
         self.assertLess(self._released(self._independent(2))[0], self._released(self._independent(16))[0])
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_released_an_object_read_eight_times_builds_the_models_more_often_than_one_read_once(self):
         self.assertLess(self._released(self._one_object_read(1))[0], self._released(self._one_object_read(8))[0])
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_object_read_eight_times_builds_the_models_as_often_as_one_read_once(self):
         self.assertEqual(self._held(self._one_object_read(1))[0], self._held(self._one_object_read(8))[0])
 
@@ -1311,7 +1311,7 @@ class TestAnAnnouncedChangeMovesTheTree(KeptAnalysisTest):
                 self.assertEqual([], recorder.unsited)
 
 
-@a_property_of_the_pin_itself
+@skipped_without_pin
 class TestAKeptModelDescribesTheProgramItOutlivedThePinOn(KeptAnalysisTest):
 
     def _models_kept_past_a_changed_program(self, source: str) -> int:
@@ -1351,7 +1351,7 @@ class TestAKeptModelDescribesTheProgramItOutlivedThePinOn(KeptAnalysisTest):
                 self.assertEqual(0, self._models_kept_past_a_changed_program(source))
 
 
-@a_property_of_the_pin_itself
+@skipped_without_pin
 class TestAHeldModelPlacesEveryNodeWhereItWasBuilt(KeptAnalysisTest):
 
     def _held_answers(self, source: str) -> tuple[int, list[str]]:

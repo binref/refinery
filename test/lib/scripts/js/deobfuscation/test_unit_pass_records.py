@@ -8,7 +8,7 @@ import weakref
 from typing import Callable
 from unittest import mock
 
-from test import TestBase, a_property_of_the_kept_looks_themselves, lines_executed, opportunity
+from test import TestBase, lines_executed, opportunity, skipped_without_kept_looks
 from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_with_only
 from test.lib.scripts.keptcheck import checks
 
@@ -1154,14 +1154,14 @@ class TestTheLooksOfAUnitPass(TestBase):
         ast = _parsed(_THREE_FUNCTIONS)
         self.assertEqual(_looks_of(ast, _LookingAtEveryUnit, _RaisingTwoToTwenty), ['f', 'g', 'h', 'program', 'g'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_second_call_after_an_edit_in_between_looks_at_the_units_the_edit_reached_and_no_others(self):
         ast = _parsed(_THREE_FUNCTIONS)
         _looks_of(ast, _LookingAtEveryUnit)
         set_value(_literal_in(ast, 'h'), 'value', 30.0)
         self.assertEqual(_looks_of(ast, _LookingAtEveryUnit), ['h'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_after_an_edit_in_the_name_of_a_function_declared_in_another_the_next_run_looks_at_the_function_whose_name_it_is(self):
         ast = _parsed('function outer() { function inner() { return 1; } return inner(); } function other() { return 3; }')
         _looks_of(ast, _LookingAtEveryUnit)
@@ -1172,28 +1172,28 @@ class TestTheLooksOfAUnitPass(TestBase):
         self.assertIn('renamed', looks)
         self.assertNotIn('other', looks)
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_pass_reading_nested_units_also_looks_at_the_units_around_the_edit(self):
         ast = _parsed('function outer() { function inner() { return 1; } return 2; } function other() { return 3; }')
         _looks_of(ast, _ReadingNestedUnits)
         set_value(_literal_in(ast, 'inner'), 'value', 10.0)
         self.assertEqual(_looks_of(ast, _ReadingNestedUnits), ['inner', 'outer', 'program'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_pass_reading_nested_units_down_to_the_functions_looks_at_no_unit_around_an_edited_function(self):
         ast = _parsed('function outer() { function inner() { return 1; } return 2; } function other() { return 3; }')
         _looks_of(ast, _ReadingNestedUnitsDownToFunctions)
         set_value(_literal_in(ast, 'inner'), 'value', 10.0)
         self.assertEqual(_looks_of(ast, _ReadingNestedUnitsDownToFunctions), ['inner'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_pass_reading_nested_units_down_to_the_functions_looks_at_the_function_around_an_edited_static_block(self):
         ast = _parsed('function outer() { class C { static { use(1); } } return C; } function other() { return 3; }')
         _looks_of(ast, _ReadingNestedUnitsDownToFunctions)
         set_value(_literal_in(ast, 'outer'), 'value', 10.0)
         self.assertEqual(_looks_of(ast, _ReadingNestedUnitsDownToFunctions), ['JsStaticBlock', 'outer'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_pass_reading_nested_units_down_to_the_functions_looks_at_the_program_around_an_edited_statement(self):
         ast = _parsed('var a = 1; function other() { return 3; }')
         _looks_of(ast, _ReadingNestedUnitsDownToFunctions)
@@ -1201,7 +1201,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         set_value(literal, 'value', 10.0)
         self.assertEqual(_looks_of(ast, _ReadingNestedUnitsDownToFunctions), ['JsVariableDeclaration', 'program'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_reading_around_the_reads_of_a_name_is_taken_again_once_a_unit_holding_one_changes_and_not_once_another_does(self):
         ast = _parsed(
             'function outer() { var x = 1; function inner() { return x + 1; }'
@@ -1213,7 +1213,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         set_value(_literal_in(ast, 'inner'), 'value', 10.0)
         self.assertEqual(_looks_of(ast, _ReadingAroundTheReadsOfX), ['inner', 'outer'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_pass_reading_the_units_around_also_looks_at_the_units_nested_in_the_edited_one(self):
         ast = _parsed('function outer() { function inner() { return 1; } return 2; } function other() { return 3; }')
         _looks_of(ast, _ReadingUnitsAround)
@@ -1221,7 +1221,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         set_value(literal, 'value', 20.0)
         self.assertEqual(_looks_of(ast, _ReadingUnitsAround), ['inner', 'outer'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_pass_reading_the_values_of_the_names_its_code_uses_looks_again_at_a_function_naming_a_name_an_edit_gave_another_value(self):
         ast = _parsed('var x = 1; function f() { return x; } function g() { return 2; }')
         _looks_of(ast, _ReadingTheValuesOfItsNames)
@@ -1232,7 +1232,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         self.assertIn('f', looks)
         self.assertNotIn('g', looks)
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_about_a_binding_its_unit_does_not_name_is_taken_again_when_that_binding_changes(self):
         ast = _parsed('var counter = 0; function f() { return 1; } function g() { return 2; } console.log(counter);')
         _looks_of(ast, _AskingInFWhetherCounterIsRead)
@@ -1271,7 +1271,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         self.assertIn("return 'now'", _printed(ast))
         self.assertEqual(looks.count('plain'), 2)
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_two_looks_taking_one_kept_answer_are_taken_again_when_what_computing_it_read_changes_and_a_look_taking_another_is_not(self):
         source = (
             'var counter = 0, other = 0;'
@@ -1331,7 +1331,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         with self.assertRaises(UnitPassRefused):
             _looks_of(_parsed(_THREE_FUNCTIONS), _HoldingItsModelsAcrossItsSweeps)
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_pass_looking_at_a_unit_that_is_not_due_is_refused(self):
         ast = _parsed(_THREE_FUNCTIONS)
         _looks_of(ast, _LookingAtGInEverySweep)
@@ -1343,7 +1343,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         with self.assertRaises(UnitPassRefused):
             _looks_of(_parsed('var counter = 0; function f() { return 1; }'), _SayingItAsksNothingAndAsking)
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_later_run_costs_the_pass_and_its_records_work_that_does_not_grow_with_the_functions_the_edit_did_not_reach(self):
         modules = (neutral_unitpass, js_unitpass, passrecords, units_module)
 
@@ -1357,7 +1357,7 @@ class TestTheLooksOfAUnitPass(TestBase):
 
         self.assertWorkDoesNotGrow(work, 20)
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_call_after_many_calls_whose_looks_took_a_store_every_taker_shares_does_the_work_of_a_call_after_few(self):
         modules = (neutral_unitpass, js_unitpass, passrecords, units_module, reach_module)
 
@@ -1400,7 +1400,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         gc.collect()
         self.assertIsNone(gone())
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_pass_reading_nested_units_and_units_around_looks_at_the_units_around_and_nested_in_the_edited_one_and_no_other(self):
         ast = _parsed(
             'function outer() { function inner() { function deep() { return 1; } return 2; } return 3; }'
@@ -1449,32 +1449,32 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _FoldingInGWhereFIsStrict)
         self.assertIn('return 1;', _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_the_write_scan_about_a_name_is_taken_again_when_an_edit_elsewhere_changes_the_answer(self):
         source = "function f() { return 'later'; } function g() { Array.prototype.join = 1; } console.log(f(), g);"
         self.assertIn("return 'now'", _printed(_emptied_after_one_call(source, 'g', _FoldingWhereArrayIsUnwritten)))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_read_a_fact_of_the_effect_model_is_taken_again_when_an_edit_elsewhere_changes_it(self):
         source = "function f() { return 'later'; } function g() { Math.floor = function () { return 1; }; } console.log(f(), g);"
         self.assertIn("return 'now'", _printed(_emptied_after_one_call(source, 'g', _FoldingWhereTheBuiltInsArePristine)))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_call_is_pure_is_taken_again_when_an_edit_in_a_function_the_callee_calls_makes_it_so(self):
         source = 'function k() { sink(1); } function h() { k(); return 1; } function f() { return h(); } console.log(f(), k, h);'
         self.assertIn("return 'pure'", _printed(_emptied_after_one_call(source, 'k', _MarkingWhereTheCallOfHIsPure)))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_function_may_write_a_name_is_taken_again_when_an_edit_elsewhere_leaves_none_that_does(self):
         source = 'var counter = 0; function f() { return \'later\'; } function g() { counter = 1; } console.log(f(), g, counter);'
         self.assertIn('return \'now\'', _printed(_emptied_after_one_call(source, 'g', _FoldingWhereNoFunctionWritesCounter)))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_every_read_of_a_name_is_deleted_is_taken_again_when_an_edit_elsewhere_removes_the_other_read(self):
         source = 'var counter = 0; function f() { return \'later\'; } function g() { return counter; } console.log(f(), g);'
         self.assertIn('return \'now\'', _printed(_emptied_after_one_call(source, 'g', _FoldingWhereEveryReadOfCounterIsDeleted)))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_name_is_dead_on_entry_to_its_function_is_taken_again_when_the_other_function_using_it_stops(self):
         ast = _parsed(
             "var x; function f() { x = 1; return 'later'; } function g() { return x; }"
@@ -1487,7 +1487,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _FoldingWhereXIsDeadOnEntryToF)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_name_is_dead_on_entry_to_its_function_is_not_taken_again_after_an_edit_it_read_nothing_of(self):
         ast = _parsed(
             "var x; function f() { x = 1; return 'later'; } function g() { return x; }"
@@ -1499,7 +1499,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         _emptied(ast, 'h')
         self.assertEqual(_looks_of(ast, _FoldingWhereXIsDeadOnEntryToF), ['h'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_name_is_dead_on_entry_to_another_function_is_taken_again_when_an_edit_changes_only_its_flow(self):
         ast = _parsed(_A_JUMP_PAST_THE_STORE_OF_X_IN_F)
         _looks_of(ast, _FoldingWhereXIsDeadOnEntryToF)
@@ -1511,7 +1511,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _FoldingWhereXIsDeadOnEntryToF)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_name_is_dead_on_entry_to_another_function_is_not_taken_again_after_an_edit_in_a_third(self):
         ast = _parsed(_A_JUMP_PAST_THE_STORE_OF_X_IN_F)
         _looks_of(ast, _FoldingWhereXIsDeadOnEntryToF)
@@ -1520,7 +1520,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingWhereXIsDeadOnEntryToF), ['u'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_pass_holding_liveness_across_its_sweep_looks_after_an_edit_in_a_third_function_at_that_function_alone(self):
         ast = _parsed(_A_JUMP_PAST_THE_STORE_OF_X_IN_F)
         _looks_of(ast, _FoldingWhereXIsDeadOnEntryToFHoldingLivenessAcrossTheSweep)
@@ -1530,14 +1530,14 @@ class TestTheLooksOfAUnitPass(TestBase):
         self.assertEqual(_looks_of(ast, _FoldingWhereXIsDeadOnEntryToFHoldingLivenessAcrossTheSweep), ['u'])
 
     @opportunity
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_its_return_gives_the_script_its_value_is_not_taken_again_after_an_edit_in_a_third_function(self):
         ast = _after_an_edit_in_u(_A_FUNCTION_INSIDE_O, _FoldingInFWhereItsReturnGivesTheScriptItsValue)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingInFWhereItsReturnGivesTheScriptItsValue), ['u'])
 
     @opportunity
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_an_eval_in_another_function_declared_a_name_is_not_taken_again_after_an_edit_in_a_third(self):
         options = DeobfuscationOptions(trust_eval=False)
         ast = _parsed(_A_DIRECT_EVAL_IN_E_AND_A_FREE_NAME_RETURNED_BY_F)
@@ -1547,7 +1547,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingInFWhereADirectEvalMayHaveDeclaredTheNameItReturns, options=options), ['u'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_its_code_is_strict_is_taken_again_when_the_function_around_it_becomes_strict(self):
         ast = _after_an_edit_in_u(_A_FUNCTION_INSIDE_O, _FoldingInFWhereItsCodeIsStrict)
         body = _named(ast, 'o').body
@@ -1556,46 +1556,46 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _FoldingInFWhereItsCodeIsStrict)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_name_is_dead_is_taken_again_when_the_function_reading_it_stops(self):
         ast = _after_an_edit_in_u(_X_READ_BY_G, _FoldingInFWhereXIsDead)
         _emptied(ast, 'g')
         _looks_of(ast, _FoldingInFWhereXIsDead)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_name_is_dead_is_not_taken_again_after_an_edit_in_a_third_function(self):
         ast = _after_an_edit_in_u(_X_READ_BY_G, _FoldingInFWhereXIsDead)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingInFWhereXIsDead), ['u'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_name_holds_a_container_no_code_changes_is_taken_again_when_the_function_writing_it_stops(self):
         ast = _after_an_edit_in_u(_A_WRITTEN_BY_G, _FoldingInFWhereAHoldsAContainerNoCodeChanges)
         _emptied(ast, 'g')
         _looks_of(ast, _FoldingInFWhereAHoldsAContainerNoCodeChanges)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_name_holds_a_container_no_code_changes_is_not_taken_again_after_an_edit_in_a_third_function(self):
         ast = _after_an_edit_in_u(_A_WRITTEN_BY_G, _FoldingInFWhereAHoldsAContainerNoCodeChanges)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingInFWhereAHoldsAContainerNoCodeChanges), ['u'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_function_held_in_a_name_is_left_in_place_is_taken_again_when_the_function_touching_it_stops(self):
         ast = _after_an_edit_in_u(_H_HELD_IN_K_TOUCHED_BY_T_AND_STORED_BY_W, _FoldingInFWhereHIsLeftInPlace)
         _emptied(ast, 't')
         _looks_of(ast, _FoldingInFWhereHIsLeftInPlace)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_function_held_in_a_name_is_left_in_place_is_not_taken_again_after_an_edit_around_a_store(self):
         ast = _after_an_edit_in_u(_H_HELD_IN_K_TOUCHED_BY_T_AND_STORED_BY_W, _FoldingInFWhereHIsLeftInPlace)
         set_value(_literal_in(ast, 'w'), 'value', 3.0)
         self.assertEqual(_looks_of(ast, _FoldingInFWhereHIsLeftInPlace), ['w'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_the_names_of_its_function_is_taken_again_when_the_code_around_it_gives_it_another(self):
         ast = _after_an_edit_in_u(_A_FUNCTION_HELD_IN_H_INSIDE_O, _FoldingInAFunctionHeldInANamedK)
         declarator = next(node for node in _named(ast, 'o').walk() if isinstance(node, JsVariableDeclarator))
@@ -1604,20 +1604,20 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _FoldingInAFunctionHeldInANamedK)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_the_names_of_its_function_is_not_taken_again_after_an_edit_in_a_third_function(self):
         ast = _after_an_edit_in_u(_A_FUNCTION_HELD_IN_H_INSIDE_O, _FoldingInAFunctionHeldInANamedK)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingInAFunctionHeldInANamedK), ['u'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_the_program_may_run_code_it_does_not_hold_is_taken_again_when_a_call_of_an_unknown_global_goes(self):
         ast = _after_an_edit_in_u(_A_CALL_OF_A_GLOBAL_NOTHING_DEFINES, _FoldingInFWhereTheProgramRunsNoCodeItDoesNotHold)
         set_child_list(ast, 'body', [statement for statement in ast.body if not _calls_mystery(statement)])
         _looks_of(ast, _FoldingInFWhereTheProgramRunsNoCodeItDoesNotHold)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_the_built_ins_are_intact_at_its_point_is_taken_again_when_the_one_site_before_it_goes(self):
         ast = _after_an_edit_in_u(_A_HAND_OVER_IN_E_BEFORE_F, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
         self.assertNotIn("return 'now'", _printed(ast))
@@ -1625,25 +1625,25 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_the_built_ins_are_intact_at_its_point_is_not_taken_again_after_an_edit_in_a_third_function(self):
         ast = _after_an_edit_in_u(_A_HAND_OVER_IN_E_BEFORE_F, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingWhereTheBuiltInsAreIntactAtItsReturn), ['u'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_found_its_point_may_run_twice_beside_two_sites_is_not_taken_again_when_a_third_site_comes(self):
         ast = _after_an_edit_in_u(_TWO_HAND_OVERS_IN_E_AND_F_CALLED_TWICE, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
         _body_replaced_by(ast, 'u', 'k(globalThis); return 5;')
         self.assertEqual(_looks_of(ast, _FoldingWhereTheBuiltInsAreIntactAtItsReturn), ['u'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_found_its_point_may_run_twice_beside_two_sites_is_not_taken_again_after_an_edit_beside_them(self):
         ast = _after_an_edit_in_u(_TWO_HAND_OVERS_IN_E_AND_F_CALLED_TWICE, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
         set_value(_literal_in(ast, 'e'), 'value', 2.0)
         self.assertEqual(_looks_of(ast, _FoldingWhereTheBuiltInsAreIntactAtItsReturn), ['e'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_found_its_point_may_run_twice_beside_two_sites_is_taken_again_when_every_site_goes(self):
         ast = _after_an_edit_in_u(_TWO_HAND_OVERS_IN_E_AND_F_CALLED_TWICE, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
         self.assertNotIn("return 'now'", _printed(ast))
@@ -1651,7 +1651,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_the_built_ins_are_intact_at_its_point_is_taken_again_when_a_with_statement_goes(self):
         ast = _after_an_edit_in_u(_A_WITH_STATEMENT_IN_E, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
         self.assertNotIn("return 'now'", _printed(ast))
@@ -1659,13 +1659,13 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_at_a_program_holding_a_with_statement_is_not_taken_again_after_an_edit_in_a_third_function(self):
         ast = _after_an_edit_in_u(_A_WITH_STATEMENT_IN_E, _FoldingWhereTheBuiltInsAreIntactAtItsReturn)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingWhereTheBuiltInsAreIntactAtItsReturn), ['u'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_found_the_built_ins_intact_at_its_point_is_taken_again_when_a_site_comes_to_run_before_it(self):
         ast = _after_an_edit_in_u(
             _A_HAND_OVER_AFTER_A_FUNCTION_RUN_WHERE_IT_IS_WRITTEN,
@@ -1676,7 +1676,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _MarkingWhereTheBuiltInsMayBeReplacedBeforeItsReturn)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_found_the_built_ins_intact_at_its_point_is_taken_again_when_a_site_comes_in_a_function_called_before_it(self):
         ast = _after_an_edit_in_u(_NO_SITE_AND_U_CALLED_BEFORE_F, _MarkingWhereTheBuiltInsMayBeReplacedBeforeItsReturn)
         self.assertNotIn("return 'now'", _printed(ast))
@@ -1684,7 +1684,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _MarkingWhereTheBuiltInsMayBeReplacedBeforeItsReturn)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_found_the_built_ins_intact_at_its_point_is_taken_again_when_a_site_comes_before_it_in_a_run_that_assumes(self):
         ast = _after_an_edit_in_u(_NO_SITE_AND_U_CALLED_BEFORE_F, _MarkingWhereTheBuiltInsMayBeReplacedBeforeItsReturn)
         _body_replaced_by(ast, 'u', 'k(globalThis); return 5;')
@@ -1694,7 +1694,7 @@ class TestTheLooksOfAUnitPass(TestBase):
             _looks_of(ast, _MarkingWhereTheBuiltInsMayBeReplacedBeforeItsReturn)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_every_look_asking_the_built_ins_check_agrees_with_a_run_sparing_none_under_every_check(self):
         def emptying_e(ast: JsScript) -> None:
             _emptied(ast, 'e')
@@ -1730,7 +1730,7 @@ class TestTheLooksOfAUnitPass(TestBase):
                             with _assuming() if assuming else contextlib.nullcontext():
                                 _driven(ast, asking)
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_found_the_built_ins_intact_at_its_point_is_not_taken_again_after_an_edit_in_a_third_function(self):
         ast = _after_an_edit_in_u(
             _A_HAND_OVER_AFTER_A_FUNCTION_RUN_WHERE_IT_IS_WRITTEN,
@@ -1739,7 +1739,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _MarkingWhereTheBuiltInsMayBeReplacedBeforeItsReturn), ['u'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_saw_a_name_written_is_not_taken_again_in_a_later_sweep_for_that_write_where_another_look_asks_the_sites(self):
         ast = _parsed(
             'function f() { return "later"; } function g() { return "quiet"; } function u() { return 5; }'
@@ -1750,112 +1750,112 @@ class TestTheLooksOfAUnitPass(TestBase):
         _body_replaced_by(ast, 'u', 'return "fold-me";')
         self.assertEqual(_looks_of(ast, _AskingTheSitesInFWhetherArrayIsWrittenInGAndFoldingInU), ['g', 'u', 'u'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_read_the_graph_of_another_function_is_not_taken_again_after_the_first_edit_in_a_third(self):
         ast = _parsed(_A_JUMP_PAST_THE_STORE_OF_X_IN_F)
         _looks_of(ast, _FoldingWhereXIsDeadOnEntryToF)
         set_value(_literal_in(ast, 'u'), 'value', 6.0)
         self.assertEqual(_looks_of(ast, _FoldingWhereXIsDeadOnEntryToF), ['u'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_store_precedes_its_function_is_taken_again_when_the_caller_stops_calling_it(self):
         ast = _after_an_edit_in_u(_X_STORED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
         _emptied(ast, 'g')
         _looks_of(ast, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_store_precedes_its_function_is_taken_again_when_the_store_is_moved_before_the_call(self):
         ast = _after_an_edit_in_u(_X_STORED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
         _swapped_at_the_top(ast, 0, 1)
         _looks_of(ast, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_store_precedes_its_function_is_not_taken_again_after_an_edit_in_a_third_function(self):
         ast = _after_an_edit_in_u(_X_STORED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead), ['u'])
 
     @opportunity
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_store_precedes_its_function_is_not_taken_again_after_an_unrelated_edit_at_the_top(self):
         ast = _after_an_edit_in_u(_X_STORED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F + _UNRELATED, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
         _unrelated_changed(ast)
         self.assertEqual(_looks_of(ast, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead), ['JsVariableDeclaration'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_store_precedes_its_function_is_taken_again_when_another_function_starts_calling_it(self):
         ast = _after_an_edit_in_u(_X_STORED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
         _body_replaced_by(ast, 'u', 'return f();')
         self.assertIn('f', _looks_of(ast, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_two_looks_whose_answers_share_what_one_search_worked_out_are_taken_again_when_what_it_read_changes(self):
         ast = _after_an_edit_in_u(_X_STORED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F_AND_K, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
         _emptied(ast, 'g')
         _looks_of(ast, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
         self.assertEqual(_printed(ast).count("return 'now'"), 2)
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_two_looks_whose_answers_share_what_one_search_worked_out_are_not_taken_again_after_an_edit_in_a_third_function(self):
         ast = _after_an_edit_in_u(_X_STORED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F_AND_K, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead), ['u'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_store_precedes_a_method_is_taken_again_when_the_call_through_the_object_goes(self):
         ast = _after_an_edit_in_u(_X_STORED_AFTER_THE_CALL_OF_A_METHOD_READING_IT, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
         _emptied(ast, 'g')
         _looks_of(ast, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_store_precedes_a_method_is_not_taken_again_after_an_edit_in_a_third_function(self):
         ast = _after_an_edit_in_u(_X_STORED_AFTER_THE_CALL_OF_A_METHOD_READING_IT, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingWhereTheValueOfXIsStoredBeforeItIsRead), ['u'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_read_is_past_the_dead_zone_of_its_name_is_taken_again_when_the_caller_stops_calling_it(self):
         ast = _after_an_edit_in_u(_A_LET_DECLARED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F, _FoldingWhereTheReadBeforeTheReturnIsEstablished)
         _emptied(ast, 'g')
         _looks_of(ast, _FoldingWhereTheReadBeforeTheReturnIsEstablished)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_read_is_past_the_dead_zone_of_its_name_is_not_taken_again_after_an_edit_in_a_third_function(self):
         ast = _after_an_edit_in_u(_A_LET_DECLARED_AFTER_THE_CALL_OF_G_WHICH_CALLS_F, _FoldingWhereTheReadBeforeTheReturnIsEstablished)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingWhereTheReadBeforeTheReturnIsEstablished), ['u'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_value_reaches_a_read_unchanged_is_taken_again_when_the_function_writing_it_stops(self):
         ast = _after_an_edit_in_u(_X_WRITTEN_BY_H_WHICH_F_CALLS, _FoldingWhereTheValueOfXReachesItsLastReadUnchanged)
         _emptied(ast, 'h')
         _looks_of(ast, _FoldingWhereTheValueOfXReachesItsLastReadUnchanged)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_value_reaches_a_read_unchanged_is_not_taken_again_after_an_edit_in_a_third_function(self):
         ast = _after_an_edit_in_u(_X_WRITTEN_BY_H_WHICH_F_CALLS, _FoldingWhereTheValueOfXReachesItsLastReadUnchanged)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingWhereTheValueOfXReachesItsLastReadUnchanged), ['u'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_taking_what_may_change_a_name_in_a_function_from_another_look_is_taken_again_when_the_call_writing_it_stops(self):
         ast = _after_an_edit_in_u(_X_WRITTEN_THROUGH_H_WHICH_F_AND_K_ASK_ABOUT, _FoldingWhereNoOtherCodeChangesXInF)
         _emptied(ast, 'h')
         _looks_of(ast, _FoldingWhereNoOtherCodeChangesXInF)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_two_looks_that_asked_what_may_change_a_name_in_one_function_are_not_taken_again_after_an_edit_in_a_third_function(self):
         ast = _after_an_edit_in_u(_X_WRITTEN_THROUGH_H_WHICH_F_AND_K_ASK_ABOUT, _FoldingWhereNoOtherCodeChangesXInF)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingWhereNoOtherCodeChangesXInF), ['u'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_every_call_discards_its_value_is_taken_again_when_a_caller_stops_using_it(self):
         ast = _after_an_edit_in_u(_G_RETURNED_BY_F, _FoldingWhereEveryCallOfItsFunctionDiscardsTheValue)
         body = _named(ast, 'f').body
@@ -1864,26 +1864,26 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _FoldingWhereEveryCallOfItsFunctionDiscardsTheValue)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_every_call_discards_its_value_is_taken_again_when_another_function_starts_using_it(self):
         ast = _after_an_edit_in_u(_G_RETURNED_BY_F, _FoldingWhereEveryCallOfItsFunctionDiscardsTheValue)
         _body_replaced_by(ast, 'u', 'return g();')
         self.assertIn('g', _looks_of(ast, _FoldingWhereEveryCallOfItsFunctionDiscardsTheValue))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_every_call_discards_its_value_is_not_taken_again_after_an_edit_in_a_third_function(self):
         ast = _after_an_edit_in_u(_G_RETURNED_BY_F, _FoldingWhereEveryCallOfItsFunctionDiscardsTheValue)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingWhereEveryCallOfItsFunctionDiscardsTheValue), ['u'])
 
     @opportunity
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_every_call_discards_its_value_is_not_taken_again_after_an_unrelated_edit_at_the_top(self):
         ast = _after_an_edit_in_u(_G_RETURNED_BY_F + _UNRELATED, _FoldingWhereEveryCallOfItsFunctionDiscardsTheValue)
         _unrelated_changed(ast)
         self.assertEqual(_looks_of(ast, _FoldingWhereEveryCallOfItsFunctionDiscardsTheValue), ['JsVariableDeclaration'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_read_of_an_undeclared_name_is_established_is_taken_again_when_the_write_precedes_the_call(self):
         ast = _after_an_edit_in_u(_V_WRITTEN_AFTER_THE_CALL_OF_F, _FoldingWhereTheReadBeforeTheReturnIsEstablished)
         _swapped_at_the_top(ast, 1, 2)
@@ -1891,13 +1891,13 @@ class TestTheLooksOfAUnitPass(TestBase):
         self.assertIn("return 'now'", _printed(ast))
 
     @opportunity
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_read_of_an_undeclared_name_is_established_is_not_taken_again_after_an_edit_elsewhere(self):
         ast = _after_an_edit_in_u(_V_WRITTEN_AFTER_THE_CALL_OF_F, _FoldingWhereTheReadBeforeTheReturnIsEstablished)
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _FoldingWhereTheReadBeforeTheReturnIsEstablished), ['u'])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_found_no_node_of_the_graphs_for_an_expression_of_another_function_is_taken_again_when_an_edit_gives_it_one(self):
         ast = _parsed(
             'var x; function f() { x = 1; return x; }'
@@ -1912,7 +1912,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _FoldingWhereTheGraphsPlaceTheFirstStoreInF)
         self.assertIn("return 'now'", _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_two_looks_that_asked_whether_a_writer_of_a_name_escapes_are_taken_again_when_an_edit_elsewhere_ends_its_escape(self):
         source = (
             'var counter = 0; function w() { counter = 1; }'
@@ -1937,7 +1937,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         )
         self.assertIn('return \'free\'', _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_whether_a_call_is_pure_is_not_taken_again_when_an_edit_changes_what_another_function_does(self):
         ast = _parsed(
             'function k() { sink(1); } function h() { k(); return 1; } function f() { return h(); }'
@@ -1952,7 +1952,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         self.assertIn('function f() { return \'pure\'; }', _printed(ast))
         self.assertNotIn('z', looks)
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_that_asked_the_write_scan_about_a_name_is_not_taken_again_when_an_edit_changes_what_is_written_on_another(self):
         ast = _parsed(
             'function held() { return \'held\'; } function g() { Array.prototype.join = 1; }'
@@ -1967,7 +1967,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _FoldingHeldWhereTheNameArrayIsUnwritten)
         self.assertIn('return \'free\'', _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_the_run_after_an_update_of_the_kept_effect_model_raised_looks_at_a_unit_that_asked_for_a_summary_that_changed(self):
         ast = _parsed(
             'function k() { sink(1); } function h() { k(); return 1; } function f() { return h(); }'
@@ -1983,7 +1983,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _MarkingWhereACallIsPure)
         self.assertIn('function f() { return \'pure\'; }', _printed(ast))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_standing_at_a_report_of_the_effect_model_is_taken_again_when_an_edit_leaves_no_function_that_writes_a_name(self):
         source = (
             'var counter = 0; function f() { return \'later\'; } function g() { counter = 1; }'
@@ -1991,7 +1991,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         )
         self.assertIn('return \'now\'', _printed(_emptied_after_two_calls(source, 'g', _FoldingWhereNoFunctionWritesCounter)))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_look_standing_at_a_report_of_the_effect_model_is_taken_again_when_an_edit_changes_a_fact_of_the_effect_model(self):
         source = (
             'function f() { return \'later\'; } function g() { Math.floor = function () { return 1; }; }'
@@ -2021,7 +2021,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         self.assertIn('return \'now\'', printed[0])
         self.assertEqual(printed[1], printed[0])
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_a_pass_whose_first_sweep_found_the_effect_model_built_looks_in_its_next_run_only_at_the_units_a_change_of_it_reaches(self):
         ast = _parsed(
             'function k() { sink(1); } function h() { k(); return 1; } function f() { return h(); }'
@@ -2119,7 +2119,7 @@ class TestTheCheckOfAUnitPass(TestBase):
                     _driven(ast, _FoldingWhereWritesAreFollowed, *others)
                 self.assertTrue(_printed(ast).startswith(printed))
 
-    @a_property_of_the_kept_looks_themselves
+    @skipped_without_kept_looks
     def test_fails_a_pass_whose_unit_spared_in_a_later_sweep_has_work_the_run_sparing_none_does(self):
         ast = _parsed('var flag = 0; function m() { return flag; } function s() { return 2; } console.log(m(), s());')
         _looks_of(ast, _CountingDownAndFoldingTheFlagWhereAOneIsReturned)

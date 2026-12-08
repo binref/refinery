@@ -3,7 +3,7 @@ from __future__ import annotations
 import functools
 import inspect
 
-from test import TestBase, a_property_of_the_pin_itself, backlog, fastest_processor_time
+from test import TestBase, backlog, fastest_processor_time, skipped_without_pin
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
@@ -1579,7 +1579,7 @@ class TestNodePrintsTheSameWhereACopyLandsWhereTheModelsReadIt(TestJsDeobfuscato
 
 class TestObjectFoldingCostsWhatAConcatenationIsLong(TestJsDeobfuscator):
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_four_hundred_copied_pieces_of_one_concatenation_fold_within_a_second(self):
         pieces = ', '.join(F'p{k}: "c{k}"' for k in range(400))
         chain = ' + '.join(F'O.p{k}' for k in range(400))

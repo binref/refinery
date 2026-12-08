@@ -9,11 +9,11 @@ import inspect
 
 from test import (
     TestBase,
-    a_property_of_the_pin_itself,
     backlog,
     fastest_processor_time,
     opportunity,
     processor_time_ratio,
+    skipped_without_pin,
     todo,
 )
 from test.lib.scripts.js.deobfuscation.dispatcher_programs import a_dispatcher
@@ -1385,7 +1385,7 @@ class TestTheTextsOfAProgramAreReadInTimeThatGrowsWithTheProgram(TestBase):
             return F"var c = process.argv.length > 99; {chain} var a{depth} = 'x = 1'; eval(a0);"
         _assert_the_deobfuscation_takes_time_that_grows_with_the_program(self, program(320), program(1280))
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_the_texts_a_helper_is_handed_once_a_fold_spells_them(self):
         def program(count: int) -> str:
             calls = ''.join(F"out.push(run(['retu', 'rn {i}'].join('')));" for i in range(count))

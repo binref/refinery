@@ -11,12 +11,12 @@ from unittest import mock
 
 from test import (
     TestBase,
-    a_property_of_the_pin_itself,
     backlog,
     fastest_processor_time,
     lines_executed,
     opportunity,
     processor_time_ratio,
+    skipped_without_pin,
     todo,
 )
 from test.lib.scripts.js import readguard, recordcheck
@@ -3757,7 +3757,7 @@ class TestTheKeptEffectModelAsksTheDeadZoneAgain(KeptAnalysisTest):
 
 class TestTheKeptEffectModelUnderAPin(KeptAnalysisTest):
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_effect_model_first_read_under_a_pin_after_an_edit_follows_the_edit_once_an_error_left_the_pin(self):
         ast, cache = _kept('''
             var x;

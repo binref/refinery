@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Callable
 from unittest import mock
 
-from test import TestBase, a_property_of_the_pin_itself, backlog, lines_executed, todo, wontfix
+from test import TestBase, backlog, lines_executed, skipped_without_pin, todo, wontfix
 from test.lib.scripts.guard import HeldModelRead
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
@@ -1865,7 +1865,7 @@ class TestWhatAKeptModelHandsOut(KeptAnalysisTest):
         journal.undo()
         self.assertIs(_resolved(cache.model, _names(ast, 'a')[-1]).scope.kind, ScopeKind.SCRIPT)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_a_second_cache_is_refused_the_model_the_first_holds_under_its_pin(self):
         ast = _parse('var a = 1;')
         first = ModelCache(ast)

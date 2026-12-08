@@ -5,7 +5,7 @@ import inspect
 from typing import Callable, NamedTuple
 from unittest import mock
 
-from test import TestBase, a_property_of_the_pin_itself, lines_executed
+from test import TestBase, lines_executed, skipped_without_pin
 from test.lib.scripts.js import readguard, recordcheck
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
@@ -789,7 +789,7 @@ class TestTheScanOfARunAfterAnEditElsewhere(TestBase):
 
 class TestTheScanUnderAPin(KeptAnalysisTest):
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_a_scan_first_read_under_a_pin_after_an_edit_follows_the_edit_once_an_error_left_the_pin(self):
         ast = _parse('''
             function log(o) { return o.PI; }

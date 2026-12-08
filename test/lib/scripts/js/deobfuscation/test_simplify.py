@@ -5,7 +5,7 @@ import inspect
 from types import ModuleType
 from typing import Callable
 
-from test import TestBase, a_property_of_the_pin_itself, lines_executed, opportunity, todo
+from test import TestBase, lines_executed, opportunity, skipped_without_pin, todo
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import each_program_still_prints
@@ -2220,6 +2220,7 @@ def _sunk(printed: str) -> list[Expression]:
 @requires_node
 class TestABinaryOperatorOverTwoPrimitivesIsFoldedToTheValueNodeComputes(TestJsDeobfuscator):
 
+    @skipped_without_pin
     def test_each_operator_folds_to_the_value_node_computes(self):
         for operator in _BINARY_OPERATORS:
             expressions = [F'({a}) {operator} ({b})' for a in _PRIMITIVE_OPERANDS for b in _PRIMITIVE_OPERANDS]
@@ -2635,7 +2636,7 @@ class TestALaterRunOfTheSimplificationsAfterAnEdit(TestBase):
             call(True)
             return call(True) - call(False)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_function_however_large(self):
         def work(size: int) -> int:
             return self._later_run(
@@ -2645,7 +2646,7 @@ class TestALaterRunOfTheSimplificationsAfterAnEdit(TestBase):
 
         self.assertWorkDoesNotGrow(work, 10)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_edit_at_the_top_costs_a_later_run_nothing_for_a_function_no_edit_touched_however_large(self):
         def work(size: int) -> int:
             return self._later_run(
@@ -2655,7 +2656,7 @@ class TestALaterRunOfTheSimplificationsAfterAnEdit(TestBase):
 
         self.assertWorkDoesNotGrow(work, 10)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_edit_in_a_function_costs_the_pass_itself_nothing_for_the_function_around_it_however_large(self):
         def work(size: int) -> int:
             return self._later_run(
@@ -2666,7 +2667,7 @@ class TestALaterRunOfTheSimplificationsAfterAnEdit(TestBase):
 
         self.assertWorkDoesNotGrow(work, 10)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_edit_in_a_function_called_on_the_spot_costs_the_pass_itself_nothing_for_the_function_around_it(self):
         def work(size: int) -> int:
             return self._later_run(
@@ -2688,7 +2689,7 @@ class TestACallOfTheSimplificationsWhereTheProgramStoresOnTheGlobalObjectUnderAC
             return lines_executed(lambda: deobfuscate_with_only(ast, JsSimplifications), simplify)
 
     @todo
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_the_store_costs_the_pass_nothing_for_a_function_with_nothing_to_fold_however_large(self):
         def work(size: int) -> int:
             program = F'var big = function () {{ {_reading_built_ins(size)} }}; big(); {_SMALL} console.log(small());'

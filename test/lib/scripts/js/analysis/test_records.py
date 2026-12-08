@@ -8,7 +8,7 @@ import weakref
 from types import MappingProxyType
 from unittest import mock
 
-from test import TestBase, a_property_of_the_pin_itself, lines_executed
+from test import TestBase, lines_executed, skipped_without_pin
 from test.lib.scripts.js import recordcheck
 from test.lib.scripts.js.recordcheck import UnreportedRecordChange
 from test.lib.scripts.keptcheck import KeptAnalysisTest
@@ -667,7 +667,7 @@ class TestTheReportsUnderTheOldestSupportedPython(TestBase):
 
 class TestTheLayerUnderAPin(KeptAnalysisTest):
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_records_first_read_under_a_pin_after_an_edit_follow_the_edit_once_an_error_left_the_pin(self):
         ast = _parse('''
             var m = 0;

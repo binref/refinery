@@ -34,7 +34,7 @@ from refinery.lib.scripts.js.model import (
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
-from test import TestBase, a_property_of_the_pin_itself, lines_executed, wontfix
+from test import TestBase, lines_executed, skipped_without_pin, wontfix
 from test.lib.scripts.guard import as_shipped, guarding
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
@@ -718,7 +718,7 @@ class TestSingularValueAt(KeptAnalysisTest):
             """)
         ))
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_a_splice_during_a_pinned_window_does_not_leak_past_the_pass(self):
         source = inspect.cleandoc("""
             var out;
@@ -1152,7 +1152,7 @@ class TestTheBuiltinsCheckAnswersForTheTreeTheHeldModelsWereBuiltFor(TestBase):
             with self.subTest(label):
                 self.assertEqual(self._answers_before_any_edit(source), [True, False])
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_edit_of_a_block_that_made_the_check_before_it_leaves_every_answer_as_before_the_edit(self):
         for label, (source, edit) in _EDITS.items():
             for naming, hold in _MAKING_THE_CHECK.items():
@@ -1162,14 +1162,14 @@ class TestTheBuiltinsCheckAnswersForTheTreeTheHeldModelsWereBuiltFor(TestBase):
                         self._answers_before_any_edit(source),
                     )
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_edit_before_the_check_was_made_trusts_no_point(self):
         for label, (source, edit) in _EDITS.items():
             for naming, hold in _NOT_MAKING_THE_CHECK.items():
                 with self.subTest(label, naming=naming), as_shipped():
                     self.assertEqual(self._answers_across_the_edit(source, edit, hold), [False, False])
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_answer_of_a_check_made_after_an_edit_in_a_held_block_notes_that_it_read_the_whole_program(self):
         for label, (source, edit) in _EDITS.items():
             with self.subTest(label):
@@ -1184,14 +1184,14 @@ class TestTheBuiltinsCheckAnswersForTheTreeTheHeldModelsWereBuiltFor(TestBase):
                         cache.builtins_intact_at(calls[0])
                 self.assertTrue(notes.flattened().whole)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_in_the_suite_an_edit_before_the_check_was_made_fails(self):
         for label, (source, edit) in _EDITS.items():
             for naming, hold in _NOT_MAKING_THE_CHECK.items():
                 with self.subTest(label, naming=naming), guarding(), self.assertRaises(SitesFoundLate):
                     self._answers_across_the_edit(source, edit, hold)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_a_renewal_answers_for_the_tree_as_it_stands_at_the_renewal(self):
         for label, (source, edit) in _EDITS.items():
             with self.subTest(label):

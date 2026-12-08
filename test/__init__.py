@@ -171,47 +171,43 @@ class NameUnknownException(Exception):
         super().__init__('could not resolve: {}'.format(name))
 
 
-def a_property_of_the_pin_itself(test):
+def skipped_without_pin(test):
     """
-    The `--no-pin` differential (see `test/conftest.py`) removes the pin mechanism, so a test of
-    that mechanism — a build count the pin flattens, or the holding behavior itself — holds only
-    outside the differential. Every result-equality assertion stays in force there, which is the
-    differential's whole point. The option is read when the test is decorated, not when this
-    package is imported: the package is imported to load the conftest, before the option has been
-    processed, and a condition evaluated then never sees it.
+    Skip *test* under `--no-pin` (see `test/conftest.py`), where no model-cache pin holds a model:
+    for a test of what the pin itself does, such as how often a model is built, or one whose program
+    leaves a model held too long nothing to answer wrongly. The option is read when the test is
+    decorated, not when this package is imported: the package is imported to load the conftest,
+    before the option has been processed, and a condition evaluated then never sees it.
     """
     return unittest.skipIf(
         bool(os.environ.get('REFINERY_TEST_NO_PIN')),
-        'the no-pin differential removed the mechanism this test measures',
+        'skipped without the pin',
     )(test)
 
 
-def a_property_of_the_batch_itself(test):
+def skipped_without_batching(test):
     """
-    The `--no-batch` differential (see `test/conftest.py`) applies every batched pass's edits as
-    they are decided, so a test of the batching mechanism — a build count the batch flattens, or
-    the single-application behavior itself — holds only outside the differential. Every
-    result-equality assertion stays in force there, which is the differential's whole point. The
-    option is read when the test is decorated, for the reason `a_property_of_the_pin_itself`
+    Skip *test* under `--no-batch` (see `test/conftest.py`), where every batched pass applies its
+    edits as it decides them: for a test of what the batch itself does, such as how often a model
+    is built. The option is read when the test is decorated, for the reason `skipped_without_pin`
     states.
     """
     return unittest.skipIf(
         bool(os.environ.get('REFINERY_TEST_NO_BATCH')),
-        'the no-batch differential removed the mechanism this test measures',
+        'skipped without batching',
     )(test)
 
 
-def a_property_of_the_kept_looks_themselves(test):
+def skipped_without_kept_looks(test):
     """
-    The `--no-kept-looks` differential (see `test/conftest.py`) keeps nothing of the looks of unit
-    passes from one call of the JavaScript deobfuscator to the next, so a test of what they keep
-    across calls holds only outside the differential. Every result-equality assertion stays in
-    force there. The option is read when the test is decorated, for the reason
-    `a_property_of_the_pin_itself` states.
+    Skip *test* under `--no-kept-looks` (see `test/conftest.py`), where nothing of the looks of the
+    unit passes is kept from one call of the JavaScript deobfuscator to the next: for a test of
+    what they keep across calls. The option is read when the test is decorated, for the reason
+    `skipped_without_pin` states.
     """
     return unittest.skipIf(
         bool(os.environ.get('REFINERY_TEST_NO_KEPT_LOOKS')),
-        'the no-kept-looks differential removed the mechanism this test measures',
+        'skipped without kept looks',
     )(test)
 
 

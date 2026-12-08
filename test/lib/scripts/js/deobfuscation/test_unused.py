@@ -8,11 +8,11 @@ from typing import Callable
 
 from test import (
     TestBase,
-    a_property_of_the_pin_itself,
     fastest_processor_time,
     lines_executed,
     opportunity,
     processor_time_ratio,
+    skipped_without_pin,
     wontfix,
 )
 from test.lib.scripts import a_program
@@ -4834,7 +4834,7 @@ class TestALaterRunOfTheRemovalAfterAnEdit(TestBase):
             F' var big = function () {{ {body} }}; big();'
         )
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_function_however_large(self):
         def work(size: int) -> int:
             return self._later_run(
@@ -4844,7 +4844,7 @@ class TestALaterRunOfTheRemovalAfterAnEdit(TestBase):
 
         self.assertWorkDoesNotGrow(work, 10)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_edit_at_the_top_costs_a_later_run_nothing_for_a_function_no_edit_touched_however_large(self):
         def work(size: int) -> int:
             return self._later_run(
@@ -4855,7 +4855,7 @@ class TestALaterRunOfTheRemovalAfterAnEdit(TestBase):
         self.assertWorkDoesNotGrow(work, 10)
 
     @opportunity
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_edit_in_one_function_costs_a_later_run_nothing_for_the_functions_beside_it_in_a_function_however_many(self):
         def work(count: int) -> int:
             others = ' '.join(_calling_its_own_function(k) for k in range(count))
@@ -4866,7 +4866,7 @@ class TestALaterRunOfTheRemovalAfterAnEdit(TestBase):
 
         self.assertWorkDoesNotGrow(work, 10)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_edit_in_a_function_nested_in_another_costs_a_later_run_work_linear_in_the_blocks_of_the_other(self):
         def work(count: int) -> int:
             blocks = ' '.join(
@@ -4880,7 +4880,7 @@ class TestALaterRunOfTheRemovalAfterAnEdit(TestBase):
         self.assertWorkGrowsLinearly(work, 100)
 
     @opportunity
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_edit_in_one_function_costs_a_later_run_nothing_for_the_functions_beside_it_however_many(self):
         def work(count: int) -> int:
             others = ' '.join(_calling_its_own_function(k) for k in range(count))

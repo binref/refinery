@@ -7,11 +7,11 @@ from typing import Callable
 
 from test import (
     TestBase,
-    a_property_of_the_batch_itself,
-    a_property_of_the_pin_itself,
     backlog,
     lines_executed,
     opportunity,
+    skipped_without_batching,
+    skipped_without_pin,
     todo,
 )
 from test.lib.scripts import a_program
@@ -1687,7 +1687,7 @@ class TestConstantInlining(TestJsDeobfuscator):
                 'a constant read inside a relocated initializer']),
         )
 
-    @a_property_of_the_batch_itself
+    @skipped_without_batching
     def test_the_same_inlines_fold_the_same_way_one_plan_at_a_time(self):
         rows = AN_INLINE_THAT_HAS_TO_SURVIVE_AN_EARLIER_PLAN_OF_ITS_ROUND
         self.assertEqual(
@@ -1728,7 +1728,7 @@ class TestConstantInlining(TestJsDeobfuscator):
                 'a shadowing declaration two scopes deep']),
         )
 
-    @a_property_of_the_batch_itself
+    @skipped_without_batching
     def test_a_round_a_shadowing_declaration_shares_folds_the_same_way_one_plan_at_a_time(self):
         rows = A_DECLARATION_THAT_SHARES_ITS_ROUND_WITH_A_SHADOWING_ONE
         self.assertEqual(
@@ -3097,7 +3097,7 @@ class TestALaterRunOfTheInliningAfterAnEdit(TestBase):
             call(True)
             return call(True) - call(False)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_function_however_large(self):
         def work(size: int) -> int:
             return self._later_run(
@@ -3107,7 +3107,7 @@ class TestALaterRunOfTheInliningAfterAnEdit(TestBase):
 
         self.assertWorkDoesNotGrow(work, 10)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_edit_in_a_function_costs_the_pass_itself_nothing_for_the_function_around_it_however_large(self):
         def work(size: int) -> int:
             return self._later_run(
@@ -3118,7 +3118,7 @@ class TestALaterRunOfTheInliningAfterAnEdit(TestBase):
 
         self.assertWorkDoesNotGrow(work, 10)
 
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_edit_at_the_top_costs_a_later_run_nothing_for_a_function_no_edit_touched_however_large(self):
         def work(size: int) -> int:
             return self._later_run(
@@ -3129,7 +3129,7 @@ class TestALaterRunOfTheInliningAfterAnEdit(TestBase):
         self.assertWorkDoesNotGrow(work, 10)
 
     @opportunity
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_edit_of_one_statement_costs_the_pass_itself_nothing_for_the_statements_beside_it_however_many(self):
         def work(size: int) -> int:
             return self._later_run(
@@ -3141,7 +3141,7 @@ class TestALaterRunOfTheInliningAfterAnEdit(TestBase):
         self.assertWorkDoesNotGrow(work, 10)
 
     @opportunity
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_edit_beside_a_read_of_a_constant_costs_the_pass_itself_nothing_for_the_other_functions_reading_it(self):
         def work(size: int) -> int:
             return self._later_run(
@@ -3154,7 +3154,7 @@ class TestALaterRunOfTheInliningAfterAnEdit(TestBase):
         self.assertWorkDoesNotGrow(work, 10)
 
     @opportunity
-    @a_property_of_the_pin_itself
+    @skipped_without_pin
     def test_an_edit_at_the_top_letting_a_declarator_go_costs_a_later_run_nothing_for_a_function_no_edit_touched(self):
         def work(size: int) -> int:
             return self._later_run(
