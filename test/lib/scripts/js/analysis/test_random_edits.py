@@ -6,6 +6,7 @@ import random
 from typing import Callable, Generator
 from unittest import mock
 
+from test import skipped_without_kept_looks
 from test.lib.scripts.js import readguard
 from test.lib.scripts.js.analysis.editgen import (
     BINDINGS_AND_THE_GLOBAL_OBJECT,
@@ -277,9 +278,11 @@ def _looks_asking_the_check_agree(vocabulary: Vocabulary, first: int, count: int
 
 class TestLooksAskingTheBuiltInsCheckAcrossRandomEdits(KeptAnalysisTest):
 
+    @skipped_without_kept_looks
     def test_seeds_0_to_99_of_bindings_and_the_global_object_spare_no_look_whose_answers_changed(self):
         _looks_asking_the_check_agree(BINDINGS_AND_THE_GLOBAL_OBJECT, 0, 100)
 
+    @skipped_without_kept_looks
     def test_seeds_0_to_99_of_block_functions_in_with_and_eval_spare_no_look_whose_answers_changed(self):
         _looks_asking_the_check_agree(BLOCK_FUNCTIONS_IN_WITH_AND_EVAL, 0, 100)
 
