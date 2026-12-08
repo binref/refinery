@@ -515,12 +515,13 @@ class JsSimplifications(PinnedUnitTransformer):
         Every reference is one of the few this can read: a write of the name, the object of another
         `in`, a store or a `delete` of a key, or a plain read of one. `None` for any other, since
         the object may then gain a key no spelling here shows: handed to a call, aliased, called
-        through, updated or destructured into. `None` as well when a store or delete targets a
-        computed key that is not a string literal, since the own-property set is then unbounded and
-        no `in` membership can be decided. The key `__proto__` names the prototype rather than an
-        own property: a store to it replaces the chain and a read of it hands the chain out to be
+        through, updated or destructured into. `None` as well when a store targets a key the key
+        reader of the pass cannot read (`refinery.lib.scripts.js.keys.key_text`), since the
+        own-property set is then unbounded and no `in` membership can be decided; a `delete` of such
+        a key withholds every store. The key `__proto__` names the prototype rather than an own
+        property: a store to it replaces the chain and a read of it hands the chain out to be
         written, `o.__proto__.k = 1` giving every object a `k`, so a use of it is `None`, and so is
-        a read under a computed key that is not a string literal, which may spell it.
+        a read under a key the key reader cannot read, which may spell it.
         """
         state = self.model.reading_the_references_of(binding, lambda: self._own_property_state(binding))
         if state is None:

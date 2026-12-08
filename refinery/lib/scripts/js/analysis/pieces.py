@@ -565,11 +565,11 @@ class ScriptState:
     reads through a view; whether the script is strict; the first statement at the top its
     Directive Prologue does not take in (`refinery.lib.scripts.js.strict.prologue_end`); for each
     name the statements at the top declare lexically, how many do; for each name the scope declares,
-    the statements declaring it
-    and what stands first among its declarations (category, statement and index; the statement is
-    `None` for what the host binds), which places the binding among the others; for each name, the
-    statements at the top with a function declared in a block under it; the scopes each statement
-    opens in the scope of the script; and whether the bindings are to be put in order again.
+    the statements declaring it and what stands first among its declarations (category, statement
+    and index; the statement is `None` for what the host binds), which places the binding among the
+    others; for each name, the statements at the top with a function declared in a block under it;
+    the scopes each statement opens in the scope of the script; and whether the bindings are to be
+    put in order again.
     """
     scope: Scope | None = None
     bindings: dict[str, Binding] = field(default_factory=dict)

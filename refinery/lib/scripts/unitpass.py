@@ -8,11 +8,11 @@ The run of such a pass (`UnitTransformer.run`) is the pass's own: by default one
 one unit in source order; a unit an earlier look of the sweep removed is not looked at. A pass that
 walks (`UnitTransformer.walks`) looks at them in the order one walk of the whole program reaches
 them instead, and its look at a unit looks at each due unit nested in it where the visit reaches
-its root. A pass with
-work of its own before, between or after its sweeps writes its own run, and one with work between
-asking which units are due and looking at them its own sweep. A pass may also take the due units
-(`UnitTransformer.due`) and look at each of them in several stages, every stage over all of them;
-each look is then a block the pass opens around its work on that unit (`UnitTransformer.looking`).
+its root. A pass with work of its own before, between or after its sweeps writes its own run, and
+one with work between asking which units are due and looking at them its own sweep. A pass may
+also take the due units (`UnitTransformer.due`) and look at each of them in several stages, every
+stage over all of them; each look is then a block the pass opens around its work on that unit
+(`UnitTransformer.looking`).
 
 The look the base class gives a visitor (`UnitTransformer.look`) visits the unit from its root and
 stops at the root of every unit nested in it: a unit root is looked at whole by its own look and by
@@ -26,9 +26,9 @@ own, is `UnitTransformer.look_at_program`, which does nothing unless the pass wr
 A visitor may take the given look where none of its handlers hands something down to the handlers
 of the code below it, and none leaves code below it unvisited on purpose: under looks, a nested unit
 is looked at on its own, before the code around it, or, where the pass walks, inside the look at the
-code around it but in a look of its own. A look may visit a program the pass parsed
-apart: the pass sweeps that program as one its records keep no looks for, and the look goes on
-bounded as before.
+code around it but in a look of its own. A look may visit a program the pass parsed apart: the
+pass sweeps that program as one its records keep no looks for, and the look goes on bounded as
+before.
 
 The records of a pass tell it which units are due (`Looks`), and give them to it before they run it;
 without records, every sweep looks at every unit. A language starts the run of a unit pass in the
@@ -134,12 +134,12 @@ class UnitTransformer(Transformer):
         the sweep that it has not looked at yet, which it looks at there in a block of its own.
         """
         is_unit = self.units.is_unit
-        in_place = self._in_place
 
         def visit_unless_the_root_of_a_nested_unit(node: Node) -> Node | None:
             unit = self._unit
             if unit is None or node is unit or not is_unit(node):
                 return handler(node)
+            in_place = self._in_place
             if node not in in_place:
                 return None
             in_place.discard(node)
@@ -168,12 +168,13 @@ class UnitTransformer(Transformer):
         """
         Look at every unit of *due*, the units of *program* due in this sweep, in that order, each
         in its block (`looking`), but at none an earlier look of the sweep removed, and, where the
-        pass walks, at none an earlier look looked at where its visit reached the root.
+        pass walks, at none an earlier look looked at where its visit reached the root. A sweep made
+        inside a look, of a program the pass parsed apart, leaves the units the sweep around it has
+        yet to look at as they were.
         """
         epoch = tree_version(program)
+        around, self._in_place = self._in_place, set(due) if self.walks else set()
         in_place = self._in_place
-        if self.walks:
-            in_place.update(due)
         try:
             for unit in due:
                 if self.walks:
@@ -185,7 +186,7 @@ class UnitTransformer(Transformer):
                 with self.looking(unit):
                     self.look(program, unit)
         finally:
-            in_place.clear()
+            self._in_place = around
 
     def due(self, program: Node) -> Sequence[Node]:
         """

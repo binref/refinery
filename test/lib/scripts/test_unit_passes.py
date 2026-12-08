@@ -240,6 +240,27 @@ class TestTheLooksOfASweep(TestBase):
         visiting.visit(_parsed('function outer() { trigger; function inner() { deep; } } other;'))
         self.assertEqual(sorted(visiting.visited), ['deep', 'inner', 'other', 'outer', 'snippet', 'trigger'])
 
+    def test_of_a_pass_that_walks_visit_each_node_of_a_unit_once_where_its_look_visits_a_program_parsed_apart(self):
+        class _WalkingIntoAProgramParsedApart(UnitTransformer):
+            walks = True
+
+            def __init__(self):
+                super().__init__()
+                self.visited: list[str] = []
+
+            def visit_JsIdentifier(self, node: JsIdentifier):
+                self.visited.append(node.name)
+                return None
+
+            def visit_JsExpressionStatement(self, node: JsExpressionStatement):
+                if isinstance(node.expression, JsIdentifier) and node.expression.name == 'trigger':
+                    self.visit(_parsed('snippet;'))
+                return self.generic_visit(node)
+
+        walking = _WalkingIntoAProgramParsedApart()
+        walking.visit(_parsed('function outer() { trigger; function inner() { deep; } } other;'))
+        self.assertEqual(sorted(walking.visited), ['deep', 'inner', 'other', 'outer', 'snippet', 'trigger'])
+
     def test_taken_in_two_stages_run_the_first_on_every_unit_before_the_second_on_any(self):
         class _InTwoStages(UnitTransformer):
             def __init__(self):

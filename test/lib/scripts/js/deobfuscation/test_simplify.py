@@ -5,7 +5,14 @@ import inspect
 from types import ModuleType
 from typing import Callable
 
-from test import TestBase, lines_executed, opportunity, skipped_without_pin, todo
+from test import (
+    TestBase,
+    lines_executed,
+    opportunity,
+    skipped_without_kept_looks,
+    skipped_without_pin,
+    todo,
+)
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import each_program_still_prints
@@ -18,6 +25,7 @@ from refinery.lib.scripts import Expression, set_child, set_child_list, tree_ver
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.helpers import MAX_RESULT_ARRAY_LEN, is_literal
 from refinery.lib.scripts.js.deobfuscation import simplify
+from refinery.lib.scripts.js.deobfuscation.passrecords import PassRecordDisagrees
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
 from refinery.lib.scripts.js.model import (
     JsCallExpression,
@@ -2619,6 +2627,19 @@ class TestALaterRunOfTheSimplificationsAfterAnEdit(TestBase):
             "class C { static m() { return 1; } } function main() { return 'x' in C; } console.log(main());",
             _the_class_body_emptied,
         )
+
+    @todo
+    @skipped_without_kept_looks
+    def test_one_sparing_units_inlines_a_function_called_on_the_spot_once_a_fold_in_it_drops_its_last_effect(self):
+        try:
+            with checks():
+                self._assertLeavesWhatARunFromScratchLeaves(
+                    'var g = h(); function outer() { return (function (a) { return [a, typeof g.String]; })(1); }'
+                    ' console.log(outer());',
+                    lambda ast: set_child(declarator_named(ast, 'g'), 'init', JsIdentifier(name='globalThis')),
+                )
+        except PassRecordDisagrees as disagreement:
+            self.fail(F'a run sparing units left another program than one sparing none: {disagreement}')
 
     @staticmethod
     def _later_run(

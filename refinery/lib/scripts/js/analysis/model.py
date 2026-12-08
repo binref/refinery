@@ -6165,9 +6165,9 @@ class SemanticModel:
         (`references_new_target`), which is the function itself wherever `new` runs it. The one
         answer every reader asking how a function may be invoked or obtained shares, memoized per
         function. The body is read where it shares `arguments` and `new.target` with *function*
-        (`walk_receiver_scope`): the code of *function* and of the arrows and classes nested in it,
-        which are noted as looked at (`_read_the_receiver_scope_of`), and nothing below a regular
-        function nested in it.
+        (`walk_receiver_scope`): the code of *function*, which holds the heritage and computed keys
+        of a class nested in it, and of the arrows nested in it, which are noted as looked at
+        (`_read_the_receiver_scope_of`), and nothing below a regular function nested in it.
         """
         self._read_the_receiver_scope_of(function)
         cached = self._answers.reached_unnamed.get(function)
@@ -6183,9 +6183,8 @@ class SemanticModel:
         """
         Note, in the computation in progress where it notes the code around a node, that the code
         of every unit nested in *function* that shares its `arguments` and `new.target`
-        (`walk_receiver_scope`) was looked at: the arrows nested in it and the classes, whose
-        heritage and computed keys are read in the code around them, and the units of both kinds
-        nested in those.
+        (`walk_receiver_scope`) was looked at: the arrows nested in it, and the arrows nested in
+        those. A class is no unit: its heritage and computed keys are code of the unit around it.
         """
         if not notes_the_code_around():
             return
@@ -6195,7 +6194,7 @@ class SemanticModel:
             if not units.knows(unit := pending.pop()):
                 continue
             for inner in units.nested_in(unit):
-                if isinstance(inner, (JsArrowFunctionExpression, JsClassDeclaration, JsClassExpression)):
+                if isinstance(inner, JsArrowFunctionExpression):
                     read_the_code_of(inner)
                     pending.append(inner)
 
