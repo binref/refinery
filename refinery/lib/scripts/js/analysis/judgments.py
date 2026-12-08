@@ -457,6 +457,15 @@ def _method_call_reads_an_array(reference: Node) -> bool:
     return key_is(member, _ARRAY_READING_METHODS, NO_IS_STRICTER)
 
 
+def _owns_every_position(value: Node | None) -> bool:
+    """
+    Whether *value* is an array literal without holes, so that the array owns every position.
+    """
+    if not isinstance(value, JsArrayExpression):
+        return False
+    return all(element is not None for element in value.elements)
+
+
 def _result_goes_nowhere(node: Node) -> bool:
     """
     Whether the value of *node* is thrown away: it is the value of a statement, an operand of a
@@ -984,18 +993,19 @@ class EffectJudgments:
         a call its caller vouches for (`_method_call_is_inert`), or a call of one of
         `_ARRAY_READING_METHODS` where the one value of the binding is an array literal without
         holes and the program leaves `Array.prototype` trusted, so that the method called is the
-        built-in and every position it reads is one the array owns.
+        built-in and every position it reads is one the array owns. The code of that value is read
+        as a value of the binding
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_values_of`).
         """
         if _method_call_is_inert(reference, inert_methods):
             return True
         if not _method_call_reads_an_array(reference):
             return False
-        literal = self.model.singular_value(binding)
-        return (
-            isinstance(literal, JsArrayExpression)
-            and all(element is not None for element in literal.elements)
-            and self.trusted_prototype(list)
-        )
+        model = self.model
+        value = model.singular_value(binding)
+        if not model.reading_the_values_of(binding, lambda: _owns_every_position(value)):
+            return False
+        return self.trusted_prototype(list)
 
     def _dynamic_scope_mutates(
         self,

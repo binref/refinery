@@ -1308,6 +1308,10 @@ _X_READ_IN_G_AND_ASKED_ABOUT_IN_F = (
     'var x = [1]; function f() { return 0; } function g() { return x[0]; } console.log(f(), g());'
 )
 
+_X_CALLED_A_METHOD_ON_IN_G_AND_ASKED_ABOUT_IN_F = (
+    'var x = [1, 2]; function f() { return 0; } function g() { return x.slice(1); } console.log(f(), g());'
+)
+
 _A_FUNCTION_EXPRESSION_HELD_IN_A_NAME_AT_THE_TOP = (
     'var h = function () { return 0; }; function g() { return h(); } console.log(g());'
 )
@@ -1603,6 +1607,12 @@ class TestALookAsksTheModelAndTheEffectModelUnderTheNotesOfWhatTheirQuestionsRea
     def test_a_look_asking_whether_a_name_another_function_reads_holds_a_container_no_code_changes_is_not_refused(self):
         _looked_at_under_every_check(
             _X_READ_IN_G_AND_ASKED_ABOUT_IN_F,
+            _asking_in_f(lambda models, x: models.effects.binding_is_immutable_container(x)),
+        )
+
+    def test_a_look_asking_whether_an_array_another_function_reads_through_a_method_stays_as_it_is_is_not_refused(self):
+        _looked_at_under_every_check(
+            _X_CALLED_A_METHOD_ON_IN_G_AND_ASKED_ABOUT_IN_F,
             _asking_in_f(lambda models, x: models.effects.binding_is_immutable_container(x)),
         )
 
