@@ -238,6 +238,27 @@ Rank a defect by how realistic its triggering input is and by how much harm a wr
 | `@wontfix(reason)` | A made-up input shape or out-of-scope scenario that is explicitly skipped. |
 | `@opportunity`     | Not a defect, but a test describing how the code could behave better.      |
 
+### Changing Tests
+
+You may not change any test without asking for permission.
+When you propose to change a test, first determine what it was supposed to test.
+Then, consider your reason for changing the test, it should be in one of the following categories:
+
+1. **Behavioral Change.**
+   Refinery is undergoing an intentional behavioral change, and the test pinned the legacy behavior.
+2. **Precision Problem.**
+   The test has an imprecise expectation which is unrelated to what it is supposed to test.
+3. **Bug.**
+   The test contains a bug and its previous green state was accidental.
+
+When you propose a test change, name its category.
+If you cannot identify a category, say this explicitly and explain why you think it requires a change anyway.
+
+These categories must be handled as follows:
+
+1. The test is removed and replaced with a pin for the new behavior.
+2. The expectation is made precise so that we retain coverage for what the test is testing.
+3. The bug is fixed.
 
 ### Code Review
 
