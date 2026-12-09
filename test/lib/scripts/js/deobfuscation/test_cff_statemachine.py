@@ -1126,6 +1126,37 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
             with self.subTest(name):
                 self._assert_declined(source)
 
+    @wontfix(
+        'the obfuscator moves the whole body of a function into its machine, so no code of that '
+        'function outside the machine reads the name of a function a block of the machine declares'
+    )
+    @requires_node
+    def test_generator_cff_block_function_named_like_a_global_read_beside_the_machine_prints_the_same(self):
+        source = inspect.cleandoc(
+            """
+            var h = 'global';
+            function outer() {
+              function* m(a, b, scope = {}) {
+                while (a + b !== 0) {
+                  switch (a + b) {
+                    case 10:
+                      if (a > 0) {
+                        function h() { return 'inner'; }
+                      }
+                      a = 0, b = 0;
+                      break;
+                  }
+                }
+              }
+              var R = m(5, 5).next().value;
+              console.log(typeof h);
+            }
+            outer();
+            """
+        )
+        recovered = self._run_transformer(source, JsStateMachineUnflattening)
+        self.assertEqual(behavior(source), behavior(recovered))
+
     def test_generator_cff_recovery_declines_a_body_the_obfuscator_does_not_write(self):
         for source in (
             cff_programs.BODY_RUNNING_ON_INTO_THE_NEXT_CASE_CFF,

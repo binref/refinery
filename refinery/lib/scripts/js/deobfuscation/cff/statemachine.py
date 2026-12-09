@@ -5744,9 +5744,9 @@ class _Calls:
     The calls of the program's own functions a run of the machine makes, run by the shared
     admission (`refinery.lib.scripts.js.deobfuscation.admission.CallAdmission`) on the values the
     run computes. It is asked only about a call of the machine being decided, a node of the tree
-    it holds, and answers each call once for each value of its arguments (`_value_key`). Each
-    answer reads the whole program: the admission is worked out over all of it, and a run reads the
-    code and the values of what it calls. The admission is kept beside the effect model it reads
+    it holds, and answers each call once for each value of its arguments (`_value_key`). Each answer
+    reads the whole program: the admission is worked out over all of it, and a run reads the code
+    and the values of what it calls. The admission is kept beside the effect model it reads
     (`refinery.lib.scripts.modelcache.ModelCacheBase.beside`), and built again with the effect model
     that replaces it: what it derived from one tree is no answer about another.
     """
@@ -5964,10 +5964,11 @@ class JsStateMachineUnflattening(PinnedUnitTransformer):
     The pass looks at one unit of the semantic model at a time
     (`refinery.lib.scripts.js.deobfuscation.helpers.PinnedUnitTransformer`): the look at a function
     decides whether that function is a machine, declared by the statements a script or a function
-    runs, and recovers it there (`look`). A run decides about a function once it has decided about
-    the functions nested in it, which is the order of its looks, and a walk of the whole program
-    made its decisions in that order, at the body declaring a machine once it had visited all of
-    that body: the pass does not walk.
+    runs, and recovers it there (`JsStateMachineUnflattening.look`). A run decides about a function
+    once it has decided about the functions nested in it, in the order of its looks, so the pass
+    does not walk. It decides a machine before the machines of the functions declared after it in
+    the same body, which a walk deciding at the body declaring a machine decided first; where the
+    decision about a machine needs the recovery of one decided later, the next run makes it.
 
     The pass holds the models it reads for a run
     (`refinery.lib.scripts.js.deobfuscation.helpers.PinnedTransformer`): the semantic model, the
@@ -5980,9 +5981,10 @@ class JsStateMachineUnflattening(PinnedUnitTransformer):
       recovery of that machine removes, which are its own: no other recovery declares or reaches
       them.
     - Whether the recovered code declares only its own names (`_declares_only_its_own_names`) is
-      asked of the function around the machine outside its scaffolding. Before deciding a machine
-      whose body, or whose function outside the scaffolding, holds a body the invocation edited
-      since the last renewal, the pass renews.
+      asked of the function around the machine outside its scaffolding, and reads whether a name
+      used there resolves inside that function, which no edit outside the function changes. Before
+      deciding a machine whose body, or whose function outside the scaffolding, holds a body the
+      invocation edited since the last renewal, the pass renews.
     - Whether a plain object inherits a routing key (`_provably_absent`) is read off the scan, which
       a recovery changes only where it turns a store of a value the scan follows only through
       bindings into a binding store, where it removes the `with` statement between a name and a
@@ -6053,8 +6055,7 @@ class JsStateMachineUnflattening(PinnedUnitTransformer):
         Whether it is one, and its recovery, read the whole program
         (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`): the
         statements declaring it and its call, the bindings of its scaffolding, which a scope around
-        the function may declare, and the functions of the program the array design runs
-        (`_Calls`).
+        the function may declare, and the functions of the program the array design runs (`_Calls`).
         """
         if _may_be_a_machine(unit):
             assert isinstance(unit, (JsFunctionDeclaration, JsFunctionExpression))

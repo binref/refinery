@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, opportunity
+from test import TestBase, opportunity, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import parsed_in_normal_form
 from test.lib.scripts.js.differential import (
@@ -18,10 +18,13 @@ from test.lib.scripts.js.differential import (
     prints,
 )
 from test.lib.scripts.js.node.oracle import requires_node
-from test.lib.scripts.js.run import deobfuscate_for_node
+from test.lib.scripts.js.run import deobfuscate_for_node, deobfuscate_with_only
+from test.lib.scripts.keptcheck import KeptAnalysisTest
 
+from refinery.lib.scripts import set_child_list
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.cff import JsStateMachineUnflattening
+from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 
 
@@ -2827,3 +2830,61 @@ class TestTheFilesTheObfuscationWrote(TestBase):
     def test_the_file_of_the_version_keeping_the_state_in_one_array_reads_as_pinned(self):
         source = self.download_sample(FLATTENED_INTO_ONE_ARRAY_SHA256).decode('utf-8')
         self.assertEqual(deobfuscate_for_node(source), FLATTENED_INTO_ONE_ARRAY_DEOBFUSCATED)
+
+
+A_MACHINE_WHOSE_INNER_MACHINE_A_KEY_ON_THE_OBJECT_PROTOTYPE_HOLDS_BACK = a_program("""
+    Object.prototype.p = 1;
+    function host(p) {
+      function* outer(a, b, scope = {}) {
+        function* inner(c, d, scope_1 = {}) {
+          while (c + d !== 0) {
+            with (scope_1) {
+              switch (c + d) {
+                case 10:
+                  while (a + b !== 0) {
+                    with (scope) {
+                      switch (a + b) {
+                        case 10:
+                          console.log(p);
+                          a = 0, b = 0;
+                          break;
+                      }
+                    }
+                  }
+                  c = 0, d = 0;
+                  break;
+              }
+            }
+          }
+        }
+        var done_1;
+        var result_1 = inner(5, 5)["next"]()["value"];
+        if (done_1) {
+          return result_1;
+        }
+      }
+      var done;
+      var result = outer(5, 5)["next"]()["value"];
+      if (done) {
+        return result;
+      }
+    }
+    host(1);
+    """)
+
+
+class TestAMachineTheRecoveryOfTheMachineInItLeaves(KeptAnalysisTest):
+
+    @wontfix(
+        'the obfuscator flattens no generator and no body of fewer than three statements, so the '
+        'recovery of a machine never leaves the function around it a machine'
+    )
+    def test_a_later_call_takes_both_machines_apart_as_a_call_from_scratch_does(self):
+        ast = JsParser(A_MACHINE_WHOSE_INNER_MACHINE_A_KEY_ON_THE_OBJECT_PROTOTYPE_HOLDS_BACK).parse()
+        deobfuscate_with_only(ast, JsStateMachineUnflattening)
+        set_child_list(ast, 'body', ast.body[1:])
+        edited = JsSynthesizer().convert(ast)
+        deobfuscate_with_only(ast, JsStateMachineUnflattening)
+        from_scratch = deobfuscate_with_only(JsParser(edited).parse(), JsStateMachineUnflattening)
+        self.assertNotEqual(JsSynthesizer().convert(ast), edited)
+        self.assertEqual(JsSynthesizer().convert(ast), JsSynthesizer().convert(from_scratch))

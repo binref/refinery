@@ -3479,10 +3479,10 @@ class PinnedUnitTransformer(PinnedTransformer, UnitTransformer):
     walk of the whole program, and where every unit is due it decides what that walk decides. The
     replacement a handler gives for the root of the unit looked at is installed by the look
     (`refinery.lib.scripts.unitpass.UnitTransformer.look`), and the one it gives for the root of a
-    unit looked at where the visit reached it by the visit of the code around that unit. A pass
-    that decides about a unit only once it has decided about every unit nested in it, as a walk
-    deciding where it leaves a node does, has the order of that walk in the order of its looks and
-    does not walk.
+    unit looked at where the visit reached it by the visit of the code around that unit. A pass that
+    decides about a unit only once it has decided about every unit nested in it, as a walk deciding
+    where it leaves a node does, has the order of that walk in the order of its looks and does not
+    walk.
     """
 
     walks = True
