@@ -422,6 +422,26 @@ class Node:
             else:
                 stack.extend(node.children())
 
+    def walk_short_of(
+        self,
+        kinds: tuple[type[Node], ...],
+        stops: Callable[[Node], bool],
+    ) -> Generator[Node, None, None]:
+        """
+        The nodes `walk` yields, in its order, but for every node below this one that is of one of
+        *kinds* and that *stops* accepts, and every node below such a node: the code one part of the
+        tree holds short of the parts nested in it, which *kinds* tells apart before *stops* is asked.
+        """
+        stack: list[Node] = [self]
+        while stack:
+            node = stack.pop()
+            yield node
+            cached = node._child_cache
+            children = cached[1] if cached is not None and cached[0] == _mutation_epoch else node.children()
+            for child in children:
+                if not isinstance(child, kinds) or not stops(child):
+                    stack.append(child)
+
     def walk_in_order(self) -> Generator[Node, None, None]:
         """
         Pre-order left-to-right traversal that preserves source order:

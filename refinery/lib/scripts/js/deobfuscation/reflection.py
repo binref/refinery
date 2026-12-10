@@ -9,15 +9,30 @@ is handled as a special case with automatic proxy object resolution.
 from __future__ import annotations
 
 import enum
+import functools
 
-from typing import Callable, Collection, Mapping, NamedTuple, Sequence
+from typing import (
+    Callable,
+    Collection,
+    Concatenate,
+    Container,
+    Iterable,
+    Mapping,
+    NamedTuple,
+    ParamSpec,
+    Sequence,
+    TypeVar,
+)
 
 from refinery.lib.scripts import (
+    BodyEdit,
     Expression,
     Node,
     _replace_in_parent,
+    is_attached,
     set_body,
     spells_its_source,
+    tree_version,
 )
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
@@ -40,12 +55,13 @@ from refinery.lib.scripts.js.analysis.model import (
     reference_role,
     references_new_target,
 )
+from refinery.lib.scripts.js.analysis.reads import ReadKind, apart
 from refinery.lib.scripts.js.analysis.tampering import (
     denotes_function_intrinsic,
     function_intrinsic_aliases,
 )
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    ScriptLevelTransformer,
+    PinnedUnitTransformer,
     body_returns_undefined,
     coerces_uninterceptably,
     denoted_value,
@@ -77,11 +93,16 @@ from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
     SCRIPT_CONTEXT,
     CodeContext,
+    JsArrayExpression,
+    JsArrowFunctionExpression,
     JsAwaitExpression,
+    JsBigIntLiteral,
     JsBlockStatement,
+    JsBooleanLiteral,
     JsBreakStatement,
     JsCallExpression,
     JsClassDeclaration,
+    JsClassExpression,
     JsContinueStatement,
     JsDoWhileStatement,
     JsExpressionStatement,
@@ -95,9 +116,12 @@ from refinery.lib.scripts.js.model import (
     JsLabeledStatement,
     JsMemberExpression,
     JsNewExpression,
+    JsNullLiteral,
     JsNumericLiteral,
     JsObjectExpression,
+    JsParenthesizedExpression,
     JsProperty,
+    JsRegExpLiteral,
     JsReturnStatement,
     JsScript,
     JsSequenceExpression,
@@ -129,6 +153,9 @@ from refinery.lib.scripts.js.strict import (
 from refinery.lib.scripts.js.values import BuiltinFunction
 
 _REFLECTIVE_CALLEE_NAMES = REFLECTIVE_INTRINSICS | TIMER_NAMES | SYNC_EVAL_NAMES
+
+_P = ParamSpec('_P')
+_R = TypeVar('_R')
 
 
 class ReflectedScope(enum.Enum):
@@ -1017,11 +1044,91 @@ def _body_written_free_names(body_model: SemanticModel, parsed: JsScript) -> set
     return written
 
 
-class JsReflectionInlining(ScriptLevelTransformer):
+_NEVER_A_STRING = (
+    JsFunctionExpression,
+    JsArrowFunctionExpression,
+    JsClassExpression,
+    JsObjectExpression,
+    JsArrayExpression,
+    JsNumericLiteral,
+    JsBigIntLiteral,
+    JsBooleanLiteral,
+    JsNullLiteral,
+    JsRegExpLiteral,
+)
+
+
+def _never_a_string(node: Node) -> bool:
+    """
+    Whether *node* evaluates to no string, whatever the program does: a function, class, object or
+    array it makes, or a literal of no string.
+    """
+    return isinstance(strip_parens(node), _NEVER_A_STRING)
+
+
+def _read_of_the_whole_program(
+    method: Callable[Concatenate[JsReflectionInlining, _P], _R],
+) -> Callable[Concatenate[JsReflectionInlining, _P], _R]:
+    """
+    The method *method* of `JsReflectionInlining`, run as a read of the whole program
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`).
+    """
+    @functools.wraps(method)
+    def reading(self: JsReflectionInlining, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        return self.held_models().model.reading_the_whole_program(lambda: method(self, *args, **kwargs))
+    return reading
+
+
+class _Splices(Container[str]):
+    """
+    The names the splices of a run declare, write or consume. A name found among them reads what the
+    looks of the run spliced anywhere in the program (*noting*): a site declined for it in this run
+    is due at the next, which decides it on models that see the splice. The names are asked about
+    one at a time and never listed, so that every answer that finds one notes the read.
+    """
+
+    def __init__(self, noting: Callable[[], None]):
+        self._noting = noting
+        self._names: set[str] = set()
+
+    def add(self, names: Iterable[str]) -> None:
+        """
+        Record that a splice declares, writes or consumes *names*.
+        """
+        self._names.update(names)
+
+    def __contains__(self, name: object) -> bool:
+        if found := name in self._names:
+            self._noting()
+        return found
+
+    def isdisjoint(self, names: Iterable[str]) -> bool:
+        """
+        Whether none of *names* is among the names spliced.
+        """
+        return not any([name in self for name in names])
+
+    def __bool__(self) -> bool:
+        return bool(self._names)
+
+
+class JsReflectionInlining(PinnedUnitTransformer):
     """
     Inline reflective code execution: `eval`, `Function` constructor, constructor chains, and
     indirect invocation via `setTimeout` and `setInterval`.
+
+    The pass looks at one unit of the semantic model at a time
+    (`refinery.lib.scripts.js.deobfuscation.helpers.PinnedUnitTransformer`): the look at a unit
+    inlines the reflective sites of its code (`JsReflectionInlining.look`). It neither walks nor
+    renews the models it holds: a splice puts code the held models do not know, which no decision of
+    the run reads (`JsReflectionInlining.run`), and the one thing a decision reads of another one
+    of the run, the names that run spliced, holds the site back to the next run (`_Splices`).
     """
+
+    walks = False
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+    reads = (*(ModelCache._WARM_SLOTS or ()), '_tampering')
 
     _read_effect: Callable[[Node], bool]
     _alias_name: Callable[[Expression | None], str | None]
@@ -1031,11 +1138,11 @@ class JsReflectionInlining(ScriptLevelTransformer):
     _pending_retire: dict[int, JsIdentifier]
     _retire_candidates: dict[int, JsIdentifier]
     _pending_atomic: dict[int, list[JsVariableDeclarator]]
-    _spliced_names: set[str]
+    _spliced_names: _Splices
 
-    def _process_script(self, node: JsScript) -> None:
+    def run(self, program: Node) -> None:
         """
-        Inline every reflective site in the script, holding the semantic model for the whole pass.
+        Inline every reflective site in the units due, holding the semantic model for the sweep.
 
         Each inline splices in code that was a string, so this pass *can* reveal facts its held model
         predates — `eval('Math.floor = f')` makes a write visible that no pre-inline model could see. What
@@ -1056,7 +1163,9 @@ class JsReflectionInlining(ScriptLevelTransformer):
         The retirement of consumed temporaries is the one decision that argument cannot carry — whether a
         temporary is still named is a structural fact the splices themselves change — so it runs after the
         pin is released, against the model rebuilt over the post-splice tree. That rebuild is the second
-        root-model build a pass with a retirement candidate pays, and the only one.
+        root-model build a pass with a retirement candidate pays, and the only one. It runs apart from
+        the run (`refinery.lib.scripts.js.analysis.reads.apart`): its candidates are those of the run
+        alone, so what it reads is read for no decision of a later run.
 
         Should this transform ever run on a script with no reflective surface, or should that flag stop
         gating intrinsic trust, this argument does not hold and the pin must be reconsidered. The
@@ -1066,26 +1175,46 @@ class JsReflectionInlining(ScriptLevelTransformer):
         code, the argument `refinery.lib.scripts.js.analysis.tampering` states in full. The consumer
         that does not ask keeps the program-wide refusal above.
         """
-        cache = model_cache(self, node)
-        with cache.pinned():
-            # The resolvers below fetch the models lazily, per resolved site, which can fall after
-            # the first splice's edit. Warming the root-reading models at entry keeps each late
-            # build a pure function of held bases, so none reads a tree the pin's edits moved.
-            cache.warm('_tampering')
-            self._spliced_names = set()
-            self._read_effect = self._dynamic_read_effect(node)
-            self._alias_name = self._alias_member_name(node)
-            self._free_global = self._free_global_name(node)
-            self._base_droppable = self._reflective_base_droppable(node)
-            self._eval_string = self._string_argument_value(node)
-            self._intrinsic_callee = self._function_intrinsic_callee(node)
-            self._pending_retire = {}
-            self._retire_candidates = {}
-            self._pending_atomic = {}
-            self._inline_statements(node)
-            self._inline_expressions(node)
-            self._lower_timers(node)
-        self._retire_consumed_temporaries(node)
+        assert isinstance(program, JsScript)
+        self._spliced_names = _Splices(self._reading_the_whole_program)
+        self._read_effect = self._dynamic_read_effect(program)
+        self._alias_name = self._alias_member_name(program)
+        self._free_global = self._free_global_name(program)
+        self._base_droppable = self._reflective_base_droppable(program)
+        self._eval_string = self._string_argument_value(program)
+        self._intrinsic_callee = self._function_intrinsic_callee(program)
+        self._pending_retire = {}
+        self._retire_candidates = {}
+        self._pending_atomic = {}
+        super().run(program)
+        with apart():
+            self._retire_consumed_temporaries(program)
+
+    def look(self, program: Node, unit: Node) -> None:
+        """
+        Inline the reflective sites of the code of *unit* (`code_of`): its statements, then its
+        calls standing in an expression, then its string timers, each stage over the code as the
+        stage before left it: walked again wherever a stage edited the tree.
+        """
+        assert isinstance(program, JsScript)
+        version = tree_version(program)
+        code = list(self.code_of(unit))
+        self._inline_statements(program, unit, code)
+        if tree_version(program) != version:
+            if not is_attached(unit):
+                return
+            version = tree_version(program)
+            code = list(self.code_of(unit))
+        self._inline_expressions(program, code)
+        if tree_version(program) != version:
+            code = list(self.code_of(unit))
+        self._lower_timers(program, code)
+
+    def _reading_the_whole_program(self) -> None:
+        """
+        Note that the look reads the whole program.
+        """
+        self.held_models().model.reading_the_whole_program(lambda: None)
 
     def _note_retirement(self, site: Node, binding: Binding | None) -> None:
         """
@@ -1097,8 +1226,11 @@ class JsReflectionInlining(ScriptLevelTransformer):
         rejects) retires nothing. The note keeps the one declaration of the temporary, taken before
         the inlining edits the tree; a temporary declared more than once is not noted.
         """
-        if binding is not None and len(binding.declarations) == 1:
-            self._pending_retire[id(site)] = binding.declarations[0]
+        if binding is None:
+            return
+        declarations = self.held_models().model.reading_the_values_of(binding, lambda: list(binding.declarations))
+        if len(declarations) == 1:
+            self._pending_retire[id(site)] = declarations[0]
 
     def _confirm_retirement(self, site: Node) -> None:
         """
@@ -1292,17 +1424,21 @@ class JsReflectionInlining(ScriptLevelTransformer):
         `_dynamic_read_effect`.
         """
         def resolve(node: Expression | None) -> str | None:
-            if node is None:
+            if node is None or _never_a_string(node):
                 return None
+            cache = model_cache(self, root)
+            model = cache.model
+            if model.scope_of(node) is None:
+                return None
+            return model.reading_the_whole_program(lambda: folded(node, model, cache.effects))
+
+        def folded(node: Expression, model: SemanticModel, effects: EffectModel) -> str | None:
             if self._spliced_names and any(
                 isinstance(ident, JsIdentifier) and ident.name in self._spliced_names
                 for ident in node.walk()
             ):
                 return None
-            cache = model_cache(self, root)
-            if cache.model.scope_of(node) is None:
-                return None
-            return _try_eval_string_arg(node, cache.model, cache.effects)
+            return _try_eval_string_arg(node, model, effects)
         return resolve
 
     def _function_intrinsic_callee(self, root: JsScript) -> Callable[[Expression | None], bool]:
@@ -1323,9 +1459,12 @@ class JsReflectionInlining(ScriptLevelTransformer):
         """
         def resolve(callee: Expression | None) -> bool:
             cache = model_cache(self, root)
-            return denotes_function_intrinsic(
+            model = cache.model
+            if callee is None:
+                return False
+            return model.reading_the_code_of(callee, lambda: denotes_function_intrinsic(
                 callee,
-                cache.model,
+                model,
                 cache.effects,
                 cache.dominance,
                 eval_string=self._eval_string,
@@ -1333,7 +1472,7 @@ class JsReflectionInlining(ScriptLevelTransformer):
                 positioned_value=cache.tampering.singular_value_at,
                 spliced_names=self._spliced_names,
                 builtin_function=self._builtin_function(root),
-            ) is True
+            ) is True)
 
         return resolve
 
@@ -1365,44 +1504,78 @@ class JsReflectionInlining(ScriptLevelTransformer):
 
         return resolve
 
-    def _inline_statements(self, root: JsScript) -> None:
-        for container in list(root.walk()):
-            body = get_body(container)
-            if body is None:
+    def _inline_statements(self, root: JsScript, unit: Node, code: list[Node]) -> bool:
+        """
+        Inline the reflective statements of *code*, the code of *unit*: the statement *unit* is
+        where it stands at the top of *root*, and those of each block of its code. Give whether
+        any was inlined.
+        """
+        if (
+            unit.parent is root
+            and isinstance(unit, Statement)
+            and (parsed := self._statements_inlined(unit, root, True)) is not None
+        ):
+            self._remove_consumed_temporaries_of(unit, None, 0)
+            edit = BodyEdit(root)
+            edit.splice(unit, parsed)
+            edit.apply()
+            self._confirm_retirement(unit)
+            self.mark_changed()
+            return True
+        inlined = False
+        for container in code:
+            if not isinstance(container, JsBlockStatement):
                 continue
+            body = container.body
             i = 0
             while i < len(body):
                 original = body[i]
-                resolved = self._try_resolve_statement(original, root, container is root)
-                if resolved is None:
-                    i += 1
-                    continue
-                mode, parsed = resolved
-                parsed = sanitize_inlined_body(parsed)
+                parsed = self._statements_inlined(original, root, False)
                 if parsed is None:
-                    self._pending_atomic.pop(id(original), None)
                     i += 1
                     continue
-                if preserves_script_return(self.options) and mode is not _EndValueMode.NONE:
-                    reaches = reaches_script_completion(original, root)
-                    if mode is _EndValueMode.SEED_UNDEFINED:
-                        parsed = seed_script_end_value(parsed, reaches_completion=reaches)
-                    else:
-                        parsed = preserve_script_end_value(
-                            parsed,
-                            returns_undefined=True,
-                            reaches_completion=reaches,
-                        )
-                # The deletions an atomically admitted fold carries run before the splice, so the
-                # statements the loop still holds keep their positions.
                 i -= self._remove_consumed_temporaries_of(original, container, i)
                 set_body(container, [*body[:i], *parsed, *body[i + 1:]])
                 self._confirm_retirement(original)
                 self.mark_changed()
+                inlined = True
                 i += len(parsed)
+        return inlined
 
-    def _inline_expressions(self, root: JsScript) -> None:
-        for node in list(root.walk()):
+    def _statements_inlined(
+        self, original: Statement, root: JsScript, at_global_scope: bool,
+    ) -> list[Statement] | None:
+        """
+        The statements the reflective statement *original* becomes, its completion held where the
+        options ask it to be, or `None` where it is no reflective statement this pass inlines.
+        """
+        resolved = self._try_resolve_statement(original, root, at_global_scope)
+        if resolved is None:
+            return None
+        mode, parsed = resolved
+        parsed = sanitize_inlined_body(parsed)
+        if parsed is None:
+            self._pending_atomic.pop(id(original), None)
+            return None
+        if preserves_script_return(self.options) and mode is not _EndValueMode.NONE:
+            reaches = reaches_script_completion(original, root)
+            if mode is _EndValueMode.SEED_UNDEFINED:
+                parsed = seed_script_end_value(parsed, reaches_completion=reaches)
+            else:
+                parsed = preserve_script_end_value(
+                    parsed,
+                    returns_undefined=True,
+                    reaches_completion=reaches,
+                )
+        return parsed
+
+    def _inline_expressions(self, root: JsScript, code: list[Node]) -> bool:
+        """
+        Inline the reflective calls of *code* that stand in an expression, and give whether any was
+        inlined.
+        """
+        inlined = False
+        for node in code:
             if not isinstance(node, JsCallExpression):
                 continue
             if isinstance(node.parent, JsExpressionStatement):
@@ -1414,8 +1587,10 @@ class JsReflectionInlining(ScriptLevelTransformer):
             self._remove_consumed_temporaries_of(node, None, 0)
             self._confirm_retirement(node)
             self.mark_changed()
+            inlined = True
+        return inlined
 
-    def _lower_timers(self, root: JsScript) -> None:
+    def _lower_timers(self, root: JsScript, code: list[Node]) -> None:
         """
         Rewrite a string-argument timer — `setTimeout("code", delay)`, `setInterval`, and their
         `setImmediate`/global-alias variants — into a deferred function call
@@ -1425,7 +1600,7 @@ class JsReflectionInlining(ScriptLevelTransformer):
         lowered. `execScript` is not a timer — it evaluates synchronously — so it is inlined in place by
         `_try_resolve_statement` instead of lowered here.
         """
-        for node in list(root.walk()):
+        for node in code:
             if isinstance(node, JsCallExpression):
                 self._try_lower_timer(node, root)
 
@@ -1507,28 +1682,8 @@ class JsReflectionInlining(ScriptLevelTransformer):
             if parsed is None:
                 return None
             return _EndValueMode.FORCE_UNDEFINED, parsed.body
-        pack = _try_unpack_function_constructor(
-            node,
-            free_global_name=self._free_global,
-            model=model_cache(self, root).model,
-        )
-        if pack is not None:
-            packed, site_resolved, substituted = pack
-            admitted = self._admit_reflected_body(
-                packed, stmt, root, ReflectedScope.FUNCTION_CONSTRUCTOR, at_global_scope,
-                site_resolved=site_resolved,
-                substituted=substituted,
-            )
-            if admitted is None:
-                return None
-            constructed = (
-                _EndValueMode.FORCE_UNDEFINED
-                if body_returns_undefined(admitted.body)
-                else _EndValueMode.NONE
-            )
-            return constructed, list(admitted.body)
         if _is_pack_shaped(node, free_global_name=self._free_global):
-            return None
+            return self._unpacked(node, stmt, root, at_global_scope)
         resolved = self._resolve_reflected_call(node, stmt, root, at_global_scope)
         if resolved is None:
             return None
@@ -1542,6 +1697,37 @@ class JsReflectionInlining(ScriptLevelTransformer):
         else:
             mode = _EndValueMode.SEED_UNDEFINED
         return mode, script.body
+
+    @_read_of_the_whole_program
+    def _unpacked(
+        self, node: JsCallExpression, stmt: Statement, root: JsScript, at_global_scope: bool,
+    ) -> tuple[_EndValueMode, list[Statement]] | None:
+        """
+        The statements a `Function`-constructor pack at statement *stmt* becomes, its body
+        unpacked (`_try_unpack_function_constructor`) and admitted like any constructed body, paired
+        with how its completion must be held, or `None`.
+        """
+        pack = _try_unpack_function_constructor(
+            node,
+            free_global_name=self._free_global,
+            model=model_cache(self, root).model,
+        )
+        if pack is None:
+            return None
+        packed, site_resolved, substituted = pack
+        admitted = self._admit_reflected_body(
+            packed, stmt, root, ReflectedScope.FUNCTION_CONSTRUCTOR, at_global_scope,
+            site_resolved=site_resolved,
+            substituted=substituted,
+        )
+        if admitted is None:
+            return None
+        constructed = (
+            _EndValueMode.FORCE_UNDEFINED
+            if body_returns_undefined(admitted.body)
+            else _EndValueMode.NONE
+        )
+        return constructed, list(admitted.body)
 
     def _try_resolve_expression(self, node: JsCallExpression, root: JsScript) -> Expression | None:
         resolved = self._resolve_reflected_call(node, node, root, at_global_scope=False)
@@ -1680,11 +1866,30 @@ class JsReflectionInlining(ScriptLevelTransformer):
         if node.optional or not node.arguments or any(isinstance(a, JsSpreadElement) for a in node.arguments):
             return None
         cache = model_cache(self, root)
+        model = cache.model
         function = cache.effects.static_callee(node)
         if function is None:
             return None
-        origin = _direct_eval_of_its_parameter(function, self._free_global)
-        if origin is None or not cache.dominance.callee_established_before(node):
+        if not model.holds_a_direct_eval(function):
+            return None
+        origin = model.reading_the_code_below(
+            function,
+            lambda: _direct_eval_of_its_parameter(function, self._free_global),
+        )
+        if origin is None:
+            return None
+        return self._eval_wrapper_call_resolved(node, site, root, origin)
+
+    @_read_of_the_whole_program
+    def _eval_wrapper_call_resolved(
+        self, node: JsCallExpression, site: Node, root: JsScript, origin: JsCallExpression,
+    ) -> JsScript | None:
+        """
+        The text a call *node* of a function answering the direct `eval` *origin* of its parameter
+        runs, admitted at *site*, as `_resolve_eval_wrapper_call` gives it, or `None`.
+        """
+        cache = model_cache(self, root)
+        if not cache.dominance.callee_established_before(node):
             return None
         code = string_value(node.arguments[0]) or self._eval_string(node.arguments[0])
         if code is None or not self._no_opaque_global_write_before(root, node):
@@ -1742,8 +1947,21 @@ class JsReflectionInlining(ScriptLevelTransformer):
             return None
         if callee.name in self._spliced_names:
             return None
+        model = model_cache(self, root).model
+        if (binding := model.resolve(callee)) is None:
+            return None
+        if not isinstance(model.singular_value(binding), (JsCallExpression, JsNewExpression, JsParenthesizedExpression)):
+            return None
+        return model.reading_the_values_of(binding, lambda: self._construction_held_by(binding, node, root))
+
+    def _construction_held_by(
+        self, binding: Binding, node: JsCallExpression, root: JsScript,
+    ) -> _ResolvedConstruction | None:
+        """
+        The `Function` construction *binding* holds where *node* invokes it through its name, with
+        its body, as `_resolved_constructor_call` gives it, or `None`.
+        """
         cache = model_cache(self, root)
-        binding = cache.model.resolve(callee)
         value = strip_parens(cache.model.singular_value(binding))
         if not isinstance(value, (JsCallExpression, JsNewExpression)):
             return None
@@ -1771,6 +1989,7 @@ class JsReflectionInlining(ScriptLevelTransformer):
             eval_string=self._eval_string,
         )
 
+    @_read_of_the_whole_program
     def _try_atomic_construction_inline(
         self,
         node: JsCallExpression,
@@ -1831,7 +2050,7 @@ class JsReflectionInlining(ScriptLevelTransformer):
         )
         if parsed is None:
             return None
-        self._spliced_names |= {binding.name for binding in consumed}
+        self._spliced_names.add(binding.name for binding in consumed)
         self._pending_atomic[id(site)] = declarators
         return parsed
 
@@ -1943,6 +2162,7 @@ class JsReflectionInlining(ScriptLevelTransformer):
             remove_declarator(declarator)
         return vanished
 
+    @_read_of_the_whole_program
     def _try_evaluate_construction(
         self,
         node: JsCallExpression,
@@ -1998,7 +2218,7 @@ class JsReflectionInlining(ScriptLevelTransformer):
         free = _body_free_names(fragment_model, fragment_script)
         if not free.isdisjoint(cache.model.root_scope.bindings):
             return
-        if not free.isdisjoint(self._spliced_names):
+        if not self._spliced_names.isdisjoint(free):
             return
         argument_values = self._construction_argument_values(node, root)
         if argument_values is None:
@@ -2116,6 +2336,7 @@ class JsReflectionInlining(ScriptLevelTransformer):
         """
         return model_cache(self, root).model.may_run_as_strict(site)
 
+    @_read_of_the_whole_program
     def _resolve_reflected_body(
         self,
         code: str,
@@ -2126,7 +2347,7 @@ class JsReflectionInlining(ScriptLevelTransformer):
         *,
         binds: bool = False,
         destination: CodeContext | None = None,
-        invocation_arguments: list[Node] | None = None,
+        invocation_arguments: Sequence[Node] | None = None,
         exclude: Collection[Binding] = (),
     ) -> JsScript | None:
         """
@@ -2156,6 +2377,7 @@ class JsReflectionInlining(ScriptLevelTransformer):
             exclude=exclude,
         )
 
+    @_read_of_the_whole_program
     def _admit_reflected_body(
         self,
         parsed: JsScript,
@@ -2166,7 +2388,7 @@ class JsReflectionInlining(ScriptLevelTransformer):
         *,
         site_resolved: frozenset[str] = frozenset(),
         substituted: Collection[JsIdentifier] = (),
-        invocation_arguments: list[Node] | None = None,
+        invocation_arguments: Sequence[Node] | None = None,
         exclude: Collection[Binding] = (),
         origin: JsCallExpression | None = None,
     ) -> JsScript | None:
@@ -2321,8 +2543,8 @@ class JsReflectionInlining(ScriptLevelTransformer):
             _replace_in_parent(read, _indirect_eval_of(text))
         for binding, name in renamed.items():
             rename_binding(binding, name)
-        self._spliced_names |= {renamed.get(binding, binding.name) for binding in declarations}
-        self._spliced_names |= _body_written_free_names(body_model, parsed)
+        self._spliced_names.add(renamed.get(binding, binding.name) for binding in declarations)
+        self._spliced_names.add(_body_written_free_names(body_model, parsed))
         return parsed
 
     def _runs_alike_at_its_origin(

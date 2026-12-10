@@ -40,7 +40,7 @@ from __future__ import annotations
 import contextlib
 import enum
 
-from typing import Callable, ClassVar, Iterable, Protocol, Sequence
+from typing import Callable, ClassVar, Iterable, Iterator, Protocol, Sequence
 
 from refinery.lib.scripts import Node, Transformer, _replace_in_parent, attached_since, tree_version
 from refinery.lib.scripts.analysis.units import UnitRule, UnitTree
@@ -187,6 +187,22 @@ class UnitTransformer(Transformer):
                     self.look(program, unit)
         finally:
             self._in_place = around
+
+    def code_of(self, unit: Node) -> Iterator[Node]:
+        """
+        The nodes of the code of *unit* down to the units nested in it, in the order of
+        `refinery.lib.scripts.Node.walk`: what a look at *unit* reads of the tree where its pass
+        reads no unit nested in it. The roots of those units are no part of it.
+        """
+        rule = self.units
+        is_unit = rule.is_unit
+        if not unit.is_program:
+            yield from unit.walk_short_of(rule.nested_kinds, is_unit)
+            return
+        yield unit
+        for child in reversed(unit.children()):
+            if not is_unit(child):
+                yield from child.walk_short_of(rule.nested_kinds, is_unit)
 
     def due(self, program: Node) -> Sequence[Node]:
         """

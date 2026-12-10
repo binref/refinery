@@ -57,7 +57,7 @@ import weakref
 
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Callable, ClassVar, Collection, Iterable, NamedTuple
+from typing import Callable, ClassVar, Container, Iterable, NamedTuple
 
 from refinery.lib.scripts import Node, tree_version
 from refinery.lib.scripts.analysis.cycles import CycleModel
@@ -154,7 +154,7 @@ def denotes_function_intrinsic(
     eval_string: Callable[[Node | None], str | None] | None = None,
     read_effect: Callable[[Node], bool] | None = None,
     positioned_value: Callable[[Binding, Node], Node | None] | None = None,
-    spliced_names: Collection[str] = (),
+    spliced_names: Container[str] = (),
     depth: int = 0,
     builtin_function: Callable[[Node], bool] | None = None,
 ) -> bool | None:
@@ -222,7 +222,7 @@ def function_intrinsic_aliases(
     eval_string: Callable[[Node | None], str | None] | None = None,
     read_effect: Callable[[Node], bool] | None = None,
     positioned_value: Callable[[Binding, Node], Node | None] | None = None,
-    spliced_names: Collection[str] = (),
+    spliced_names: Container[str] = (),
     builtin_function: Callable[[Node], bool] | None = None,
 ) -> list[Binding] | None:
     """
@@ -254,7 +254,7 @@ def _denotes_function_intrinsic(
     eval_string: Callable[[Node | None], str | None] | None,
     read_effect: Callable[[Node], bool] | None,
     positioned_value: Callable[[Binding, Node], Node | None] | None,
-    spliced_names: Collection[str],
+    spliced_names: Container[str],
     depth: int,
     aliases: list[Binding] | None,
     builtin_function: Callable[[Node], bool] | None,

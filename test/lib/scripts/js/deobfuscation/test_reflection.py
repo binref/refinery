@@ -3,9 +3,9 @@ from __future__ import annotations
 import inspect
 import json
 
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
-from test import TestBase, backlog, blocker, opportunity, todo, wontfix
+from test import TestBase, backlog, blocker, lines_executed, opportunity, skipped_without_pin, todo, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
@@ -23,13 +23,16 @@ from test.lib.scripts.js.node.oracle import (
     host_behavior,
     requires_node,
 )
-from test.lib.scripts.js.printing import printed
-from test.lib.scripts.js.run import deobfuscate_source, folded
+from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named, printed
+from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_with_only, folded, lines_of_a_later_run
+from test.lib.scripts.keptcheck import KeptAnalysisTest, checks
 
-from refinery.lib.scripts import tree_version
+from refinery.lib.scripts import set_child_list, tree_version
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
+from refinery.lib.scripts.js.deobfuscation import deobfuscate, reflection
 from refinery.lib.scripts.js.deobfuscation.reflection import JsReflectionInlining
+from refinery.lib.scripts.js.model import JsFunctionExpression, JsScript
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 
@@ -4061,3 +4064,193 @@ class TestATemplateUnpackedFromAStringKeepsACharacterOutsideTheBasicPlane(TestBa
         cookie = A_CHARACTER_OUTSIDE_THE_BASIC_PLANE
         source = F'eval("console.log(`{cookie}`)");'
         self.assertEqual(deobfuscate_source(source, trust_eval=True), F'console.log(`{cookie}`);')
+
+
+A_NAME_A_LATER_EVAL_DECLARES_READ_THROUGH_AN_EVAL_THAT_RUNS_FIRST = (
+    "function f() { return eval('q'); } f(); eval('var q = 1;');",
+    "f(); eval('var q = 1;'); function f() { return eval('q'); }",
+)
+
+A_FUNCTION_A_LATER_EVAL_DECLARES_BESIDE_A_WRITE_THROUGH_AN_INDIRECT_EVAL = (
+    '{ (0, eval)("var q = 4;"); } eval("function q() { return 7; }"); console.log(typeof q);',
+)
+
+A_NAME_TWO_EVALS_MEET_IN_THE_ORDER_THEY_RUN = (
+    '(function () { eval("q = 2;"); })(); eval("function q() { return 7; }"); console.log(typeof q);',
+    'console.log(eval("q")); eval("var q = 1;");',
+)
+
+
+@requires_node
+class TestANameALaterEvalDeclaresUsedThroughAnEvalThatRunsFirst(TestJsDeobfuscator):
+
+    def _assertEachBehavesAsItDid(self, sources: tuple[str, ...]):
+        self.assertEqual(
+            {source: host_behavior(source) for source in sources},
+            {source: host_behavior(deobfuscate_source(source)) for source in sources},
+        )
+
+    @backlog
+    def test_each_program_still_throws_where_it_reads_the_name(self):
+        self._assertEachBehavesAsItDid(A_NAME_A_LATER_EVAL_DECLARES_READ_THROUGH_AN_EVAL_THAT_RUNS_FIRST)
+
+    @backlog
+    def test_a_function_an_eval_declares_still_replaces_what_an_indirect_eval_wrote_before(self):
+        self._assertEachBehavesAsItDid(A_FUNCTION_A_LATER_EVAL_DECLARES_BESIDE_A_WRITE_THROUGH_AN_INDIRECT_EVAL)
+
+    def test_each_program_where_the_eval_using_the_name_is_decided_first_behaves_as_it_did(self):
+        self._assertEachBehavesAsItDid(A_NAME_TWO_EVALS_MEET_IN_THE_ORDER_THEY_RUN)
+
+
+A_CONSTRUCTION_A_NAME_HOLDS_WITH_A_LATER_STORE = inspect.cleandoc("""
+    function h() {
+      var f = Function('console.log(1)');
+      function g() { f(); }
+      g();
+      f = Function('console.log(2)');
+    }
+    h();
+""")
+
+A_CALL_OF_A_FUNCTION_LOGGING_THE_CODE_IT_EVALUATES = inspect.cleandoc("""
+    function w(c) { log(c); return eval(c); }
+    function g() { w('console.log(1)'); }
+    g();
+""")
+
+
+def _dropping_the_later_store_of_f(ast: JsScript) -> None:
+    h = function_named(ast, 'h')
+    assert h.body is not None
+    set_child_list(h.body, 'body', list(h.body.body)[:-1])
+
+
+def _making_w_answer_eval_of_its_parameter(ast: JsScript) -> None:
+    body_replaced(function_named(ast, 'w'), 'return eval(c);')
+
+
+def _top_statement_replaced(ast: JsScript, index: int, source: str) -> None:
+    statements = list(ast.body)
+    statements[index] = JsParser(source).parse().body[0]
+    set_child_list(ast, 'body', statements)
+
+
+_SMALL = 'var small = function () { var y = f(); return y; };'
+
+
+def _making_small_return_zero(ast: JsScript) -> Callable[[], None]:
+    small = declarator_named(ast, 'small').init
+    assert isinstance(small, JsFunctionExpression)
+    return lambda: body_replaced(small, 'var y = g(); return 0;')
+
+
+def _plain(size: int) -> str:
+    return ' '.join(F'use(a{k} + b{k}, !c{k}, typeof d{k});' for k in range(size))
+
+
+class TestALaterRunOfReflectionInliningAfterAnEdit(KeptAnalysisTest):
+
+    def _assertLeavesWhatARunFromScratchLeaves(self, source: str, edit: Callable[[JsScript], None]):
+        ast = JsParser(source).parse()
+        deobfuscate(ast)
+        edit(ast)
+        edited = JsSynthesizer().convert(ast)
+        deobfuscate(ast)
+        self.assertNotEqual(JsSynthesizer().convert(ast), edited)
+        self.assertEqual(JsSynthesizer().convert(ast), deobfuscate_source(edited))
+
+    def test_a_construction_a_name_holds_is_inlined_once_an_edit_of_the_function_around_drops_its_other_store(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            A_CONSTRUCTION_A_NAME_HOLDS_WITH_A_LATER_STORE,
+            _dropping_the_later_store_of_f,
+        )
+
+    def test_a_call_is_inlined_once_an_edit_of_its_callee_makes_it_answer_eval_of_its_parameter(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            A_CALL_OF_A_FUNCTION_LOGGING_THE_CODE_IT_EVALUATES,
+            _making_w_answer_eval_of_its_parameter,
+        )
+
+    @skipped_without_pin
+    def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_function_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ {_plain(size)} }}; big(); {_SMALL} console.log(small());',
+                _making_small_return_zero,
+                JsReflectionInlining,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_at_the_top_costs_a_later_run_nothing_for_a_function_no_edit_touched_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ {_plain(size)} }}; big(); use(0);',
+                lambda ast: lambda: _top_statement_replaced(ast, 2, 'use(1 + 1);'),
+                JsReflectionInlining,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_in_a_function_costs_the_pass_itself_nothing_for_the_function_around_it_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ {_plain(size)} {_SMALL} return small(); }}; console.log(big());',
+                _making_small_return_zero,
+                JsReflectionInlining,
+                reflection,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_in_one_function_costs_the_pass_itself_nothing_for_another_setting_timers_on_functions(self):
+        def work(size: int) -> int:
+            timers = ' '.join(F'setTimeout(function () {{ use({k}); }}, {k});' for k in range(size))
+            return lines_of_a_later_run(
+                F'var big = function () {{ {timers} }}; big(); {_SMALL} console.log(small());',
+                _making_small_return_zero,
+                JsReflectionInlining,
+                reflection,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_of_a_function_costs_a_later_run_nothing_for_a_function_calling_it_however_often(self):
+        def work(size: int) -> int:
+            calls = ' '.join(F'small({k});' for k in range(size))
+            return lines_of_a_later_run(
+                F'{_SMALL} var big = function () {{ {calls} }}; big();',
+                _making_small_return_zero,
+                JsReflectionInlining,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @todo
+    @skipped_without_pin
+    def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_evaluating_computed_strings_however_many(self):
+        def work(size: int) -> int:
+            evaluations = ' '.join(F'eval(s{k});' for k in range(size))
+            return lines_of_a_later_run(
+                F'var big = function () {{ {evaluations} }}; big(); {_SMALL} console.log(small());',
+                _making_small_return_zero,
+                JsReflectionInlining,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+
+class TestReflectionInliningOnAProgramWithNoReflectiveSurface(TestBase):
+
+    @opportunity
+    def test_its_work_does_not_grow_with_the_program(self):
+        def work(size: int) -> int:
+            ast = JsParser(F'var big = function () {{ {_plain(size)} }}; big();').parse()
+            with checks(on=False):
+                return lines_executed(lambda: deobfuscate_with_only(ast, JsReflectionInlining), reflection)
+
+        self.assertWorkDoesNotGrow(work, 10)

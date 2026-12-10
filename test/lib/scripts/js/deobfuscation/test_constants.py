@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import inspect
 
-from types import ModuleType
 from typing import Callable
 
 from test import (
@@ -31,7 +30,7 @@ from test.lib.scripts.js.differential import (
 )
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named
-from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_with_only, editing_once, folded
+from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_with_only, folded, lines_of_a_later_run
 from test.lib.scripts.keptcheck import checks
 
 from refinery.lib.scripts import TREE_RECURSION_DEPTH, set_child_list
@@ -3081,28 +3080,13 @@ class TestALaterRunOfTheInliningAfterAnEdit(TestBase):
             lambda ast: _top_statement_replaced(ast, 2, 'use(k);'),
         )
 
-    @staticmethod
-    def _later_run(
-        source: str,
-        located: Callable[[JsScript], Callable[[], None]],
-        *modules: ModuleType,
-    ) -> int:
-        def call(editing: bool) -> int:
-            ast = JsParser(source).parse()
-            edit = located(ast)
-            passes = (JsConstantInlining, editing_once((lambda _: edit()) if editing else None))
-            return lines_executed(lambda: deobfuscate_with_only(ast, *passes), *modules)
-
-        with checks(on=False):
-            call(True)
-            return call(True) - call(False)
-
     @skipped_without_pin
     def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_function_however_large(self):
         def work(size: int) -> int:
-            return self._later_run(
+            return lines_of_a_later_run(
                 F'var big = function () {{ {_stores_and_reads(size)} }}; big(); {_SMALL} console.log(small());',
                 _making_small_return_zero,
+                JsConstantInlining,
             )
 
         self.assertWorkDoesNotGrow(work, 10)
@@ -3110,9 +3094,10 @@ class TestALaterRunOfTheInliningAfterAnEdit(TestBase):
     @skipped_without_pin
     def test_an_edit_in_a_function_costs_the_pass_itself_nothing_for_the_function_around_it_however_large(self):
         def work(size: int) -> int:
-            return self._later_run(
+            return lines_of_a_later_run(
                 F'var big = function () {{ {_stores_and_reads(size)} {_SMALL} return small(); }}; console.log(big());',
                 _making_small_return_zero,
+                JsConstantInlining,
                 constants,
             )
 
@@ -3121,9 +3106,10 @@ class TestALaterRunOfTheInliningAfterAnEdit(TestBase):
     @skipped_without_pin
     def test_an_edit_at_the_top_costs_a_later_run_nothing_for_a_function_no_edit_touched_however_large(self):
         def work(size: int) -> int:
-            return self._later_run(
+            return lines_of_a_later_run(
                 F'var big = function () {{ {_stores_and_reads(size)} }}; big(); use(0);',
                 lambda ast: lambda: _top_statement_replaced(ast, 2, 'use(1);'),
+                JsConstantInlining,
             )
 
         self.assertWorkDoesNotGrow(work, 10)
@@ -3132,9 +3118,10 @@ class TestALaterRunOfTheInliningAfterAnEdit(TestBase):
     @skipped_without_pin
     def test_an_edit_of_one_statement_costs_the_pass_itself_nothing_for_the_statements_beside_it_however_many(self):
         def work(size: int) -> int:
-            return self._later_run(
+            return lines_of_a_later_run(
                 F'{_stores_and_reads(size)} use(0);',
                 lambda ast: lambda: _top_statement_replaced(ast, 3 * size, 'use(1);'),
+                JsConstantInlining,
                 constants,
             )
 
@@ -3144,10 +3131,11 @@ class TestALaterRunOfTheInliningAfterAnEdit(TestBase):
     @skipped_without_pin
     def test_an_edit_beside_a_read_of_a_constant_costs_the_pass_itself_nothing_for_the_other_functions_reading_it(self):
         def work(size: int) -> int:
-            return self._later_run(
+            return lines_of_a_later_run(
                 F'var k = 5; var obj = {{}}; function install() {{ {_methods_reading_k(size)}'
                 ' function e() { use(1); return k; } obj.e = e; } install(); console.log(obj.e());',
                 _making_e_use_two,
+                JsConstantInlining,
                 constants,
             )
 
@@ -3157,9 +3145,10 @@ class TestALaterRunOfTheInliningAfterAnEdit(TestBase):
     @skipped_without_pin
     def test_an_edit_at_the_top_letting_a_declarator_go_costs_a_later_run_nothing_for_a_function_no_edit_touched(self):
         def work(size: int) -> int:
-            return self._later_run(
+            return lines_of_a_later_run(
                 F'var big = function () {{ {_stores_and_reads(size)} }}; big(); var a = f(); use(a);',
                 lambda ast: lambda: _top_statement_replaced(ast, 2, 'var a = 1;'),
+                JsConstantInlining,
             )
 
         self.assertWorkDoesNotGrow(work, 10)

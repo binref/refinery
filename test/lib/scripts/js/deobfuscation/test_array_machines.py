@@ -2,10 +2,9 @@ from __future__ import annotations
 
 import inspect
 
-from types import ModuleType
 from typing import Callable
 
-from test import TestBase, lines_executed, opportunity, skipped_without_pin, wontfix
+from test import TestBase, opportunity, skipped_without_pin, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
@@ -19,12 +18,10 @@ from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named
 from test.lib.scripts.js.run import (
     deobfuscate_source,
-    deobfuscate_with_only,
     deobfuscate_within,
-    editing_once,
     folded,
+    lines_of_a_later_run,
 )
-from test.lib.scripts.keptcheck import checks
 
 from refinery.lib.scripts import set_child_list
 from refinery.lib.scripts.js.deobfuscation import deobfuscate
@@ -1549,28 +1546,13 @@ class TestALaterRunOfTheMachineRecoveryAfterAnEdit(TestBase):
             _handing_the_machine_one_array,
         )
 
-    @staticmethod
-    def _later_run(
-        source: str,
-        located: Callable[[JsScript], Callable[[], None]],
-        *modules: ModuleType,
-    ) -> int:
-        def call(editing: bool) -> int:
-            ast = JsParser(source).parse()
-            edit = located(ast)
-            passes = (JsStateMachineUnflattening, editing_once((lambda _: edit()) if editing else None))
-            return lines_executed(lambda: deobfuscate_with_only(ast, *passes), *modules)
-
-        with checks(on=False):
-            call(True)
-            return call(True) - call(False)
-
     @skipped_without_pin
     def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_function_however_large(self):
         def work(size: int) -> int:
-            return self._later_run(
+            return lines_of_a_later_run(
                 F'var big = function () {{ {_plain(size)} }}; big(); {_SMALL} console.log(small());',
                 _making_small_return_zero,
+                JsStateMachineUnflattening,
             )
 
         self.assertWorkDoesNotGrow(work, 10)
@@ -1578,9 +1560,10 @@ class TestALaterRunOfTheMachineRecoveryAfterAnEdit(TestBase):
     @skipped_without_pin
     def test_an_edit_at_the_top_costs_a_later_run_nothing_for_a_function_no_edit_touched_however_large(self):
         def work(size: int) -> int:
-            return self._later_run(
+            return lines_of_a_later_run(
                 F'var big = function () {{ {_plain(size)} }}; big(); use(0);',
                 lambda ast: lambda: _top_statement_replaced(ast, 2, 'use(1 + 1);'),
+                JsStateMachineUnflattening,
             )
 
         self.assertWorkDoesNotGrow(work, 10)
@@ -1588,9 +1571,10 @@ class TestALaterRunOfTheMachineRecoveryAfterAnEdit(TestBase):
     @skipped_without_pin
     def test_an_edit_in_a_function_costs_the_pass_itself_nothing_for_the_function_around_it_however_large(self):
         def work(size: int) -> int:
-            return self._later_run(
+            return lines_of_a_later_run(
                 F'var big = function () {{ {_plain(size)} {_SMALL} return small(); }}; console.log(big());',
                 _making_small_return_zero,
+                JsStateMachineUnflattening,
                 statemachine,
             )
 

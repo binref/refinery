@@ -4,7 +4,7 @@ Run the deobfuscator over a hand-written program and return the text it writes:
 repeats that call until nothing changes, and `deobfuscate_within` calls the library in a
 process of its own that is stopped after a deadline. `deobfuscate_with_only` makes one call of the
 library over a tree with a pipeline of nothing but the passes it is given, among which
-`editing_once` makes one edit.
+`editing_once` makes one edit; `lines_of_a_later_run` counts the work of the run after such an edit.
 """
 from __future__ import annotations
 
@@ -12,7 +12,11 @@ import subprocess
 import sys
 
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Callable
+
+from test import lines_executed
+from test.lib.scripts.keptcheck import checks
 
 from refinery.lib.scripts import Transformer
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
@@ -144,3 +148,27 @@ def deobfuscate_within(source: str, seconds: float) -> str | None:
     if child.returncode != 0:
         raise DeobfuscationFailed(err.decode('utf-8', 'replace'))
     return out.decode('utf-8')
+
+
+def lines_of_a_later_run(
+    source: str,
+    located: Callable[[JsScript], Callable[[], None]],
+    transformer: type[Transformer],
+    *modules: ModuleType,
+) -> int:
+    """
+    How many lines of *modules*, of every module of refinery where none is given, one call of the
+    library with a pipeline of *transformer* alone runs on *source* beyond the lines the same call
+    runs without the edit *located* gives for the tree, made once between two runs of the pass
+    (`editing_once`, `test.lines_executed`), with no check of the test suite on: the work the runs
+    after the edit spend on what it touched and on whatever else they look at again.
+    """
+    def call(editing: bool) -> int:
+        ast = JsParser(source).parse()
+        edit = located(ast)
+        passes = (transformer, editing_once((lambda _: edit()) if editing else None))
+        return lines_executed(lambda: deobfuscate_with_only(ast, *passes), *modules)
+
+    with checks(on=False):
+        call(True)
+        return call(True) - call(False)

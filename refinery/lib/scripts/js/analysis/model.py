@@ -7163,6 +7163,22 @@ class SemanticModel:
         """
         if self.trust_eval:
             return []
+        return self._filed_direct_eval_sites(function)
+
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.DIRECT_EVAL_SITES,))
+    def holds_a_direct_eval(self, function: Node) -> bool:
+        """
+        Whether the code of *function*, the functions nested in it included, holds a direct `eval`
+        call, whatever this model assumes such a call to do: a question of the code, read off the
+        sites the model files, of which `_direct_eval_sites` gives the trusting model none.
+        """
+        return bool(self._filed_direct_eval_sites(function))
+
+    def _filed_direct_eval_sites(self, function: Node) -> Sequence[Node]:
+        """
+        The direct `eval` call sites within *function* as the model files them for a scope that owns
+        variables, or computed once and memoized for any other node.
+        """
         filed = self._layers.direct_eval_sites.get(function)
         if filed is not None:
             return filed

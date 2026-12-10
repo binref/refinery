@@ -27,8 +27,8 @@ from test.lib.scripts.js.differential import (
 )
 from test.lib.scripts.js.node.oracle import JsEvaluation, behavior, completion_values, requires_node
 from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named, printed, value_set
-from test.lib.scripts.js.run import deobfuscate_with_only, editing_once, folded
-from test.lib.scripts.keptcheck import KeptAnalysisTest, checks
+from test.lib.scripts.js.run import deobfuscate_with_only, folded, lines_of_a_later_run
+from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 from refinery.lib.scripts import Node, mutation_epoch
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
@@ -4815,18 +4815,6 @@ class TestALaterRunOfTheRemovalAfterAnEdit(TestBase):
         )
 
     @staticmethod
-    def _later_run(source: str, located: Callable[[JsScript], Callable[[], None]]) -> int:
-        def call(editing: bool) -> int:
-            ast = JsParser(source).parse()
-            edit = located(ast)
-            passes = (JsUnusedCodeRemoval, editing_once((lambda _: edit()) if editing else None))
-            return lines_executed(lambda: deobfuscate_with_only(ast, *passes))
-
-        with checks(on=False):
-            call(True)
-            return call(True) - call(False)
-
-    @staticmethod
     def _big(size: int) -> str:
         body = ' '.join(F'var x{k} = {k}; x{k} = x{k} + 1; use(x{k});' for k in range(size))
         return (
@@ -4837,9 +4825,10 @@ class TestALaterRunOfTheRemovalAfterAnEdit(TestBase):
     @skipped_without_pin
     def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_function_however_large(self):
         def work(size: int) -> int:
-            return self._later_run(
+            return lines_of_a_later_run(
                 F'{self._big(size)} {_SMALL} console.log(small());',
                 _making_small_return_zero,
+                JsUnusedCodeRemoval,
             )
 
         self.assertWorkDoesNotGrow(work, 10)
@@ -4847,9 +4836,10 @@ class TestALaterRunOfTheRemovalAfterAnEdit(TestBase):
     @skipped_without_pin
     def test_an_edit_at_the_top_costs_a_later_run_nothing_for_a_function_no_edit_touched_however_large(self):
         def work(size: int) -> int:
-            return self._later_run(
+            return lines_of_a_later_run(
                 F'{self._big(size)} var flag = 1; console.log(flag);',
                 lambda ast: functools.partial(value_set, _literal_of(ast, 'flag'), 'value', 2.0),
+                JsUnusedCodeRemoval,
             )
 
         self.assertWorkDoesNotGrow(work, 10)
@@ -4859,9 +4849,10 @@ class TestALaterRunOfTheRemovalAfterAnEdit(TestBase):
     def test_an_edit_in_one_function_costs_a_later_run_nothing_for_the_functions_beside_it_in_a_function_however_many(self):
         def work(count: int) -> int:
             others = ' '.join(_calling_its_own_function(k) for k in range(count))
-            return self._later_run(
+            return lines_of_a_later_run(
                 F'(function () {{ {others} {_SMALL} console.log(small()); }})();',
                 _making_small_return_zero,
+                JsUnusedCodeRemoval,
             )
 
         self.assertWorkDoesNotGrow(work, 10)
@@ -4872,9 +4863,10 @@ class TestALaterRunOfTheRemovalAfterAnEdit(TestBase):
             blocks = ' '.join(
                 F'if (use({k})) {{ var a{k} = use({k}); use(a{k}); }}' for k in range(count)
             )
-            return self._later_run(
+            return lines_of_a_later_run(
                 F'function outer() {{ {blocks} {_SMALL} return small(); }} console.log(outer());',
                 _making_small_return_zero,
+                JsUnusedCodeRemoval,
             )
 
         self.assertWorkGrowsLinearly(work, 100)
@@ -4884,9 +4876,10 @@ class TestALaterRunOfTheRemovalAfterAnEdit(TestBase):
     def test_an_edit_in_one_function_costs_a_later_run_nothing_for_the_functions_beside_it_however_many(self):
         def work(count: int) -> int:
             others = ' '.join(_calling_its_own_function(k) for k in range(count))
-            return self._later_run(
+            return lines_of_a_later_run(
                 F'{others} {_SMALL} console.log(small());',
                 _making_small_return_zero,
+                JsUnusedCodeRemoval,
             )
 
         self.assertWorkDoesNotGrow(work, 10)
