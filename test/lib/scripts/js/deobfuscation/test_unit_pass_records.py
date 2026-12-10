@@ -495,6 +495,40 @@ class _RemovingFBeforeItsSweep(_Recording):
         self.sweep(program)
 
 
+_MARKER: list[Node] = []
+
+
+def _calls(statement: Node, name: str) -> bool:
+    return (
+        isinstance(statement, JsExpressionStatement)
+        and isinstance(call := statement.expression, JsCallExpression)
+        and isinstance(callee := call.callee, JsIdentifier)
+        and callee.name == name
+    )
+
+
+class _AskingInGWhetherTheMarkerStandsWhereTheLookAtItReplacesIt(_Recording):
+    asks = True
+    _stands = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        marker = _MARKER[0]
+        model = _models(self, node).model
+        self._stands = scripts.is_attached(marker) and model.reading_the_code_of(marker, lambda: _calls(marker, 'marker'))
+        return self.generic_visit(node)
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        argument = node.argument
+        if not self._stands and isinstance(argument, JsIdentifier) and argument.name == 'flag':
+            return JsReturnStatement(argument=_number(1))
+        return None
+
+    def visit_JsExpressionStatement(self, node: JsExpressionStatement):
+        if node is _MARKER[0]:
+            return _parsed('other();').body[0]
+        return None
+
+
 class _FoldingInGWhereFIsStrict(_Recording):
     asks = True
 
@@ -1441,6 +1475,12 @@ class TestTheLooksOfAUnitPass(TestBase):
 
     def test_a_run_removing_a_unit_before_its_first_sweep_does_not_look_at_that_unit(self):
         self.assertNotIn('f', _looks_of(_parsed(_THREE_FUNCTIONS), _RemovingFBeforeItsSweep))
+
+    def test_a_look_that_read_the_code_of_a_statement_a_later_look_replaced_is_taken_again_at_the_next_run(self):
+        ast = _parsed('function g() { return flag; } marker(); console.log(g());')
+        _MARKER[:] = [ast.body[1]]
+        _driven(ast, _AskingInGWhetherTheMarkerStandsWhereTheLookAtItReplacesIt)
+        self.assertIn('return 1;', _printed(ast))
 
     def test_a_run_asking_outside_its_looks_where_code_stands_looks_at_every_unit_once_an_edit_changes_how_it_stands(self):
         ast = _parsed('function f() { return 0; } function g() { return flag; } console.log(f(), g());')

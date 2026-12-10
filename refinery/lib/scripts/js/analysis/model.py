@@ -53,7 +53,7 @@ from typing import (
     cast,
 )
 
-from refinery.lib.scripts import Node, Statement, owning_field, tree_version, written_since
+from refinery.lib.scripts import Node, Statement, is_attached, owning_field, tree_version, written_since
 from refinery.lib.scripts.analysis.units import UnitTree, UnitUpdate, covering_unit
 from refinery.lib.scripts.js.analysis.changes import ModelChange, ProgramFact, Published
 from refinery.lib.scripts.js.analysis.environment import (
@@ -5856,6 +5856,18 @@ class SemanticModel:
         """
         unit = node if node in self._pieces else covering_unit(MODEL_UNITS, node)
         return unit if unit in self._pieces else None
+
+    def unit_as_read(self, node: Node) -> Node | None:
+        """
+        The unit whose code held *node* when a computation read it (`unit_of`): where an edit since
+        detached *node* together with that unit, which the model then dropped, the root of that
+        unit as the parents of *node* still name it, which the report of the edit names as a unit
+        dropped (`refinery.lib.scripts.js.analysis.changes.ModelChange.dropped_units`).
+        """
+        if (unit := self.unit_of(node)) is not None or is_attached(node):
+            return unit
+        found = node if MODEL_UNITS.is_unit(node) else covering_unit(MODEL_UNITS, node)
+        return None if found.is_program else found
 
     def _binding_value_channels(
         self,

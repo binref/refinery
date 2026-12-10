@@ -461,7 +461,7 @@ class _Looks(_LookBlocks):
         self._fold(looked, model)
         if outside and not self._transformer.asks and _asks_an_analysis(outside):
             raise UnitPassRefused(F'{self._transformer.__name__} declares that it asks no analysis, and its run did')
-        settle_every_standing(outside, model.unit_of)
+        settle_every_standing(outside, model.unit_as_read)
         looked.keep_outside(outside or None)
         if tree_version(self._models.root) == self._swept_at:
             looked.standing = self._now(looked.index)
@@ -576,7 +576,7 @@ class _Looks(_LookBlocks):
                 continue
             if not transformer.asks and _asks_an_analysis(notes):
                 raise UnitPassRefused(F'{transformer.__name__} declares that it asks no analysis, and a look of it did')
-            settle_every_standing(notes, model.unit_of)
+            settle_every_standing(notes, model.unit_as_read)
             looked.keep(unit, notes)
 
     def _reached(self, looked: _Looked, model: SemanticModel, changed: Changed) -> set[Node] | None:
