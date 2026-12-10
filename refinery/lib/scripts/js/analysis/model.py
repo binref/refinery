@@ -1898,6 +1898,8 @@ def is_the_this_of_a_script(node: Node) -> bool:
     which are evaluated where the class is written. A method, an accessor, a field initializer and a
     static block each hold one of their own. A decorator is not answered for, because no engine this
     is checked against parses one.
+
+    The climb reads the code of every unit it passes, which it notes (`receiver_owner`).
     """
     return isinstance(node, JsThisExpression) and receiver_owner(node) is None
 
@@ -1907,12 +1909,18 @@ def receiver_owner(node: Node) -> Node | None:
     The nearest node above *node* that gives the code at *node* a receiver of its own: a regular
     function, a method, an accessor, a field initializer or a static block, by the boundary
     `walk_receiver_scope` draws. `None` when the climb reaches the top of its tree first, which is
-    where a `this` at *node* denotes what the top level does.
+    where a `this` at *node* denotes what the top level does. Where the computation in progress
+    notes the code around a node (`refinery.lib.scripts.js.analysis.reads.notes_the_code_around`),
+    the climb notes the code of every unit it passes and of the unit holding the node it stops at:
+    the code of an arrow is the code of no unit but its own.
     """
     child = node
     cursor = node.parent
     while cursor is not None:
+        if MODEL_UNITS.is_unit(child):
+            read_the_code_of(child)
         if not _shares_the_receiver_of(cursor, child):
+            read_the_code_of(covering_unit(MODEL_UNITS, child))
             return cursor
         child, cursor = cursor, cursor.parent
     return None

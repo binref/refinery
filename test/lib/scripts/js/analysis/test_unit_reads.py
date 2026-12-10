@@ -27,7 +27,13 @@ from refinery.lib.scripts.js.analysis.environment import FileKind
 from refinery.lib.scripts.js.analysis.evaluation import walk_run
 from refinery.lib.scripts.js.analysis.intrinsics import build_intrinsic_writes
 from refinery.lib.scripts.js.analysis.judgments import EffectJudgments
-from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel, outside_every_function, strict_at
+from refinery.lib.scripts.js.analysis.model import (
+    Binding,
+    SemanticModel,
+    is_the_this_of_a_script,
+    outside_every_function,
+    strict_at,
+)
 from refinery.lib.scripts.js.analysis.reads import (
     PARTS_READ,
     KindOf,
@@ -55,6 +61,7 @@ from refinery.lib.scripts.js.model import (
     JsReturnStatement,
     JsScript,
     JsStaticBlock,
+    JsThisExpression,
     JsVariableDeclaration,
     JsVariableDeclarator,
 )
@@ -1365,6 +1372,17 @@ class _AskingWhetherTheProgramMayRunCodeItDoesNotHold(UnitTransformer):
         return self.generic_visit(node)
 
 
+_A_THIS_IN_AN_ARROW_AT_THE_TOP = 'var read = () => this.x; console.log(read());'
+
+
+class _AskingWhetherTheThisOfItsArrowIsTheScripts(UnitTransformer):
+    asks = True
+
+    def visit_JsThisExpression(self, node: JsThisExpression):
+        is_the_this_of_a_script(node)
+        return None
+
+
 class _AskingWhetherTheCallAtTheTopReachesTheCompletionOfTheScript(UnitTransformer):
     asks = True
 
@@ -1624,6 +1642,9 @@ class TestALookAsksTheModelAndTheEffectModelUnderTheNotesOfWhatTheirQuestionsRea
 
     def test_a_look_asking_whether_the_program_may_run_code_it_does_not_hold_is_not_refused(self):
         _looked_at_under_every_check(_X_READ_IN_G_AND_ASKED_ABOUT_IN_F, _AskingWhetherTheProgramMayRunCodeItDoesNotHold)
+
+    def test_a_look_asking_whether_a_this_in_an_arrow_is_the_one_of_the_script_is_not_refused(self):
+        _looked_at_under_every_check(_A_THIS_IN_AN_ARROW_AT_THE_TOP, _AskingWhetherTheThisOfItsArrowIsTheScripts)
 
     def test_a_look_asking_whether_a_statement_at_the_top_gives_the_script_its_value_is_not_refused(self):
         _looked_at_under_every_check(_A_STATEMENT_AT_THE_TOP_BEFORE_ANOTHER, _AskingWhetherTheCallAtTheTopReachesTheCompletionOfTheScript)
