@@ -1066,6 +1066,24 @@ def _never_a_string(node: Node) -> bool:
     return isinstance(strip_parens(node), _NEVER_A_STRING)
 
 
+def _names_no_string(model: SemanticModel, node: Node) -> bool:
+    """
+    Whether *node* is a name whose binding holds one value that is no string, whatever the program
+    does: a function or class the binding declares, or a value of which `_never_a_string` holds. It
+    is read as a question of the values of that binding.
+    """
+    name = strip_parens(node)
+    if not isinstance(name, JsIdentifier) or (binding := model.resolve(name)) is None:
+        return False
+
+    def holds_no_string() -> bool:
+        value = model.singular_value(binding)
+        if isinstance(value, (JsFunctionDeclaration, JsClassDeclaration)):
+            return True
+        return value is not None and _never_a_string(value)
+    return model.reading_the_values_of(binding, holds_no_string)
+
+
 def _read_of_the_whole_program(
     method: Callable[Concatenate[JsReflectionInlining, _P], _R],
 ) -> Callable[Concatenate[JsReflectionInlining, _P], _R]:
@@ -1128,7 +1146,15 @@ class JsReflectionInlining(PinnedUnitTransformer):
     walks = False
     asks = True
     kinds = frozenset({ReadKind.RESOLUTION})
-    reads = (*(ModelCache._WARM_SLOTS or ()), '_tampering')
+    reads = (
+        '_model',
+        '_binding_records',
+        '_intrinsic_writes',
+        '_control_flow',
+        '_effects',
+        '_assignment',
+        '_tampering',
+    )
 
     _read_effect: Callable[[Node], bool]
     _alias_name: Callable[[Expression | None], str | None]
@@ -1421,14 +1447,16 @@ class JsReflectionInlining(PinnedUnitTransformer):
         answers from the built-in registry is the built-in only where nothing has bound that name,
         and the run's effect model, because whether it is the built-in at all is the trust question
         no model-free fold may skip. Resolved lazily against *root*'s current models, mirroring
-        `_dynamic_read_effect`.
+        `_dynamic_read_effect`. The fold reads the whole program; an argument that cannot be a
+        string (`_never_a_string`), or a name holding no string (`_names_no_string`), is declined
+        before it, on what the declining reads alone.
         """
         def resolve(node: Expression | None) -> str | None:
             if node is None or _never_a_string(node):
                 return None
             cache = model_cache(self, root)
             model = cache.model
-            if model.scope_of(node) is None:
+            if model.scope_of(node) is None or _names_no_string(model, node):
                 return None
             return model.reading_the_whole_program(lambda: folded(node, model, cache.effects))
 
@@ -1462,17 +1490,20 @@ class JsReflectionInlining(PinnedUnitTransformer):
             model = cache.model
             if callee is None:
                 return False
-            return model.reading_the_code_of(callee, lambda: denotes_function_intrinsic(
+            return model.reading_the_code_of(
                 callee,
-                model,
-                cache.effects,
-                cache.dominance,
-                eval_string=self._eval_string,
-                read_effect=self._read_effect,
-                positioned_value=cache.tampering.singular_value_at,
-                spliced_names=self._spliced_names,
-                builtin_function=self._builtin_function(root),
-            ) is True)
+                lambda: denotes_function_intrinsic(
+                    callee,
+                    model,
+                    cache.effects,
+                    cache.dominance,
+                    eval_string=self._eval_string,
+                    read_effect=self._read_effect,
+                    positioned_value=cache.tampering.singular_value_at,
+                    spliced_names=self._spliced_names,
+                    builtin_function=self._builtin_function(root),
+                ) is True,
+            )
 
         return resolve
 
@@ -1504,11 +1535,10 @@ class JsReflectionInlining(PinnedUnitTransformer):
 
         return resolve
 
-    def _inline_statements(self, root: JsScript, unit: Node, code: list[Node]) -> bool:
+    def _inline_statements(self, root: JsScript, unit: Node, code: list[Node]) -> None:
         """
         Inline the reflective statements of *code*, the code of *unit*: the statement *unit* is
-        where it stands at the top of *root*, and those of each block of its code. Give whether
-        any was inlined.
+        where it stands at the top of *root*, and those of each block of its code.
         """
         if (
             unit.parent is root
@@ -1521,8 +1551,7 @@ class JsReflectionInlining(PinnedUnitTransformer):
             edit.apply()
             self._confirm_retirement(unit)
             self.mark_changed()
-            return True
-        inlined = False
+            return
         for container in code:
             if not isinstance(container, JsBlockStatement):
                 continue
@@ -1538,9 +1567,7 @@ class JsReflectionInlining(PinnedUnitTransformer):
                 set_body(container, [*body[:i], *parsed, *body[i + 1:]])
                 self._confirm_retirement(original)
                 self.mark_changed()
-                inlined = True
                 i += len(parsed)
-        return inlined
 
     def _statements_inlined(
         self, original: Statement, root: JsScript, at_global_scope: bool,
@@ -1569,12 +1596,10 @@ class JsReflectionInlining(PinnedUnitTransformer):
                 )
         return parsed
 
-    def _inline_expressions(self, root: JsScript, code: list[Node]) -> bool:
+    def _inline_expressions(self, root: JsScript, code: list[Node]) -> None:
         """
-        Inline the reflective calls of *code* that stand in an expression, and give whether any was
-        inlined.
+        Inline the reflective calls of *code* that stand in an expression.
         """
-        inlined = False
         for node in code:
             if not isinstance(node, JsCallExpression):
                 continue
@@ -1587,8 +1612,6 @@ class JsReflectionInlining(PinnedUnitTransformer):
             self._remove_consumed_temporaries_of(node, None, 0)
             self._confirm_retirement(node)
             self.mark_changed()
-            inlined = True
-        return inlined
 
     def _lower_timers(self, root: JsScript, code: list[Node]) -> None:
         """

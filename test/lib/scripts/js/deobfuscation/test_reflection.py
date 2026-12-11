@@ -4221,6 +4221,68 @@ class TestALaterRunOfReflectionInliningAfterAnEdit(KeptAnalysisTest):
         self.assertWorkDoesNotGrow(work, 10)
 
     @skipped_without_pin
+    def test_an_edit_in_one_function_costs_the_pass_itself_nothing_for_another_setting_timers_on_functions_it_names(self):
+        def work(size: int) -> int:
+            timers = ' '.join(
+                F'function tick{k}() {{ use({k}); }} setTimeout(tick{k}, {k});'
+                F' var tock{k} = function () {{ use({k}); }}; setInterval(tock{k}, {k});'
+                for k in range(size)
+            )
+            return lines_of_a_later_run(
+                F'var big = function () {{ {timers} }}; big(); {_SMALL} console.log(small());',
+                _making_small_return_zero,
+                JsReflectionInlining,
+                reflection,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @todo
+    @skipped_without_pin
+    def test_an_edit_in_one_function_costs_the_pass_itself_nothing_for_another_setting_timers_on_parameters(self):
+        def work(size: int) -> int:
+            sleeps = ' '.join(
+                F'function sleep{k}(ms) {{ return new Promise(function (r) {{ setTimeout(r, ms); }}); }}'
+                for k in range(size)
+            )
+            return lines_of_a_later_run(
+                F'var big = function () {{ {sleeps} }}; big(); {_SMALL} console.log(small());',
+                _making_small_return_zero,
+                JsReflectionInlining,
+                reflection,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @todo
+    @skipped_without_pin
+    def test_an_edit_in_one_function_costs_the_pass_itself_nothing_for_another_setting_timers_on_methods(self):
+        def work(size: int) -> int:
+            timers = ' '.join(F'setTimeout(obj{k}.run, {k});' for k in range(size))
+            return lines_of_a_later_run(
+                F'var big = function () {{ {timers} }}; big(); {_SMALL} console.log(small());',
+                _making_small_return_zero,
+                JsReflectionInlining,
+                reflection,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @todo
+    @skipped_without_pin
+    def test_an_edit_in_one_function_costs_the_pass_itself_nothing_for_another_setting_timers_on_bound_functions(self):
+        def work(size: int) -> int:
+            timers = ' '.join(F'setTimeout(function () {{ use({k}); }}.bind(this), {k});' for k in range(size))
+            return lines_of_a_later_run(
+                F'var big = function () {{ {timers} }}; big(); {_SMALL} console.log(small());',
+                _making_small_return_zero,
+                JsReflectionInlining,
+                reflection,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
     def test_an_edit_of_a_function_costs_a_later_run_nothing_for_a_function_calling_it_however_often(self):
         def work(size: int) -> int:
             calls = ' '.join(F'small({k});' for k in range(size))

@@ -1914,13 +1914,15 @@ def receiver_owner(node: Node) -> Node | None:
     the climb notes the code of every unit it passes and of the unit holding the node it stops at:
     the code of an arrow is the code of no unit but its own.
     """
+    noting = notes_the_code_around()
     child = node
     cursor = node.parent
     while cursor is not None:
-        if MODEL_UNITS.is_unit(child):
+        if noting and MODEL_UNITS.is_unit(child):
             read_the_code_of(child)
         if not _shares_the_receiver_of(cursor, child):
-            read_the_code_of(covering_unit(MODEL_UNITS, child))
+            if noting:
+                read_the_code_of(covering_unit(MODEL_UNITS, child))
             return cursor
         child, cursor = cursor, cursor.parent
     return None
