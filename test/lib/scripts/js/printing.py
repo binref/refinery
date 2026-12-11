@@ -24,6 +24,7 @@ from refinery.lib.scripts.js.model import (
     JsFunctionDeclaration,
     JsIdentifier,
     JsParenthesizedExpression,
+    JsScript,
     JsStaticBlock,
     JsVariableDeclarator,
 )
@@ -144,6 +145,15 @@ def body_replaced(holder: Node, source: str) -> None:
     assert isinstance(body, (JsBlockStatement, JsStaticBlock))
     assert is_attached(body), F'the {type(holder).__name__} to edit is no longer part of its program'
     set_child_list(body, 'body', list(JsParser(source).parse().body))
+
+
+def top_statement_replaced(ast: JsScript, index: int, source: str) -> None:
+    """
+    Replace the statement at *index* of the body of *ast* with the first statement of *source*.
+    """
+    statements = list(ast.body)
+    statements[index] = JsParser(source).parse().body[0]
+    set_child_list(ast, 'body', statements)
 
 
 def value_set(node: Node, field: str, value: object) -> None:

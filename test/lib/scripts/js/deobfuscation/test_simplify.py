@@ -9,7 +9,7 @@ from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
-from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named
+from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named, top_statement_replaced
 from test.lib.scripts.js.run import deobfuscate_with_only, folded_expression, lines_of_a_later_run
 from test.lib.scripts.keptcheck import KeptAnalysisTest, checks
 
@@ -2531,12 +2531,6 @@ def _top_statements_inserted(ast: JsScript, index: int, source: str) -> None:
     set_child_list(ast, 'body', statements)
 
 
-def _top_statement_replaced(ast: JsScript, index: int, source: str) -> None:
-    statements = list(ast.body)
-    statements[index] = JsParser(source).parse().body[0]
-    set_child_list(ast, 'body', statements)
-
-
 def _the_function_expression_of(ast: JsScript) -> JsFunctionExpression:
     return next(node for node in ast.walk() if isinstance(node, JsFunctionExpression))
 
@@ -2652,7 +2646,7 @@ class TestALaterRunOfTheSimplificationsAfterAnEdit(TestBase):
         def work(size: int) -> int:
             return lines_of_a_later_run(
                 F'var big = function () {{ {_unfoldable(size)} }}; big(); use(0);',
-                lambda ast: lambda: _top_statement_replaced(ast, 2, 'use(1 + 1);'),
+                lambda ast: lambda: top_statement_replaced(ast, 2, 'use(1 + 1);'),
                 JsSimplifications,
             )
 

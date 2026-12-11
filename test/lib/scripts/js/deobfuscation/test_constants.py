@@ -29,11 +29,11 @@ from test.lib.scripts.js.differential import (
     what_each_script_prints,
 )
 from test.lib.scripts.js.node.oracle import behavior, requires_node
-from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named
+from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named, top_statement_replaced
 from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_with_only, folded, lines_of_a_later_run
 from test.lib.scripts.keptcheck import checks
 
-from refinery.lib.scripts import TREE_RECURSION_DEPTH, set_child_list
+from refinery.lib.scripts import TREE_RECURSION_DEPTH
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.deobfuscation import constants
 from refinery.lib.scripts.js.deobfuscation.constants import JsConstantInlining
@@ -2982,12 +2982,6 @@ def _the_static_block_of(ast: JsScript) -> JsStaticBlock:
     return next(node for node in ast.walk() if isinstance(node, JsStaticBlock))
 
 
-def _top_statement_replaced(ast: JsScript, index: int, source: str) -> None:
-    statements = list(ast.body)
-    statements[index] = JsParser(source).parse().body[0]
-    set_child_list(ast, 'body', statements)
-
-
 _SMALL = 'var small = function () { var y = 1; y = y + 1; return y; };'
 
 
@@ -3071,13 +3065,13 @@ class TestALaterRunOfTheInliningAfterAnEdit(TestBase):
     def test_a_constant_of_the_script_is_inlined_into_a_function_once_a_statement_at_the_top_stops_calling_a_function_writing_it(self):
         self._assertLeavesWhatARunFromScratchLeaves(
             'var k = 1; function h() { k = 2; } function f() { return k; } h(); console.log(f());',
-            lambda ast: _top_statement_replaced(ast, 3, 'use(0);'),
+            lambda ast: top_statement_replaced(ast, 3, 'use(0);'),
         )
 
     def test_a_constant_of_the_script_is_inlined_into_a_statement_an_edit_at_the_top_made_read_it(self):
         self._assertLeavesWhatARunFromScratchLeaves(
             'var k = 1; function f() { return 0; } use(0); console.log(f());',
-            lambda ast: _top_statement_replaced(ast, 2, 'use(k);'),
+            lambda ast: top_statement_replaced(ast, 2, 'use(k);'),
         )
 
     @skipped_without_pin
@@ -3108,7 +3102,7 @@ class TestALaterRunOfTheInliningAfterAnEdit(TestBase):
         def work(size: int) -> int:
             return lines_of_a_later_run(
                 F'var big = function () {{ {_stores_and_reads(size)} }}; big(); use(0);',
-                lambda ast: lambda: _top_statement_replaced(ast, 2, 'use(1);'),
+                lambda ast: lambda: top_statement_replaced(ast, 2, 'use(1);'),
                 JsConstantInlining,
             )
 
@@ -3120,7 +3114,7 @@ class TestALaterRunOfTheInliningAfterAnEdit(TestBase):
         def work(size: int) -> int:
             return lines_of_a_later_run(
                 F'{_stores_and_reads(size)} use(0);',
-                lambda ast: lambda: _top_statement_replaced(ast, 3 * size, 'use(1);'),
+                lambda ast: lambda: top_statement_replaced(ast, 3 * size, 'use(1);'),
                 JsConstantInlining,
                 constants,
             )
@@ -3147,7 +3141,7 @@ class TestALaterRunOfTheInliningAfterAnEdit(TestBase):
         def work(size: int) -> int:
             return lines_of_a_later_run(
                 F'var big = function () {{ {_stores_and_reads(size)} }}; big(); var a = f(); use(a);',
-                lambda ast: lambda: _top_statement_replaced(ast, 2, 'var a = 1;'),
+                lambda ast: lambda: top_statement_replaced(ast, 2, 'var a = 1;'),
                 JsConstantInlining,
             )
 

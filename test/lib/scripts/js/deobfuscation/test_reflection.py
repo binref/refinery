@@ -23,7 +23,13 @@ from test.lib.scripts.js.node.oracle import (
     host_behavior,
     requires_node,
 )
-from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named, printed
+from test.lib.scripts.js.printing import (
+    body_replaced,
+    declarator_named,
+    function_named,
+    printed,
+    top_statement_replaced,
+)
 from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_with_only, folded, lines_of_a_later_run
 from test.lib.scripts.keptcheck import KeptAnalysisTest, checks
 
@@ -4069,8 +4075,8 @@ class TestATemplateUnpackedFromAStringKeepsACharacterOutsideTheBasicPlane(TestBa
 
 
 A_NAME_A_LATER_EVAL_DECLARES_READ_THROUGH_AN_EVAL_THAT_RUNS_FIRST = (
-    "function f() { return eval('q'); } f(); eval('var q = 1;');",
-    "f(); eval('var q = 1;'); function f() { return eval('q'); }",
+    'function f() { return eval("q"); } f(); eval("var q = 1;");',
+    'f(); eval("var q = 1;"); function f() { return eval("q"); }',
 )
 
 A_FUNCTION_A_LATER_EVAL_DECLARES_BESIDE_A_WRITE_THROUGH_AN_INDIRECT_EVAL = (
@@ -4131,12 +4137,6 @@ def _making_w_answer_eval_of_its_parameter(ast: JsScript) -> None:
     body_replaced(function_named(ast, 'w'), 'return eval(c);')
 
 
-def _top_statement_replaced(ast: JsScript, index: int, source: str) -> None:
-    statements = list(ast.body)
-    statements[index] = JsParser(source).parse().body[0]
-    set_child_list(ast, 'body', statements)
-
-
 _SMALL = 'var small = function () { var y = f(); return y; };'
 
 
@@ -4189,7 +4189,7 @@ class TestALaterRunOfReflectionInliningAfterAnEdit(KeptAnalysisTest):
         def work(size: int) -> int:
             return lines_of_a_later_run(
                 F'var big = function () {{ {_plain(size)} }}; big(); use(0);',
-                lambda ast: lambda: _top_statement_replaced(ast, 2, 'use(1 + 1);'),
+                lambda ast: lambda: top_statement_replaced(ast, 2, 'use(1 + 1);'),
                 JsReflectionInlining,
             )
 

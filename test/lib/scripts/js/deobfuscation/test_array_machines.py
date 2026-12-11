@@ -15,7 +15,7 @@ from test.lib.scripts.js.differential import (
     prints,
 )
 from test.lib.scripts.js.node.oracle import behavior, requires_node
-from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named
+from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named, top_statement_replaced
 from test.lib.scripts.js.run import (
     deobfuscate_source,
     deobfuscate_within,
@@ -1507,12 +1507,6 @@ def _handing_the_machine_one_array(ast: JsScript) -> None:
     set_child_list(call, 'arguments', call.arguments[:1])
 
 
-def _top_statement_replaced(ast: JsScript, index: int, source: str) -> None:
-    statements = list(ast.body)
-    statements[index] = JsParser(source).parse().body[0]
-    set_child_list(ast, 'body', statements)
-
-
 _SMALL = 'var small = function () { var y = f(); return y; };'
 
 
@@ -1562,7 +1556,7 @@ class TestALaterRunOfTheMachineRecoveryAfterAnEdit(TestBase):
         def work(size: int) -> int:
             return lines_of_a_later_run(
                 F'var big = function () {{ {_plain(size)} }}; big(); use(0);',
-                lambda ast: lambda: _top_statement_replaced(ast, 2, 'use(1 + 1);'),
+                lambda ast: lambda: top_statement_replaced(ast, 2, 'use(1 + 1);'),
                 JsStateMachineUnflattening,
             )
 
