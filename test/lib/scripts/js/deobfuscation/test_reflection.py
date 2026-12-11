@@ -2883,6 +2883,7 @@ class TestAValueComputedWithABuiltinThatCodeFromAStringReplacedIsKept(TestBase):
         self.assertNotIn('\'x+y\'', folded(_A_CONSTRUCTION_REPLACING_SPLIT_THEN_A_CONSTRUCTION_CALLING_IT_AND_NO_SURFACE))
 
     @todo
+    @skipped_without_pin
     def test_the_trusting_model_does_not_fold_the_call_computing_with_split_with_the_replaced_split(self):
         for label, source in _A_CONSTRUCTION_REPLACING_SPLIT_THEN_A_CONSTRUCTION_CALLING_IT.items():
             with self.subTest(label):
@@ -3884,6 +3885,7 @@ class TestAJoinAfterCodeBuiltFromTextThatReplacesIt(TestBase):
         self.assertIn('[1, 2].join()', deobfuscate_source(source))
 
     @todo
+    @skipped_without_pin
     def test_the_join_is_not_folded_where_a_decoder_spells_the_keys(self):
         patch = '"Array.prototype.join = function () { return 7; }"'
         source = inspect.cleandoc(F"""
