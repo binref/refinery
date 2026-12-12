@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import inspect
+import sys
 
 from typing import Callable
 
-from test import TestBase, backlog, opportunity, skipped_without_pin
+from test import TestBase, backlog, opportunity, skipped_without_pin, todo
 from test.lib.scripts import a_program
 from test.lib.scripts.guard import guarding
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
@@ -14,12 +15,14 @@ from test.lib.scripts.js.printing import body_replaced, declarator_named, functi
 from test.lib.scripts.js.run import deobfuscate_source, lines_of_a_later_run
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
+from refinery.lib.scripts import set_child_list
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation import admission, deobfuscate, evaluator, interpreter
 from refinery.lib.scripts.js.deobfuscation.evaluator import JsFunctionEvaluator
 from refinery.lib.scripts.js.deobfuscation.interpreter import IrreducibleExpression, JsInterpreter
 from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.model import (
+    JsBlockStatement,
     JsFunctionDeclaration,
     JsFunctionExpression,
     JsIdentifier,
@@ -2748,6 +2751,12 @@ def _functions_no_call_reaches(size: int) -> str:
     return F'var lib = function () {{ {functions} }}; use(lib); {_SMALL} console.log(small(1));'
 
 
+def _first_statements_dropped(function: JsFunctionDeclaration, count: int) -> None:
+    body = function.body
+    assert isinstance(body, JsBlockStatement)
+    set_child_list(body, 'body', list(body.body[count:]))
+
+
 class TestALaterRunOfTheFunctionEvaluatorAfterAnEdit(KeptAnalysisTest):
 
     def _assertLeavesWhatARunFromScratchLeaves(self, source: str, edit: Callable[[JsScript], None]):
@@ -2875,6 +2884,13 @@ class TestALaterRunOfTheFunctionEvaluatorAfterAnEdit(KeptAnalysisTest):
             lambda ast: top_statement_replaced(ast, 0, 'var a = 3;'),
         )
 
+    def test_a_call_is_spliced_once_an_edit_removes_a_local_of_the_function_around_it_named_as_what_its_callee_returns(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function F(n) { switch (n) { case 1: return x; } }'
+            ' function W() { var x = input(); use(x); function run() { use(F(1)); } use(run); } use(W);',
+            lambda ast: _first_statements_dropped(function_named(ast, 'W'), 2),
+        )
+
     def test_a_call_is_not_folded_once_an_edit_makes_its_callee_call_a_function_with_an_effect(self):
         self._assertAgreesWithARunFromScratch(
             'function G(x) { return x * 2; } function F(x) { return G(x) + 1; } var a = input(); use(F(a));',
@@ -2960,3 +2976,36 @@ class TestTheFunctionEvaluatorDecidesInTheOrderOfOneWalk(TestBase):
             ),
             'console.log(externalThing);',
         )
+
+    def test_a_call_of_a_function_whose_body_holds_a_call_spliced_by_a_lookup_is_folded_where_both_stand_in_a_function(self):
+        self.assertEqual(
+            deobfuscate_source(
+                '(function () {'
+                ' function sel(n) { switch (n) { case 1: return "a"; case 2: return externalThing; } }'
+                ' function w() { return sel(2); } console.log(w());'
+                ' })();'
+            ),
+            inspect.cleandoc('''
+                (function() {
+                  console.log(externalThing);
+                })();
+            '''),
+        )
+
+
+class TestAChainOfNamesEachGivenAJoinOfTheOneBefore(TestBase):
+
+    @todo
+    def test_a_call_reading_the_last_of_a_chain_of_50_names_is_folded(self):
+        joins = ' '.join(F'var a{k} = [a{k - 1}, "z"].join("-");' for k in range(1, 51))
+        source = F'var a0 = ["x", "y"].join("-"); {joins} function f(i) {{ return a50 + i; }} console.log(f(1));'
+        tail = '-z' * 50
+        ambient = sys.getrecursionlimit()
+        sys.setrecursionlimit(1000)
+        try:
+            printed = deobfuscate_source(source)
+        except RecursionError:
+            printed = None
+        finally:
+            sys.setrecursionlimit(ambient)
+        self.assertEqual(printed, F'console.log(\'x-y{tail}1\');')

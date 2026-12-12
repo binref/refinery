@@ -460,6 +460,26 @@ class Node:
                 if not isinstance(child, kinds) or not stops(child):
                     stack.append(child)
 
+    def walk_in_order_up_to(
+        self,
+        kinds: tuple[type[Node], ...],
+        stops: Callable[[Node], bool],
+    ) -> Generator[Node, None, None]:
+        """
+        The nodes `walk_in_order_short_of` yields and, where the walk reaches it, every node below
+        this one that it passes over, but no node below such a node: the code one part of the tree
+        holds, in the order of the source, with the root of each part nested in it where it stands.
+        """
+        stack: list[Node] = [self]
+        while stack:
+            node = stack.pop()
+            yield node
+            if node is not self and isinstance(node, kinds) and stops(node):
+                continue
+            cached = node._child_cache
+            children = cached[1] if cached is not None and cached[0] == _mutation_epoch else node.children()
+            stack.extend(reversed(children))
+
     def walk_in_order(self) -> Generator[Node, None, None]:
         """
         Pre-order left-to-right traversal that preserves source order:

@@ -9,7 +9,14 @@ from typing import TYPE_CHECKING, Iterator
 if TYPE_CHECKING:
     from refinery.lib.scripts.js.values import Value
 
-from refinery.lib.scripts import Node, Transformer, _remove_from_parent, _replace_in_parent, attached_since, tree_version
+from refinery.lib.scripts import (
+    Node,
+    Transformer,
+    _remove_from_parent,
+    _replace_in_parent,
+    attached_since,
+    tree_version,
+)
 from refinery.lib.scripts.js.analysis.cache import model_cache
 from refinery.lib.scripts.js.analysis.effects import EffectModel
 from refinery.lib.scripts.js.analysis.model import (
@@ -54,10 +61,12 @@ class JsFunctionEvaluator(PinnedUnitTransformer):
     computed results. Handles named function calls and IIFEs.
 
     The pass looks at one unit of the semantic model at a time
-    (`refinery.lib.scripts.js.deobfuscation.helpers.PinnedUnitTransformer`) and walks: a unit before
-    the units nested in it, and the code of each in the order of the source, so that a call is tried
-    before the calls in it and a fold leaves the calls it takes away untried (`look`). It does not
-    renew the models it holds (`JsFunctionEvaluator.run`).
+    (`refinery.lib.scripts.js.deobfuscation.helpers.PinnedUnitTransformer`) and walks: it decides in
+    the order of one walk of the whole program, the code of a unit in the order of the source and a
+    unit nested in it where the walk reaches its root, so that a call is tried before the calls in
+    it, a fold leaves the calls it takes away untried, and a call written after a function runs the
+    body the folds in that function left (`look`). It does not renew the models it holds
+    (`JsFunctionEvaluator.run`).
     """
 
     asks = True
@@ -121,18 +130,27 @@ class JsFunctionEvaluator(PinnedUnitTransformer):
 
     def look(self, program: Node, unit: Node) -> None:
         """
-        Try every call of the code of *unit* (`code_of`) the folds before it left in the tree, and
-        put what a call folds into in its place. The calls in the code a fold takes away are
-        admitted for the functions a run looking at every unit tries (`_count_the_calls_in`). A unit
-        nested in *unit* is looked at after it, where a walk of the program reaches it: no decision
-        of the pass reads what a fold in another unit showed, its models being held and whether a
-        call may be run decided before the first fold, so the order of the units matters where a
-        fold takes a unit away alone, which the sweep then does not look at.
+        Try every call of the code of *unit* the folds before it left in the tree, in the order of
+        the source, and put what a call folds into in its place; where the walk reaches the root of
+        a unit nested in *unit* that is due in this sweep, look at that unit there, in a block of
+        its own (`refinery.lib.scripts.unitpass.UnitTransformer.looking`), so that the decisions
+        come in the order of one walk of the whole program (`_walk_of`). A call written after a
+        function in the code of *unit* thus runs the body the folds in that function left, as the
+        interpreter reads the code of a function it runs as it stands. The calls in the code a fold
+        takes away are admitted for the functions a run looking at every unit tries
+        (`_count_the_calls_in`).
         """
         admission = self._admission
         assert admission is not None
         epoch = tree_version(program)
-        for node in list(self.code_of(unit)):
+        in_place = self._in_place
+        for node in list(self._walk_of(unit)):
+            if node in in_place:
+                if tree_version(program) == epoch or attached_since(node, epoch):
+                    in_place.discard(node)
+                    with self.looking(node):
+                        self.look(program, node)
+                continue
             if not isinstance(node, JsCallExpression) or node.callee is None:
                 continue
             if tree_version(program) != epoch and not attached_since(node, epoch):
@@ -151,6 +169,19 @@ class JsFunctionEvaluator(PinnedUnitTransformer):
                 self._count_the_calls_in(node, admission)
             if _replace_in_parent(node, replacement):
                 self.mark_changed()
+
+    def _walk_of(self, unit: Node) -> Iterator[Node]:
+        """
+        The nodes of the code of *unit* in the order of the source, each before the nodes below it,
+        and the root of each unit nested in it where the walk reaches it, but no node below such a
+        root (`refinery.lib.scripts.Node.walk_in_order_up_to`). The program has no code but its
+        statements, each a unit of its own that the sweep looks at in the order of the source
+        (`code_of`).
+        """
+        if unit.is_program:
+            return self.code_of(unit)
+        rule = self.units
+        return unit.walk_in_order_up_to(rule.nested_kinds, rule.is_unit)
 
     def _count_the_calls_in(self, node: Node, admission: CallAdmission) -> None:
         """
@@ -433,6 +464,9 @@ class JsFunctionEvaluator(PinnedUnitTransformer):
         A binding *node* itself introduces travels with it and stays intact. Every reference is resolved
         through the model, so shadowing and destructuring are exact; a free name whose read crosses a
         `with` in *func* is treated as unsafe, since its runtime target cannot be matched at *call_site*.
+        A name is looked up where *call_site* stands as the code around the call is read
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.looked_up_from`): an edit of a unit
+        around the call that declares the name, or stops declaring it, makes the look due again.
         """
         model = self.held_models().model
         call_scope = model.scope_of(call_site)
@@ -451,11 +485,11 @@ class JsFunctionEvaluator(PinnedUnitTransformer):
             if binding is None:
                 if model.read_has_dynamic_effect(child):
                     return True
-                if model.lookup(child.name, call_scope) is not None:
+                if model.looked_up_from(child.name, call_scope) is not None:
                     return True
                 continue
             if not binding.scope.introduced_within(func):
-                if model.lookup(child.name, call_scope) is not binding:
+                if model.looked_up_from(child.name, call_scope) is not binding:
                     return True
                 continue
             if binding in param_bindings:

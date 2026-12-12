@@ -4605,6 +4605,24 @@ class SemanticModel:
             scope = scope.parent
         return None
 
+    @read_path(ReadKind.STANDING)
+    def looked_up_from(self, name: str, scope: Scope | None) -> Binding | None:
+        """
+        The binding *name* resolves to from *scope* outward (`lookup`), asked as a question about
+        the code around a node: where the computation in progress notes the code around a node,
+        the code of the unit holding each scope the search passes is noted as looked at
+        (`refinery.lib.scripts.js.analysis.reads.read_the_code_of`), since an edit there may declare
+        the name or stop declaring it.
+        """
+        if notes_the_code_around():
+            cursor = scope
+            while cursor is not None:
+                read_the_code_of(self.unit_of(cursor.node))
+                if name in cursor.bindings or cursor.is_dynamic:
+                    break
+                cursor = cursor.parent
+        return self.lookup(name, scope)
+
     def is_reference(self, node: JsIdentifier) -> bool:
         """
         Whether *node* is a referencing occurrence of a name: it occupies a use position and is not a
