@@ -89,7 +89,9 @@ class TestCallAdmission(TestBase):
             cases = ' '.join(F'case {k}: return on{k}(node);' for k in range(handlers))
             parts = [F'function visit(node) {{ switch (node[0]) {{ {cases} default: return node[1]; }} }}']
             parts.extend(
-                F'function on{k}(node) {{ return visit(node[1]) + visit(node[2]) * {k + 1}; }}' for k in range(handlers))
+                F'function on{k}(node) {{ return visit(node[1]) + visit(node[2]) * {k + 1}; }}'
+                for k in range(handlers)
+            )
             parts.append('SINK(on0([0, [1, 2], 3]));')
             return self._work_of_admitting(' '.join(parts), 'on0')
 

@@ -1801,7 +1801,7 @@ class TestTheLooksOfAUnitPass(TestBase):
         with checks(on=False):
             _driven(ast, _AskingWhetherEachReturnRunsAtMostOnce)
         looks = _looks_of(ast, _AskingWhetherTheBuiltInsAreIntactAtItsReturnAndFoldingInU)
-        self.assertEqual(_printed(_named(ast, 'u')), "function u() { return 'now'; }")
+        self.assertEqual(_printed(_named(ast, 'u')), 'function u() { return \'now\'; }')
         self.assertEqual(looks.count('f'), 1)
 
     @opportunity
@@ -1809,7 +1809,7 @@ class TestTheLooksOfAUnitPass(TestBase):
     def test_a_look_asking_whether_the_built_ins_are_intact_at_its_point_is_not_taken_again_after_a_folding_run_that_found_the_sites(self):
         ast = _parsed(_A_HAND_OVER_IN_E_BEFORE_F_AND_A_FOLD_IN_U)
         looks = _looks_of(ast, _AskingWhetherTheBuiltInsAreIntactAtItsReturnAndFoldingInU)
-        self.assertEqual(_printed(_named(ast, 'u')), "function u() { return 'now'; }")
+        self.assertEqual(_printed(_named(ast, 'u')), 'function u() { return \'now\'; }')
         self.assertEqual(looks.count('f'), 1)
 
     @skipped_without_kept_looks

@@ -2876,7 +2876,22 @@ class TestALaterRunOfTheFunctionEvaluatorAfterAnEdit(KeptAnalysisTest):
             ' function f() { return String(W); } console.log(f());'
         ).parse()
         deobfuscate(ast)
-        self.assertIn('g[0].toString = function', JsSynthesizer().convert(ast))
+        self.assertEqual(
+            JsSynthesizer().convert(ast),
+            inspect.cleandoc('''
+                function W(a) {
+                  return a + 1;
+                }
+                var g = [W];
+                g[0].toString = function() {
+                  return "x";
+                };
+                function f() {
+                  return String(W);
+                }
+                console.log(f());
+            '''),
+        )
 
     def test_a_function_whose_one_call_stood_in_code_a_later_fold_took_away_is_removed_as_from_scratch(self):
         self._assertLeavesWhatARunFromScratchLeaves(

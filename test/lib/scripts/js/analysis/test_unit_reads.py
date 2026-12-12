@@ -1484,7 +1484,7 @@ class _AskingFromFWhetherWIsLeftTheConversionItWasWrittenWith(UnitTransformer):
 
 
 _A_CATCH_PARAMETER_A_VAR_STORES_INTO_READ_IN_K = (
-    "try { throw 0; } catch (b) { var b = 'c'; var k = function () { return b; }; console.log(k()); }"
+    'try { throw 0; } catch (b) { var b = "c"; var k = function () { return b; }; console.log(k()); }'
 )
 
 
@@ -1499,7 +1499,7 @@ class _AskingTheValuesOfTheNameKReturns(UnitTransformer):
         return self.generic_visit(node)
 
 
-_A_FUNCTION_DECLARED_IN_A_BLOCK_AT_THE_TOP ='{ function k() { return 0; } } if (1) { function m() { return 1; } } console.log(1);'
+_A_FUNCTION_DECLARED_IN_A_BLOCK_AT_THE_TOP = '{ function k() { return 0; } } if (1) { function m() { return 1; } } console.log(1);'
 
 
 class _AskingWhetherABlockMayGiveTheScriptItsValue(UnitTransformer):
