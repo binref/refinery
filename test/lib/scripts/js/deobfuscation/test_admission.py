@@ -1,12 +1,20 @@
 from __future__ import annotations
 
-from test import TestBase, lines_executed
+import gc
+import weakref
 
-from refinery.lib.scripts import _clone_node
+from unittest import mock
+
+from test import TestBase, lines_executed, wontfix
+from test.lib.scripts.js.printing import body_replaced, function_named, top_statement_replaced
+
+from refinery.lib.scripts import _clone_node, tree_version
 from refinery.lib.scripts.js.analysis.cache import ModelCache
-from refinery.lib.scripts.js.deobfuscation.admission import CallAdmission
-from refinery.lib.scripts.js.model import JsCallExpression, JsIdentifier
+from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
+from refinery.lib.scripts.js.deobfuscation.admission import CallAdmission, KeptPurity
+from refinery.lib.scripts.js.model import JsCallExpression, JsFunctionDeclaration, JsIdentifier, JsScript
 from refinery.lib.scripts.js.parser import JsParser
+from refinery.lib.scripts.modelcache import KeptResultDisagrees, ModelCacheBase
 
 
 class TestCallAdmission(TestBase):
@@ -107,3 +115,79 @@ class TestCallAdmission(TestBase):
     def test_no_trust_question_is_answered_about_a_copy_outside_the_tree(self):
         admission, call = self._admission('function add(a, b) { return a + b; } SINK(add(1, 2));', 'add')
         self.assertIsNone(admission.trust_at(_clone_node(call)))
+
+    def test_a_function_an_edit_in_a_pin_made_impure_is_refused_after_the_pin_where_an_admission_was_built_in_it(self):
+        script = JsParser('var K = 5; function F(x) { return x + K; } function g() { use(0); } use(g); SINK(F(1));').parse()
+        cache = ModelCache(script)
+        CallAdmission(cache, script)
+        with cache.pinned():
+            body_replaced(function_named(script, 'g'), 'K = input();')
+            CallAdmission(cache, script)
+        admission = CallAdmission(ModelCache(script), script)
+        self.assertFalse(admission.is_pure(function_named(script, 'F')))
+
+    def test_a_function_reading_one_an_edit_made_pure_is_admitted_after_an_admission_whose_update_raised(self):
+        script = JsParser(
+            'var K = 5; function G(x) { return x + K; } function F(x) { return G(x) * 2; }'
+            ' function h() { K = input(); } use(h); SINK(F(1));'
+        ).parse()
+        CallAdmission(ModelCache(script), script)
+        body_replaced(function_named(script, 'h'), 'use(0);')
+        reader = function_named(script, 'F')
+        read = KeptPurity._read
+
+        def raising(purity: KeptPurity, admission: CallAdmission, function: JsFunctionDeclaration):
+            if function is reader:
+                raise RecursionError
+            return read(purity, admission, function)
+
+        with mock.patch.object(KeptPurity, '_read', raising), self.assertRaises(RecursionError):
+            CallAdmission(ModelCache(script), script)
+        self.assertTrue(CallAdmission(ModelCache(script), script).is_pure(reader))
+
+    def test_a_function_an_edit_replaced_is_freed_once_the_answers_kept_for_every_function_stand_past_the_edit(self):
+        kept: list[JsScript] = []
+
+        def replacing() -> weakref.ref[JsFunctionDeclaration]:
+            script = JsParser('function h(x) { return x + 1; } SINK(h(1)); use(0);').parse()
+            CallAdmission(ModelCache(script), script)
+            replaced = weakref.ref(function_named(script, 'h'))
+            top_statement_replaced(script, 0, 'function h(x) { return x + 2; }')
+            CallAdmission(ModelCache(script), script)
+            top_statement_replaced(script, 2, 'use(1);')
+            CallAdmission(ModelCache(script), script)
+            kept.append(script)
+            return replaced
+
+        replaced = replacing()
+        gc.collect()
+        self.assertIsNone(replaced())
+
+    def test_the_check_refuses_kept_answers_whose_constant_a_method_chain_reads_drifted(self):
+        script = JsParser('var K = 5; var T = [K, 1].join("-"); function f() { return T; } SINK(f()); use(0);').parse()
+        cache = ModelCache(script)
+        CallAdmission(cache, script)
+        purity = KeptPurity.kept(cache)
+        assert purity is not None
+        model = cache.model
+        for name, value in (('K', 6.0), ('T', '6-1')):
+            declaration = model.root_scope.bindings[name].declarations[0]
+            held = purity.declared.kept(declaration)
+            assert held is not None
+            purity.declared.keep(declaration, (True, value), held[1], model.unit_as_read)
+        top_statement_replaced(script, 4, 'use(1);')
+        with mock.patch.object(ModelCacheBase, 'check_reuse', True), self.assertRaises(KeptResultDisagrees):
+            CallAdmission(ModelCache(script), script)
+
+    @wontfix('no run asks an admission after the state of the run changed and changed back')
+    def test_the_constant_of_a_name_is_found_again_once_the_run_settles_the_tree_it_reopened(self):
+        script = JsParser('function W(a) { return a + 1; } var g = [W]; var K = String(W).slice(0, 8); SINK(K);').parse()
+        settlement = ConversionSettlement()
+        cache = ModelCache(script, None, settlement)
+        settlement.settle(tree_version(script))
+        admission = CallAdmission(cache, script)
+        name = cache.model.root_scope.bindings['K']
+        settlement.reopen()
+        admission.binding_constant(name)
+        settlement.settle(tree_version(script))
+        self.assertEqual(CallAdmission(cache, script).binding_constant(name), (True, 'function'))

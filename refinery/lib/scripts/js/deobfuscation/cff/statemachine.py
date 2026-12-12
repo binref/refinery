@@ -31,7 +31,6 @@ from refinery.lib.scripts.js.analysis.cfg import build_cfg
 from refinery.lib.scripts.js.analysis.environment import FileKind
 from refinery.lib.scripts.js.analysis.evaluation import evaluated_later
 from refinery.lib.scripts.js.analysis.intrinsics import denoting_leaves
-from refinery.lib.scripts.js.analysis.reads import NotedAnswers, apart, read_the_name
 from refinery.lib.scripts.js.analysis.model import (
     annex_b_function_home,
     is_direct_eval_call,
@@ -45,6 +44,7 @@ from refinery.lib.scripts.js.analysis.model import (
     strict_at,
     walk_receiver_scope,
 )
+from refinery.lib.scripts.js.analysis.reads import NotedAnswers, apart, read_the_name
 from refinery.lib.scripts.js.deobfuscation.admission import CallAdmission
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     PinnedUnitTransformer,

@@ -6,6 +6,7 @@ values a machine computes.
 from __future__ import annotations
 
 import math
+import weakref
 
 from typing import TYPE_CHECKING, AbstractSet, Callable, Hashable, Iterable, NamedTuple
 
@@ -13,7 +14,7 @@ if TYPE_CHECKING:
     from refinery.lib.scripts.js.analysis.cache import ModelCache
     from refinery.lib.scripts.js.values import Value
 
-from refinery.lib.scripts import Node, kept_results, tree_root, tree_version
+from refinery.lib.scripts import Node, kept_results, tree_root
 from refinery.lib.scripts.analysis.components import strongly_connected_components
 from refinery.lib.scripts.js.analysis.changes import (
     ASKED_OF_THE_RUN,
@@ -335,8 +336,6 @@ def _offset(node: Node) -> int:
     return node.offset
 
 
-
-
 def _resolved(scope: Scope | None, name: str) -> Binding | None:
     """
     The binding *name* resolves to from *scope* outward, or `None` where no scope binds it.
@@ -345,8 +344,6 @@ def _resolved(scope: Scope | None, name: str) -> Binding | None:
     while current is not None and name not in current.bindings:
         current = current.parent
     return None if current is None else current.bindings[name]
-
-
 
 
 _READ: frozenset[type[ReportChain]] = frozenset({
@@ -396,9 +393,9 @@ class KeptPurity:
     """
     For every function of one tree, whether a call of it may be run where it is in place
     (`CallAdmission.is_pure`), kept with the tree (`refinery.lib.scripts.kept_results`) under the
-    options of the models, and brought up to the tree as it stands by every admission built over
-    it before the admission answers anything (`KeptPurity.current`): every answer is one about the
-    tree the admission was built for, as the run building it found it.
+    options of the models, and brought up to the tree the models describe by every admission built
+    over it before the admission answers anything (`KeptPurity.current`): every answer is one about
+    the tree the admission was built for, as the run building it found it.
 
     A function is admitted where a name holds it unambiguously
     (`refinery.lib.scripts.js.analysis.effects.EffectModel.unambiguous_function`, the filter the
@@ -421,11 +418,15 @@ class KeptPurity:
     reads one that changed, a group after every group it reads, and the functions reading the
     answers that changed, and so on: a change stops where an answer stays as it was. The functions
     whose answer an update changed or dropped are listed (*changes*), so that a reader standing at
-    a position of that list knows what changed since (`KeptPurity.changed_since`).
+    a position of that list knows what changed since (`KeptPurity.changed_since`). The list holds
+    them weakly: a function nothing else holds is one no reader took an answer about.
 
-    The constants of bindings and the values of method chains an update or an admission works out
-    are kept for the version of the tree and the answers about the state of the run (*constants*,
-    *chains*), which every admission built there answers with.
+    The constant of a binding a `var`, `let` or `const` declares once is kept across edits as an
+    answer about the name declaring it, held in the index like the answers about functions
+    (*declared*). Every other constant of a binding and the value of every method chain an update
+    or an admission works out are kept for the version of the tree and the answers about the state
+    of the run (*constants*, *chains*), which every admission built there answers with, and so is
+    what working one out told the run (`_told`).
     """
 
     def __init__(self, model: SemanticModel):
@@ -434,7 +435,7 @@ class KeptPurity:
         self.answers: KeptAnswers[_Answer] = KeptAnswers(self.index, Holder.ANSWER)
         self.standing: Standing | None = None
         self.version: int | None = None
-        self.changes: list[frozenset[Node]] = []
+        self.changes: list[weakref.WeakSet[Node]] = []
         self.declared: KeptAnswers[tuple[bool, Value]] = KeptAnswers(self.index, Holder.ANSWER)
         self.constants: NotedAnswers[Binding, tuple[bool, Value]] = NotedAnswers()
         self.chains: NotedAnswers[Node, tuple[bool, Value]] = NotedAnswers()
@@ -472,22 +473,29 @@ class KeptPurity:
     @classmethod
     def current(cls, admission: CallAdmission) -> KeptPurity:
         """
-        The answers the tree of the models of *admission* keeps, brought up to the tree as it now
-        stands, apart from every computation in progress; new answers where the tree keeps none,
-        keeps them for another semantic model, or where what changed since they stood is not known.
+        The answers the tree of the models of *admission* keeps, brought up to the tree those models
+        describe (`_update`), apart from every computation in progress; new answers where the tree
+        keeps none, keeps them for another semantic model, or where what changed since they stood is
+        not known. An update that raises leaves no answers with the tree, as an update of a kept
+        model does (`refinery.lib.scripts.modelcache.KeptSlot`): the answers it already changed are
+        listed nowhere, so the next admission decides every function again.
         """
         models = admission.cache
         model = admission.effects.model
         store = kept_results(models.root)
         key = cls._key(models)
         with apart():
-            kept = store.get(key)
-            if isinstance(kept, KeptPurity) and kept.model is model:
-                admission._purity = kept
-                if kept._update(admission):
-                    return kept
-            kept = store[key] = admission._purity = cls(model)
-            kept._update(admission)
+            try:
+                kept = store.get(key)
+                if isinstance(kept, KeptPurity) and kept.model is model:
+                    admission._purity = kept
+                    if kept._update(admission):
+                        return kept
+                kept = store[key] = admission._purity = cls(model)
+                kept._update(admission)
+            except BaseException:
+                cls.forget(models)
+                raise
         return kept
 
     @property
@@ -499,11 +507,12 @@ class KeptPurity:
 
     def changed_since(self, position: int) -> set[Node]:
         """
-        The functions whose answer an update after *position* changed or dropped.
+        The functions whose answer an update after *position* changed or dropped, of those that
+        something else still holds.
         """
         found: set[Node] = set()
         for changed in self.changes[position:]:
-            found |= changed
+            found.update(changed)
         return found
 
     def answer(self, function: Node) -> _Answer | None:
@@ -555,18 +564,20 @@ class KeptPurity:
 
     def _update(self, admission: CallAdmission, checked: bool = True) -> bool:
         """
-        Bring the answers up to the tree of the models of *admission* as it stands, where it is
-        known what changed since they stood; whether it is. Where kept results are *checked*
-        against those built from scratch (`refinery.lib.scripts.modelcache.ModelCacheBase`), so are
-        the answers (`_check`).
+        Bring the answers up to the tree the models of *admission* describe
+        (`refinery.lib.scripts.modelcache.ModelCacheBase.described`), where it is known what changed
+        since they stood; whether it is. Inside a pin the tree moved past, that is the tree the pin
+        holds the models of, which the answers are then kept for: the first update after the pin
+        learns every edit made since. Where kept results are *checked* against those built from
+        scratch (`refinery.lib.scripts.modelcache.ModelCacheBase`), so are the answers (`_check`).
         """
         models = admission.cache
         model = self.model
-        version = tree_version(models.root)
+        version = models.described
         pending: set[Node] = set()
         dropped: set[Node] = set()
         if self.standing is None:
-            pending.update(node for node in model.root.walk() if isinstance(node, FUNCTION_NODES))
+            pending.update(unit for unit in model.units.units if isinstance(unit, FUNCTION_NODES))
         elif version != self.version:
             self.declared.settle(model.unit_as_read)
             changed = self.standing.until(models.standing(_READ, self.index.states_named()))
@@ -585,12 +596,13 @@ class KeptPurity:
             self.constants = NotedAnswers()
             self.chains = NotedAnswers()
             self._asked = set()
+            self._telling = {}
         self._run = run
         pending.update(self._forgotten(self._answered_otherwise(models)))
         pending = {function for function in pending if model.units.knows(function)}
         changes = self._decide(admission, pending) | dropped
         if changes or self.standing is None:
-            self.changes.append(frozenset(changes))
+            self.changes.append(weakref.WeakSet(changes))
         self.standing = models.standing(_READ, self.index.states_named())
         self.version = version
         if checked and ModelCacheBase.check_reuse:
@@ -727,8 +739,10 @@ class KeptPurity:
         notes = ReadNotes()
         with computing(model, function, notes):
             around = model.units.holding(function)
-            names = model.function_names(function) if around is None else model.reading_the_code_of(
-                around, lambda: model.function_names(function))
+            if around is None:
+                names = model.function_names(function)
+            else:
+                names = model.reading_the_code_of(around, lambda: model.function_names(function))
             held = (
                 names is not None
                 and effects.unambiguous_function(names.own) is function
@@ -798,10 +812,16 @@ class KeptPurity:
         """
         Raise `refinery.lib.scripts.modelcache.KeptResultDisagrees` where an answer held differs
         from the one deciding every function of the tree from scratch gives, or where the answers
-        held are not those of every function of the tree.
+        held are not those of every function of the tree. The answers from scratch work out every
+        constant and value of a method chain they read themselves: the admission answers from them
+        while they are decided, so the check reads none of the answers held here and adds none.
         """
         fresh = KeptPurity(self.model)
-        fresh._update(admission, checked=False)
+        admission._purity = fresh
+        try:
+            fresh._update(admission, checked=False)
+        finally:
+            admission._purity = self
         mine = {function: held.pure for function in self.answers if (held := self.answer(function)) is not None}
         theirs = {function: held.pure for function in fresh.answers if (held := fresh.answer(function)) is not None}
         if mine != theirs:
@@ -817,15 +837,16 @@ class CallAdmission:
     """
     Which calls of named functions the interpreter may run, for the tree one effect model was built
     over. A function is admitted as the answers the tree keeps for every function decide
-    (`KeptPurity`), which the admission brings up to the tree as it stands when it is built. A call
-    of one is admitted where it does not stand in the function's own body and the name it reads the
-    callee through holds the function before it runs (`callee`). The interpreter that runs it is
-    anchored at the call (`interpreter_at`).
+    (`KeptPurity`), which the admission brings up to the tree its models describe when it is built.
+    A call of one is admitted where it does not stand in the function's own body and the name it
+    reads the callee through holds the function before it runs (`callee`). The interpreter that
+    runs it is anchored at the call (`interpreter_at`).
 
-    The constants of bindings and the values of method chains are kept for the version of the tree
-    with the notes of what working them out read
-    (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`), which every computation taking one is
-    handed. A computation taking whether a call of a function may be run notes that read
+    The constants of bindings and the values of method chains are kept with the notes of what
+    working them out read (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`), which every
+    computation taking one is handed: the constant of a name a `var`, `let` or `const` declares
+    once across edits, and every other answer for the version of the tree (`KeptPurity`). A
+    computation taking whether a call of a function may be run notes that read
     (`refinery.lib.scripts.js.analysis.reads.ReadKind.ADMITTED`) and what deciding it asked and
     told the run, which is told again.
 
@@ -845,8 +866,8 @@ class CallAdmission:
         """
         Whether a call of *func* may be run where it is in place, as the answers kept for every
         function decide it (`KeptPurity`), read as that answer
-        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_whether_admitted`); a function
-        they hold no answer for, such as one a fold of the run wrote, is not admitted.
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_whether_admitted`); a
+        function they hold no answer for, such as one a fold of the run wrote, is not admitted.
         """
         return self.effects.model.reading_whether_admitted(func, lambda: self._admitted(func))
 
@@ -947,7 +968,8 @@ class CallAdmission:
         text spells; where its one value is a method chain, the value the fold of that chain
         computes where it stands (`method_chain_value`), which the text need not be able to hold:
         a table of more strings than a fold may write, split from one string, is read without being
-        written out. Kept for the version of the tree (`KeptPurity.constant`).
+        written out. Kept across edits where a `var`, `let` or `const` declares the name once, and
+        for the version of the tree otherwise (`KeptPurity.constant`).
         """
         answer, told = self._purity.constant(self, binding)
         self._tell_again(told)

@@ -57,7 +57,13 @@ from refinery.lib.scripts.js.analysis.model import (
     is_plain_store_target,
     own_arguments_binding,
 )
-from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, ReadNotes, apart, read_path
+from refinery.lib.scripts.js.analysis.reads import (
+    NotedAnswers,
+    ReadKind,
+    ReadNotes,
+    apart,
+    read_path,
+)
 from refinery.lib.scripts.js.analysis.records import ReferenceTest
 from refinery.lib.scripts.js.builtins import (
     PURE_GLOBAL_FUNCTIONS,
@@ -723,9 +729,9 @@ class EffectJudgments:
         stands, so asked for the first time once the tree has moved past the version the model was
         built for, as a pass holding the model across its own edits may ask, it scans nothing: this
         is `None`, and every question needing the scan refuses. The scan reads the whole program
-        apart from every computation in progress
-        (`refinery.lib.scripts.js.analysis.reads.apart`); what a question asks of it notes what it
-        reads (`refinery.lib.scripts.js.analysis.conversions.ConversionInstalls`).
+        apart from every computation in progress (`refinery.lib.scripts.js.analysis.reads.apart`);
+        what a question asks of it notes what it reads
+        (`refinery.lib.scripts.js.analysis.conversions.ConversionInstalls`).
         """
         return self._conversion_scan
 

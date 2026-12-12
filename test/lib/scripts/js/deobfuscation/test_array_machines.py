@@ -7,6 +7,7 @@ from typing import Callable
 from test import TestBase, opportunity, skipped_without_pin, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
+from test.lib.scripts.js.deobfuscation.cff_programs import CATCH_PARAM_QUALIFY_CFF
 from test.lib.scripts.js.differential import (
     Program,
     Reading,
@@ -1623,4 +1624,24 @@ class TestALaterRunOfTheMachineRecoveryAgreesWithARunFromScratch(KeptAnalysisTes
         self._assertLeavesWhatARunFromScratchLeaves(
             graded(before='function g() { seq[0] = 9; } use(g);'),
             lambda ast: body_replaced(function_named(ast, 'g'), 'use(0);'),
+        )
+
+
+def _graded_as(name: str, start: str) -> str:
+    return graded(start=start, prelude='', after='').replace('function grade(n)', F'function {name}(n)')
+
+
+class TestAMachineOfTheOtherDesignRecoveredBetweenTwoArrayMachines(KeptAnalysisTest):
+
+    def test_a_function_whose_machine_is_recovered_after_an_array_machine_was_declined_is_folded_where_it_is_called(self):
+        source = '\n'.join((
+            PRELUDE,
+            _graded_as('grade1', '[4, 5, 6]').replace('var ret;', 'let ret;'),
+            CATCH_PARAM_QUALIFY_CFF,
+            _graded_as('grade3', '[1, 1, 1]'),
+            'console.log(grade1(3), outer(), grade3(30), slice(0, 2));',
+        ))
+        self.assertEqual(
+            deobfuscate_source(source).splitlines()[-1],
+            'console.log(grade1(3), 10, grade3(30), [4, 5]);',
         )
