@@ -1258,6 +1258,7 @@ class TestPinnedAndUnpinnedRunsAgree(KeptAnalysisTest):
         with _without_the_pin():
             return deobfuscate_source(source)
 
+    @skipped_without_batching
     def test_the_corpus_reaches_the_same_final_output(self):
         for index, source in enumerate(_CORPUS):
             with self.subTest(sample=index):
