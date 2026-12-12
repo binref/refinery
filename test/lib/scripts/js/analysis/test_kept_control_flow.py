@@ -6,7 +6,7 @@ import weakref
 from typing import Callable
 from unittest import mock
 
-from test import TestBase, lines_executed
+from test import TestBase, lines_executed, opportunity
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 from test.lib.scripts.writecheck import TreeWrittenDirectly
 
@@ -444,6 +444,17 @@ class TestTheCostOfKeepingGraphs(KeptAnalysisTest):
             return lines_executed(lambda: cache.control_flow)
 
         self.assertWorkGrowsLinearly(work, 100)
+
+    @opportunity
+    def test_the_work_besides_the_edited_graph_does_not_grow_with_the_functions_no_edit_touched(self):
+        def work(count: int) -> int:
+            ast = self._functions(count)
+            cache = ModelCache(ast)
+            cache.control_flow
+            _rename_call(ast, F'a{count // 2}', 'z')
+            return lines_executed(lambda: cache.control_flow)
+
+        self.assertWorkDoesNotGrow(work, 100)
 
 
 class TestFactsKeptWithTheirGraph(KeptAnalysisTest):

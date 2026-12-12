@@ -51,13 +51,15 @@ class Holder(enum.Enum):
     What holds notes beside its node (`Owner`): the part of a unit; the last step of the summary
     of a run, which reads the run as a whole; the flow of the value of a place where code may run,
     which reads every position the value reaches; a store on the global object, which reads where
-    it stands; or the places of a program, as its facts list them, held by its root.
+    it stands; the places of a program, as its facts list them, held by its root; or an answer
+    kept across edits about the node, such as whether a call of a function may be run.
     """
     PART = 'part'
     LAST_STEP = 'last_step'
     FLOW = 'flow'
     STORE = 'store'
     PLACES = 'places'
+    ANSWER = 'answer'
 
 
 Owner = tuple[Holder, Node]
@@ -333,6 +335,7 @@ class KeptAnswers(Generic[_Answer]):
         self._answers: NotedAnswers[Node, _Answer] = NotedAnswers()
         self._index = index
         self._holder = holder
+        self._unsettled: list[Node] = []
 
     def answer(
         self,
@@ -356,11 +359,50 @@ class KeptAnswers(Generic[_Answer]):
                 taken(answer)
         return answer
 
+    def answer_unsettled(self, node: Node, compute: Callable[[ReadNotes], _Answer]) -> _Answer:
+        """
+        The answer kept for *node*, worked out by *compute* where none is kept, for a computation in
+        progress that takes its notes: they are settled and indexed only by the next `settle`, since
+        settling them changes notes that computation is checked against.
+        """
+        answers = self._answers
+        if node not in answers:
+            self._unsettled.append(node)
+        return answers.answer(node, compute)
+
+    def unsettled(self) -> list[tuple[Node, ReadNotes]]:
+        """
+        Every answer `answer_unsettled` worked out since the last `settle`, by its node, with its
+        notes.
+        """
+        return [(node, held[1]) for node in self._unsettled if (held := self._answers.kept(node)) is not None]
+
+    def settle(self, unit_of: Callable[[Node], Node | None]) -> None:
+        """
+        Settle and index the notes of every answer `answer_unsettled` worked out since the last
+        settle, as `answer` does, finding the unit holding a node with *unit_of*.
+        """
+        unsettled, self._unsettled = self._unsettled, []
+        for node in unsettled:
+            if (held := self._answers.kept(node)) is not None:
+                settle_every_standing(held[1], unit_of)
+                self._index.take((self._holder, node), held[1])
+
     def kept(self, node: Node) -> tuple[_Answer, ReadNotes] | None:
         """
         The answer kept for *node* with its notes, or `None` where none is kept.
         """
         return self._answers.kept(node)
+
+    def keep(self, node: Node, answer: _Answer, notes: ReadNotes, unit_of: Callable[[Node], Node | None]) -> None:
+        """
+        Keep *answer* for *node*, worked out apart from this state with *notes*, which are settled
+        and indexed as those of an answer worked out here (`answer`).
+        """
+        self.forget(node)
+        settle_every_standing(notes, unit_of)
+        self._answers.keep(node, answer, notes)
+        self._index.take((self._holder, node), notes)
 
     def forget(self, node: Node) -> tuple[_Answer, ReadNotes] | None:
         """

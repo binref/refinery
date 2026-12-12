@@ -86,6 +86,8 @@ from refinery.lib.scripts import (
 from refinery.lib.scripts.analysis.units import UnitTree
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.changes import (
+    ASKED_OF_THE_RUN,
+    TOLD_THE_RUN,
     Changed,
     EffectChange,
     FlowChange,
@@ -107,6 +109,7 @@ from refinery.lib.scripts.js.analysis.reach import (
     readers_of_the_code_of,
 )
 from refinery.lib.scripts.js.analysis.reads import (
+    ReadKind,
     ReadNotes,
     apart,
     computing,
@@ -114,6 +117,7 @@ from refinery.lib.scripts.js.analysis.reads import (
     noting_the_run,
     settle_every_standing,
 )
+from refinery.lib.scripts.js.deobfuscation.admission import KeptPurity
 from refinery.lib.scripts.js.deobfuscation.unitpass import Look, UnitTransformer
 from refinery.lib.scripts.js.synth import JsSynthesizer
 from refinery.lib.scripts.pipeline import PassRecords
@@ -225,14 +229,6 @@ class _Layout(NamedTuple):
         return cls(tuple(nodes), tuple(holds))
 
 
-_TOLD = frozenset({RunFact.REFUSED, RunFact.DEFERRED})
-
-_ANSWERS = (
-    (RunFact.FOLLOWED, RunFact.UNFOLLOWED),
-    (RunFact.SETTLED, RunFact.UNSETTLED),
-)
-
-
 _LOOKING: frozenset[type[ReportChain]] = frozenset({ModelChange})
 """
 The states the records of a pass that asks no analysis read the reports of.
@@ -270,7 +266,8 @@ class _Looked:
     of the last look at each unit (*notes*) and what the last run read outside every look
     (*outside*), taken by what they name in one index (*index*), the first each held as the part of
     its unit, the second as the run of the program as a whole; and where the pass stands in the
-    reports of the states it reads (*standing*).
+    reports of the states it reads (*standing*), and in the answers the tree keeps for every
+    function (*purity*, `refinery.lib.scripts.js.deobfuscation.admission.KeptPurity.position`).
     """
 
     def __init__(self, model: SemanticModel, standing: Standing):
@@ -280,6 +277,7 @@ class _Looked:
         self.index = NoteIndex()
         self.notes: dict[Node, ReadNotes] = {}
         self.outside: ReadNotes | None = None
+        self.purity: tuple[KeptPurity, int] | None = None
 
     def keep(self, unit: Node, notes: ReadNotes) -> None:
         """
@@ -465,6 +463,8 @@ class _Looks(_LookBlocks):
         looked.keep_outside(outside or None)
         if tree_version(self._models.root) == self._swept_at:
             looked.standing = self._now(looked.index)
+        if looked.purity is None and (purity := KeptPurity.kept(self._models)) is not None:
+            looked.purity = (purity, 1)
         self.tell_again()
 
     def tell_again(self) -> None:
@@ -514,7 +514,7 @@ class _Looks(_LookBlocks):
         if looked is None:
             return {}
         found: dict[Node, set[RunFact]] = {}
-        for fact in _TOLD:
+        for fact in TOLD_THE_RUN:
             for unit in looked.told(fact):
                 found.setdefault(unit, set()).add(fact)
         return {unit: frozenset(facts) for unit, facts in found.items()}
@@ -551,6 +551,7 @@ class _Looks(_LookBlocks):
             held = self._kept.looked[transformer] = _Looked(model, now)
         looked = held
         looked.standing = now
+        self._stand_in_the_answers(looked)
         self._looked = looked
         self._swept_at = tree_version(models.root)
         tree = self._tree = model.units
@@ -593,36 +594,59 @@ class _Looks(_LookBlocks):
         answered = self._answered_otherwise(looked)
         if answered is None:
             return None
-        return due | answered
+        admitted = self._admitted_otherwise(looked)
+        if admitted is None:
+            return None
+        return due | answered | admitted
 
     def _answered_otherwise(self, looked: _Looked) -> set[Node] | None:
         """
         The units whose last look got an answer about the state of the run that it would not get
-        now, or `None` where the run outside its looks got one.
+        now (`refinery.lib.scripts.js.analysis.cache.ModelCache.answers_yes`), or `None` where the
+        run outside its looks got one.
         """
         index = looked.index
         found: set[Node] = set()
-        for yes, no in _ANSWERS:
+        for yes, no in ASKED_OF_THE_RUN:
             if yes not in index.facts and no not in index.facts:
                 continue
-            other = no if self._answer(yes) else yes
+            other = no if self._models.answers_yes(yes) else yes
             for holder, unit in index.owners_of(holders(index.facts.get(other))):
                 if holder is not Holder.PART:
                     return None
                 found.add(unit)
         return found
 
-    def _answer(self, fact: RunFact) -> bool:
+    def _admitted_otherwise(self, looked: _Looked) -> set[Node] | None:
         """
-        The answer the question about the state of the run whose answer yes *fact* is would give
-        now. Whether the scan follows every write is yes while the run assumes it, and is read off
-        the scan only where it does not, where no build of the scan refutes anything.
+        The units whose last look took whether a call of a function may be run where the answers
+        the tree keeps for every function, brought up to the tree as it stands
+        (`refinery.lib.scripts.js.deobfuscation.admission.KeptPurity`), changed that answer since
+        the pass stood at them, or every unit whose last look took one where those are other
+        answers than the ones the looks took; `None` where the run outside its looks took one.
         """
-        models = self._models
-        if fact is RunFact.FOLLOWED:
-            return models.assuming or models.intrinsic_writes.followable
-        settlement = models.records.settlement
-        return settlement is not None and settlement.settled(tree_version(models.root))
+        index = looked.index
+        admitted = index.subjects[ReadKind.ADMITTED]
+        if not admitted:
+            return set()
+        purity = KeptPurity.brought_up_to_date(self._models)
+        stood = looked.purity
+        functions = admitted.keys() if stood is None or stood[0] is not purity else purity.changed_since(stood[1])
+        found: set[Node] = set()
+        for function in functions:
+            for holder, unit in index.owners_of(holders(admitted.get(function))):
+                if holder is not Holder.PART:
+                    return None
+                found.add(unit)
+        return found
+
+    def _stand_in_the_answers(self, looked: _Looked) -> None:
+        """
+        Stand where the answers the tree keeps for every function stand
+        (`refinery.lib.scripts.js.deobfuscation.admission.KeptPurity.position`), where it keeps any.
+        """
+        purity = KeptPurity.kept(self._models)
+        looked.purity = None if purity is None else (purity, purity.position)
 
     def _closed(self, due: set[Node], model: SemanticModel, index: NoteIndex) -> set[Node]:
         """
@@ -730,7 +754,7 @@ class _EveryLook(_LookBlocks):
         self._fresh = {}
         found: dict[Node, frozenset[RunFact]] = {}
         for unit, notes in self._last.items():
-            if facts := _TOLD & notes.every_fact():
+            if facts := TOLD_THE_RUN & notes.every_fact():
                 found[unit] = frozenset(facts)
         return found
 

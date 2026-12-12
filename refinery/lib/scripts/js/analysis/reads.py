@@ -86,10 +86,13 @@ __all__ = [
     'read_path',
     'read_paths',
     'notes_the_code_around',
+    'notes_the_run',
     'read_the_code_in',
+    'read_the_name',
     'read_the_code_of',
     'settle_every_standing',
     'share',
+    'take',
     'watching',
 ]
 
@@ -197,6 +200,14 @@ class ReadKind(enum.Enum):
     """
     The whole program, such as a walk of all of it: noted as such (`ReadNotes.whole`), so that a
     computation reading it is computed again at every later version.
+    """
+    ADMITTED = 'admitted'
+    """
+    Whether a call of a function may be run where it is in place, as the answers kept for every
+    function of the tree give it (`refinery.lib.scripts.js.deobfuscation.admission.KeptPurity`),
+    read of the function. No report of a state the analyses keep names a change of it: those
+    answers name the functions whose answer an update changed, which the answers reading them and
+    the records of a pass read themselves.
     """
 
 
@@ -646,6 +657,7 @@ NOTED: dict[ReadKind, Noted] = {
     ReadKind.ONE_FUNCTION : _binding(_grouped(ReadKind.ONE_FUNCTION)),
     ReadKind.GRAPH        : Noted('functions', (Reported(FlowChange, lambda report: report.graphs),), stands=_itself),
     ReadKind.WHOLE        : Noted(None),
+    ReadKind.ADMITTED     : Noted('functions'),
 }
 """
 How the notes keep the reads of each kind, and which reports of the states kept across edits name
@@ -820,6 +832,24 @@ def _hand_on(notes: ReadNotes) -> None:
         _frames[-1].took(notes)
 
 
+def take(notes: ReadNotes) -> None:
+    """
+    Hand *notes*, those of an answer kept beside no model, to the computation in progress, which
+    takes them as it takes those of an answer kept with notes (`NotedAnswers`).
+    """
+    _hand_on(notes)
+
+
+def notes_the_run() -> bool:
+    """
+    Whether the computation in progress notes what it asks and tells the state of the run
+    (`ReadKind.RUN`), as a computation made apart from every other does not: one that takes an
+    answer kept beyond the computation that worked it out tells the run again what working it out
+    told it only where this holds.
+    """
+    return bool(_frames) and ReadKind.RUN in _noted[-1]
+
+
 def notes_the_code_around() -> bool:
     """
     Whether the computation in progress notes the code around a node (`ReadKind.STANDING`), where
@@ -837,6 +867,16 @@ def read_the_code_of(unit: Node | None) -> None:
     """
     if unit is not None and notes_the_code_around():
         _frames[-1].looked_at(unit)
+
+
+def read_the_name(binding: Binding) -> None:
+    """
+    Note, in the computation in progress, that what *binding* is, what it holds and where it is
+    read and written were read (`ReadNotes.read_name`): what a question reasoning about a name as a
+    whole reads of it.
+    """
+    if _frames:
+        _frames[-1].read_name(binding)
 
 
 def read_the_code_in(notes: ReadNotes | None) -> None:

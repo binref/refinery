@@ -181,6 +181,21 @@ class RunFact(enum.Enum):
     DEFERRED = 'deferred'
 
 
+ASKED_OF_THE_RUN: tuple[tuple[RunFact, RunFact], ...] = (
+    (RunFact.FOLLOWED, RunFact.UNFOLLOWED),
+    (RunFact.SETTLED, RunFact.UNSETTLED),
+)
+"""
+The questions about the state of the run, each as the fact its answer yes notes and the fact its
+answer no notes.
+"""
+
+TOLD_THE_RUN = frozenset({RunFact.REFUSED, RunFact.DEFERRED})
+"""
+The facts a computation tells the run.
+"""
+
+
 class TamperingFact(enum.Enum):
     """
     A fact of the built-ins check (`refinery.lib.scripts.js.analysis.tampering.TamperingModel`)

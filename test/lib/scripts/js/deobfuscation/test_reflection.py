@@ -4237,7 +4237,6 @@ class TestALaterRunOfReflectionInliningAfterAnEdit(KeptAnalysisTest):
 
         self.assertWorkDoesNotGrow(work, 10)
 
-    @todo
     @skipped_without_pin
     def test_an_edit_in_one_function_costs_the_pass_itself_nothing_for_another_setting_timers_on_parameters(self):
         def work(size: int) -> int:
@@ -4254,7 +4253,6 @@ class TestALaterRunOfReflectionInliningAfterAnEdit(KeptAnalysisTest):
 
         self.assertWorkDoesNotGrow(work, 10)
 
-    @todo
     @skipped_without_pin
     def test_an_edit_in_one_function_costs_the_pass_itself_nothing_for_another_setting_timers_on_methods(self):
         def work(size: int) -> int:
@@ -4268,7 +4266,6 @@ class TestALaterRunOfReflectionInliningAfterAnEdit(KeptAnalysisTest):
 
         self.assertWorkDoesNotGrow(work, 10)
 
-    @todo
     @skipped_without_pin
     def test_an_edit_in_one_function_costs_the_pass_itself_nothing_for_another_setting_timers_on_bound_functions(self):
         def work(size: int) -> int:
@@ -4294,7 +4291,6 @@ class TestALaterRunOfReflectionInliningAfterAnEdit(KeptAnalysisTest):
 
         self.assertWorkDoesNotGrow(work, 10)
 
-    @todo
     @skipped_without_pin
     def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_evaluating_computed_strings_however_many(self):
         def work(size: int) -> int:

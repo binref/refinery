@@ -719,6 +719,19 @@ class Scope:
             cursor = cursor.parent
         return False
 
+    def introduced_within(self, function: Node) -> bool:
+        """
+        Whether *function* introduces this scope or one around it: the scope is one of the code of
+        *function*. Asked of the scopes alone, every scope of a function being introduced by the
+        function itself, so that where it is not, no code around *function* is read.
+        """
+        cursor: Scope | None = self
+        while cursor is not None:
+            if cursor.node is function:
+                return True
+            cursor = cursor.parent
+        return False
+
 
 def crosses_dynamic_scope(scope: Scope | None) -> bool:
     """
@@ -4286,6 +4299,17 @@ def strict_at(node: Node) -> bool:
     return strict_mode_at(node)
 
 
+@read_path(ReadKind.VALUES, subject='binding')
+def declared_once(binding: Binding) -> Node | None:
+    """
+    The one name declaring *binding* where a `var`, `let` or `const` declares it once, which
+    declares no other binding, or `None`.
+    """
+    if binding.kind in (BindingKind.VAR, BindingKind.LET, BindingKind.CONST) and len(binding.declarations) == 1:
+        return binding.declarations[0]
+    return None
+
+
 @read_path(ReadKind.STANDING, subject='node')
 def outside_every_function(node: Node) -> bool:
     """
@@ -4921,6 +4945,24 @@ class SemanticModel:
         in it included, as a question of the values of a binding reads them
         (`refinery.lib.scripts.js.analysis.reads.ReadKind.VALUES`), and give what it gives. A read
         of the code around a write it makes notes that code itself (`read_around`).
+        """
+        return read()
+
+    @read_path(ReadKind.STANDING, subject='node')
+    def reading_the_code_around(self, node: Node, read: Callable[[], _Read]) -> _Read:
+        """
+        Run *read*, which reads the code around *node*, as a question about the code around a node
+        reads it (`refinery.lib.scripts.js.analysis.reads.ReadKind.STANDING`): the unit holding
+        *node* covers it. Give what it gives.
+        """
+        return read()
+
+    @read_path(ReadKind.ADMITTED, subject='function')
+    def reading_whether_admitted(self, function: Node, read: Callable[[], _Read]) -> _Read:
+        """
+        Run *read*, which gives whether a call of *function* may be run where it is in place as the
+        answers kept for every function of the tree give it, as a read of that answer
+        (`refinery.lib.scripts.js.analysis.reads.ReadKind.ADMITTED`), and give what it gives.
         """
         return read()
 
@@ -5935,6 +5977,8 @@ class SemanticModel:
             else:
                 complete = False
         for write in binding.writes:
+            if isinstance(write.parent, JsVariableDeclarator):
+                self.read_around(write)
             stored = stored_value(write)
             if stored is None:
                 complete = False

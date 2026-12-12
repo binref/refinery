@@ -22,9 +22,10 @@ from test.lib.scripts.js.run import (
     folded,
     lines_of_a_later_run,
 )
+from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 from refinery.lib.scripts import set_child_list
-from refinery.lib.scripts.js.deobfuscation import deobfuscate
+from refinery.lib.scripts.js.deobfuscation import admission, deobfuscate, interpreter
 from refinery.lib.scripts.js.deobfuscation.cff import JsStateMachineUnflattening, statemachine
 from refinery.lib.scripts.js.deobfuscation.evaluator import JsFunctionEvaluator
 from refinery.lib.scripts.js.model import JsCallExpression, JsFunctionExpression, JsScript
@@ -1573,3 +1574,53 @@ class TestALaterRunOfTheMachineRecoveryAfterAnEdit(TestBase):
             )
 
         self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_elsewhere_costs_the_pass_itself_nothing_for_machines_it_declined_however_many(self):
+        def work(count: int) -> int:
+            return lines_of_a_later_run(
+                F'{_declined_machines(count)} {_SMALL} console.log(small());',
+                _making_small_return_zero,
+                JsStateMachineUnflattening,
+                statemachine,
+                admission,
+                interpreter,
+            )
+
+        self.assertWorkDoesNotGrow(work, 3)
+
+
+def _declined_machines(count: int) -> str:
+    machine = graded(prelude='', after='')
+    machines = '\n'.join(machine.replace('function grade(n)', F'function grade{k}(n)') for k in range(count))
+    calls = ', '.join(F'grade{k}(3)' for k in range(count))
+    counting = PRELUDE.replace('function sum(array) {', 'function sum(array) { calls++;')
+    return '\n'.join(('var calls = 0;', counting, machines, F'console.log({calls}, calls);'))
+
+
+class TestALaterRunOfTheMachineRecoveryAgreesWithARunFromScratch(KeptAnalysisTest):
+
+    def _assertLeavesWhatARunFromScratchLeaves(self, source: str, edit: Callable[[JsScript], None]):
+        ast = JsParser(source).parse()
+        deobfuscate(ast)
+        self.assertIn('switch (sum(states))', JsSynthesizer().convert(ast))
+        edit(ast)
+        edited = JsSynthesizer().convert(ast)
+        deobfuscate(ast)
+        self.assertNotEqual(JsSynthesizer().convert(ast), edited)
+        self.assertEqual(JsSynthesizer().convert(ast), deobfuscate_source(edited))
+
+    def test_a_machine_is_recovered_once_an_edit_stops_its_helper_counting_its_calls(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            A_HELPER_THAT_COUNTS_ITS_CALLS,
+            lambda ast: body_replaced(
+                function_named(ast, 'sum'),
+                'for (var total = 0, i = 0; i < array["length"]; i++) { total += array[i]; } return total;',
+            ),
+        )
+
+    def test_a_machine_is_recovered_once_an_edit_elsewhere_stops_writing_the_table_its_helper_reads(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            graded(before='function g() { seq[0] = 9; } use(g);'),
+            lambda ast: body_replaced(function_named(ast, 'g'), 'use(0);'),
+        )

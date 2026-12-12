@@ -31,6 +31,7 @@ from refinery.lib.scripts.js.analysis.cfg import build_cfg
 from refinery.lib.scripts.js.analysis.environment import FileKind
 from refinery.lib.scripts.js.analysis.evaluation import evaluated_later
 from refinery.lib.scripts.js.analysis.intrinsics import denoting_leaves
+from refinery.lib.scripts.js.analysis.reads import NotedAnswers, apart, read_the_name
 from refinery.lib.scripts.js.analysis.model import (
     annex_b_function_home,
     is_direct_eval_call,
@@ -5399,11 +5400,33 @@ def _scaffolding_is_private(
     anchors: dict[str, Binding] = {}
     for anchor in [holder[1], *named]:
         binding = model.binding_of(anchor) or model.resolve(anchor)
-        if binding is None or binding.is_lexical:
+        if binding is None:
             return False
         anchors.setdefault(anchor.name, binding)
+    for binding in anchors.values():
+        read_the_name(binding)
+    return _anchors_are_private(model, body, match, home, inside, absent, anchors)
+
+
+def _anchors_are_private(
+    model: SemanticModel,
+    body: list[Statement],
+    match: _MachineMatch,
+    home: Scope,
+    inside: set[int],
+    absent: Callable[[str], bool],
+    anchors: dict[str, Binding],
+) -> bool:
+    """
+    The part of `_scaffolding_is_private` that reasons about the names the scaffolding anchors in,
+    *anchors*: the generator's holder, the result and the flag, which the caller notes as names
+    read whole (`refinery.lib.scripts.js.analysis.reads.read_the_name`).
+    """
+    flag = match.flag
+    if any(binding.is_lexical for binding in anchors.values()):
+        return False
     if isinstance(flag, _FlagVariable):
-        if (binding := anchors.get(flag.name)) is None or not binding.declared_within(home.node):
+        if (binding := anchors.get(flag.name)) is None or not binding.scope.introduced_within(home.node):
             return False
         if not match.reset and not (
             isinstance(owner := body[match.call_start].parent, JsBlockStatement)
@@ -5732,11 +5755,12 @@ def _recovery_reveals(
 class _Admitted(NamedTuple):
     """
     The admission of `_Calls` over one effect model, with the callee it found for each call and the
-    value it answered for each call and arguments.
+    value it answered for each call and arguments, each kept with the notes of what working it out
+    read (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`), which every look taking it takes.
     """
     admission: CallAdmission
-    callees: dict[Node, JsFunctionNode | None]
-    values: dict[tuple[object, ...], _Value | None]
+    callees: NotedAnswers[Node, JsFunctionNode | None]
+    values: NotedAnswers[tuple[object, ...], _Value | None]
 
 
 class _Calls:
@@ -5744,23 +5768,23 @@ class _Calls:
     The calls of the program's own functions a run of the machine makes, run by the shared
     admission (`refinery.lib.scripts.js.deobfuscation.admission.CallAdmission`) on the values the
     run computes. It is asked only about a call of the machine being decided, a node of the tree
-    it holds, and answers each call once for each value of its arguments (`_value_key`). Each answer
-    reads the whole program: the admission is worked out over all of it, and a run reads the code
-    and the values of what it calls. The admission is kept beside the effect model it reads
-    (`refinery.lib.scripts.modelcache.ModelCacheBase.beside`), and built again with the effect model
-    that replaces it: what it derived from one tree is no answer about another.
+    it holds, and answers each call once for each value of its arguments (`_value_key`), with the
+    notes of what working the answer out read: whether the call is admitted, as the answers kept for
+    every function give it, and what the interpreter reads of the code and the values of what it
+    runs. The admission is held for the effect model it reads, and built again with the effect
+    model that replaces it: what it derived from one tree is no answer about another.
     """
 
     def __init__(self, models: ModelCache, script: JsScript):
         self._models = models
         self._script = script
+        self._admitted: _Admitted | None = None
 
     def _current(self) -> _Admitted:
-        return self._models.beside(
-            '_effects',
-            _Calls,
-            lambda: _Admitted(CallAdmission(self._models, self._script), {}, {}),
-        )
+        admitted = self._admitted
+        if admitted is None or admitted.admission.effects is not self._models.effects:
+            admitted = self._admitted = _Admitted(CallAdmission(self._models, self._script), NotedAnswers(), NotedAnswers())
+        return admitted
 
     def iterates_arrays(self, node: Node) -> bool:
         """
@@ -5791,33 +5815,37 @@ class _Calls:
             if isinstance(argument, _Undefined):
                 return None
             values.append(list(argument) if isinstance(argument, tuple) else argument)
-        if node not in admitted.callees:
-            admitted.callees[node] = admission.callee(node)
-        if (function := admitted.callees[node]) is None:
+        function = admitted.callees.answer(node, lambda _: admission.callee(node))
+        if function is None:
             return None
         key = (node, *map(_value_key, arguments))
-        if key in admitted.values:
-            return admitted.values[key]
-        try:
-            result = admission.interpreter_at(node).execute(function, values)
-        except (InterpreterError, IrreducibleExpression, _ThrowSignal):
-            result = None
-        value: _Value | None
-        if not all(map(_left_as_handed, values, arguments)):
-            value = None
-        elif isinstance(result, (bool, str)):
-            value = result
-        elif isinstance(result, (int, float)):
-            value = float(result)
-        elif (
-            type(result) is list
-            and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in result)
-        ):
-            value = tuple(float(x) for x in result)
-        else:
-            value = None
-        admitted.values[key] = value
-        return value
+        return admitted.values.answer(key, lambda _: _run(admission, node, function, values, arguments))
+
+
+def _run(
+    admission: CallAdmission,
+    node: JsCallExpression,
+    function: JsFunctionNode,
+    values: list[Value],
+    arguments: list[_Value],
+) -> _Value | None:
+    """
+    The value the admitted call *node* of *function* gives with *values*, the copies handed for
+    *arguments*, as `_Calls` answers it.
+    """
+    try:
+        result = admission.interpreter_at(node).execute(function, values)
+    except (InterpreterError, IrreducibleExpression, _ThrowSignal):
+        return None
+    if not all(map(_left_as_handed, values, arguments)):
+        return None
+    if isinstance(result, (bool, str)):
+        return result
+    if isinstance(result, (int, float)):
+        return float(result)
+    if type(result) is list and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in result):
+        return tuple(float(x) for x in result)
+    return None
 
 
 def _left_as_handed(handed: Value, argument: _Value) -> bool:
@@ -6013,13 +6041,15 @@ class JsStateMachineUnflattening(PinnedUnitTransformer):
     def _note_edit(self, body: Node) -> None:
         """
         Record that the invocation edited *body*, under the script and every function that holds it,
-        which are the places `_edited_around` asks about.
+        which are the places `_edited_around` asks about: a record of the pass's own edits, kept
+        apart from the decision in progress (`refinery.lib.scripts.js.analysis.reads.apart`).
         """
-        cursor: Node | None = body
-        while cursor is not None:
-            if isinstance(cursor, (JsScript, *FUNCTION_NODES)):
-                self._edited.setdefault(cursor, []).append(body)
-            cursor = cursor.parent
+        with apart():
+            cursor: Node | None = body
+            while cursor is not None:
+                if isinstance(cursor, (JsScript, *FUNCTION_NODES)):
+                    self._edited.setdefault(cursor, []).append(body)
+                cursor = cursor.parent
 
     def _edited_around(self, parent: Node, removed: list[Statement]) -> bool:
         """
@@ -6052,14 +6082,27 @@ class JsStateMachineUnflattening(PinnedUnitTransformer):
     def look(self, program: Node, unit: Node) -> None:
         """
         Recover the machine *unit* is, where its own code lets it be one (`_may_be_a_machine`).
-        Whether it is one, and its recovery, read the whole program
-        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`): the
-        statements declaring it and its call, the bindings of its scaffolding, which a scope around
-        the function may declare, and the functions of the program the array design runs (`_Calls`).
+        Whether it is one, and its recovery, read the code of the unit holding it and of every unit
+        below that one
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_code_below`): the
+        statements declaring the machine and its call, its scaffolding and the wrappers written
+        beside it; and the code of the unit holding that one, where the function holding the call
+        stands (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_code_of`).
         """
-        if _may_be_a_machine(unit):
-            assert isinstance(unit, (JsFunctionDeclaration, JsFunctionExpression))
-            self.held_models().model.reading_the_whole_program(lambda: self._recover(unit))
+        if not _may_be_a_machine(unit):
+            return
+        assert isinstance(unit, (JsFunctionDeclaration, JsFunctionExpression))
+        model = self.held_models().model
+        if (around := model.units.holding(unit)) is None:
+            self._recover(unit)
+            return
+
+        def recovered() -> None:
+            model.reading_the_code_below(around, lambda: self._recover(unit))
+        if (outside := model.units.holding(around)) is None:
+            recovered()
+        else:
+            model.reading_the_code_of(outside, recovered)
 
     def _recover(self, function: JsFunctionDeclaration | JsFunctionExpression) -> None:
         """

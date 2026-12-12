@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase
+from test import TestBase, backlog
 from test.lib.scripts import a_program, on_separate_lines
 from test.lib.scripts.js.differential import (
     Program,
@@ -1119,6 +1119,25 @@ A_FUNCTION_GIVEN_A_CONVERSION_UNDER_A_KEY_THE_RUN_CAN_READ = {
 class TestAFunctionGivenAConversionUnderAKeyTheRunCanReadIsConvertedByIt(TestBase):
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         each_program_still_prints(self, A_FUNCTION_GIVEN_A_CONVERSION_UNDER_A_KEY_THE_RUN_CAN_READ)
+
+    @backlog
+    def test_a_conversion_installed_by_a_function_written_after_the_one_calling_it_is_kept(self):
+        source = inspect.cleandoc('''
+            function W(a) { return a + 1; }
+            function V(b) { return b * 2; }
+            function show() { return String(V); }
+            function f() {
+              install();
+              return show();
+            }
+            function install() {
+              var g = [W, V];
+              g[1][String(W).slice(0, 0) + "toString"] = function () { return "x"; };
+            }
+            console.log(f());
+        ''')
+        prints_x = ('x\n', None)
+        self.assertEqual(before_and_after(source), (prints_x, prints_x))
 
 
 A_FUNCTION_GIVEN_A_CONVERSION_COPIED_FROM_A_SOURCE = {

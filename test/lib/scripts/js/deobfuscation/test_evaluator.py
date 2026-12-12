@@ -2,21 +2,29 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, backlog, opportunity
+from typing import Callable
+
+from test import TestBase, backlog, opportunity, skipped_without_pin
 from test.lib.scripts import a_program
 from test.lib.scripts.guard import guarding
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import before_and_after
 from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named, top_statement_replaced
+from test.lib.scripts.js.run import deobfuscate_source, lines_of_a_later_run
+from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
+from refinery.lib.scripts.js.deobfuscation import admission, deobfuscate, evaluator, interpreter
 from refinery.lib.scripts.js.deobfuscation.evaluator import JsFunctionEvaluator
 from refinery.lib.scripts.js.deobfuscation.interpreter import IrreducibleExpression, JsInterpreter
 from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.model import (
     JsFunctionDeclaration,
+    JsFunctionExpression,
     JsIdentifier,
     JsReturnStatement,
+    JsScript,
 )
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
@@ -2709,3 +2717,246 @@ class TestASplicedBodyReadsNoParameterThatKeptItsName(TestJsDeobfuscator):
             'function f(n, { k }) { switch (n) { case 5: return externalThing + k; } }')
         self.assertIsNone(JsFunctionEvaluator._substitute_params_in_clone(
             returned, func, [5.0, {'k': 'INNER'}], JsFunctionEvaluator()))
+
+
+_SMALL = 'var small = function (x) { log(x); return x + 1; };'
+
+
+def _making_small_pure(ast: JsScript) -> Callable[[], None]:
+    small = declarator_named(ast, 'small').init
+    assert isinstance(small, JsFunctionExpression)
+    return lambda: body_replaced(small, 'return x + 2;')
+
+
+def _replacing_the_body_of(name: str, source: str) -> Callable[[JsScript], Callable[[], None]]:
+    def located(ast: JsScript) -> Callable[[], None]:
+        function = function_named(ast, name)
+        return lambda: body_replaced(function, source)
+    return located
+
+
+def _declined(size: int) -> str:
+    return ' '.join(F'use(o{k}.m({k}), [{k}].join(b{k}));' for k in range(size))
+
+
+def _sums(size: int) -> str:
+    return ' '.join(F's = s + {k};' for k in range(size))
+
+
+def _functions_no_call_reaches(size: int) -> str:
+    functions = ' '.join(F'function f{k}(x) {{ return x + {k}; }}' for k in range(size))
+    return F'var lib = function () {{ {functions} }}; use(lib); {_SMALL} console.log(small(1));'
+
+
+class TestALaterRunOfTheFunctionEvaluatorAfterAnEdit(KeptAnalysisTest):
+
+    def _assertLeavesWhatARunFromScratchLeaves(self, source: str, edit: Callable[[JsScript], None]):
+        ast = JsParser(source).parse()
+        deobfuscate(ast)
+        edit(ast)
+        edited = JsSynthesizer().convert(ast)
+        deobfuscate(ast)
+        self.assertNotEqual(JsSynthesizer().convert(ast), edited)
+        self.assertEqual(JsSynthesizer().convert(ast), deobfuscate_source(edited))
+
+    def test_a_call_is_folded_once_an_edit_of_its_callee_makes_it_pure(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function f(x) { log(x); return x + 1; } console.log(f(1));',
+            lambda ast: body_replaced(function_named(ast, 'f'), 'return x + 1;'),
+        )
+
+    def test_a_call_is_folded_once_an_edit_elsewhere_stops_writing_the_table_its_callee_reads(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'var t = [5, 6]; function g() { t = h(); } use(g); function f(x) { return t[x]; } console.log(f(1));',
+            lambda ast: body_replaced(function_named(ast, 'g'), 'use(0);'),
+        )
+
+    def test_a_method_chain_is_folded_once_an_edit_elsewhere_stops_replacing_the_method(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function g() { Array.prototype.join = h; } use(g); console.log([1, 2].join("-"));',
+            lambda ast: body_replaced(function_named(ast, 'g'), 'use(0);'),
+        )
+
+    @skipped_without_pin
+    def test_an_edit_in_one_function_costs_the_pass_itself_nothing_for_another_function_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ {_declined(size)} }}; big(); {_SMALL} console.log(small(1));',
+                _making_small_pure,
+                JsFunctionEvaluator,
+                evaluator,
+                admission,
+                interpreter,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_at_the_top_costs_a_later_run_nothing_for_a_function_no_edit_touched_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ {_declined(size)} }}; big(); use(0);',
+                lambda ast: lambda: top_statement_replaced(ast, 2, 'use(1 + 1);'),
+                JsFunctionEvaluator,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_in_one_function_costs_the_pass_itself_nothing_for_functions_no_call_reaches_however_many(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                _functions_no_call_reaches(size),
+                _making_small_pure,
+                JsFunctionEvaluator,
+                evaluator,
+                admission,
+                interpreter,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @opportunity
+    @skipped_without_pin
+    def test_an_edit_in_one_function_costs_a_later_run_nothing_for_functions_no_call_reaches_however_many(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(_functions_no_call_reaches(size), _making_small_pure, JsFunctionEvaluator)
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_at_the_top_costs_a_later_run_nothing_for_a_function_it_calls_that_no_edit_touched_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var a = input(); var big = function () {{ var s = 0; {_sums(size)} return s + a; }}; use(big()); use(0);',
+                lambda ast: lambda: top_statement_replaced(ast, 3, 'use(1 + 1);'),
+                JsFunctionEvaluator,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_in_a_function_costs_a_later_run_nothing_for_a_function_it_calls_that_no_edit_touched_however_large(self):
+        def work(size: int) -> int:
+            def editing_run(ast: JsScript) -> Callable[[], None]:
+                run = declarator_named(ast, 'run').init
+                assert isinstance(run, JsFunctionExpression)
+                return lambda: body_replaced(run, 'use(big()); use(1 + 1);')
+            return lines_of_a_later_run(
+                F'var a = input(); var big = function () {{ var s = 0; {_sums(size)} return s + a; }};'
+                F' var run = function () {{ use(big()); use(0); }}; run();',
+                editing_run,
+                JsFunctionEvaluator,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    def _assertAgreesWithARunFromScratch(self, source: str, *edits: Callable[[JsScript], None]):
+        ast = JsParser(source).parse()
+        deobfuscate(ast)
+        for edit in edits:
+            edit(ast)
+        edited = JsSynthesizer().convert(ast)
+        deobfuscate(ast)
+        self.assertEqual(JsSynthesizer().convert(ast), deobfuscate_source(edited))
+
+    def test_a_conversion_refused_after_a_fold_earlier_in_the_run_is_asked_again_as_a_run_sparing_none_asks_it(self):
+        ast = JsParser(
+            'function W(a) { return a + 1; } var g = [W]; var keys = ["toString", "valueOf"];'
+            ' function key(i) { return keys[i]; } g[0][key(0)] = function () { return "x"; };'
+            ' function f() { return String(W); } console.log(f());'
+        ).parse()
+        deobfuscate(ast)
+        self.assertIn('g[0].toString = function', JsSynthesizer().convert(ast))
+
+    def test_a_function_whose_one_call_stood_in_code_a_later_fold_took_away_is_removed_as_from_scratch(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'var a = input(); function G(x) { return x + 1; } use((function (v) { return G(v); })(a));',
+            lambda ast: top_statement_replaced(ast, 0, 'var a = 3;'),
+        )
+
+    def test_a_call_is_not_folded_once_an_edit_makes_its_callee_call_a_function_with_an_effect(self):
+        self._assertAgreesWithARunFromScratch(
+            'function G(x) { return x * 2; } function F(x) { return G(x) + 1; } var a = input(); use(F(a));',
+            lambda ast: body_replaced(function_named(ast, 'G'), 'log(x); return x * 2;'),
+            lambda ast: top_statement_replaced(ast, 2, 'var a = 1;'),
+        )
+
+    def test_a_call_is_not_folded_once_an_edit_writes_the_constant_its_callee_reads(self):
+        self._assertAgreesWithARunFromScratch(
+            'var K = 5; function F(x) { return x + K; } function g() { use(0); } function run(a) { use(F(a)); } use(g, run);',
+            lambda ast: body_replaced(function_named(ast, 'g'), 'K = input();'),
+            lambda ast: body_replaced(function_named(ast, 'run'), 'use(F(1));'),
+        )
+
+    def test_a_call_is_not_folded_once_an_edit_gives_the_name_of_its_callee_a_second_value(self):
+        self._assertAgreesWithARunFromScratch(
+            'function F(x) { return x + 1; } var a = input(); use(F(a)); use(0);',
+            lambda ast: top_statement_replaced(ast, 1, 'var a = 1;'),
+            lambda ast: top_statement_replaced(ast, 3, 'F = function (x) { log(x); return 0; };'),
+        )
+
+    def test_a_call_is_not_folded_once_an_edit_shadows_the_constant_its_callee_reads(self):
+        self._assertAgreesWithARunFromScratch(
+            'var K = 5; function W() { function F(x) { return x + K; } function run(a) { use(F(a)); } use(run); } use(W);',
+            lambda ast: body_replaced(
+                function_named(ast, 'W'),
+                'function F(x) { return x + K; } function run(a) { use(F(1)); } use(run); var K = input();',
+            ),
+        )
+
+    def test_a_call_is_not_folded_once_an_edit_replaces_a_built_in_its_callee_calls(self):
+        self._assertAgreesWithARunFromScratch(
+            'function F(x) { return String(x) + "a"; } var a = input(); use(F(a)); use(0);',
+            lambda ast: top_statement_replaced(ast, 1, 'var a = 1;'),
+            lambda ast: top_statement_replaced(ast, 3, 'String = function () { return "evil"; };'),
+        )
+
+    @skipped_without_pin
+    def test_an_edit_of_a_helper_a_decoder_reads_that_leaves_both_admitted_costs_nothing_for_the_decoders_callers_however_many(self):
+        def work(size: int) -> int:
+            callers = ' '.join(F'var u{k} = function (p) {{ return dec(p); }};' for k in range(size))
+            return lines_of_a_later_run(
+                F'function h(x) {{ return x + 1; }} function dec(x) {{ return h(x) * 2; }} {callers} use(dec);',
+                lambda ast: lambda: body_replaced(function_named(ast, 'h'), 'return x + 2;'),
+                JsFunctionEvaluator,
+                evaluator,
+                admission,
+                interpreter,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_giving_a_function_a_call_of_a_decoder_costs_a_later_run_nothing_for_the_table_the_decoder_reads_however_long(self):
+        def work(size: int) -> int:
+            table = ', '.join(repr(F's{k}') for k in range(size))
+            return lines_of_a_later_run(
+                F'var table = [{table}]; function dec(i) {{ return table[i - 7]; }}'
+                ' function u(y) { log(y); return dec(7); } use(u, dec);',
+                _replacing_the_body_of('u', 'log(y); return dec(9);'),
+                JsFunctionEvaluator,
+            )
+
+        self.assertWorkDoesNotGrow(work, 100)
+
+
+class TestTheFunctionEvaluatorDecidesInTheOrderOfOneWalk(TestBase):
+
+    def test_a_call_of_a_function_whose_body_holds_a_call_spliced_by_a_lookup_is_folded(self):
+        self.assertEqual(
+            deobfuscate_source(
+                'function sel(n) { switch (n) { case 1: return "a"; case 2: return externalThing; } }'
+                ' function w() { return sel(2); } console.log(w());'
+            ),
+            'console.log(externalThing);',
+        )
+
+    def test_an_immediately_invoked_function_whose_body_calls_a_lookup_is_folded_before_the_call_in_it(self):
+        self.assertEqual(
+            deobfuscate_source(
+                'function sel(n) { switch (n) { case 1: return "a"; case 2: return externalThing; } }'
+                ' var r = (function () { return sel(2); })(); console.log(r);'
+            ),
+            'console.log(externalThing);',
+        )

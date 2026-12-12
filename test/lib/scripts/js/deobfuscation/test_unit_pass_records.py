@@ -887,6 +887,17 @@ class _FoldingWhereTheBuiltInsAreIntactAtItsReturn(_Recording):
         return _now()
 
 
+class _AskingWhetherTheBuiltInsAreIntactAtItsReturnAndFoldingInU(_Recording):
+    asks = True
+
+    def visit_JsReturnStatement(self, node: JsReturnStatement):
+        if _string_returned(node, 'later'):
+            _models(self, node).builtins_intact_at(node)
+        elif _string_returned(node, 'fold-me'):
+            return _now()
+        return None
+
+
 class _MarkingWhereTheBuiltInsMayBeReplacedBeforeItsReturn(_Recording):
     asks = True
 
@@ -935,6 +946,11 @@ def _assuming():
 _A_HAND_OVER_IN_E_BEFORE_F = (
     'function e() { k(globalThis); } function k(x) { return 0; } function f() { return "later"; }'
     ' function u() { return 5; } e(); console.log(f(), u());'
+)
+
+_A_HAND_OVER_IN_E_BEFORE_F_AND_A_FOLD_IN_U = (
+    'function e() { k(globalThis); } function k(x) { return 0; } function f() { return "later"; }'
+    ' function u() { return "fold-me"; } e(); console.log(f(), u());'
 )
 
 _TWO_HAND_OVERS_IN_E_AND_F_CALLED_TWICE = (
@@ -1778,6 +1794,23 @@ class TestTheLooksOfAUnitPass(TestBase):
         )
         set_value(_literal_in(ast, 'u'), 'value', 7.0)
         self.assertEqual(_looks_of(ast, _MarkingWhereTheBuiltInsMayBeReplacedBeforeItsReturn), ['u'])
+
+    @skipped_without_kept_looks
+    def test_a_look_asking_whether_the_built_ins_are_intact_at_its_point_is_not_taken_again_after_a_first_run_that_folded_elsewhere(self):
+        ast = _parsed(_A_HAND_OVER_IN_E_BEFORE_F_AND_A_FOLD_IN_U)
+        with checks(on=False):
+            _driven(ast, _AskingWhetherEachReturnRunsAtMostOnce)
+        looks = _looks_of(ast, _AskingWhetherTheBuiltInsAreIntactAtItsReturnAndFoldingInU)
+        self.assertEqual(_printed(_named(ast, 'u')), "function u() { return 'now'; }")
+        self.assertEqual(looks.count('f'), 1)
+
+    @opportunity
+    @skipped_without_kept_looks
+    def test_a_look_asking_whether_the_built_ins_are_intact_at_its_point_is_not_taken_again_after_a_folding_run_that_found_the_sites(self):
+        ast = _parsed(_A_HAND_OVER_IN_E_BEFORE_F_AND_A_FOLD_IN_U)
+        looks = _looks_of(ast, _AskingWhetherTheBuiltInsAreIntactAtItsReturnAndFoldingInU)
+        self.assertEqual(_printed(_named(ast, 'u')), "function u() { return 'now'; }")
+        self.assertEqual(looks.count('f'), 1)
 
     @skipped_without_kept_looks
     def test_a_look_that_saw_a_name_written_is_not_taken_again_in_a_later_sweep_for_that_write_where_another_look_asks_the_sites(self):

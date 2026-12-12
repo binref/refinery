@@ -4,12 +4,12 @@ computed results.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterator
 
 if TYPE_CHECKING:
     from refinery.lib.scripts.js.values import Value
 
-from refinery.lib.scripts import Node, Transformer, _remove_from_parent, _replace_in_parent
+from refinery.lib.scripts import Node, Transformer, _remove_from_parent, _replace_in_parent, attached_since, tree_version
 from refinery.lib.scripts.js.analysis.cache import model_cache
 from refinery.lib.scripts.js.analysis.effects import EffectModel
 from refinery.lib.scripts.js.analysis.model import (
@@ -17,13 +17,14 @@ from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
     pattern_identifiers,
 )
+from refinery.lib.scripts.js.analysis.reads import ReadKind, apart
 from refinery.lib.scripts.js.deobfuscation.admission import CallAdmission, is_evaluable
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    ScriptLevelTransformer,
+    PinnedUnitTransformer,
     binding_has_references,
     extract_literal_value,
+    folded_literal,
     remove_declarator,
-    replace_with_value,
     substitute_params,
     value_to_node,
 )
@@ -47,20 +48,36 @@ from refinery.lib.scripts.js.model import (
 _FuncNode = JsFunctionDeclaration | JsFunctionExpression | JsArrowFunctionExpression
 
 
-class JsFunctionEvaluator(ScriptLevelTransformer):
+class JsFunctionEvaluator(PinnedUnitTransformer):
     """
     Evaluate pure JavaScript functions called with constant arguments, replacing call sites with
     computed results. Handles named function calls and IIFEs.
+
+    The pass looks at one unit of the semantic model at a time
+    (`refinery.lib.scripts.js.deobfuscation.helpers.PinnedUnitTransformer`) and walks: a unit before
+    the units nested in it, and the code of each in the order of the source, so that a call is tried
+    before the calls in it and a fold leaves the calls it takes away untried (`look`). It does not
+    renew the models it holds (`JsFunctionEvaluator.run`).
     """
+
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+    reads = (
+        '_model',
+        '_binding_records',
+        '_intrinsic_writes',
+        '_control_flow',
+        '_effects',
+        '_assignment',
+        '_tampering',
+    )
 
     def __init__(self):
         super().__init__()
-        self._script: JsScript | None = None
-        self._call_counts: dict[int, int] = {}
-        self._resolved_counts: dict[int, int] = {}
-        self._failed_counts: dict[int, int] = {}
+        self._admission: CallAdmission | None = None
+        self._called: dict[int, _FuncNode] = {}
 
-    def _process_script(self, node: JsScript) -> None:
+    def run(self, program: Node) -> None:
         """
         Decide every fold of one invocation against the model snapshot it opened with, holding the
         cache pinned through analysis and evaluation. The pin's obligation holds in one direction
@@ -75,43 +92,75 @@ class JsFunctionEvaluator(ScriptLevelTransformer):
         resolved the names of such a clone, so a later fold running the code that holds it reads
         none of them off the model and declines instead. The tampering model is held with its sites
         found before the first fold (`refinery.lib.scripts.modelcache.ModelCacheBase.hold`), so a
-        site a fold deletes stays in its list.
+        site a fold deletes stays in its list. The admission is built before the first fold, so
+        that whether a call of a function may be run is decided for the tree the run found
+        (`refinery.lib.scripts.js.deobfuscation.admission.KeptPurity`).
 
         The removal of resolved definitions runs after the pin is released, against the model the
         cache rebuilds over the post-evaluation tree: whether anything still names a function is a
         structural fact the folds themselves change — each one deletes the references that kept
         the callee alive, and a spliced clone can name a binding the entry snapshot never saw —
         so this decision cannot be made against the held model without deleting a live function
-        or holding a dead one back forever.
+        or holding a dead one back forever. It runs apart from the run
+        (`refinery.lib.scripts.js.analysis.reads.apart`): its candidates are the functions a call
+        of this run was admitted for, so what it reads is read for no decision of a later run.
         """
-        self._script = node
-        self._call_counts.clear()
-        self._resolved_counts.clear()
-        self._failed_counts.clear()
-        cache = model_cache(self, node)
-        with cache.pinned():
-            cache.hold('_tampering')
-            admission = CallAdmission(cache, node)
-            self._evaluate_calls(node, admission)
-            functions = admission.functions
-            pure = {id(func) for func in functions if admission.is_pure(func)}
-        self._remove_resolved_definitions(node, functions, pure)
+        assert isinstance(program, JsScript)
+        admission, called = self._admission, self._called
+        self._called = {}
+        try:
+            due = self.due(program)
+            with self.holding_models(program):
+                self._admission = CallAdmission(self.held_models(), program)
+                self.look_at_each(program, due)
+            self._admission = None
+            with apart():
+                self._remove_resolved_definitions(program)
+        finally:
+            self._admission, self._called = admission, called
 
-    def _evaluate_calls(self, script: JsScript, admission: CallAdmission) -> None:
-        for node in list(script.walk_in_order()):
-            if not isinstance(node, JsCallExpression):
+    def look(self, program: Node, unit: Node) -> None:
+        """
+        Try every call of the code of *unit* (`code_of`) the folds before it left in the tree, and
+        put what a call folds into in its place. The calls in the code a fold takes away are
+        admitted for the functions a run looking at every unit tries (`_count_the_calls_in`). A unit
+        nested in *unit* is looked at after it, where a walk of the program reaches it: no decision
+        of the pass reads what a fold in another unit showed, its models being held and whether a
+        call may be run decided before the first fold, so the order of the units matters where a
+        fold takes a unit away alone, which the sweep then does not look at.
+        """
+        admission = self._admission
+        assert admission is not None
+        epoch = tree_version(program)
+        for node in list(self.code_of(unit)):
+            if not isinstance(node, JsCallExpression) or node.callee is None:
                 continue
-            if node.callee is None:
+            if tree_version(program) != epoch and not attached_since(node, epoch):
                 continue
             callee = strip_parens(node.callee)
+            replacement = None
             if isinstance(callee, JsIdentifier):
-                self._try_named_call(node, admission)
+                replacement = self._try_named_call(node, admission)
             elif isinstance(callee, (JsFunctionExpression, JsArrowFunctionExpression)):
-                self._try_iife(node, callee, admission)
+                replacement = self._try_iife(node, callee, admission)
             elif isinstance(callee, JsMemberExpression):
-                self._try_method_chain(node, admission)
+                replacement = self._try_method_chain(node, admission)
+            if replacement is None:
+                continue
+            with apart():
+                self._count_the_calls_in(node, admission)
+            if _replace_in_parent(node, replacement):
+                self.mark_changed()
 
-    def _try_method_chain(self, node: JsCallExpression, admission: CallAdmission) -> None:
+    def _count_the_calls_in(self, node: Node, admission: CallAdmission) -> None:
+        """
+        Hold the functions the calls by name in *node*, code a fold takes away, are admitted for
+        among those a call of this run was admitted for: the removal of resolved definitions tries
+        them as a run trying every call of the program does.
+        """
+        self._called.update((id(callee), callee) for callee in self._admitted_in(node, admission))
+
+    def _try_method_chain(self, node: JsCallExpression, admission: CallAdmission) -> Node | None:
         """
         Evaluate a method call whose value the interpreter can compute — the `[66, 79].map(f).join('')`
         decoder shape and everything it composes from. Unlike a call to a named function, there is no
@@ -126,45 +175,40 @@ class JsFunctionEvaluator(ScriptLevelTransformer):
         itself, is an argument effectful — the gate already asks.
         """
         known, result = admission.method_chain_value(node)
-        if known and replace_with_value(node, result):
-            self.mark_changed()
+        return folded_literal(result) if known else None
 
-    def _try_named_call(self, node: JsCallExpression, admission: CallAdmission) -> None:
+    def _try_named_call(self, node: JsCallExpression, admission: CallAdmission) -> Node | None:
         func = admission.callee(node)
         if func is None:
-            return
-        func_id = id(func)
-        self._call_counts[func_id] = self._call_counts.get(func_id, 0) + 1
+            return None
+        self._called[id(func)] = func
         interpreter = admission.interpreter_at(node)
         args = self._extract_constant_args(node.arguments, interpreter)
         if args is None:
-            return
-        success = self._evaluate_and_replace(
-            node, func, args, interpreter, admission.effects, gate_unresolved=True
-        )
-        if success:
-            self._resolved_counts[func_id] = self._resolved_counts.get(func_id, 0) + 1
-        else:
-            self._failed_counts[func_id] = self._failed_counts.get(func_id, 0) + 1
+            return None
+        return self._evaluated(node, func, args, interpreter, admission.effects, gate_unresolved=True)
 
     def _try_iife(
         self,
         node: JsCallExpression,
         func: JsFunctionExpression | JsArrowFunctionExpression,
         admission: CallAdmission,
-    ) -> None:
+    ) -> Node | None:
+        model = admission.effects.model
         if not admission.effects.summary_of(func).is_literal_replaceable:
-            return
-        known = admission.known_names(admission.effects.model.scope_of(node), func)
-        if not is_evaluable(func, known, admission.effects.model):
-            return
+            return None
+
+        def evaluable() -> bool:
+            return is_evaluable(func, admission.known_names(model.scope_of(node), func), model)
+        if not model.reading_the_code_below(func, evaluable):
+            return None
         interpreter = admission.interpreter_at(node)
         args = self._extract_constant_args(node.arguments, interpreter)
         if args is None:
-            return
-        self._evaluate_and_replace(node, func, args, interpreter, admission.effects, gate_unresolved=False)
+            return None
+        return self._evaluated(node, func, args, interpreter, admission.effects, gate_unresolved=False)
 
-    def _evaluate_and_replace(
+    def _evaluated(
         self,
         node: JsCallExpression,
         func: JsFunctionDeclaration | JsFunctionExpression | JsArrowFunctionExpression,
@@ -172,38 +216,51 @@ class JsFunctionEvaluator(ScriptLevelTransformer):
         interpreter: JsInterpreter,
         effects: EffectModel,
         gate_unresolved: bool,
-    ) -> bool:
+    ) -> Node | None:
         """
         Run *interpreter*, the one
         `refinery.lib.scripts.js.deobfuscation.admission.CallAdmission.interpreter_at` built for
-        *node*, on *func* with *args* and, on success, replace *node* with the result. Returns True
-        if the call site was resolved (either to a value or a substituted expression).
+        *node*, on *func* with *args*, and give what replaces *node*: the literal of the result, or
+        a clone of the body expression the interpreter could not reduce with the arguments
+        substituted (`_spliced`), or `None` where neither may.
         """
         try:
             result = interpreter.execute(func, args)
         except IrreducibleExpression as irr:
-            if gate_unresolved and self._is_unresolved_call(irr.node):
-                return False
-            if not effects.summary_of(func).is_expression_replaceable:
-                # Splicing one body expression into the call site discards the rest of the body, so this
-                # exit needs a stricter admission than the literal one that follows: the dropped statements
-                # must carry no effect, and the spliced expression is not a fresh object the way a literal
-                # is, so a mutation the body baked into its returned container cannot come along.
-                return False
-            if self._substitution_would_break(irr.node, func, node):
-                return False
-            replacement = self._substitute_params_in_clone(irr.node, func, args, self)
-            if replacement is None:
-                return False
-            _replace_in_parent(node, replacement)
-            self.mark_changed()
-            return True
+            irreducible = irr.node
+            return effects.model.reading_the_code_below(
+                func,
+                lambda: self._spliced(irreducible, node, func, args, effects, gate_unresolved),
+            )
         except InterpreterError:
-            return False
-        if not replace_with_value(node, result):
-            return False
-        self.mark_changed()
-        return True
+            return None
+        return folded_literal(result)
+
+    def _spliced(
+        self,
+        irreducible: Node,
+        node: JsCallExpression,
+        func: JsFunctionDeclaration | JsFunctionExpression | JsArrowFunctionExpression,
+        args: list,
+        effects: EffectModel,
+        gate_unresolved: bool,
+    ) -> Node | None:
+        """
+        The clone of *irreducible*, an expression of the body of *func*, with the arguments *args*
+        substituted, that replaces *node*, or `None` where none may: read as the code of *func*.
+        """
+        if gate_unresolved and self._is_unresolved_call(irreducible):
+            return None
+        if not effects.summary_of(func).is_expression_replaceable:
+            # Splicing one body expression into the call site discards the rest of the body, so
+            # this exit needs a stricter admission than the literal one that follows: the dropped
+            # statements must carry no effect, and the spliced expression is not a fresh object
+            # the way a literal is, so a mutation the body baked into its returned container
+            # cannot come along.
+            return None
+        if self._substitution_would_break(irreducible, func, node):
+            return None
+        return self._substitute_params_in_clone(irreducible, func, args, self)
 
     def _function_is_removable(self, model: SemanticModel, func: _FuncNode) -> bool:
         """
@@ -247,33 +304,22 @@ class JsFunctionEvaluator(ScriptLevelTransformer):
             return model.called_from_outside(binding)
         return model.reached_from_outside(binding)
 
-    def _remove_resolved_definitions(
-        self,
-        script: JsScript,
-        functions: list[_FuncNode],
-        pure: set[int],
-    ) -> None:
+    def _remove_resolved_definitions(self, script: JsScript) -> None:
         """
-        Remove, round by round, the *functions* whose every call was evaluated, and those admitted
-        as run in place (*pure*) with a call evaluated, that nothing names any longer. Each round
-        decides every removal against the model of the tree it starts on and then removes them: a
-        removal only takes references away, so a function the round found unnamed stays unnamed,
-        and one a removal of the round left unnamed is found by the next round.
+        Remove, round by round, the functions a call of this run was admitted for that nothing names
+        any longer. Each round decides every removal against the model of the tree it starts on and
+        then removes them: a removal only takes references away, so a function the round found
+        unnamed stays unnamed, and one a removal of the round left unnamed is found by the next
+        round. A call standing in a function the round removes is one a run looking at every unit
+        tries, so the function it is admitted for is one of the next round's (`_admitted_in`).
         """
         removed: set[int] = set()
         while True:
-            model = model_cache(self, script).model
+            cache = model_cache(self, script)
+            model = cache.model
             doomed: list[_FuncNode] = []
-            for func in functions:
-                func_id = id(func)
+            for func_id, func in self._called.items():
                 if func_id in removed:
-                    continue
-                call_count = self._call_counts.get(func_id, 0)
-                if call_count == 0:
-                    continue
-                resolved = self._resolved_counts.get(func_id, 0)
-                failed = self._failed_counts.get(func_id, 0)
-                if (resolved + failed) < call_count and func_id not in pure:
                     continue
                 if self._function_name(func) is None:
                     continue
@@ -282,9 +328,26 @@ class JsFunctionEvaluator(ScriptLevelTransformer):
                     removed.add(func_id)
             if not doomed:
                 break
+            admission = CallAdmission(cache, script)
+            for func in doomed:
+                self._called.update((id(callee), callee) for callee in self._admitted_in(func, admission))
             for func in doomed:
                 self._remove_function(func)
                 self.mark_changed()
+
+    @staticmethod
+    def _admitted_in(code: Node, admission: CallAdmission) -> Iterator[_FuncNode]:
+        """
+        The functions the calls by name standing in *code* are admitted for (*admission*).
+        """
+        for node in code.walk():
+            if (
+                isinstance(node, JsCallExpression)
+                and node.callee is not None
+                and isinstance(strip_parens(node.callee), JsIdentifier)
+                and (callee := admission.callee(node)) is not None
+            ):
+                yield callee
 
     @staticmethod
     def _function_name(func: _FuncNode) -> str | None:
@@ -371,10 +434,7 @@ class JsFunctionEvaluator(ScriptLevelTransformer):
         through the model, so shadowing and destructuring are exact; a free name whose read crosses a
         `with` in *func* is treated as unsafe, since its runtime target cannot be matched at *call_site*.
         """
-        script = self._script
-        if script is None:
-            return True
-        model = model_cache(self, script).model
+        model = self.held_models().model
         call_scope = model.scope_of(call_site)
         if call_scope is None:
             return True
@@ -394,7 +454,7 @@ class JsFunctionEvaluator(ScriptLevelTransformer):
                 if model.lookup(child.name, call_scope) is not None:
                     return True
                 continue
-            if not binding.declared_within(func):
+            if not binding.scope.introduced_within(func):
                 if model.lookup(child.name, call_scope) is not binding:
                     return True
                 continue

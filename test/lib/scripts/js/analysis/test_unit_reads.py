@@ -9,7 +9,7 @@ from typing import Callable, Generator
 
 from unittest import mock
 
-from test import TestBase, backlog, lines_executed
+from test import TestBase, backlog, lines_executed, todo
 from test.lib.scripts.js import readguard
 from test.lib.scripts.js.readguard import UnitReadRefused, computing, guarding
 from test.lib.scripts.keptcheck import checks
@@ -703,6 +703,17 @@ class _ReadingTheCodeAround(UnitTransformer):
 
 
 class _ReadingTheCodeAroundAndSayingSo(_ReadingTheCodeAround):
+    reach = Reach.AROUND
+
+
+class _AskingWhetherItsFunctionStandsAtTheTop(UnitTransformer):
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        isinstance(node.parent, JsScript)
+        return None
+
+
+class _AskingWhetherItsFunctionStandsAtTheTopAndSayingSo(_AskingWhetherItsFunctionStandsAtTheTop):
     reach = Reach.AROUND
 
 
@@ -1455,7 +1466,40 @@ class _AskingWhetherFIsReachedWithoutItsName(UnitTransformer):
         return self.generic_visit(node)
 
 
-_A_FUNCTION_DECLARED_IN_A_BLOCK_AT_THE_TOP = '{ function k() { return 0; } } if (1) { function m() { return 1; } } console.log(1);'
+_W_HANDED_ON_AT_THE_TOP_BESIDE_F = (
+    'function W(a) { return a + 1; } var g = [W]; function f() { return 0; } console.log(f(), String(g[0]));'
+)
+
+
+class _AskingFromFWhetherWIsLeftTheConversionItWasWrittenWith(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            models = _models(self, node)
+            handed_on = models.effects.function_of(_named_at_the_top(self, node, 'W'))
+            assert handed_on is not None
+            models.effects.function_conversion_untouched(handed_on)
+        return self.generic_visit(node)
+
+
+_A_CATCH_PARAMETER_A_VAR_STORES_INTO_READ_IN_K = (
+    "try { throw 0; } catch (b) { var b = 'c'; var k = function () { return b; }; console.log(k()); }"
+)
+
+
+class _AskingTheValuesOfTheNameKReturns(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionExpression(self, node: JsFunctionExpression):
+        model = _models(self, node).model
+        returned = _returned_from(node)
+        assert isinstance(returned, JsIdentifier)
+        model.binding_values(model.resolve(returned))
+        return self.generic_visit(node)
+
+
+_A_FUNCTION_DECLARED_IN_A_BLOCK_AT_THE_TOP ='{ function k() { return 0; } } if (1) { function m() { return 1; } } console.log(1);'
 
 
 class _AskingWhetherABlockMayGiveTheScriptItsValue(UnitTransformer):
@@ -1678,6 +1722,12 @@ class TestALookAsksTheModelAndTheEffectModelUnderTheNotesOfWhatTheirQuestionsRea
     def test_a_look_asking_whether_a_direct_eval_may_have_declared_a_name_it_reads_is_not_refused(self):
         _looked_at_under_every_check(_A_FREE_NAME_READ_IN_F_NESTED_IN_O, _AskingWhetherADirectEvalMayHaveDeclaredTheNameFReads)
 
+    def test_a_look_asking_whether_a_function_another_unit_hands_on_is_left_the_conversion_it_was_written_with_is_not_refused(self):
+        _looked_at_under_every_check(_W_HANDED_ON_AT_THE_TOP_BESIDE_F, _AskingFromFWhetherWIsLeftTheConversionItWasWrittenWith)
+
+    def test_a_look_asking_the_values_of_a_catch_parameter_a_var_of_another_unit_stores_into_is_not_refused(self):
+        _looked_at_under_every_check(_A_CATCH_PARAMETER_A_VAR_STORES_INTO_READ_IN_K, _AskingTheValuesOfTheNameKReturns)
+
 
 class TestALookReadsAGraphOnlyUnderTheNoteOfItsOwner(TestBase):
 
@@ -1872,6 +1922,12 @@ class TestALookReadsOutsideItsUnitOnlyAsItsPassDeclares(TestBase):
         with self.assertRaises(UnitReadRefused):
             _looked_at_under_every_check(_NESTED_FUNCTIONS, _ReadingTheCodeAround)
         _looked_at_under_every_check(_NESTED_FUNCTIONS, _ReadingTheCodeAroundAndSayingSo)
+
+    @todo
+    def test_a_look_reading_which_node_holds_its_unit_is_refused_at_the_read_unless_its_pass_declares_it(self):
+        with self.assertRaises(UnitReadRefused):
+            _looked_at_under_every_check(_NESTED_FUNCTIONS, _AskingWhetherItsFunctionStandsAtTheTop)
+        _looked_at_under_every_check(_NESTED_FUNCTIONS, _AskingWhetherItsFunctionStandsAtTheTopAndSayingSo)
 
     def test_a_look_reading_below_the_root_of_a_nested_unit_is_refused_at_the_read_unless_its_pass_declares_it(self):
         with self.assertRaises(UnitReadRefused):

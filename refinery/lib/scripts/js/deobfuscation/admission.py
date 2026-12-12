@@ -5,19 +5,47 @@ values a machine computes.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import math
+
+from typing import TYPE_CHECKING, AbstractSet, Callable, Hashable, Iterable, NamedTuple
 
 if TYPE_CHECKING:
     from refinery.lib.scripts.js.analysis.cache import ModelCache
     from refinery.lib.scripts.js.values import Value
 
-from refinery.lib.scripts import Node
+from refinery.lib.scripts import Node, kept_results, tree_root, tree_version
+from refinery.lib.scripts.analysis.components import strongly_connected_components
+from refinery.lib.scripts.js.analysis.changes import (
+    ASKED_OF_THE_RUN,
+    TOLD_THE_RUN,
+    EffectChange,
+    Fact,
+    FlowChange,
+    ModelChange,
+    RecordChange,
+    ReportChain,
+    RunFact,
+    ScanChange,
+    Standing,
+    TamperingChange,
+)
 from refinery.lib.scripts.js.analysis.effects import AnchoredTrust, EffectModel
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
     Scope,
     SemanticModel,
     call_supplies_an_arguments_object,
+    declared_once,
+)
+from refinery.lib.scripts.js.analysis.reach import Holder, KeptAnswers, NoteIndex, holders, reached
+from refinery.lib.scripts.js.analysis.reads import (
+    NotedAnswers,
+    ReadKind,
+    ReadNotes,
+    apart,
+    computing,
+    notes_the_run,
+    take,
 )
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     binding_constant,
@@ -60,6 +88,7 @@ from refinery.lib.scripts.js.model import (
     strip_parens,
 )
 from refinery.lib.scripts.js.values import GLOBAL_VALUE_NAMES
+from refinery.lib.scripts.modelcache import KeptResultDisagrees, ModelCacheBase
 
 
 def _is_value_closed(
@@ -262,15 +291,543 @@ def is_evaluable(
     )
 
 
+def _stands_in(model: SemanticModel, node: Node, func: JsFunctionNode) -> bool:
+    """
+    Whether *node* stands in *func*, a function whose code is read: a scope of the code of *func*
+    holds *node* (`refinery.lib.scripts.js.analysis.model.Scope.introduced_within`).
+    """
+    scope = model.scope_of(node)
+    return scope is not None and scope.introduced_within(func)
+
+
+def _established_outside(model: SemanticModel, binding: Binding, function: JsFunctionNode) -> bool:
+    """
+    Whether no write establishing the value of *binding* stands in *function*, read as a question
+    of the values of the binding.
+    """
+    def outside() -> bool:
+        sites = model.binding_establishment_sites(binding)
+        return sites is not None and not any(site is function or _stands_in(model, site, function) for site in sites)
+    return model.reading_the_values_of(binding, outside)
+
+
+def _the_same(mine: object, theirs: object) -> bool:
+    """
+    Whether two answers of the admission are the same value: numbers by their bits, so that `NaN` is
+    `NaN` and a zero keeps its sign, and lists, tuples and objects element by element.
+    """
+    if isinstance(mine, float) and isinstance(theirs, float):
+        if math.isnan(mine) or math.isnan(theirs):
+            return math.isnan(mine) and math.isnan(theirs)
+        return mine == theirs and math.copysign(1.0, mine) == math.copysign(1.0, theirs)
+    if type(mine) is not type(theirs):
+        return False
+    if isinstance(mine, (list, tuple)):
+        assert isinstance(theirs, (list, tuple))
+        return len(mine) == len(theirs) and all(map(_the_same, mine, theirs))
+    if isinstance(mine, dict):
+        assert isinstance(theirs, dict)
+        return mine.keys() == theirs.keys() and all(_the_same(mine[key], theirs[key]) for key in mine)
+    return mine == theirs
+
+
+def _offset(node: Node) -> int:
+    return node.offset
+
+
+
+
+def _resolved(scope: Scope | None, name: str) -> Binding | None:
+    """
+    The binding *name* resolves to from *scope* outward, or `None` where no scope binds it.
+    """
+    current = scope
+    while current is not None and name not in current.bindings:
+        current = current.parent
+    return None if current is None else current.bindings[name]
+
+
+
+
+_READ: frozenset[type[ReportChain]] = frozenset({
+    ModelChange,
+    RecordChange,
+    ScanChange,
+    EffectChange,
+    FlowChange,
+    TamperingChange,
+})
+"""
+The states whose reports name a change of what deciding whether a call of a function may be run
+reads.
+"""
+
+
+class _Answer(NamedTuple):
+    """
+    What `KeptPurity` holds for one function: whether a call of it may be run where it is in place
+    (*pure*), the functions whose answers deciding it read (*read*), and notes of nothing but the
+    facts of the state of the run that deciding it asked and told (*run*), which a computation
+    taking the answer takes.
+    """
+    pure: bool
+    read: frozenset[JsFunctionNode]
+    run: ReadNotes
+
+
+class _Reading(NamedTuple):
+    """
+    What deciding whether a call of a function may be run reads of it once (`KeptPurity._read`):
+    the notes of the decision (*notes*); whether a name holds the function unambiguously and its
+    summary lets a call be replaced by its value (*held*); and, for every name its body reads that
+    resolves to a binding, the function that binding holds unambiguously, if any, and whether it
+    holds a constant no write inside the function establishes (*names*).
+    """
+    notes: ReadNotes
+    held: bool
+    names: dict[str, tuple[JsFunctionNode | None, bool]]
+
+    @property
+    def functions(self) -> frozenset[JsFunctionNode]:
+        return frozenset(function for function, _ in self.names.values() if function is not None)
+
+
+class KeptPurity:
+    """
+    For every function of one tree, whether a call of it may be run where it is in place
+    (`CallAdmission.is_pure`), kept with the tree (`refinery.lib.scripts.kept_results`) under the
+    options of the models, and brought up to the tree as it stands by every admission built over
+    it before the admission answers anything (`KeptPurity.current`): every answer is one about the
+    tree the admission was built for, as the run building it found it.
+
+    A function is admitted where a name holds it unambiguously
+    (`refinery.lib.scripts.js.analysis.effects.EffectModel.unambiguous_function`, the filter the
+    interpreter resolves nested callees through), its summary lets a call be replaced by its value,
+    and every name its body reads is known: a name holding an admitted function, or a binding
+    holding a constant that no write inside the function establishes. The answers are the least
+    fixpoint of these conditions, worked out for one strongly connected group of the functions that
+    read each other's answers at a time, a group after every group it reads, found without recursion
+    (`refinery.lib.scripts.analysis.components.strongly_connected_components`): every member of a
+    group starts out not admitted, and a member is admitted once its body is evaluable
+    (`is_evaluable`) with what is known.
+
+    Each answer is kept with the notes of what deciding it read, held in an index (*index*) as the
+    answer about its function. An answer that reads the answer of another function notes that read
+    (`refinery.lib.scripts.js.analysis.reads.ReadKind.ADMITTED`) and takes none of the notes of that
+    answer. An update decides again the answers of the functions the model made or built again,
+    of those whose notes name something that changed
+    (`refinery.lib.scripts.js.analysis.reach.reached`), and of those that got an answer about the
+    state of the run they would not get now; then every group holding a function whose answer
+    reads one that changed, a group after every group it reads, and the functions reading the
+    answers that changed, and so on: a change stops where an answer stays as it was. The functions
+    whose answer an update changed or dropped are listed (*changes*), so that a reader standing at
+    a position of that list knows what changed since (`KeptPurity.changed_since`).
+
+    The constants of bindings and the values of method chains an update or an admission works out
+    are kept for the version of the tree and the answers about the state of the run (*constants*,
+    *chains*), which every admission built there answers with.
+    """
+
+    def __init__(self, model: SemanticModel):
+        self.model = model
+        self.index = NoteIndex()
+        self.answers: KeptAnswers[_Answer] = KeptAnswers(self.index, Holder.ANSWER)
+        self.standing: Standing | None = None
+        self.version: int | None = None
+        self.changes: list[frozenset[Node]] = []
+        self.declared: KeptAnswers[tuple[bool, Value]] = KeptAnswers(self.index, Holder.ANSWER)
+        self.constants: NotedAnswers[Binding, tuple[bool, Value]] = NotedAnswers()
+        self.chains: NotedAnswers[Node, tuple[bool, Value]] = NotedAnswers()
+        self._asked: set[Binding] = set()
+        self._telling: dict[int, tuple[ReadNotes, AbstractSet[Fact]]] = {}
+        self._run: tuple[bool, ...] | None = None
+
+    @staticmethod
+    def _key(models: ModelCache) -> tuple[type, Hashable]:
+        return KeptPurity, models.model_options
+
+    @classmethod
+    def kept(cls, models: ModelCache) -> KeptPurity | None:
+        """
+        The answers the tree of *models* keeps under their options, as they stand, or `None`.
+        """
+        held = kept_results(models.root).get(cls._key(models))
+        return held if isinstance(held, KeptPurity) else None
+
+    @classmethod
+    def forget(cls, models: ModelCache) -> None:
+        """
+        Keep no answers with the tree of *models* under their options.
+        """
+        kept_results(models.root).pop(cls._key(models), None)
+
+    @classmethod
+    def brought_up_to_date(cls, models: ModelCache) -> KeptPurity:
+        """
+        The answers the tree of *models* keeps, brought up to the tree as it stands, as building an
+        admission over it does (`CallAdmission`).
+        """
+        return CallAdmission(models, models.root)._purity
+
+    @classmethod
+    def current(cls, admission: CallAdmission) -> KeptPurity:
+        """
+        The answers the tree of the models of *admission* keeps, brought up to the tree as it now
+        stands, apart from every computation in progress; new answers where the tree keeps none,
+        keeps them for another semantic model, or where what changed since they stood is not known.
+        """
+        models = admission.cache
+        model = admission.effects.model
+        store = kept_results(models.root)
+        key = cls._key(models)
+        with apart():
+            kept = store.get(key)
+            if isinstance(kept, KeptPurity) and kept.model is model:
+                admission._purity = kept
+                if kept._update(admission):
+                    return kept
+            kept = store[key] = admission._purity = cls(model)
+            kept._update(admission)
+        return kept
+
+    @property
+    def position(self) -> int:
+        """
+        Where a reader of the answers stands in the list of what each update changed.
+        """
+        return len(self.changes)
+
+    def changed_since(self, position: int) -> set[Node]:
+        """
+        The functions whose answer an update after *position* changed or dropped.
+        """
+        found: set[Node] = set()
+        for changed in self.changes[position:]:
+            found |= changed
+        return found
+
+    def answer(self, function: Node) -> _Answer | None:
+        """
+        The answer held for *function*, or `None` where none is.
+        """
+        held = self.answers.kept(function)
+        return None if held is None else held[0]
+
+    def constant(self, admission: CallAdmission, binding: Binding) -> tuple[tuple[bool, Value], AbstractSet[Fact]]:
+        """
+        The constant *binding* holds (`CallAdmission._binding_constant`), worked out once: kept
+        across edits as an answer about the one name declaring it where a `var`, `let` or `const`
+        declares it once (*declared*), and for the version of the answers otherwise; and what
+        working it out told the run (`_told`). A binding whose chain reads it back is no constant.
+        """
+        declared = declared_once(binding)
+        if binding in self._asked and (binding not in self.constants if declared is None else declared not in self.declared):
+            return (False, None), frozenset()
+        self._asked.add(binding)
+        if declared is None:
+            answer = self.constants.answer(binding, lambda _: admission._binding_constant(binding))
+            return answer, self._told(self.constants.kept(binding))
+        answer = self.declared.answer_unsettled(declared, lambda _: admission._binding_constant(binding))
+        return answer, self._told(self.declared.kept(declared))
+
+    def chain(self, admission: CallAdmission, call: JsCallExpression) -> tuple[tuple[bool, Value], AbstractSet[Fact]]:
+        """
+        The value the method call *call* computes where it stands at the version of the answers
+        (`CallAdmission._method_chain_value`), worked out once, read as the code of the unit holding
+        *call*: what it reads of a function the chain names is read under the note of that
+        function's code; and what working it out told the run (`_told`).
+        """
+        model = self.model
+        answer = self.chains.answer(call, lambda _: model.reading_the_code_around(call, lambda: admission._method_chain_value(call)))
+        return answer, self._told(self.chains.kept(call))
+
+    def _told(self, held: tuple[object, ReadNotes] | None) -> AbstractSet[Fact]:
+        """
+        What working out the answer *held* holds told the run, found once for its notes.
+        """
+        if held is None:
+            return frozenset()
+        notes = held[1]
+        told = self._telling.get(id(notes))
+        if told is None:
+            told = self._telling[id(notes)] = (notes, TOLD_THE_RUN & notes.every_fact())
+        return told[1]
+
+    def _update(self, admission: CallAdmission, checked: bool = True) -> bool:
+        """
+        Bring the answers up to the tree of the models of *admission* as it stands, where it is
+        known what changed since they stood; whether it is. Where kept results are *checked*
+        against those built from scratch (`refinery.lib.scripts.modelcache.ModelCacheBase`), so are
+        the answers (`_check`).
+        """
+        models = admission.cache
+        model = self.model
+        version = tree_version(models.root)
+        pending: set[Node] = set()
+        dropped: set[Node] = set()
+        if self.standing is None:
+            pending.update(node for node in model.root.walk() if isinstance(node, FUNCTION_NODES))
+        elif version != self.version:
+            self.declared.settle(model.unit_as_read)
+            changed = self.standing.until(models.standing(_READ, self.index.states_named()))
+            if not changed.knows(ModelChange, RecordChange):
+                return False
+            report = changed.known(ModelChange)
+            for unit in report.dropped_units:
+                if self.answers.forget(unit) is not None:
+                    dropped.add(unit)
+            for unit in (*report.new_units, *report.rebuilt_units):
+                if isinstance(unit, FUNCTION_NODES):
+                    pending.add(unit)
+            pending.update(self._forgotten({node for _, node in reached(self.index, model, changed, frozenset())}))
+        run = tuple(models.answers_yes(yes) for yes, _ in ASKED_OF_THE_RUN)
+        if version != self.version or run != self._run:
+            self.constants = NotedAnswers()
+            self.chains = NotedAnswers()
+            self._asked = set()
+        self._run = run
+        pending.update(self._forgotten(self._answered_otherwise(models)))
+        pending = {function for function in pending if model.units.knows(function)}
+        changes = self._decide(admission, pending) | dropped
+        if changes or self.standing is None:
+            self.changes.append(frozenset(changes))
+        self.standing = models.standing(_READ, self.index.states_named())
+        self.version = version
+        if checked and ModelCacheBase.check_reuse:
+            self._check(admission)
+        return True
+
+    def _forgotten(self, nodes: set[Node]) -> set[Node]:
+        """
+        Forget the constant kept for every declaring name among *nodes*, and give back the
+        functions among them, whose answers are to be decided again.
+        """
+        functions: set[Node] = set()
+        for node in nodes:
+            if isinstance(node, FUNCTION_NODES):
+                functions.add(node)
+            elif node in self.declared:
+                self.declared.forget(node)
+        return functions
+
+    def _answered_otherwise(self, models: ModelCache) -> set[Node]:
+        """
+        The functions and the declaring names of constants whose answer got an answer about the
+        state of the run that it would not get now.
+        """
+        index = self.index
+        found: set[Node] = set()
+        unsettled = self.declared.unsettled()
+        for yes, no in ASKED_OF_THE_RUN:
+            other = no if models.answers_yes(yes) else yes
+            found.update(node for node, notes in unsettled if other in notes.every_fact())
+            if yes not in index.facts and no not in index.facts:
+                continue
+            found.update(node for _, node in index.owners_of(holders(index.facts.get(other))))
+        return found
+
+    def _readers_of(self, functions: set[Node]) -> set[Node]:
+        """
+        The functions whose answer read the answer of one of *functions*.
+        """
+        admitted = self.index.subjects[ReadKind.ADMITTED]
+        found: set[Node] = set()
+        for function in functions:
+            found.update(node for _, node in self.index.owners_of(holders(admitted.get(function))))
+        return found
+
+    def _decide(self, admission: CallAdmission, pending: set[Node]) -> set[Node]:
+        """
+        Decide again the answers of *pending*, and of every function in a strongly connected group
+        with one of them, a group after every group it reads; then every group a function of which
+        read an answer that changed, and the functions reading those answers, until no answer
+        changes. The functions whose answer changed, or which got one for the first time, are
+        given back.
+        """
+        changes: set[Node] = set()
+        final: set[Node] = set()
+        frontier = pending
+        while frontier:
+            readings: dict[Node, _Reading] = {}
+
+            def reading(function: Node) -> _Reading:
+                found = readings.get(function)
+                if found is None:
+                    found = readings[function] = self._read(admission, function)
+                return found
+
+            def reads(function: Node) -> Iterable[Node]:
+                if function in final:
+                    return ()
+                held = self.answer(function)
+                if held is None or function in frontier:
+                    return reading(function).functions
+                return held.read
+
+            for group in strongly_connected_components(sorted(frontier, key=_offset), reads):
+                if all(member in final for member in group):
+                    continue
+                if not any(
+                    member in frontier
+                    or (held := self.answer(member)) is None
+                    or not held.read.isdisjoint(changes)
+                    for member in group
+                ):
+                    final.update(group)
+                    continue
+                for member, answer in self._fixpoint(group, reading).items():
+                    held = self.answer(member)
+                    if held is None or held.pure != answer.pure or held.run.facts != answer.run.facts:
+                        changes.add(member)
+                    self.answers.keep(member, answer, reading(member).notes, self.model.unit_as_read)
+                final.update(group)
+            frontier = self._readers_of(changes) - final
+        return changes
+
+    def _fixpoint(self, group: list[Node], reading: Callable[[Node], _Reading]) -> dict[Node, _Answer]:
+        """
+        The least fixpoint of the answers of *group*, a strongly connected group of functions
+        reading each other's answers, every other answer they read being held: every member starts
+        out not admitted, and a member is admitted once its body is evaluable with what is known
+        (`_evaluable`), after which the members reading its answer are tried again.
+        """
+        admitted = dict.fromkeys(group, False)
+        readers: dict[Node, list[Node]] = {member: [] for member in group}
+        for member in group:
+            for function in reading(member).functions:
+                if function in readers:
+                    readers[function].append(member)
+        work = list(group)
+        while work:
+            member = work.pop()
+            if admitted[member] or not self._evaluable(member, reading(member), admitted):
+                continue
+            admitted[member] = True
+            work.extend(readers[member])
+        answers: dict[Node, _Answer] = {}
+        for member in group:
+            found = reading(member)
+            run = ReadNotes()
+            if facts := frozenset(fact for fact in found.notes.every_fact() if isinstance(fact, RunFact)):
+                run.read_facts(facts)
+            answers[member] = _Answer(admitted[member], found.functions, run)
+        return answers
+
+    def _read(self, admission: CallAdmission, function: Node) -> _Reading:
+        """
+        What deciding whether a call of *function* may be run reads of it once, read as the
+        computation of its unit with notes of its own
+        (`refinery.lib.scripts.js.analysis.reads.computing`): what it reads of the code around the
+        function as the code of the unit holding it, and what it reads of the code of the function
+        and of the functions in it as the code of the function.
+        """
+        assert isinstance(function, (JsFunctionDeclaration, JsFunctionExpression, JsArrowFunctionExpression))
+        effects = admission.effects
+        model = self.model
+        notes = ReadNotes()
+        with computing(model, function, notes):
+            around = model.units.holding(function)
+            names = model.function_names(function) if around is None else model.reading_the_code_of(
+                around, lambda: model.function_names(function))
+            held = (
+                names is not None
+                and effects.unambiguous_function(names.own) is function
+                and effects.summary_of(function).is_literal_replaceable
+            )
+            read = model.reading_the_code_below(function, lambda: self._names(admission, function)) if held else {}
+        return _Reading(notes, held, read)
+
+    def _names(
+        self,
+        admission: CallAdmission,
+        function: JsFunctionDeclaration | JsFunctionExpression | JsArrowFunctionExpression,
+    ) -> dict[str, tuple[JsFunctionNode | None, bool]]:
+        """
+        For every name the body of *function* reads that resolves, from the scope of the function
+        outward, to a binding: the function the binding holds unambiguously, if any, and whether the
+        binding holds a constant (`constant`) that no write inside *function* establishes. A nearer
+        binding wins: a name rebound below the scope that holds the function or the constant, a
+        parameter or a local, shadows it, as the name resolves inside the body.
+        """
+        body = function.body
+        if body is None:
+            return {}
+        effects = admission.effects
+        model = self.model
+        scope = model.function_scope(function)
+        read = {
+            node.name for node in walk_scope(body, include_root_body=True)
+            if isinstance(node, JsIdentifier) and is_reference(node)
+        }
+        found: dict[str, tuple[JsFunctionNode | None, bool]] = {}
+        for name in read:
+            binding = _resolved(scope, name)
+            if binding is None:
+                continue
+            held = effects.unambiguous_function(binding)
+            (constant, _), _ = self.constant(admission, binding)
+            found[name] = (held, constant and _established_outside(model, binding, function))
+        return found
+
+    def _evaluable(self, function: Node, reading: _Reading, admitted: dict[Node, bool]) -> bool:
+        """
+        Whether the body of *function* is evaluable (`is_evaluable`) with the names *reading* finds
+        known: a name holding a function admitted, as *admitted* holds the members of the group
+        being decided and the answers held every other, or a binding holding a constant. Read as
+        the computation of the unit of the function, with the notes of *reading*.
+        """
+        if not reading.held:
+            return False
+        assert isinstance(function, (JsFunctionDeclaration, JsFunctionExpression, JsArrowFunctionExpression))
+        model = self.model
+
+        def answered(other: JsFunctionNode) -> bool:
+            if other in admitted:
+                return admitted[other]
+            held = self.answer(other)
+            return held is not None and held.pure
+
+        with computing(model, function, reading.notes):
+            known = {
+                name for name, (held, constant) in reading.names.items()
+                if held is not None and model.reading_whether_admitted(held, lambda: answered(held)) or constant
+            }
+            return model.reading_the_code_below(function, lambda: is_evaluable(function, known, model))
+
+    def _check(self, admission: CallAdmission) -> None:
+        """
+        Raise `refinery.lib.scripts.modelcache.KeptResultDisagrees` where an answer held differs
+        from the one deciding every function of the tree from scratch gives, or where the answers
+        held are not those of every function of the tree.
+        """
+        fresh = KeptPurity(self.model)
+        fresh._update(admission, checked=False)
+        mine = {function: held.pure for function in self.answers if (held := self.answer(function)) is not None}
+        theirs = {function: held.pure for function in fresh.answers if (held := fresh.answer(function)) is not None}
+        if mine != theirs:
+            raise KeptResultDisagrees('the kept answers of which calls may be run differ from those decided from scratch')
+        for name in self.declared:
+            if (theirs_held := fresh.declared.kept(name)) is None:
+                continue
+            if (mine_held := self.declared.kept(name)) is not None and not _the_same(mine_held[0], theirs_held[0]):
+                raise KeptResultDisagrees('a kept constant differs from the one worked out from scratch')
+
+
 class CallAdmission:
     """
     Which calls of named functions the interpreter may run, for the tree one effect model was built
-    over. A function is admitted where its summary lets a call be replaced by its value and every
-    name its body reads resolves to an admitted function or to a binding holding a constant that
-    the body does not establish itself (`known_names`), which is a fixpoint over every function a
-    name resolves to unambiguously. A call of one is admitted where it does not stand in the
-    function's own body and the name it reads the callee through holds the function before it
-    runs (`callee`). The interpreter that runs it is anchored at the call (`interpreter_at`).
+    over. A function is admitted as the answers the tree keeps for every function decide
+    (`KeptPurity`), which the admission brings up to the tree as it stands when it is built. A call
+    of one is admitted where it does not stand in the function's own body and the name it reads the
+    callee through holds the function before it runs (`callee`). The interpreter that runs it is
+    anchored at the call (`interpreter_at`).
+
+    The constants of bindings and the values of method chains are kept for the version of the tree
+    with the notes of what working them out read
+    (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`), which every computation taking one is
+    handed. A computation taking whether a call of a function may be run notes that read
+    (`refinery.lib.scripts.js.analysis.reads.ReadKind.ADMITTED`) and what deciding it asked and
+    told the run, which is told again.
 
     The admission answers for the effect model it is built over, `effects`, and asks the cache for
     the dominance and tampering models built beside it. A holder builds it where the tree is the one
@@ -282,35 +839,47 @@ class CallAdmission:
         self.cache = cache
         self.script = script
         self.effects: EffectModel = cache.effects
-        self._constants: dict[Binding, tuple[bool, Value]] = {}
-        self._chains: dict[int, tuple[JsCallExpression, Value]] = {}
-        self._pure: set[int] = set()
-        self.functions = self._collect_named_functions(script)
-        changed = True
-        while changed:
-            changed = False
-            for func in self.functions:
-                if id(func) in self._pure:
-                    continue
-                if not self.effects.summary_of(func).is_literal_replaceable:
-                    continue
-                known = self.known_names(self.effects.model.function_scope(func), func)
-                if is_evaluable(func, known, self.effects.model):
-                    self._pure.add(id(func))
-                    changed = True
+        self._purity = KeptPurity.current(self)
 
     def is_pure(self, func: JsFunctionNode) -> bool:
         """
-        Whether a call of *func* may be run where it is in place.
+        Whether a call of *func* may be run where it is in place, as the answers kept for every
+        function decide it (`KeptPurity`), read as that answer
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_whether_admitted`); a function
+        they hold no answer for, such as one a fold of the run wrote, is not admitted.
         """
-        return id(func) in self._pure
+        return self.effects.model.reading_whether_admitted(func, lambda: self._admitted(func))
+
+    def _admitted(self, func: JsFunctionNode) -> bool:
+        answer = self._purity.answer(func)
+        if answer is None:
+            return False
+        if answer.run.facts:
+            take(answer.run)
+            self._tell_again(answer.run.facts)
+        return answer.pure
+
+    def _tell_again(self, facts: AbstractSet[Fact]) -> None:
+        """
+        Tell the run again what working out an answer kept beyond the computation that worked it out
+        told it, of its *facts*, where the computation in progress notes what it tells the run
+        (`refinery.lib.scripts.js.analysis.reads.notes_the_run`): a computation taking the answer
+        tells the run what one working it out would.
+        """
+        if not notes_the_run():
+            return
+        records = self.cache.records
+        if RunFact.REFUSED in facts:
+            records.refuse()
+        if RunFact.DEFERRED in facts:
+            records.defer(self.cache.described)
 
     def holds(self, node: Node) -> bool:
         """
         Whether *node* is part of the tree the admission answers for. A question about any other
         node is refused, or answered on the interpreter's no-anchor arms.
         """
-        return node.is_descendant_of(self.script)
+        return tree_root(node) is self.script
 
     def trust_at(self, node: Node) -> AnchoredTrust | None:
         """
@@ -322,47 +891,30 @@ class CallAdmission:
         """
         The function *call* runs, where the call is admitted: its static callee is admitted, the
         call does not stand in that function's own body, and the name it reads the callee through
-        holds the function before the call runs (`callee_established_before`).
+        holds the function before the call runs (`callee_established_before`). Whether the call
+        stands in the function is read off the scopes around the call, as the code around the unit
+        holding the call.
         """
         func = self.effects.static_callee(call)
         if func is None or not self.is_pure(func):
             return None
-        if call.is_descendant_of(func) or not self.callee_established_before(call):
+        model = self.effects.model
+        if model.reading_the_code_around(call, lambda: _stands_in(model, call, func)):
+            return None
+        if not self.callee_established_before(call):
             return None
         return func
-
-    def _collect_named_functions(self, script: JsScript) -> list[JsFunctionNode]:
-        """
-        Every function the model resolves a name to unambiguously: a function declaration, a
-        `var`/`let`/`const` declarator initializer, or a hoisted `var` assigned a function exactly
-        once (`var f; f = function(){}`, the form namespace flattening leaves). This is
-        `EffectModel.unambiguous_function`, the same filter the interpreter resolves nested callees
-        through, so every name a call site can reach is a candidate for purity analysis here.
-        Anonymous functions and names that held a value and were then reassigned are excluded,
-        because the model resolves no single function for them.
-        """
-        effects = self.effects
-        model = effects.model
-        functions: list[JsFunctionNode] = []
-        for node in script.walk():
-            if not isinstance(node, FUNCTION_NODES):
-                continue
-            names = model.function_names(node)
-            if names is not None and effects.unambiguous_function(names.own) is node:
-                functions.append(node)
-        return functions
 
     def known_names(self, scope: Scope | None, func: JsFunctionNode) -> set[str]:
         """
         The names *func*'s body reads that resolve, from *scope* outward, to something a call to
-        *func* can be evaluated with: a function already proven pure, or a binding that holds a
+        *func* can be evaluated with: a function admitted (`is_pure`), or a binding that holds a
         constant (`binding_constant`) no write inside *func* establishes. A nearer binding wins: a
-        name rebound below the scope that holds the pure function or the constant — a parameter or a
-        local — shadows it and is not known, matching how the name resolves inside the body being
-        analyzed. Only the names the body reads are asked about: the question is asked for every
-        function on every round of the purity fixpoint, and a scope may hold thousands of names that
-        no body reads. Whether the constant is in place when a call runs is asked for each call,
-        through the callback of the interpreter `interpreter_at` builds.
+        name rebound below the scope that holds the admitted function or the constant, a parameter
+        or a local, shadows it and is not known, matching how the name resolves inside the body
+        being analyzed. Only the names the body reads are asked about. Whether the constant is in
+        place when a call runs is asked for each call, through the callback of the interpreter
+        `interpreter_at` builds.
         """
         effects = self.effects
         body = func.body
@@ -375,22 +927,17 @@ class CallAdmission:
             if isinstance(node, JsIdentifier) and is_reference(node)
         }
         for name in read:
-            current = scope
-            while current is not None and name not in current.bindings:
-                current = current.parent
-            if current is None:
+            binding = _resolved(scope, name)
+            if binding is None:
                 continue
-            binding = current.bindings[name]
             function = effects.unambiguous_function(binding)
-            if function is not None and id(function) in self._pure:
+            if function is not None and self.is_pure(function):
                 names.add(name)
                 continue
             if not self.binding_constant(binding)[0]:
                 continue
-            sites = model.binding_establishment_sites(binding)
-            if sites is None or any(site is func or site.is_descendant_of(func) for site in sites):
-                continue
-            names.add(name)
+            if _established_outside(model, binding, func):
+                names.add(name)
         return names
 
     def binding_constant(self, binding: Binding) -> tuple[bool, Value]:
@@ -400,21 +947,32 @@ class CallAdmission:
         text spells; where its one value is a method chain, the value the fold of that chain
         computes where it stands (`method_chain_value`), which the text need not be able to hold:
         a table of more strings than a fold may write, split from one string, is read without being
-        written out. Asked once per binding for the admission's lifetime; a binding whose chain
-        reads it back is no constant.
+        written out. Kept for the version of the tree (`KeptPurity.constant`).
         """
-        cached = self._constants.get(binding)
-        if cached is None:
-            self._constants[binding] = (False, None)
-            cached = binding_constant(self.effects, binding)
-            if not cached[0]:
-                chain = strip_parens(self.effects.model.singular_value(binding))
-                if isinstance(chain, JsCallExpression):
-                    known, value = self.method_chain_value(chain)
-                    if known:
-                        cached = held_constant(self.effects, binding, value)
-            self._constants[binding] = cached
-        return cached
+        answer, told = self._purity.constant(self, binding)
+        self._tell_again(told)
+        return answer
+
+    def _binding_constant(self, binding: Binding) -> tuple[bool, Value]:
+        """
+        The constant *binding* holds (`binding_constant`), read as a question of its values: what
+        it reads of the code of the value it is given is noted as such.
+        """
+        effects = self.effects
+        model = effects.model
+
+        def constant() -> tuple[bool, Value]:
+            spelled = binding_constant(effects, binding)
+            if spelled[0]:
+                return spelled
+            chain = strip_parens(model.singular_value(binding))
+            if not isinstance(chain, JsCallExpression):
+                return spelled
+            known, value = self.method_chain_value(chain)
+            if not known:
+                return spelled
+            return held_constant(effects, binding, value)
+        return model.reading_the_values_of(binding, constant)
 
     def method_chain_value(self, call: JsCallExpression) -> tuple[bool, Value]:
         """
@@ -422,21 +980,23 @@ class CallAdmission:
         `(False, None)`: the shared gate admits it with the trust at *call*
         (`refinery.lib.scripts.js.analysis.effects.EffectModel.call_is_foldable`) and the
         interpreter every fold runs in (`interpreter_at`) computes it. A JavaScript exception the
-        call raises is the program's business and no value. A value computed is kept for the
-        admission's lifetime: the chain a binding is given is asked for again where the fold of
-        every call reaches it.
+        call raises is the program's business and no value. Kept for the version of the tree
+        (`KeptPurity.chain`), so that the chain a name is given is computed once, for the constant
+        of that name and for the fold of the chain itself.
         """
+        answer, told = self._purity.chain(self, call)
+        self._tell_again(told)
+        return answer
+
+    def _method_chain_value(self, call: JsCallExpression) -> tuple[bool, Value]:
         if not self.holds(call) or not isinstance(strip_parens(call.callee), JsMemberExpression):
             return False, None
-        if (kept := self._chains.get(id(call))) is not None and kept[0] is call:
-            return True, kept[1]
         if not self.effects.call_is_foldable(call, trust=self.trust_at(call)):
             return False, None
         try:
             value = self.interpreter_at(call).eval_expression(call)
         except (InterpreterError, IrreducibleExpression, _ThrowSignal):
             return False, None
-        self._chains[id(call)] = call, value
         return True, value
 
     def constant_at(self, binding: Binding | None, call: JsCallExpression) -> tuple[bool, Value]:

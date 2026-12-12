@@ -1443,7 +1443,7 @@ def _shadows_a_name_in_a_block(
             if not model.is_reference(node):
                 continue
             binding = model.resolve(node)
-        if binding is not None and binding.kind is BindingKind.CATCH:
+        if binding is not None and binding.declared_kind is BindingKind.CATCH:
             continue
         if binding is not None and scope.contains(binding.scope, strict=True):
             in_a_block.add(node.name)
@@ -1539,8 +1539,19 @@ class JsInterpreter:
         refuses such a body before it runs, and this reads it only because the parser does.
 
         The function joins the ones this fold has entered (`_bound_in_an_entered_function`) before
-        any statement of its body runs.
+        any statement of its body runs. A run reads the code of the function and of the functions in
+        it, which it notes as the code of the function where it reads a model
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_code_below`).
         """
+        if (model := self._model) is None:
+            return self._execute(func, arguments)
+        return model.reading_the_code_below(func, lambda: self._execute(func, arguments))
+
+    def _execute(
+        self,
+        func: JsFunctionDeclaration | JsFunctionExpression | JsArrowFunctionExpression,
+        arguments: list[Value],
+    ) -> Value:
         if wraps_return(func):
             raise InterpreterError
         if _declares_a_function_inside_a_block(func):
@@ -2003,7 +2014,9 @@ class JsInterpreter:
         whose ordering answers for every such run: a helper declared after a `return` is in place
         wherever it is read, and an arrow whose `const` the run reading it has not reached yet is
         not. Without the predicate nothing orders such a name, so only a hoisted declaration
-        resolves.
+        resolves. The function found is read as its code
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_code_below`): the fold
+        may run it, convert it to its text or hand it to a built-in.
         """
         effects = self._effects
         if effects is None:
@@ -2016,10 +2029,11 @@ class JsInterpreter:
         if self._established is not None:
             anchor = self._anchor
             point = node if entered or anchor is None else anchor
-            return func if self._established(binding, point) else None
-        if entered and effects.model.binding_establishment_sites(binding) != []:
+            if not self._established(binding, point):
+                return None
+        elif entered and effects.model.binding_establishment_sites(binding) != []:
             return None
-        return func
+        return effects.model.reading_the_code_below(func, lambda: func)
 
     def _bound_in_an_entered_function(self, binding: Binding) -> bool:
         """
@@ -2029,9 +2043,10 @@ class JsInterpreter:
         does not say which: the environment of the run that made it is not handed to the interpreter
         that runs it, and a run the fold has finished may have handed it out before it put the name
         in place. So an ordering asked against the call being folded, which stands outside every
-        such run, does not answer for the name.
+        such run, does not answer for the name. It is asked of the scopes around the binding, so
+        that where the binding is declared outside every such function no code around it is read.
         """
-        return any(binding.declared_within(function) for function in self._entered)
+        return any(binding.scope.introduced_within(function) for function in self._entered)
 
     def constant_of(self, node: JsIdentifier) -> tuple[bool, Value]:
         """
@@ -2770,6 +2785,11 @@ class JsInterpreter:
         """
         if self._depth >= self.max_recursion:
             raise InterpreterError
+        if (model := self._model) is None:
+            return self._call_child(func, args)
+        return model.reading_the_code_below(func, lambda: self._call_child(func, args))
+
+    def _call_child(self, func: JsFunctionNode, args: list[Value]) -> Value:
         if self._mutates_captured_binding(func):
             raise InterpreterError
         if self._callee_writes(func):

@@ -442,6 +442,24 @@ class Node:
                 if not isinstance(child, kinds) or not stops(child):
                     stack.append(child)
 
+    def walk_in_order_short_of(
+        self,
+        kinds: tuple[type[Node], ...],
+        stops: Callable[[Node], bool],
+    ) -> Generator[Node, None, None]:
+        """
+        The nodes `walk_short_of` yields, in the order of `walk_in_order`: the order of the source.
+        """
+        stack: list[Node] = [self]
+        while stack:
+            node = stack.pop()
+            yield node
+            cached = node._child_cache
+            children = cached[1] if cached is not None and cached[0] == _mutation_epoch else node.children()
+            for child in reversed(children):
+                if not isinstance(child, kinds) or not stops(child):
+                    stack.append(child)
+
     def walk_in_order(self) -> Generator[Node, None, None]:
         """
         Pre-order left-to-right traversal that preserves source order:

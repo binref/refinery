@@ -1447,9 +1447,10 @@ class JsReflectionInlining(PinnedUnitTransformer):
         answers from the built-in registry is the built-in only where nothing has bound that name,
         and the run's effect model, because whether it is the built-in at all is the trust question
         no model-free fold may skip. Resolved lazily against *root*'s current models, mirroring
-        `_dynamic_read_effect`. The fold reads the whole program; an argument that cannot be a
-        string (`_never_a_string`), or a name holding no string (`_names_no_string`), is declined
-        before it, on what the declining reads alone.
+        `_dynamic_read_effect`. The fold is read as the code of the unit holding the argument, the
+        interpreter noting what it reads beyond it; an argument that cannot be a string
+        (`_never_a_string`), or a name holding no string (`_names_no_string`), is declined before
+        it, on what the declining reads alone.
         """
         def resolve(node: Expression | None) -> str | None:
             if node is None or _never_a_string(node):
@@ -1458,7 +1459,10 @@ class JsReflectionInlining(PinnedUnitTransformer):
             model = cache.model
             if model.scope_of(node) is None or _names_no_string(model, node):
                 return None
-            return model.reading_the_whole_program(lambda: folded(node, model, cache.effects))
+            unit = model.unit_of(node)
+            if unit is None:
+                return model.reading_the_whole_program(lambda: folded(node, model, cache.effects))
+            return model.reading_the_code_of(unit, lambda: folded(node, model, cache.effects))
 
         def folded(node: Expression, model: SemanticModel, effects: EffectModel) -> str | None:
             if self._spliced_names and any(

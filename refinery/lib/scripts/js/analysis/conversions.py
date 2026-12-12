@@ -317,6 +317,13 @@ class ConversionInstalls:
     the others per name and depth, so a name reused for many writes is read once, and no answer
     depends on which question came first. The effect model that holds the scan is held back only
     weakly, so the two leave memory together.
+
+    The scan reads the whole program, and a question answered from what it found, or from what its
+    readers remember, reads the whole program as well
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`): which
+    functions an install may reach, which names hold an installer, the key a name holds and what a
+    source spells. A key a member, a property or an installer call spells by itself is read off
+    that key alone.
     """
 
     def __init__(self, effects: EffectJudgments):
@@ -333,9 +340,11 @@ class ConversionInstalls:
 
     def may_reach(self, function: Node) -> bool:
         """
-        Whether some install may give *function* a conversion of its own.
+        Whether some install may give *function* a conversion of its own: a read of the whole
+        program (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`),
+        which the scan found it in.
         """
-        return self.reach is None or function in self.reach
+        return self._model.reading_the_whole_program(lambda: self.reach is None or function in self.reach)
 
     def installer_of_call(self, call: JsCallExpression) -> str | None:
         """
@@ -347,7 +356,7 @@ class ConversionInstalls:
         if isinstance(callee, JsIdentifier):
             binding = self._model.resolve(callee)
             if binding is not None:
-                return self._installer_aliases.get(binding)
+                return self._model.reading_the_whole_program(lambda: self._installer_aliases.get(binding))
         return None
 
     def install_spelled(self, call: JsCallExpression, installer: str, target: int) -> bool | None:
@@ -378,7 +387,8 @@ class ConversionInstalls:
         if installer in ('assign', 'defineProperties'):
             if target != 0:
                 return False
-            answers = [self._spells_source(source) for source in arguments[1:]]
+            sources = arguments[1:]
+            answers = self._model.reading_the_whole_program(lambda: [self._spells_source(source) for source in sources])
             if any(answers):
                 return True
             if hidden or any(answer is None for answer in answers):
@@ -411,7 +421,8 @@ class ConversionInstalls:
         answer: bool | None = False
         for atom in self._key_atoms(node):
             if isinstance(atom, (Binding, _ArgumentAt)):
-                atom = self._key_of_name(atom)
+                name = atom
+                atom = self._model.reading_the_whole_program(lambda: self._key_of_name(name))
             if atom is True:
                 return True
             if atom is None:

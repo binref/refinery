@@ -190,19 +190,23 @@ class UnitTransformer(Transformer):
 
     def code_of(self, unit: Node) -> Iterator[Node]:
         """
-        The nodes of the code of *unit* down to the units nested in it, in the order of
-        `refinery.lib.scripts.Node.walk`: what a look at *unit* reads of the tree where its pass
-        reads no unit nested in it. The roots of those units are no part of it.
+        The nodes of the code of *unit* down to the units nested in it: what a look at *unit* reads
+        of the tree where its pass reads no unit nested in it. The roots of those units are no part
+        of it. A pass that walks takes them in the order of the source
+        (`refinery.lib.scripts.Node.walk_in_order_short_of`), the order its walk decides in, and
+        any other in the order of `refinery.lib.scripts.Node.walk`.
         """
         rule = self.units
         is_unit = rule.is_unit
+        kinds = rule.nested_kinds
         if not unit.is_program:
-            yield from unit.walk_short_of(rule.nested_kinds, is_unit)
+            yield from (unit.walk_in_order_short_of if self.walks else unit.walk_short_of)(kinds, is_unit)
             return
         yield unit
-        for child in reversed(unit.children()):
+        children = unit.children()
+        for child in (children if self.walks else reversed(children)):
             if not is_unit(child):
-                yield from child.walk_short_of(rule.nested_kinds, is_unit)
+                yield from (child.walk_in_order_short_of if self.walks else child.walk_short_of)(kinds, is_unit)
 
     def due(self, program: Node) -> Sequence[Node]:
         """

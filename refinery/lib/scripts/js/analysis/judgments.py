@@ -57,7 +57,7 @@ from refinery.lib.scripts.js.analysis.model import (
     is_plain_store_target,
     own_arguments_binding,
 )
-from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, ReadNotes, read_path
+from refinery.lib.scripts.js.analysis.reads import NotedAnswers, ReadKind, ReadNotes, apart, read_path
 from refinery.lib.scripts.js.analysis.records import ReferenceTest
 from refinery.lib.scripts.js.builtins import (
     PURE_GLOBAL_FUNCTIONS,
@@ -714,7 +714,7 @@ class EffectJudgments:
         finally:
             self.assumed_keys = held
 
-    @functools.cached_property
+    @property
     def conversion_installs(self) -> ConversionInstalls | None:
         """
         The conversion installs of the program
@@ -722,11 +722,19 @@ class EffectJudgments:
         asked for: most models are asked no question that needs them. The scan reads the tree as it
         stands, so asked for the first time once the tree has moved past the version the model was
         built for, as a pass holding the model across its own edits may ask, it scans nothing: this
-        is `None`, and every question needing the scan refuses.
+        is `None`, and every question needing the scan refuses. The scan reads the whole program
+        apart from every computation in progress
+        (`refinery.lib.scripts.js.analysis.reads.apart`); what a question asks of it notes what it
+        reads (`refinery.lib.scripts.js.analysis.conversions.ConversionInstalls`).
         """
+        return self._conversion_scan
+
+    @functools.cached_property
+    def _conversion_scan(self) -> ConversionInstalls | None:
         if tree_version(self.model.root) != self._version:
             return None
-        return ConversionInstalls(self)
+        with apart():
+            return ConversionInstalls(self)
 
     @property
     @read_path(ReadKind.PROGRAM, facts=(EffectFact.INTRINSICS_PRISTINE,))
@@ -2119,6 +2127,8 @@ class EffectJudgments:
         if tree_root(function) is not self.model.root:
             return False
         installs = self.conversion_installs
+        if installs is None:
+            self._asked_on_a_moved_tree()
         if installs is not None and use is FunctionUse.CONVERSION:
             return False
         if installs is not None and installs.may_reach(function):
@@ -2128,6 +2138,15 @@ class EffectJudgments:
             return True
         self._records.defer(version)
         return False
+
+    @read_path(ReadKind.WHOLE)
+    def _asked_on_a_moved_tree(self) -> None:
+        """
+        Note that a question needing the conversion installs was asked once the tree had moved past
+        the version this model was built for, where the scan finds nothing: the refusal read the
+        whole program as it stands, which no report names, so it is asked again at every later
+        version, as the answer of a scan would be.
+        """
 
     def _function_use(self, function: Node, spared: frozenset[Node]) -> FunctionUse:
         """

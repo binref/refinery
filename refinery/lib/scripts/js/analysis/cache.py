@@ -40,6 +40,7 @@ from refinery.lib.scripts.js.analysis.changes import (
     Position,
     RecordChange,
     ReportChain,
+    RunFact,
     ScanChange,
     Standing,
     TamperingChange,
@@ -380,6 +381,18 @@ class ModelCache(ModelCacheBase):
         speculation = self._speculation
         return speculation is not None and speculation.assuming
 
+    def answers_yes(self, fact: RunFact) -> bool:
+        """
+        Whether the question about the state of the run whose answer yes is *fact*
+        (`refinery.lib.scripts.js.analysis.changes.ASKED_OF_THE_RUN`) is answered yes now. Whether
+        the scan follows every write is yes while the run assumes it, and is read off the scan only
+        where it does not, where no build of the scan refutes anything.
+        """
+        if fact is RunFact.FOLLOWED:
+            return self.assuming or self.intrinsic_writes.followable
+        settlement = self.records.settlement
+        return settlement is not None and settlement.settled(tree_version(self.root))
+
     def beside(self, slot: str, key: Hashable, make: Callable[[], _T]) -> _T:
         """
         The value a pass keeps beside the model in *slot* under *key*, made by *make* where none is
@@ -551,8 +564,8 @@ class ModelCache(ModelCacheBase):
         nothing to stand at where the tree keeps no state, keeps one bound to another base, or keeps
         one the pin of another cache took. In the sites of the built-ins check, a reader that asks
         them stands at the report of the model this cache serves, which found the sites when it was
-        made (`refinery.lib.scripts.js.analysis.tampering.TamperingModel.change`); a reader that
-        does not ask them, or asks while the run assumes, has nothing to stand at in them.
+        made (`refinery.lib.scripts.js.analysis.tampering.TamperingModel.change`); any other stands
+        where the sites were last found (`_sites_as_last_found`).
         """
         positions: dict[type[ReportChain], Position] = {}
         if ModelChange in reads:
@@ -580,8 +593,25 @@ class ModelCache(ModelCacheBase):
             effects = None if scan is None else self._kept_as_it_stands('_effects', (scan[0],))
             positions[EffectChange] = _position(effects, lambda kept: kept.state.change)
         if TamperingChange in reads:
-            positions[TamperingChange] = Nowhere.NOTHING_TO_STAND_AT if sites is None else At(sites)
+            positions[TamperingChange] = self._sites_as_last_found() if sites is None else At(sites)
         return Standing(reads, positions)
+
+    def _sites_as_last_found(self) -> Position:
+        """
+        Where a reader stands in the sites of the built-ins check without asking them, or where the
+        model this cache serves was made after the tree moved past the version its models describe:
+        at the report of the last finding of the sites the tree keeps, which is no report of the
+        tree as it stands, since an update links its report at the next finding of the sites
+        (`refinery.lib.scripts.js.analysis.tampering.TamperingState.report`); a reader standing
+        there learns at a later standing what every update since then changed. Nowhere while the run
+        assumes, whose answers the reports of the sites do not follow, or where the tree keeps none.
+        """
+        if self.assuming:
+            return Nowhere.NOTHING_TO_STAND_AT
+        held = kept_results(self.root).get(self._kept_key(self._KEPT['_tampering']))
+        if held is None:
+            return Nowhere.NOTHING_TO_STAND_AT
+        return At(held.state.change, current=False)
 
     def _kept_as_it_stands(self, slot: str, bases: tuple[object, ...]) -> tuple[Any, bool] | None:
         """
