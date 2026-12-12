@@ -1334,7 +1334,8 @@ class TestAKeptModelDescribesTheProgramItOutlivedThePinOn(KeptAnalysisTest):
         def renewed(self: ModelCache, *slots: str):
             original_renew(self, *slots)
             if self._pins and self in programs:
-                programs[self] = canonical(self.root)
+                with reads_module.apart():
+                    programs[self] = canonical(self.root)
 
         ModelCache.pinned = audited
         ModelCache.renew = renewed
@@ -1378,7 +1379,8 @@ class TestAHeldModelPlacesEveryNodeWhereItWasBuilt(KeptAnalysisTest):
         def renewed(self: ModelCache, *slots: str):
             original_renew(self, *slots)
             if self._pins and entries and entries[-1][0] is self:
-                parents = {id(node): (node, node.parent) for node in self.root.walk()}
+                with reads_module.apart():
+                    parents = {id(node): (node, node.parent) for node in self.root.walk()}
                 entries[-1] = (self, tree_version(self.root), parents)
 
         def audited(self: ElementLocator, element: Node):
