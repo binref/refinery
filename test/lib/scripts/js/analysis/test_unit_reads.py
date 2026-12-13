@@ -52,12 +52,14 @@ from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,
     JsBlockStatement,
     JsCallExpression,
+    JsClassDeclaration,
     JsExpressionStatement,
     JsFunctionDeclaration,
     JsFunctionExpression,
     JsIdentifier,
     JsLogicalExpression,
     JsNumericLiteral,
+    JsPropertyDefinition,
     JsReturnStatement,
     JsScript,
     JsStaticBlock,
@@ -711,6 +713,38 @@ class _AskingWhetherItsFunctionStandsAtTheTop(UnitTransformer):
     def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
         isinstance(node.parent, JsScript)
         return None
+
+
+class _ReadingTheNamesOfTheFunctionsDeclaredInIt(UnitTransformer):
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        for statement in node.body.body if node.body is not None else ():
+            if isinstance(statement, JsFunctionDeclaration) and statement.id is not None:
+                statement.id.name
+        return None
+
+
+class _ReadingTheKeysOfTheFieldsOfTheClassesDeclaredInIt(UnitTransformer):
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        for statement in node.body.body if node.body is not None else ():
+            if isinstance(statement, JsClassDeclaration) and statement.body is not None:
+                for member in statement.body.body:
+                    if isinstance(member, JsPropertyDefinition) and member.key is not None:
+                        list(member.key.children())
+        return None
+
+
+_PARTS_OF_NESTED_ROOTS_THE_UNIT_AROUND_HOLDS = {
+    'the name of a function declared in it': (
+        _NESTED_FUNCTIONS,
+        _ReadingTheNamesOfTheFunctionsDeclaredInIt,
+    ),
+    'the key of a field of a class declared in it': (
+        'function outer() { class C { [k + 1] = 5; } return C; } console.log(outer());',
+        _ReadingTheKeysOfTheFieldsOfTheClassesDeclaredInIt,
+    ),
+}
 
 
 class _ReadingANestedFunction(UnitTransformer):
@@ -1921,6 +1955,15 @@ class TestALookReadsOutsideItsUnitOnlyAsItsPassDeclares(TestBase):
 
     def test_a_look_reading_which_node_holds_its_unit_is_answered_without_its_pass_declaring_it(self):
         _looked_at_under_every_check(_NESTED_FUNCTIONS, _AskingWhetherItsFunctionStandsAtTheTop)
+
+    @backlog
+    def test_a_look_reading_a_part_of_a_nested_root_that_the_nested_unit_leaves_to_its_unit_is_answered_without_its_pass_declaring_it(self):
+        for label, (source, pass_type) in _PARTS_OF_NESTED_ROOTS_THE_UNIT_AROUND_HOLDS.items():
+            with self.subTest(label):
+                try:
+                    _looked_at_under_every_check(source, pass_type)
+                except UnitReadRefused as refusal:
+                    self.fail(F'the read was refused: {refusal}')
 
     def test_a_look_reading_below_the_root_of_a_nested_unit_is_refused_at_the_read_unless_its_pass_declares_it(self):
         with self.assertRaises(UnitReadRefused):
