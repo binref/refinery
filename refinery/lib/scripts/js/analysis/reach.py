@@ -470,8 +470,10 @@ def reached(
     and every result whose notes name
     - a read of a subject that a report names as changed, by the table of the kinds of read
       (`refinery.lib.scripts.js.analysis.reads.NOTED`);
-    - a function at or above a unit built again, made, looked up again or dropped, whose body the
-      result walked, or such a unit, whose code it looked at;
+    - a function at or above a unit built again, made, looked up again, dropped or held by another
+      node, whose body the result walked, or such a unit, whose code it looked at, as the node
+      holding the root of a unit is part of its code
+      (`refinery.lib.scripts.analysis.units.UnitTree.changed_since`);
     - a fact that a report names as changed
       (`refinery.lib.scripts.js.analysis.reads.FACTS_REPORTED`);
     - the whole program.
@@ -504,7 +506,7 @@ def reached(
                 continue
             for subject in reported.subjects(of_state):
                 due.update(holders(entries.get(subject)))
-    due.update(readers_of_the_code_of(index, (*rebuilt, *report.dropped_units)))
+    due.update(readers_of_the_code_of(index, (*rebuilt, *report.dropped_units, *report.reheld_units)))
     for kind_of_fact, reported in FACTS_REPORTED.items():
         if not (facts := [fact for fact in index.facts if isinstance(fact, kind_of_fact)]):
             continue

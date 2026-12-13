@@ -110,8 +110,8 @@ class UnitTransformer(Transformer):
     its decisions (`refinery.lib.scripts.analysis.units.UnitTree.in_walk_order`), and the look at a
     unit looks at each due unit nested in it where the visit reaches its root, after the code before
     it and before the code after it, each in its own block (`looking`), and passes through a unit
-    that is not due on its way to one that is (`walk_reaches`). Where every unit is due, its run then
-    makes the decisions of one walk of the whole program, in that order.
+    that is not due on its way to one that is (`walk_reaches`). Where every unit is due, its run
+    then makes the decisions of one walk of the whole program, in that order.
     """
 
     units: ClassVar[UnitRule]
@@ -185,8 +185,9 @@ class UnitTransformer(Transformer):
         Look at every unit of *due*, the units of *program* due in this sweep, in that order, each
         in its block (`looking`), where it is still due (`still_due`), but at none an earlier look
         of the sweep removed, and, where the pass walks, at none an earlier look looked at where its
-        visit reached the root (`walk_reaches`). A sweep made inside a look, of a program the pass
-        parsed apart, leaves the units the sweep around it has yet to look at as they were.
+        visit reached the root (`walk_reaches`); the walk starts at the program. A sweep made inside
+        a look, of a program the pass parsed apart, leaves the units the sweep around it has yet to
+        look at as they were.
         """
         epoch = tree_version(program)
         around = self._in_place, self._walk, self._swept
@@ -195,6 +196,8 @@ class UnitTransformer(Transformer):
         self._walk = due if walks and isinstance(due, UnitWalk) else None
         self._swept = (program, epoch)
         try:
+            if walks:
+                self.walk_reaches(program, program, epoch)
             for unit in due:
                 if walks:
                     self.walk_reaches(program, unit, epoch)
@@ -227,6 +230,8 @@ class UnitTransformer(Transformer):
         Where a walk of *program* the pass makes reaches the root of *unit*, taken from a list of
         nodes made at the tree version *epoch*: look at it there in a block of its own, or pass
         through it, as its turn tells (`takes_its_turn`), unless an edit since *epoch* removed it.
+        The look at the program reaches the root of none of its statements, so the walk goes on
+        from the program to them as from a unit it passes through, whether it looks at it or not.
         Answers whether *unit* was a unit the walk of the sweep looks at or passes through.
         """
         in_place = self._in_place
@@ -235,10 +240,12 @@ class UnitTransformer(Transformer):
             return False
         if tree_version(program) != epoch and not attached_since(unit, epoch):
             return True
-        if self.takes_its_turn(unit):
-            with self.looking(unit):
-                self.look(program, unit)
-        else:
+        if not self.takes_its_turn(unit):
+            self.pass_through(unit)
+            return True
+        with self.looking(unit):
+            self.look(program, unit)
+        if unit is program:
             self.pass_through(unit)
         return True
 

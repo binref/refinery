@@ -1486,6 +1486,59 @@ class _DroppingTheUseOfXInAOnceItUsesTenAndFoldingWhereXIsUnread(PinnedUnitTrans
         return self.generic_visit(node)
 
 
+class _ReadingQFromRAndFoldingInRAfterBOnceBUsesFifty(PinnedUnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if node is self._unit and node.id is not None:
+            model = self.held_models().model
+            if node.id.name == 'q':
+                model.reading_the_code_of(_FUNCTIONS['n'], lambda: None)
+            elif node.id.name == 'r':
+                model.reading_the_code_of(_FUNCTIONS['q'], lambda: None)
+            elif node.id.name == 'y' and _uses_ten(node) and _use_of_x_dropped(self, node):
+                self.renew_models()
+            elif node.id.name == 'b' and not _x_is_read_in(model):
+                _folded(self, node, 5, 50)
+        return self.generic_visit(node)
+
+    def visit_JsExpressionStatement(self, node: JsExpressionStatement):
+        r = _FUNCTIONS['r']
+        if self._unit is r and _calls_with(node, 'use(7);'):
+            if self.renewal_pending():
+                self.renew_models()
+            b = _FUNCTIONS['b']
+            if self.held_models().model.reading_the_code_of(b, lambda: _own_literal(b, 50) is not None):
+                _folded(self, r, 7, 70)
+        return self.generic_visit(node)
+
+
+_FUNCTION_EXPRESSIONS: dict[str, JsFunctionExpression] = {}
+
+
+def _parsed_with_its_function_expressions(source: str) -> JsScript:
+    ast = _parsed(source)
+    _FUNCTION_EXPRESSIONS.clear()
+    _FUNCTION_EXPRESSIONS.update(
+        (node.id.name, node) for node in ast.walk() if isinstance(node, JsFunctionExpression) and node.id is not None
+    )
+    return ast
+
+
+class _FoldingInROnceGStandsOutsideParentheses(PinnedUnitTransformer):
+    asks = True
+
+    def renews_after_edits(self) -> bool:
+        return False
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if node is self._unit and node.id is not None and node.id.name == 'r':
+            g = _FUNCTION_EXPRESSIONS['g']
+            if self.held_models().model.reading_the_code_of(g, lambda: not isinstance(g.parent, JsParenthesizedExpression)):
+                _folded(self, node, 7, 8)
+        return self.generic_visit(node)
+
+
 class TestTheLooksOfAUnitPass(TestBase):
 
     def test_after_an_edit_inside_one_function_the_next_run_looks_at_that_function_and_at_no_other(self):
@@ -2492,6 +2545,44 @@ class TestTheLooksOfAUnitPass(TestBase):
         _statement_replaced(ast, 'n', 'use(2);', 'use(20);')
         self.assertIsNone(_disagreement_with_a_run_sparing_none(ast, pass_type))
         self.assertIn('function b() { use(50);', _printed(ast))
+
+    def test_a_walk_looks_at_a_statement_at_the_top_between_the_program_and_a_due_unit_where_a_renewal_came_before_it(self):
+        pass_type = _DroppingTheUseOfXInAOnceItUsesTenAndFoldingWhereXIsUnread
+        for the_program_is_due in (False, True):
+            with self.subTest(the_program_is_due=the_program_is_due):
+                ast = _parsed(
+                    'var x; function a() { use(1); use(x); }'
+                    ' function b() { use(5); function n() { use(2); } use(n); } use(a, b);'
+                )
+                _looks_of(ast, pass_type)
+                _statement_replaced(ast, 'a', 'use(1);', 'use(10);')
+                _statement_replaced(ast, 'n', 'use(2);', 'use(20);')
+                if the_program_is_due:
+                    set_child_list(ast, 'body', [*ast.body, _parsed('use(0);').body[0]])
+                self.assertIsNone(_disagreement_with_a_run_sparing_none(ast, pass_type))
+                self.assertIn('function b() { use(50);', _printed(ast))
+
+    def test_in_a_walk_a_look_reading_the_code_of_a_function_nested_in_its_unit_is_taken_where_the_walk_passes_through_it(self):
+        pass_type = _ReadingQFromRAndFoldingInRAfterBOnceBUsesFifty
+        ast = _parsed_with_its_functions(
+            'var x; function q() { use(1); } function r() { function y() { use(1); use(x); }'
+            ' function b() { use(5); function n() { use(2); } use(n); } use(7); use(y, b); } use(q, r);'
+        )
+        _looks_of(ast, pass_type)
+        _statement_replaced(ast, 'y', 'use(1);', 'use(10);')
+        _statement_replaced(ast, 'n', 'use(2);', 'use(20);')
+        self.assertIsNone(_disagreement_with_a_run_sparing_none(ast, pass_type))
+        self.assertIn('use(70); use(y, b);', _printed(ast))
+
+    def test_a_reader_of_a_function_is_taken_again_once_an_edit_gives_the_root_of_that_function_another_holder(self):
+        pass_type = _FoldingInROnceGStandsOutsideParentheses
+        ast = _parsed_with_its_function_expressions('function r() { return 7; } var y = (function g() { return 1; }); use(y, r);')
+        _looks_of(ast, pass_type)
+        parentheses = next(node for node in ast.walk() if isinstance(node, JsParenthesizedExpression))
+        assert parentheses.expression is not None
+        _replace_in_parent(parentheses, parentheses.expression)
+        self.assertIsNone(_disagreement_with_a_run_sparing_none(ast, pass_type))
+        self.assertEqual(_printed(_named(ast, 'r')), 'function r() { return 8; }')
 
     @backlog
     @skipped_without_kept_looks

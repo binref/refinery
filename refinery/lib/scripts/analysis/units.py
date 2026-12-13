@@ -206,7 +206,7 @@ class UnitTree:
         takes to them (`UnitWalk`). Putting *due* in order costs what it costs `in_look_order`.
         """
         if due is None:
-            return UnitWalk(list(self.units), None, {}, {})
+            return UnitWalk(list(self.units), frozenset(), {}, {})
         wanted, leading = self._leading_to(due)
         found: list[Node] = []
         spans: dict[int, tuple[int, int]] = {}
@@ -222,7 +222,11 @@ class UnitTree:
             stack.append((unit, count))
             count += 1
             stack.extend((inner, -1) for inner in reversed(leading.get(id(unit), ())))
-        return UnitWalk(found, wanted, leading, spans)
+        through = {id(unit): unit for units in leading.values() for unit in units if id(unit) not in wanted}
+        root = self.root
+        if id(root) in leading and id(root) not in wanted:
+            through[id(root)] = root
+        return UnitWalk(found, frozenset(through.values()), leading, spans)
 
     def changed_since(self, unit: Node, epoch: int, placed: dict[int, bool] | None = None) -> bool:
         """
@@ -313,24 +317,22 @@ class UnitWalk(Sequence[Node]):
     The units due in a sweep of a pass that walks, in the order one walk of the whole tree reaches
     their roots (`UnitTree.in_walk_order`), with the way the walk takes to them: for the program and
     every unit above a unit due, the units nested in it that are due or hold one (`leading_to`), and
-    the units the walk passes through, which hold a unit due and are not due themselves (`through`).
-    Where every unit is due, the walk passes through none.
+    the units the walk passes through, which hold a unit due and are not due themselves, the program
+    among them, where the walk starts (`through`). Where every unit is due, the walk passes through
+    none.
     """
 
     def __init__(
         self,
         order: list[Node],
-        due: set[int] | None,
+        through: frozenset[Node],
         leading: dict[int, list[Node]],
         spans: dict[int, tuple[int, int]],
     ):
         self._order = order
         self._leading = leading
         self._spans = spans
-        if due is None:
-            self.through: frozenset[Node] = frozenset()
-        else:
-            self.through = frozenset(unit for units in leading.values() for unit in units if id(unit) not in due)
+        self.through = through
 
     @overload
     def __getitem__(self, index: int) -> Node:

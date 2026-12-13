@@ -677,9 +677,9 @@ class _Looks(_LookBlocks):
     def _readers_left(self, reading: set[Node], due: Sequence[Node]) -> set[Node]:
         """
         The units of *reading* a sweep of *due* looks at only where they are still due: for a pass
-        that walks, none whose last look read the code of a unit of *due* nested in it, as the walk
-        reaches that unit inside the look at the reader, after the code before it and before the
-        code after it, and the look at that unit may change it.
+        that walks, none whose last look read the code of a unit nested in it that the walk looks
+        at or passes through, as the walk reaches that unit inside the look at the reader, after the
+        code before it and before the code after it, and the look at that unit may change it.
         """
         looked = self._looked
         if not reading or looked is None or not isinstance(due, UnitWalk):
@@ -837,17 +837,19 @@ class _Looks(_LookBlocks):
 
 def _reads_a_unit_due_nested_in_it(reader: Node, notes: ReadNotes | None, walk: UnitWalk, due: set[Node]) -> bool:
     """
-    Whether the last look at *reader*, with *notes*, read the code of a unit of *due* nested in
-    *reader* at any depth, as *walk* nests them: a unit it looked at, or one at or below a function
-    whose body it walked, which is *reader* or one around it, or one nested in it that is due or holds
-    a unit due.
+    Whether the last look at *reader*, with *notes*, read the code of a unit nested in *reader* at
+    any depth, as *walk* nests them, that the walk looks at or passes through, which a look after a
+    renewal may change: a unit of *due* or one the walk passes through that it looked at, or one at
+    or below a function whose body it walked, which is *reader* or one around it, or one nested in
+    it that is due or holds a unit due.
     """
     if not walk.leading_to(reader):
         return False
     if notes is None:
         return True
     flat = notes.flattened()
-    if any(unit in due and walk.holds(reader, unit) for unit in flat.units):
+    through = walk.through
+    if any((unit in due or unit in through) and walk.holds(reader, unit) for unit in flat.units):
         return True
     for body in flat.bodies:
         if body is reader or walk.holds(body, reader):

@@ -229,14 +229,14 @@ class ModelChange(ReportChain['ModelChange']):
     without building them (`relooked_units`); the units that listed the units nested in them again
     (`relisted_units`), which hold the nearest unit above every edit, as the root of a function
     declaration whose name was edited; the units no edit reached whose root another node holds now
-    (`reheld_units`), which it did not build again; the bindings whose published state changed, each with
-    the parts that changed (`published_bindings`, `Published`), those it made and those it dropped;
-    for each binding, the units whose record of its references changed in a group of references
-    kept per unit (`moved_units`), and the bindings whose references through the global object
-    handed on or the copies Annex B makes, judged as a whole, changed (`rejudged_bindings`); the
-    scopes whose names changed; and the facts of the program that changed (`facts`). A binding that
-    one update drops stays dropped: one that a later update makes of the same scope and name is
-    another binding. The reports of the updates of a model form a chain (`ReportChain`).
+    (`reheld_units`), which it did not build again; the bindings whose published state changed,
+    each with the parts that changed (`published_bindings`, `Published`), those it made and those it
+    dropped; for each binding, the units whose record of its references changed in a group of
+    references kept per unit (`moved_units`), and the bindings whose references through the global
+    object handed on or the copies Annex B makes, judged as a whole, changed (`rejudged_bindings`);
+    the scopes whose names changed; and the facts of the program that changed (`facts`). A binding
+    that one update drops stays dropped: one that a later update makes of the same scope and name
+    is another binding. The reports of the updates of a model form a chain (`ReportChain`).
     """
     rebuilt_units: frozenset[Node] = frozenset()
     new_units: frozenset[Node] = frozenset()
