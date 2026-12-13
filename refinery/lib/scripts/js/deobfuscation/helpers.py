@@ -3494,6 +3494,24 @@ class PinnedUnitTransformer(PinnedTransformer, UnitTransformer):
             self.held_models()
             self.look_at_each(program, due)
 
+    def renewal_pending(self) -> bool:
+        """
+        Whether the next decision of the pass reads models it renews before it: where an edit
+        outdated the models it holds, it renews them where it has not asked for them yet
+        (`held_models`), and where it renews after such edits (`renews_after_edits`).
+        """
+        models = self._held_cache
+        if models is None or models.described == tree_version(models.root):
+            return False
+        return not self._models_built or self.renews_after_edits()
+
+    def renews_after_edits(self) -> bool:
+        """
+        Whether the pass renews the models it holds before its next decision, an edit having
+        outdated them: a pass may renew after any edit, unless it tells otherwise.
+        """
+        return True
+
 
 class ScriptLevelTransformer(Transformer):
     """

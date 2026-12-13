@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, lines_executed, skipped_without_kept_looks
+from test import TestBase, lines_executed, opportunity, skipped_without_kept_looks
 from test.lib.scripts import a_program
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_with_only
@@ -157,6 +157,22 @@ class TestBodiesAreHeldAsBlocksOneUnitAtATime(TestBase):
         def work(count: int) -> int:
             functions = ' '.join(F'function u{index}(c) {{ if (c) {{ f({index}); }} }}' for index in range(count))
             ast = JsParser(F'{functions} function edited(c) {{ if (c) {{ f(); }} }}').parse()
+            deobfuscate_with_only(ast, JsBareBodyBlocking)
+            branch = _branch_in(ast, 'edited')
+            set_child(branch, 'consequent', JsParser('g();').parse().body[0])
+            lines = lines_executed(lambda: deobfuscate_with_only(ast, JsBareBodyBlocking), *_MODULES)
+            self.assertIsInstance(branch.consequent, JsBlockStatement)
+            return lines
+
+        with checks(on=False):
+            self.assertWorkDoesNotGrow(work, 20)
+
+    @skipped_without_kept_looks
+    @opportunity
+    def test_a_bare_body_an_edit_makes_in_a_nested_function_is_wrapped_by_a_next_run_whose_work_does_not_grow_with_the_code_around(self):
+        def work(count: int) -> int:
+            statements = ' '.join(F'if (c{index}) {{ f({index}); }}' for index in range(count))
+            ast = JsParser(F'function w() {{ {statements} function edited(c) {{ if (c) {{ f(); }} }} use(edited); }} use(w);').parse()
             deobfuscate_with_only(ast, JsBareBodyBlocking)
             branch = _branch_in(ast, 'edited')
             set_child(branch, 'consequent', JsParser('g();').parse().body[0])

@@ -8,7 +8,8 @@ import weakref
 from typing import Callable
 from unittest import mock
 
-from test import TestBase, lines_executed, opportunity, skipped_without_kept_looks
+from test import TestBase, backlog, lines_executed, opportunity, skipped_without_kept_looks
+from test.lib.scripts.js.analysis.test_units import A_ROOT_GIVEN_ANOTHER_HOLDER
 from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_with_only
 from test.lib.scripts.keptcheck import checks
 
@@ -21,10 +22,10 @@ from refinery.lib.scripts.js.analysis import reach as reach_module
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.completion import reaches_script_completion
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
-from refinery.lib.scripts.js.analysis.model import strict_at
+from refinery.lib.scripts.js.analysis.model import SemanticModel, strict_at
 from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation import deobfuscate, passrecords
-from refinery.lib.scripts.js.deobfuscation.helpers import make_numeric_literal, make_string_literal
+from refinery.lib.scripts.js.deobfuscation.helpers import PinnedUnitTransformer, make_numeric_literal, make_string_literal
 from refinery.lib.scripts.js.deobfuscation import unitpass as js_unitpass
 from refinery.lib.scripts.js.deobfuscation.passrecords import JsPassRecords, PassRecordDisagrees, UnitPassRefused
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
@@ -34,10 +35,14 @@ from refinery.lib.scripts.js.model import (
     JsBinaryExpression,
     JsBreakStatement,
     JsCallExpression,
+    JsClassDeclaration,
     JsExpressionStatement,
     JsFunctionDeclaration,
+    JsFunctionExpression,
     JsIdentifier,
     JsNumericLiteral,
+    JsParenthesizedExpression,
+    JsPropertyDefinition,
     JsReturnStatement,
     JsScript,
     JsStringLiteral,
@@ -1198,6 +1203,289 @@ class _AskingTheModelsAroundEveryPass(PipelineObserver):
         return self
 
 
+_VISITS: list[str] = []
+
+_FUNCTIONS: dict[str, JsFunctionDeclaration] = {}
+
+_CALLERS_OF_F = 'var x; function f() { return 1; } function g() { return f(); } function h() { return f(); } use(x);'
+
+_A_READER_AROUND_F = 'var x; function w() { function f() { return 1; } return f(); } use(w); use(x);'
+
+_A_WALK_THROUGH_B = 'function a() { use(1); function b() { function n() { use(2); } use(n); } use(b); use(3); } use(a);'
+
+
+def _parsed_with_its_functions(source: str) -> JsScript:
+    ast = _parsed(source)
+    _FUNCTIONS.clear()
+    _FUNCTIONS.update((node.id.name, node) for node in ast.walk() if isinstance(node, JsFunctionDeclaration) and node.id is not None)
+    return ast
+
+
+def _without_the_use_of_x(ast: JsScript) -> None:
+    set_child_list(ast, 'body', [statement for statement in ast.body if 'use(x)' not in _printed(statement)])
+
+
+def _x_is_read_in(model: SemanticModel) -> bool:
+    binding = model.lookup('x', model.root_scope)
+    return binding is not None and binding.is_read
+
+
+def _statement_replaced(ast: JsScript, name: str, old: str, new: str) -> None:
+    body = _named(ast, name).body
+    assert body is not None
+    set_child_list(body, 'body', [_parsed(new).body[0] if _printed(statement) == old else statement for statement in body.body])
+
+
+def _own_literal(function: JsFunctionDeclaration, value: float) -> JsNumericLiteral | None:
+    body = function.body
+    assert body is not None
+    for statement in body.body:
+        if isinstance(statement, JsFunctionDeclaration):
+            continue
+        for node in statement.walk():
+            if isinstance(node, JsNumericLiteral) and node.value == value:
+                return node
+    return None
+
+
+def _folded(transformer: Transformer, function: JsFunctionDeclaration, old: float, new: float) -> bool:
+    literal = _own_literal(function, old)
+    if literal is None or not _replace_in_parent(literal, _number(new)):
+        return False
+    transformer.mark_changed()
+    return True
+
+
+def _calls_with(statement: Node, call: str) -> bool:
+    return isinstance(statement, JsExpressionStatement) and _printed(statement) == call
+
+
+def _use_of_x_dropped(transformer: Transformer, function: JsFunctionDeclaration) -> bool:
+    body = function.body
+    assert body is not None
+    kept = [statement for statement in body.body if not _calls_with(statement, 'use(x);')]
+    if len(kept) == len(body.body):
+        return False
+    set_child_list(body, 'body', kept)
+    transformer.mark_changed()
+    return True
+
+
+def _uses_ten(function: JsFunctionDeclaration) -> bool:
+    body = function.body
+    assert body is not None
+    return any(_calls_with(statement, 'use(10);') for statement in body.body)
+
+
+def _nested_function(function: JsFunctionDeclaration) -> JsFunctionDeclaration:
+    body = function.body
+    assert body is not None
+    return next(statement for statement in body.body if isinstance(statement, JsFunctionDeclaration))
+
+
+def _field_of_the_class_in(function: JsFunctionDeclaration) -> JsPropertyDefinition:
+    body = function.body
+    assert body is not None
+    declaration = body.body[0]
+    assert isinstance(declaration, JsClassDeclaration) and declaration.body is not None
+    field = declaration.body.body[0]
+    assert isinstance(field, JsPropertyDefinition)
+    return field
+
+
+def _the_one_in_the_key_of(field: JsPropertyDefinition) -> JsNumericLiteral | None:
+    key = field.key
+    assert key is not None
+    return next((node for node in key.walk() if isinstance(node, JsNumericLiteral) and node.value == 1), None)
+
+
+def _holds_six(field: JsPropertyDefinition) -> bool:
+    value = field.value
+    return isinstance(value, JsNumericLiteral) and value.value == 6
+
+
+def _number_in_the_key_of_the_field_in(function: JsFunctionDeclaration) -> float:
+    key = _field_of_the_class_in(function).key
+    assert key is not None
+    return next(node.value for node in key.walk() if isinstance(node, JsNumericLiteral))
+
+
+def _disagreement_with_a_run_sparing_none(ast: JsScript, *transformers: type[Transformer]) -> str | None:
+    try:
+        with checks():
+            _driven(ast, *transformers)
+    except PassRecordDisagrees as disagreement:
+        return str(disagreement)
+    return None
+
+
+class _ReadingTheCodeOfF(_Recording):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if node is self._unit and node.id is not None:
+            model = _models(self, node).model
+            if node.id.name == 'f':
+                self._decide_in_f(node, _x_is_read_in(model))
+            else:
+                f = _FUNCTIONS['f']
+                model.reading_the_code_of(f, lambda: f.body)
+        return self.generic_visit(node)
+
+    def _decide_in_f(self, f: JsFunctionDeclaration, read: bool) -> None:
+        pass
+
+
+class _ChangingFOnceXIsUnread(_ReadingTheCodeOfF):
+
+    def _decide_in_f(self, f: JsFunctionDeclaration, read: bool) -> None:
+        if not read:
+            _folded(self, f, 1, 2)
+
+
+class _ReadingTheCodeOfFInOneWalk(_ReadingTheCodeOfF):
+    walks = True
+
+
+class _RecordingTheCallsInOneWalk(UnitTransformer):
+    walks = True
+
+    def visit_JsExpressionStatement(self, node: JsExpressionStatement):
+        _VISITS.append(_printed(node))
+        return self.generic_visit(node)
+
+
+class _AskingWhichNodeHoldsItsFunction(_Recording):
+
+    def visit_JsFunctionExpression(self, node: JsFunctionExpression):
+        if node is self._unit:
+            node.parent
+        return self.generic_visit(node)
+
+
+class _TakingOffTheParenthesesAroundGOnceEChangesAndFoldingInGOnceTheyAreGone(PinnedUnitTransformer):
+    asks = True
+
+    def renews_after_edits(self) -> bool:
+        return False
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if node is self._unit and node.id is not None and node.id.name == 'd':
+            model = self.held_models().model
+            model.reading_the_code_of(_FUNCTIONS['e'], lambda: None)
+        return self.generic_visit(node)
+
+    def visit_JsVariableDeclaration(self, node: JsVariableDeclaration):
+        if node is self._unit:
+            model = self.held_models().model
+            e = _FUNCTIONS['e']
+            parentheses = node.declarations[0].init
+            if (
+                model.reading_the_code_of(e, lambda: _uses_ten(e))
+                and isinstance(parentheses, JsParenthesizedExpression)
+                and parentheses.expression is not None
+            ):
+                _replace_in_parent(parentheses, parentheses.expression)
+                self.mark_changed()
+        return self.generic_visit(node)
+
+    def visit_JsFunctionExpression(self, node: JsFunctionExpression):
+        if node is self._unit:
+            model = self.held_models().model
+            model.reading_the_code_of(_FUNCTIONS['d'], lambda: None)
+            literal = next((item for item in node.walk() if isinstance(item, JsNumericLiteral) and item.value == 1), None)
+            if not isinstance(node.parent, JsParenthesizedExpression) and literal is not None:
+                _replace_in_parent(literal, _number(2))
+                self.mark_changed()
+        return self.generic_visit(node)
+
+
+class _RenewingAtTheLookAfterAnEditAndFoldingInRWhereXIsUnread(PinnedUnitTransformer):
+    walks = False
+    asks = True
+
+    def __init__(self):
+        super().__init__()
+        self._edited = False
+
+    def _forget_edits(self) -> None:
+        self._edited = False
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if node is self._unit and node.id is not None:
+            if self._edited:
+                self.renew_models()
+            model = self.held_models().model
+            if node.id.name == 'q':
+                e = _FUNCTIONS['e']
+                if model.reading_the_code_of(e, lambda: _uses_ten(e)):
+                    self._edited = _use_of_x_dropped(self, node) or self._edited
+            elif node.id.name == 'd':
+                model.reading_the_code_of(_FUNCTIONS['e'], lambda: None)
+            elif node.id.name == 'r':
+                model.reading_the_code_of(_FUNCTIONS['d'], lambda: None)
+                if not _x_is_read_in(model):
+                    self._edited = _folded(self, node, 5, 50) or self._edited
+        return self.generic_visit(node)
+
+
+class _RenamingGOnceItReturnsTwoAndFoldingInROnceTheFunctionInXIsNamedH(PinnedUnitTransformer):
+    asks = True
+
+    def renews_after_edits(self) -> bool:
+        return False
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if node is self._unit and node.id is not None:
+            model = self.held_models().model
+            if node.id.name == 'g' and _own_literal(node, 2) is not None:
+                set_value(node.id, 'name', 'h')
+                self.mark_changed()
+            elif node.id.name == 'x':
+                model.reading_the_code_of(_nested_function(node), lambda: None)
+            elif node.id.name == 'r':
+                x = _FUNCTIONS['x']
+                if model.reading_the_code_of(x, lambda: _declares(_nested_function(x), 'h')):
+                    _folded(self, node, 7, 8)
+        return self.generic_visit(node)
+
+
+class _FoldingTheKeyOfAFieldHoldingSixAndFoldingInROnceTheKeyOfTheFieldInXIsFolded(PinnedUnitTransformer):
+    asks = True
+
+    def renews_after_edits(self) -> bool:
+        return False
+
+    def visit_JsPropertyDefinition(self, node: JsPropertyDefinition):
+        if node is self._unit and _holds_six(node) and (literal := _the_one_in_the_key_of(node)) is not None:
+            set_value(literal, 'value', 2.0)
+            self.mark_changed()
+        return self.generic_visit(node)
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if node is self._unit and node.id is not None:
+            model = self.held_models().model
+            if node.id.name == 'x':
+                model.reading_the_code_of(_field_of_the_class_in(node), lambda: None)
+            elif node.id.name == 'r':
+                x = _FUNCTIONS['x']
+                if model.reading_the_code_of(x, lambda: _number_in_the_key_of_the_field_in(x) == 2):
+                    _folded(self, node, 7, 8)
+        return self.generic_visit(node)
+
+
+class _DroppingTheUseOfXInAOnceItUsesTenAndFoldingWhereXIsUnread(PinnedUnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if node is self._unit and node.id is not None:
+            if node.id.name == 'a' and _uses_ten(node) and _use_of_x_dropped(self, node):
+                self.renew_models()
+            elif node.id.name in ('b', 'c') and not _x_is_read_in(self.held_models().model):
+                _folded(self, node, 5, 50)
+        return self.generic_visit(node)
+
+
 class TestTheLooksOfAUnitPass(TestBase):
 
     def test_after_an_edit_inside_one_function_the_next_run_looks_at_that_function_and_at_no_other(self):
@@ -2110,6 +2398,109 @@ class TestTheLooksOfAUnitPass(TestBase):
         _VisitingAProgramParsedApart.visited = []
         _looks_of(_parsed('function outer() { trigger; function inner() { deep; } } other;'), _VisitingAProgramParsedApart)
         self.assertEqual(sorted(_VisitingAProgramParsedApart.visited), ['deep', 'inner', 'other', 'outer', 'snippet', 'trigger'])
+
+    @skipped_without_kept_looks
+    def test_a_look_reading_the_code_of_a_function_due_whose_look_changes_nothing_is_not_taken_again(self):
+        ast = _parsed_with_its_functions(_CALLERS_OF_F)
+        _looks_of(ast, _ReadingTheCodeOfF)
+        _without_the_use_of_x(ast)
+        looks = _looks_of(ast, _ReadingTheCodeOfF)
+        self.assertIn('f', looks)
+        self.assertNotIn('g', looks)
+        self.assertNotIn('h', looks)
+
+    @skipped_without_kept_looks
+    def test_a_look_reading_the_code_of_a_function_whose_look_changes_it_is_taken_in_the_same_sweep(self):
+        ast = _parsed_with_its_functions(_CALLERS_OF_F)
+        _looks_of(ast, _ChangingFOnceXIsUnread)
+        _without_the_use_of_x(ast)
+        self.assertEqual(_looks_of(ast, _ChangingFOnceXIsUnread)[:3], ['f', 'g', 'h'])
+
+    def test_in_a_walk_a_look_reading_the_code_of_a_function_nested_in_its_unit_is_taken_where_that_function_is_due(self):
+        ast = _parsed_with_its_functions(_A_READER_AROUND_F)
+        _looks_of(ast, _ReadingTheCodeOfFInOneWalk)
+        _without_the_use_of_x(ast)
+        self.assertIn('w', _looks_of(ast, _ReadingTheCodeOfFInOneWalk))
+
+    @skipped_without_kept_looks
+    def test_a_walk_reaches_a_unit_nested_two_units_deep_through_a_unit_it_does_not_look_at_where_the_code_around_places_it(self):
+        ast = _parsed(_A_WALK_THROUGH_B)
+        _looks_of(ast, _RecordingTheCallsInOneWalk)
+        _statement_replaced(ast, 'a', 'use(1);', 'use(10);')
+        _statement_replaced(ast, 'n', 'use(2);', 'use(20);')
+        _VISITS.clear()
+        _looks_of(ast, _RecordingTheCallsInOneWalk)
+        self.assertEqual(_VISITS, ['use(10);', 'use(20);', 'use(b);', 'use(3);'])
+
+    @skipped_without_kept_looks
+    def test_a_look_reading_which_node_holds_its_unit_is_taken_again_once_an_edit_gives_its_root_another_holder(self):
+        for label, (source, edit) in A_ROOT_GIVEN_ANOTHER_HOLDER.items():
+            with self.subTest(label):
+                ast = _parsed(source)
+                _looks_of(ast, _AskingWhichNodeHoldsItsFunction)
+                edit(ast)
+                self.assertIn('JsFunctionExpression', _looks_of(ast, _AskingWhichNodeHoldsItsFunction))
+
+    def test_a_look_reading_which_node_holds_its_unit_is_taken_in_the_sweep_where_an_earlier_look_gives_its_root_another_holder(self):
+        pass_type = _TakingOffTheParenthesesAroundGOnceEChangesAndFoldingInGOnceTheyAreGone
+        ast = _parsed_with_its_functions(
+            'function e() { use(1); } function d() { use(3); } var y = (function g() { return 1; }); use(y, d, e);'
+        )
+        _looks_of(ast, pass_type)
+        _statement_replaced(ast, 'e', 'use(1);', 'use(10);')
+        self.assertIsNone(_disagreement_with_a_run_sparing_none(ast, pass_type))
+        self.assertIn('var y = function g() { return 2; };', _printed(ast))
+
+    def test_a_reader_is_taken_where_its_pass_renews_its_models_before_its_turn(self):
+        pass_type = _RenewingAtTheLookAfterAnEditAndFoldingInRWhereXIsUnread
+        ast = _parsed_with_its_functions(
+            'var x; function e() { use(1); } function q() { use(x); use(7); }'
+            ' function r() { use(5); } function d() { use(3); } use(e, q, r, d);'
+        )
+        _looks_of(ast, pass_type)
+        _statement_replaced(ast, 'e', 'use(1);', 'use(10);')
+        self.assertIsNone(_disagreement_with_a_run_sparing_none(ast, pass_type))
+        self.assertEqual(_printed(_named(ast, 'r')), 'function r() { use(50); }')
+
+    def test_a_reader_of_a_function_is_taken_where_an_earlier_look_of_the_sweep_renamed_a_function_declared_in_it(self):
+        pass_type = _RenamingGOnceItReturnsTwoAndFoldingInROnceTheFunctionInXIsNamedH
+        ast = _parsed_with_its_functions(
+            'function x() { function g() { return 1; } return 0; } function r() { return 7; } use(x, r);'
+        )
+        _looks_of(ast, pass_type)
+        _statement_replaced(ast, 'g', 'return 1;', 'return 2;')
+        self.assertIsNone(_disagreement_with_a_run_sparing_none(ast, pass_type))
+        self.assertEqual(_printed(_named(ast, 'r')), 'function r() { return 8; }')
+
+    def test_a_reader_of_a_function_is_taken_where_an_earlier_look_of_the_sweep_edited_the_key_of_a_class_field_in_it(self):
+        pass_type = _FoldingTheKeyOfAFieldHoldingSixAndFoldingInROnceTheKeyOfTheFieldInXIsFolded
+        ast = _parsed_with_its_functions(
+            'function x() { class C { [k + 1] = 5; } return C; } function r() { return 7; } use(x, r);'
+        )
+        _looks_of(ast, pass_type)
+        value = _field_of_the_class_in(_named(ast, 'x')).value
+        assert isinstance(value, JsNumericLiteral)
+        set_value(value, 'value', 6.0)
+        self.assertIsNone(_disagreement_with_a_run_sparing_none(ast, pass_type))
+        self.assertEqual(_printed(_named(ast, 'r')), 'function r() { return 8; }')
+
+    def test_a_walk_looks_at_the_unit_between_two_due_units_where_a_renewal_came_before_it(self):
+        pass_type = _DroppingTheUseOfXInAOnceItUsesTenAndFoldingWhereXIsUnread
+        ast = _parsed('var x; function a() { use(1); use(x); function b() { use(5); function n() { use(2); } use(n); } use(b); } use(a);')
+        _looks_of(ast, pass_type)
+        _statement_replaced(ast, 'a', 'use(1);', 'use(10);')
+        _statement_replaced(ast, 'n', 'use(2);', 'use(20);')
+        self.assertIsNone(_disagreement_with_a_run_sparing_none(ast, pass_type))
+        self.assertIn('function b() { use(50);', _printed(ast))
+
+    @backlog
+    @skipped_without_kept_looks
+    def test_a_renewal_in_a_sweep_reaches_a_unit_no_edit_made_due_in_that_sweep(self):
+        pass_type = _DroppingTheUseOfXInAOnceItUsesTenAndFoldingWhereXIsUnread
+        ast = _parsed('var x; function a() { use(1); use(x); } function c() { use(5); } use(a, c);')
+        _looks_of(ast, pass_type)
+        _statement_replaced(ast, 'a', 'use(1);', 'use(10);')
+        self.assertIsNone(_disagreement_with_a_run_sparing_none(ast, pass_type))
 
 
 class _RemovingFunctionsNoCallWasMetOf(_Recording):

@@ -77,13 +77,14 @@ from typing import AbstractSet, Callable, ClassVar, Generator, Hashable, NamedTu
 from refinery.lib.scripts import (
     Node,
     Transformer,
+    attached_since,
     canonical,
     held_children,
     kept_results,
     tree_root,
     tree_version,
 )
-from refinery.lib.scripts.analysis.units import UnitTree
+from refinery.lib.scripts.analysis.units import UnitTree, UnitWalk
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.changes import (
     ASKED_OF_THE_RUN,
@@ -348,14 +349,24 @@ class _LookBlocks:
         self._looked_at: set[Node] = set()
         self._due_now: set[Node] = set()
 
-    def _sweeping(self, due: list[Node]) -> list[Node]:
+    def _sweeping(self, due: Sequence[Node]) -> Sequence[Node]:
         """
-        Hold *due* as the units the sweep starting now looks at, and give it back.
+        Hold *due* as the units the sweep starting now looks at, with the units a walk of it passes
+        through (`refinery.lib.scripts.analysis.units.UnitWalk`), which it looks at where they are
+        still due, and give it back.
         """
         self._due_now = set(due)
+        if isinstance(due, UnitWalk):
+            self._due_now.update(due.through)
         return due
 
-    def _units_of_another_program(self, program: Node) -> list[Node] | None:
+    def still_due(self, unit: Node, renewing: bool) -> bool:
+        """
+        Whether the sweep looks at *unit* when its turn comes: every one.
+        """
+        return True
+
+    def _units_of_another_program(self, program: Node) -> Sequence[Node] | None:
         """
         Every unit of *program*, in the order of looks, where it is not the tree the records serve.
         """
@@ -400,19 +411,112 @@ class _Looks(_LookBlocks):
         super().__init__(models, transformer)
         self._kept = kept
         self._looked: _Looked | None = None
-        self._first: list[Node] | None = None
+        self._first: Sequence[Node] | None = None
+        self._first_reading: set[Node] = set()
         self._first_at = 0
         self._swept_at = 0
         self._spared = False
+        self._reading: set[Node] = set()
+        self._through: frozenset[Node] = frozenset()
+        self._epoch = 0
+        self._changed: dict[int, bool] = {}
+        self._placed: dict[int, bool] = {}
+        self._changed_at = -1
         self.spares = False
 
     def prepare(self) -> None:
         """
         Work out the units due in the first sweep of the run.
         """
-        self._first = self._due()
+        self._first, self._first_reading = self._due()
         self._first_at = tree_version(self._models.root)
         self.spares = self._looked is not None and self._spared
+
+    def _sweeping_with(self, due: Sequence[Node], reading: set[Node]) -> Sequence[Node]:
+        """
+        Hold *due* as the units the sweep starting now looks at, *reading* as those of them due
+        only because their last looks read the code of a unit due, and give it back.
+        """
+        self._epoch = tree_version(self._models.root)
+        self._changed_at = -1
+        self._reading = reading
+        self._through = due.through if isinstance(due, UnitWalk) else frozenset()
+        return self._sweeping(due)
+
+    def still_due(self, unit: Node, renewing: bool) -> bool:
+        """
+        Whether the sweep looks at *unit* when its turn comes. A unit due only because its last look
+        read the code of a unit due (`_closed`) is, and so is a unit a walk of the sweep passes
+        through, only where an edit of the sweep changed its own code
+        (`refinery.lib.scripts.analysis.units.UnitTree.changed_since`), or, for such a reader, the
+        code that look read: the units it looked at and the bodies it walked, of its notes and of
+        the notes they took; for a pass reading the units nested in its unit, any code at or below
+        its root. Where the models the pass decides on were renewed in the sweep, or will be before
+        its next decision (*renewing*), or the tree moved where it holds none, every such unit is
+        due: a renewal may show a fact its look read. Every other unit is due. The answer is the
+        records' own bookkeeping, worked out apart from the look in progress.
+        """
+        reading = unit in self._reading
+        if not reading and unit not in self._through:
+            return True
+        if renewing:
+            return True
+        with apart():
+            return self._renewed() or self._changed_since_the_sweep_began(unit) or reading and self._read_changed(unit)
+
+    def _renewed(self) -> bool:
+        """
+        Whether the models the pass decides on are others than the sweep started with: renewed in
+        the sweep where it holds them, and any model of the tree as it stands otherwise, once the
+        tree moved.
+        """
+        models = self._models
+        if models.pinning and models.holding:
+            return models.described != self._epoch
+        return tree_version(models.root) != self._epoch
+
+    def _read_changed(self, unit: Node) -> bool:
+        """
+        Whether an edit of the sweep changed what the last look at *unit* read of the code of the
+        program.
+        """
+        looked = self._looked
+        notes = None if looked is None else looked.notes.get(unit)
+        if notes is None:
+            return True
+        flat = notes.flattened()
+        if flat.whole:
+            return True
+        if any(self._changed_since_the_sweep_began(read) for read in flat.units):
+            return True
+        epoch = self._epoch
+        placed = self._placed
+        return any(tree_version(body) > epoch or not attached_since(body, epoch, placed) for body in flat.bodies)
+
+    def _changed_since_the_sweep_began(self, unit: Node) -> bool:
+        """
+        Whether an edit since the sweep began changed *unit*
+        (`refinery.lib.scripts.analysis.units.UnitTree.changed_since`), or, for a pass reading the
+        units nested in its unit, any code at or below its root. The answers hold until the tree
+        moves again.
+        """
+        root = self._models.root
+        if (version := tree_version(root)) != self._changed_at:
+            self._changed_at = version
+            self._changed.clear()
+            self._placed.clear()
+        if (known := self._changed.get(id(unit))) is not None:
+            return known
+        epoch = self._epoch
+        tree = self._tree
+        if Reach.NESTED in self._transformer.reach and tree_version(unit) > epoch:
+            changed = True
+        elif tree is None or not tree.knows(unit):
+            changed = tree_version(unit) > epoch or not attached_since(unit, epoch, self._placed)
+        else:
+            changed = tree.changed_since(unit, epoch, self._placed)
+        self._changed[id(unit)] = changed
+        return changed
 
     def stand_after_the_trial(self) -> None:
         """
@@ -431,16 +535,19 @@ class _Looks(_LookBlocks):
             return units
         first, self._first = self._first, None
         if first is not None and tree_version(self._models.root) == self._first_at:
-            return self._sweeping(first)
+            return self._sweeping_with(first, self._first_reading)
         if self._models.pinning:
             raise UnitPassRefused(F'{self._transformer.__name__} asks which units are due while it holds its models')
-        later = self._due()
+        later, reading = self._due()
         if first is None:
-            return self._sweeping(later)
+            return self._sweeping_with(later, reading)
         tree = self._tree
         assert tree is not None
         known = {unit for unit in (*first, *later) if tree.knows(unit)}
-        return self._sweeping(self._transformer.in_its_order(tree, known))
+        definite = {unit for unit in first if unit not in self._first_reading}
+        definite.update(unit for unit in later if unit not in reading)
+        due = self._transformer.in_its_order(tree, known)
+        return self._sweeping_with(due, self._readers_left(known - definite, due))
 
     def finish(self, outside: ReadNotes) -> None:
         """
@@ -530,7 +637,12 @@ class _Looks(_LookBlocks):
             return models.standing(_LOOKING, frozenset())
         return models.standing(_ASKING, frozenset() if index is None else index.states_named())
 
-    def _due(self) -> list[Node]:
+    def _due(self) -> tuple[Sequence[Node], set[Node]]:
+        """
+        The units due now, in the order of looks, with those of them due only because their last
+        looks read the code of a unit due, which a sweep looks at where they are still due
+        (`still_due`).
+        """
         models = self._models
         transformer = self._transformer
         model = self._model = models.model_without_the_scan
@@ -557,8 +669,23 @@ class _Looks(_LookBlocks):
         tree = self._tree = model.units
         self._spared = due is not None
         if due is None:
-            return transformer.in_its_order(tree)
-        return transformer.in_its_order(tree, self._closed(due, model, looked.index))
+            return transformer.in_its_order(tree), set()
+        closed, reading = self._closed(due, model, looked.index)
+        order = transformer.in_its_order(tree, closed)
+        return order, self._readers_left(reading, order)
+
+    def _readers_left(self, reading: set[Node], due: Sequence[Node]) -> set[Node]:
+        """
+        The units of *reading* a sweep of *due* looks at only where they are still due: for a pass
+        that walks, none whose last look read the code of a unit of *due* nested in it, as the walk
+        reaches that unit inside the look at the reader, after the code before it and before the
+        code after it, and the look at that unit may change it.
+        """
+        looked = self._looked
+        if not reading or looked is None or not isinstance(due, UnitWalk):
+            return reading
+        listed = set(due)
+        return {unit for unit in reading if not _reads_a_unit_due_nested_in_it(unit, looked.notes.get(unit), due, listed)}
 
     def _fold(self, looked: _Looked, model: SemanticModel) -> None:
         """
@@ -584,7 +711,7 @@ class _Looks(_LookBlocks):
         since = changed.known(ModelChange)
         for unit in since.dropped_units:
             looked.forget(unit)
-        due: set[Node] = {*since.rebuilt_units, *since.new_units, *since.relisted_units}
+        due: set[Node] = {*since.rebuilt_units, *since.new_units, *since.relisted_units, *since.reheld_units}
         transformer = self._transformer
         if transformer.asks:
             for holder, unit in reached(looked.index, model, changed, transformer.kinds):
@@ -648,7 +775,7 @@ class _Looks(_LookBlocks):
         purity = KeptPurity.kept(self._models)
         looked.purity = None if purity is None else (purity, purity.position)
 
-    def _closed(self, due: set[Node], model: SemanticModel, index: NoteIndex) -> set[Node]:
+    def _closed(self, due: set[Node], model: SemanticModel, index: NoteIndex) -> tuple[set[Node], set[Node]]:
         """
         The units *due* the tree lists, with every unit whose look reads one of them: for a pass
         reading the units nested in its unit, each unit around one that holds it through units of
@@ -659,9 +786,8 @@ class _Looks(_LookBlocks):
         reading the code of a unit due are due as well, and so on: every unit whose last look read
         it, whose notes in *index* say so (`readers_of_the_code_of`), and, for a pass reading the
         units nested in its unit, the units around it as above. A unit nested in one of these the
-        run looks at before it. For a pass that walks, every unit between a unit due and a unit due
-        nested in it is due as well, so that the look at the one reaches the other where a walk of
-        the whole program does (`refinery.lib.scripts.unitpass.UnitTransformer.walks`).
+        run looks at before it. Answers these units, and those of them due only for reading the code
+        of a unit due, which a sweep looks at only where they are still due (`still_due`).
         """
         tree = model.units
         known = {unit for unit in due if tree.knows(unit)}
@@ -674,18 +800,18 @@ class _Looks(_LookBlocks):
                     if inner not in closed:
                         closed.add(inner)
                         pending.append(inner)
+        reading: set[Node] = set()
         fresh = set(closed)
         while fresh:
             fresh = {
                 unit for holder, unit in index.owners_of(readers_of_the_code_of(index, fresh))
                 if holder is Holder.PART and unit not in closed and tree.knows(unit)
             }
-            if not fresh and self._transformer.walks:
-                fresh = _between(closed, tree)
             closed |= fresh
             fresh |= self._units_around_reading(fresh, tree, closed)
             closed |= fresh
-        return closed
+            reading |= fresh
+        return closed, reading
 
     def _units_around_reading(self, units: set[Node], tree: UnitTree, closed: set[Node]) -> set[Node]:
         """
@@ -709,21 +835,26 @@ class _Looks(_LookBlocks):
         return found
 
 
-def _between(units: set[Node], tree: UnitTree) -> set[Node]:
+def _reads_a_unit_due_nested_in_it(reader: Node, notes: ReadNotes | None, walk: UnitWalk, due: set[Node]) -> bool:
     """
-    The units of *tree* outside *units* that stand between a unit of *units* and a unit of *units*
-    nested in it.
+    Whether the last look at *reader*, with *notes*, read the code of a unit of *due* nested in
+    *reader* at any depth, as *walk* nests them: a unit it looked at, or one at or below a function
+    whose body it walked, which is *reader* or one around it, or one nested in it that is due or holds
+    a unit due.
     """
-    found: set[Node] = set()
-    for unit in units:
-        path: list[Node] = []
-        cursor = tree.holding(unit)
-        while cursor is not None and cursor not in units:
-            path.append(cursor)
-            cursor = tree.holding(cursor)
-        if cursor is not None:
-            found.update(path)
-    return found
+    if not walk.leading_to(reader):
+        return False
+    if notes is None:
+        return True
+    flat = notes.flattened()
+    if any(unit in due and walk.holds(reader, unit) for unit in flat.units):
+        return True
+    for body in flat.bodies:
+        if body is reader or walk.holds(body, reader):
+            return True
+        if walk.holds(reader, body) and (body in due or walk.leading_to(body)):
+            return True
+    return False
 
 
 class _EveryLook(_LookBlocks):

@@ -9,6 +9,7 @@ from test import TestBase, lines_executed
 from refinery.lib.scripts import (
     Node,
     _remove_from_parent,
+    _replace_in_parent,
     set_child,
     set_child_list,
     set_value,
@@ -18,15 +19,20 @@ from refinery.lib.scripts.analysis.units import UnitTree, UnitUpdate, reached_un
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS, RUN_UNITS
 from refinery.lib.scripts.js.model import (
     JsArrowFunctionExpression,
+    JsAssignmentExpression,
     JsBlockStatement,
     JsClassDeclaration,
+    JsExpressionStatement,
     JsFunctionDeclaration,
     JsFunctionExpression,
     JsIdentifier,
+    JsParenthesizedExpression,
     JsPropertyDefinition,
+    JsReturnStatement,
     JsScript,
     JsStaticBlock,
     JsStringLiteral,
+    JsVariableDeclaration,
     JsWithStatement,
 )
 from refinery.lib.scripts.js.parser import JsParser
@@ -66,6 +72,46 @@ def _body(root: Node, name: str) -> JsBlockStatement:
 
 def _prepend(body: JsBlockStatement, statement: Node) -> None:
     set_child_list(body, 'body', [statement, *body.body])
+
+
+def _parentheses_taken_off(ast: JsScript) -> None:
+    parentheses = next(node for node in ast.walk() if isinstance(node, JsParenthesizedExpression))
+    assert parentheses.expression is not None
+    _replace_in_parent(parentheses, parentheses.expression)
+
+
+def _return_turned_into_an_expression_statement(ast: JsScript) -> None:
+    returned = _body(ast, 'f').body[0]
+    statement = _statement('0;')
+    assert isinstance(returned, JsReturnStatement) and isinstance(statement, JsExpressionStatement)
+    set_child(statement, 'expression', returned.argument)
+    _replace_in_parent(returned, statement)
+
+
+def _statement_replaced_by_a_var_holding_its_function(ast: JsScript) -> None:
+    statement = ast.body[0]
+    declaration = _statement('var x = 0;')
+    assert isinstance(statement, JsExpressionStatement) and isinstance(declaration, JsVariableDeclaration)
+    assignment = statement.expression
+    assert isinstance(assignment, JsAssignmentExpression)
+    set_child(declaration.declarations[0], 'init', assignment.right)
+    _replace_in_parent(statement, declaration)
+
+
+A_ROOT_GIVEN_ANOTHER_HOLDER: dict[str, tuple[str, Callable[[JsScript], None]]] = {
+    'parentheses taken off': (
+        'var y = (function g() { return 1; });',
+        _parentheses_taken_off,
+    ),
+    'a return turned into an expression statement': (
+        'function f() { return function g() { return 1; }; }',
+        _return_turned_into_an_expression_statement,
+    ),
+    'a statement at the top replaced by a var holding its function': (
+        'x = function g() { return 1; };',
+        _statement_replaced_by_a_var_holding_its_function,
+    ),
+}
 
 
 class TestTheUnitsOfAProgram(TestBase):
@@ -258,6 +304,15 @@ class TestWhatAnEditReaches(TestBase):
         update = self._reach(ast, lambda: _prepend(_body(ast, 'w'), _statement("'use strict';")))
         self.assertEqual(update.reached, (_named(ast, 'w'),))
         self.assertEqual(update.new, ())
+
+    def test_a_function_whose_root_an_edit_gives_another_holder_is_held_by_another_node_and_not_reached(self):
+        for label, (source, edit) in A_ROOT_GIVEN_ANOTHER_HOLDER.items():
+            with self.subTest(label):
+                ast = _parse(source)
+                g = _named(ast, 'g')
+                update = self._reach(ast, lambda: edit(ast))
+                self.assertEqual(update.reheld, (g,))
+                self.assertNotIn(g, update.reached)
 
 
 _EVERY_KIND_OF_UNIT = inspect.cleandoc('''

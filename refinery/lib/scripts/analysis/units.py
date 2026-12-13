@@ -17,14 +17,15 @@ stands.
 from __future__ import annotations
 
 from collections import deque
-from typing import Callable, Iterable, NamedTuple, Sequence
+from typing import Callable, Iterable, Iterator, NamedTuple, Sequence, overload
 
-from refinery.lib.scripts import Node, edited_since, tree_version
+from refinery.lib.scripts import Node, attached_since, edited_since, tree_version, written_since
 
 __all__ = [
     'UnitRule',
     'UnitTree',
     'UnitUpdate',
+    'UnitWalk',
     'covering_unit',
     'reached_units',
 ]
@@ -98,7 +99,8 @@ class UnitTree:
     """
     The units of one tree under a `UnitRule`, with their nesting: for the program and for every
     unit, the units nested in it, which are the unit roots below it that no other unit root between
-    them holds, the unit each is nested in, and where it stands among the units nested there.
+    them holds, the unit each is nested in, where it stands among the units nested there, and the
+    node holding its root, which is part of the unit as its code is (`changed_since`).
     `units` lists the program and every unit in source order, each before the units nested in it.
     The tree holds every node it lists, so no other node takes the identity of one. `reached_units`
     makes the tree that of the tree as it stands after edits, in place.
@@ -111,12 +113,14 @@ class UnitTree:
         nested: dict[int, tuple[Node, ...]],
         holders: dict[int, Node],
         positions: dict[int, int],
+        places: dict[int, Node | None],
     ):
         self.rule = rule
         self.root = root
         self._nested = nested
         self._holders = holders
         self._positions = positions
+        self._places = places
         self._known = {id(root): root}
         for inner in nested.values():
             self._known.update((id(unit), unit) for unit in inner)
@@ -129,6 +133,7 @@ class UnitTree:
         nested: dict[int, tuple[Node, ...]] = {}
         holders: dict[int, Node] = {}
         positions: dict[int, int] = {}
+        places: dict[int, Node | None] = {}
         stack = [root]
         while stack:
             unit = stack.pop()
@@ -136,8 +141,9 @@ class UnitTree:
             for position, node in enumerate(inner):
                 holders[id(node)] = unit
                 positions[id(node)] = position
+                places[id(node)] = node.parent
             stack.extend(reversed(inner))
-        return cls(rule, root, nested, holders, positions)
+        return cls(rule, root, nested, holders, positions, places)
 
     @property
     def units(self) -> tuple[Node, ...]:
@@ -192,24 +198,58 @@ class UnitTree:
         found = self._after_the_units_in_them(self.root, lambda unit: leading.get(id(unit), ()))
         return [unit for unit in found if id(unit) in wanted]
 
-    def in_walk_order(self, due: Iterable[Node] | None = None) -> list[Node]:
+    def in_walk_order(self, due: Iterable[Node] | None = None) -> UnitWalk:
         """
         The units of *due*, units this tree lists, or the program and every unit where *due* is not
         given, in the order one walk of the whole tree reaches their roots: each unit before the
-        units nested in it, and the units nested in one unit in source order. Putting *due* in order
-        costs what it costs `in_look_order`.
+        units nested in it, and the units nested in one unit in source order; with the way the walk
+        takes to them (`UnitWalk`). Putting *due* in order costs what it costs `in_look_order`.
         """
         if due is None:
-            return list(self.units)
+            return UnitWalk(list(self.units), None, {}, {})
         wanted, leading = self._leading_to(due)
         found: list[Node] = []
-        stack = [self.root]
+        spans: dict[int, tuple[int, int]] = {}
+        stack: list[tuple[Node, int]] = [(self.root, -1)]
+        count = 0
         while stack:
-            unit = stack.pop()
+            unit, entered = stack.pop()
+            if entered >= 0:
+                spans[id(unit)] = (entered, count)
+                continue
             if id(unit) in wanted:
                 found.append(unit)
-            stack.extend(reversed(leading.get(id(unit), ())))
-        return found
+            stack.append((unit, count))
+            count += 1
+            stack.extend((inner, -1) for inner in reversed(leading.get(id(unit), ())))
+        return UnitWalk(found, wanted, leading, spans)
+
+    def changed_since(self, unit: Node, epoch: int, placed: dict[int, bool] | None = None) -> bool:
+        """
+        Whether an edit after *epoch* changed *unit*, a unit this tree lists as the tree stood at
+        *epoch*, where `reached_units` would find it reached or reheld: an edit removed it, gave
+        its root another holder than the one this tree lists, or wrote a field of a node of its
+        code, which is its root, every node below it down to the roots of the units nested in it,
+        those roots, as a mark does not tell which part of a root an edit wrote, and the parts of
+        those roots that their units do not cover. *placed* is handed to `attached_since`.
+        """
+        if not attached_since(unit, epoch, placed):
+            return True
+        if self._places.get(id(unit)) is not unit.parent:
+            return True
+        if tree_version(unit) <= epoch:
+            return False
+        rule = self.rule
+        stack = [unit]
+        while stack:
+            node = stack.pop()
+            if written_since(node, epoch):
+                return True
+            nested = node is not unit and rule.is_unit(node)
+            for child in node.children():
+                if tree_version(child) > epoch and not (nested and rule.covers(node, child)):
+                    stack.append(child)
+        return False
 
     def _leading_to(self, due: Iterable[Node]) -> tuple[set[int], dict[int, list[Node]]]:
         """
@@ -263,7 +303,67 @@ class UnitTree:
             theirs = other.nested_in(unit)
             if len(mine) != len(theirs) or any(a is not b for a, b in zip(mine, theirs)):
                 return False
-        return self._positions == other._positions
+        if self._positions != other._positions:
+            return False
+        return all(self._places.get(id(unit)) is other._places.get(id(unit)) for unit in listed)
+
+
+class UnitWalk(Sequence[Node]):
+    """
+    The units due in a sweep of a pass that walks, in the order one walk of the whole tree reaches
+    their roots (`UnitTree.in_walk_order`), with the way the walk takes to them: for the program and
+    every unit above a unit due, the units nested in it that are due or hold one (`leading_to`), and
+    the units the walk passes through, which hold a unit due and are not due themselves (`through`).
+    Where every unit is due, the walk passes through none.
+    """
+
+    def __init__(
+        self,
+        order: list[Node],
+        due: set[int] | None,
+        leading: dict[int, list[Node]],
+        spans: dict[int, tuple[int, int]],
+    ):
+        self._order = order
+        self._leading = leading
+        self._spans = spans
+        if due is None:
+            self.through: frozenset[Node] = frozenset()
+        else:
+            self.through = frozenset(unit for units in leading.values() for unit in units if id(unit) not in due)
+
+    @overload
+    def __getitem__(self, index: int) -> Node:
+        ...
+
+    @overload
+    def __getitem__(self, index: slice) -> Sequence[Node]:
+        ...
+
+    def __getitem__(self, index: int | slice) -> Node | Sequence[Node]:
+        return self._order[index]
+
+    def __len__(self) -> int:
+        return len(self._order)
+
+    def __iter__(self) -> Iterator[Node]:
+        return iter(self._order)
+
+    def leading_to(self, unit: Node) -> Sequence[Node]:
+        """
+        The units nested in *unit* that are due or hold a unit due, in source order: where the walk
+        reaches the root of *unit* without looking at it, the walk goes on to these.
+        """
+        return self._leading.get(id(unit), ())
+
+    def holds(self, outer: Node, inner: Node) -> bool:
+        """
+        Whether *inner* is nested in *outer* at any depth, both units the walk reaches, due or
+        passed through, or above one that is; for any other unit, `False`.
+        """
+        if (around := self._spans.get(id(outer))) is None or (within := self._spans.get(id(inner))) is None:
+            return False
+        return around[0] < within[0] < around[1]
 
 
 class UnitUpdate(NamedTuple):
@@ -272,15 +372,17 @@ class UnitUpdate(NamedTuple):
     `UnitTree` of the tree at that epoch, which now lists the units of the tree as it stands;
     *reached* holds the units the earlier tree listed that an edit reached, *new* the units it did
     not list, and *dropped* the units it listed that the tree no longer holds; *relisted* holds,
-    for every unit that listed its nested units again, the units it listed before. Each comes in
-    the order the search meets them, which is that of the tree but where code moved in from
-    elsewhere is searched in turn.
+    for every unit that listed its nested units again, the units it listed before; *reheld* holds
+    the units the earlier tree listed that no edit reached and whose root another node holds now.
+    Each comes in the order the search meets them, which is that of the tree but where code moved
+    in from elsewhere is searched in turn.
     """
     units: UnitTree
     reached: tuple[Node, ...]
     new: tuple[Node, ...]
     dropped: tuple[Node, ...]
     relisted: dict[Node, tuple[Node, ...]]
+    reheld: tuple[Node, ...]
 
 
 def reached_units(units: UnitTree, since: int) -> UnitUpdate:
@@ -293,7 +395,8 @@ def reached_units(units: UnitTree, since: int) -> UnitUpdate:
     is a unit root, that unit too, as the mark does not tell which part of the site it wrote. It can
     change which units are nested in the nearest unit above the site, and in the site where that is
     a unit root: these list their nested units again, and so does every unit *units* does not list.
-    A unit that stood elsewhere is nested where such a listing meets it. Building a node is no edit,
+    A unit that stood elsewhere is nested where such a listing meets it, and a unit whose root
+    another node holds than the one that held it at the epoch is reheld. Building a node is no edit,
     so a node built around edited code carries no mark of the edit, and the search from the root
     does not reach the edit through it; a unit *units* lists that a new listing meets and that is
     marked as edited below since the epoch is searched in turn. A unit that a listing no longer
@@ -306,7 +409,9 @@ def reached_units(units: UnitTree, since: int) -> UnitUpdate:
     nested = units._nested
     holders = units._holders
     positions = units._positions
+    places = units._places
     reached: dict[int, Node] = {}
+    reheld: dict[int, Node] = {}
     relisting: set[int] = set()
     pending: deque[Node] = deque()
     sites: set[int] = set()
@@ -353,10 +458,14 @@ def reached_units(units: UnitTree, since: int) -> UnitUpdate:
                     made.add(id(node))
                     new.append(node)
                     stack.append(node)
-                elif id(node) not in made and tree_version(node) > since:
-                    note(node)
+                else:
+                    if id(node) not in made and tree_version(node) > since:
+                        note(node)
+                    if places.get(id(node)) is not node.parent:
+                        reheld.setdefault(id(node), node)
                 holders[id(node)] = lister
                 positions[id(node)] = position
+                places[id(node)] = node.parent
         listed = {id(node) for node in nested[id(unit)]}
         cut.extend((node, unit) for node in before if id(node) not in listed)
     dropped: list[Node] = []
@@ -368,6 +477,7 @@ def reached_units(units: UnitTree, since: int) -> UnitUpdate:
         del known[id(unit)]
         del holders[id(unit)]
         del positions[id(unit)]
+        del places[id(unit)]
         relisted.pop(unit, None)
         cut.extend((node, unit) for node in nested.pop(id(unit)))
     return UnitUpdate(
@@ -376,4 +486,5 @@ def reached_units(units: UnitTree, since: int) -> UnitUpdate:
         tuple(unit for unit in new if known.get(id(unit)) is unit),
         tuple(unit for unit in dropped if id(unit) not in made),
         relisted,
+        tuple(unit for key, unit in reheld.items() if key not in reached and known.get(key) is unit),
     )

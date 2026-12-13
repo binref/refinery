@@ -9,7 +9,7 @@ from typing import Callable, Generator
 
 from unittest import mock
 
-from test import TestBase, backlog, lines_executed, todo
+from test import TestBase, backlog, lines_executed
 from test.lib.scripts.js import readguard
 from test.lib.scripts.js.readguard import UnitReadRefused, computing, guarding
 from test.lib.scripts.keptcheck import checks
@@ -711,10 +711,6 @@ class _AskingWhetherItsFunctionStandsAtTheTop(UnitTransformer):
     def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
         isinstance(node.parent, JsScript)
         return None
-
-
-class _AskingWhetherItsFunctionStandsAtTheTopAndSayingSo(_AskingWhetherItsFunctionStandsAtTheTop):
-    reach = Reach.AROUND
 
 
 class _ReadingANestedFunction(UnitTransformer):
@@ -1923,11 +1919,8 @@ class TestALookReadsOutsideItsUnitOnlyAsItsPassDeclares(TestBase):
             _looked_at_under_every_check(_NESTED_FUNCTIONS, _ReadingTheCodeAround)
         _looked_at_under_every_check(_NESTED_FUNCTIONS, _ReadingTheCodeAroundAndSayingSo)
 
-    @todo
-    def test_a_look_reading_which_node_holds_its_unit_is_refused_at_the_read_unless_its_pass_declares_it(self):
-        with self.assertRaises(UnitReadRefused):
-            _looked_at_under_every_check(_NESTED_FUNCTIONS, _AskingWhetherItsFunctionStandsAtTheTop)
-        _looked_at_under_every_check(_NESTED_FUNCTIONS, _AskingWhetherItsFunctionStandsAtTheTopAndSayingSo)
+    def test_a_look_reading_which_node_holds_its_unit_is_answered_without_its_pass_declaring_it(self):
+        _looked_at_under_every_check(_NESTED_FUNCTIONS, _AskingWhetherItsFunctionStandsAtTheTop)
 
     def test_a_look_reading_below_the_root_of_a_nested_unit_is_refused_at_the_read_unless_its_pass_declares_it(self):
         with self.assertRaises(UnitReadRefused):

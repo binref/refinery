@@ -43,7 +43,7 @@ import enum
 from typing import Callable, ClassVar, Iterable, Iterator, Protocol, Sequence
 
 from refinery.lib.scripts import Node, Transformer, _replace_in_parent, attached_since, tree_version
-from refinery.lib.scripts.analysis.units import UnitRule, UnitTree
+from refinery.lib.scripts.analysis.units import UnitRule, UnitTree, UnitWalk
 
 __all__ = [
     'Looks',
@@ -82,6 +82,17 @@ class Looks(Protocol):
         """
         ...
 
+    def still_due(self, unit: Node, renewing: bool) -> bool:
+        """
+        Whether the sweep looks at *unit* when its turn comes, a unit due or one a walk of the sweep
+        passes through (`refinery.lib.scripts.analysis.units.UnitWalk`): a unit due only because
+        its last look read the code of a unit due, or one passed through, is looked at only where
+        an edit of the sweep changed its own code, or what that look read, or where the next
+        decision of the pass reads other models than the sweep started with: *renewing* tells
+        that the pass renews the models it holds before it (`UnitTransformer.renewal_pending`).
+        """
+        ...
+
 
 class UnitTransformer(Transformer):
     """
@@ -98,8 +109,9 @@ class UnitTransformer(Transformer):
     such an edit: its sweep makes the looks in the order one walk of the whole program would make
     its decisions (`refinery.lib.scripts.analysis.units.UnitTree.in_walk_order`), and the look at a
     unit looks at each due unit nested in it where the visit reaches its root, after the code before
-    it and before the code after it, each in its own block (`looking`). Where every unit is due, its
-    run then makes the decisions of one walk of the whole program, in that order.
+    it and before the code after it, each in its own block (`looking`), and passes through a unit
+    that is not due on its way to one that is (`walk_reaches`). Where every unit is due, its run then
+    makes the decisions of one walk of the whole program, in that order.
     """
 
     units: ClassVar[UnitRule]
@@ -112,16 +124,19 @@ class UnitTransformer(Transformer):
         self.looks: Looks | None = None
         self._unit: Node | None = None
         self._in_place: set[Node] = set()
+        self._walk: UnitWalk | None = None
+        self._swept: tuple[Node, int] | None = None
         for kind in self.units.nested_kinds:
             self._dispatch[kind] = self._bounded(getattr(self, F'visit_{kind.__name__}', self.generic_visit))
 
     @classmethod
-    def in_its_order(cls, tree: UnitTree, due: Iterable[Node] | None = None) -> list[Node]:
+    def in_its_order(cls, tree: UnitTree, due: Iterable[Node] | None = None) -> Sequence[Node]:
         """
         The units of *due*, units *tree* lists, or the program and every unit where *due* is not
         given, in the order a sweep of the pass looks at them: the order one walk of the whole
-        program reaches them where the pass `walks`, and every unit after the units nested in it
-        otherwise.
+        program reaches them where the pass `walks`, with the way there
+        (`refinery.lib.scripts.analysis.units.UnitWalk`), and every unit after the units nested in
+        it otherwise.
         """
         if cls.walks:
             return tree.in_walk_order(due)
@@ -130,8 +145,8 @@ class UnitTransformer(Transformer):
     def _bounded(self, handler: Callable[[Node], Node | None]) -> Callable[[Node], Node | None]:
         """
         The handler *handler* of a kind of node the root of a nested unit can be, which visits no
-        such root but that of the unit looked at, and, where the pass walks, that of a unit due in
-        the sweep that it has not looked at yet, which it looks at there in a block of its own.
+        such root but that of the unit looked at, and, where the pass walks, that of a unit the
+        walk looks at where it reaches its root (`takes_its_turn`), there in a block of its own.
         """
         is_unit = self.units.is_unit
 
@@ -139,10 +154,11 @@ class UnitTransformer(Transformer):
             unit = self._unit
             if unit is None or node is unit or not is_unit(node):
                 return handler(node)
-            in_place = self._in_place
-            if node not in in_place:
+            turn = self.takes_its_turn(node)
+            if not turn:
+                if turn is not None:
+                    self.pass_through(node)
                 return None
-            in_place.discard(node)
             self._unit = node
             try:
                 with self.looking(node):
@@ -167,26 +183,81 @@ class UnitTransformer(Transformer):
     def look_at_each(self, program: Node, due: Sequence[Node]) -> None:
         """
         Look at every unit of *due*, the units of *program* due in this sweep, in that order, each
-        in its block (`looking`), but at none an earlier look of the sweep removed, and, where the
-        pass walks, at none an earlier look looked at where its visit reached the root. A sweep made
-        inside a look, of a program the pass parsed apart, leaves the units the sweep around it has
-        yet to look at as they were.
+        in its block (`looking`), where it is still due (`still_due`), but at none an earlier look
+        of the sweep removed, and, where the pass walks, at none an earlier look looked at where its
+        visit reached the root (`walk_reaches`). A sweep made inside a look, of a program the pass
+        parsed apart, leaves the units the sweep around it has yet to look at as they were.
         """
         epoch = tree_version(program)
-        around, self._in_place = self._in_place, set(due) if self.walks else set()
-        in_place = self._in_place
+        around = self._in_place, self._walk, self._swept
+        walks = self.walks
+        self._in_place = set(due) if walks else set()
+        self._walk = due if walks and isinstance(due, UnitWalk) else None
+        self._swept = (program, epoch)
         try:
             for unit in due:
-                if self.walks:
-                    if unit not in in_place:
-                        continue
-                    in_place.discard(unit)
+                if walks:
+                    self.walk_reaches(program, unit, epoch)
+                    continue
                 if tree_version(program) != epoch and not attached_since(unit, epoch):
                     continue
-                with self.looking(unit):
-                    self.look(program, unit)
+                if self.still_due(unit):
+                    with self.looking(unit):
+                        self.look(program, unit)
         finally:
-            self._in_place = around
+            self._in_place, self._walk, self._swept = around
+
+    def takes_its_turn(self, unit: Node) -> bool | None:
+        """
+        What a walk of the sweep does where it reaches the root of *unit*, once for each unit: it
+        looks at a unit due that no look of the sweep looked at yet, and at a unit it would pass
+        through, where either is still due (`still_due`), and answers `True`; it passes through
+        such a unit otherwise (`pass_through`), and answers `False`. For any other unit, and for
+        every unit where the pass does not walk, it answers `None`.
+        """
+        in_place = self._in_place
+        if unit in in_place:
+            in_place.discard(unit)
+        elif (walk := self._walk) is None or unit not in walk.through:
+            return None
+        return self.still_due(unit)
+
+    def walk_reaches(self, program: Node, unit: Node, epoch: int) -> bool:
+        """
+        Where a walk of *program* the pass makes reaches the root of *unit*, taken from a list of
+        nodes made at the tree version *epoch*: look at it there in a block of its own, or pass
+        through it, as its turn tells (`takes_its_turn`), unless an edit since *epoch* removed it.
+        Answers whether *unit* was a unit the walk of the sweep looks at or passes through.
+        """
+        in_place = self._in_place
+        walk = self._walk
+        if unit not in in_place and (walk is None or unit not in walk.through):
+            return False
+        if tree_version(program) != epoch and not attached_since(unit, epoch):
+            return True
+        if self.takes_its_turn(unit):
+            with self.looking(unit):
+                self.look(program, unit)
+        else:
+            self.pass_through(unit)
+        return True
+
+    def pass_through(self, unit: Node) -> None:
+        """
+        Where the pass walks and its walk reaches the root of *unit* without looking at it, reach
+        each unit nested in it that is due in the sweep or holds one, in the order of the walk
+        (`refinery.lib.scripts.analysis.units.UnitWalk.leading_to`), as the look at *unit* would
+        have where it reaches its root: a unit a walk reaches through units it does not look at is
+        looked at after the code before them and before the code after them, as in a walk of the
+        whole program.
+        """
+        walk = self._walk
+        swept = self._swept
+        if walk is None or swept is None:
+            return
+        program, epoch = swept
+        for inner in walk.leading_to(unit):
+            self.walk_reaches(program, inner, epoch)
 
     def code_of(self, unit: Node) -> Iterator[Node]:
         """
@@ -227,6 +298,21 @@ class UnitTransformer(Transformer):
         if looks is None:
             return contextlib.nullcontext()
         return looks.looking(unit)
+
+    def still_due(self, unit: Node) -> bool:
+        """
+        Whether the sweep looks at *unit* when its turn comes, as the records tell
+        (`Looks.still_due`); every unit where there are none.
+        """
+        looks = self.looks
+        return looks is None or looks.still_due(unit, self.renewal_pending())
+
+    def renewal_pending(self) -> bool:
+        """
+        Whether the next decision of the pass reads models it renews before it, other than the ones
+        it decided on so far: a pass holding no models renews none.
+        """
+        return False
 
     def look(self, program: Node, unit: Node) -> None:
         """

@@ -58,7 +58,7 @@ class ModelAssembler:
         units = UnitTree.of(self.root, MODEL_UNITS)
         model._units = units
         model._script = ScriptState()
-        self.assemble(model, UnitUpdate(units, (), units.units[1:], (), {}))
+        self.assemble(model, UnitUpdate(units, (), units.units[1:], (), {}, ()))
         return model
 
     def assemble(self, model: SemanticModel, update: UnitUpdate, since: int | None = None) -> ModelChange:
@@ -105,6 +105,7 @@ class ModelAssembler:
             dropped_units=frozenset(update.dropped),
             relooked_units=settled.relooked,
             relisted_units=frozenset(update.relisted),
+            reheld_units=frozenset(unit for unit in update.reheld if unit not in built),
             published_bindings=growth.bindings_published(),
             new_bindings=growth.bindings_made(),
             dropped_bindings=growth.bindings_dropped(),

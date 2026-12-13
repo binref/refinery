@@ -11,6 +11,7 @@ from unittest import mock
 
 from test import TestBase, backlog, lines_executed, skipped_without_pin, todo, wontfix
 from test.lib.scripts.guard import HeldModelRead
+from test.lib.scripts.js.analysis.test_units import A_ROOT_GIVEN_ANOTHER_HOLDER
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 from refinery.lib.scripts import (
@@ -43,6 +44,7 @@ from refinery.lib.scripts.js.model import (
     JsMemberExpression,
     JsNumericLiteral,
     JsObjectExpression,
+    JsParenthesizedExpression,
     JsRestElement,
     JsScript,
     JsVariableDeclaration,
@@ -1225,6 +1227,18 @@ class TestWhatAnUpdateReports(KeptAnalysisTest):
         self.assertEqual(report.relisted_units, {g})
         self.assertEqual(report.rebuilt_units, {_function(ast, 'w')})
 
+    def test_it_names_a_function_whose_root_an_edit_gives_another_holder_as_held_by_another_node_and_does_not_build_it_again(self):
+        for label, (source, edit) in A_ROOT_GIVEN_ANOTHER_HOLDER.items():
+            with self.subTest(label):
+                ast = _parse(source)
+                cache = ModelCache(ast)
+                cache.model
+                g = _function(ast, 'g')
+                edit(ast)
+                report = cache.model.change
+                self.assertEqual(report.reheld_units, {g})
+                self.assertNotIn(g, report.rebuilt_units)
+
     def test_it_names_the_bindings_it_made_and_dropped_and_the_scopes_whose_names_changed(self):
         ast = _parse('''
             function f() { var x = 1; return x; }
@@ -1786,6 +1800,20 @@ class TestTheWorkOfAnUpdate(KeptAnalysisTest):
                 return lines_executed(lambda: cache.model)
 
         self.assertLess(work(400) - work(100), 25 * 300)
+
+    def test_an_edit_giving_the_root_of_a_function_another_holder_costs_work_that_does_not_grow_with_the_function(self):
+        def work(size: int) -> int:
+            statements = ' '.join(F'var v{k} = input({k}); use(v{k}.m(v{k}));' for k in range(size))
+            ast = _parse(F'var y = (function g() {{ {statements} }}); use(y);')
+            cache = ModelCache(ast)
+            cache.model
+            parentheses = next(node for node in ast.walk() if isinstance(node, JsParenthesizedExpression))
+            assert parentheses.expression is not None
+            _replace_in_parent(parentheses, parentheses.expression)
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False):
+                return lines_executed(lambda: cache.model)
+
+        self.assertWorkDoesNotGrow(work, 20)
 
 
 class TestTheWorkOfTheBuild(TestBase):

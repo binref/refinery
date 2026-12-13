@@ -86,6 +86,9 @@ class JsFunctionEvaluator(PinnedUnitTransformer):
         self._admission: CallAdmission | None = None
         self._called: dict[int, _FuncNode] = {}
 
+    def renews_after_edits(self) -> bool:
+        return False
+
     def run(self, program: Node) -> None:
         """
         Decide every fold of one invocation against the model snapshot it opened with, holding the
@@ -132,8 +135,8 @@ class JsFunctionEvaluator(PinnedUnitTransformer):
         """
         Try every call of the code of *unit* the folds before it left in the tree, in the order of
         the source, and put what a call folds into in its place; where the walk reaches the root of
-        a unit nested in *unit* that is due in this sweep, look at that unit there, in a block of
-        its own (`refinery.lib.scripts.unitpass.UnitTransformer.looking`), so that the decisions
+        a unit nested in *unit* that the walk of the sweep looks at or passes through, do that there
+        (`refinery.lib.scripts.unitpass.UnitTransformer.walk_reaches`), so that the decisions
         come in the order of one walk of the whole program (`_walk_of`). A call written after a
         function in the code of *unit* thus runs the body the folds in that function left, as the
         interpreter reads the code of a function it runs as it stands. The calls in the code a fold
@@ -143,15 +146,11 @@ class JsFunctionEvaluator(PinnedUnitTransformer):
         admission = self._admission
         assert admission is not None
         epoch = tree_version(program)
-        in_place = self._in_place
+        kinds = self.units.nested_kinds
         for node in list(self._walk_of(unit)):
-            if node in in_place:
-                if tree_version(program) == epoch or attached_since(node, epoch):
-                    in_place.discard(node)
-                    with self.looking(node):
-                        self.look(program, node)
-                continue
             if not isinstance(node, JsCallExpression) or node.callee is None:
+                if isinstance(node, kinds) and node is not unit:
+                    self.walk_reaches(program, node, epoch)
                 continue
             if tree_version(program) != epoch and not attached_since(node, epoch):
                 continue

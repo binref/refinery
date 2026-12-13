@@ -2757,6 +2757,41 @@ def _first_statements_dropped(function: JsFunctionDeclaration, count: int) -> No
     set_child_list(body, 'body', list(body.body[count:]))
 
 
+_A_HELPER_AND_A_DECODER_TRYING_IT = (
+    'function g(x) { if (x) { throw 1; } return 0; }'
+    ' function dec(i) { if (i == 1) { return g(1); } throw 0; }'
+)
+
+_EDITING_THE_HELPER = _replacing_the_body_of('g', 'if (x) { throw 2; } return 0;')
+
+_EDITING_THE_DECODER = _replacing_the_body_of('dec', 'if (i == 1) { return g(1); } throw 3;')
+
+
+def _callers_of_the_decoder(count: int) -> str:
+    callers = ' '.join(F'function u{k}(p) {{ use(dec(2)); }}' for k in range(count))
+    return F'{_A_HELPER_AND_A_DECODER_TRYING_IT} {callers} use(g, dec);'
+
+
+def _callers_of_the_decoder_nested_one_in_the_next(depth: int) -> str:
+    opened = ''.join(F'function u{k}(p) {{ use(dec(2)); ' for k in range(depth))
+    closed = ''.join(F'}} use(u{k}); ' for k in reversed(range(depth)))
+    return F'{_A_HELPER_AND_A_DECODER_TRYING_IT} {opened}{closed}use(g, dec);'
+
+
+def a_function_between_two_edited_ones(size: int) -> str:
+    statements = ' '.join(F'use(b{k}.m({k}));' for k in range(size))
+    return F'function A() {{ use(a.m(1)); function B() {{ {statements} function N() {{ use(n.m(2)); }} use(N); }} use(B); }} use(A);'
+
+
+def editing_the_function_around_and_the_one_two_units_deep(ast: JsScript) -> Callable[[], None]:
+    def edit() -> None:
+        body_replaced(function_named(ast, 'N'), 'use(n.m(3));')
+        body = function_named(ast, 'A').body
+        assert body is not None
+        set_child_list(body, 'body', [JsParser('use(a.m(4));').parse().body[0], *body.body[1:]])
+    return edit
+
+
 class TestALaterRunOfTheFunctionEvaluatorAfterAnEdit(KeptAnalysisTest):
 
     def _assertLeavesWhatARunFromScratchLeaves(self, source: str, edit: Callable[[JsScript], None]):
@@ -2970,6 +3005,67 @@ class TestALaterRunOfTheFunctionEvaluatorAfterAnEdit(KeptAnalysisTest):
             )
 
         self.assertWorkDoesNotGrow(work, 100)
+
+    @skipped_without_pin
+    def test_an_edit_of_a_helper_a_decoder_tries_costs_the_pass_itself_nothing_for_the_callers_of_the_decoder_however_many(self):
+        def work(count: int) -> int:
+            return lines_of_a_later_run(
+                _callers_of_the_decoder(count),
+                _EDITING_THE_HELPER,
+                JsFunctionEvaluator,
+                evaluator,
+                admission,
+                interpreter,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_in_a_function_and_in_one_nested_two_units_deep_costs_the_pass_itself_nothing_for_the_function_between(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                a_function_between_two_edited_ones(size),
+                editing_the_function_around_and_the_one_two_units_deep,
+                JsFunctionEvaluator,
+                evaluator,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_a_caller_of_a_decoder_whose_look_changes_nothing_costs_a_later_run_under_a_quarter_of_a_caller_of_an_edited_decoder(self):
+        def per_caller(edit: Callable[[JsScript], Callable[[], None]]) -> float:
+            few, many = (lines_of_a_later_run(_callers_of_the_decoder(count), edit, JsFunctionEvaluator) for count in (10, 20))
+            return (many - few) / 10
+
+        self.assertLess(4 * per_caller(_EDITING_THE_HELPER), per_caller(_EDITING_THE_DECODER))
+
+    @skipped_without_pin
+    def test_an_edit_of_a_helper_a_decoder_tries_costs_a_later_run_work_linear_in_the_depth_of_callers_nested_one_in_the_next(self):
+        def work(depth: int) -> int:
+            return lines_of_a_later_run(_callers_of_the_decoder_nested_one_in_the_next(depth), _EDITING_THE_HELPER, JsFunctionEvaluator)
+
+        self.assertWorkGrowsLinearly(work, 20)
+
+    @opportunity
+    @skipped_without_pin
+    def test_an_edit_of_a_helper_a_decoder_tries_costs_a_later_run_nothing_for_the_callers_of_the_decoder_however_many(self):
+        def work(count: int) -> int:
+            return lines_of_a_later_run(_callers_of_the_decoder(count), _EDITING_THE_HELPER, JsFunctionEvaluator)
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @opportunity
+    @skipped_without_pin
+    def test_an_edit_in_a_function_and_in_one_nested_two_units_deep_costs_a_later_run_nothing_for_the_function_between(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                a_function_between_two_edited_ones(size),
+                editing_the_function_around_and_the_one_two_units_deep,
+                JsFunctionEvaluator,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
 
 
 class TestTheFunctionEvaluatorDecidesInTheOrderOfOneWalk(TestBase):

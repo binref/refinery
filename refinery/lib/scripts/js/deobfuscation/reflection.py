@@ -1166,6 +1166,9 @@ class JsReflectionInlining(PinnedUnitTransformer):
     _pending_atomic: dict[int, list[JsVariableDeclarator]]
     _spliced_names: _Splices
 
+    def renews_after_edits(self) -> bool:
+        return False
+
     def run(self, program: Node) -> None:
         """
         Inline every reflective site in the units due, holding the semantic model for the sweep.

@@ -250,6 +250,9 @@ class JsSimplifications(PinnedUnitTransformer):
         self._renewal_due = False
         self._undecided = set()
 
+    def renews_after_edits(self) -> bool:
+        return self._renewal_due
+
     @property
     def cache(self) -> ModelCache:
         """

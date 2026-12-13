@@ -7,6 +7,10 @@ from typing import Callable
 from test import TestBase, lines_executed, opportunity, skipped_without_pin, todo
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
+from test.lib.scripts.js.deobfuscation.test_evaluator import (
+    a_function_between_two_edited_ones,
+    editing_the_function_around_and_the_one_two_units_deep,
+)
 from test.lib.scripts.js.differential import each_program_still_prints
 from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
 from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named, top_statement_replaced
@@ -2671,6 +2675,18 @@ class TestALaterRunOfTheSimplificationsAfterAnEdit(TestBase):
                 F'var big = function () {{ {_unfoldable(size)} (function () {{ {_SMALL} console.log(small()); }})(); }};'
                 ' big();',
                 _making_small_return_zero,
+                JsSimplifications,
+                simplify,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_in_a_function_and_in_one_nested_two_units_deep_costs_the_pass_itself_nothing_for_the_function_between(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                a_function_between_two_edited_ones(size),
+                editing_the_function_around_and_the_one_two_units_deep,
                 JsSimplifications,
                 simplify,
             )

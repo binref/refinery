@@ -497,6 +497,29 @@ class TestStatementsJoinedByCommasAreSplitOneUnitAtATime(TestBase):
         with checks(on=False):
             self.assertWorkDoesNotGrow(work, 20)
 
+    @skipped_without_kept_looks
+    @opportunity
+    def test_a_sequence_an_edit_makes_in_a_nested_function_is_split_by_a_next_run_whose_work_does_not_grow_with_the_code_around(self):
+        def work(count: int) -> int:
+            statements = ' '.join(F'if (c{index}) {{ f({index}); }}' for index in range(count))
+            ast = JsParser(F'function w() {{ {statements} function edited() {{ g(); }} use(edited); }} use(w);').parse()
+            deobfuscate_with_only(ast, JsSequenceStatementSplitting)
+            function = next(
+                node for node in ast.walk()
+                if isinstance(node, JsFunctionDeclaration) and node.id is not None and node.id.name == 'edited'
+            )
+            assert function.body is not None
+            statement, edit = function.body.body[0], JsParser('(a(), b());').parse().body[0]
+            assert isinstance(statement, JsExpressionStatement)
+            assert isinstance(edit, JsExpressionStatement)
+            set_child(statement, 'expression', edit.expression)
+            lines = lines_executed(lambda: deobfuscate_with_only(ast, JsSequenceStatementSplitting), *_MODULES)
+            self.assertEqual([JsSynthesizer().convert(statement) for statement in function.body.body], ['a();', 'b();'])
+            return lines
+
+        with checks(on=False):
+            self.assertWorkDoesNotGrow(work, 20)
+
     def test_one_unit_at_a_time_leaves_the_tree_one_walk_of_its_handlers_leaves(self):
         sources = [row.text for row in STATEMENTS_JOINED_BY_COMMAS.values()]
         for source in (*sources, *_SHAPES):
