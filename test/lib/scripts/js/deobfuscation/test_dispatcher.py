@@ -15,7 +15,13 @@ from test.lib.scripts.js.deobfuscation.dispatcher_programs import (
 from test.lib.scripts.js.differential import Reading, before_and_after, each_program_still_prints
 from test.lib.scripts.js.node.oracle import host_behavior, requires_node
 from test.lib.scripts.js.printing import body_replaced, function_named, top_statement_replaced
-from test.lib.scripts.js.run import A_SMALL_FUNCTION, a_later_run_and_one_from_scratch, deobfuscate_source, lines_of_a_later_run, making_small_return_zero
+from test.lib.scripts.js.run import (
+    A_SMALL_FUNCTION,
+    a_later_run_and_one_from_scratch,
+    deobfuscate_source,
+    lines_of_a_later_run,
+    making_small_return_zero,
+)
 from test.lib.scripts.keptcheck import checks
 
 from refinery.lib.scripts.js.analysis.cache import ModelCache

@@ -1769,7 +1769,8 @@ class TestALaterRunOfTheFoldAfterAnEdit(TestBase):
     def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_function_however_large(self):
         def work(size: int) -> int:
             return lines_of_a_later_run(
-                F'var big = function () {{ {_objects_written_after_their_literal(size)} }}; big(); {A_SMALL_FUNCTION} console.log(small());',
+                F'var big = function () {{ {_objects_written_after_their_literal(size)} }}; big();'
+                F' {A_SMALL_FUNCTION} console.log(small());',
                 making_small_return_zero,
                 JsObjectFold,
             )
@@ -1780,7 +1781,8 @@ class TestALaterRunOfTheFoldAfterAnEdit(TestBase):
     def test_an_edit_in_a_function_costs_the_pass_itself_nothing_for_the_function_around_it_however_large(self):
         def work(size: int) -> int:
             return lines_of_a_later_run(
-                F'var big = function () {{ {_objects_written_after_their_literal(size)} {A_SMALL_FUNCTION} return small(); }}; console.log(big());',
+                F'var big = function () {{ {_objects_written_after_their_literal(size)} {A_SMALL_FUNCTION}'
+                F' return small(); }}; console.log(big());',
                 making_small_return_zero,
                 JsObjectFold,
                 objectfold,

@@ -1148,7 +1148,8 @@ class TestALaterRunOfTheFlatteningAfterAnEdit(TestBase):
     def test_an_edit_in_a_function_costs_the_pass_itself_nothing_for_the_function_around_it_however_large(self):
         def work(size: int) -> int:
             return lines_of_a_later_run(
-                F'var big = function () {{ {_namespaces_handed_whole_to_a_call(size)} {A_SMALL_FUNCTION} return small(); }}; console.log(big());',
+                F'var big = function () {{ {_namespaces_handed_whole_to_a_call(size)} {A_SMALL_FUNCTION}'
+                F' return small(); }}; console.log(big());',
                 making_small_return_zero,
                 JsNamespaceFlattening,
                 namespaces,
