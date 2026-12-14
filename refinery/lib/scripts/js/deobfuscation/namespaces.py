@@ -3,6 +3,7 @@ Flatten empty namespace objects into bare variable declarations.
 """
 from __future__ import annotations
 
+from functools import partial
 from typing import Iterable, Iterator, NamedTuple
 
 from refinery.lib.scripts import (
@@ -11,25 +12,27 @@ from refinery.lib.scripts import (
     Node,
     _remove_from_parent,
     _replace_in_parent,
-    is_attached,
+    attached_since,
     set_child_list,
+    tree_version,
 )
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import EffectModel
 from refinery.lib.scripts.js.analysis.model import (
-    FUNCTION_NODES,
+    Binding,
     Scope,
     SemanticModel,
     enclosing_operator,
     is_member_write_target,
     statement_list_of,
 )
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    BatchedScopeTransformer,
+    BatchedScopeUnitTransformer,
     access_key,
     collect_identifier_names,
-    function_binds_name,
+    get_body,
     insert_after_prologue,
     is_receiver_binding_call,
     is_valid_identifier,
@@ -56,7 +59,7 @@ from refinery.lib.scripts.js.model import (
 )
 
 
-def namespace_accesses(references: Iterable[Node]) -> dict[str, list[Node]] | None:
+def namespace_accesses(references: Iterable[Node], model: SemanticModel) -> dict[str, list[Node]] | None:
     """
     The member accesses through which *references*, every reference to the object a namespace
     variable holds, reach that object, by the key each names; `None` where one of them does anything
@@ -65,7 +68,8 @@ def namespace_accesses(references: Iterable[Node]) -> dict[str, list[Node]] | No
     a static key (`refinery.lib.scripts.js.deobfuscation.helpers.access_key`). That access may not
     be the operand of a `delete`: `delete p` on a bare `var` binding is a no-op (or a strict-mode
     SyntaxError), not a property removal. And a call through it may not hand the object to a
-    function that can observe it as `this` (`_a_method_may_observe_the_namespace`).
+    function that can observe it as `this` (`_a_method_may_observe_the_namespace`), whose code is
+    read through the question of *model* about the code of a function.
     """
     accesses: dict[str, list[Node]] = {}
     for node in references:
@@ -82,12 +86,12 @@ def namespace_accesses(references: Iterable[Node]) -> dict[str, list[Node]] | No
         ):
             return None
         accesses.setdefault(key, []).append(access)
-    if _a_method_may_observe_the_namespace(accesses):
+    if _a_method_may_observe_the_namespace(accesses, model):
         return None
     return accesses
 
 
-def _a_method_may_observe_the_namespace(accesses: dict[str, list[Node]]) -> bool:
+def _a_method_may_observe_the_namespace(accesses: dict[str, list[Node]], model: SemanticModel) -> bool:
     """
     Whether some call binds `this` to the namespace object (`NS.key(...)`, `NS.key` as a template
     tag) and invokes a value that may observe it. Such a value is handed the object itself, which it
@@ -116,11 +120,19 @@ def _a_method_may_observe_the_namespace(accesses: dict[str, list[Node]]) -> bool
             else:
                 values.append(None)
         if not values or not all(
-            isinstance(rhs, JsFunctionExpression) and not references_receiver_this(rhs)
+            isinstance(rhs, JsFunctionExpression)
+            and not model.reading_the_code_below(rhs, partial(references_receiver_this, rhs))
             for rhs in values
         ):
             return True
     return False
+
+
+def _named_otherwise(function: JsFunctionExpression, name: str) -> bool:
+    """
+    Whether *function* has a name of its own other than *name*.
+    """
+    return (own := function.id) is not None and own.name != name
 
 
 class _PropertyAssignment(NamedTuple):
@@ -130,18 +142,20 @@ class _PropertyAssignment(NamedTuple):
 
 
 class _NamespacePlan(NamedTuple):
+    epoch: int
     scope: Node
     name: str
     declarator: JsVariableDeclarator
     declaration: JsVariableDeclaration
     creation: JsExpressionStatement | None
+    accesses: dict[str, list[Node]]
     names: dict[str, str]
     hoisted: dict[str, _PropertyAssignment]
     declarations: set[str]
     remove_declarator: bool
 
 
-class JsNamespaceFlattening(BatchedScopeTransformer):
+class JsNamespaceFlattening(BatchedScopeUnitTransformer[_NamespacePlan]):
     """
     Replace `NS.prop` member accesses with bare identifiers when `NS` is declared as an empty
     object literal and is only ever used via property access. Emits `var` declarations for the
@@ -158,9 +172,14 @@ class JsNamespaceFlattening(BatchedScopeTransformer):
     holds one object wherever an access runs, as `var NS = {}` does, and the statement goes with
     the declaration.
 
-    The pass is batched: every scope's decisions read the models the invocation entered with, and
-    the edits run once the traversal ends. The decisions read four kinds of model fact, and the
-    batch's own edits leave each of them valid on the tree it writes:
+    The pass is a batched scope pass that looks at one unit at a time
+    (`refinery.lib.scripts.js.deobfuscation.helpers.BatchedScopeUnitTransformer`): every scope's
+    decisions read the models the sweep entered with, and the edits run once its last look ends.
+    A decision finds the references of a namespace through the model, those a `with` body may
+    resolve to it included, and reads the code around them, the code of the functions stored on
+    it, and, for the names its keys become, the code below the scope and the names the script
+    spells, each through the model's question that notes it. The decisions read four kinds of model
+    fact, and the batch's own edits leave each of them valid on the tree it writes:
 
     - `refinery.lib.scripts.js.analysis.model.SemanticModel.reached_from_outside` over the
       namespace's binding. The batch neither adds a reference to a namespace variable nor hands one
@@ -191,25 +210,33 @@ class JsNamespaceFlattening(BatchedScopeTransformer):
     names the body reads from outside, which the hoist decision checked, are left as they were.
     """
 
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+
     def __init__(self):
         super().__init__()
         self._root: JsScript | None = None
         self._spelled: frozenset[str] | None = None
 
-    def visit_JsScript(self, node: JsScript):
-        self._root = node
+    def run(self, program: Node) -> None:
+        if not isinstance(program, JsScript):
+            return
+        self._root = program
         self._spelled = None
-        return super().visit_JsScript(node)
+        super().run(program)
 
-    def _process_scope_body(self, scope: Node, body: list) -> None:
-        assert self._root is not None
+    def _process_scope(self, unit: Node, scope: Node) -> None:
+        body = get_body(scope)
+        if body is None:
+            return
         for name, declarator, decl_stmt in list(self._find_candidates(body)):
-            plan = self._decide(scope, body, name, declarator, decl_stmt)
+            plan = self._decide(unit, scope, body, name, declarator, decl_stmt)
             if plan is not None:
                 self._submit(plan)
 
     def _decide(
         self,
+        unit: Node,
         scope: Node,
         body: list,
         name: str,
@@ -218,11 +245,19 @@ class JsNamespaceFlattening(BatchedScopeTransformer):
     ) -> _NamespacePlan | None:
         assert self._root is not None
         cache = model_cache(self, self._root)
+        model = cache.model
+        if not isinstance(namespace_id := declarator.id, JsIdentifier):
+            return None
+        if (binding := model.binding_of(namespace_id)) is None or len(model.declarations_of(binding)) != 1:
+            return None
         creation = None
         if declarator.init is None:
-            if (creation := self._creation(scope, declarator, cache)) is None:
+            if (creation := model.reading_the_references_of(binding, lambda: self._creation(scope, binding, cache))) is None:
                 return None
-        accesses = namespace_accesses(self._references(scope, name, declarator, creation))
+        accesses = model.reading_the_references_of(
+            binding,
+            lambda: namespace_accesses(self._references(model, binding, declarator, creation), model),
+        )
         if not accesses:
             return None
         if creation is not None and not cache.dominance.runs_before_all(
@@ -231,24 +266,16 @@ class JsNamespaceFlattening(BatchedScopeTransformer):
         ):
             return None
         props = set(accesses)
-        model = cache.model
-        namespace_id = declarator.id
-        if isinstance(namespace_id, JsIdentifier):
-            binding = model.binding_of(namespace_id)
-            if (
-                binding is not None
-                and (
-                    model.reached_from_outside(binding)
-                    or model.local_reachable_by_direct_eval(binding)
-                )
-            ):
-                return None
+        if model.reached_from_outside(binding) or model.local_reachable_by_direct_eval(binding):
+            return None
         scope_obj = model.scope_of(scope)
         if scope_obj is None:
             return None
         names = self._variable_names(model, scope, scope_obj, props)
-        conflicts = self._find_conflicting_names(model, scope, scope_obj, names, declarator)
-        captured = self._captured_keys(model, scope, scope_obj, accesses, names)
+        conflicts, captured = model.reading_the_code_below(unit, lambda: (
+            self._find_conflicting_names(model, scope_obj, names),
+            self._captured_keys(model, scope, scope_obj, accesses, names),
+        ))
         inherited = self._inherited_keys(props, cache.effects)
         flattenable = set(names) - conflicts - captured - inherited
         flattenable = {
@@ -259,7 +286,7 @@ class JsNamespaceFlattening(BatchedScopeTransformer):
             return None
         func_assigns = self._detect_function_assignments(body, name, flattenable)
         hoisted_keys = (
-            self._hoistable_functions(func_assigns, accesses, cache.dominance, names)
+            self._hoistable_functions(func_assigns, accesses, model, cache.dominance, names)
             if func_assigns else set()
         )
         hoisted = {k: v for k, v in func_assigns.items() if k in hoisted_keys}
@@ -270,11 +297,13 @@ class JsNamespaceFlattening(BatchedScopeTransformer):
         for key in hoisted:
             self.emits(scope, names[key])
         return _NamespacePlan(
+            epoch=tree_version(self._root),
             scope=scope,
             name=name,
             declarator=declarator,
             declaration=decl_stmt,
             creation=creation,
+            accesses=accesses,
             names={key: names[key] for key in flattenable},
             hoisted=hoisted,
             declarations=declarations,
@@ -284,16 +313,19 @@ class JsNamespaceFlattening(BatchedScopeTransformer):
     def _apply_plan(self, plan: _NamespacePlan) -> None:
         """
         Apply one decided plan to the live tree, standing down when the rewrite finds every target
-        already replaced by an earlier plan claiming the same member accesses.
+        already replaced by an earlier plan claiming the same member accesses. Whether a node the
+        plan holds is still in the tree is asked of the nodes an edit wrote since the decision
+        (`refinery.lib.scripts.attached_since`), each passed once in all the plan's climbs.
         """
+        placed: dict[int, bool] = {}
         anchors: list[Node] = [entry.statement for entry in plan.hoisted.values()]
         if plan.remove_declarator:
             anchors.append(plan.declaration)
             if plan.creation is not None:
                 anchors.append(plan.creation)
-        if not all(is_attached(anchor) for anchor in anchors):
+        if not all(attached_since(anchor, plan.epoch, placed) for anchor in anchors):
             return
-        if not self._rewrite(plan.scope, plan.name, plan.declarator, plan.names):
+        if not self._rewrite(plan.name, plan.accesses, plan.names, plan.epoch, placed):
             return
         self._remove_hoisted_statements(plan.scope, plan.hoisted)
         self._emit_declarations(plan.scope, plan.declarations)
@@ -303,22 +335,6 @@ class JsNamespaceFlattening(BatchedScopeTransformer):
             if plan.creation is not None:
                 _remove_from_parent(plan.creation)
         self.changed = True
-
-    @staticmethod
-    def _walk_pruning_shadows(scope: Node, name: str) -> Iterator[Node]:
-        """
-        Yield all nodes in the scope subtree, pruning at function boundaries that shadow `name`
-        with their own binding (parameter, function name, or var declaration).
-        """
-        stack: list[Node] = [scope]
-        while stack:
-            node = stack.pop()
-            yield node
-            if isinstance(node, FUNCTION_NODES):
-                if function_binds_name(node, name):
-                    continue
-            for child in node.children():
-                stack.append(child)
 
     @staticmethod
     def _find_candidates(body: list) -> Iterator[tuple[str, JsVariableDeclarator, JsVariableDeclaration]]:
@@ -346,7 +362,7 @@ class JsNamespaceFlattening(BatchedScopeTransformer):
     @staticmethod
     def _creation(
         scope: Node,
-        declarator: JsVariableDeclarator,
+        binding: Binding,
         cache: ModelCache,
     ) -> JsExpressionStatement | None:
         """
@@ -359,17 +375,15 @@ class JsNamespaceFlattening(BatchedScopeTransformer):
         stands in a statement list (`refinery.lib.scripts.js.analysis.model.statement_list_of`) and
         not as the body of a label, whose store would outlive the declaration.
         """
-        if not isinstance(declarator.id, JsIdentifier):
-            return None
-        binding = cache.model.binding_of(declarator.id)
+        model = cache.model
+        writes = model.writes_of(binding)
         if (
-            binding is None
-            or binding.declarations != (declarator.id,)
+            len(model.declarations_of(binding)) != 1
             or binding.has_indefinite_write
-            or len(binding.writes) != 1
+            or len(writes) != 1
         ):
             return None
-        target = binding.writes[0]
+        target = writes[0]
         if not (
             isinstance(store := target.parent, JsAssignmentExpression)
             and store.operator == '='
@@ -394,30 +408,22 @@ class JsNamespaceFlattening(BatchedScopeTransformer):
 
     @staticmethod
     def _references(
-        scope: Node,
-        name: str,
+        model: SemanticModel,
+        binding: Binding,
         declarator: JsVariableDeclarator,
         creation: JsExpressionStatement | None,
     ) -> list[Node]:
         """
-        Every reference to the namespace variable in the scope subtree: each identifier spelling its
-        name but its declaration, the target of the statement creating it, and one in non-computed
-        property position (`other.NS`), which names a property rather than the variable.
+        Every reference to the namespace variable *binding*, the model's and those a `with` body may
+        resolve to it, but its declaration *declarator* and the target of the statement *creation*
+        that makes its object.
         """
         created = None
         if creation is not None and isinstance(creation.expression, JsAssignmentExpression):
             created = creation.expression.left
         return [
-            node for node in JsNamespaceFlattening._walk_pruning_shadows(scope, name)
-            if node is not declarator.id
-            and node is not created
-            and isinstance(node, JsIdentifier)
-            and node.name == name
-            and not (
-                isinstance(parent := node.parent, JsMemberExpression)
-                and parent.property is node
-                and not parent.computed
-            )
+            node for node in (*model.references(binding), *model.dynamic_references(binding))
+            if node is not declarator.id and node is not created
         ]
 
     @staticmethod
@@ -481,54 +487,39 @@ class JsNamespaceFlattening(BatchedScopeTransformer):
 
     def _spelled_names(self) -> frozenset[str]:
         """
-        Every name an identifier of the script spells, read once per invocation and only once a key
-        needs another name (`_variable_names`). A name an earlier plan of the invocation writes into
-        the tree, which a plan applied at once does, is one it emits, and `name_emitted_in` holds it
-        back.
+        Every name an identifier of the script spells, asked only once a key needs another name
+        (`_variable_names`): every ask reads the whole program, and the names are collected once
+        per invocation. A name an earlier plan of the invocation writes into the tree, which a plan
+        applied at once does, is one it emits, and `name_emitted_in` holds it back.
+        """
+        root = self._root
+        assert root is not None
+        return model_cache(self, root).model.reading_the_whole_program(self._names_the_script_spells)
+
+    def _names_the_script_spells(self) -> frozenset[str]:
+        """
+        The names `_spelled_names` gives, collected at its first ask in the invocation.
         """
         if self._spelled is None:
-            assert self._root is not None
-            self._spelled = collect_identifier_names(self._root)
+            root = self._root
+            assert root is not None
+            self._spelled = collect_identifier_names(root)
         return self._spelled
 
     @staticmethod
     def _find_conflicting_names(
         model: SemanticModel,
-        scope: Node,
         scope_obj: Scope,
         names: dict[str, str],
-        declarator: JsVariableDeclarator,
     ) -> set[str]:
         """
-        Return the keys of *names* that cannot be flattened because the name of the variable each
-        becomes (`_variable_names`) already appears as a variable reference in the scope. An
-        occurrence that resolves to a binding strictly nested below *scope_obj* shadows the
-        would-be declaration and is therefore not a conflict.
-
-        An occurrence in object position (`k.y`) counts the same way a bare one does: it reads the
-        binding, so the declaration the flattening emits would capture it. Only an occurrence in
-        non-computed property position (`x.k`) names a property rather than a variable and is
-        ignored. The whole subtree is walked: a function that binds the namespace's own name holds
-        no access to the namespace, but a name it reads from outside is captured all the same.
+        Return the keys of *names* that cannot be flattened because a declaration in *scope_obj* of
+        the variable each becomes (`_variable_names`) would capture a use already there, one that
+        does not resolve to a binding strictly nested below the scope, a function nested in it
+        included (`refinery.lib.scripts.js.analysis.model.SemanticModel.captured_names`).
         """
-        decl_id = declarator.id
-        keys = {name: key for key, name in names.items()}
-        conflicts: set[str] = set()
-        for node in scope.walk():
-            if not isinstance(node, JsIdentifier):
-                continue
-            key = keys.get(node.name)
-            if key is None or key in conflicts:
-                continue
-            if node is decl_id:
-                continue
-            parent = node.parent
-            if isinstance(parent, JsMemberExpression) and parent.property is node and not parent.computed:
-                continue
-            if model.is_shadowed(node.name, node, scope_obj):
-                continue
-            conflicts.add(key)
-        return conflicts
+        captured = model.captured_names(set(names.values()), scope_obj)
+        return {key for key, variable in names.items() if variable in captured}
 
     def _captured_keys(
         self,
@@ -544,7 +535,7 @@ class JsNamespaceFlattening(BatchedScopeTransformer):
         the access and *scope* the name is bound anew, by a binding of the program
         (`refinery.lib.scripts.js.analysis.model.SemanticModel.is_shadowed`), by a declaration an
         earlier plan of the batch emits into a scope nested below this one
-        (`refinery.lib.scripts.js.deobfuscation.helpers.BatchedScopeTransformer.name_emitted_in`),
+        (`refinery.lib.scripts.js.deobfuscation.helpers.ScopePlanBatch.name_emitted_in`),
         or at runtime: by the object of a `with` body the access stands in, or by a `var` a direct
         `eval` declares below *scope* where the access can see it
         (`refinery.lib.scripts.js.analysis.model.SemanticModel.direct_eval_declares_below`).
@@ -592,32 +583,28 @@ class JsNamespaceFlattening(BatchedScopeTransformer):
 
     @staticmethod
     def _rewrite(
-        scope: Node,
         name: str,
-        declarator: JsVariableDeclarator,
+        accesses: dict[str, list[Node]],
         names: dict[str, str],
+        epoch: int,
+        placed: dict[int, bool],
     ) -> bool:
         """
-        Replace every flattenable `NS.prop` member access in the scope subtree with the bare name of
-        the variable *names* maps its key to, walking the tree as it stands. Returns whether any
-        replacement landed.
+        Replace each access of *accesses* under a key *names* maps, the member accesses of the
+        namespace *name* the decision read at the tree version *epoch*, with the bare name of the
+        variable that key becomes, where the tree still holds it as such an access
+        (`refinery.lib.scripts.attached_since`, with *placed* the answers of the climbs before).
+        Returns whether any replacement landed.
         """
-        decl_id = declarator.id
         moved = False
-        for node in list(JsNamespaceFlattening._walk_pruning_shadows(scope, name)):
-            if node is decl_id:
-                continue
-            if not isinstance(node, JsIdentifier) or node.name != name:
-                continue
-            parent = node.parent
-            if not isinstance(parent, JsMemberExpression) or parent.object is not node:
-                continue
-            key = access_key(parent)
-            if key is None or key not in names:
-                continue
-            replacement = JsIdentifier(name=names[key], offset=parent.offset)
-            if _replace_in_parent(parent, replacement):
-                moved = True
+        for key, variable in names.items():
+            for access in accesses.get(key, ()):
+                if not attached_since(access, epoch, placed) or not isinstance(access, JsMemberExpression):
+                    continue
+                if not isinstance(node := access.object, JsIdentifier) or node.name != name:
+                    continue
+                if _replace_in_parent(access, JsIdentifier(name=variable, offset=access.offset)):
+                    moved = True
         return moved
 
     @staticmethod
@@ -685,6 +672,7 @@ class JsNamespaceFlattening(BatchedScopeTransformer):
     def _hoistable_functions(
         func_assigns: dict[str, _PropertyAssignment],
         references_by_key: dict[str, list[Node]],
+        model: SemanticModel,
         dominance: DominanceModel,
         names: dict[str, str],
     ) -> set[str]:
@@ -697,15 +685,16 @@ class JsNamespaceFlattening(BatchedScopeTransformer):
         the property in place. The rewrite to a declaration also drops the function expression's own
         name, so an inner name other than that of the variable the key becomes (*names*), as a
         recursive `function fact` assigned to `NS.other` has, would become unbound; such a property
-        is likewise held back. A property failing either test keeps its assignment in place behind
-        a bare `var f;`, reproducing the original member's `undefined`-until-assigned semantics.
+        is likewise held back; that name is read through the question of *model* about the code of
+        the function. A property failing either test keeps its assignment in place behind a bare
+        `var f;`, reproducing the original member's `undefined`-until-assigned semantics.
         """
         hoistable: set[str] = set()
         for key, entry in func_assigns.items():
             func_expr = entry.rhs
             if not isinstance(func_expr, JsFunctionExpression):
                 continue
-            if func_expr.id is not None and func_expr.id.name != names[key]:
+            if model.reading_the_code_of(func_expr, partial(_named_otherwise, func_expr, names[key])):
                 continue
             statement = entry.statement
             references = [ref for ref in references_by_key.get(key, ()) if ref is not entry.write]

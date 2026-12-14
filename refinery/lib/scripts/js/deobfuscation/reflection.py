@@ -1243,7 +1243,7 @@ class JsReflectionInlining(PinnedUnitTransformer):
         """
         Note that the look reads the whole program.
         """
-        self.held_models().model.reading_the_whole_program(lambda: None)
+        self.held_models().model.noting_the_whole_program()
 
     def _note_retirement(self, site: Node, binding: Binding | None) -> None:
         """

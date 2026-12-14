@@ -63,8 +63,8 @@ def _stamp(cache: ModelCacheBase, slot: str, value: object) -> None:
         while pending:
             scope = pending.pop()
             scope.__dict__[_STAMP] = stamp
-            pending.extend(scope.children)
-            for binding in scope.bindings.values():
+            pending.extend(object.__getattribute__(scope, 'children'))
+            for binding in object.__getattribute__(scope, 'bindings').values():
                 binding.__dict__[_STAMP] = stamp
 
 

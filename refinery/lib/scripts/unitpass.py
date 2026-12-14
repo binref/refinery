@@ -123,6 +123,7 @@ class UnitTransformer(Transformer):
         super().__init__()
         self.looks: Looks | None = None
         self._unit: Node | None = None
+        self._looked_at: Node | None = None
         self._in_place: set[Node] = set()
         self._walk: UnitWalk | None = None
         self._swept: tuple[Node, int] | None = None
@@ -296,15 +297,31 @@ class UnitTransformer(Transformer):
             return self.in_its_order(UnitTree.of(program, self.units))
         return looks.due(program)
 
-    def looking(self, unit: Node) -> contextlib.AbstractContextManager[object]:
+    @contextlib.contextmanager
+    def looking(self, unit: Node) -> Iterator[None]:
         """
         The block in which the pass looks at *unit*: every look at it, and all the work on it, of
-        one sweep is made in such a block.
+        one sweep is made in such a block, the records' block where the pass has records, and
+        *unit* is the unit looked at (`looked_at`) inside it.
         """
-        looks = self.looks
-        if looks is None:
-            return contextlib.nullcontext()
-        return looks.looking(unit)
+        around, self._looked_at = self._looked_at, unit
+        try:
+            looks = self.looks
+            if looks is None:
+                yield
+            else:
+                with looks.looking(unit):
+                    yield
+        finally:
+            self._looked_at = around
+
+    @property
+    def looked_at(self) -> Node | None:
+        """
+        The unit whose look is in progress, the innermost where a look is made inside another
+        (`looking`), and `None` outside every look.
+        """
+        return self._looked_at
 
     def still_due(self, unit: Node) -> bool:
         """

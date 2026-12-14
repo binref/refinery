@@ -2,14 +2,28 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, backlog, lines_executed, opportunity, todo
-from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.differential import Reading, before_and_after, prints
-from test.lib.scripts.js.node.oracle import behavior, requires_node
-from test.lib.scripts.js.printing import printed
+from typing import Callable
 
+from test import TestBase, backlog, lines_executed, opportunity, skipped_without_pin
+from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
+from test.lib.scripts import a_program
+from test.lib.scripts.js.differential import (
+    Program,
+    Reading,
+    before_and_after,
+    each_program_still_prints,
+    each_program_still_prints_what_it_pins,
+    prints,
+)
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.printing import body_replaced, function_named, printed, top_statement_replaced
+from test.lib.scripts.js.run import A_SMALL_FUNCTION, a_later_run_and_one_from_scratch, lines_of_a_later_run, making_small_return_zero
+
+from refinery.lib import scripts
+from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation import helpers, namespaces
 from refinery.lib.scripts.js.deobfuscation.namespaces import JsNamespaceFlattening
+from refinery.lib.scripts.js.model import JsScript
 from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
@@ -809,21 +823,48 @@ class TestAnInnerFunctionDeclaredUnderTheNameOfANamespace(_FlatteningTest):
         source = AN_INNER_FUNCTION_DECLARED_UNDER_THE_NAME_OF_A_NAMESPACE[label]
         self.assertEqual(behavior(self._flatten(source)), behavior(source))
 
-    @todo
     def test_a_write_to_an_inner_function_of_a_nested_function_stays_a_write_to_it(self):
         self._assertTheFlatteningPrintsWhatTheProgramPrints('in a nested function')
 
-    @todo
     def test_a_write_to_an_inner_function_of_a_block_stays_a_write_to_it(self):
         self._assertTheFlatteningPrintsWhatTheProgramPrints('in a block of a nested function')
 
-    @todo
     def test_a_write_to_an_inner_function_declared_after_its_use_stays_a_write_to_it(self):
         self._assertTheFlatteningPrintsWhatTheProgramPrints('in a nested function after its use')
 
-    @todo
     def test_a_write_beside_a_block_function_of_strict_code_stays_a_write_to_the_namespace(self):
         self._assertTheFlatteningPrintsWhatTheProgramPrints('in a block of a strict nested function')
+
+
+A_NAMESPACE_DECLARED_AGAIN_IN_ITS_SCOPE = {
+    'by a function in a block of a function': (
+        'function main() { var N = {}; N.a = 1; { function N() {} } return N.a; }'
+        ' console.log(main());'
+    ),
+    'by a function in a block of the file': (
+        'var N = {}; N.a = 1; { function N() {} } console.log(N.a);'
+    ),
+    'by a function in a branch': (
+        'function main() { var N = {}; N.a = 1; if (true) { function N() {} } return N.a; }'
+        ' console.log(main());'
+    ),
+    'by a function in a case': (
+        'function main() { var N = {}; N.a = 1; switch (1) { case 1: function N() {} } return N.a; }'
+        ' console.log(main());'
+    ),
+    'by a parameter read through the arguments': (
+        'function main(N) { var N = {}; N.a = 1; return arguments[0].a; } console.log(main({}));'
+    ),
+}
+
+
+@requires_node
+class TestANamespaceDeclaredAgainInItsScope(_FlatteningTest):
+
+    def test_the_flattening_prints_what_each_program_prints(self):
+        for label, source in A_NAMESPACE_DECLARED_AGAIN_IN_ITS_SCOPE.items():
+            with self.subTest(label):
+                self.assertEqual(behavior(self._flatten(source)), behavior(source))
 
 
 class TestAScopeDeclaringManyEmptyObjects(TestBase):
@@ -833,7 +874,6 @@ class TestAScopeDeclaringManyEmptyObjects(TestBase):
         root = JsParser('\n'.join(statements.format(k=k) for k in range(count))).parse()
         return lines_executed(lambda: JsNamespaceFlattening().visit(root), namespaces, helpers)
 
-    @todo
     def test_the_work_of_the_pass_itself_grows_linearly_with_the_objects_each_handed_to_a_call(self):
         statements = 'var N{k} = {{}}; N{k}.a = {k}; console.log(N{k});'
         self.assertWorkGrowsLinearly(lambda count: self._work(statements, count), 50)
@@ -842,3 +882,164 @@ class TestAScopeDeclaringManyEmptyObjects(TestBase):
     def test_the_work_of_the_pass_itself_grows_linearly_with_the_namespaces_it_flattens(self):
         statements = 'var N{k} = {{}}; N{k}.a{k} = {k}; console.log(N{k}.a{k});'
         self.assertWorkGrowsLinearly(lambda count: self._work(statements, count), 25)
+
+    def test_the_work_of_the_flattening_grows_linearly_with_the_accesses_of_one_namespace(self):
+        def work(count: int) -> int:
+            accesses = ' '.join(F'NS.a{k} = {k}; console.log(NS.a{k});' for k in range(count))
+            root = JsParser(F'var NS = {{}}; function f() {{ {accesses} }} f();').parse()
+            return lines_executed(lambda: JsNamespaceFlattening().visit(root), namespaces, helpers, scripts)
+
+        self.assertWorkGrowsLinearly(work, 50)
+
+
+A_NAMESPACE_ALSO_READ_THROUGH_THE_GLOBAL_OBJECT = {
+    'a namespace read through the object': Program(
+        a_program("""
+            var App = {};
+            App.name = 'x';
+            console.log(App.name);
+            console.log(globalThis.App.name);
+            """),
+        prints('x', 'x'),
+        Reading.SCRIPT,
+    ),
+    'a namespace read through a computed key of the object': Program(
+        a_program("""
+            var App = {};
+            App.name = 'x';
+            console.log(App.name);
+            console.log(globalThis['App'].name);
+            """),
+        prints('x', 'x'),
+        Reading.SCRIPT,
+    ),
+    'a namespace read through this': Program(
+        a_program("""
+            var App = {};
+            App.name = 'x';
+            console.log(App.name);
+            console.log(this.App.name);
+            """),
+        prints('x', 'x'),
+        Reading.SCRIPT,
+    ),
+    'a namespace read through the window, read for a browser': Program(
+        a_program("""
+            var App = {};
+            App.name = 'x';
+            console.log(App.name);
+            console.log(window.App.name);
+            """),
+        prints('x', 'x', 'onload=undefined'),
+        Reading.WINDOW,
+        HostEnvironment.browser,
+    ),
+}
+
+
+@requires_node
+class TestANamespaceAlsoReadThroughTheGlobalObjectIsKept(TestBase):
+
+    def test_each_program_still_prints_what_it_pins(self):
+        each_program_still_prints_what_it_pins(self, A_NAMESPACE_ALSO_READ_THROUGH_THE_GLOBAL_OBJECT)
+
+
+A_NAMESPACE_PROPERTY_NAMED_LIKE_A_PARAMETER = {
+    a_program("""
+        function f(a) { var NS = {}; NS.a = 1; return arguments[0]; }
+        console.log(f(5));
+        """): '5\n',
+}
+
+
+@requires_node
+class TestAFlattenedNamespaceLeavesTheArgumentsAlone(TestBase):
+
+    def test_the_argument_is_read_back(self):
+        each_program_still_prints(self, A_NAMESPACE_PROPERTY_NAMED_LIKE_A_PARAMETER)
+
+
+def _namespaces_handed_whole_to_a_call(size: int) -> str:
+    return ' '.join(F'var N{k} = {{}}; N{k}.a = {k}; use(N{k});' for k in range(size))
+
+
+class TestALaterRunOfTheFlatteningAfterAnEdit(TestBase):
+
+    def _assertLeavesWhatARunFromScratchLeaves(self, source: str, edit: Callable[[JsScript], None]):
+        edited, later, fresh = a_later_run_and_one_from_scratch(source, edit, JsNamespaceFlattening)
+        self.assertNotEqual(later, edited)
+        self.assertEqual(later, fresh)
+
+    def test_a_namespace_is_flattened_once_a_function_stops_handing_it_whole_to_a_call(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'var NS = {}; NS.a = 1; function f() { use(NS); } console.log(NS.a, f);',
+            lambda ast: body_replaced(function_named(ast, 'f'), 'use(0);'),
+        )
+
+    def test_a_namespace_of_a_function_is_flattened_once_a_function_nested_in_it_stops_handing_it_whole_to_a_call(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function main() { var NS = {}; NS.a = 1; function h() { use(NS); } h(); return NS.a; } console.log(main());',
+            lambda ast: body_replaced(function_named(ast, 'h'), 'use(0);'),
+        )
+
+    def test_a_key_is_flattened_once_a_function_stops_reading_a_name_spelled_like_it(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'var NS = {}; NS.a = 1; function f() { return a; } console.log(NS.a, f);',
+            lambda ast: body_replaced(function_named(ast, 'f'), 'return 0;'),
+        )
+
+    def test_a_key_is_flattened_once_the_function_reading_it_stops_binding_a_name_spelled_like_it(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function main() { var NS = {}; NS.a = 1; function h() { var a = 2; return NS.a; } return h(); } console.log(main());',
+            lambda ast: body_replaced(function_named(ast, 'h'), 'return NS.a;'),
+        )
+
+    @skipped_without_pin
+    def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_function_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ {_namespaces_handed_whole_to_a_call(size)} }}; big(); {A_SMALL_FUNCTION} console.log(small());',
+                making_small_return_zero,
+                JsNamespaceFlattening,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_in_a_function_costs_the_pass_itself_nothing_for_the_function_around_it_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ {_namespaces_handed_whole_to_a_call(size)} {A_SMALL_FUNCTION} return small(); }}; console.log(big());',
+                making_small_return_zero,
+                JsNamespaceFlattening,
+                namespaces,
+                helpers,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_at_the_top_costs_a_later_run_nothing_for_a_function_no_edit_touched_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ {_namespaces_handed_whole_to_a_call(size)} }}; big(); use(0);',
+                lambda ast: lambda: top_statement_replaced(ast, 2, 'use(1);'),
+                JsNamespaceFlattening,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @opportunity
+    @skipped_without_pin
+    def test_an_edit_in_a_function_costs_the_pass_itself_nothing_for_a_namespace_kept_around_it_for_a_name_its_key_takes(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ var NS = {{}}; NS.a = 1; var a = 0; use(NS.a, a);'
+                F' {_namespaces_handed_whole_to_a_call(size)} {A_SMALL_FUNCTION} return small(); }}; console.log(big());',
+                making_small_return_zero,
+                JsNamespaceFlattening,
+                namespaces,
+                helpers,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)

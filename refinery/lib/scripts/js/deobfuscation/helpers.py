@@ -3413,22 +3413,40 @@ class BatchedScopeTransformer(ScopePlanBatch[_Plan], ScopeProcessingTransformer)
             self._apply_plan(plan)
 
 
-class BatchedScopeUnitTransformer(ScopePlanBatch[_Plan], UnitTransformer):
+class ScopeUnitTransformer(UnitTransformer):
     """
-    A batched scope pass (`ScopePlanBatch`) that looks at one unit of the semantic model at a time
+    A scope pass that looks at one unit of the semantic model at a time
     (`refinery.lib.scripts.js.deobfuscation.unitpass`). Its scopes are those a
     `ScopeProcessingTransformer` processes (`scope_decided_at`): the look at the program decides for
     the script, the look at a function whose body is a block for that body, and a look at any other
     unit decides nothing, its code belonging to the scope around it. A look reads the units nested
-    in its unit down to the functions, each the unit of a scope of its own (`nested_stops`). A plan
-    may edit code outside the unit of the look that decided it, such as the code of a function
-    nested in it, so none applies inside a look: the batch opens where a sweep starts looking at its
-    units, and its plans apply once the last look ends, or, with `batching` off, the plans of each
-    look once that look ends, against the tree its decisions read.
+    in its unit down to the functions, each the unit of a scope of its own (`nested_stops`), and the
+    looks come in the order of looks, a scope after the scopes nested in it, the order in which
+    `ScopeProcessingTransformer` processes them.
     """
 
     reach = Reach.NESTED
     nested_stops = FUNCTION_NODES
+
+    def look(self, program: Node, unit: Node) -> None:
+        if (scope := scope_decided_at(unit)) is not None:
+            self._process_scope(unit, scope)
+
+    def _process_scope(self, unit: Node, scope: Node) -> None:
+        """
+        Decide for *scope* in the look at *unit*.
+        """
+        raise NotImplementedError
+
+
+class BatchedScopeUnitTransformer(ScopePlanBatch[_Plan], ScopeUnitTransformer):
+    """
+    A batched scope pass (`ScopePlanBatch`) that looks at one unit at a time
+    (`ScopeUnitTransformer`). A plan may edit code outside the unit of the look that decided it,
+    such as the code of a function nested in it, so none applies inside a look: the batch opens
+    where a sweep starts looking at its units, and its plans apply once the last look ends, or, with
+    `batching` off, the plans of each look once that look ends, against the tree its decisions read.
+    """
 
     def look_at_each(self, program: Node, due: Sequence[Node]) -> None:
         self._open_batch()
@@ -3442,22 +3460,12 @@ class BatchedScopeUnitTransformer(ScopePlanBatch[_Plan], UnitTransformer):
         if not self.batching:
             self._apply_plans()
 
-    def look(self, program: Node, unit: Node) -> None:
-        if (scope := scope_decided_at(unit)) is not None:
-            self._process_scope(unit, scope)
-
     def _submit(self, plan: _Plan) -> None:
         """
         Hand one decided plan to the batch, which applies it once the look deciding it ends at the
         earliest.
         """
         self._plans.append(plan)
-
-    def _process_scope(self, unit: Node, scope: Node) -> None:
-        """
-        Decide for *scope* in the look at *unit*, handing each plan decided to the batch.
-        """
-        raise NotImplementedError
 
 
 class PinnedUnitTransformer(PinnedTransformer, UnitTransformer):
@@ -3466,7 +3474,8 @@ class PinnedUnitTransformer(PinnedTransformer, UnitTransformer):
     of the semantic model at a time (`refinery.lib.scripts.js.deobfuscation.unitpass`). Its run
     asks which units are due before it holds the models, since the records ask the cache for the
     tree as it stands, which a pin would not give them, and then looks at them in one sweep with
-    the models held.
+    the models held, which its first decision builds (`PinnedTransformer.held_models`): a run that
+    decides nothing builds none.
 
     A renewal inside the sweep holds the models of the tree as it then stands, while the records
     stand at the reports of the tree the sweep started on: a fact the renewal shows is a change
@@ -3491,7 +3500,6 @@ class PinnedUnitTransformer(PinnedTransformer, UnitTransformer):
         assert isinstance(program, JsScript)
         due = self.due(program)
         with self.holding_models(program):
-            self.held_models()
             self.look_at_each(program, due)
 
     def renewal_pending(self) -> bool:

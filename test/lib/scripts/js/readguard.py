@@ -1075,7 +1075,9 @@ def _uncovered(part: _Part, read: _Read) -> list[str]:
         if read.notes is part.notes and key in part.own:
             continue
         unit = model.unit_of(node)
-        if _looked_at(unit, notes) or _looked_at(_unit_around(model, node, read.names[key]), notes):
+        if _looked_at(unit, notes) or _below(node, notes.bodies):
+            continue
+        if _looked_at(_unit_around(model, node, read.names[key]), notes):
             continue
         if _graph_covers(notes, model.root, node, read.names[key]):
             continue

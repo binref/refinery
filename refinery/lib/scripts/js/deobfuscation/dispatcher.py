@@ -45,6 +45,7 @@ from refinery.lib.scripts import (
     _replace_in_parent,
 )
 from refinery.lib.scripts.js.analysis.cache import model_cache
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.analysis.model import (
     enclosing_operator,
     is_direct_eval_call,
@@ -54,7 +55,7 @@ from refinery.lib.scripts.js.analysis.model import (
     references_own_arguments,
 )
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    ScopeProcessingTransformer,
+    scope_decided_at,
     access_key,
     integer_literal,
     is_valid_identifier,
@@ -65,6 +66,7 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     references_receiver_this,
     remove_declarator,
 )
+from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.deobfuscation.parameters import (
     ParameterList,
     parameter_list,
@@ -190,6 +192,20 @@ def _as(node: Node | None, kind: type[_N]) -> _N:
     return node
 
 
+def _scope_holding(function: JsFunctionDeclaration) -> Node | None:
+    """
+    The scope in whose body *function* stands
+    (`refinery.lib.scripts.js.deobfuscation.helpers.scope_decided_at`): the script, or the body of a
+    function; `None` where it stands anywhere else.
+    """
+    holder = function.parent
+    if isinstance(holder, JsScript):
+        return holder
+    if holder is not None and (around := holder.parent) is not None and scope_decided_at(around) is holder:
+        return holder
+    return None
+
+
 def _plain_body(function: JsFunctionDeclaration | JsFunctionExpression) -> list:
     _require(not wraps_return(function))
     return _as(function.body, JsBlockStatement).body
@@ -278,6 +294,17 @@ class _TemplateReader:
         self.create_flag = self._read_create_branch(body[3])
         _require(self.clear_flag != self.create_flag)
         self.wrap_flag, self.wrap_key = self._read_wrap_branch(body[4])
+
+    @classmethod
+    def shaped_like_it(cls, function: JsFunctionDeclaration) -> _TemplateReader | None:
+        """
+        The reader of *function* where its code and the code of the functions nested in it have the
+        shape of the template, which asks no model; `None` where they do not.
+        """
+        try:
+            return cls(function)
+        except _NotTheTemplate:
+            return None
 
     def _declare(self, role: _Role, node: Node | None) -> None:
         self.declared[role] = _as(node, JsIdentifier)
@@ -859,34 +886,58 @@ def _read_dispatch(
     )
 
 
-class JsDispatcherUnwrapper(ScopeProcessingTransformer):
+class JsDispatcherUnwrapper(UnitTransformer):
     """
     Unwrap every router that is the template: recover its table entries as functions of their own,
     rewrite every dispatch into a call of one or a reference to one, and remove the router with the
     payload, the cache and the length helper where nothing else references them. Where any of that
     cannot be done without changing what the program computes, the router stays whole.
+
+    The pass looks at one unit at a time (`refinery.lib.scripts.js.deobfuscation.unitpass`) and
+    decides about a router in the look at it: a function declaration standing in the body of a
+    scope (`refinery.lib.scripts.js.deobfuscation.helpers.scope_decided_at`). A function whose code
+    and the code of the functions nested in it do not have the shape of the template
+    (`_TemplateReader.shaped_like_it`) is decided reading that code alone; every other decision,
+    and the unwrap, read the whole program
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`).
     """
+
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
 
     def __init__(self):
         super().__init__()
         self._root: JsScript | None = None
 
-    def visit_JsScript(self, node: JsScript):
-        self._root = node
-        return super().visit_JsScript(node)
+    def run(self, program: Node) -> None:
+        if not isinstance(program, JsScript):
+            return
+        self._root = program
+        super().run(program)
 
-    def _process_scope_body(self, scope: Node, body: list) -> None:
-        for function in list(body):
-            if not isinstance(function, JsFunctionDeclaration):
-                continue
-            dispatcher = self._read_template(function)
-            if dispatcher is not None:
-                self._unwrap(scope, dispatcher)
+    def look(self, program: Node, unit: Node) -> None:
+        if not isinstance(unit, JsFunctionDeclaration):
+            return
+        assert self._root is not None
+        model = model_cache(self, self._root).model
+        reader = model.reading_the_code_below(unit, partial(_TemplateReader.shaped_like_it, unit))
+        if reader is not None:
+            model.reading_the_whole_program(partial(self._decide, unit, reader))
 
-    def _read_template(self, function: JsFunctionDeclaration) -> _Dispatcher | None:
+    def _decide(self, function: JsFunctionDeclaration, reader: _TemplateReader) -> None:
+        """
+        Unwrap *function*, whose code *reader* read as having the shape of the template, where it is
+        a router that is the template and stands in the body of a scope.
+        """
+        if (scope := _scope_holding(function)) is None:
+            return
+        dispatcher = self._read_template(reader)
+        if dispatcher is not None:
+            self._unwrap(scope, dispatcher)
+
+    def _read_template(self, reader: _TemplateReader) -> _Dispatcher | None:
         assert self._root is not None
         try:
-            reader = _TemplateReader(function)
             return reader.dispatcher(model_cache(self, self._root).model)
         except _NotTheTemplate:
             return None

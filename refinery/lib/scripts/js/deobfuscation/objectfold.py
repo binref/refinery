@@ -8,7 +8,10 @@ an expression using only parameters) are inlined at the call site.
 """
 from __future__ import annotations
 
-from typing import Iterator, NamedTuple
+import enum
+
+from functools import partial
+from typing import Callable, Iterable, Iterator, NamedTuple, TypeVar
 
 from refinery.lib.scripts import (
     Node,
@@ -25,13 +28,16 @@ from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
     is_direct_eval_call,
     is_use_position,
+    strict_at,
     timer_callee_name,
     walk_receiver_scope,
 )
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     Landing,
-    PinnedTransformer,
-    ScopeProcessingTransformer,
+    PinnedUnitTransformer,
+    ScopeUnitTransformer,
+    get_body,
     access_key,
     expression_a_call_answers,
     is_literal,
@@ -62,7 +68,6 @@ from refinery.lib.scripts.js.model import (
     JsProperty,
     JsPropertyKind,
     JsRegExpLiteral,
-    JsScript,
     JsTaggedTemplateExpression,
     JsVariableDeclaration,
     JsVariableDeclarator,
@@ -70,7 +75,41 @@ from refinery.lib.scripts.js.model import (
     static_string,
     strip_parens,
 )
-from refinery.lib.scripts.js.strict import strict_mode_at
+
+_T = TypeVar('_T')
+
+
+def _functions_in(node: Node) -> list[Node]:
+    """
+    The functions written in *node*, *node* itself where it is one, without the functions written
+    inside them: the units whose code a read of all of *node* reads beyond the code around it.
+    """
+    found: list[Node] = []
+    pending = [node]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, FUNCTION_NODES):
+            found.append(current)
+        else:
+            pending.extend(current.children())
+    return found
+
+
+def _noting_the_code_of_the_functions_in(model: SemanticModel, nodes: Iterable[Node]) -> None:
+    """
+    Note, in the question in progress, that it reads the code of every function written in *nodes*,
+    as the question of *model* about the code below a function notes it.
+    """
+    for node in nodes:
+        for function in _functions_in(node):
+            model.noting_the_code_below(function)
+
+
+def _names_in(node: Node) -> list[JsIdentifier]:
+    """
+    Every name the code *node* spells.
+    """
+    return [inner for inner in node.walk() if isinstance(inner, JsIdentifier)]
 
 
 def _build_property_map(
@@ -145,11 +184,13 @@ def _free_external_bindings(
     clone carries along. The shared traversal behind `_value_is_stable` (does any such binding get
     reassigned) and `_resolves_consistently` (does any such name rebind at the fold site).
     """
-    for node in value.walk():
+    nodes = list(value.walk())
+    inside = {id(node) for node in nodes}
+    for node in nodes:
         if not isinstance(node, JsIdentifier) or not model.is_reference(node):
             continue
         binding = model.resolve(node)
-        if binding is not None and binding.declared_within(value):
+        if binding is not None and binding.declared_among(inside):
             continue
         yield node, binding
 
@@ -306,11 +347,21 @@ def _runs_code_in_its_scope(model: SemanticModel, value: Node) -> bool:
 
 class _Folded(NamedTuple):
     """
-    What folding the references of one object did: whether it replaced any, and whether every one
-    was folded away so the declaration can go.
+    What folding the references of one object did: whether it replaced any, whether every one was
+    folded away so the declaration can go, and the names that declaration spells.
     """
     changed: bool
     can_remove: bool
+    removed: list[JsIdentifier]
+
+
+class _Renewal(enum.Enum):
+    """
+    The answer of a decision about an object that found an edit since the last renewal touching
+    what the held models say about it (`JsObjectFold._edited_around`): the models are renewed and
+    the decision is made again on them.
+    """
+    DUE = enum.auto()
 
 
 class _Answers:
@@ -336,13 +387,16 @@ class _Answers:
         return consistent
 
 
-class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
+class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
     """
-    Inline properties of locally-defined constant objects. Processes at function-scope and
-    script-scope boundaries because JavaScript `var` declarations are function-scoped.
+    Inline properties of locally-defined constant objects. Decides at function-scope and
+    script-scope boundaries because JavaScript `var` declarations are function-scoped: a scope pass
+    that looks at one unit at a time
+    (`refinery.lib.scripts.js.deobfuscation.helpers.ScopeUnitTransformer`), each scope after the
+    scopes nested in it, so it does not walk.
 
     The pass holds the models for an invocation
-    (`refinery.lib.scripts.js.deobfuscation.helpers.PinnedTransformer`). A fold replaces the
+    (`refinery.lib.scripts.js.deobfuscation.helpers.PinnedUnitTransformer`). A fold replaces the
     references of one object with copies of its values and removes its declaration, and leaves the
     answers about the next object no more permissive than rebuilt ones:
 
@@ -368,6 +422,10 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
       scope, which both reach alike.
     """
 
+    walks = False
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+
     def __init__(self):
         super().__init__()
         self._inserted_bindings: set[Binding] = set()
@@ -375,10 +433,6 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
         self._edited_statements: set[Node] = set()
         self._detached: set[Node] = set()
         self._outdated = False
-
-    def visit_JsScript(self, node: JsScript):
-        with self.holding_models(node):
-            return super().visit_JsScript(node)
 
     def _forget_edits(self) -> None:
         self._inserted_bindings = set()
@@ -406,20 +460,14 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
         models = self.held_models()
         return models.beside('_model', _Answers, lambda: _Answers(models.model))
 
-    def _detach(self, removed: Node) -> None:
-        """
-        Record the names the code *removed*, which an edit took out of the tree, spelled: a held
-        model still lists those among the references of the bindings they read.
-        """
-        self._detached.update(node for node in removed.walk() if isinstance(node, JsIdentifier))
-
     def _replace(self, model: SemanticModel, old: Node, new: Node) -> None:
         """
-        Replace *old* with *new*, recording the statement *old* stood in, the names it spelled
-        (`_detach`), and what each name *new* spells reaches there: the binding *model*, the one the
-        reference was decided on, resolves it to from the scope of *old*, or the name itself where
-        the model resolves it to none. Every name is looked up before the replacement, on the tree
-        *model* describes.
+        Replace *old* with *new*, recording the statement *old* stood in, the names it spelled,
+        which a held model still lists among the references of the bindings they read, and what
+        each name *new* spells reaches there: the binding *model*, the one the reference was decided
+        on, resolves it to from the scope of *old*, or the name itself where the model resolves it to
+        none. Every name is looked up, and every name of *old* read, before the replacement, on the
+        tree *model* describes.
         """
         scope = model.scope_of(old)
         statement = _statement_holding(old)
@@ -428,11 +476,13 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
             for node in new.walk()
             if isinstance(node, JsIdentifier)
         }
+        _noting_the_code_of_the_functions_in(model, (old,))
+        removed = _names_in(old)
         if not _replace_in_parent(old, new):
             return
         if statement is not None:
             self._edited_statements.add(statement)
-        self._detach(old)
+        self._detached.update(removed)
         for node in new.walk():
             if not isinstance(node, JsIdentifier) or not is_use_position(node):
                 continue
@@ -481,7 +531,9 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
             for reference in model.references(binding)
         )
 
-    def _process_scope_body(self, scope: Node, body: list[Statement]) -> None:
+    def _process_scope(self, unit: Node, scope: Node) -> None:
+        if (body := get_body(scope)) is None:
+            return
         for declarator in list(self._find_candidates(body)):
             name = declarator.id
             init = declarator.init
@@ -490,48 +542,101 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
             prop_map = _build_property_map(init)
             if (
                 prop_map is None
-                or _object_binds_this(prop_map)
                 or object_sets_prototype(init)
                 or self._has_freshly_allocating_value(prop_map)
             ):
                 continue
-            cache = self._facts()
-            model = cache.model
-            binding = model.binding_of(name)
-            if binding is None:
-                continue
-            if self._edited_around(model, binding, name, init, prop_map):
+            folded = self._decide(name, init, prop_map, declarator, renewed=False)
+            if folded is _Renewal.DUE:
                 self.renew_models()
-                model = cache.model
-                binding = model.binding_of(name)
-            if binding is None or binding.writes or model.singular_value(binding) is not init:
+                folded = self._decide(name, init, prop_map, declarator, renewed=True)
+            if not isinstance(folded, _Folded) or not folded.changed:
                 continue
-            if model.reached_from_outside(binding):
-                continue
-            if not cache.effects.is_side_effect_free(init, {name.name}):
-                continue
-            if not cache.effects.binding_is_immutable_container(binding, inert_methods=frozenset(prop_map)):
-                continue
-            if self._self_referential(model, binding, init):
-                continue
-            if any(not self._value_is_stable(model, value) for value in prop_map.values()):
-                continue
-            if any(
-                self._eagerly_reads_mutable_container(model, cache.effects, value)
-                for value in prop_map.values()
-            ):
-                continue
-            if any(
-                self._reads_lexical_in_dead_zone(model, cache.dominance, value)
-                for value in prop_map.values()
-            ):
-                continue
-            folded = self._inline_references(binding, prop_map)
-            if folded.changed:
-                if folded.can_remove:
-                    remove_declarator(declarator)
-                    self._detach(declarator)
-                self.mark_changed()
+            if folded.can_remove:
+                self._detached.update(folded.removed)
+                remove_declarator(declarator)
+            self.mark_changed()
+
+    def _decide(
+        self,
+        name: JsIdentifier,
+        init: JsObjectExpression,
+        prop_map: dict[str, Node],
+        declarator: JsVariableDeclarator,
+        renewed: bool,
+    ) -> _Folded | _Renewal | None:
+        """
+        Decide about the object *name* declares with *init*, and fold it where it may be folded
+        (`_deciding`), as one question of the held model about the object (`_reading_the_object`);
+        `None` where the object stays as it is.
+        """
+        cache = self._facts()
+        model = cache.model
+        binding = model.binding_of(name)
+        if binding is None:
+            return None
+        deciding = partial(self._deciding, cache, binding, name, init, prop_map, declarator, renewed)
+        return self._reading_the_object(model, binding, prop_map.values(), deciding)
+
+    def _deciding(
+        self,
+        cache: ModelCache,
+        binding: Binding,
+        name: JsIdentifier,
+        init: JsObjectExpression,
+        prop_map: dict[str, Node],
+        declarator: JsVariableDeclarator,
+        renewed: bool,
+    ) -> _Folded | _Renewal | None:
+        """
+        The decision of `_decide`, made inside its question. On models not *renewed* for it, it first
+        asks whether a value binds `this` and whether an edit touched what the models say about the
+        object, which calls for renewed ones (`_Renewal`).
+        """
+        model = cache.model
+        if not renewed:
+            if _object_binds_this(prop_map):
+                return None
+            if self._edited_around(model, binding, name, init, prop_map):
+                return _Renewal.DUE
+        if model.writes_of(binding) or model.singular_value(binding) is not init:
+            return None
+        if model.reached_from_outside(binding):
+            return None
+        if not cache.effects.is_side_effect_free(init, {name.name}):
+            return None
+        if not cache.effects.binding_is_immutable_container(binding, inert_methods=frozenset(prop_map)):
+            return None
+        if self._self_referential(model, binding, init) or self._unstable(model, cache, prop_map):
+            return None
+        return self._inline_references(binding, prop_map, declarator)
+
+    @staticmethod
+    def _reading_the_object(model: SemanticModel, binding: Binding, values: Iterable[Node], read: Callable[[], _T]) -> _T:
+        """
+        Run *read*, which reads the references of *binding*, the code around them, and *values*,
+        values its object holds, with the code of every function written in them, as the questions
+        of *model* about the references and the values of a binding and about the code below a
+        function read them, and give what it gives.
+        """
+        def reading() -> _T:
+            _noting_the_code_of_the_functions_in(model, values)
+            return read()
+        return model.reading_the_references_of(binding, lambda: model.reading_the_values_of(binding, reading))
+
+    def _unstable(self, model: SemanticModel, cache: ModelCache, prop_map: dict[str, Node]) -> bool:
+        """
+        Whether a value of *prop_map* may evaluate to another result where it is inlined: a name it
+        reads may be stored into again (`_value_is_stable`), it reads a container a write may change
+        (`_eagerly_reads_mutable_container`), or it reads a name in its dead zone
+        (`_reads_lexical_in_dead_zone`).
+        """
+        values = prop_map.values()
+        return (
+            any(not self._value_is_stable(model, value) for value in values)
+            or any(self._eagerly_reads_mutable_container(model, cache.effects, value) for value in values)
+            or any(self._reads_lexical_in_dead_zone(model, cache.dominance, value) for value in values)
+        )
 
     @staticmethod
     def _find_candidates(body: list[Statement]) -> Iterator[JsVariableDeclarator]:
@@ -589,11 +694,13 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
         """
         if isinstance(value, JsIdentifier):
             return False
-        for node in walk_scope(value):
+        nodes = list(walk_scope(value))
+        inside = {id(node) for node in nodes}
+        for node in nodes:
             if not isinstance(node, JsIdentifier) or not model.is_reference(node):
                 continue
             binding = model.resolve(node)
-            if binding is None or binding.declared_within(value):
+            if binding is None or binding.declared_among(inside):
                 continue
             if not effects.binding_is_immutable_container(binding, exclude=value):
                 return True
@@ -614,11 +721,13 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
         constraint. This is the temporal-dead-zone counterpart to `_value_is_stable`, which guards only
         against the binding being rebound, not against the value reading it before its declaration runs.
         """
-        for node in walk_scope(value):
+        nodes = list(walk_scope(value))
+        inside = {id(node) for node in nodes}
+        for node in nodes:
             if not isinstance(node, JsIdentifier) or not model.is_reference(node):
                 continue
             binding = model.resolve(node)
-            if binding is None or binding.declared_within(value):
+            if binding is None or binding.declared_among(inside):
                 continue
             if binding.is_lexical and not dominance.binding_established_before(binding, node):
                 return True
@@ -682,9 +791,10 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
         declaration would leave it dangling; the caller skips folding the object rather than fold it
         into invalid code.
         """
-        return any(ref.is_descendant_of(init) for ref in model.references(binding))
+        inside = {id(node) for node in init.walk()}
+        return any(id(ref) in inside for ref in model.references(binding))
 
-    def _inline_references(self, binding: Binding, prop_map: dict[str, Node]) -> _Folded:
+    def _inline_references(self, binding: Binding, prop_map: dict[str, Node], declarator: JsVariableDeclarator) -> _Folded:
         """
         Replace each `obj['key']` access through *binding* with the corresponding property value. For
         function-valued properties called as `obj['key'](args)`, inline the call. A key the property
@@ -739,14 +849,18 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
         value may be inlined into come next, on models renewed once where a copy outdated them
         (`_copy_is_inert`), and inherited keys and the values a removed declaration drops last, on
         models renewed where any edit outdated them (`_facts`).
+
+        The fold is made inside the question of the held model about the object that its decision
+        asks (`_decide`), before its first edit; *declarator*, the declaration of the object, gives
+        the names that go with it.
         """
         changed = False
-        can_remove = not binding.dynamic_refs
+        model = self.held_models().model
+        can_remove = not model.dynamic_references(binding)
         accessed_keys: set[str] = set()
         copies: list[tuple[JsMemberExpression, Node]] = []
         calls: list[tuple[JsIdentifier, JsMemberExpression, str, JsFunctionExpression]] = []
         inherited: list[tuple[JsIdentifier, JsMemberExpression, str]] = []
-        model = self.held_models().model
         for ref in list(model.references(binding)):
             if ref in self._detached or not model.knows(ref):
                 continue
@@ -786,7 +900,11 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
                 continue
             accessed_keys.add(key)
             answers = self._answers()
-            inert = self._inline_call(answers, member, value)
+            inline = partial(self._inline_call, answers, member, value)
+            if self._in_the_code_looked_at(answers.model, ref):
+                inert = inline()
+            else:
+                inert = answers.model.reading_the_whole_program(inline)
             if inert is None:
                 can_remove = False
                 continue
@@ -815,7 +933,24 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
                 )
                 for value in dropped
             )
-        return _Folded(changed, can_remove)
+        return _Folded(changed, can_remove, _names_in(declarator) if can_remove else [])
+
+    def _in_the_code_looked_at(self, model: SemanticModel, node: Node) -> bool:
+        """
+        Whether *node* stands in the code the look in progress reads as its own: in its unit, or in
+        a unit nested in it through no function. Inlining a call elsewhere judges what its arguments
+        run, which reads what the names around the call are, and no note of the code around a
+        reference covers those; such a call is inlined reading the whole program
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`).
+        """
+        looked = self.looked_at
+        tree = model.units
+        unit = model.unit_of(node)
+        while unit is not None and unit is not looked:
+            if isinstance(unit, FUNCTION_NODES):
+                return False
+            unit = tree.holding(unit)
+        return unit is not None
 
     def _inline_call(
         self,
@@ -853,7 +988,7 @@ class JsObjectFold(PinnedTransformer, ScopeProcessingTransformer):
         is_function = isinstance(value, (JsFunctionExpression, JsArrowFunctionExpression))
         if is_function and _call_of(member) is None:
             return None
-        if strict_mode_at(value) != strict_mode_at(member) and any(
+        if strict_at(value) != strict_at(member) and any(
             isinstance(node, FUNCTION_NODES) for node in value.walk()
         ):
             return None

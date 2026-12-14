@@ -403,10 +403,20 @@ class Binding:
         """
         Whether the scope declaring this binding is introduced by *node* or by a node inside it, so
         that the binding belongs to *node*: a copy of *node* carries it along, and a name *node*
-        reads that resolves elsewhere comes from outside.
+        reads that resolves elsewhere comes from outside. The answer climbs from that scope, through
+        the code around *node* where the binding is declared outside it; a reader that may read
+        only *node* asks `declared_among`.
         """
         owner = self.scope.node
         return owner is node or owner.is_descendant_of(node)
+
+    def declared_among(self, nodes: AbstractSet[int]) -> bool:
+        """
+        Whether the scope declaring this binding is introduced by one of *nodes*, the identities of
+        the nodes a walk of some code passed: `declared_within` that code where the walk passed all
+        of it, answered without reading anything around it.
+        """
+        return id(self.scope.node) in nodes
 
     @property
     @read_path(ReadKind.RESOLUTION, subject='self')
@@ -2204,17 +2214,6 @@ _Key = TypeVar('_Key', bound=Hashable)
 _Item = TypeVar('_Item', bound=Hashable)
 _Read = TypeVar('_Read')
 _Referencing = TypeVar('_Referencing', bound=Node)
-
-
-def _outside(nodes: Iterable[_Referencing], exclude: Node) -> list[_Referencing]:
-    """
-    The nodes of *nodes* that do not lie in the subtree of *exclude*. A name has no node below it,
-    so leaving out the subtree of a name leaves out that name alone, which is found without reading
-    anything above it; for any other node, each of *nodes* climbs to find whether it is below.
-    """
-    if isinstance(exclude, JsIdentifier):
-        return [node for node in nodes if node is not exclude]
-    return [node for node in nodes if node is not exclude and not node.is_descendant_of(exclude)]
 
 
 class _Unresolved(enum.Enum):
@@ -4656,7 +4655,7 @@ class SemanticModel:
         nodes = [*binding.reads, *binding.writes]
         if exclude is None:
             return nodes
-        return _outside(nodes, exclude)
+        return self._outside(nodes, exclude)
 
     @read_path(ReadKind.REFERENCES, subject='binding')
     def reads_of(self, binding: Binding) -> tuple[ReferenceNode, ...]:
@@ -4938,6 +4937,22 @@ class SemanticModel:
         """
         return read()
 
+    @read_path(ReadKind.CALLEE, subject='unit')
+    def noting_the_code_below(self, unit: Node) -> None:
+        """
+        Note, for the computation in progress, that what it reads outside this call takes in the
+        code of *unit* and of every unit below it, as `reading_the_code_below` notes it of what it
+        runs.
+        """
+
+    @read_path(ReadKind.WHOLE)
+    def noting_the_whole_program(self) -> None:
+        """
+        Note, for the computation in progress, that what it reads outside this call may take in any
+        code of the program and anything of its bindings, as `reading_the_whole_program` notes it of
+        what it runs.
+        """
+
     @read_path(ReadKind.WHOLE)
     def reading_the_whole_program(self, read: Callable[[], _Read]) -> _Read:
         """
@@ -5032,7 +5047,7 @@ class SemanticModel:
         nodes = binding.dynamic_refs
         if exclude is None:
             return list(nodes)
-        return _outside(nodes, exclude)
+        return self._outside(nodes, exclude)
 
     def read_has_dynamic_effect(self, node: Node) -> bool:
         """
@@ -5918,6 +5933,57 @@ class SemanticModel:
         """
         unit = node if node in self._pieces else covering_unit(MODEL_UNITS, node)
         return unit if unit in self._pieces else None
+
+    def _unit_listed_for(self, node: Node) -> Node | None:
+        """
+        The unit holding *node* among those the model lists (`unit_of`), the program where *node*
+        stands in the script outside every unit, or `None` where the unit holding it is one the
+        model does not list, such as one an edit since the model was built or updated wrote.
+        """
+        pieces = self._pieces
+        unit = node if node in pieces else covering_unit(MODEL_UNITS, node)
+        if unit in pieces:
+            return unit
+        return self._units.root if unit is self.root else None
+
+    def _outside(self, nodes: Iterable[_Referencing], exclude: Node) -> list[_Referencing]:
+        """
+        The nodes of *nodes* that do not lie in the subtree of *exclude*. A name has no node below it,
+        so leaving out the subtree of a name leaves out that name alone, which is found without reading
+        anything above it. For any other node the units decide (`_stands_in`), so that the answer
+        reads the code of the unit holding each node and of the unit holding *exclude*, and no code
+        of a unit between them.
+        """
+        if isinstance(exclude, JsIdentifier):
+            return [node for node in nodes if node is not exclude]
+        around = self._unit_listed_for(exclude)
+        return [node for node in nodes if not self._stands_in(node, exclude, around)]
+
+    def _stands_in(self, node: Node, code: Node, around: Node | None) -> bool:
+        """
+        Whether *node* is *code* or lies below it, where *around* is the unit listed for *code*
+        (`_unit_listed_for`): the units holding *node* are climbed up to *around*, and only in the
+        code of *around* is the way up read, from *node* or from the root of the unit nested in
+        *around* that holds it, up to *code* or the root of *around*. Where the model lists no unit
+        for either node, the way up from *node* is read to the root.
+        """
+        unit = None if around is None else self._unit_listed_for(node)
+        if around is None or unit is None:
+            return node is code or node.is_descendant_of(code)
+        units = self._units
+        start = node
+        while unit is not around:
+            if (holder := units.holding(unit)) is None:
+                return False
+            start, unit = unit, holder
+        if code is around:
+            return True
+        cursor: Node | None = start
+        while cursor is not None and cursor is not around:
+            if cursor is code:
+                return True
+            cursor = cursor.parent
+        return False
 
     def unit_as_read(self, node: Node) -> Node | None:
         """
@@ -7158,7 +7224,7 @@ class SemanticModel:
         `with`-body read violates while a stable value does not. It does not itself require a single
         declaration; a caller that needs one checks `declarations` alongside.
         """
-        return not binding.writes and not self.binding_maybe_reassigned_dynamically(binding)
+        return not self.writes_of(binding) and not self.binding_maybe_reassigned_dynamically(binding)
 
     @read_path(ReadKind.RESOLUTION, subject='binding')
     def reaches_global_object(self, binding: Binding) -> bool:

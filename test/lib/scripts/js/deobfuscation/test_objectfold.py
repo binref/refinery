@@ -3,7 +3,9 @@ from __future__ import annotations
 import functools
 import inspect
 
-from test import TestBase, backlog, fastest_processor_time, skipped_without_pin
+from typing import Callable
+
+from test import TestBase, backlog, fastest_processor_time, opportunity, skipped_without_pin
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
@@ -17,8 +19,13 @@ from test.lib.scripts.js.differential import (
     prints,
 )
 from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.printing import body_replaced, function_named, top_statement_replaced
+from test.lib.scripts.js.run import A_SMALL_FUNCTION, a_later_run_and_one_from_scratch, lines_of_a_later_run, making_small_return_zero
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
+from refinery.lib.scripts.js.deobfuscation import objectfold
+from refinery.lib.scripts.js.deobfuscation.objectfold import JsObjectFold
+from refinery.lib.scripts.js.model import JsScript
 
 
 class TestObjectFold(TestJsDeobfuscator):
@@ -1709,3 +1716,109 @@ class TestAFunctionRunsInItsOwnModeWhereverItIsMoved(TestBase):
 
     def test_each_program_still_prints_what_it_prints(self):
         each_reading_still_prints(self, A_FUNCTION_CALLED_FROM_CODE_OF_ANOTHER_MODE, EVERY_MODULE_READING)
+
+
+def _objects_written_after_their_literal(size: int) -> str:
+    return ' '.join(F'var o{k} = {{a: {k}}}; o{k}.b = 0; use(o{k}.a);' for k in range(size))
+
+
+def _functions_called(size: int) -> str:
+    return ' '.join(F'function g{k}(a) {{ return a + {k}; }} use(g{k}(1));' for k in range(size))
+
+
+class TestALaterRunOfTheFoldAfterAnEdit(TestBase):
+
+    def _assertLeavesWhatARunFromScratchLeaves(self, source: str, edit: Callable[[JsScript], None]):
+        edited, later, fresh = a_later_run_and_one_from_scratch(source, edit, JsObjectFold)
+        self.assertNotEqual(later, edited)
+        self.assertEqual(later, fresh)
+
+    def test_an_object_is_folded_once_a_function_stops_writing_a_key_of_it(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'var o = {a: 1}; function f() { o.b = 2; } console.log(o.a, f);',
+            lambda ast: body_replaced(function_named(ast, 'f'), 'return 0;'),
+        )
+
+    def test_an_object_of_a_function_is_folded_once_a_function_nested_in_it_stops_writing_a_key_of_it(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function main() { var o = {a: 1}; function h() { o.b = 2; } h(); return o.a; } console.log(main());',
+            lambda ast: body_replaced(function_named(ast, 'h'), 'return 0;'),
+        )
+
+    def test_an_object_is_folded_once_a_function_stops_storing_into_the_name_holding_it(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'var o = {a: 1}; function f() { o = 0; } console.log(o.a, f);',
+            lambda ast: body_replaced(function_named(ast, 'f'), 'return 0;'),
+        )
+
+    @skipped_without_pin
+    def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_function_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ {_objects_written_after_their_literal(size)} }}; big(); {A_SMALL_FUNCTION} console.log(small());',
+                making_small_return_zero,
+                JsObjectFold,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_in_a_function_costs_the_pass_itself_nothing_for_the_function_around_it_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ {_objects_written_after_their_literal(size)} {A_SMALL_FUNCTION} return small(); }}; console.log(big());',
+                making_small_return_zero,
+                JsObjectFold,
+                objectfold,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_at_the_top_costs_a_later_run_nothing_for_a_function_no_edit_touched_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ {_objects_written_after_their_literal(size)} }}; big(); use(0);',
+                lambda ast: lambda: top_statement_replaced(ast, 2, 'use(1);'),
+                JsObjectFold,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_function_holding_no_object(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ {_functions_called(size)} }}; big(); {A_SMALL_FUNCTION} console.log(small());',
+                making_small_return_zero,
+                JsObjectFold,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_in_a_function_costs_the_pass_itself_nothing_for_an_object_the_function_around_it_calls_and_keeps(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ var o = {{f: function f(a) {{ return f; }}}}; use(o.f(1));'
+                F' {_functions_called(size)} {A_SMALL_FUNCTION} return small(); }}; console.log(big());',
+                making_small_return_zero,
+                JsObjectFold,
+                objectfold,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @opportunity
+    @skipped_without_pin
+    def test_an_edit_in_one_function_costs_a_later_run_nothing_for_an_object_kept_while_other_functions_call_it(self):
+        def work(size: int) -> int:
+            calls = ' '.join(F'function h{k}() {{ return o.f({k}); }} use(h{k}());' for k in range(size))
+            return lines_of_a_later_run(
+                F'var o = {{f: function f(a) {{ return f; }}}}; var big = function () {{ {calls} }}; big();'
+                F' {A_SMALL_FUNCTION} console.log(small());',
+                making_small_return_zero,
+                JsObjectFold,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)

@@ -5489,7 +5489,7 @@ def _property_flag_is_private(
         )
     ):
         return False
-    accesses = namespace_accesses([*model.references(binding), *binding.dynamic_refs])
+    accesses = namespace_accesses([*model.references(binding), *binding.dynamic_refs], model)
     if accesses is None or not all(absent(key) for key in accesses):
         return False
     if not all(id(access) in inside for access in accesses.get(flag.key, ())):

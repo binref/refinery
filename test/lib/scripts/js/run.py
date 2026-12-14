@@ -4,7 +4,10 @@ Run the deobfuscator over a hand-written program and return the text it writes:
 repeats that call until nothing changes, and `deobfuscate_within` calls the library in a
 process of its own that is stopped after a deadline. `deobfuscate_with_only` makes one call of the
 library over a tree with a pipeline of nothing but the passes it is given, among which
-`editing_once` makes one edit; `lines_of_a_later_run` counts the work of the run after such an edit.
+`editing_once` makes one edit; `lines_of_a_later_run` counts the work of the run after such an edit,
+such as `making_small_return_zero` makes in `A_SMALL_FUNCTION`, and
+`a_later_run_and_one_from_scratch` gives what that run writes beside what a call on the edited text
+writes.
 """
 from __future__ import annotations
 
@@ -16,12 +19,13 @@ from types import ModuleType
 from typing import Any, Callable
 
 from test import lines_executed
+from test.lib.scripts.js.printing import body_replaced, declarator_named
 from test.lib.scripts.keptcheck import checks
 
 from refinery.lib.scripts import Transformer
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation import _Run, deobfuscate
-from refinery.lib.scripts.js.model import JsScript
+from refinery.lib.scripts.js.model import JsFunctionExpression, JsScript
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
@@ -73,6 +77,25 @@ def editing_once(edit: Callable[[JsScript], None] | None) -> type[Transformer]:
             return None
 
     return EditingOnce
+
+
+def a_later_run_and_one_from_scratch(
+    source: str,
+    edit: Callable[[JsScript], None],
+    *transformers: type[Transformer],
+) -> tuple[str, str, str]:
+    """
+    Three texts for *source* and a pipeline of *transformers* (`deobfuscate_with_only`): the text a
+    call leaves once *edit* is made to what it wrote, what a second call on that tree writes, and
+    what a call on the edited text, parsed anew, writes.
+    """
+    synthesizer = JsSynthesizer()
+    ast = deobfuscate_with_only(JsParser(source).parse(), *transformers)
+    edit(ast)
+    edited = synthesizer.convert(ast)
+    later = synthesizer.convert(deobfuscate_with_only(ast, *transformers))
+    fresh = synthesizer.convert(deobfuscate_with_only(JsParser(edited).parse(), *transformers))
+    return edited, later, fresh
 
 
 def deobfuscate_for_node(source: str) -> str:
@@ -172,3 +195,16 @@ def lines_of_a_later_run(
     with checks(on=False):
         call(True)
         return call(True) - call(False)
+
+
+A_SMALL_FUNCTION = 'var small = function () { var y = 1; y = y + 1; return y; };'
+
+
+def making_small_return_zero(ast: JsScript) -> Callable[[], None]:
+    """
+    The edit of the function `A_SMALL_FUNCTION` declares in *ast*, for `lines_of_a_later_run`: its
+    body made to return zero.
+    """
+    small = declarator_named(ast, 'small').init
+    assert isinstance(small, JsFunctionExpression)
+    return lambda: body_replaced(small, 'var y = 1; return 0;')

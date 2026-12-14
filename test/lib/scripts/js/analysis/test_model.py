@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 
-from collections.abc import MutableMapping, MutableSequence, MutableSet
+from collections.abc import Callable, MutableMapping, MutableSequence, MutableSet
 
 from test import TestBase, backlog, lines_executed, opportunity
 from test.lib.scripts.js.analysis.write_positions import WRITE_POSITIONS
@@ -23,15 +23,19 @@ from refinery.lib.scripts.js.analysis.model import (
 from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,
     JsCallExpression,
+    JsClassDeclaration,
     JsExpressionStatement,
     JsFunctionDeclaration,
     JsFunctionExpression,
     JsIdentifier,
+    JsIfStatement,
     JsMemberExpression,
+    JsObjectExpression,
     JsReturnStatement,
     JsThisExpression,
     JsVariableDeclaration,
     JsVariableDeclarator,
+    JsWithStatement,
 )
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
@@ -2695,3 +2699,72 @@ class TestWhatAModelListsAroundANestedFunctionIsInSourceOrder(TestBase):
         model = build_semantic_model(ast, file_kind=FileKind.commonjs)
         calls = [node for node in ast.walk_in_order() if isinstance(node, JsCallExpression)]
         self.assertEqual(model.code_load_sites(), calls)
+
+
+def _the_first(kind: type[Node]) -> Callable[[Node], Node]:
+    return lambda ast: next(node for node in ast.walk_in_order() if isinstance(node, kind))
+
+
+def _the_keys_x_is_read_at(references: list) -> list[str]:
+    keys = []
+    for reference in references:
+        member = reference.parent
+        if isinstance(member, JsMemberExpression) and isinstance(member.property, JsIdentifier):
+            keys.append(member.property.name)
+    return keys
+
+
+_X_READ_IN_FUNCTIONS_NESTED_IN_OTHERS = {
+    'a function nested in the function left out': (
+        'var x; function g() { return function () { return x.left; }; } function f() { return x.kept; }',
+        _the_first(JsFunctionDeclaration),
+        ['kept'],
+    ),
+    'a function nested in a function beside the code left out': (
+        'var x; function g() { return function () { return x.kept; }; } function f() { return x.left; }',
+        lambda ast: _function_named_f(ast).body,
+        ['kept'],
+    ),
+    'a function nested in a function in the statement left out': (
+        'var x; if (x.left) { (function () { return function () { return x.left; }; })(); } x.kept;',
+        _the_first(JsIfStatement),
+        ['kept'],
+    ),
+    'a method of an object a method of the object left out returns': (
+        'var x; var o = {m: function () { return {n: function () { return x.left; }}; }, k: x.left}; x.kept;',
+        _the_first(JsObjectExpression),
+        ['kept'],
+    ),
+    'a function nested in a method of an object beside the object left out': (
+        'var x; var o = {k: x.left}; var p = {m: function () { return function () { return x.kept; }; }};',
+        _the_first(JsObjectExpression),
+        ['kept'],
+    ),
+    'a static block and an arrow in a method of the class left out': (
+        'var x; class C { static { (function () { return x.left; })(); } m() { return () => x.left; } } x.kept;',
+        _the_first(JsClassDeclaration),
+        ['kept'],
+    ),
+    'the program left out': (
+        'var x; function g() { return function () { return x.left; }; } x.left;',
+        lambda ast: ast,
+        [],
+    ),
+}
+
+
+class TestWhichReferencesStandOutsideTheCodeLeftOut(TestBase):
+
+    def test_the_references_outside_are_those_no_code_left_out_holds(self):
+        for label, (source, left_out, outside) in _X_READ_IN_FUNCTIONS_NESTED_IN_OTHERS.items():
+            with self.subTest(label=label):
+                ast, model = _model(source)
+                references = model.references(model.root_scope.bindings['x'], exclude=left_out(ast))
+                self.assertEqual(_the_keys_x_is_read_at(references), outside)
+
+    def test_the_references_a_with_statement_resolves_outside_are_those_no_code_left_out_holds(self):
+        ast, model = _model(
+            'var x; with (o) { (function () { return function () { return x.left; }; })(); } with (o) { x.kept; }'
+        )
+        references = model.dynamic_references(model.root_scope.bindings['x'], exclude=_the_first(JsWithStatement)(ast))
+        self.assertEqual(_the_keys_x_is_read_at(references), ['kept'])

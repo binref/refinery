@@ -15,7 +15,7 @@ from test.lib.scripts.js.readguard import UnitReadRefused, computing, guarding
 from test.lib.scripts.keptcheck import checks
 
 from refinery.lib import scripts
-from refinery.lib.scripts import Node, Transformer
+from refinery.lib.scripts import Node, Transformer, set_child_list
 from refinery.lib.scripts.js.analysis import model as model_module
 from refinery.lib.scripts.js.analysis import reads as reads_module
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
@@ -45,6 +45,7 @@ from refinery.lib.scripts.js.analysis.reads import (
 from refinery.lib.scripts.js.analysis.summaries import build_summaries, last_step
 from refinery.lib.scripts.js.analysis.tampering import TamperingModel, _Gathered
 from refinery.lib.scripts.js.deobfuscation import _Run
+from refinery.lib.scripts.js.deobfuscation.objectfold import JsObjectFold
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.deobfuscation.unused import JsUnusedCodeRemoval
 from refinery.lib.scripts.js.model import (
@@ -735,6 +736,23 @@ class _ReadingTheKeysOfTheFieldsOfTheClassesDeclaredInIt(UnitTransformer):
         return None
 
 
+class _ReadingTheFunctionInItAndThenRemovingIt(UnitTransformer):
+    reach = Reach.NESTED
+    nested_stops = FUNCTION_NODES
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        body = node.body
+        if body is None or not body.body or not isinstance(inner := body.body[0], JsFunctionDeclaration):
+            return None
+        model = _models(self, node).model
+        model.reading_the_code_of(node, lambda: (model.reading_the_code_below(inner, lambda: None), list(inner.walk())))
+        set_child_list(body, 'body', body.body[1:])
+        self.mark_changed()
+        _models(self, node).model.knows(node)
+        return None
+
+
 _PARTS_OF_NESTED_ROOTS_THE_UNIT_AROUND_HOLDS = {
     'the name of a function declared in it': (
         _NESTED_FUNCTIONS,
@@ -1370,6 +1388,21 @@ _A_FUNCTION_DECLARED_IN_A_BLOCK_AND_CALLED_AFTER_IT = (
 
 _A_STATEMENT_AT_THE_TOP_BEFORE_ANOTHER = 'function f() { return 0; } f(); console.log(f());'
 
+_X_READ_IN_AN_OBJECT_OF_F_AND_IN_A_FUNCTION_NESTED_IN_ANOTHER = {
+    'a function another function returns': (
+        'var x = [1]; function g() { return function () { return x[0]; }; }'
+        ' function f() { var o = {a: 0 in x}; return o.a; } console.log(f(), g()());'
+    ),
+    'a method of an object another function returns': (
+        'var x = {p: 1}; function g() { return {m: function () { return x.p; }}; }'
+        ' function f() { var o = {a: \'p\' in x}; return o.a; } console.log(f(), g().m());'
+    ),
+    'a function a function at the top returns': (
+        'var x = [1]; (function () { return function () { return x[0]; }; })()();'
+        ' function f() { var o = {a: 0 in x}; return o.a; } console.log(f());'
+    ),
+}
+
 
 def _asking_in_f(ask: Callable[[ModelCache, Binding], object]) -> type[UnitTransformer]:
     class _AskingInF(UnitTransformer):
@@ -1380,6 +1413,15 @@ def _asking_in_f(ask: Callable[[ModelCache, Binding], object]) -> type[UnitTrans
                 ask(_models(self, node), _named_at_the_top(self, node, 'x'))
             return self.generic_visit(node)
     return _AskingInF
+
+
+class _AskingWhetherCodeOutsideFChangesTheContainerOfX(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            _models(self, node).effects.binding_is_immutable_container(_named_at_the_top(self, node, 'x'), exclude=node.body)
+        return self.generic_visit(node)
 
 
 class _AskingTheNamesOfTheFunctionHeldInH(UnitTransformer):
@@ -1708,6 +1750,16 @@ class TestALookAsksTheModelAndTheEffectModelUnderTheNotesOfWhatTheirQuestionsRea
             _asking_in_f(lambda models, x: models.effects.binding_is_immutable_container(x)),
         )
 
+    def test_a_look_asking_whether_code_outside_its_own_changes_a_container_a_function_nested_in_another_reads_is_not_refused(self):
+        for label, source in _X_READ_IN_AN_OBJECT_OF_F_AND_IN_A_FUNCTION_NESTED_IN_ANOTHER.items():
+            with self.subTest(label=label):
+                _looked_at_under_every_check(source, _AskingWhetherCodeOutsideFChangesTheContainerOfX)
+
+    def test_object_folding_looking_at_an_object_reading_a_name_a_function_nested_in_another_reads_is_not_refused(self):
+        for label, source in _X_READ_IN_AN_OBJECT_OF_F_AND_IN_A_FUNCTION_NESTED_IN_ANOTHER.items():
+            with self.subTest(label=label):
+                _looked_at_under_every_check(source, JsObjectFold)
+
     def test_a_look_asking_the_names_of_its_function_which_the_code_around_it_gives_is_not_refused(self):
         _looked_at_under_every_check(_A_FUNCTION_EXPRESSION_HELD_IN_A_NAME_AT_THE_TOP, _AskingTheNamesOfTheFunctionHeldInH)
 
@@ -1955,6 +2007,9 @@ class TestALookReadsOutsideItsUnitOnlyAsItsPassDeclares(TestBase):
 
     def test_a_look_reading_which_node_holds_its_unit_is_answered_without_its_pass_declaring_it(self):
         _looked_at_under_every_check(_NESTED_FUNCTIONS, _AskingWhetherItsFunctionStandsAtTheTop)
+
+    def test_a_look_reading_a_nested_function_it_noted_inside_another_question_and_then_removing_it_is_answered(self):
+        _looked_at_under_every_check(_NESTED_FUNCTIONS, _ReadingTheFunctionInItAndThenRemovingIt)
 
     @backlog
     def test_a_look_reading_a_part_of_a_nested_root_that_the_nested_unit_leaves_to_its_unit_is_answered_without_its_pass_declaring_it(self):

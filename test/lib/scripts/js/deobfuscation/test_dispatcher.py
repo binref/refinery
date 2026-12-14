@@ -3,7 +3,9 @@ from __future__ import annotations
 import inspect
 import time
 
-from test import TestBase, backlog, opportunity, wontfix
+from typing import Callable
+
+from test import TestBase, backlog, opportunity, skipped_without_pin, wontfix
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.deobfuscation.dispatcher_programs import (
     A_LENGTH_HELPER,
@@ -12,10 +14,12 @@ from test.lib.scripts.js.deobfuscation.dispatcher_programs import (
 )
 from test.lib.scripts.js.differential import Reading, before_and_after, each_program_still_prints
 from test.lib.scripts.js.node.oracle import host_behavior, requires_node
-from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.printing import body_replaced, function_named, top_statement_replaced
+from test.lib.scripts.js.run import A_SMALL_FUNCTION, a_later_run_and_one_from_scratch, deobfuscate_source, lines_of_a_later_run, making_small_return_zero
 from test.lib.scripts.keptcheck import checks
 
 from refinery.lib.scripts.js.analysis.cache import ModelCache
+from refinery.lib.scripts.js.deobfuscation import dispatcher
 from refinery.lib.scripts.js.deobfuscation.dispatcher import (
     _UNREADABLE,
     JsDispatcherUnwrapper,
@@ -25,6 +29,7 @@ from refinery.lib.scripts.js.model import (
     JsCallExpression,
     JsExpressionStatement,
     JsFunctionDeclaration,
+    JsScript,
 )
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
@@ -1448,3 +1453,80 @@ class TestStringArgumentReadsAPresentArgumentThatDenotesNothingAsUnreadable(Test
             [_string_argument(call, index) for index in range(4)],
             ['K', _UNREADABLE, _UNREADABLE, None],
         )
+
+
+def _functions_called(size: int) -> str:
+    return ' '.join(F'function g{k}(a, b, c, e) {{ return a + {k}; }} use(g{k}(1));' for k in range(size))
+
+
+def _functions_as_long_as_the_router(size: int) -> str:
+    return ' '.join(
+        F'function g{k}(a, b, c, e) {{ var s = a; s = s + b; s = s + c; s = s + e; return s + {k}; }} use(g{k}(1, 2, 3, 4));'
+        for k in range(size)
+    )
+
+
+class TestALaterRunOfTheUnwrapAfterAnEdit(TestBase):
+
+    def _assertLeavesWhatARunFromScratchLeaves(self, source: str, edit: Callable[[JsScript], None]):
+        edited, later, fresh = a_later_run_and_one_from_scratch(source, edit, JsDispatcherUnwrapper)
+        self.assertNotEqual(later, edited)
+        self.assertEqual(later, fresh)
+
+    def test_a_router_is_unwrapped_once_a_function_stops_handing_it_out(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            a_dispatcher(['"main": function () { return 1; }'], ['function f() { use(d); }', 'console.log(d("main"), f);']),
+            lambda ast: body_replaced(function_named(ast, 'f'), 'use(0);'),
+        )
+
+    def test_a_router_is_unwrapped_once_a_function_stops_asking_it_for_a_key_its_table_does_not_hold(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            a_dispatcher(['"main": function () { return 1; }'], ['function f() { use(d("other")); }', 'console.log(d("main"), f);']),
+            lambda ast: body_replaced(function_named(ast, 'f'), 'use(0);'),
+        )
+
+    @skipped_without_pin
+    def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_function_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ {_functions_called(size)} }}; big(); {A_SMALL_FUNCTION} console.log(small());',
+                making_small_return_zero,
+                JsDispatcherUnwrapper,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_in_a_function_costs_the_pass_itself_nothing_for_the_function_around_it_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ {_functions_called(size)} {A_SMALL_FUNCTION} return small(); }}; console.log(big());',
+                making_small_return_zero,
+                JsDispatcherUnwrapper,
+                dispatcher,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_in_one_function_costs_the_pass_itself_nothing_for_functions_as_long_as_the_router(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ {_functions_as_long_as_the_router(size)} }}; big(); {A_SMALL_FUNCTION} console.log(small());',
+                making_small_return_zero,
+                JsDispatcherUnwrapper,
+                dispatcher,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_at_the_top_costs_a_later_run_nothing_for_a_function_no_edit_touched_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ {_functions_called(size)} }}; big(); use(0);',
+                lambda ast: lambda: top_statement_replaced(ast, 2, 'use(1);'),
+                JsDispatcherUnwrapper,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)

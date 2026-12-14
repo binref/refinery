@@ -1209,6 +1209,8 @@ _FUNCTIONS: dict[str, JsFunctionDeclaration] = {}
 
 _CALLERS_OF_F = 'var x; function f() { return 1; } function g() { return f(); } function h() { return f(); } use(x);'
 
+_CALLERS_OF_F_BEFORE_IT = 'var x; function g() { return f(); } function h() { return f(); } function f() { return 1; } use(x);'
+
 _A_READER_AROUND_F = 'var x; function w() { function f() { return 1; } return f(); } use(w); use(x);'
 
 _A_WALK_THROUGH_B = 'function a() { use(1); function b() { function n() { use(2); } use(n); } use(b); use(3); } use(a);'
@@ -1334,6 +1336,24 @@ class _ReadingTheCodeOfF(_Recording):
 
     def _decide_in_f(self, f: JsFunctionDeclaration, read: bool) -> None:
         pass
+
+
+class _HoldingItsModelsAndReadingTheCodeOfF(PinnedUnitTransformer):
+    asks = True
+
+    def look(self, program: Node, unit: Node) -> None:
+        _LOOKS.append(_name(unit))
+        super().look(program, unit)
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if node is self._unit and node.id is not None:
+            model = self.held_models().model
+            if node.id.name == 'f':
+                _x_is_read_in(model)
+            else:
+                f = _FUNCTIONS['f']
+                model.reading_the_code_of(f, lambda: f.body)
+        return self.generic_visit(node)
 
 
 class _ChangingFOnceXIsUnread(_ReadingTheCodeOfF):
@@ -2458,6 +2478,16 @@ class TestTheLooksOfAUnitPass(TestBase):
         _looks_of(ast, _ReadingTheCodeOfF)
         _without_the_use_of_x(ast)
         looks = _looks_of(ast, _ReadingTheCodeOfF)
+        self.assertIn('f', looks)
+        self.assertNotIn('g', looks)
+        self.assertNotIn('h', looks)
+
+    @skipped_without_kept_looks
+    def test_a_pass_holding_its_models_takes_no_look_reading_the_code_of_a_function_due_before_that_function(self):
+        ast = _parsed_with_its_functions(_CALLERS_OF_F_BEFORE_IT)
+        _looks_of(ast, _HoldingItsModelsAndReadingTheCodeOfF)
+        _without_the_use_of_x(ast)
+        looks = _looks_of(ast, _HoldingItsModelsAndReadingTheCodeOfF)
         self.assertIn('f', looks)
         self.assertNotIn('g', looks)
         self.assertNotIn('h', looks)

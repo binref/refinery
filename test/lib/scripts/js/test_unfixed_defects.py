@@ -2307,15 +2307,48 @@ class TestANameTheFileInstallsOnTheGlobalObjectHoldsIt(TestBase):
 
 
 A_DECLARATION_ALSO_READ_THROUGH_THE_GLOBAL_OBJECT = {
-    'a namespace read through the object': Program(
+    'a namespace read through a key of the object the program picks at runtime': Program(
+        a_program("""
+            var App = {};
+            App.name = 'x';
+            var k = ['App'][0];
+            console.log(App.name);
+            console.log(this[k].name);
+            """),
+        prints('x', 'x'),
+        Reading.SCRIPT,
+    ),
+    'a namespace read through the object a sloppy function gets as its receiver': Program(
+        a_program("""
+            var App = {};
+            App.name = 'x';
+            var root = (function () { return this; })();
+            console.log(App.name);
+            console.log(root.App.name);
+            """),
+        prints('x', 'x'),
+        Reading.SCRIPT,
+    ),
+    'a namespace the object is asked whether it holds': Program(
         a_program("""
             var App = {};
             App.name = 'x';
             console.log(App.name);
-            console.log(globalThis.App.name);
+            console.log(globalThis.hasOwnProperty('App'));
             """),
-        prints('x', 'x'),
+        prints('x', 'true'),
         Reading.SCRIPT,
+    ),
+    'a namespace read through the window of the window in a browser': Program(
+        a_program("""
+            var App = {};
+            App.name = 'x';
+            console.log(App.name);
+            console.log(window.window.App.name);
+            """),
+        prints('x', 'x', 'onload=undefined'),
+        Reading.WINDOW,
+        HostEnvironment.browser,
     ),
 }
 
@@ -3457,22 +3490,6 @@ class TestACallThatAssignsAConstantStillThrows(TestBase):
             {source: before_and_after(source) for source in rows},
             {source: (behavior, behavior) for source, behavior in rows.items()},
         )
-
-
-A_NAMESPACE_PROPERTY_NAMED_LIKE_A_PARAMETER = {
-    a_program("""
-        function f(a) { var NS = {}; NS.a = 1; return arguments[0]; }
-        console.log(f(5));
-        """): '5\n',
-}
-
-
-@requires_node
-class TestAFlattenedNamespaceLeavesTheArgumentsAlone(TestBase):
-
-    @backlog
-    def test_the_argument_is_read_back(self):
-        each_program_still_prints(self, A_NAMESPACE_PROPERTY_NAMED_LIKE_A_PARAMETER)
 
 
 A_SCRIPT_THAT_ASSIGNS_EVAL = {

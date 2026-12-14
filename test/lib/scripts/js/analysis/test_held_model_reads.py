@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from test import lines_executed
+from test.lib.scripts import guard
 from test.lib.scripts.guard import HeldModelRead, guarding
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
@@ -108,3 +110,15 @@ class TestAModelIsReadOnlyForTheTreeItDescribes(KeptAnalysisTest):
             model = build_semantic_model(ast)
             _rename_the_call(ast)
             self.assertIn('f', model.root_scope.bindings)
+
+
+class TestServingAModelUnderTheCheck(KeptAnalysisTest):
+
+    def test_stamping_a_model_served_runs_no_line_of_refinery_for_each_of_its_scopes(self):
+        def work(count: int) -> int:
+            with guarding():
+                cache = ModelCache(JsParser(' '.join(F'function f{k}() {{ return {k}; }}' for k in range(count))).parse())
+                model = cache.model
+                return lines_executed(lambda: guard._stamp(cache, 'model', model))
+
+        self.assertWorkDoesNotGrow(work, 10)
