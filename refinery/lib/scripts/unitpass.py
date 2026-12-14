@@ -123,7 +123,7 @@ class UnitTransformer(Transformer):
         super().__init__()
         self.looks: Looks | None = None
         self._unit: Node | None = None
-        self._looked_at: Node | None = None
+        self._looking_at: Node | None = None
         self._in_place: set[Node] = set()
         self._walk: UnitWalk | None = None
         self._swept: tuple[Node, int] | None = None
@@ -302,9 +302,9 @@ class UnitTransformer(Transformer):
         """
         The block in which the pass looks at *unit*: every look at it, and all the work on it, of
         one sweep is made in such a block, the records' block where the pass has records, and
-        *unit* is the unit looked at (`looked_at`) inside it.
+        *unit* is the unit looked at (`looking_at`) inside it.
         """
-        around, self._looked_at = self._looked_at, unit
+        around, self._looking_at = self._looking_at, unit
         try:
             looks = self.looks
             if looks is None:
@@ -313,15 +313,15 @@ class UnitTransformer(Transformer):
                 with looks.looking(unit):
                     yield
         finally:
-            self._looked_at = around
+            self._looking_at = around
 
     @property
-    def looked_at(self) -> Node | None:
+    def looking_at(self) -> Node | None:
         """
         The unit whose look is in progress, the innermost where a look is made inside another
         (`looking`), and `None` outside every look.
         """
-        return self._looked_at
+        return self._looking_at
 
     def still_due(self, unit: Node) -> bool:
         """

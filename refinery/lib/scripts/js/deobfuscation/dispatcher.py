@@ -45,7 +45,6 @@ from refinery.lib.scripts import (
     _replace_in_parent,
 )
 from refinery.lib.scripts.js.analysis.cache import model_cache
-from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.analysis.model import (
     enclosing_operator,
     is_direct_eval_call,
@@ -54,8 +53,8 @@ from refinery.lib.scripts.js.analysis.model import (
     references_new_target,
     references_own_arguments,
 )
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    scope_decided_at,
     access_key,
     integer_literal,
     is_valid_identifier,
@@ -65,13 +64,14 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     property_key,
     references_receiver_this,
     remove_declarator,
+    scope_decided_at,
 )
-from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.deobfuscation.parameters import (
     ParameterList,
     parameter_list,
     unpacking_moves_into_parameters,
 )
+from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
     Expression,
     JsArrayExpression,

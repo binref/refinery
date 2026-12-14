@@ -19,9 +19,10 @@ from test.lib.scripts.js.differential import (
     prints,
 )
 from test.lib.scripts.js.node.oracle import requires_node
-from test.lib.scripts.js.printing import body_replaced, function_named, top_statement_replaced
+from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named, top_statement_replaced
 from test.lib.scripts.js.run import A_SMALL_FUNCTION, a_later_run_and_one_from_scratch, lines_of_a_later_run, making_small_return_zero
 
+from refinery.lib.scripts import _remove_from_parent
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation import objectfold
 from refinery.lib.scripts.js.deobfuscation.objectfold import JsObjectFold
@@ -1726,6 +1727,12 @@ def _functions_called(size: int) -> str:
     return ' '.join(F'function g{k}(a) {{ return a + {k}; }} use(g{k}(1));' for k in range(size))
 
 
+def _the_declaration_of_x_in_h_removed(ast: JsScript) -> None:
+    declaration = declarator_named(function_named(ast, 'H'), 'x').parent
+    assert declaration is not None
+    _remove_from_parent(declaration)
+
+
 class TestALaterRunOfTheFoldAfterAnEdit(TestBase):
 
     def _assertLeavesWhatARunFromScratchLeaves(self, source: str, edit: Callable[[JsScript], None]):
@@ -1749,6 +1756,13 @@ class TestALaterRunOfTheFoldAfterAnEdit(TestBase):
         self._assertLeavesWhatARunFromScratchLeaves(
             'var o = {a: 1}; function f() { o = 0; } console.log(o.a, f);',
             lambda ast: body_replaced(function_named(ast, 'f'), 'return 0;'),
+        )
+
+    def test_an_object_is_folded_once_a_function_around_the_one_reading_it_stops_declaring_a_name_its_value_reads(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'function F() { var x = 1; var o = {a: x}; function H() { var x = 2;'
+            ' function G() { return o.a; } return G(); } return H(); } console.log(F());',
+            _the_declaration_of_x_in_h_removed,
         )
 
     @skipped_without_pin

@@ -24,6 +24,7 @@ from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,
     JsCallExpression,
     JsClassDeclaration,
+    JsClassExpression,
     JsExpressionStatement,
     JsFunctionDeclaration,
     JsFunctionExpression,
@@ -31,6 +32,7 @@ from refinery.lib.scripts.js.model import (
     JsIfStatement,
     JsMemberExpression,
     JsObjectExpression,
+    JsPropertyDefinition,
     JsReturnStatement,
     JsThisExpression,
     JsVariableDeclaration,
@@ -537,6 +539,16 @@ class TestSemanticModel(TestBase):
         _, model = _model('function outer(){ return y; }')
         outer_scope = model.root_scope.children[0]
         self.assertFalse(model.would_capture({'x'}, outer_scope))
+
+    def test_would_capture_is_false_for_the_name_of_the_function_whose_scope_it_is(self):
+        _, model = _model('function outer(){ return 1; }')
+        outer_scope = model.root_scope.children[0]
+        self.assertFalse(model.would_capture({'outer'}, outer_scope))
+
+    def test_would_capture_is_true_for_a_read_of_the_name_of_the_function_whose_scope_it_is(self):
+        _, model = _model('function outer(){ return outer; }')
+        outer_scope = model.root_scope.children[0]
+        self.assertTrue(model.would_capture({'outer'}, outer_scope))
 
     def test_captured_names_are_the_names_would_capture_holds_for(self):
         _, model = _model(
@@ -2752,6 +2764,29 @@ _X_READ_IN_FUNCTIONS_NESTED_IN_OTHERS = {
     ),
 }
 
+_X_READ_IN_THE_KEY_OF_A_FIELD = {
+    'the field whose key reads it': (
+        'var x; class C { [x.left] = 1; m() { return x.kept; } }',
+        _the_first(JsPropertyDefinition),
+        ['kept'],
+    ),
+    'the field whose decorator reads it': (
+        'var x; class C { @(x.left) f = 1; m() { return x.kept; } }',
+        _the_first(JsPropertyDefinition),
+        ['kept'],
+    ),
+    'a call in the key of a field, reading it in a function': (
+        'var x; class C { [(() => x.left)()] = 1; m() { return x.kept; } }',
+        _the_first(JsCallExpression),
+        ['kept'],
+    ),
+    'a field of a class in the key of another field': (
+        'var x; class C { [class { [x.left] = x.left; }] = 1; y = x.kept; }',
+        _the_first(JsClassExpression),
+        ['kept'],
+    ),
+}
+
 
 class TestWhichReferencesStandOutsideTheCodeLeftOut(TestBase):
 
@@ -2768,3 +2803,10 @@ class TestWhichReferencesStandOutsideTheCodeLeftOut(TestBase):
         )
         references = model.dynamic_references(model.root_scope.bindings['x'], exclude=_the_first(JsWithStatement)(ast))
         self.assertEqual(_the_keys_x_is_read_at(references), ['kept'])
+
+    def test_the_references_outside_a_field_or_code_in_the_key_of_one_are_those_no_code_left_out_holds(self):
+        for label, (source, left_out, outside) in _X_READ_IN_THE_KEY_OF_A_FIELD.items():
+            with self.subTest(label=label):
+                ast, model = _model(source)
+                references = model.references(model.root_scope.bindings['x'], exclude=left_out(ast))
+                self.assertEqual(_the_keys_x_is_read_at(references), outside)

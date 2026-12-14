@@ -21,6 +21,7 @@ from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import EffectModel
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
+    BindingKind,
     Scope,
     SemanticModel,
     enclosing_operator,
@@ -29,6 +30,7 @@ from refinery.lib.scripts.js.analysis.model import (
 )
 from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
+    PROTO_KEY,
     BatchedScopeUnitTransformer,
     access_key,
     collect_identifier_names,
@@ -67,9 +69,12 @@ def namespace_accesses(references: Iterable[Node], model: SemanticModel) -> dict
     itself, not an object aliasing it as `this.NS` does a global, and the object of an access under
     a static key (`refinery.lib.scripts.js.deobfuscation.helpers.access_key`). That access may not
     be the operand of a `delete`: `delete p` on a bare `var` binding is a no-op (or a strict-mode
-    SyntaxError), not a property removal. And a call through it may not hand the object to a
-    function that can observe it as `this` (`_a_method_may_observe_the_namespace`), whose code is
-    read through the question of *model* about the code of a function.
+    SyntaxError), not a property removal. Nor may it store into `__proto__`, which gives the object
+    another prototype: a key the object holds no value of is read off that prototype from then on,
+    where the variable it would become reads `undefined`, and a store into it may run a setter the
+    prototype holds. And a call through it may not hand the object to a function that can observe
+    it as `this` (`_a_method_may_observe_the_namespace`), whose code is read through the question
+    of *model* about the code of a function.
     """
     accesses: dict[str, list[Node]] = {}
     for node in references:
@@ -84,6 +89,8 @@ def namespace_accesses(references: Iterable[Node], model: SemanticModel) -> dict
             isinstance(grandparent := access.parent, JsUnaryExpression)
             and grandparent.operator == 'delete'
         ):
+            return None
+        if key == PROTO_KEY and is_member_write_target(access):
             return None
         accesses.setdefault(key, []).append(access)
     if _a_method_may_observe_the_namespace(accesses, model):
@@ -178,19 +185,22 @@ class JsNamespaceFlattening(BatchedScopeUnitTransformer[_NamespacePlan]):
     A decision finds the references of a namespace through the model, those a `with` body may
     resolve to it included, and reads the code around them, the code of the functions stored on
     it, and, for the names its keys become, the code below the scope and the names the script
-    spells, each through the model's question that notes it. The decisions read four kinds of model
-    fact, and the batch's own edits leave each of them valid on the tree it writes:
+    spells, each through the model's question that notes it. The decisions read the following
+    model facts, and the batch's own edits leave each of them valid on the tree it writes:
 
-    - `refinery.lib.scripts.js.analysis.model.SemanticModel.reached_from_outside` over the
-      namespace's binding. The batch neither adds a reference to a namespace variable nor hands one
-      to a host — its rewrites remove the last references there are — so a binding unreachable at
-      entry stays unreachable.
-    - `is_shadowed` answers for conflicting names, including the object-position uses the conflict
-      check counts, and for the bare identifier each rewrite writes where an access stood. A
-      rewrite does create bare identifiers, but only for names the emission registry already
-      covers: a later candidate in the same scope holds a colliding key back, a candidate of an
-      enclosing scope holds back a key a nested plan declares around one of its accesses, and a
-      binding's shadowing answer for a name nothing in the batch emits is untouched.
+    - `refinery.lib.scripts.js.analysis.model.SemanticModel.reached_from_outside` and
+      `dynamic_references` over the namespace's binding. The batch neither adds a reference to a
+      namespace variable, nor a `with` statement, a direct `eval` or a block function that may
+      resolve one at runtime, nor hands one to a host — its rewrites remove the last references
+      there are — so a binding unreachable at entry stays unreachable, and a reference resolved at
+      entry stays resolved.
+    - `captured_names` and the bindings the scope holds answer for conflicting names, and
+      `is_shadowed` for the bare identifier each rewrite writes where an access stood. The batch
+      does create bare identifiers and declarations, but only of names the emission registry
+      already covers: a later candidate in the same scope holds a colliding key back, a candidate
+      of an enclosing scope holds back a key a nested plan declares around one of its accesses, and
+      an identifier a nested plan writes resolves to the declaration that plan emits, below the
+      enclosing scope. A binding's answer for a name nothing in the batch emits is untouched.
     - `DominanceModel.runs_before_all` for hoisting. A hoisted declaration moves a function body to
       the prologue without moving when it executes — the body still runs only when called, from
       call sites no batch edit reorders — and the removed assignment's binding of the property is
@@ -272,10 +282,13 @@ class JsNamespaceFlattening(BatchedScopeUnitTransformer[_NamespacePlan]):
         if scope_obj is None:
             return None
         names = self._variable_names(model, scope, scope_obj, props)
-        conflicts, captured = model.reading_the_code_below(unit, lambda: (
-            self._find_conflicting_names(model, scope_obj, names),
-            self._captured_keys(model, scope, scope_obj, accesses, names),
-        ))
+        conflicts, captured = model.reading_the_code_below(
+            unit,
+            lambda: (
+                self._find_conflicting_names(model, scope_obj, names),
+                self._captured_keys(model, scope, scope_obj, binding, accesses, names),
+            ),
+        )
         inherited = self._inherited_keys(props, cache.effects)
         flattenable = set(names) - conflicts - captured - inherited
         flattenable = {
@@ -513,19 +526,42 @@ class JsNamespaceFlattening(BatchedScopeUnitTransformer[_NamespacePlan]):
         names: dict[str, str],
     ) -> set[str]:
         """
-        Return the keys of *names* that cannot be flattened because a declaration in *scope_obj* of
-        the variable each becomes (`_variable_names`) would capture a use already there, one that
-        does not resolve to a binding strictly nested below the scope, a function nested in it
-        included (`refinery.lib.scripts.js.analysis.model.SemanticModel.captured_names`).
+        Return the keys of *names* that cannot be flattened because a `var` in *scope_obj* of the
+        variable each becomes (`_variable_names`) would declare a binding of the scope again
+        (`_declared_again`), or would capture a use already there, one that does not resolve to a
+        binding strictly nested below the scope, a function nested in it included
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.captured_names`).
         """
         captured = model.captured_names(set(names.values()), scope_obj)
-        return {key for key, variable in names.items() if variable in captured}
+        return {
+            key for key, variable in names.items()
+            if variable in captured or JsNamespaceFlattening._declared_again(model, scope_obj, variable)
+        }
+
+    @staticmethod
+    def _declared_again(model: SemanticModel, scope_obj: Scope, variable: str) -> bool:
+        """
+        Whether a `var` of *variable* in *scope_obj* would declare a binding the scope holds
+        already, which no use there needs to spell: an import a module never reads, which no `var`
+        may declare again, a name the host hands the code, as CommonJS hands a file `require`,
+        which the `var` would start out holding, or a global the program stores into through the
+        global object, whose property the `var` is at the top of a script. The name a function
+        expression gives itself is none: a `var` of it in the body shadows it. Nor is a global
+        where the file keeps its top-level declarations to itself, and the `var` is its own.
+        """
+        binding = scope_obj.bindings.get(variable)
+        if binding is None or binding.kind is BindingKind.FUNC_NAME:
+            return False
+        if binding.kind is BindingKind.IMPLICIT_GLOBAL:
+            return not model.file_kind.scopes_declarations_to_the_file
+        return True
 
     def _captured_keys(
         self,
         model: SemanticModel,
         scope: Node,
         scope_obj: Scope,
+        binding: Binding,
         references_by_key: dict[str, list[Node]],
         names: dict[str, str],
     ) -> set[str]:
@@ -539,14 +575,20 @@ class JsNamespaceFlattening(BatchedScopeUnitTransformer[_NamespacePlan]):
         or at runtime: by the object of a `with` body the access stands in, or by a `var` a direct
         `eval` declares below *scope* where the access can see it
         (`refinery.lib.scripts.js.analysis.model.SemanticModel.direct_eval_declares_below`).
-        Scopes are decided innermost first, so every such plan is decided before this one.
+        Scopes are decided innermost first, so every such plan is decided before this one. Nor does
+        an access carry anything to the variable where `NS` in it may not reach the namespace
+        *binding* at all: a reference a dynamic scope resolves at runtime
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.dynamic_references`), such as a name
+        a block function of a nested function may hold where the file may be CommonJS.
         """
+        dynamic = {id(node) for node in model.dynamic_references(binding)}
         captured: set[str] = set()
         for key, variable in names.items():
             for reference in references_by_key[key]:
                 assert isinstance(reference, JsMemberExpression) and reference.object is not None
                 if (
-                    model.is_shadowed(variable, reference.object, scope_obj)
+                    id(reference.object) in dynamic
+                    or model.is_shadowed(variable, reference.object, scope_obj)
                     or self._crosses_a_with_body(model, reference, scope_obj)
                     or model.direct_eval_declares_below(reference, scope_obj)
                     or any(

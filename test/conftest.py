@@ -10,8 +10,9 @@ and one option that turns the checks of the kept analyses on in every test:
   option sets before collection.
 
 - `--no-batch` turns every batched pass into its sequential self, each decided plan applied the
-  moment it is decided and against the model the tree then warrants. A batch is a cost device the
-  same way a pin is — the obligation
+  moment it is decided, or, in a pass that looks at one unit at a time, once the look deciding it
+  ends, and every later decision taken against the model the tree then warrants. A batch is a cost
+  device the same way a pin is — the obligation
   `refinery.lib.scripts.js.deobfuscation.helpers.BatchedTransformer` states — so any test that
   fails only under one of the two modes has found a pass whose batch diverges from its sequential
   self. Tests that count builds or edits measure what the batch itself buys and skip themselves

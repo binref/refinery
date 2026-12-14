@@ -221,12 +221,15 @@ class JsSimplifications(PinnedUnitTransformer):
     withdrawn — never from granted to withdrawn — which is the direction a held model may be stale
     in.
 
-    The pin also has to keep every model the window reads consistent with its entry. A model that
+    The pin also has to keep every model the window reads consistent with one tree. A model that
     reads the live tree would otherwise be built at the first gate that consults it, which can fall
     after an earlier fold's edit, layering it over held base models from an earlier tree — the one
-    state no unpinned run builds, which the pin's exit refuses. Building the models at entry, before
-    the first fold, forecloses that; a model derived only from them stays a pure function of the
-    held bases wherever it is first built.
+    state no unpinned run builds, which the pin's exit refuses. Building the models in `reads`
+    together, at the first decision that asks for one, forecloses that: that decision may come
+    after a fold that asks no model, such as one dropping parentheses, and the build then drops
+    every model held of the tree the pin entered on first
+    (`refinery.lib.scripts.modelcache.ModelCacheBase.renew`). A model derived only from them stays
+    a pure function of the held bases wherever it is first built.
     """
 
     asks = True

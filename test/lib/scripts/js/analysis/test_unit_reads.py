@@ -1403,6 +1403,19 @@ _X_READ_IN_AN_OBJECT_OF_F_AND_IN_A_FUNCTION_NESTED_IN_ANOTHER = {
     ),
 }
 
+_AN_OBJECT_OF_F_READ_IN_A_FUNCTION_NESTED_IN_ANOTHER_WHERE_NO_STATEMENT_STANDS = {
+    'the body of an arrow': (
+        'function F() { var o = {a: 1}; function H() { var g = () => o.a; return g(); } return H(); } console.log(F());'
+    ),
+    'an arrow handed to a call': (
+        'function F() { var o = {a: 1}; function H() { return [1].map(() => o.a + 1); } return H(); } console.log(F());'
+    ),
+    'the default of a parameter of an arrow': (
+        'function F() { var o = {a: 1}; function H() { var g = (x = o.a) => x; return g(); } return H(); }'
+        ' console.log(F());'
+    ),
+}
+
 
 def _asking_in_f(ask: Callable[[ModelCache, Binding], object]) -> type[UnitTransformer]:
     class _AskingInF(UnitTransformer):
@@ -1759,6 +1772,19 @@ class TestALookAsksTheModelAndTheEffectModelUnderTheNotesOfWhatTheirQuestionsRea
         for label, source in _X_READ_IN_AN_OBJECT_OF_F_AND_IN_A_FUNCTION_NESTED_IN_ANOTHER.items():
             with self.subTest(label=label):
                 _looked_at_under_every_check(source, JsObjectFold)
+
+    def test_object_folding_copying_a_value_where_the_unit_of_the_copy_holds_no_statement_is_not_refused(self):
+        for label, source in _AN_OBJECT_OF_F_READ_IN_A_FUNCTION_NESTED_IN_ANOTHER_WHERE_NO_STATEMENT_STANDS.items():
+            with self.subTest(label=label):
+                _looked_at_under_every_check(source, JsObjectFold)
+
+    @backlog
+    def test_object_folding_copying_a_value_into_a_field_of_a_class_in_a_nested_function_is_not_refused(self):
+        _looked_at_under_every_check(
+            'function F() { var o = {a: 1}; function H() { class C { x = o.a; } return new C().x; } return H(); }'
+            ' console.log(F());',
+            JsObjectFold,
+        )
 
     def test_a_look_asking_the_names_of_its_function_which_the_code_around_it_gives_is_not_refused(self):
         _looked_at_under_every_check(_A_FUNCTION_EXPRESSION_HELD_IN_A_NAME_AT_THE_TOP, _AskingTheNamesOfTheFunctionHeldInH)

@@ -33,13 +33,14 @@ from refinery.lib.scripts.js.analysis.model import (
     walk_receiver_scope,
 )
 from refinery.lib.scripts.js.analysis.reads import ReadKind
+from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     Landing,
     PinnedUnitTransformer,
     ScopeUnitTransformer,
-    get_body,
     access_key,
     expression_a_call_answers,
+    get_body,
     is_literal,
     make_undefined_expression,
     property_key,
@@ -210,17 +211,25 @@ def _resolves_consistently(
     bound inside *value* itself places no constraint, since the clone carries its binding with it.
 
     *free* is the `_free_external_bindings` list for *value*, which does not depend on *dest*, so a
-    caller checking one value against several destinations walks the value once.
+    caller checking one value against several destinations walks the value once. Each name is
+    looked up as a question about the code around *dest* asks it
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.looked_up_from`): an edit of a function
+    the search passes may declare the name there or stop declaring it.
     """
-    return all(binding is model.lookup(node.name, dest) for node, binding in free)
+    return all(binding is model.looked_up_from(node.name, dest) for node, binding in free)
 
 
 def _statement_holding(node: Node) -> Node | None:
     """
-    The innermost statement *node* stands in, or `None` where it stands in none.
+    The innermost statement *node* stands in, or the function, static block or field above it
+    where that comes first, as for the body of an arrow or the initializer of a field: the code
+    around *node* that an edit there changes, found without reading past the unit holding *node*
+    (`refinery.lib.scripts.js.analysis.units.MODEL_UNITS`); `None` where *node* stands under
+    neither.
     """
+    stops = (Statement, *MODEL_UNITS.nested_kinds)
     cursor: Node | None = node
-    while cursor is not None and not isinstance(cursor, Statement):
+    while cursor is not None and not isinstance(cursor, stops):
         cursor = cursor.parent
     return cursor
 
@@ -462,12 +471,12 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
 
     def _replace(self, model: SemanticModel, old: Node, new: Node) -> None:
         """
-        Replace *old* with *new*, recording the statement *old* stood in, the names it spelled,
-        which a held model still lists among the references of the bindings they read, and what
-        each name *new* spells reaches there: the binding *model*, the one the reference was decided
-        on, resolves it to from the scope of *old*, or the name itself where the model resolves it to
-        none. Every name is looked up, and every name of *old* read, before the replacement, on the
-        tree *model* describes.
+        Replace *old* with *new*, recording the statement *old* stood in (`_statement_holding`), the
+        names it spelled, which a held model still lists among the references of the bindings they
+        read, and what each name *new* spells reaches there: the binding *model*, the one the
+        reference was decided on, resolves it to from the scope of *old*, or the name itself where
+        the model resolves it to none. Every name is looked up, and every name of *old* read, before
+        the replacement, on the tree *model* describes.
         """
         scope = model.scope_of(old)
         statement = _statement_holding(old)
@@ -589,9 +598,9 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
         renewed: bool,
     ) -> _Folded | _Renewal | None:
         """
-        The decision of `_decide`, made inside its question. On models not *renewed* for it, it first
-        asks whether a value binds `this` and whether an edit touched what the models say about the
-        object, which calls for renewed ones (`_Renewal`).
+        The decision of `_decide`, made inside its question. On models not *renewed* for it, it
+        first asks whether a value binds `this` and whether an edit touched what the models say
+        about the object, which calls for renewed ones (`_Renewal`).
         """
         model = cache.model
         if not renewed:
@@ -943,7 +952,7 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
         reference covers those; such a call is inlined reading the whole program
         (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`).
         """
-        looked = self.looked_at
+        looked = self.looking_at
         tree = model.units
         unit = model.unit_of(node)
         while unit is not None and unit is not looked:

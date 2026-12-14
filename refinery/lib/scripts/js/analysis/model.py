@@ -782,14 +782,26 @@ def is_use_position(node: JsIdentifier) -> bool:
     return True
 
 
+_FUNCTIONS_NAMING_THEMSELVES = (JsFunctionDeclaration, JsFunctionExpression)
+
+
 def name_uses_in_scope(names: set[str], scope: Scope) -> Iterator[JsIdentifier]:
     """
     Every use-position identifier within *scope* (descending into nested functions) whose name is one
     of *names* — the shared walk behind the capture check and the reflection dominance gate, which both
-    enumerate the live occurrences of a set of names across a region.
+    enumerate the live occurrences of a set of names across a region. The name a function gives
+    itself stands outside the scope of its parameters and of its body, which the function roots: a
+    declaration binds it in the scope around the function, an expression in a scope of its own
+    (`ScopeKind.NAME`).
     """
-    for node in scope.node.walk():
-        if isinstance(node, JsIdentifier) and node.name in names and is_use_position(node):
+    root = scope.node
+    own = None
+    if scope.kind is not ScopeKind.NAME and isinstance(root, _FUNCTIONS_NAMING_THEMSELVES):
+        own = root.id
+    for node in root.walk():
+        if node is own or not isinstance(node, JsIdentifier):
+            continue
+        if node.name in names and is_use_position(node):
             yield node
 
 
@@ -5934,40 +5946,48 @@ class SemanticModel:
         unit = node if node in self._pieces else covering_unit(MODEL_UNITS, node)
         return unit if unit in self._pieces else None
 
-    def _unit_listed_for(self, node: Node) -> Node | None:
+    def _root_listed_above(self, node: Node) -> Node | None:
         """
-        The unit holding *node* among those the model lists (`unit_of`), the program where *node*
-        stands in the script outside every unit, or `None` where the unit holding it is one the
-        model does not list, such as one an edit since the model was built or updated wrote.
+        The root of the unit nearest above *node*, *node* itself where it is one, among the units
+        the model lists (`units`), which nest as their roots stand in one another: the program
+        where no unit root stands above *node*, and `None` where the nearest one is the root of a
+        unit the model does not list, such as one an edit since the model was built or updated
+        wrote. A part of a unit root that its unit does not cover, such as the key of a field, has
+        that root above it all the same, though the unit around the root holds it (`unit_of`).
         """
         pieces = self._pieces
-        unit = node if node in pieces else covering_unit(MODEL_UNITS, node)
-        if unit in pieces:
-            return unit
-        return self._units.root if unit is self.root else None
+        is_unit = MODEL_UNITS.is_unit
+        cursor = node
+        while cursor not in pieces:
+            if is_unit(cursor):
+                return None
+            if (parent := cursor.parent) is None:
+                return self._units.root if cursor is self.root else None
+            cursor = parent
+        return cursor
 
     def _outside(self, nodes: Iterable[_Referencing], exclude: Node) -> list[_Referencing]:
         """
-        The nodes of *nodes* that do not lie in the subtree of *exclude*. A name has no node below it,
-        so leaving out the subtree of a name leaves out that name alone, which is found without reading
-        anything above it. For any other node the units decide (`_stands_in`), so that the answer
-        reads the code of the unit holding each node and of the unit holding *exclude*, and no code
-        of a unit between them.
+        The nodes of *nodes* that do not lie in the subtree of *exclude*. A name has no node below
+        it, so leaving out the subtree of a name leaves out that name alone, which is found without
+        reading anything above it. For any other node the units decide (`_stands_in`), so that the
+        answer reads the code of the unit holding each node and of the unit holding *exclude*, and
+        no code of a unit between them.
         """
         if isinstance(exclude, JsIdentifier):
             return [node for node in nodes if node is not exclude]
-        around = self._unit_listed_for(exclude)
+        around = self._root_listed_above(exclude)
         return [node for node in nodes if not self._stands_in(node, exclude, around)]
 
     def _stands_in(self, node: Node, code: Node, around: Node | None) -> bool:
         """
-        Whether *node* is *code* or lies below it, where *around* is the unit listed for *code*
-        (`_unit_listed_for`): the units holding *node* are climbed up to *around*, and only in the
-        code of *around* is the way up read, from *node* or from the root of the unit nested in
-        *around* that holds it, up to *code* or the root of *around*. Where the model lists no unit
-        for either node, the way up from *node* is read to the root.
+        Whether *node* is *code* or lies below it, where *around* is the root listed above *code*
+        (`_root_listed_above`): the units above *node* are climbed up to *around*, and only below
+        *around* is the way up read, from *node* or from the root of the unit nested in *around*
+        above it, up to *code* or *around*. Where the model lists no unit root above either node,
+        the way up from *node* is read to the root.
         """
-        unit = None if around is None else self._unit_listed_for(node)
+        unit = None if around is None else self._root_listed_above(node)
         if around is None or unit is None:
             return node is code or node.is_descendant_of(code)
         units = self._units

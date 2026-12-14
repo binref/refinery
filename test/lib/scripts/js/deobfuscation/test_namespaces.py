@@ -24,7 +24,7 @@ from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation import helpers, namespaces
 from refinery.lib.scripts.js.deobfuscation.namespaces import JsNamespaceFlattening
 from refinery.lib.scripts.js.model import JsScript
-from refinery.lib.scripts.js.options import DeobfuscationOptions
+from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 
@@ -863,6 +863,145 @@ class TestANamespaceDeclaredAgainInItsScope(_FlatteningTest):
 
     def test_the_flattening_prints_what_each_program_prints(self):
         for label, source in A_NAMESPACE_DECLARED_AGAIN_IN_ITS_SCOPE.items():
+            with self.subTest(label):
+                self.assertEqual(behavior(self._flatten(source)), behavior(source))
+
+
+A_KEY_NAMED_LIKE_WHAT_AN_IMPORT_DECLARES = {
+    'a named import': 'import { k } from "m"; var NS = {}; NS.k = 1; console.log(NS.k);',
+    'a renamed import': 'import { j as k } from "m"; var NS = {}; NS.k = 1; console.log(NS.k);',
+    'a default import and a function': (
+        'import k from "m"; var NS = {}; NS.k = function () { return 1; }; console.log(NS.k());'
+    ),
+    'a namespace import and a key written in a loop': (
+        'import * as k from "m"; var NS = {}; for (var i = 0; i < 3; i++) NS.k = i; console.log(NS.k);'
+    ),
+}
+
+A_KEY_NAMED_LIKE_A_NAME_COMMONJS_HANDS_THE_FILE = {
+    'require': 'var NS = {}; if (!NS.require) { NS.require = 5; } console.log(NS.require);',
+    'module': 'var NS = {}; console.log(typeof NS.module); NS.module = 1;',
+    'exports': 'var NS = {}; console.log(typeof NS.exports); NS.exports = 1;',
+}
+
+
+class TestAKeyNamedLikeABindingItsScopeHoldsStaysOnTheNamespace(_FlatteningTest):
+
+    def test_a_key_named_like_what_an_import_declares(self):
+        for label, source in A_KEY_NAMED_LIKE_WHAT_AN_IMPORT_DECLARES.items():
+            with self.subTest(label):
+                self.assertEqual(self._flatten(source), printed(source))
+
+    def test_a_key_named_like_a_name_commonjs_hands_the_file(self):
+        options = DeobfuscationOptions(execution=ExecutionModel.commonjs)
+        for label, source in A_KEY_NAMED_LIKE_A_NAME_COMMONJS_HANDS_THE_FILE.items():
+            with self.subTest(label):
+                self.assertEqual(self._run_transformer(source, JsNamespaceFlattening, options), printed(source))
+
+
+A_KEY_NAMED_LIKE_A_GLOBAL_THE_PROGRAM_STORES_INTO_THROUGH_THE_GLOBAL_OBJECT = {
+    'through globalThis': 'globalThis.g = 5; var NS = {}; NS.g = 1; console.log(NS.g, globalThis.g);',
+    'through window': 'window.g = 5; var NS = {}; NS.g = 1; console.log(NS.g, window.g);',
+    'in a function called later': (
+        'function f() { globalThis.g = 5; } var NS = {}; NS.g = 1; f(); console.log(NS.g, globalThis.g);'
+    ),
+}
+
+
+class TestAKeyNamedLikeAGlobalTheProgramStoresIntoThroughTheGlobalObject(_FlatteningTest):
+
+    def test_the_key_stays_on_the_namespace_at_the_top_of_a_script(self):
+        for label, source in A_KEY_NAMED_LIKE_A_GLOBAL_THE_PROGRAM_STORES_INTO_THROUGH_THE_GLOBAL_OBJECT.items():
+            with self.subTest(label):
+                self.assertEqual(self._flatten(source), printed(source))
+
+    def test_the_key_is_flattened_where_the_file_keeps_its_top_level_declarations_to_itself(self):
+        source = A_KEY_NAMED_LIKE_A_GLOBAL_THE_PROGRAM_STORES_INTO_THROUGH_THE_GLOBAL_OBJECT['through globalThis']
+        for execution in (ExecutionModel.commonjs, ExecutionModel.module):
+            with self.subTest(execution.name):
+                self.assertEqual(
+                    self._run_transformer(source, JsNamespaceFlattening, DeobfuscationOptions(execution=execution)),
+                    printed('var g; globalThis.g = 5; g = 1; console.log(g, globalThis.g);'),
+                )
+
+
+class TestAKeyNamedLikeTheFunctionHoldingTheNamespace(_FlatteningTest):
+
+    def test_a_key_named_like_the_function_declaration_holding_the_namespace_is_flattened(self):
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                function a() {
+                  var a, b;
+                  a = 1;
+                  b = 2;
+                  return a + b;
+                }
+                console.log(a());
+                """
+            ),
+            self._flatten('function a() { var NS = {}; NS.a = 1; NS.b = 2; return NS.a + NS.b; } console.log(a());'),
+        )
+
+    def test_a_key_named_like_the_function_expression_holding_the_namespace_is_flattened(self):
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                var h = function a() {
+                  var a;
+                  a = 1;
+                  return a;
+                };
+                console.log(h());
+                """
+            ),
+            self._flatten('var h = function a() { var NS = {}; NS.a = 1; return NS.a; }; console.log(h());'),
+        )
+
+    def test_a_key_named_like_the_function_holding_the_namespace_stays_where_that_function_reads_its_name(self):
+        source = 'function a() { var NS = {}; NS.a = 1; return [NS.a, a.name]; } console.log(a());'
+        self.assertEqual(self._flatten(source), printed(source))
+
+
+A_KEY_READ_WHERE_A_BLOCK_FUNCTION_OF_A_NESTED_FUNCTION_MAY_HOLD_THE_NAME = (
+    'function main() { var N = {}; N.a = 1; function g() { { function N() {} } return N.a; } return g(); }'
+    ' console.log(main());'
+)
+
+
+class TestAKeyReadWhereTheNameMayHoldAnotherValue(_FlatteningTest):
+
+    def test_a_key_read_where_a_block_function_may_hold_the_name_in_a_file_that_may_be_commonjs_stays(self):
+        source = A_KEY_READ_WHERE_A_BLOCK_FUNCTION_OF_A_NESTED_FUNCTION_MAY_HOLD_THE_NAME
+        options = DeobfuscationOptions(execution=ExecutionModel.module)
+        self.assertEqual(self._run_transformer(source, JsNamespaceFlattening, options), printed(source))
+
+
+A_NAMESPACE_WHOSE_PROTOTYPE_THE_PROGRAM_SETS = {
+    'to an object literal': (
+        'function main() { var NS = {}; NS.__proto__ = { a: 5 }; return NS.a; } console.log(main());'
+    ),
+    'to an object handed in': (
+        'function main(P) { var NS = {}; NS.__proto__ = P; return NS.a; } console.log(main({ a: 5 }));'
+    ),
+    'under a key spelled as a string': (
+        'function main() { var NS = {}; NS["__proto__"] = { a: 5 }; return NS.a; } console.log(main());'
+    ),
+    'to an object whose setter takes a store': (
+        'function main() { var L = []; var NS = {}; NS.__proto__ = { set a(v) { L.push(v); } }; NS.a = 1;'
+        ' return L.length + ":" + NS.a; } console.log(main());'
+    ),
+    'at the top of a script': (
+        'var NS = {}; NS.__proto__ = { a: 5 }; console.log(NS.a);'
+    ),
+}
+
+
+@requires_node
+class TestANamespaceWhosePrototypeTheProgramSets(_FlatteningTest):
+
+    def test_the_flattening_prints_what_each_program_prints(self):
+        for label, source in A_NAMESPACE_WHOSE_PROTOTYPE_THE_PROGRAM_SETS.items():
             with self.subTest(label):
                 self.assertEqual(behavior(self._flatten(source)), behavior(source))
 

@@ -3195,6 +3195,85 @@ class TestANamespaceAnUnreadableEvalReachesStaysWhole(TestBase):
     pass
 
 
+A_KEY_NAMED_LIKE_A_GLOBAL_THE_SCRIPT_READS_THROUGH_THE_GLOBAL_OBJECT = {
+    'through globalThis': Program(
+        a_program("""
+            var NS = {};
+            NS.g = 1;
+            console.log(NS.g, typeof globalThis.g);
+            """),
+        prints('1 undefined'),
+        Reading.SCRIPT,
+    ),
+    'through the this of the script': Program(
+        a_program("""
+            var NS = {};
+            NS.g = function () { return 1; };
+            console.log(NS.g(), typeof this.g);
+            """),
+        prints('1 undefined'),
+        Reading.SCRIPT,
+    ),
+}
+
+
+@requires_node
+@one_expected_failure_per_program(A_KEY_NAMED_LIKE_A_GLOBAL_THE_SCRIPT_READS_THROUGH_THE_GLOBAL_OBJECT, todo)
+class TestAKeyNamedLikeAGlobalTheScriptReadsThroughTheGlobalObjectStaysOnTheNamespace(TestBase):
+    pass
+
+
+A_NAMESPACE_CODE_FROM_A_STRING_READS_IN_A_SCRIPT = {
+    'through an indirect eval': Program(
+        a_program("""
+            var App = {};
+            App.v = 3;
+            console.log((0, eval)(process.argv[2] || 'App.v'));
+            """),
+        prints('3'),
+        Reading.SCRIPT,
+    ),
+    'through the Function constructor': Program(
+        a_program("""
+            var App = {};
+            App.v = 3;
+            console.log(Function(process.argv[2] || 'return App.v')());
+            """),
+        prints('3'),
+        Reading.SCRIPT,
+    ),
+}
+
+
+@requires_node
+@one_expected_failure_per_program(A_NAMESPACE_CODE_FROM_A_STRING_READS_IN_A_SCRIPT, todo)
+class TestANamespaceGlobalCodeFromAnUnreadableStringReachesStaysWhole(TestBase):
+    pass
+
+
+A_NAMESPACE_KEY_HOLDING_A_FUNCTION_THAT_NAMES_ITSELF_STORED_AGAIN = {
+    'the function returns itself': Program(
+        a_program("""
+            function main(c) {
+              var NS = {};
+              NS.f = function f() { return f; };
+              var g = NS.f;
+              if (c) { NS.f = 5; }
+              return g() === g;
+            }
+            console.log(main(Math.random() < 2));
+            """),
+        prints('true'),
+    ),
+}
+
+
+@requires_node
+@one_expected_failure_per_program(A_NAMESPACE_KEY_HOLDING_A_FUNCTION_THAT_NAMES_ITSELF_STORED_AGAIN, backlog)
+class TestAFunctionThatNamesItselfKeepsItsNameWhenItsKeyIsStoredAgain(TestBase):
+    pass
+
+
 A_RECURSIVE_FUNCTION_CALLED_THROUGH_THE_GLOBAL_OBJECT_UNDER_ANOTHER_NAME = Program(
     a_program("""
         function f(n) { return n > 0 ? f(n - 1) : c; }

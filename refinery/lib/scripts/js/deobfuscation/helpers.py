@@ -129,7 +129,6 @@ from refinery.lib.scripts.js.model import (
     JsUnaryExpression,
     JsVariableDeclaration,
     JsVariableDeclarator,
-    JsVarKind,
     JsWhileStatement,
     callee_form_sensitive,
     stands_in_a_with_body,
@@ -2576,34 +2575,6 @@ def collect_identifier_names(node: Node) -> frozenset[str]:
     return names
 
 
-def function_binds_name(func: Node, name: str) -> bool:
-    """
-    Check if a function creates a local binding for `name` (parameter, function name, or var
-    declaration anywhere in its body — excluding nested functions).
-    """
-    if isinstance(func, JsFunctionDeclaration) and func.id is not None and func.id.name == name:
-        return True
-    for p in (getattr(func, 'params', None) or []):
-        if isinstance(p, JsIdentifier) and p.name == name:
-            return True
-    body = getattr(func, 'body', None)
-    if not isinstance(body, JsBlockStatement):
-        return False
-    stack: list[Node] = [body]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, FUNCTION_NODES):
-            continue
-        if isinstance(node, JsVariableDeclaration) and node.kind == JsVarKind.VAR:
-            for decl in node.declarations:
-                if isinstance(decl, JsVariableDeclarator) and isinstance(decl.id, JsIdentifier):
-                    if decl.id.name == name:
-                        return True
-        for child in node.children():
-            stack.append(child)
-    return False
-
-
 def references_receiver_this(root: Node) -> bool:
     """
     Return whether relocating *root* would change the meaning of a `this` or `super` reference bound
@@ -3226,9 +3197,10 @@ class BatchedTransformer(Transformer):
 
     - Every node an edit holds from the decision — an anchor statement, a declarator, a
       substitution target — is attached to the live tree when the edit lands: either it is checked
-      through `refinery.lib.scripts.is_attached`, or the edit is made by a walk that reaches only
-      what the tree still holds. A decision that carries a node from the entry tree can otherwise
-      be pointed at a subtree an earlier edit already detached.
+      through `refinery.lib.scripts.is_attached`, or through `refinery.lib.scripts.attached_since`
+      from the version of the tree the decision read, or the edit is made by a walk that reaches
+      only what the tree still holds. A decision that carries a node from the entry tree can
+      otherwise be pointed at a subtree an earlier edit already detached.
     - A value an edit writes at a position other than where the entry tree holds it is a copy made
       at decision. An earlier edit, another decision's or the decision's own, may rewrite the
       original before the edit lands, and the edit would then write something its decision never
@@ -3244,8 +3216,10 @@ class BatchedTransformer(Transformer):
     The mid-invocation freshness a per-edit model rebuild would supply is not replaced by anything
     here: its recall half comes from the group fixpoint, which re-runs a changed group, and its
     correctness half is the non-interference contract above. The `--no-batch` differential
-    (`test/conftest.py`) runs every batched pass with `batching` off, taking each decision where the
-    edit is made and against the models the tree then warrants.
+    (`test/conftest.py`) runs every batched pass with `batching` off: each plan is applied where it
+    is decided, or, by a pass that looks at one unit at a time, once the look deciding it ends
+    (`BatchedScopeUnitTransformer`), and every later decision reads the models the tree then
+    warrants.
     """
 
     batching: bool = True
@@ -3264,7 +3238,8 @@ class PinnedTransformer(Transformer):
 
     - It names the models it reads in `reads`, empty for the cache's warm set, and reads no other.
       It holds them through `holding_models` and takes them from `held_models`, whose first call it
-      makes at its first decision, before its first edit.
+      makes at its first decision: that call builds them over the tree as it then stands, an edit
+      the pass made before without asking a model included.
     - It renews (`renew_models`) before a decision that reads code the invocation made or edited
       since the last renewal: a held model knows that code as it was, or not at all.
     - After an edit that may show the models a fact the held ones do not record, it renews before it
@@ -3307,7 +3282,8 @@ class PinnedTransformer(Transformer):
     def held_models(self) -> ModelCache:
         """
         The models the invocation holds. The first call builds the models in `reads` over the
-        tree as it stands, which is the tree the invocation entered on.
+        tree as it stands, as a renewal does (`renew_models`), which drops every model held of an
+        earlier tree first.
         """
         if not self._models_built:
             self.renew_models()
@@ -3346,7 +3322,8 @@ class ScopePlanBatch(BatchedTransformer, Generic[_Plan]):
       earlier emission and the two installs collide. A key held back for an emission that never
       landed is re-decided by the next invocation like any other stand-down.
     - The attachment the regime requires is checked: every node a plan holds from the decision is
-      tested through `refinery.lib.scripts.is_attached` when the plan is applied.
+      tested through `refinery.lib.scripts.is_attached`, or `refinery.lib.scripts.attached_since`
+      from the version of the tree the decision read, when the plan is applied.
     """
 
     def __init__(self):
@@ -3388,29 +3365,6 @@ class ScopePlanBatch(BatchedTransformer, Generic[_Plan]):
         Whether an earlier plan of this batch already binds *name* in *scope*.
         """
         return name in self._emitted.get(scope, ())
-
-
-class BatchedScopeTransformer(ScopePlanBatch[_Plan], ScopeProcessingTransformer):
-    """
-    A batched scope pass (`ScopePlanBatch`) that visits the whole program: the batch opens where the
-    visit enters the script and its plans apply once the visit ends.
-    """
-
-    def visit_JsScript(self, node: JsScript):
-        self._open_batch()
-        super().visit_JsScript(node)
-        self._apply_plans()
-        return None
-
-    def _submit(self, plan: _Plan) -> None:
-        """
-        Hand one decided plan to the batch. Batched, it joins the plans applied at the end of the
-        invocation; with `batching` off, it applies at once, against the tree its decision read.
-        """
-        if self.batching:
-            self._plans.append(plan)
-        else:
-            self._apply_plan(plan)
 
 
 class ScopeUnitTransformer(UnitTransformer):
@@ -3474,8 +3428,8 @@ class PinnedUnitTransformer(PinnedTransformer, UnitTransformer):
     of the semantic model at a time (`refinery.lib.scripts.js.deobfuscation.unitpass`). Its run
     asks which units are due before it holds the models, since the records ask the cache for the
     tree as it stands, which a pin would not give them, and then looks at them in one sweep with
-    the models held, which its first decision builds (`PinnedTransformer.held_models`): a run that
-    decides nothing builds none.
+    the models held, which the first call of `PinnedTransformer.held_models` builds: a run of this
+    form that asks for none builds none.
 
     A renewal inside the sweep holds the models of the tree as it then stands, while the records
     stand at the reports of the tree the sweep started on: a fact the renewal shows is a change
