@@ -10,6 +10,7 @@ from unittest import mock
 
 from test import TestBase, backlog, lines_executed, opportunity, skipped_without_kept_looks
 from test.lib.scripts.js.analysis.test_units import A_ROOT_GIVEN_ANOTHER_HOLDER
+from test.lib.scripts.js.readguard import UnitReadRefused
 from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_with_only
 from test.lib.scripts.keptcheck import checks
 
@@ -2603,6 +2604,22 @@ class TestTheLooksOfAUnitPass(TestBase):
         _statement_replaced(ast, 'n', 'use(2);', 'use(20);')
         self.assertIsNone(_disagreement_with_a_run_sparing_none(ast, pass_type))
         self.assertIn('use(70); use(y, b);', _printed(ast))
+
+    @backlog
+    def test_without_pins_a_look_reading_the_code_of_a_function_an_earlier_look_of_its_sweep_changed_is_not_refused(self):
+        pass_type = _ReadingQFromRAndFoldingInRAfterBOnceBUsesFifty
+        ast = _parsed_with_its_functions(
+            'var x; function q() { use(1); } function r() { function y() { use(1); use(x); }'
+            ' function b() { use(5); function n() { use(2); } use(n); } use(7); use(y, b); } use(q, r);'
+        )
+        with mock.patch.object(ModelCacheBase, 'holding', False):
+            _looks_of(ast, pass_type)
+            _statement_replaced(ast, 'y', 'use(1);', 'use(10);')
+            _statement_replaced(ast, 'n', 'use(2);', 'use(20);')
+            try:
+                _disagreement_with_a_run_sparing_none(ast, pass_type)
+            except UnitReadRefused as refusal:
+                self.fail(F'the look at r was refused: {refusal}')
 
     def test_a_reader_of_a_function_is_taken_again_once_an_edit_gives_the_root_of_that_function_another_holder(self):
         pass_type = _FoldingInROnceGStandsOutsideParentheses
