@@ -2205,10 +2205,13 @@ def _axis_index(names: list[str], what: str) -> dict[str, int]:
     return index
 
 
+@functools.lru_cache(maxsize=None)
 def _grid_key(name: str | Ps1TypeName) -> str | None:
     """
     The spelling the grid is keyed by, which is a rendered canonical name rather than a definition:
     the grid has a row for `System.Object[]` and one for `System.Object`, and they are two types.
+    Remembered per name, because every operation an emulated loop runs asks it twice and resolving
+    a name is most of what a lookup costs.
     """
     resolved = resolve_type(name)
     return None if resolved is None else str(resolved)

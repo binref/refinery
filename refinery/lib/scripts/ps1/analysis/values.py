@@ -1891,7 +1891,7 @@ def _typed_result(
         repeated = type_of(left)
         if repeated is not None and _is_array(left):
             return Ps1Constant(repeated, computed)
-    if operator in _PROMOTED_OPERATORS:
+    if operator in _PROMOTED_OPERATORS and not isinstance(computed, (str, tuple)):
         promotion = _promotion(left, right)
         if promotion is not None:
             promoted = _promoted(computed, promotion)
@@ -3824,8 +3824,12 @@ def _finite(value: _Number) -> _Number | None:
 def _is_domain_integer(fact: Ps1Fact) -> bool:
     if fact is NULL:
         return True
-    return isinstance(fact, Ps1Constant) and isinstance(fact.payload, int) and not isinstance(
-        fact.payload, bool) and any(name == fact.type for name, _, _ in _INTEGER_WIDTHS)
+    return (
+        isinstance(fact, Ps1Constant)
+        and isinstance(fact.payload, int)
+        and not isinstance(fact.payload, bool)
+        and fact.type in _INTEGER_RANGE
+    )
 
 
 def _integer_payload(fact: Ps1Fact) -> int:
