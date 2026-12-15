@@ -2248,7 +2248,7 @@ class TestPs1MeasuredOperators(unittest.TestCase):
 
     def test_every_measured_operation_is_selected(self):
         self.assertEqual(
-            len(OPERATION_ROWS), 294, 'a measured operation was added or withdrawn')
+            len(OPERATION_ROWS), 301, 'a measured operation was added or withdrawn')
         self.assertEqual(sorted(set(PINNED_OPERATIONS) - set(OPERATION_ROWS)), [])
         self.assertEqual(sorted(set(ABBREVIATED_OPERATIONS) - set(OPERATION_ROWS)), [])
         self.assertEqual(sorted(set(FILTERED_COMPARISONS) - set(OPERATION_ROWS)), [])
@@ -3443,7 +3443,7 @@ class TestPs1EvaluateComposesTheOneStepReaders(unittest.TestCase):
             for expression in OPERATION_ROWS
             if _applied(expression).value is not UNKNOWN
         }
-        self.assertEqual(len(composed), 197)
+        self.assertEqual(len(composed), 204)
         self.assertEqual(
             composed, {expression: _applied(expression) for expression in composed})
 
@@ -3526,7 +3526,7 @@ class TestPs1EvaluateAgreesOrRefuses(unittest.TestCase):
 
     def test_an_expression_the_source_pins_evaluates_to_exactly_what_it_pins(self):
         compared = [site for site in SITES if read(site.node) is not UNKNOWN]
-        self.assertEqual(len(compared), 3120)
+        self.assertEqual(len(compared), 3457)
         self.assertEqual(
             [
                 site.source for site in compared
@@ -3541,7 +3541,7 @@ class TestPs1EvaluateAgreesOrRefuses(unittest.TestCase):
             if resolve_expression_type(site.node) is not None
             and type_of(evaluate(site.node).value) is not None
         ]
-        self.assertEqual(len(compared), 3148)
+        self.assertEqual(len(compared), 3487)
         self.assertEqual(
             [
                 site.source for site in compared
@@ -3557,7 +3557,7 @@ class TestPs1EvaluateAgreesOrRefuses(unittest.TestCase):
             if candidate_types(site.node, CLOSED_WORLD)
             and type_of(evaluate(site.node).value) is not None
         ]
-        self.assertEqual(len(compared), 3148)
+        self.assertEqual(len(compared), 3487)
         self.assertEqual(
             [
                 site.source for site in compared
@@ -3578,12 +3578,12 @@ class TestPs1EvaluateAgreesOrRefuses(unittest.TestCase):
         self.assertIn(OBJECT_ARRAY, candidate_types(_slot('[array]5'), CLOSED_WORLD))
 
     def test_a_string_the_tree_reader_spells_is_the_string_named_here(self):
-        self.assertEqual(len(STRINGS), 1824)
+        self.assertEqual(len(STRINGS), 1972)
         self.assertEqual(
             [row.source for row in STRINGS if row.named != Ps1Constant(STRING, row.text)], [])
 
     def test_the_bytes_the_array_reader_collects_are_the_numbers_the_elements_name(self):
-        self.assertEqual(len(BYTE_ARRAYS), 129)
+        self.assertEqual(len(BYTE_ARRAYS), 179)
         self.assertEqual(
             [row.source for row in BYTE_ARRAYS if list(row.collected) != row.payloads], [])
 
@@ -3612,7 +3612,7 @@ class TestPs1EvaluateAgreesOrRefuses(unittest.TestCase):
         self.assertEqual(collect_byte_array(_slot('[byte[]][char[]](80, 85)')), b'PU')
 
     def test_a_literal_node_and_the_domain_read_one_spelling_as_one_number(self):
-        self.assertEqual(len(NUMERALS), 541)
+        self.assertEqual(len(NUMERALS), 651)
         self.assertEqual(
             sorted({one.raw for one in NUMERALS if one.named.payload != one.reported}),
             sorted(MISREAD_SPELLINGS),
@@ -3639,13 +3639,13 @@ class TestPs1EvaluateIsNoStrongerThanItsSteps(unittest.TestCase):
 
     def test_a_step_that_can_be_consulted_is_the_whole_answer(self):
         consulted = [step for step in STEPS if step.consultable]
-        self.assertEqual(len(consulted), 590)
+        self.assertEqual(len(consulted), 635)
         self.assertEqual(
             [step.source for step in consulted if step.answered.value != step.step.value], [])
 
     def test_only_a_cast_names_anything_where_its_step_cannot_be_consulted(self):
         unconsulted = [step for step in STEPS if not step.consultable]
-        self.assertEqual(len(unconsulted), 38)
+        self.assertEqual(len(unconsulted), 59)
         self.assertEqual(
             [step.source for step in unconsulted if _names_a_value(step.answered.value)], [])
         self.assertEqual(
@@ -3657,7 +3657,7 @@ class TestPs1EvaluateIsNoStrongerThanItsSteps(unittest.TestCase):
 
     def test_an_array_names_a_value_only_where_every_element_is_one(self):
         named = [row for row in ARRAYS if row.named]
-        self.assertEqual(len(named), 169)
+        self.assertEqual(len(named), 192)
         self.assertEqual([row.source for row in named if not row.elements_named], [])
 
     def test_an_element_that_names_only_a_type_leaves_the_array_unknown(self):
@@ -3682,7 +3682,7 @@ class TestPs1EvaluateCarriesAThrowUp(unittest.TestCase):
             for child in site.node.children()
             if isinstance(child, Expression) and evaluate(child).may_throw
         ]
-        self.assertEqual(len(compared), 2549)
+        self.assertEqual(len(compared), 2873)
         self.assertEqual(
             [site.source for site, _ in compared if not evaluate(site.node).may_throw], [])
 
@@ -3768,7 +3768,7 @@ class TestPs1EvaluateRefusesATypeLiteral(unittest.TestCase):
 
     def test_every_type_literal_the_corpus_writes_is_refused_here_and_typed_there(self):
         literals = [site for site in SITES if isinstance(site.node, Ps1TypeExpression)]
-        self.assertEqual(len(literals), 43)
+        self.assertEqual(len(literals), 47)
         self.assertEqual([site.source for site in literals if evaluate(site.node) != NOTHING], [])
         self.assertEqual(
             [site.source for site in literals if resolve_expression_type(site.node) is None], [])
@@ -3840,7 +3840,7 @@ class TestPs1OperatorCaseDoesNotChangeTheAnswer(unittest.TestCase):
             expression for expression in OPERATION_ROWS
             if any(character.isalpha() for character in _operator_of(expression))
         ]
-        self.assertEqual(len(lettered), 158)
+        self.assertEqual(len(lettered), 165)
         self.assertEqual(
             {expression: _cased(expression, str.upper) for expression in lettered},
             {expression: _cased(expression, str.lower) for expression in lettered},
