@@ -812,7 +812,7 @@ _SHAPES_DEAD_CODE_ELIMINATION_LOOKS_AT = {
 }
 
 _SHAPES_CONTROL_FLOW_UNFLATTENING_LOOKS_AT = {
-    'block at top, psr': (
+    'block at top': (
         "{ var o = '1|0'.split('|'), i = 0;"
         " while (true) { switch (o[i++]) { case '0': 7; continue; case '1': 8; continue; } break; } } 9;"
     ),
