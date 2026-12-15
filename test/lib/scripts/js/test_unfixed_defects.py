@@ -1817,7 +1817,6 @@ class TestTheScriptValueOfAnUntakenBranchIsHeld(TestBase):
     `1; if (false) { 2; }` evaluates to `undefined` and not to `1`.
     """
 
-    @backlog
     def test_the_script_ends_on_the_value_of_the_untaken_branch(self):
         source = a_program("""
             1;
