@@ -11,6 +11,7 @@ into each address format:
 - EVM addresses optionally carry an `EIP55` mixed case checksum derived from `Keccak256`.
 - Stellar addresses are Base32 encoded with a trailing `CRC16` (XMODEM) checksum.
 - Algorand addresses are Base32 encoded with a trailing `SHA512/256` checksum.
+- Nano addresses use a Base32 dialect with a trailing five byte `Blake2b` checksum.
 - TON addresses are Base64 encoded with a trailing `CRC16` (XMODEM) checksum.
 - NEM addresses are Base32 encoded with a trailing `Keccak256` checksum.
 - Monero addresses use a block based Base58 encoding with a trailing `Keccak256` checksum.
@@ -391,6 +392,27 @@ def _tezos_valid(data: buf) -> bool:
     return payload[:3] in _TEZOS_PREFIXES
 
 
+_NANO = b'13456789abcdefghijkmnopqrstuwxyz'
+_NANO_INVERSE = {character: value for value, character in enumerate(_NANO)}
+
+
+def _nano_valid(data: buf) -> bool:
+    prefix, _, body = bytes(data).partition(B'_')
+    if prefix not in (B'nano', B'xrb') or len(body) != 60:
+        return False
+    number = 0
+    for character in body:
+        value = _NANO_INVERSE.get(character)
+        if value is None:
+            return False
+        number = number << 5 | value
+    if number >> 296:
+        return False
+    key = (number >> 40).to_bytes(32, 'big')
+    checksum = (number & 0xFFFFFFFFFF).to_bytes(5, 'little')
+    return hashlib.blake2b(key, digest_size=5).digest() == checksum
+
+
 def _algorand_valid(data: buf) -> bool:
     import base64
     body = bytes(data)
@@ -436,6 +458,7 @@ VALIDATORS: dict[str, Callable[[buf], bool]] = {
     'WIF'    : _wif_valid,
     'XTZ'    : _tezos_valid,
     'ALGO'   : _algorand_valid,
+    'XNO'    : _nano_valid,
 }
 
 

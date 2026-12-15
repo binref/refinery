@@ -87,3 +87,11 @@ class TestXTW(TestUnitBase):
         data = b'pay to ' + algo + b' now'
         labels = {bytes(chunk): chunk.meta['type'] for chunk in data | self.load()}
         self.assertEqual(labels, {algo: 'ALGO'})
+
+    def test_nano_address_labeled_xno(self):
+        xno = b'nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3'
+        xrb = b'xrb_1111111111111111111111111111111111111111111111111111hifc8npp'
+        bad = xno[:-1] + b'4'
+        data = b'pay to ' + xno + b' or ' + xrb + b' but not ' + bad + b' now'
+        labels = {bytes(chunk): chunk.meta['type'] for chunk in data | self.load()}
+        self.assertEqual(labels, {xno: 'XNO', xrb: 'XNO'})
