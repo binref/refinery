@@ -398,11 +398,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "Write-Output ($c -join '')":
         'The read is folded to `xy` where the snippet writes `ab`: `ReadBlock` fills the array it '
         'is handed, and it is not among the calls that are read as writing their argument.',
-    "function d { $k = 104, 105; $o = ''; $i = 0; while ($i -lt $k.Count) { $o += [char]$k[$i]; $i++ }; $o }; "
-    'Write-Host (d)':
-        'The call is folded to `0 1 hi` where the snippet writes `hi`: an increment written as a '
-        'statement writes nothing on 5.1, and the interpreter adds the value of each `$i++` to '
-        'what the body writes.',
     "function f { $p = 'a,b' -split ','; $p[0] = 5; $p[0] + 1 }; Write-Host (f)":
         'The call is folded to `6` where the snippet writes `51`: `-split` hands out a '
         '`String[]`, so the store converts 5 to text, and the interpreter keeps the number.',
@@ -2904,6 +2899,38 @@ TYPE_TRANSCRIPTS: dict[str, tuple[str, ...]] = {
             'OUT\tSystem.Int32\t2',
             'OUT\tSystem.Int32\t2',
         ),
+    'function f { $i = 5; ++$i; $i--; --$i; ($i++); $i }; $t = @(f); Write-Output $t.Count; '
+    'foreach ($e in $t) { Write-Output $e }':
+        (
+            'OUT\tSystem.Int32\t2',
+            'OUT\tSystem.Int32\t4',
+            'OUT\tSystem.Int32\t5',
+        ),
+    '$i = 5; $s = "[$($i++)][$(++$i)][$(($i++))]"; Write-Output $s; Write-Output $i':
+        (
+            'OUT\tSystem.String\t[][][7]',
+            'OUT\tSystem.Int32\t8',
+        ),
+    '$i = 5; $t = @($i++; ++$i; ($i--)); Write-Output $t.Count; foreach ($e in $t) { Write-Output $e }':
+        (
+            'OUT\tSystem.Int32\t1',
+            'OUT\tSystem.Int32\t7',
+        ),
+    '$t = @(New-Object byte[] 2); Write-Output $t.Count; Write-Output (,$t[0])':
+        (
+            'OUT\tSystem.Int32\t1',
+            'OUT\tSystem.Byte[]\t0 0',
+        ),
+    'function f { New-Object byte[] 2 }; $t = @(f); Write-Output $t.Count; $u = f; Write-Output (,$u)':
+        (
+            'OUT\tSystem.Int32\t1',
+            'OUT\tSystem.Byte[]\t0 0',
+        ),
+    'function g { ,(1, 2) }; function zqh { g }; $t = @(zqh); Write-Output $t.Count; $u = zqh; Write-Output (,$u)':
+        (
+            'OUT\tSystem.Int32\t1',
+            'OUT\tSystem.Object[]\t1 2',
+        ),
     "function f { $s = 'abc'; $s++; $s }; $t = f; Write-Output (,$t); Write-Output $t": (
         'ERROR\tOperatorRequiresNumber\tSystem.Management.Automation.RuntimeException',
         'OUT\tSystem.String\tabc',
@@ -5162,16 +5189,6 @@ CALL_FACT_WITNESSES: dict[tuple[str, str], tuple[str, ...]] = {
 #: inside a body it folds leaves as the Char it produced rather than the one-character String it
 #: spells, and the row that carried it behaves like its snippet.
 TYPE_DEFECTS: dict[str, str] = {
-    'function f { $i = 0; $i++; $i++; $i }; $t = f; Write-Output (,$t); Write-Output $t':
-        'An increment written as a statement hands nothing to the success stream on 5.1, so the '
-        'body produces the one number it ends with. The interpreter contributes the value of every '
-        'expression statement, so each increment joins the stream and the call answers a '
-        'collection of three.',
-    'function g { ,(1, 2) }; $t = @(g); Write-Output $t.Count; Write-Output (,$t[0])':
-        'The unary comma hands out one array, and a pipeline unrolls a collection exactly once, so '
-        '@( ) collects the single Object[] the body wrote. The interpreter unrolls it a second '
-        'time, once where the statement contributes its value and again where the stream is '
-        'appended to, and the array arrives as its two elements.',
     "$t = [Convert].GetMethod('FromBase64String', [type[]]@([string]))"
     ".Invoke($Null, @('aGk=')); Write-Output (,$t); Write-Output $t":
         'The method answers a Byte[], and the constant the fold writes for it spells its elements '

@@ -810,6 +810,20 @@ def is_piped_into(node: Node) -> bool:
     return bool(pipeline.elements) and pipeline.elements[0] is not element
 
 
+def stands_in_a_stream(node: Node) -> bool:
+    """
+    Whether what *node* hands out goes on object by object rather than as one value: it stands as a
+    statement of its own, or as an element of a pipeline. A command there writes each object as it
+    stands, and an expression written in its place is unrolled once, so the call that writes one
+    array is not the same as its value written there: measured, `function g { ,(1, 2) }` makes
+    `@(g).Count` 1 and `@((1, 2)).Count` 2, where `$x = g` and `$x = (1, 2)` store the same array.
+    """
+    parent = node.parent
+    if isinstance(parent, Ps1PipelineElement):
+        return True
+    return isinstance(parent, Ps1ExpressionStatement) and parent.expression is node
+
+
 def consumes_a_value(command: str, written: str) -> bool:
     """
     Whether the parameter *written* in a call to *command* takes the bare word that follows it as
@@ -1120,6 +1134,19 @@ def is_null_discard(node: Node) -> TypeGuard[Ps1AssignmentExpression]:
         and node.operator == '='
         and is_builtin_variable(node.target, {'null'})
     )
+
+
+def writes_nothing_as_a_statement(node: Node | None) -> bool:
+    """
+    Whether an expression that stands as a statement of its own hands nothing to the success
+    stream: an assignment, and an increment or decrement written on either side of its variable.
+    5.1 writes the value of every other expression statement, and of these too once they are
+    bracketed: `$i++` writes nothing where `($i++)` writes the old value, in a body, in `$( )` and
+    in `@( )` alike.
+    """
+    if isinstance(node, Ps1AssignmentExpression):
+        return True
+    return isinstance(node, Ps1UnaryExpression) and node.operator in ('++', '--')
 
 
 def fault_operand(stmt: Node) -> Node | None:

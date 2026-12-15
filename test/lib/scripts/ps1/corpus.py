@@ -2077,6 +2077,13 @@ TYPES: tuple[str, ...] = (
     "$a = @(0); $t = if ($a) { 'yes' } else { 'no' }; Write-Output (,$t); Write-Output $t",
     "$a = @(0, 0); $t = if ($a) { 'yes' } else { 'no' }; Write-Output (,$t); Write-Output $t",
     'function f { $i = 0; $i++; $i++; $i }; $t = f; Write-Output (,$t); Write-Output $t',
+    'function f { $i = 5; ++$i; $i--; --$i; ($i++); $i }; $t = @(f); Write-Output $t.Count; '
+    'foreach ($e in $t) { Write-Output $e }',
+    '$i = 5; $s = "[$($i++)][$(++$i)][$(($i++))]"; Write-Output $s; Write-Output $i',
+    '$i = 5; $t = @($i++; ++$i; ($i--)); Write-Output $t.Count; foreach ($e in $t) { Write-Output $e }',
+    '$t = @(New-Object byte[] 2); Write-Output $t.Count; Write-Output (,$t[0])',
+    'function f { New-Object byte[] 2 }; $t = @(f); Write-Output $t.Count; $u = f; Write-Output (,$u)',
+    'function g { ,(1, 2) }; function zqh { g }; $t = @(zqh); Write-Output $t.Count; $u = zqh; Write-Output (,$u)',
     "function f { $s = 'abc'; $s++; $s }; $t = f; Write-Output (,$t); Write-Output $t",
     'function g { ,(1, 2) }; $t = @(g); Write-Output $t.Count; Write-Output (,$t[0])',
     "$t = @('1') -contains 1; Write-Output (,$t); Write-Output $t",

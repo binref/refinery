@@ -2162,7 +2162,6 @@ class TestPs1AShiftOfAByteComputesInTheByte(TestPs1):
 
 class TestPs1AnIncrementWrittenAsAStatementWritesNothing(TestPs1):
 
-    @blocker
     def test_a_decoder_loop_counting_with_an_increment_statement_folds_to_its_text(self):
         output = self._deobfuscate_iterative(
             "function d { $k = 104, 105; $o = ''; $i = 0; while ($i -lt $k.Count) { $o += [char]$k[$i]; $i++ }; $o }; "
@@ -2170,7 +2169,6 @@ class TestPs1AnIncrementWrittenAsAStatementWritesNothing(TestPs1):
         )
         self.assertEqual(output, "Write-Host 'hi'")
 
-    @todo
     def test_a_body_ending_in_its_counter_after_two_increments_writes_only_the_counter(self):
         output = self._deobfuscate_iterative('function f { $i = 0; $i++; $i++; $i }; Write-Host (f)')
         self.assertEqual(output, 'Write-Host 2')
@@ -2178,7 +2176,6 @@ class TestPs1AnIncrementWrittenAsAStatementWritesNothing(TestPs1):
 
 class TestPs1AnArrayWrittenWithAUnaryCommaIsUnrolledOnce(TestPs1):
 
-    @todo
     def test_a_function_writing_one_array_hands_one_element_to_an_array_subexpression(self):
         output = self._deobfuscate_iterative('function g { ,(1, 2) }; $t = @(g); Write-Host $t.Count')
         self.assertEqual(output, 'Write-Host 1')

@@ -22,10 +22,10 @@ from refinery.lib.scripts.ps1.ast import (
     get_body,
     in_evaluation_order,
     may_be_skipped_by_a_short_circuit,
+    writes_nothing_as_a_statement,
 )
 from refinery.lib.scripts.ps1.deobfuscation.substitution import substitute, substitute_statement
 from refinery.lib.scripts.ps1.model import (
-    Ps1AssignmentExpression,
     Ps1Code,
     Ps1CommandArgument,
     Ps1ExpandableString,
@@ -92,12 +92,12 @@ class Ps1ExpandableStringHoist(Transformer):
     @staticmethod
     def _is_void_statement(stmt) -> bool:
         """
-        A statement is void when it contributes nothing to an interpolating string, which only an
-        assignment does.
+        A statement is void when it contributes nothing to an interpolating string; see
+        `refinery.lib.scripts.ps1.ast.writes_nothing_as_a_statement`.
         """
         if not isinstance(stmt, Ps1ExpressionStatement):
             return False
-        return isinstance(stmt.expression, Ps1AssignmentExpression)
+        return writes_nothing_as_a_statement(stmt.expression)
 
     @staticmethod
     def _runs_first(node: Node, stmt: Node) -> bool:

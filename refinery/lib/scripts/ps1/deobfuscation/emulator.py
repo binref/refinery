@@ -7,7 +7,7 @@ import base64
 import re
 
 from collections import ChainMap, defaultdict
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 
 if TYPE_CHECKING:
     from typing import Iterable, Mapping, Sequence, TypeAlias
@@ -66,7 +66,9 @@ from refinery.lib.scripts.ps1.ast import (
     normalize_command_name,
     normalize_dotnet_type_name,
     standalone_command_statement,
+    stands_in_a_stream,
     unwrap_parens,
+    writes_nothing_as_a_statement,
 )
 from refinery.lib.scripts.ps1.data import (
     COMPARISON_OPS,
@@ -420,6 +422,18 @@ def _rendered_value(value: _Value) -> Expression | None:
     if expression is None:
         return None
     return expression if read(expression) == fact else None
+
+
+def _written_in_place_of(call: Node, stream: list[_Value]) -> _Value:
+    """
+    The value whose spelling, written where *call* stands, hands on what the call wrote to
+    *stream*: the value the call produces, except where the call stands in a stream and wrote one
+    collection as one object, which only a collection holding it hands on there. See
+    `refinery.lib.scripts.ps1.ast.stands_in_a_stream`.
+    """
+    if len(stream) == 1 and isinstance(stream[0], list) and stands_in_a_stream(call):
+        return [stream[0]]
+    return _Ps1Interpreter._collapse(stream)
 
 
 def _deeper_than_the_nesting_bound(value: _Value) -> bool:
@@ -782,15 +796,32 @@ class _Ps1Interpreter:
             return stream[0]
         return list(stream)
 
+    def _write(self, stream: list, expression):
+        """
+        Hand *stream* what *expression* writes as a statement of its own. A command hands on each
+        object it wrote as it stands, so a body that writes one array writes that one array; any
+        other expression writes its value, which the stream unrolls once.
+        """
+        if isinstance(expression, Ps1Pipeline):
+            element = self._only_element(expression)
+            written: list = []
+            self._write(written, element.expression)
+            if not takes_output_away(element):
+                stream.extend(written)
+        elif isinstance(expression, Ps1CommandInvocation):
+            stream.extend(self._command_stream(expression))
+        else:
+            self._append(stream, self._eval(expression))
+
     def _emit_stmt(self, stmt, stream: list):
         if isinstance(stmt, Ps1ExpressionStatement):
-            if isinstance(stmt.expression, Ps1AssignmentExpression):
+            if writes_nothing_as_a_statement(stmt.expression):
                 self._eval(stmt.expression)
             else:
-                self._append(stream, self._eval(stmt.expression))
+                self._write(stream, stmt.expression)
             return
         if isinstance(stmt, Ps1Pipeline):
-            self._append(stream, self._exec_pipeline(stmt))
+            self._write(stream, stmt)
             return
         if isinstance(stmt, Ps1ForLoop):
             self._exec_for(stmt, stream)
@@ -812,7 +843,7 @@ class _Ps1Interpreter:
             return
         if isinstance(stmt, Ps1ReturnStatement):
             if stmt.pipeline:
-                self._append(stream, self._eval(stmt.pipeline))
+                self._write(stream, stmt.pipeline)
             raise _ReturnSignal(list(stream))
         if isinstance(stmt, Ps1BreakStatement):
             raise _BreakSignal(_jump_label(stmt))
@@ -829,6 +860,12 @@ class _Ps1Interpreter:
         than answer for a file the source writes, and a discard takes the value away where a
         merge leaves it standing.
         """
+        elem = self._only_element(node)
+        result = self._eval(elem.expression)
+        return None if takes_output_away(elem) else result
+
+    @staticmethod
+    def _only_element(node: Ps1Pipeline) -> Ps1PipelineElement:
         if len(node.elements) != 1:
             raise _Ps1InterpreterError
         elem = node.elements[0]
@@ -836,8 +873,7 @@ class _Ps1Interpreter:
             raise _Ps1InterpreterError
         if opens_a_redirection_target(elem):
             raise _Ps1InterpreterError
-        result = self._eval(elem.expression)
-        return None if takes_output_away(elem) else result
+        return elem
 
     def _exec_for(self, node: Ps1ForLoop, stream: list):
         if node.initializer:
@@ -1109,24 +1145,31 @@ class _Ps1Interpreter:
         `refinery.lib.scripts.ps1.deobfuscation.substitution.may_substitute`, because there the
         replacement stands where the redirection was written and changes what it evaluates to.
         """
+        return self._collapse(self._command_stream(node))
+
+    def _command_stream(self, node: Ps1CommandInvocation) -> list[_Value]:
+        """
+        The objects a command hands the success stream, one entry each; `_eval_command` is this
+        collapsed into the value the call produces.
+        """
         if opens_a_redirection_target(node):
             raise _Ps1InterpreterError
-        value = self._eval_command_value(node)
-        return None if takes_output_away(node) else value
+        stream = self._command_output(node)
+        return [] if takes_output_away(node) else stream
 
-    def _eval_command_value(self, node: Ps1CommandInvocation) -> _Value:
+    def _command_output(self, node: Ps1CommandInvocation) -> list[_Value]:
         name = get_command_name(node)
         if name is None:
             raise _Ps1InterpreterError
         name = name.lower()
         builtin = name.replace('-', '')
         if builtin in ('iex', 'invokeexpression'):
-            return self._eval_iex(node)
+            self._eval_iex(node)
         if builtin == 'newobject':
-            return self._eval_new_object(node)
+            return [self._eval_new_object(node)]
         return self._eval_user_function_call(node, name)
 
-    def _eval_iex(self, node: Ps1CommandInvocation) -> _Value:
+    def _eval_iex(self, node: Ps1CommandInvocation) -> NoReturn:
         positional = self._collect_positional_args(node)
         if len(positional) != 1:
             raise _Ps1InterpreterError
@@ -1137,7 +1180,7 @@ class _Ps1Interpreter:
 
     def _eval_user_function_call(
         self, node: Ps1CommandInvocation, cmd: str,
-    ) -> _Value:
+    ) -> list[_Value]:
         funcdef = self._functions.get(cmd)
         if funcdef is None:
             raise _Ps1InterpreterError
@@ -1174,17 +1217,18 @@ class _Ps1Interpreter:
             strict_may_be_in_force=self._strict,
         )
         try:
-            result = child.execute(body, bindings)
+            return child.emit(body, bindings)
         except InvokeExpression as iex:
             parsed = _parsed_hand_out(iex.code)
             if parsed is None or not _runs_alike_where_the_call_stands(
                 parsed, funcdef, child._env, self._functions
             ):
                 raise _Ps1InterpreterError
-            return self._resolve_iex_code(iex.code, parsed, node)
+            written: list[_Value] = []
+            self._append(written, self._resolve_iex_code(iex.code, parsed, node))
+            return written
         finally:
             self._iterations += child._iterations
-        return result
 
     def _resolve_iex_code(
         self,
@@ -1306,7 +1350,7 @@ class _Ps1Interpreter:
         for stmt in expr.body:
             if (
                 isinstance(stmt, Ps1ExpressionStatement)
-                and not isinstance(stmt.expression, Ps1AssignmentExpression)
+                and not writes_nothing_as_a_statement(stmt.expression)
                 and self._writes_its_null(stmt.expression)
             ):
                 value = self._eval(stmt.expression)
@@ -2480,7 +2524,7 @@ class Ps1FunctionEvaluator(Transformer):
         if funcdef.body is None:
             return None
         try:
-            result = interpreter.execute(funcdef.body, bindings)
+            stream = interpreter.emit(funcdef.body, bindings)
         except InvokeExpression as iex:
             parsed = _parsed_hand_out(iex.code)
             if parsed is None:
@@ -2505,7 +2549,7 @@ class Ps1FunctionEvaluator(Transformer):
             # statement hands that stream while the interpreter drops it: folding would install a
             # shorter stream than the one the host assembles.
             return None
-        replacement = self._value_to_node(result)
+        replacement = self._value_to_node(_written_in_place_of(node, stream))
         if replacement is None:
             return None
         self._replaced_counts[key] = self._replaced_counts.get(key, 0) + 1
@@ -3611,7 +3655,7 @@ class Ps1ForEachPipeline(Transformer):
                 results.extend(interpreter.emit(script_block, {'_': item}))
             except (_Ps1InterpreterError, InvokeExpression):
                 return None
-        return substituted(node, self._results_to_node(results))
+        return substituted(node, self._results_to_node(node, results))
 
     @staticmethod
     def _has_free_variables(script_block: Ps1ScriptBlock) -> bool:
@@ -3668,9 +3712,9 @@ class Ps1ForEachPipeline(Transformer):
         return values
 
     @staticmethod
-    def _results_to_node(results: list[_Value]) -> Expression | None:
+    def _results_to_node(pipeline: Ps1Pipeline, results: list[_Value]) -> Expression | None:
         """
-        Turn the success stream of `<array> | %{ ... }` into a node.
+        Turn the success stream of `<array> | %{ ... }` into a node that stands for *pipeline*.
 
         **A pipeline builds a collection whatever its items are**, so what stands here is the
         stream and nothing narrower — joining a run of one-character strings into one String would
@@ -3683,13 +3727,14 @@ class Ps1ForEachPipeline(Transformer):
         The stream arrives already assembled (see `emit`). Concatenating what a block *returned*
         would flatten a block that hands out one array into the objects inside it: measured,
         `@(1, 2) | %{ $_, $_ }` is four Int32s where `%{ ,($_, $_) }` is two pairs, and a collapsed
-        result spells both the same way. A stream
-        that ends up empty is refused rather than spelled `$null`, because a pipeline that produced
-        no value is not an expression this can put in its place.
+        result spells both the same way, which is also why the spelling is the one
+        `_written_in_place_of` chooses for where the pipeline stands. A stream that ends up empty is
+        refused rather than spelled `$null`, because a pipeline that produced no value is not an
+        expression this can put in its place.
         """
         if not results:
             return None
-        return Ps1FunctionEvaluator._value_to_node(_Ps1Interpreter._collapse(results))
+        return Ps1FunctionEvaluator._value_to_node(_written_in_place_of(pipeline, results))
 
 
 def evaluate_truthy(
