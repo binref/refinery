@@ -2115,6 +2115,109 @@ class TestPs1AStoreIntoATypedArrayConvertsTheValueToItsElementType(TestPs1):
         """))
         self.assertNotIn('72105', output)
 
+    @todo
+    def test_a_number_stored_into_the_result_of_a_split_is_text(self):
+        output = self._deobfuscate_iterative(
+            "function f { $p = 'a,b' -split ','; $p[0] = 5; $p[0] + 1 }; Write-Host (f)"
+        )
+        self.assertEqual(output, "Write-Host '51'")
+
+    def test_a_string_stored_into_an_object_array_stays_a_string(self):
+        output = self._deobfuscate_iterative(
+            "function f { $a = @(1, 2); $a[0] = '5'; $a[0] + 1 }; Write-Host (f)"
+        )
+        self.assertEqual(output, "Write-Host '51'")
+
+
+class TestPs1AnArrayBuiltFromAnotherSharesItsElements(TestPs1):
+
+    def test_a_store_through_an_array_added_to_null_reaches_the_array_added(self):
+        output = self._deobfuscate_iterative(
+            'function f { $k = 1, 2; $b = $null; $b += $k; $b[0] = 9; $k[0] }; Write-Host (f)'
+        )
+        self.assertTrue('function f' in output or output == 'Write-Host 9', output)
+
+    def test_a_store_through_an_inner_array_of_a_concatenation_reaches_the_inner_array(self):
+        output = self._deobfuscate_iterative(
+            'function f { $i = 1, 2; $o = @(0) + (,$i); $o[1][0] = 9; $i[0] }; Write-Host (f)'
+        )
+        self.assertTrue('function f' in output or output == 'Write-Host 9', output)
+
+    def test_a_store_into_the_array_one_call_returned_leaves_the_array_of_another_call_unchanged(self):
+        output = self._deobfuscate_iterative(
+            'function f { ,(New-Object int[] 2) }; $x = f; $y = f; $x[0] = 5; Write-Host $y[0]'
+        )
+        self.assertEqual(output, 'Write-Host 0')
+
+
+class TestPs1AShiftOfAByteComputesInTheByte(TestPs1):
+
+    @todo
+    def test_an_element_of_a_decoded_byte_array_shifted_by_seven_wraps_at_eight_bits(self):
+        output = self._deobfuscate_iterative(
+            "function f { $b = [Convert]::FromBase64String('QQ=='); $b[0] -shl 7 }; Write-Host (f)"
+        )
+        self.assertIn(output, ('Write-Host 128', 'Write-Host ([byte]128)'))
+
+
+class TestPs1AnIncrementWrittenAsAStatementWritesNothing(TestPs1):
+
+    @blocker
+    def test_a_decoder_loop_counting_with_an_increment_statement_folds_to_its_text(self):
+        output = self._deobfuscate_iterative(
+            "function d { $k = 104, 105; $o = ''; $i = 0; while ($i -lt $k.Count) { $o += [char]$k[$i]; $i++ }; $o }; "
+            'Write-Host (d)'
+        )
+        self.assertEqual(output, "Write-Host 'hi'")
+
+    @todo
+    def test_a_body_ending_in_its_counter_after_two_increments_writes_only_the_counter(self):
+        output = self._deobfuscate_iterative('function f { $i = 0; $i++; $i++; $i }; Write-Host (f)')
+        self.assertEqual(output, 'Write-Host 2')
+
+
+class TestPs1AnArrayWrittenWithAUnaryCommaIsUnrolledOnce(TestPs1):
+
+    @todo
+    def test_a_function_writing_one_array_hands_one_element_to_an_array_subexpression(self):
+        output = self._deobfuscate_iterative('function g { ,(1, 2) }; $t = @(g); Write-Host $t.Count')
+        self.assertEqual(output, 'Write-Host 1')
+
+
+class TestPs1ACallThatWritesNothingAssignsNothing(TestPs1):
+
+    @todo
+    def test_an_array_subexpression_of_a_variable_assigned_nothing_is_empty(self):
+        output = self._deobfuscate_iterative(
+            'function g { }; function f { $x = g; @($x).Count }; Write-Host (f)'
+        )
+        self.assertEqual(output, 'Write-Host 0')
+
+
+class TestPs1ADecimalLeavesAnEmulatedBodyWithItsDecimalPlaces(TestPs1):
+
+    def test_a_decimal_with_a_trailing_zero_added_to_text_keeps_its_zero(self):
+        output = self._deobfuscate_iterative("function f { 1.0d }; Write-Host ('x' + (f))")
+        self.assertTrue(
+            'function f' in output or output in ("Write-Host 'x1.0'", "Write-Host ('x' + 1.0d)"),
+            output,
+        )
+
+
+class TestPs1AnEmulatedBodyBuildsNoValueTheHostCouldNotHold(TestPs1):
+
+    def test_a_string_doubled_sixty_four_times_is_not_folded(self):
+        output = self._deobfuscate_iterative(
+            "function f { $s = 'a'; for ($i = 0; $i -lt 64; $i++) { $s += $s }; $s.Length }; Write-Host (f)"
+        )
+        self.assertIn('Write-Host (f)', output)
+
+    def test_five_thousand_appends_to_a_string_fold_to_its_length(self):
+        output = self._deobfuscate_iterative(
+            "function f { $s = ''; for ($i = 0; $i -lt 5000; $i++) { $s += 'a' }; $s.Length }; Write-Host (f)"
+        )
+        self.assertEqual(output, 'Write-Host 5000')
+
 
 class TestPs1AnArgumentIsConvertedToTheTypeOfItsParameter(TestPs1):
 
@@ -2160,3 +2263,35 @@ class TestPs1AnEmulatedCallCountsAgainstTheStepBudget(TestPs1):
             functools.partial(Ps1FunctionEvaluator, max_iterations=1000),
         )
         self.assertIn('$r = 55', output)
+
+
+class TestPs1EachEmulatedCallHasABudgetOfItsOwn(TestPs1):
+
+    _DELAY = 'function w { $i = 0; while ($i -lt 2000) { $i++ }; 1 }'
+    _DECODE = "function d { $o = ''; foreach ($c in 104, 105) { $o += [char]$c }; $o }"
+
+    def _evaluated(self, source: str) -> str:
+        return self._apply(source, functools.partial(Ps1FunctionEvaluator, max_iterations=1000))
+
+    def test_a_decoding_call_after_a_call_that_runs_out_of_budget_is_still_folded(self):
+        output = self._evaluated(F'{self._DELAY}; {self._DECODE}; $a = w; $b = d')
+        self.assertIn("$b = 'hi'", output)
+
+    def test_a_call_that_runs_out_of_budget_keeps_its_function_beside_it(self):
+        output = self._evaluated(F'{self._DELAY}; $a = w; $b = w')
+        self.assertIn('function w', output)
+        self.assertIn('$a = w', output)
+        self.assertIn('$b = w', output)
+
+
+class TestPs1AnEmulatedCallAnswersForTheArgumentsAndTheDefinitionItIsGiven(TestPs1):
+
+    def test_two_calls_with_different_arguments_fold_to_different_values(self):
+        output = self._deobfuscate_iterative('function f($a) { $a + 1 }; Write-Host (f 1); Write-Host (f 2)')
+        self.assertEqual(output, 'Write-Host 2\nWrite-Host 3')
+
+    def test_a_call_after_its_function_is_redefined_answers_for_the_new_definition(self):
+        output = self._deobfuscate_iterative('function f { 1 }; Write-Host (f); function f { 2 }; Write-Host (f)')
+        first, second = [line for line in output.splitlines() if line.startswith('Write-Host')]
+        self.assertIn(first, ('Write-Host 1', 'Write-Host (f)'))
+        self.assertIn(second, ('Write-Host 2', 'Write-Host (f)'))

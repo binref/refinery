@@ -1205,6 +1205,19 @@ BEHAVIOURS: tuple[str, ...] = (
         '@
         Write-Host 'after'
     """),
+    "function d { $k = 104, 105; $o = ''; $i = 0; while ($i -lt $k.Count) { $o += [char]$k[$i]; $i++ }; $o }; "
+    'Write-Host (d)',
+    "function f { $p = 'a,b' -split ','; $p[0] = 5; $p[0] + 1 }; Write-Host (f)",
+    "function f { $b = [Convert]::FromBase64String('QQ=='); $b[0] -shl 7 }; Write-Host (f)",
+    'function g { }; function f { $x = g; @($x).Count }; Write-Host (f)',
+    "function f { $a = @(1, 2); $a[0] = '5'; $a[0] + 1 }; Write-Host (f)",
+    'function f { $k = 1, 2; $b = $null; $b += $k; $b[0] = 9; $k[0] }; Write-Host (f)',
+    'function f { $i = 1, 2; $o = @(0) + (,$i); $o[1][0] = 9; $i[0] }; Write-Host (f)',
+    "function f { 1.0d }; Write-Host ('x' + (f))",
+    "function f { $s = ''; for ($i = 0; $i -lt 5000; $i++) { $s += 'a' }; $s.Length }; Write-Host (f)",
+    'function f($a) { $a + 1 }; Write-Host (f 1); Write-Host (f 2)',
+    'function f { ,(New-Object int[] 2) }; $x = f; $y = f; $x[0] = 5; Write-Host $y[0]',
+    'function f { 1 }; Write-Host (f); function f { 2 }; Write-Host (f)',
 )
 
 
@@ -2453,6 +2466,65 @@ TYPES: tuple[str, ...] = (
     "$t = [Convert].GetMethod('FromBase64String', [type[]]@([string]))"
     ".Invoke($Null, @($x)); Write-Output (,$t); Write-Output $t",
     "$t = [Text.StringBuilder]::new('ab').ToString(); Write-Output (,$t); Write-Output $t",
+
+    #: What a store into an element leaves there, by the type of the array stored into, and the
+    #: type of array each producer hands out.
+    "$a = [int[]](1, 2); $a[0] = '5'; $t = $a[0]; Write-Output (,$t); Write-Output ($t + 1)",
+    '$a = [int[]](1, 2); $a[0] = 2.5; $t = $a[0]; Write-Output (,$t); Write-Output $t',
+    '$a = [byte[]](1, 2); $a[0] = 300; $t = $a[0]; Write-Output (,$t); Write-Output $t',
+    "$a = New-Object byte[] 1; $a[0] = '7'; $t = $a[0]; Write-Output (,$t); Write-Output $t",
+    '$a = New-Object char[] 1; $a[0] = 72; $t = $a[0]; Write-Output (,$t); Write-Output $t',
+    "$a = @(1, 2); $a[0] = '5'; $t = $a[0]; Write-Output (,$t); Write-Output ($t + 1)",
+    "$a = 'a,b' -split ','; $a[0] = 5; $t = $a[0]; Write-Output (,$t); Write-Output ($t + 1)",
+    "$a = 'a,b' -split ','; $a[0] = $null; $t = $a[0]; Write-Output (,$t); Write-Output ($null -eq $t)",
+    "$a = 'a,b' -split ','; Write-Output (,$a)",
+    "$a = 'a,b'.Split(','); Write-Output (,$a)",
+    "$a = [Text.Encoding]::ASCII.GetBytes('ab'); Write-Output (,$a)",
+    "$a = [Convert]::FromBase64String('aGk='); Write-Output (,$a)",
+    '$a = New-Object byte[] 2; Write-Output (,$a)',
+    '$a = [int[]](1, 2); Write-Output (,$a)',
+
+    #: What the operators make of an array whose elements have one type, and whether an array
+    #: shares its elements with the arrays built from it.
+    "foreach ($b in ([byte[]]@()), ([byte[]](0)), ([byte[]](1, 2)), ([char[]]''), ([char[]]'a'), ([char[]][char]0)) "
+    '{ Write-Output ([bool]$b) }',
+    '$b = [byte[]](1, 2); $t = $b + 3; Write-Output (,$t); foreach ($e in $t) { Write-Output $e }',
+    '$t = [byte[]](1, 2) + 3; Write-Output (,$t); foreach ($e in $t) { Write-Output $e }',
+    '$b = [byte[]](1, 2); $t = $b * 2; Write-Output (,$t); foreach ($e in $t) { Write-Output $e }',
+    '$t = [byte[]](1, 2) * 2; Write-Output (,$t); foreach ($e in $t) { Write-Output $e }',
+    '$b = [byte[]](1, 2); $t = $b -eq 2; Write-Output (,$t); foreach ($e in $t) { Write-Output $e }',
+    '$t = [byte[]](1, 2) -eq 2; Write-Output (,$t); foreach ($e in $t) { Write-Output $e }',
+    "$c = [char[]]'ab'; $t = $c -eq 'a'; Write-Output (,$t); foreach ($e in $t) { Write-Output $e }",
+    '$s = [string[]]@(); $t = $s -and $true; Write-Output (,$t)',
+    "$c = [char[]]'ab'; $t = @(0) + $c; Write-Output (,$t); Write-Output $t.Count; foreach ($e in $t) { Write-Output $e }",
+    '$a = [byte[]](1, 2); $b = [byte[]]$a; $b[0] = 9; Write-Output $a[0]; Write-Output ([object]::ReferenceEquals($a, $b))',
+    '$k = 1, 2; $b = $null; $b += $k; $b[0] = 9; Write-Output $k[0]',
+    '$i = 1, 2; $o = @(0) + (,$i); $o[1][0] = 9; Write-Output $i[0]',
+
+    #: What a variable holds that was assigned a call writing nothing, and what each reader of it
+    #: makes of that.
+    "function g { }; $x = g; $x; Write-Output 'a'; Write-Output $x; Write-Output 'b'; "
+    'Write-Output @($x).Count; Write-Output ($null -eq $x); Write-Output ($x + 1)',
+    "function g { }; $x = g; $x | ForEach-Object { 'ran' }; Write-Output 'end'",
+    "function g { }; $x = g; foreach ($i in $x) { 'loop' }; Write-Output 'end'",
+    'function g { }; $x = g; function zqh($p) { Write-Output ($null -eq $p); Write-Output @($p).Count }; zqh $x',
+    'function g { }; $x = g; $y = $x; Write-Output @($y).Count',
+    'function g { }; $x = g; $y = @($x, 1); Write-Output $y.Count',
+    '$x = Write-Output 1 > $null; Write-Output @($x).Count',
+
+    #: The width a shift computes at, for operands narrower than an Int32.
+    '$t = [byte]255 -shl 1; Write-Output (,$t); Write-Output $t',
+    '$t = [byte]65 -shl 7; Write-Output (,$t); Write-Output $t',
+    '$t = [byte]1 -shl 32; Write-Output (,$t); Write-Output $t',
+    '$t = [byte]255 -shr 1; Write-Output (,$t); Write-Output $t',
+    '$t = [sbyte]64 -shl 1; Write-Output (,$t); Write-Output $t',
+    '$t = [int16]16384 -shl 2; Write-Output (,$t); Write-Output $t',
+    '$t = [uint32]4294967295 -shl 1; Write-Output (,$t); Write-Output $t',
+    '$l = [byte]255; $r = 1; $t = $l -shl $r; Write-Output (,$t); Write-Output $t',
+    '$l = [byte]65; $r = 7; $t = $l -shl $r; Write-Output (,$t); Write-Output $t',
+    '$l = [byte]1; $r = -1; $t = $l -shl $r; Write-Output (,$t); Write-Output $t',
+    '$l = [byte]1; $r = 32; $t = $l -shl $r; Write-Output (,$t); Write-Output $t',
+    "$b = [Convert]::FromBase64String('QQ=='); $t = $b[0] -shl 7; Write-Output (,$t); Write-Output $t",
 )
 
 

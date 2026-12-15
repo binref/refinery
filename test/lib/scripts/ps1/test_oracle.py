@@ -398,6 +398,21 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "Write-Output ($c -join '')":
         'The read is folded to `xy` where the snippet writes `ab`: `ReadBlock` fills the array it '
         'is handed, and it is not among the calls that are read as writing their argument.',
+    "function d { $k = 104, 105; $o = ''; $i = 0; while ($i -lt $k.Count) { $o += [char]$k[$i]; $i++ }; $o }; "
+    'Write-Host (d)':
+        'The call is folded to `0 1 hi` where the snippet writes `hi`: an increment written as a '
+        'statement writes nothing on 5.1, and the interpreter adds the value of each `$i++` to '
+        'what the body writes.',
+    "function f { $p = 'a,b' -split ','; $p[0] = 5; $p[0] + 1 }; Write-Host (f)":
+        'The call is folded to `6` where the snippet writes `51`: `-split` hands out a '
+        '`String[]`, so the store converts 5 to text, and the interpreter keeps the number.',
+    "function f { $b = [Convert]::FromBase64String('QQ=='); $b[0] -shl 7 }; Write-Host (f)":
+        'The call is folded to `8320` where the snippet writes `128`: an element of the `Byte[]` '
+        'is a Byte, a shift of a Byte computes in the Byte, and the interpreter shifts an Int32.',
+    'function g { }; function f { $x = g; @($x).Count }; Write-Host (f)':
+        'The call is folded to `1` where the snippet writes `0`: a call that writes nothing '
+        'assigns nothing, which `@( )` counts as no element, and the interpreter assigns `$null`, '
+        'which it counts as one.',
 }
 
 
@@ -4758,6 +4773,218 @@ TYPE_TRANSCRIPTS: dict[str, tuple[str, ...]] = {
             'OUT\tSystem.String\tab',
             'OUT\tSystem.String\tab',
         ),
+    "$a = [int[]](1, 2); $a[0] = '5'; $t = $a[0]; Write-Output (,$t); Write-Output ($t + 1)":
+        (
+            'OUT\tSystem.Int32\t5',
+            'OUT\tSystem.Int32\t6',
+        ),
+    '$a = [int[]](1, 2); $a[0] = 2.5; $t = $a[0]; Write-Output (,$t); Write-Output $t':
+        (
+            'OUT\tSystem.Int32\t2',
+            'OUT\tSystem.Int32\t2',
+        ),
+    '$a = [byte[]](1, 2); $a[0] = 300; $t = $a[0]; Write-Output (,$t); Write-Output $t':
+        (
+            'ERROR\tInvalidCastIConvertible\tSystem.Management.Automation.RuntimeException',
+            'OUT\tSystem.Byte\t1',
+            'OUT\tSystem.Byte\t1',
+        ),
+    "$a = New-Object byte[] 1; $a[0] = '7'; $t = $a[0]; Write-Output (,$t); Write-Output $t":
+        (
+            'OUT\tSystem.Byte\t7',
+            'OUT\tSystem.Byte\t7',
+        ),
+    '$a = New-Object char[] 1; $a[0] = 72; $t = $a[0]; Write-Output (,$t); Write-Output $t':
+        (
+            'OUT\tSystem.Char\tH',
+            'OUT\tSystem.Char\tH',
+        ),
+    "$a = @(1, 2); $a[0] = '5'; $t = $a[0]; Write-Output (,$t); Write-Output ($t + 1)":
+        (
+            'OUT\tSystem.String\t5',
+            'OUT\tSystem.String\t51',
+        ),
+    "$a = 'a,b' -split ','; $a[0] = 5; $t = $a[0]; Write-Output (,$t); Write-Output ($t + 1)":
+        (
+            'OUT\tSystem.String\t5',
+            'OUT\tSystem.String\t51',
+        ),
+    "$a = 'a,b' -split ','; $a[0] = $null; $t = $a[0]; Write-Output (,$t); Write-Output ($null -eq $t)":
+        (
+            'OUT\tSystem.String\t',
+            'OUT\tSystem.Boolean\tFalse',
+        ),
+    "$a = 'a,b' -split ','; Write-Output (,$a)":
+        ('OUT\tSystem.String[]\ta b',),
+    "$a = 'a,b'.Split(','); Write-Output (,$a)":
+        ('OUT\tSystem.String[]\ta b',),
+    "$a = [Text.Encoding]::ASCII.GetBytes('ab'); Write-Output (,$a)":
+        ('OUT\tSystem.Byte[]\t97 98',),
+    "$a = [Convert]::FromBase64String('aGk='); Write-Output (,$a)":
+        ('OUT\tSystem.Byte[]\t104 105',),
+    '$a = New-Object byte[] 2; Write-Output (,$a)':
+        ('OUT\tSystem.Byte[]\t0 0',),
+    '$a = [int[]](1, 2); Write-Output (,$a)':
+        ('OUT\tSystem.Int32[]\t1 2',),
+    "foreach ($b in ([byte[]]@()), ([byte[]](0)), ([byte[]](1, 2)), ([char[]]''), ([char[]]'a'), ([char[]][char]0)) "
+    '{ Write-Output ([bool]$b) }':
+        (
+            'OUT\tSystem.Boolean\tFalse',
+            'OUT\tSystem.Boolean\tFalse',
+            'OUT\tSystem.Boolean\tTrue',
+            'OUT\tSystem.Boolean\tFalse',
+            'OUT\tSystem.Boolean\tTrue',
+            'OUT\tSystem.Boolean\tTrue',
+        ),
+    '$b = [byte[]](1, 2); $t = $b + 3; Write-Output (,$t); foreach ($e in $t) { Write-Output $e }':
+        (
+            'OUT\tSystem.Object[]\t1 2 3',
+            'OUT\tSystem.Byte\t1',
+            'OUT\tSystem.Byte\t2',
+            'OUT\tSystem.Int32\t3',
+        ),
+    '$t = [byte[]](1, 2) + 3; Write-Output (,$t); foreach ($e in $t) { Write-Output $e }':
+        (
+            'OUT\tSystem.Object[]\t1 2 3',
+            'OUT\tSystem.Byte\t1',
+            'OUT\tSystem.Byte\t2',
+            'OUT\tSystem.Int32\t3',
+        ),
+    '$b = [byte[]](1, 2); $t = $b * 2; Write-Output (,$t); foreach ($e in $t) { Write-Output $e }':
+        (
+            'OUT\tSystem.Byte[]\t1 2 1 2',
+            'OUT\tSystem.Byte\t1',
+            'OUT\tSystem.Byte\t2',
+            'OUT\tSystem.Byte\t1',
+            'OUT\tSystem.Byte\t2',
+        ),
+    '$t = [byte[]](1, 2) * 2; Write-Output (,$t); foreach ($e in $t) { Write-Output $e }':
+        (
+            'OUT\tSystem.Byte[]\t1 2 1 2',
+            'OUT\tSystem.Byte\t1',
+            'OUT\tSystem.Byte\t2',
+            'OUT\tSystem.Byte\t1',
+            'OUT\tSystem.Byte\t2',
+        ),
+    '$b = [byte[]](1, 2); $t = $b -eq 2; Write-Output (,$t); foreach ($e in $t) { Write-Output $e }':
+        (
+            'OUT\tSystem.Object[]\t2',
+            'OUT\tSystem.Byte\t2',
+        ),
+    '$t = [byte[]](1, 2) -eq 2; Write-Output (,$t); foreach ($e in $t) { Write-Output $e }':
+        (
+            'OUT\tSystem.Object[]\t2',
+            'OUT\tSystem.Byte\t2',
+        ),
+    "$c = [char[]]'ab'; $t = $c -eq 'a'; Write-Output (,$t); foreach ($e in $t) { Write-Output $e }":
+        (
+            'OUT\tSystem.Object[]\ta',
+            'OUT\tSystem.Char\ta',
+        ),
+    '$s = [string[]]@(); $t = $s -and $true; Write-Output (,$t)':
+        ('OUT\tSystem.Boolean\tFalse',),
+    "$c = [char[]]'ab'; $t = @(0) + $c; Write-Output (,$t); Write-Output $t.Count; foreach ($e in $t) { Write-Output $e }":
+        (
+            'OUT\tSystem.Object[]\t0 a b',
+            'OUT\tSystem.Int32\t3',
+            'OUT\tSystem.Int32\t0',
+            'OUT\tSystem.Char\ta',
+            'OUT\tSystem.Char\tb',
+        ),
+    '$a = [byte[]](1, 2); $b = [byte[]]$a; $b[0] = 9; Write-Output $a[0]; Write-Output ([object]::ReferenceEquals($a, $b))':
+        (
+            'OUT\tSystem.Byte\t9',
+            'OUT\tSystem.Boolean\tTrue',
+        ),
+    '$k = 1, 2; $b = $null; $b += $k; $b[0] = 9; Write-Output $k[0]':
+        ('OUT\tSystem.Int32\t9',),
+    '$i = 1, 2; $o = @(0) + (,$i); $o[1][0] = 9; Write-Output $i[0]':
+        ('OUT\tSystem.Int32\t9',),
+    "function g { }; $x = g; $x; Write-Output 'a'; Write-Output $x; Write-Output 'b'; "
+    'Write-Output @($x).Count; Write-Output ($null -eq $x); Write-Output ($x + 1)':
+        (
+            'OUT\tSystem.String\ta',
+            'OUT\t\t<null>',
+            'OUT\tSystem.String\tb',
+            'OUT\tSystem.Int32\t0',
+            'OUT\tSystem.Boolean\tTrue',
+            'OUT\tSystem.Int32\t1',
+        ),
+    "function g { }; $x = g; $x | ForEach-Object { 'ran' }; Write-Output 'end'":
+        ('OUT\tSystem.String\tend',),
+    "function g { }; $x = g; foreach ($i in $x) { 'loop' }; Write-Output 'end'":
+        ('OUT\tSystem.String\tend',),
+    'function g { }; $x = g; function zqh($p) { Write-Output ($null -eq $p); Write-Output @($p).Count }; zqh $x':
+        (
+            'OUT\tSystem.Boolean\tTrue',
+            'OUT\tSystem.Int32\t1',
+        ),
+    'function g { }; $x = g; $y = $x; Write-Output @($y).Count':
+        ('OUT\tSystem.Int32\t0',),
+    'function g { }; $x = g; $y = @($x, 1); Write-Output $y.Count':
+        ('OUT\tSystem.Int32\t2',),
+    '$x = Write-Output 1 > $null; Write-Output @($x).Count':
+        ('OUT\tSystem.Int32\t0',),
+    '$t = [byte]255 -shl 1; Write-Output (,$t); Write-Output $t':
+        (
+            'OUT\tSystem.Byte\t254',
+            'OUT\tSystem.Byte\t254',
+        ),
+    '$t = [byte]65 -shl 7; Write-Output (,$t); Write-Output $t':
+        (
+            'OUT\tSystem.Byte\t128',
+            'OUT\tSystem.Byte\t128',
+        ),
+    '$t = [byte]1 -shl 32; Write-Output (,$t); Write-Output $t':
+        (
+            'OUT\tSystem.Byte\t1',
+            'OUT\tSystem.Byte\t1',
+        ),
+    '$t = [byte]255 -shr 1; Write-Output (,$t); Write-Output $t':
+        (
+            'OUT\tSystem.Byte\t127',
+            'OUT\tSystem.Byte\t127',
+        ),
+    '$t = [sbyte]64 -shl 1; Write-Output (,$t); Write-Output $t':
+        (
+            'OUT\tSystem.SByte\t-128',
+            'OUT\tSystem.SByte\t-128',
+        ),
+    '$t = [int16]16384 -shl 2; Write-Output (,$t); Write-Output $t':
+        (
+            'OUT\tSystem.Int16\t0',
+            'OUT\tSystem.Int16\t0',
+        ),
+    '$t = [uint32]4294967295 -shl 1; Write-Output (,$t); Write-Output $t':
+        (
+            'OUT\tSystem.UInt32\t4294967294',
+            'OUT\tSystem.UInt32\t4294967294',
+        ),
+    '$l = [byte]255; $r = 1; $t = $l -shl $r; Write-Output (,$t); Write-Output $t':
+        (
+            'OUT\tSystem.Byte\t254',
+            'OUT\tSystem.Byte\t254',
+        ),
+    '$l = [byte]65; $r = 7; $t = $l -shl $r; Write-Output (,$t); Write-Output $t':
+        (
+            'OUT\tSystem.Byte\t128',
+            'OUT\tSystem.Byte\t128',
+        ),
+    '$l = [byte]1; $r = -1; $t = $l -shl $r; Write-Output (,$t); Write-Output $t':
+        (
+            'OUT\tSystem.Byte\t0',
+            'OUT\tSystem.Byte\t0',
+        ),
+    '$l = [byte]1; $r = 32; $t = $l -shl $r; Write-Output (,$t); Write-Output $t':
+        (
+            'OUT\tSystem.Byte\t1',
+            'OUT\tSystem.Byte\t1',
+        ),
+    "$b = [Convert]::FromBase64String('QQ=='); $t = $b[0] -shl 7; Write-Output (,$t); Write-Output $t":
+        (
+            'OUT\tSystem.Byte\t128',
+            'OUT\tSystem.Byte\t128',
+        ),
 }
 
 
@@ -4970,6 +5197,35 @@ TYPE_DEFECTS: dict[str, str] = {
         'The operator converts its right operand to the number its left is on 5.1, and a word is '
         'the InvalidCastFromStringToInteger the row measures. The interpreter concatenates where '
         'the host converts, so the fold answers the String the digits spell.',
+    '$a = [byte[]](1, 2); $a[0] = 300; $t = $a[0]; Write-Output (,$t); Write-Output $t':
+        'A store into an element of a `byte[]` converts the value to a Byte, and 300 is the '
+        'InvalidCastIConvertible the row measures, so the element keeps its 1. The interpreter '
+        'stores the number unconverted, and the fold writes the Int32 300.',
+    "$a = New-Object byte[] 1; $a[0] = '7'; $t = $a[0]; Write-Output (,$t); Write-Output $t":
+        'The store converts the String to the Byte 7. The interpreter keeps the String, and the '
+        'fold writes `\'7\'`.',
+    '$a = New-Object char[] 1; $a[0] = 72; $t = $a[0]; Write-Output (,$t); Write-Output $t':
+        'The store converts the number to the Char `H`. The interpreter keeps the Int32, and the '
+        'fold writes 72.',
+    "$a = 'a,b' -split ','; $a[0] = 5; $t = $a[0]; Write-Output (,$t); Write-Output ($t + 1)":
+        '`-split` hands out a `String[]`, so the store converts 5 to the String `5` and the '
+        'addition concatenates to `51`. The interpreter keeps the Int32, and the fold writes 5 '
+        'and 6.',
+    "$a = 'a,b' -split ','; $a[0] = $null; $t = $a[0]; Write-Output (,$t); Write-Output ($null -eq $t)":
+        'The store into the `String[]` converts `$null` to the empty String, which is not `$null`. '
+        'The interpreter stores `$null`, and the fold writes `$Null` and `$True`.',
+    "$a = 'a,b' -split ','; Write-Output (,$a)":
+        'The fold spells the `String[]` the operator hands out as an array literal, which is an '
+        '`Object[]`: the values agree and the recorded type of the array does not.',
+    "$a = 'a,b'.Split(','); Write-Output (,$a)":
+        'The same spelling, of the `String[]` the method hands out.',
+    "$a = [Convert]::FromBase64String('aGk='); Write-Output (,$a)":
+        'The same spelling, of the `Byte[]` the method hands out: its elements are written as '
+        'Int32 numerals and the array as an `Object[]`.',
+    "$b = [Convert]::FromBase64String('QQ=='); $t = $b[0] -shl 7; Write-Output (,$t); Write-Output $t":
+        'The element is a Byte, and a shift of a Byte computes in the Byte, so 65 shifted by 7 is '
+        '128. The fold spells the elements of the array as Int32 numerals, so the shift is one of '
+        'an Int32 and the output writes 8320.',
 }
 
 #: Which words 5.1 read as a command name, for each script whose corruption entry turns on where a

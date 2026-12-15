@@ -172,6 +172,16 @@ class TestPS1StringReplace(TestPs1):
         self.assertIn(' -replace ', result)
 
 
+class TestPs1AByteArrayDecodedFromBase64KeepsItsElementType(TestPs1):
+
+    @todo
+    def test_a_decoded_byte_shifted_by_seven_wraps_at_eight_bits(self):
+        output = self._deobfuscate_iterative(
+            "$b = [Convert]::FromBase64String('QQ=='); Write-Host ($b[0] -shl 7)"
+        )
+        self.assertIn(output, ('Write-Host 128', 'Write-Host ([byte]128)'))
+
+
 class TestPs1ComparisonFolding(TestPs1):
 
     def test_eq_true(self):

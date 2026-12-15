@@ -110,16 +110,16 @@ class _Coverage(NamedTuple):
 COVERAGE: dict[str, _Coverage] = {
     ''               : _Coverage(5, 2),
     'System.Boolean' : _Coverage(173, 97),
-    'System.Byte'    : _Coverage(5, 5),
+    'System.Byte'    : _Coverage(9, 9),
     'System.Char'    : _Coverage(8, 6),
     'System.Double'  : _Coverage(45, 25),
-    'System.Int16'   : _Coverage(1, 0),
+    'System.Int16'   : _Coverage(2, 0),
     'System.Int32'   : _Coverage(121, 84),
     'System.Int64'   : _Coverage(29, 21),
-    'System.SByte'   : _Coverage(2, 0),
+    'System.SByte'   : _Coverage(3, 0),
     'System.String'  : _Coverage(66, 24),
     'System.UInt16'  : _Coverage(2, 0),
-    'System.UInt32'  : _Coverage(5, 0),
+    'System.UInt32'  : _Coverage(6, 0),
     'System.UInt64'  : _Coverage(2, 0),
 }
 
