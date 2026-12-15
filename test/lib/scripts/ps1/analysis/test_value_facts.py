@@ -30,6 +30,7 @@ from refinery.lib.scripts.ps1.analysis.values import (
     NOTHING,
     NULL,
     UNKNOWN,
+    Ps1Array,
     Ps1Constant,
     Ps1Fact,
     Ps1Outcome,
@@ -44,6 +45,7 @@ from refinery.lib.scripts.ps1.analysis.values import (
     convert,
     evaluate,
     fact_of,
+    frozen,
     integer_of,
     is_truthy,
     read,
@@ -107,6 +109,7 @@ BOOLEAN = _type('System.Boolean')
 DOUBLE = _type('System.Double')
 DECIMAL = _type('System.Decimal')
 OBJECT_ARRAY = _type('System.Object[]')
+BYTE_ARRAY = _type('System.Byte[]')
 ARRAY = _type('System.Array')
 
 
@@ -3535,7 +3538,7 @@ class TestPs1EvaluateAgreesOrRefuses(unittest.TestCase):
 
     def test_an_expression_the_source_pins_evaluates_to_exactly_what_it_pins(self):
         compared = [site for site in SITES if read(site.node) is not UNKNOWN]
-        self.assertEqual(len(compared), 3457)
+        self.assertEqual(len(compared), 3458)
         self.assertEqual(
             [
                 site.source for site in compared
@@ -3550,7 +3553,7 @@ class TestPs1EvaluateAgreesOrRefuses(unittest.TestCase):
             if resolve_expression_type(site.node) is not None
             and type_of(evaluate(site.node).value) is not None
         ]
-        self.assertEqual(len(compared), 3487)
+        self.assertEqual(len(compared), 3488)
         self.assertEqual(
             [
                 site.source for site in compared
@@ -3566,7 +3569,7 @@ class TestPs1EvaluateAgreesOrRefuses(unittest.TestCase):
             if candidate_types(site.node, CLOSED_WORLD)
             and type_of(evaluate(site.node).value) is not None
         ]
-        self.assertEqual(len(compared), 3487)
+        self.assertEqual(len(compared), 3488)
         self.assertEqual(
             [
                 site.source for site in compared
@@ -3592,7 +3595,7 @@ class TestPs1EvaluateAgreesOrRefuses(unittest.TestCase):
             [row.source for row in STRINGS if row.named != Ps1Constant(STRING, row.text)], [])
 
     def test_the_bytes_the_array_reader_collects_are_the_numbers_the_elements_name(self):
-        self.assertEqual(len(BYTE_ARRAYS), 179)
+        self.assertEqual(len(BYTE_ARRAYS), 180)
         self.assertEqual(
             [row.source for row in BYTE_ARRAYS if list(row.collected) != row.payloads], [])
 
@@ -3604,7 +3607,7 @@ class TestPs1EvaluateAgreesOrRefuses(unittest.TestCase):
         self.assertEqual(
             [expression for expression, expected in BYTE_ARRAY_ROWS.items()
              if answered[expression] not in (None, expected)], [])
-        self.assertEqual(len([one for one in answered.values() if one is not None]), 8)
+        self.assertEqual(len([one for one in answered.values() if one is not None]), 9)
 
     def test_a_row_the_host_threw_on_names_no_bytes_the_reader_answers(self):
         threw = [
@@ -3616,7 +3619,6 @@ class TestPs1EvaluateAgreesOrRefuses(unittest.TestCase):
             [expression for expression in threw
              if collect_byte_array(_slot(expression)) is not None], [])
 
-    @backlog
     def test_a_byte_array_cast_over_a_char_array_cast_collects_the_elements(self):
         self.assertEqual(collect_byte_array(_slot('[byte[]][char[]](80, 85)')), b'PU')
 
@@ -3691,7 +3693,7 @@ class TestPs1EvaluateCarriesAThrowUp(unittest.TestCase):
             for child in site.node.children()
             if isinstance(child, Expression) and evaluate(child).may_throw
         ]
-        self.assertEqual(len(compared), 2873)
+        self.assertEqual(len(compared), 2869)
         self.assertEqual(
             [site.source for site, _ in compared if not evaluate(site.node).may_throw], [])
 
@@ -3877,6 +3879,97 @@ class TestPs1OperatorCaseDoesNotChangeTheAnswer(unittest.TestCase):
                     with self.subTest(F'{left!r} {operator} {right!r}'):
                         self.assertEqual(
                             apply(operator.upper(), left, right), apply(operator, left, right))
+
+
+class TestPs1AnArrayOfOneElementTypeFollowsTheCollectionRules(unittest.TestCase):
+
+    def test_an_array_of_one_element_type_is_as_true_as_the_elements_it_holds_make_it(self):
+        expressions = [
+            '[byte[]]@()',
+            '[byte[]](0)',
+            '[byte[]](1, 2)',
+            "[char[]]''",
+            "[char[]]'a'",
+            '[char[]][char]0',
+        ]
+        self.assertEqual(
+            [is_truthy(_slot(expression)) for expression in expressions],
+            [False, False, True, False, True, True],
+        )
+
+    def test_adding_to_a_byte_array_builds_an_object_array_that_keeps_the_bytes(self):
+        self.assertEqual(
+            _evaluated('[byte[]](1, 2) + 3'),
+            Ps1Outcome(NEVER, Ps1Constant(OBJECT_ARRAY, (
+                Ps1Constant(BYTE, 1),
+                Ps1Constant(BYTE, 2),
+                Ps1Constant(INT32, 3),
+            ))),
+        )
+
+    def test_repeating_a_byte_array_keeps_its_type(self):
+        one, two = Ps1Constant(BYTE, 1), Ps1Constant(BYTE, 2)
+        self.assertEqual(
+            _evaluated('[byte[]](1, 2) * 2'),
+            Ps1Outcome(NEVER, Ps1Constant(BYTE_ARRAY, (one, two, one, two))),
+        )
+
+    def test_a_comparison_filters_a_byte_array_into_an_object_array_of_the_bytes_it_keeps(self):
+        self.assertEqual(
+            _evaluated('[byte[]](1, 2) -eq 2'),
+            Ps1Outcome(NEVER, Ps1Constant(OBJECT_ARRAY, (Ps1Constant(BYTE, 2),))),
+        )
+
+    def test_a_comparison_filters_a_char_array_into_an_object_array_of_the_chars_it_keeps(self):
+        self.assertEqual(
+            _evaluated("[char[]]'ab' -eq 'a'"),
+            Ps1Outcome(NEVER, Ps1Constant(OBJECT_ARRAY, (Ps1Constant(CHAR, 'a'),))),
+        )
+
+    def test_adding_a_char_array_to_an_object_array_appends_its_chars(self):
+        self.assertEqual(
+            _evaluated("@(0) + [char[]]'ab'"),
+            Ps1Outcome(NEVER, Ps1Constant(OBJECT_ARRAY, (
+                Ps1Constant(INT32, 0),
+                Ps1Constant(CHAR, 'a'),
+                Ps1Constant(CHAR, 'b'),
+            ))),
+        )
+
+
+class TestPs1AnArrayWithIdentityIsHandedBackWhereTheHostHandsItBack(unittest.TestCase):
+
+    @staticmethod
+    def _array(*payloads: int) -> Ps1Array:
+        return Ps1Array(OBJECT_ARRAY, [Ps1Constant(INT32, one) for one in payloads])
+
+    def test_two_arrays_holding_the_same_elements_are_two_values(self):
+        self.assertNotEqual(self._array(1), self._array(1))
+
+    def test_null_plus_an_array_is_that_array(self):
+        array = self._array(1, 2)
+        self.assertIs(apply('+', NULL, array).value, array)
+
+    def test_an_array_repeated_once_is_that_array(self):
+        array = self._array(1, 2)
+        self.assertIs(apply('*', array, Ps1Constant(INT32, 1)).value, array)
+
+    def test_a_byte_array_cast_to_its_own_type_is_that_array(self):
+        array = Ps1Array(BYTE_ARRAY, [Ps1Constant(BYTE, 1), Ps1Constant(BYTE, 2)])
+        self.assertIs(convert(array, BYTE_ARRAY).value, array)
+
+    def test_an_array_added_to_another_holds_the_elements_of_both_as_they_are(self):
+        inner = self._array(1, 2)
+        outer = apply('+', self._array(0), Ps1Array(OBJECT_ARRAY, [inner])).value
+        self.assertIs(_elements(outer)[1], inner)
+
+    def test_an_array_with_identity_is_written_as_the_elements_it_holds(self):
+        self.assertEqual(_spelled(frozen(self._array(1, 2))), '1, 2')
+
+    def test_an_array_that_holds_itself_has_no_value_to_write(self):
+        array = self._array(1)
+        array.elements.append(array)
+        self.assertIs(frozen(array), UNKNOWN)
 
 
 if __name__ == '__main__':

@@ -791,6 +791,27 @@ class Ps1Constant(Ps1Fact):
         return hash((self.type, keyed))
 
 
+@dataclasses.dataclass(eq=False, repr=False)
+class Ps1Array(Ps1Fact):
+    """
+    An array that has identity: a store into it is seen through every name that holds it, and two
+    arrays holding the same elements are two values. This is the array a running script holds, and
+    the one an emulation of it has to hold. A `Ps1Constant` array is a value read off the source or
+    built by an operation, which nothing can store into; the rules here read both alike and hand an
+    operand back as it stands wherever 5.1 does — measured, `$null + $x`, `$x * 1` and `[byte[]]` of
+    a `Byte[]` are the array `$x` itself.
+
+    `type` is the array's .NET type, `System.Object[]` or one whose elements all have one type, and
+    each element is a fact of its own, so an element that is an array is that array and not a copy.
+    """
+
+    type: Ps1TypeName
+    elements: list[Ps1Fact]
+
+    def __repr__(self) -> str:
+        return F'Array({self.type}, {len(self.elements)} elements at {id(self):#x})'
+
+
 class Ps1Throws(enum.Enum):
     """
     How an operation stands with respect to throwing, on one three-valued axis. `NEVER` is a claim
@@ -906,9 +927,31 @@ def type_of(fact: Ps1Fact) -> Ps1TypeName | None:
     The .NET type a fact carries, or `None` for `UNKNOWN` and `NULL`. `None` is *no type is named
     here* in both cases, and a caller that needs to tell them apart compares against `NULL`.
     """
-    if isinstance(fact, (Ps1Typed, Ps1Constant)):
+    if isinstance(fact, (Ps1Typed, Ps1Constant, Ps1Array)):
         return fact.type
     return None
+
+
+def frozen(fact: Ps1Fact) -> Ps1Fact:
+    """
+    The value an array with identity holds right now, as a `Ps1Constant` nothing can store into, or
+    the fact itself where it holds no such array. An array that holds itself has no such value: no
+    spelling builds it, so it is `UNKNOWN`.
+    """
+    return _frozen(fact, frozenset())
+
+
+def _frozen(fact: Ps1Fact, holding: frozenset[int]) -> Ps1Fact:
+    elements = _elements(fact)
+    if elements is None:
+        return fact
+    if id(fact) in holding:
+        return UNKNOWN
+    inside = holding | {id(fact)}
+    copied = tuple(_frozen(one, inside) for one in elements)
+    if any(one is UNKNOWN for one in copied):
+        return UNKNOWN
+    return Ps1Constant(typing.cast(Ps1TypeName, type_of(fact)), copied)
 
 
 def type_test(fact: Ps1Fact, target: str | Ps1TypeName) -> bool | None:
@@ -1339,13 +1382,9 @@ def _stream(
         if not isinstance(statement, Ps1ExpressionStatement) or statement.expression is None:
             return None
         outcome = of(statement.expression)
-        inner = outcome.value
-        if (
-            isinstance(inner, Ps1Constant)
-            and inner.type in (_OBJECT_ARRAY, _CHAR_ARRAY, _BYTE_ARRAY)
-            and isinstance(inner.payload, tuple)
-        ):
-            outcomes.extend(Ps1Outcome(outcome.throws, one) for one in inner.payload)
+        inner = _elements(outcome.value)
+        if inner is not None:
+            outcomes.extend(Ps1Outcome(outcome.throws, one) for one in inner)
         else:
             outcomes.append(outcome)
     return outcomes
@@ -1372,7 +1411,7 @@ def _is_value(fact: Ps1Fact) -> bool:
     Whether a fact names a value rather than a bound on one. `$null` is one: it is what an absent
     value *is*, not the absence of knowledge about it.
     """
-    return fact is NULL or isinstance(fact, Ps1Constant)
+    return fact is NULL or isinstance(fact, (Ps1Constant, Ps1Array))
 
 
 def _cast_spelling(node: Ps1CastExpression) -> Ps1Fact:
@@ -1745,6 +1784,9 @@ def apply(operator: str, left: Ps1Fact, right: Ps1Fact) -> Ps1Outcome:
     if cell is None:
         return NOTHING
     if not cell.may_throw or _throws_are_modelled(operator, left, right):
+        kept = _kept_operand(operator, left, right)
+        if kept is not None:
+            return Ps1Outcome(NEVER, kept)
         try:
             computed = _kernel(operator, left, right)
         except _Throws as throw:
@@ -1754,6 +1796,24 @@ def apply(operator: str, left: Ps1Fact, right: Ps1Fact) -> Ps1Outcome:
             if stamped is not UNKNOWN:
                 return Ps1Outcome(NEVER, stamped)
     return _from_binary_cell(cell, _spans(left, right))
+
+
+def _kept_operand(operator: str, left: Ps1Fact, right: Ps1Fact) -> Ps1Fact | None:
+    """
+    The operand an operation hands back as it stands rather than building a value of its own, or
+    `None` where it builds one. Measured on an array held in a variable, `$null + $x` and `$x * 1`
+    are `$x` itself: a store through the result is a store into `$x`.
+    """
+    if operator == '+' and left is NULL and _is_array(right):
+        return right
+    if (
+        operator == '*'
+        and _is_array(left)
+        and _is_domain_integer(right)
+        and _integer_payload(right) == 1
+    ):
+        return left
+    return None
 
 
 #: The operators whose result type the promotion decides rather than the grid. These are the five
@@ -1782,7 +1842,14 @@ def _typed_result(
 
     An arithmetic pair the promotion does not cover falls back to the cell rather than being
     refused, so a String, a collection or a `Single` operand is answered exactly as before.
+
+    An array repeated by `*` keeps the type it had, where the cell names the `Object[]` row it was
+    looked up under: measured, `[byte[]](1, 2) * 2` is a `Byte[]`.
     """
+    if operator == '*' and isinstance(computed, tuple) and _OBJECT_ARRAY in candidates:
+        repeated = type_of(left)
+        if repeated is not None and _is_array(left):
+            return Ps1Constant(repeated, computed)
     if operator in _PROMOTED_OPERATORS:
         promotion = _promotion(left, right)
         if promotion is not None:
@@ -2123,7 +2190,12 @@ def convert(fact: Ps1Fact, target: Ps1TypeName) -> Ps1Outcome:
     for an enum. Those two are the deliberate exception to reading a cell: the rules they apply
     are 5.1's own for an enum without `[Flags]`, and the gate is what keeps them to the enums the
     rules were checked for.
+
+    An array cast to the type it already has is that array as it stands, measured: a store through
+    `[byte[]]$a` is a store into `$a`.
     """
+    if _is_array(fact) and type_of(fact) == target:
+        return Ps1Outcome(NEVER, fact)
     if target == _CHAR_ARRAY:
         return _to_char_array(fact)
     if target == _BYTE_ARRAY:
@@ -2633,7 +2705,7 @@ def _cast_throws_are_modelled(target: Ps1TypeName) -> bool:
     return target in _INTEGER_RANGE or target == _CHAR
 
 
-def _collection_is_true(elements: tuple[Ps1Fact, ...]) -> bool | None:
+def _collection_is_true(elements: typing.Sequence[Ps1Fact]) -> bool | None:
     """
     Whether a collection counts as true, or `None` where this cannot say.
 
@@ -2667,11 +2739,11 @@ def _element_is_true(fact: Ps1Fact) -> bool | None:
     """
     if fact is NULL:
         return False
-    if not isinstance(fact, Ps1Constant):
-        return None
     nested = _elements(fact)
     if nested is not None:
         return len(nested) >= 1
+    if not isinstance(fact, Ps1Constant):
+        return None
     if fact.type == _CHAR:
         return True
     truth = convert(fact, _BOOLEAN)
@@ -2709,16 +2781,16 @@ def _cast(target: Ps1TypeName, fact: Ps1Fact) -> _Number | None:
     """
     if fact is NULL:
         return '' if target == _STRING else _cast(target, Ps1Constant(_INT32, 0))
+    if target == _BOOLEAN:
+        elements = _elements(fact)
+        if elements is not None:
+            return _collection_is_true(elements)
     if not isinstance(fact, Ps1Constant):
         return None
     if target == _STRING:
         return _rendered(fact)
     if fact.type == _STRING and isinstance(fact.payload, str):
         return _from_string(target, fact.payload)
-    if target == _BOOLEAN:
-        elements = _elements(fact)
-        if elements is not None:
-            return _collection_is_true(elements)
     number = _numeric_source(fact)
     if number is None:
         return None
@@ -3021,10 +3093,15 @@ def _within(bounds: tuple[int, int], value: int) -> int:
 def _grid_type(fact: Ps1Fact) -> Ps1TypeName | None:
     """
     The type a fact is looked up under in the grid. `$null` has none, and the capture recorded its
-    row under `System.Void` — the one name in the grid that is not a type any value carries.
+    row under `System.Void` — the one name in the grid that is not a type any value carries. An
+    array is looked up under `System.Object[]`, the one array row the capture has: measured, an
+    array whose elements have one type is as true, joins, repeats and filters as that row says,
+    except that a repetition keeps the type it had (see `_typed_result`).
     """
     if fact is NULL:
         return _VOID
+    if _is_array(fact):
+        return _OBJECT_ARRAY
     return type_of(fact)
 
 
@@ -3662,20 +3739,25 @@ def _replicated(fact: Ps1Fact) -> bool:
     """
     Whether a left operand of `*` is repeated rather than multiplied.
     """
-    return isinstance(fact, Ps1Constant) and fact.type in (_STRING, _OBJECT_ARRAY)
+    return _is_array(fact) or (isinstance(fact, Ps1Constant) and fact.type == _STRING)
 
 
-def _elements(fact: Ps1Fact) -> tuple[Ps1Fact, ...] | None:
+def _elements(fact: Ps1Fact) -> typing.Sequence[Ps1Fact] | None:
     """
-    The facts a collection holds, or `None` for one that is not a collection or does not name its
-    elements.
+    The facts an array holds, or `None` for a fact that is not one array of one dimension. Every
+    builder of an array builds it from facts, so the elements are not checked again here: an
+    operation that reads them is paid once per element it reads and not once more for asking.
     """
-    if not isinstance(fact, Ps1Constant) or fact.type != _OBJECT_ARRAY:
+    if isinstance(fact, Ps1Array):
+        return fact.elements
+    if not isinstance(fact, Ps1Constant) or fact.type.ranks != (1,):
         return None
     payload = fact.payload
-    if not isinstance(payload, tuple) or not all(isinstance(one, Ps1Fact) for one in payload):
-        return None
-    return payload
+    return payload if isinstance(payload, tuple) else None
+
+
+def _is_array(fact: Ps1Fact) -> bool:
+    return _elements(fact) is not None
 
 
 def _collected_operand(operator: str, left: Ps1Fact, right: Ps1Fact) -> _Number | None:
@@ -3700,14 +3782,14 @@ def _collected_operand(operator: str, left: Ps1Fact, right: Ps1Fact) -> _Number 
         return None
     if operator == '+':
         tail = _elements(right)
-        joined = elements + (tail if tail is not None else (right,))
+        joined = (*elements, *(tail if tail is not None else (right,)))
         return None if len(joined) > _MAX_COLLECTION else joined
     if not _is_domain_integer(right):
         return None
     count = _within(_INTEGER_RANGE[_INT32], _integer_payload(right))
     if count < 0 or len(elements) * count > _MAX_COLLECTION:
         return None
-    return elements * count
+    return tuple(elements) * count
 
 
 def _bitwise_operand(fact: Ps1Fact) -> int | None:
@@ -3916,7 +3998,7 @@ def _compared(operator: str, left: Ps1Fact, right: Ps1Fact) -> bool | None:
 
 def _filtered(
     operator: str,
-    elements: tuple[Ps1Fact, ...],
+    elements: typing.Sequence[Ps1Fact],
     right: Ps1Fact,
 ) -> tuple[Ps1Fact, ...] | None:
     """
@@ -3986,7 +4068,7 @@ def _is_scalar_value(fact: Ps1Fact) -> bool:
     is not one value, and an equality against it filters rather than compares — `@(1, 2) -eq $null`
     is the empty collection, measured, and not `$False`.
     """
-    return fact is NULL or (isinstance(fact, Ps1Constant) and fact.type != _OBJECT_ARRAY)
+    return fact is NULL or (isinstance(fact, Ps1Constant) and not _is_array(fact))
 
 
 def _compared_as_truth(comparison: _Comparison, left: Ps1Fact, right: Ps1Fact) -> bool | None:

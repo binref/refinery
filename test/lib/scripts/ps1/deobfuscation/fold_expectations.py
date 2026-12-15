@@ -1844,7 +1844,6 @@ NOT_YET_SIMPLIFIED: frozenset[str] = frozenset({
     "$t = [Text.StringBuilder]::new('ab').ToString(); Write-Output (,$t); Write-Output $t",
     '$t = [array]::Reverse((1, 2, 3, 4)); Write-Output ($null -eq $t)',
     '$t = [bool](0.0 / 0.0); Write-Output (,$t); Write-Output $t',
-    '$t = [byte[]][char[]](80, 85); Write-Output (,$t); Write-Output $t',
     "$t = [char]0x00DF -eq 'ss'; Write-Output (,$t); Write-Output $t",
     '$t = [decimal]::MaxValue % 1.5d; Write-Output (,$t); Write-Output $t',
     '$t = [decimal]::MaxValue % 1; Write-Output (,$t); Write-Output $t',
