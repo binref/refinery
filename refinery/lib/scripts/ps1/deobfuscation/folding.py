@@ -268,24 +268,6 @@ def _foreach_extracts_value(sb: Ps1ScriptBlock) -> bool:
     return is_pipeline_item(inner)
 
 
-def _escape_for_expandable(text: str) -> str:
-    """
-    Escape characters that are special inside double-quoted strings.
-    """
-    return text.replace('`', '``').replace('$', '`$')
-
-
-def _variable_raw(var: Ps1Variable) -> str:
-    """
-    Produce the braced variable reference for use inside an expandable string.
-    """
-    prefix = '@' if var.splatted else '$'
-    scope = var.scope.value
-    if scope:
-        return F'{prefix}{{{scope}:{var.name}}}'
-    return F'{prefix}{{{var.name}}}'
-
-
 def _is_string_typed_variable(node: Expression | None) -> TypeGuard[Ps1Variable]:
     """
     Return `True` only for a variable whose value is provably a string, so that folding a `+`
@@ -305,16 +287,9 @@ def _variable_string_to_expandable(
     Fold `$var + 'text'` or `'text' + $var` into a
     `refinery.lib.scripts.ps1.model.Ps1ExpandableString`.
     """
-    escaped = _escape_for_expandable(text)
-    var_raw = _variable_raw(var)
-    text_part = Ps1StringLiteral(value=text, raw=F"'{text}'")
-    if var_first:
-        raw = F'"{var_raw}{escaped}"'
-        parts = [var, text_part]
-    else:
-        raw = F'"{escaped}{var_raw}"'
-        parts = [text_part, var]
-    return Ps1ExpandableString(parts=parts, raw=raw)
+    text_part = Ps1StringLiteral(value=text)
+    parts = [var, text_part] if var_first else [text_part, var]
+    return Ps1ExpandableString(parts=parts)
 
 
 def _resolve_index_values(index: Expression) -> int | list[int] | None:

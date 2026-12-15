@@ -4,12 +4,14 @@ Shared utilities for PowerShell deobfuscation transforms.
 from __future__ import annotations
 
 import base64
+import functools
 import math
 import re
 
-from typing import Callable, TypeGuard
+from typing import TYPE_CHECKING, Callable, Sequence, TypeGuard
 
-from refinery.lib.scripts import Node, set_value
+from refinery.lib.scripts import Node, Statement, set_value
+from refinery.lib.scripts.ps1.analysis.blocks import binds_the_pipeline_variable, reads_one_of
 from refinery.lib.scripts.ps1.analysis.values import (
     coerced_text,
     collect_facts,
@@ -30,9 +32,11 @@ from refinery.lib.scripts.ps1.model import (
     Ps1AccessKind,
     Ps1ArrayExpression,
     Ps1AssignmentExpression,
+    Ps1BreakStatement,
     Ps1CommandArgument,
     Ps1CommandArgumentKind,
     Ps1CommandInvocation,
+    Ps1ErrorNode,
     Ps1ExpressionStatement,
     Ps1HereString,
     Ps1InvokeMember,
@@ -45,6 +49,11 @@ from refinery.lib.scripts.ps1.model import (
     Ps1TypeExpression,
     Ps1Variable,
 )
+from refinery.lib.scripts.ps1.parser import Ps1Parser
+
+if TYPE_CHECKING:
+    from refinery.lib.scripts.ps1.analysis.callgraph import Ps1CallGraph
+    from refinery.lib.scripts.ps1.analysis.dispatch import Ps1Dispatch
 
 
 def store_dropped_to_value(rhs: Expression) -> Ps1ExpressionStatement:
@@ -257,6 +266,85 @@ def switch_text(value) -> str | None:
     if isinstance(value, int):
         return str(value)
     return None
+
+
+def switch_clause_body(
+    body: list[Statement],
+    dispatch: Ps1Dispatch,
+    calls: Ps1CallGraph,
+    shadowed: frozenset[str],
+) -> tuple[list[Statement], bool] | None:
+    """
+    The statements of a matched switch clause and whether the clause ends the switch, which an
+    unlabelled trailing `break` does; or `None` when inlining the clause would move where a jump in
+    it lands, or what a variable in it reads. Any other `break` or `continue` that leaves the clause
+    lands on the switch, or on what its label names, and once the clause stands outside the switch
+    an unlabelled one lands on the loop around it instead. A labelled one is refused without
+    matching its label. The switch binds `$_` and `$PSItem` to the value a clause runs for and
+    `$switch` to its enumerator; outside the switch these read whatever the code around it holds,
+    and a block the clause runs reads them from the clause's scope as well, as does the body of a
+    function the clause calls. A `$_` that a pipeline in the clause binds for its own body reads
+    that binding instead; *shadowed* is the whole-run set of command names the script has taken
+    over, which `refinery.lib.scripts.ps1.analysis.blocks.binds_the_pipeline_variable` reads.
+    """
+    stmts = list(body)
+    stop = False
+    if stmts and isinstance(last := stmts[-1], Ps1BreakStatement) and last.label is None:
+        stmts = stmts[:-1]
+        stop = True
+    if any(dispatch.lets_out_a_loop_jump(stmt) for stmt in stmts):
+        return None
+    if reads_what_the_switch_binds(stmts, calls, shadowed):
+        return None
+    return stmts, stop
+
+
+#: The variables a switch binds for the clause it runs: the value it runs the clause for, under
+#: both its names, and the enumerator.
+_BOUND_BY_A_SWITCH = frozenset({
+    '_',
+    'psitem',
+    'switch',
+})
+
+#: The variables of `_BOUND_BY_A_SWITCH` that a pipeline binds again for a body it runs once per
+#: input object.
+_BOUND_BY_A_PIPELINE = frozenset({
+    '_',
+    'psitem',
+})
+
+
+def reads_what_the_switch_binds(
+    nodes: Sequence[Node],
+    calls: Ps1CallGraph,
+    shadowed: frozenset[str],
+) -> bool:
+    """
+    Whether running *nodes* may read a variable of `_BOUND_BY_A_SWITCH`, however its name is
+    spelled: where the read is written in *nodes*, and in the body of every function that *calls*
+    says they call, since a function reads these from whatever scope calls it. Below a body that a
+    pipeline runs once per input object, the variables of `_BOUND_BY_A_PIPELINE` read what that
+    pipeline binds.
+    """
+    pending: list[tuple[Node, bool]] = [(node, False) for node in nodes]
+    reached: set[tuple[int, bool]] = set()
+    while pending:
+        node, rebound = pending.pop()
+        if isinstance(node, Ps1ScriptBlock):
+            rebound = rebound or binds_the_pipeline_variable(node, shadowed) is not None
+        bound = _BOUND_BY_A_SWITCH - _BOUND_BY_A_PIPELINE if rebound else _BOUND_BY_A_SWITCH
+        if reads_one_of(node, bound):
+            return True
+        pending.extend((child, rebound) for child in node.children())
+        if not isinstance(node, Ps1CommandInvocation):
+            continue
+        name = get_command_name(node)
+        for definition in () if name is None else calls.definitions(name):
+            if definition.body is not None and (id(definition), rebound) not in reached:
+                reached.add((id(definition), rebound))
+                pending.append((definition.body, rebound))
+    return False
 
 
 def switch_matches(value, condition, *, case_sensitive: bool = False) -> bool | None:
@@ -506,15 +594,32 @@ def dotnet_from_base64(text: str) -> bytes | None:
         return None
 
 
-_BARE_COMMAND_NAME = re.compile(r'''[^\s'"`(){};|&<>@]+''')
-
-
+@functools.lru_cache(maxsize=4096)
 def is_bare_command_name(name: str) -> bool:
     """
-    Return `True` when `name` can be emitted as an unquoted command name, i.e. it contains no
-    whitespace, quotes, or characters that would re-lex into separate tokens.
+    Whether `name` can be written as a command name without quotes: written alone, it reads back as
+    one command of exactly that name, with no argument, operator or redirection. The question is
+    put to the parser rather than restated as a set of characters, because a set misses what the
+    reader does with them: a typographic quote opens a string, a `#` at the start opens a comment,
+    and a keyword starts a statement.
     """
-    return bool(name) and _BARE_COMMAND_NAME.fullmatch(name) is not None
+    if not name:
+        return False
+    script = Ps1Parser(name).parse()
+    commands = [node for node in script.walk() if isinstance(node, Ps1CommandInvocation)]
+    if len(script.body) != 1 or len(commands) != 1:
+        return False
+    command, = commands
+    literal = command.name
+    return (
+        isinstance(literal, Ps1StringLiteral)
+        and literal.is_bare_word
+        and literal.value == name
+        and not command.arguments
+        and not command.invocation_operator
+        and not command.redirections
+        and not any(isinstance(node, Ps1ErrorNode) for node in script.walk())
+    )
 
 
 def set_command_name(node: Ps1CommandInvocation, name: str) -> bool:

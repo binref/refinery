@@ -117,8 +117,6 @@ from refinery.lib.scripts.ps1.model import (
     Ps1UnaryExpression,
     Ps1Variable,
 )
-from refinery.lib.scripts.ps1.token import BACKTICK_ENCODE
-
 #: What a caller knows about the type of a variable *occurrence*. A function and not a table keyed
 #: by name, because a name is not a variable: two bodies may write the same name, and which write a
 #: read observes is a question only the caller's flow model can answer.
@@ -127,10 +125,6 @@ from refinery.lib.scripts.ps1.token import BACKTICK_ENCODE
 Ps1VariableTyping: TypeAlias = Callable[['Ps1Variable'], 'Ps1TypeName | None']
 
 _T = TypeVar('_T')
-
-#: The characters a literal cannot carry verbatim, which is every one the backtick table escapes
-#: except the newline: a newline is what a here-string exists to hold.
-_NONPRINT_CONTROL = frozenset(BACKTICK_ENCODE) - {'\n'}
 
 
 def is_truthy(node: Node | None) -> bool | None:
@@ -4236,32 +4230,13 @@ def _rendered_double(payload) -> Expression | None:
     return Ps1RealLiteral(raw=repr(payload))
 
 
-def make_string_literal(value: str) -> Ps1StringLiteral | Ps1HereString:
+def make_string_literal(value: str) -> Ps1StringLiteral:
     """
-    The literal that spells `value` as a `String`, for a caller that holds a bare Python `str` and
+    The literal that holds `value` as a `String`, for a caller that holds a bare Python `str` and
     no fact. It is `render`'s String arm, and it is the last place in the unit where a value is
-    spelled without its type having been named — a `str` reaching here becomes a String whatever it
+    built without its type having been named — a `str` reaching here becomes a String whatever it
     was. What reaches it is the emulation of a .NET method that really does produce a String, and a
-    text this module computed itself.
-
-    A here-string is chosen for multi-line text because it needs no escaping, and only where the
-    text cannot close it early: a line beginning `'@` inside the value would end the string there
-    and let the rest of it be read as script.
+    text this module computed itself. The literal records no spelling: the synthesizer is what
+    writes a string value as text.
     """
-    has_newline = '\n' in value
-    has_nonprint = any(c in value for c in _NONPRINT_CONTROL)
-    herestring_safe = not value.startswith("'@") and "\n'@" not in value
-    if has_newline and not has_nonprint and herestring_safe:
-        return Ps1HereString(value=value, raw=F"@'\n{value}\n'@")
-    if has_nonprint or has_newline:
-        escaped = value.replace('`', '``').replace('"', '`"').replace('$', '`$')
-        for ch, esc in BACKTICK_ENCODE.items():
-            escaped = escaped.replace(ch, esc)
-        return Ps1StringLiteral(value=value, raw=F'"{escaped}"')
-    if "'" not in value:
-        raw = F"'{value}'"
-    elif '"' not in value and '$' not in value and '`' not in value:
-        raw = F'"{value}"'
-    else:
-        raw = "'" + value.replace("'", "''") + "'"
-    return Ps1StringLiteral(value=value, raw=raw)
+    return Ps1StringLiteral(value=value)

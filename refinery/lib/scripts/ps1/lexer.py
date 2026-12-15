@@ -311,10 +311,18 @@ class Ps1Lexer:
         return False
 
     def _read_here_string(self, quote_set: frozenset[str], expandable: bool = False) -> str:
+        """
+        Read a here-string from its opening `@'` or `@"` to the line that closes it. The closing
+        line may be the first one after the header, which makes the string empty: measured on 5.1,
+        `@'` and `'@` on the next line hold the empty string.
+        """
         start = self.pos
         src = self.source
         length = len(src)
         self._skip_here_string_header()
+        if self.pos + 1 < length and src[self.pos] in quote_set and src[self.pos + 1] == '@':
+            self.pos += 2
+            return src[start:self.pos]
         while self.pos < length:
             c = src[self.pos]
             if c in '\r\n':

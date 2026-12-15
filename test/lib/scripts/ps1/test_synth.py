@@ -27,6 +27,27 @@ from refinery.lib.scripts.ps1.model import (
 )
 from refinery.lib.scripts.ps1.parser import Ps1Parser
 from refinery.lib.scripts.ps1.synth import Ps1Synthesizer
+from refinery.lib.scripts.ps1.analysis.values import make_string_literal
+from refinery.lib.scripts.ps1.ast import string_value
+
+QUOTE_AND_ESCAPE_CHARACTERS = (
+    "'",
+    '‘',
+    '’',
+    '‚',
+    '‛',
+    '"',
+    '“',
+    '”',
+    '„',
+    '`',
+    '$',
+    '\x1b',
+    '\0',
+    '\t',
+    '\r',
+    '@',
+)
 
 
 def _written(node: Node) -> str:
@@ -660,3 +681,35 @@ class TestPs1AScriptBlockPrintsBackAsTheTextItRendersTo(TestBase):
         # Measured on 5.1, this writes ` K `.
         printed = _written(Ps1Parser('$b = { K }; Write-Host $b').parse())
         self.assertIn('$b = { K }', printed)
+
+
+class TestPs1AStringValueIsPrintedAsTextThatReadsBackAsIt(TestBase):
+
+    def test_every_quote_and_escape_character_reads_back_after_printing(self):
+        for character in QUOTE_AND_ESCAPE_CHARACTERS:
+            for value in (
+                character,
+                F'a{character}b',
+                F'{character}{character}',
+                F'x{character}\ny',
+            ):
+                with self.subTest(value=value):
+                    script = Ps1Parser(Ps1Synthesizer().convert(make_string_literal(value))).parse()
+                    read = [
+                        string_value(statement.expression)
+                        for statement in script.body
+                        if isinstance(statement, Ps1ExpressionStatement)
+                    ]
+                    self.assertEqual(read, [value])
+
+    def test_a_value_holding_a_line_that_would_end_a_here_string_reads_back_whole(self):
+        for quote in ("'", '’', '"', '”'):
+            value = F'a\n{quote}@\nb'
+            with self.subTest(value=value):
+                script = Ps1Parser(Ps1Synthesizer().convert(make_string_literal(value))).parse()
+                read = [
+                    string_value(statement.expression)
+                    for statement in script.body
+                    if isinstance(statement, Ps1ExpressionStatement)
+                ]
+                self.assertEqual(read, [value])

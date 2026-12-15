@@ -5,7 +5,7 @@ import unittest.mock
 
 from inspect import cleandoc
 
-from test import blocker, lines_executed, opportunity, todo
+from test import lines_executed, opportunity
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.analysis import cache
@@ -557,7 +557,6 @@ class TestPs1DeflatteningStartsFromTheValueTheLoopReads(TestPs1):
 
 class TestPs1DeflatteningKeepsWhatTheMachineDoesAfterALoop(TestPs1):
 
-    @blocker
     def test_the_state_a_flag_loop_exits_to_still_runs(self):
         output = self._deobfuscate_iterative(cleandoc("""
             $s = 1
@@ -575,7 +574,6 @@ class TestPs1DeflatteningKeepsWhatTheMachineDoesAfterALoop(TestPs1):
 
 class TestPs1DeflatteningComparesValuesAsTheHostDoes(TestPs1):
 
-    @todo
     def test_a_string_is_equal_to_its_spelling_in_another_case(self):
         output = self._deobfuscate_iterative(cleandoc("""
             $s = 1
@@ -591,3 +589,161 @@ class TestPs1DeflatteningComparesValuesAsTheHostDoes(TestPs1):
             }
         """))
         self.assertIn("'upper'", output)
+
+
+class TestPs1DeflatteningMovesAClauseOutOfTheSwitchOnlyWhereItMeansTheSameThere(TestPs1):
+
+    def test_a_switch_that_matches_by_regex_is_not_read_as_matching_by_value(self):
+        output = self._deobfuscate_iterative(cleandoc("""
+            $s = 'x'
+            while ($s -ne 'z') {
+              switch -regex ($s) {
+                'x' { Write-Host X; $s = 'ab'; break }
+                'a' { Write-Host A; $s = 'z'; break }
+                'ab' { Write-Host AB; $s = 'z'; break }
+              }
+            }
+        """))
+        self.assertTrue('switch' in output.lower() or 'AB' not in output)
+
+    def test_a_switch_that_matches_by_wildcard_is_not_read_as_matching_by_value(self):
+        output = self._deobfuscate_iterative(cleandoc("""
+            $s = 'x'
+            while ($s -ne 'z') {
+              switch -wildcard ($s) {
+                'x' { Write-Host X; $s = 'ab'; break }
+                'a*' { Write-Host A; $s = 'z'; break }
+                'ab' { Write-Host AB; $s = 'z'; break }
+              }
+            }
+        """))
+        self.assertTrue('switch' in output.lower() or 'AB' not in output)
+
+    def test_a_clause_reading_the_value_the_switch_binds_stays_in_the_switch(self):
+        output = self._deobfuscate_iterative(cleandoc("""
+            $s = 1
+            while ($s -ne 0) {
+              switch ($s) {
+                1 { Write-Host "item $_"; $s = 2 }
+                2 { Write-Host "item $PSItem"; $s = 0 }
+              }
+            }
+        """))
+        self.assertTrue('switch' in output.lower() or ('item 1' in output and 'item 2' in output))
+
+    def test_a_break_inside_a_clause_does_not_become_a_break_of_the_script(self):
+        output = self._deobfuscate_iterative(cleandoc("""
+            $n = 0
+            $s = 1
+            while ($s -ne 0) {
+              switch ($s) {
+                1 { Write-Host a; $s = 2 }
+                2 { $n++; if ($n -lt 3) { break }; Write-Host "n=$n"; $s = 0 }
+              }
+            }
+            Write-Host done
+        """))
+        self.assertTrue('switch' in output.lower() or 'break' not in output.lower())
+
+    def test_two_clauses_for_one_state_both_run(self):
+        output = self._deobfuscate_iterative(cleandoc("""
+            $s = 1
+            while ($s -ne 0) {
+              switch ($s) {
+                1 { Write-Host A; $s = 2 }
+                1 { Write-Host B; $s = 0 }
+                2 { Write-Host C; $s = 0 }
+              }
+            }
+        """))
+        self.assertTrue('switch' in output.lower() or ('Write-Host A' in output and 'Write-Host B' in output))
+
+    def test_a_state_set_to_null_is_not_the_clause_for_zero(self):
+        output = self._deobfuscate_iterative(cleandoc("""
+            $s = 1
+            while ($s -ne 5) {
+              switch ($s) {
+                1 { Write-Host a; $s = $null }
+                0 { Write-Host zero; $s = 5 }
+                default { Write-Host none; $s = 5 }
+              }
+            }
+        """))
+        self.assertTrue('switch' in output.lower() or 'zero' not in output)
+
+
+class TestPs1DeflatteningKeepsWhatTheRecoveredCodeReads(TestPs1):
+
+    def test_a_block_reading_the_state_variable_keeps_its_value(self):
+        output = self._deobfuscate_iterative(cleandoc("""
+            $s = 1
+            while ($s -ne 0) {
+              switch ($s) {
+                1 { Write-Host "state $s"; $s = 2 }
+                2 { Write-Host "state $s"; $s = 0 }
+              }
+            }
+        """))
+        self.assertTrue('while' in output.lower() or ('state 1' in output and 'state 2' in output))
+
+    def test_a_variable_the_loop_counts_with_keeps_its_value_after_the_machine(self):
+        output = self._deobfuscate_iterative(cleandoc("""
+            $s = 1
+            while ($s -ne 0) {
+              switch ($s) {
+                1 { $k = 0; $s = 2 }
+                2 { if ($k -lt 2) { $s = 3 } else { $s = 4 } }
+                3 { Write-Host 'x'; $s = 5 }
+                5 { if ($k -eq 0) { $k = 1; $s = 6 } else { $k = 2; $s = 6 } }
+                6 { $s = 2 }
+                4 { Write-Host "k=$k"; $s = 0 }
+              }
+            }
+            Write-Host "after k=$k"
+        """))
+        self.assertRegex(output, r'after k=2|\$k\s*=')
+
+    def test_a_flag_read_after_the_machine_keeps_its_value(self):
+        output = self._deobfuscate_iterative(cleandoc("""
+            $s = 1
+            while ($s -ne 0) {
+              switch ($s) {
+                1 { $f = $false; $s = 2 }
+                2 { if ($f) { $s = 0 } else { $s = 3 } }
+                3 { Write-Host 'body'; $f = $true; $s = 2 }
+              }
+            }
+            Write-Host "f=$f"
+        """))
+        self.assertRegex(output, r'f=True|\$f\s*=')
+
+    def test_a_statement_an_unrolled_loop_repeats_keeps_its_last_store(self):
+        output = self._deobfuscate_iterative(cleandoc("""
+            $y = Read-Host
+            $s = 1
+            while ($s -ne 0) {
+              switch ($s) {
+                1 { $k = 0; $s = 2 }
+                2 { if ($k -lt 3) { $s = 3 } else { $s = 0 } }
+                3 { $x = $y; Write-Host "x"; $s = 4 }
+                4 { if ($k -eq 0) { $k = 1; $s = 6 } else { $s = 5 } }
+                5 { if ($k -eq 1) { $k = 2; $s = 6 } else { $k = 3; $s = 6 } }
+                6 { $s = 2 }
+              }
+            }
+            Write-Host "x=$x"
+        """))
+        self.assertRegex(output, r'\$x\s*=')
+
+    def test_a_loop_whose_first_test_is_unknown_is_not_entered_unconditionally(self):
+        output = self._deobfuscate_iterative(cleandoc("""
+            $i = [int]$args[0]
+            $s = 1
+            while ($s -ne 0) {
+              switch ($s) {
+                1 { if ($i -lt 3) { $s = 2 } else { $s = 0 } }
+                2 { Write-Host body; $i = 5; $s = 1 }
+              }
+            }
+        """))
+        self.assertIn('-lt', output.lower())

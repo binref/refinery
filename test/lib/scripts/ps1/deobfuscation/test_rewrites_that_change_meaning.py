@@ -5,9 +5,9 @@ from inspect import cleandoc
 from test import backlog, blocker, lines_executed, todo, wontfix
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
-from refinery.lib.scripts.ps1.ast import get_command_name
+from refinery.lib.scripts.ps1.ast import argument_text, get_command_name
 from refinery.lib.scripts.ps1.deobfuscation import deobfuscate
-from refinery.lib.scripts.ps1.model import Ps1CommandInvocation
+from refinery.lib.scripts.ps1.model import Ps1CommandArgument, Ps1CommandInvocation
 from refinery.lib.scripts.ps1.parser import Ps1Parser
 from refinery.lib.scripts.ps1.synth import Ps1Synthesizer
 
@@ -189,16 +189,33 @@ class TestPs1APayloadThatDoesNotParseIsNotInlined(TestPs1):
 
 class TestPs1AFoldedStringNeverBecomesCode(TestPs1):
 
-    @blocker
-    def test_a_string_holding_typographic_quotes_runs_no_command_spelled_inside_it(self):
-        output = self._deobfuscate_iterative(
-            "$c = 'a' + [char]0x2019 + '; Remove-Item C:\\x; ' + [char]0x2019; Write-Host $c")
-        commands = [
-            get_command_name(node)
+    def _commands_and_arguments(self, output: str) -> list[tuple[str | None, list[str | None]]]:
+        return [
+            (get_command_name(node), [
+                argument_text(argument.value if isinstance(argument, Ps1CommandArgument) else argument)
+                for argument in node.arguments
+            ])
             for node in Ps1Parser(output).parse().walk()
             if isinstance(node, Ps1CommandInvocation)
         ]
+
+    def test_a_string_holding_typographic_quotes_runs_no_command_spelled_inside_it(self):
+        output = self._deobfuscate_iterative(
+            "$c = 'a' + [char]0x2019 + '; Remove-Item C:\\x; ' + [char]0x2019; Write-Host $c")
+        commands = [name for name, _ in self._commands_and_arguments(output)]
         self.assertNotIn('Remove-Item', commands)
+
+    def test_a_string_over_several_lines_holding_a_typographic_double_quote_reads_back_whole(self):
+        output = self._deobfuscate_iterative('$c = "x`n" + [char]0x201C + "`ny"; Write-Output $c')
+        self.assertEqual(self._commands_and_arguments(output), [('Write-Output', ['x\n\u201C\ny'])])
+
+    def test_a_command_name_holding_a_typographic_quote_is_called_by_that_name(self):
+        output = self._deobfuscate_iterative("& ('Write-Outpu' + [char]0x2019) 1")
+        self.assertEqual(self._commands_and_arguments(output), [('Write-Outpu\u2019', ['1'])])
+
+    def test_a_string_holding_the_escape_character_reads_back_as_that_character(self):
+        output = self._deobfuscate_iterative("$s = [char]27 + 'x'; Write-Output $s")
+        self.assertEqual(self._commands_and_arguments(output), [('Write-Output', ['\x1bx'])])
 
 
 class TestPs1ANumeralMovedIntoACommandArgumentPassesTheValueItHeld(TestPs1):

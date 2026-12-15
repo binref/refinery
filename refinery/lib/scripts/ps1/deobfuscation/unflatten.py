@@ -12,16 +12,19 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Generator, NamedTuple
 
-from refinery.lib.scripts import Block, Node, Statement, Transformer, tree_root
+from refinery.lib.scripts import Block, Node, Statement, Transformer, _clone_node, is_attached, tree_root
 from refinery.lib.scripts.ps1.analysis.cache import Ps1ModelCache, model_cache
 from refinery.lib.scripts.ps1.analysis.effects import Ps1BodyReads, reads_in_bodies
 from refinery.lib.scripts.ps1.analysis.naming import Ps1NameRole, named_references, reads_unreadable_name
 from refinery.lib.scripts.ps1.analysis.opaque import runs_unreadable_code, writes_nobody_can_attribute
 from refinery.lib.scripts.ps1.analysis.values import integer_of, read
 from refinery.lib.scripts.ps1.ast import binding_key, get_body, is_builtin_variable, unwrap_parens
-from refinery.lib.scripts.ps1.data import COMPARISON_OPS
 from refinery.lib.scripts.ps1.deobfuscation.emulator import evaluate_truthy
-from refinery.lib.scripts.ps1.deobfuscation.helpers import inside_value_producing_context
+from refinery.lib.scripts.ps1.deobfuscation.helpers import (
+    inside_value_producing_context,
+    reads_what_the_switch_binds,
+    switch_clause_body,
+)
 from refinery.lib.scripts.ps1.deobfuscation.removal import Ps1RemovalPlan
 from refinery.lib.scripts.ps1.model import (
     Expression,
@@ -47,6 +50,7 @@ _MAX_UNROLL_ITERATIONS = 500
 
 if TYPE_CHECKING:
     from refinery.lib.scripts.ps1.analysis.callgraph import Ps1CallGraph
+    from refinery.lib.scripts.ps1.analysis.dispatch import Ps1Dispatch
     _VarKey = tuple[str, Ps1ScopeModifier]
     _StateKey = int | float | str
 
@@ -90,8 +94,6 @@ def _unwrap_constant(node) -> _StateKey | None:
             return None if magnitude is None else -magnitude
         if isinstance(inner, Ps1RealLiteral):
             return -inner.value
-    if is_builtin_variable(node, frozenset({'null'})):
-        return 0
     return None
 
 
@@ -247,68 +249,22 @@ def _get_simple_assignment(
     return (_var_key(target), expr.value)
 
 
-def _resolve_value(
-    node: Node,
-    env: dict[_VarKey, _StateKey | bool],
-) -> _StateKey | None:
-    if not isinstance(node, Expression):
-        return None
-    expr = unwrap_parens(node)
-    value = _unwrap_constant(expr)
-    if value is not None:
-        return value
-    if isinstance(expr, Ps1Variable):
-        key = _var_key(expr)
-        val = env.get(key)
-        if isinstance(val, (int, float, str)):
-            return val
-    return None
-
-
 def _resolve_bool(
     node: Node,
     env: dict[_VarKey, _StateKey | bool],
 ) -> bool | None:
+    """
+    The truth value a condition takes where the simulated variables hold *env*, or `None` where it
+    reads a variable the simulation does not hold or the emulator cannot decide it. It is decided
+    by the emulator, as the loop's exit test is (`_make_exit_check`), so that a comparison follows
+    the host's rules: `'a' -eq 'A'` is true.
+    """
     if not isinstance(node, Expression):
         return None
-    expr = unwrap_parens(node)
-    literal = _is_bool_literal(expr)
-    if literal is not None:
-        return literal
-    if isinstance(expr, Ps1Variable):
-        key = _var_key(expr)
-        val = env.get(key)
-        if isinstance(val, bool):
-            return val
-    if (
-        isinstance(expr, Ps1BinaryExpression)
-        and (_l := expr.left) is not None
-        and (_r := expr.right) is not None
-    ):
-        if comparator := COMPARISON_OPS.get(op := expr.operator.lower()):
-            lhs = _resolve_value(_l, env)
-            rhs = _resolve_value(_r, env)
-            if lhs is not None and rhs is not None:
-                if type(lhs) is not type(rhs):
-                    return None
-                return comparator(lhs, rhs)
-        else:
-            lhs = _resolve_bool(_l, env)
-            rhs = _resolve_bool(_r, env)
-            if lhs is None:
-                lhs, rhs = rhs, lhs
-            if op == '-and':
-                return lhs and rhs
-            if op == '-or':
-                return lhs or rhs
-    if (
-        isinstance(expr, Ps1UnaryExpression)
-        and (_v := expr.operand) is not None
-        and (op := expr.operator.lower()) in ('-not', '!')
-        and (bv := _resolve_bool(_v, env)) is not None
-    ):
-        return not bv
-    return None
+    if any(key not in env for key in _collect_variables(node)):
+        return None
+    bindings = {name: value for (name, scope), value in env.items() if scope is Ps1ScopeModifier.NONE}
+    return evaluate_truthy(node, bindings)
 
 
 def _match_dispatcher(loop: Ps1WhileLoop) -> _DispatcherMatch | None:
@@ -402,6 +358,7 @@ class _StateReads:
     """
 
     def __init__(self, body: list[Statement], calls: Ps1CallGraph, bodies: Ps1BodyReads):
+        self.bodies = bodies
         self._first: dict[str, int] = {}
         self._last: dict[str, int] = {}
         self._every: list[int] = []
@@ -447,6 +404,28 @@ class _StateReads:
         return min(found, default=None)
 
 
+def _may_read(
+    statements: list[Statement],
+    names: set[str],
+    calls: Ps1CallGraph,
+    bodies: Ps1BodyReads,
+) -> bool:
+    """
+    Whether running *statements* may read a variable of one of *names*: one of them stands in them
+    under any scope, a command in them names one, or something in them may run a body of the
+    script (`Ps1CallGraph.may_run_a_body`) while a function or a stored block reads one.
+    """
+    for statement in statements:
+        for node in statement.walk():
+            if isinstance(node, Ps1Variable) and binding_key(node) in names:
+                return True
+            if any(reference.key in names for reference in named_references(node)):
+                return True
+            if calls.may_run_a_body(node) and (bodies.dynamic or not names.isdisjoint(bodies.names)):
+                return True
+    return False
+
+
 def _strip_trailing_break(stmts: list[Statement]) -> list[Statement]:
     """
     Remove a trailing break statement (part of the switch dispatch, not the original code).
@@ -454,6 +433,23 @@ def _strip_trailing_break(stmts: list[Statement]) -> list[Statement]:
     if stmts and isinstance(stmts[-1], Ps1BreakStatement) and stmts[-1].label is None:
         return stmts[:-1]
     return stmts
+
+
+class _ClauseGuard(NamedTuple):
+    """
+    What it takes to move the statements of a switch clause out of the switch:
+    `refinery.lib.scripts.ps1.deobfuscation.helpers.switch_clause_body` refuses a jump that would
+    land elsewhere and a read of what the switch binds.
+    """
+    dispatch: Ps1Dispatch
+    calls: Ps1CallGraph
+    shadowed: frozenset[str]
+
+    def admits(self, stmts: list[Statement]) -> bool:
+        return switch_clause_body(stmts, self.dispatch, self.calls, self.shadowed) is not None
+
+    def admits_condition(self, condition: Expression) -> bool:
+        return not reads_what_the_switch_binds([condition], self.calls, self.shadowed)
 
 
 def _extract_transition(
@@ -502,9 +498,13 @@ def _extract_transition(
 def _extract_state_machine(
     match: _DispatcherMatch,
     is_exit: Callable[[_StateKey], bool],
+    guard: _ClauseGuard,
 ) -> dict[_StateKey, _StateBlock] | None:
     """
-    Parse all switch cases into a state machine dictionary. Returns `None` on failure.
+    Parse all switch cases into a state machine dictionary. Returns `None` on failure, which
+    includes a switch that matches its clauses by pattern rather than by value, two clauses for one
+    state, since the host runs both, and a clause whose statements cannot leave the switch
+    (`_ClauseGuard`).
     """
     states: dict[_StateKey, _StateBlock] = {}
     var_name = match.state_var_name
@@ -513,13 +513,21 @@ def _extract_state_machine(
         if condition is None:
             continue
         state_id = _unwrap_constant(condition)
-        if state_id is None:
+        if state_id is None or state_id in states:
             return None
         body = _strip_trailing_break(list(block.body))
         result = _extract_transition(body, var_name, var_scope, is_exit)
         if result is None:
             return None
         side_effects, transition = result
+        if not guard.admits(side_effects):
+            return None
+        if isinstance(transition, _ConditionalTransition) and not (
+            guard.admits(transition.true_prefix)
+            and guard.admits(transition.false_prefix)
+            and guard.admits_condition(transition.condition)
+        ):
+            return None
         states[state_id] = _StateBlock(
             state_id=state_id,
             statements=side_effects,
@@ -527,7 +535,48 @@ def _extract_state_machine(
         )
     if len(states) > _MAX_STATES:
         return None
+    if (match.switch.regex or match.switch.wildcard) and not _patterns_match_by_value(
+        match.switch, states, is_exit,
+    ):
+        return None
     return states
+
+
+#: What makes a clause label a pattern rather than text, for each of the two pattern switches.
+_REGEX_SYNTAX = frozenset('\\^$.|?*+()[]{}')
+_WILDCARD_SYNTAX = frozenset('*?[]`')
+
+
+def _patterns_match_by_value(
+    switch: Ps1SwitchStatement,
+    states: dict[_StateKey, _StateBlock],
+    is_exit: Callable[[_StateKey], bool],
+) -> bool:
+    """
+    Whether a switch that matches its clauses by pattern sends every state the machine dispatches
+    on to the clause labelled with that state and to no other, which is what reading it as a match
+    by value takes. That holds where every label is ASCII text without pattern syntax: a wildcard
+    is then the text itself, and a regular expression finds that text anywhere in a value, so no
+    label may also stand inside another state the machine dispatches on.
+    """
+    syntax = _REGEX_SYNTAX if switch.regex else _WILDCARD_SYNTAX
+    labels = list(states)
+    if not all(isinstance(label, str) and label.isascii() and syntax.isdisjoint(label) for label in labels):
+        return False
+    folded: Callable[[str], str] = (lambda text: text) if switch.case_sensitive else str.lower
+    dispatched = set(states)
+    for block in states.values():
+        dispatched.update(target for target in block.transition.successors if not is_exit(target))
+    for value in dispatched:
+        if not isinstance(value, str):
+            return False
+        if switch.regex:
+            matched = [label for label in labels if isinstance(label, str) and folded(label) in folded(value)]
+        else:
+            matched = [label for label in labels if isinstance(label, str) and folded(label) == folded(value)]
+        if matched != [value]:
+            return False
+    return True
 
 
 def _negate_condition(cond: Expression) -> Expression:
@@ -676,19 +725,32 @@ def _collect_loop_states(
     latches: set[_StateKey],
 ) -> set[_StateKey]:
     """
-    Collect all state IDs that belong to a loop (reachable from header without leaving through
-    latches).
+    Collect all state IDs that belong to a loop: the header and every state on a path from it back
+    to one of its latches. A state the header reaches only by leaving the loop is not one of them,
+    and neither is a state that reaches a latch without being reached from the header.
     """
-    loop_states: set[_StateKey] = set()
+    forward: set[_StateKey] = set()
     queue: deque[_StateKey] = deque([header])
     while queue:
         s = queue.popleft()
-        if is_exit(s) or s not in states or s in loop_states:
+        if is_exit(s) or s not in states or s in forward:
             continue
-        loop_states.add(s)
+        forward.add(s)
         if s in latches and s != header:
             continue
         queue.extend(states[s].transition.successors)
+    predecessors: dict[_StateKey, set[_StateKey]] = {}
+    for sid in forward:
+        for target in states[sid].transition.successors:
+            predecessors.setdefault(target, set()).add(sid)
+    loop_states: set[_StateKey] = {header}
+    pending = [latch for latch in latches if latch in forward]
+    while pending:
+        s = pending.pop()
+        if s in loop_states:
+            continue
+        loop_states.add(s)
+        pending.extend(predecessors.get(s, ()))
     return loop_states
 
 
@@ -790,7 +852,8 @@ def _simulate_statements(
 ):
     """
     Process a list of statements during simulation. Updates env for internal assignments, and
-    appends non-internal statements to output.
+    appends a copy of every other statement to output: an unrolled loop emits the statements of
+    its body once per iteration, and the tree holds each node in one place only.
     """
     for stmt in stmts:
         result = _get_simple_assignment(stmt)
@@ -799,7 +862,7 @@ def _simulate_statements(
             if key in internal_vars:
                 _update_env(env, key, value)
                 continue
-        output.append(stmt)
+        output.append(_clone_node(stmt))
 
 
 def _simulate_arm(
@@ -908,13 +971,16 @@ def _try_unroll_loop(
     is_exit: Callable[[_StateKey], bool],
     back_edges: dict[_StateKey, _StateKey],
     loop_headers: set[_StateKey],
-) -> tuple[list[Statement], set[_VarKey]] | None:
+) -> tuple[list[Statement], set[_VarKey], _StateKey | None] | None:
     """
     Attempt to unroll a loop by symbolically executing it. Returns
 
-        (unrolled_statements, internal_vars)
+        (unrolled_statements, internal_vars, next_state)
 
-    if successful, or `None` if the loop cannot be fully resolved.
+    if successful, or `None` if the loop cannot be fully resolved. The statements end with what the
+    header and the branch it leaves by run, and *next_state* is the state that branch leads to, or
+    `None` where it ends the machine. A loop test the simulation cannot decide, on any iteration
+    including the first, refuses the unrolling: running the body once would be a guess.
     """
     block = states[header]
     if not isinstance(block.transition, _ConditionalTransition):
@@ -951,20 +1017,24 @@ def _try_unroll_loop(
         return None
     body_entry = direction.body_entry
     body_prefix_stmts = direction.prefix
+    exit_prefix_stmts = cond_trans.true_prefix if direction.negated else cond_trans.false_prefix
+    exit_target = direction.exit_target
+    after_the_loop = None if exit_target is None or is_exit(exit_target) else exit_target
 
     seed = _seed_env_from_preamble(states, entry, header, is_exit, internal_vars)
     env: dict[_VarKey, _StateKey | bool] = seed if seed is not None else {}
     result: list[Statement] = []
 
-    for iteration in range(_MAX_UNROLL_ITERATIONS):
-        cond_result = _resolve_bool(cond, env)
-        if cond_result is False:
-            return (result, internal_vars)
-        if cond_result is None and iteration > 0:
-            return None
-
+    for _ in range(_MAX_UNROLL_ITERATIONS):
         iteration_stmts: list[Statement] = []
         _simulate_statements(block.statements, env, internal_vars, iteration_stmts)
+        cond_result = _resolve_bool(cond, env)
+        if cond_result is None:
+            return None
+        if cond_result is direction.negated:
+            _simulate_statements(exit_prefix_stmts, env, internal_vars, iteration_stmts)
+            result.extend(iteration_stmts)
+            return (result, internal_vars, after_the_loop)
         _simulate_statements(body_prefix_stmts, env, internal_vars, iteration_stmts)
 
         current: _StateKey | None = body_entry
@@ -973,7 +1043,7 @@ def _try_unroll_loop(
             step_count += 1
             if is_exit(current):
                 result.extend(iteration_stmts)
-                return (result, internal_vars)
+                return (result, internal_vars, None)
             if current not in states:
                 return None
             if current == header:
@@ -994,7 +1064,7 @@ def _try_unroll_loop(
 
             if isinstance(t, _ExitTransition):
                 result.extend(iteration_stmts)
-                return (result, internal_vars)
+                return (result, internal_vars, None)
 
             if isinstance(t, _LinearTransition):
                 current = t.target
@@ -1069,13 +1139,15 @@ def _recover_structure(
     states: dict[_StateKey, _StateBlock],
     entry: _StateKey,
     is_exit: Callable[[_StateKey], bool],
-) -> list[Statement] | None:
+) -> tuple[list[Statement], set[_VarKey]] | None:
     """
-    Walk the state graph from the entry state and emit the recovered AST. Returns `None` if the
+    Walk the state graph from the entry state and emit the recovered AST, together with the
+    variables an unrolled loop simulated rather than emitted the stores of. Returns `None` if the
     structure cannot be recovered (e.g., irreducible control flow).
     """
     back_edges = _find_back_edges(states, entry, is_exit)
     loop_headers: set[_StateKey] = set(back_edges.values())
+    hidden: set[_VarKey] = set()
 
     def _emit_arm(
         start: _StateKey,
@@ -1162,7 +1234,7 @@ def _recover_structure(
             states, entry, header, is_exit, back_edges, loop_headers,
         )
         if unrolled is not None:
-            unrolled_stmts, unrolled_internals = unrolled
+            unrolled_stmts, unrolled_internals, after_the_loop = unrolled
             for sid in _collect_loop_states(
                 states,
                 header,
@@ -1170,7 +1242,8 @@ def _recover_structure(
                 {latch for latch, target in back_edges.items() if target == header},
             ):
                 outer_claimed.add(sid)
-            return (unrolled_stmts, None, unrolled_internals)
+            hidden.update(unrolled_internals)
+            return (unrolled_stmts, after_the_loop, unrolled_internals)
 
         block = states[header]
         loop_cond: Expression
@@ -1247,7 +1320,7 @@ def _recover_structure(
     if result is None:
         return None
     stmts, _ = result
-    return stmts
+    return stmts, hidden
 
 
 class _LoopDirection(NamedTuple):
@@ -1323,9 +1396,34 @@ class Ps1ControlFlowDeflattening(Transformer):
             if inside_value_producing_context(parent):
                 continue
             body = get_body(parent)
-            if body is None:
+            if body is None or not is_attached(parent):
                 continue
             self._try_deflatten_body(body, parent)
+
+    @staticmethod
+    def _read_outside_the_machine(
+        reads: _StateReads,
+        loop_index: int,
+        init_index: int,
+        var_name: str,
+        scope: Ps1ScopeModifier,
+        body: list[Statement],
+        parent: Node,
+    ) -> bool:
+        """
+        Whether a statement outside the machine may read *var_name* as the machine leaves it: one
+        after the loop, or, in a body that may run again, one before the seed that is not a
+        constant store into it.
+        """
+        if reads.after(loop_index, var_name):
+            return True
+        first = reads.first(var_name)
+        return (
+            not isinstance(parent, Ps1Script)
+            and first is not None
+            and first < init_index
+            and _is_state_assignment(body[first], var_name, scope) is None
+        )
 
     def _try_deflatten_body(self, body: list[Statement], parent: Node):
         """
@@ -1339,7 +1437,9 @@ class Ps1ControlFlowDeflattening(Transformer):
         state variable a later statement may read, since the recovered statements store nothing
         into it. A body other than the script's own may run again, and there a statement before the
         seed may read the state the machine left on the run before, unless a constant store into the
-        variable comes first.
+        variable comes first. The same holds for a variable an unrolled loop simulated, whose stores
+        the recovered statements do not hold either; and a machine whose recovered statements read
+        the state variable or such a variable is left as well, since nothing stores into it there.
         """
         cache: Ps1ModelCache | None = None
         plan: Ps1RemovalPlan | None = None
@@ -1365,20 +1465,12 @@ class Ps1ControlFlowDeflattening(Transformer):
             init_index, entry_state = init
             if reads is None:
                 reads = _StateReads(body, cache.call_graph, reads_in_bodies(tree_root(parent)))
-            if reads.after(i, name):
-                i += 1
-                continue
-            first = reads.first(name)
-            if (
-                not isinstance(parent, Ps1Script)
-                and first is not None
-                and first < init_index
-                and _is_state_assignment(body[first], name, scope) is None
-            ):
+            if self._read_outside_the_machine(reads, i, init_index, name, scope, body, parent):
                 i += 1
                 continue
             is_exit = _make_exit_check(match.condition, name)
-            machine = _extract_state_machine(match, is_exit)
+            guard = _ClauseGuard(cache.dispatch, cache.call_graph, cache.closed_world.shadowed_names)
+            machine = _extract_state_machine(match, is_exit, guard)
             if machine is None:
                 i += 1
                 continue
@@ -1388,11 +1480,20 @@ class Ps1ControlFlowDeflattening(Transformer):
             if not _exit_condition_is_total(match.condition, name, machine):
                 i += 1
                 continue
-            recovered = _recover_structure(machine, entry_state, is_exit)
-            if recovered is None:
+            outcome = _recover_structure(machine, entry_state, is_exit)
+            if outcome is None:
                 i += 1
                 continue
+            recovered, hidden = outcome
             recovered = [s for s in recovered if _is_state_assignment(s, name, scope) is None]
+            simulated = {var_name for var_name, _ in hidden} - {name}
+            if any(
+                self._read_outside_the_machine(
+                    reads, i, init_index, var_name, Ps1ScopeModifier.NONE, body, parent)
+                for var_name in simulated
+            ) or _may_read(recovered, simulated | {name}, cache.call_graph, reads.bodies):
+                i += 1
+                continue
             # Statements that sit between the state initialization and the dispatcher loop are
             # unrelated and stay where they are; only the loop and its `$state = ...` seed move.
             if plan is None:

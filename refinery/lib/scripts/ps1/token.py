@@ -5,11 +5,12 @@ import unicodedata
 
 from dataclasses import dataclass
 
+#: The backtick escapes of 5.1. `e` and `u{…}` came with 6.0: measured on 5.1, a backtick before
+#: either stands for the letter alone.
 BACKTICK_ESCAPE = {
     '0' : '\0',
     'a' : '\a',
     'b' : '\b',
-    'e' : '\x1b',
     'f' : '\f',
     'n' : '\n',
     'r' : '\r',
@@ -107,9 +108,11 @@ NORMALIZE_QUOTES = str.maketrans({
     '\u201E': '"',
 })
 
+#: A variable name as 5.1 reads one: its characters are letters and digits of any script, the
+#: underscore and, after the first, the question mark. Measured, `$café` is one variable.
 _VARIABLE_PATTERN_CORE = (
-    r'(?:[a-zA-Z0-9_]+:(?!:))?'
-    r'(?:\{[^}]+\}|[a-zA-Z0-9_][a-zA-Z0-9_?]*)'
+    r'(?:\w+:(?!:))?'
+    r'(?:\{[^}]+\}|\w[\w?]*)'
     r'|[$?^]'
 )
 

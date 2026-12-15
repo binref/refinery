@@ -76,7 +76,50 @@ from refinery.lib.scripts.ps1.model import (
     Ps1Variable,
     Ps1WhileLoop,
 )
-from refinery.lib.scripts.ps1.token import BACKTICK_ENCODE, KEYWORD_SPELLING
+from refinery.lib.scripts.ps1.token import (
+    BACKTICK_ENCODE,
+    DOUBLE_QUOTES,
+    KEYWORD_SPELLING,
+    SINGLE_QUOTES,
+)
+
+#: What a double-quoted string has to put a backtick in front of to hold it as text: its own quotes
+#: of either class, the escape character, and the sigil that would start an expansion.
+_ESCAPED_IN_EXPANDABLE_TEXT = DOUBLE_QUOTES | frozenset('`$')
+
+
+def expandable_text(value: str) -> str:
+    """
+    The text inside a double-quoted string that 5.1 reads back as `value`. A character with an
+    escape of its own is written as that escape, and every character the string would otherwise
+    read as a quote, an escape or an expansion is preceded by a backtick: measured on 5.1, a backtick
+    before a typographic double quote stands for that quote.
+    """
+    spelled = []
+    for character in value:
+        if character in _ESCAPED_IN_EXPANDABLE_TEXT:
+            spelled.append(F'`{character}')
+        else:
+            spelled.append(BACKTICK_ENCODE.get(character, character))
+    return ''.join(spelled)
+
+
+def string_spelling(value: str) -> str:
+    """
+    The quoted text 5.1 reads back as `value`. A value holding a character that only an escape can
+    write, a line break among them, is double-quoted. Any other value is single-quoted, unless it
+    holds a single quote of either class and nothing a double-quoted string has to escape, which is
+    double-quoted to spare the doubling. Inside single quotes, every quote of that class is written
+    twice: measured on 5.1, a doubled quote stands for its second character, so `’’` is `’`.
+    """
+    if any(character in BACKTICK_ENCODE for character in value):
+        return F'"{expandable_text(value)}"'
+    if not any(character in SINGLE_QUOTES for character in value):
+        return F"'{value}'"
+    if not any(character in _ESCAPED_IN_EXPANDABLE_TEXT for character in value):
+        return F'"{value}"'
+    doubled = ''.join(F'{c}{c}' if c in SINGLE_QUOTES else c for c in value)
+    return F"'{doubled}'"
 
 
 def _fuses_with_a_sign(spelling: str) -> bool:
@@ -253,12 +296,11 @@ class Ps1Synthesizer(Synthesizer):
         self._write(node.raw)
 
     def visit_Ps1StringLiteral(self, node: Ps1StringLiteral):
-        if '\n' in node.raw:
-            self._write(F'"{self._escape_for_dq(node.value)}"')
-        elif node.is_bare_word and not self._word_slot:
-            self._write(F"'{self._escape_for_sq(node.value)}'")
+        raw = node.raw
+        if raw is None or '\n' in raw or (node.is_bare_word and not self._word_slot):
+            self._write(string_spelling(node.value))
         else:
-            self._write(node.raw)
+            self._write(raw)
 
     def visit_Ps1ExpandableString(self, node: Ps1ExpandableString):
         self._emit_expandable_parts(node.parts)
@@ -267,7 +309,7 @@ class Ps1Synthesizer(Synthesizer):
         self._write('"')
         for part in parts:
             if isinstance(part, Ps1StringLiteral):
-                self._write(self._escape_for_dq(part.value))
+                self._write(expandable_text(part.value))
             elif isinstance(part, Ps1Variable):
                 self._emit_variable_in_dq(part)
             else:
@@ -278,21 +320,9 @@ class Ps1Synthesizer(Synthesizer):
         prefix = '@' if node.splatted else '$'
         self._write(F'{prefix}{{{self._variable_scope_prefix(node)}{node.name}}}')
 
-    @staticmethod
-    def _escape_for_sq(value: str) -> str:
-        return value.replace("'", "''")
-
-    @staticmethod
-    def _escape_for_dq(value: str) -> str:
-        for c in '`"$':
-            value = value.replace(c, F'`{c}')
-        for ch, esc in BACKTICK_ENCODE.items():
-            value = value.replace(ch, esc)
-        return value
-
     def visit_Ps1HereString(self, node: Ps1HereString):
         if '\n' in node.value:
-            self._write(F'"{self._escape_for_dq(node.value)}"')
+            self._write(string_spelling(node.value))
         else:
             self._write(node.raw)
 

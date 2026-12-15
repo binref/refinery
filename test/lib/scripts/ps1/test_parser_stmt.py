@@ -789,10 +789,8 @@ class TestPs1ParserStatements(TestBase):
         self.assertEqual(len(cmd.arguments), 1)
         arg = cmd.arguments[0]
         self.assertEqual(arg.kind, Ps1CommandArgumentKind.POSITIONAL)
-        self.assertIsInstance(arg.value, Ps1ExpandableString)
-        dq_part = arg.value.parts[1]
-        self.assertIsInstance(dq_part, Ps1StringLiteral)
-        self.assertEqual(dq_part.value, 'abc"def')
+        self.assertIsInstance(arg.value, Ps1StringLiteral)
+        self.assertEqual(arg.value.value, 'prefixabc"defsuffix')
 
     def test_generic_arg_unclosed_dquote_preserves_all_chars(self):
         stmt = self._parse_stmt('Write-Host a"bc')
@@ -802,10 +800,8 @@ class TestPs1ParserStatements(TestBase):
         self.assertEqual(len(cmd.arguments), 1)
         arg = cmd.arguments[0]
         self.assertEqual(arg.kind, Ps1CommandArgumentKind.POSITIONAL)
-        self.assertIsInstance(arg.value, Ps1ExpandableString)
-        last_part = arg.value.parts[-1]
-        self.assertIsInstance(last_part, Ps1StringLiteral)
-        self.assertEqual(last_part.value, 'bc')
+        self.assertIsInstance(arg.value, Ps1StringLiteral)
+        self.assertEqual(arg.value.value, 'abc')
 
     def test_param_block_parent_set_at_script_level(self):
         p = Ps1Parser('param($x); $x + 1')
@@ -1853,7 +1849,6 @@ class TestPs1AFunctionNamedForAnAliasCharacterDoesNotSwallowTheScript(TestBase):
 
 class TestPs1ASwitchFlagMayBeAbbreviated(TestBase):
 
-    @todo
     def test_an_abbreviated_regex_flag_makes_the_switch_match_by_pattern(self):
         script = Ps1Parser("switch -r ('abc') { 'b' { 1 } }").parse()
         flags = [node.regex for node in script.walk() if isinstance(node, Ps1SwitchStatement)]
@@ -1862,7 +1857,6 @@ class TestPs1ASwitchFlagMayBeAbbreviated(TestBase):
 
 class TestPs1AnEmptyHereStringEndsAtItsClosingLine(TestBase):
 
-    @todo
     def test_the_line_after_an_empty_here_string_is_a_statement_of_its_own(self):
         script = Ps1Parser(inspect.cleandoc("""
             $h = @'

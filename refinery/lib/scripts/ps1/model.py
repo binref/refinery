@@ -118,8 +118,12 @@ class Ps1RealLiteral(Expression):
 
 @dataclass(repr=False, eq=False)
 class Ps1StringLiteral(Expression, spelling='raw'):
+    """
+    A string value. `raw` is the text the parser read it from, or the bare word a pass chose to
+    write it as; a string a pass built from a value has no `raw`, and the synthesizer spells it.
+    """
     value: str = ''
-    raw: str = "''"
+    raw: str | None = None
 
     @property
     def is_bare_word(self) -> bool:
@@ -129,7 +133,7 @@ class Ps1StringLiteral(Expression, spelling='raw'):
         arguments are read, and as the start of a command everywhere else. A node moved out of such
         a slot therefore has to be re-spelled, which is why `raw` alone cannot be replayed.
         """
-        return not self.raw.startswith(("'", '"'))
+        return self.raw is not None and not self.raw.startswith(("'", '"'))
 
 
 @dataclass(repr=False, eq=False)

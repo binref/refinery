@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from test import TestBase, todo
+from test import TestBase
 
 import inspect
 import itertools
@@ -521,19 +521,22 @@ class TestPs1ParserExpressions(TestBase):
                 self.assertIsInstance(expr, Ps1ExpandableString)
                 self.assertTrue(len(expr.parts) >= 2)
 
-    def test_unicode_single_quote_escape(self):
+    def test_a_doubled_single_quote_stands_for_its_second_character(self):
         for q in '\u2018\u2019\u201A\u201B':
             with self.subTest(q=F'U+{ord(q):04X}'):
                 expr = self._parse_expr(F"{q}it{q}{q}s here{q}")
                 self.assertIsInstance(expr, Ps1StringLiteral)
-                self.assertEqual(expr.value, "it's here")
+                self.assertEqual(expr.value, F'it{q}s here')
+        expr = self._parse_expr("'it\u2019's here'")
+        self.assertIsInstance(expr, Ps1StringLiteral)
+        self.assertEqual(expr.value, "it's here")
 
-    def test_unicode_double_quote_escape(self):
+    def test_a_doubled_double_quote_stands_for_its_second_character(self):
         for q in '\u201C\u201D\u201E':
             with self.subTest(q=F'U+{ord(q):04X}'):
                 expr = self._parse_expr(F'{q}say {q}{q}hi{q}{q}{q}')
                 self.assertIsInstance(expr, Ps1StringLiteral)
-                self.assertEqual(expr.value, 'say "hi"')
+                self.assertEqual(expr.value, F'say {q}hi{q}')
 
     def test_unicode_whitespace(self):
         # no-break space (U+00A0) should act as whitespace between tokens
@@ -583,10 +586,15 @@ class TestPs1ParserExpressions(TestBase):
         self.assertIsInstance(expr, Ps1IntegerLiteral)
         self.assertEqual(expr.value, 7)
 
-    def test_backtick_unicode_escape(self):
+    def test_a_backtick_before_u_is_the_letter_u_on_five_point_one(self):
         expr = self._parse_expr('"`u{48}`u{69}"')
         self.assertIsInstance(expr, Ps1StringLiteral)
-        self.assertEqual(expr.value, 'Hi')
+        self.assertEqual(expr.value, 'u{48}u{69}')
+
+    def test_a_backtick_before_e_is_the_letter_e_on_five_point_one(self):
+        expr = self._parse_expr('"`e"')
+        self.assertIsInstance(expr, Ps1StringLiteral)
+        self.assertEqual(expr.value, 'e')
 
     def test_verbatim_here_string_keeps_smart_quotes(self):
         content = 'say “hi” don’t'
@@ -1289,7 +1297,6 @@ class TestPs1AnOperatorTouchingAValueNamesAMemberOfIt(TestBase):
 
 class TestPs1AVariableNameMayHoldLettersOutsideAscii(TestBase):
 
-    @todo
     def test_a_name_with_an_accented_letter_is_one_variable(self):
         script = Ps1Parser("$café = 'x'").parse()
         self.assertEqual(len(script.body), 1)

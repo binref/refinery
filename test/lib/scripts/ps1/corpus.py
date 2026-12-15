@@ -1197,6 +1197,9 @@ BEHAVIOURS: tuple[str, ...] = (
     "$c = [char[]]('x', 'y'); $sr = [IO.StringReader]::new('ab'); $null = $sr.ReadBlock($c, 0, 2); "
     "Write-Output ($c -join '')",
     "switch -r ('abc') { 'b' { Write-Host 'regex' } default { Write-Host 'none' } }",
+    "$s = [char]27 + 'x'; Write-Output $s",
+    '$c = "x`n" + [char]0x201C + "`ny"; Write-Output $c',
+    "& ('Write-Outpu' + [char]0x2019) 1",
     inspect.cleandoc("""
         $h = @'
         '@
@@ -1394,6 +1397,20 @@ CLAIMS: tuple[str, ...] = (
     CAST_TO_AN_ACCELERATOR_A_PAYLOAD_ADDED,
     CAST_OF_A_CONSTANT_AFTER_A_PLANTED_CONVERTER,
     CAST_OF_A_VALUE_AFTER_A_PLANTED_CONVERTER,
+
+    #: Which character a doubled quote of either class stands for inside a string, whether a
+    #: backtick escapes a typographic quote, and which backtick escapes 5.1 knows.
+    "$s = 'a’’b'; Write-Output $s",
+    "$s = 'a’'b'; Write-Output $s",
+    '$s = "a””b"; Write-Output $s',
+    '$s = "a`“b"; Write-Output $s',
+    '$s = "`e"; Write-Output ($s -eq \'e\')',
+    '$s = "`u{41}"; Write-Output $s',
+    "$s = 'a‘‘b‚‚c‛‛d'; Write-Output $s",
+    '$s = "a““b„„c"; Write-Output $s',
+    "$s = '\x1bx'; Write-Output ([int]$s[0])",
+    "W'rite-Outpu't 'x'",
+    "Write-Outp`ut 'x'",
 )
 
 

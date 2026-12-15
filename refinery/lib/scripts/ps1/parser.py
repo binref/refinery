@@ -206,6 +206,16 @@ _VARIABLE_FRAG = re.compile(
 
 _MERGING_PATTERN = re.compile(r'(\d|\*)?>&(\d)')
 
+#: The flags of a `switch` statement, in the order 5.1 tries them: a flag is written as any prefix
+#: of its name, and measured, `switch -r` is `switch -regex`.
+_SWITCH_FLAGS = (
+    'regex',
+    'wildcard',
+    'exact',
+    'casesensitive',
+    'file',
+)
+
 
 def _normalize_string_delimiters(text: str, width: int) -> str:
     """
@@ -220,20 +230,12 @@ def _normalize_string_delimiters(text: str, width: int) -> str:
     return head + text[width:-width] + tail
 
 
-def _decode_backtick(text: str, i: int, length: int) -> tuple[str, int]:
+def _decode_backtick(text: str, i: int) -> tuple[str, int]:
     """
-    Decode the backtick escape at `text[i]` (the backtick). Handles the PowerShell 6+ unicode escape
-    `` `u{XXXX} `` in addition to the single-character escapes in `BACKTICK_ESCAPE`. Returns the
-    decoded text and the index of the first character after the escape.
+    Decode the backtick escape at `text[i]` (the backtick) by `BACKTICK_ESCAPE`. Returns the decoded
+    text and the index of the first character after the escape.
     """
     nc = text[i + 1]
-    if nc in ('u', 'U') and i + 2 < length and text[i + 2] == '{':
-        end = text.find('}', i + 3)
-        if end != -1:
-            try:
-                return chr(int(text[i + 3:end], 16)), end + 1
-            except (ValueError, OverflowError):
-                pass
     return BACKTICK_ESCAPE.get(nc, nc), i + 2
 
 
@@ -807,13 +809,16 @@ class Ps1Parser:
         token that begins an expression names the command with the expression it opens, so that
         `& $(Get-Command ls)`, `& @{ }` and a here-string each keep the structure they spell.
         Anything else is the bare word it spells, which is what makes `Copy-Item . dest` three
-        elements of one command.
+        elements of one command. A word is decoded the way an argument is: measured on 5.1, the
+        quotes and backticks inside one are read, so `W'rite-Outpu't` runs `Write-Output`.
         """
         if self._current.kind in self._UNARY_START_KINDS:
             with self._mode(Ps1LexerMode.EXPRESSION):
                 name = self._parse_primary_expression()
             if name is not None:
                 return name
+        if self._at(Ps1TokenKind.GENERIC_TOKEN):
+            return self._parse_generic_as_string(self._advance())
         return self._bare_string(self._advance())
 
     def _parse_command(self) -> Expression | None:
@@ -956,9 +961,9 @@ class Ps1Parser:
         # quotes and backtick escapes (e.g. `echo a'b c'd`) are resolved consistently. A plain
         # GENERIC_TOKEN never contains a `$` expansion, so the split yields a single literal.
         parts = self._split_generic_expandable(tok.value)
-        if len(parts) == 1 and isinstance(parts[0], Ps1StringLiteral):
-            return Ps1StringLiteral(
-                offset=tok.offset, value=parts[0].value, raw=tok.value)
+        if all(isinstance(part, Ps1StringLiteral) for part in parts):
+            value = ''.join(part.value for part in parts if isinstance(part, Ps1StringLiteral))
+            return Ps1StringLiteral(offset=tok.offset, value=value, raw=tok.value)
         return Ps1ExpandableString(
             offset=tok.offset, parts=parts, raw=tok.value)
 
@@ -1281,7 +1286,7 @@ class Ps1Parser:
                 continue
 
             if c in DOUBLE_QUOTES and pos + 1 < length and text[pos + 1] in DOUBLE_QUOTES:
-                buf.append('""')
+                buf.append(text[pos:pos + 2])
                 pos += 2
                 continue
 
@@ -1319,7 +1324,7 @@ class Ps1Parser:
         while pos < length:
             c = text[pos]
             if c == '`' and pos + 1 < length:
-                decoded, pos = _decode_backtick(text, pos, length)
+                decoded, pos = _decode_backtick(text, pos)
                 buf.append(decoded)
                 continue
             if c in SINGLE_QUOTES:
@@ -1328,7 +1333,7 @@ class Ps1Parser:
                     if text[pos] in SINGLE_QUOTES:
                         pos += 1
                         if pos < length and text[pos] in SINGLE_QUOTES:
-                            buf.append("'")
+                            buf.append(text[pos])
                             pos += 1
                             continue
                         break
@@ -1418,10 +1423,10 @@ class Ps1Parser:
         while i < length:
             c = text[i]
             if c == '`' and i + 1 < length:
-                decoded, i = _decode_backtick(text, i, length)
+                decoded, i = _decode_backtick(text, i)
                 result.append(decoded)
             elif c in DOUBLE_QUOTES and i + 1 < length and text[i + 1] in DOUBLE_QUOTES:
-                result.append('"')
+                result.append(text[i + 1])
                 i += 2
             else:
                 result.append(c)
@@ -1436,7 +1441,7 @@ class Ps1Parser:
         while i < length:
             c = text[i]
             if c in SINGLE_QUOTES and i + 1 < length and text[i + 1] in SINGLE_QUOTES:
-                result.append("'")
+                result.append(text[i + 1])
                 i += 2
             else:
                 result.append(c)
@@ -1780,15 +1785,16 @@ class Ps1Parser:
                 p = self._current.value.lower().lstrip('-').rstrip(':')
                 self._advance()
                 self._skip_newlines()
-                if p == 'regex':
+                flag = next((name for name in _SWITCH_FLAGS if p and name.startswith(p)), None)
+                if flag == 'regex':
                     regex = True
-                elif p == 'wildcard':
+                elif flag == 'wildcard':
                     wildcard = True
-                elif p == 'exact':
+                elif flag == 'exact':
                     exact = True
-                elif p == 'casesensitive':
+                elif flag == 'casesensitive':
                     case_sensitive = True
-                elif p == 'file':
+                elif flag == 'file':
                     file = True
             if file:
                 value = self._parse_argument_value()

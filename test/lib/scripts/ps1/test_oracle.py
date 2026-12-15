@@ -339,21 +339,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "Get-Item -Filter x | Out-Null; Write-Output 'after'":
         'The lookup is removed where the snippet writes `MissingMandatoryParameter` before it '
         'runs: its output is discarded, and a removal does not ask whether the binder rejects it.',
-    "$c = 'a' + [char]0x2019 + '; Write-Host injected; ' + [char]0x2019; Write-Host $c":
-        'The output writes `a`, `injected` and an empty string where the snippet writes the one '
-        'line `a’; Write-Host injected; ’`. 5.1 reads a typographic quote as a quote, and the '
-        'folded string is printed between straight quotes without escaping the ones inside it, so '
-        'the text of the string runs as code.',
-    "$s = 1; while ($s -ne 0) { switch ($s) { 1 { $ok = 0; $s = 2 } "
-    "2 { if ($ok -eq 0) { $s = 3 } else { $s = 4 } } 3 { Write-Host 'download'; $ok = 1; $s = 2 } "
-    "4 { Write-Host 'run payload'; $s = 0 } } }":
-        'The output writes `download` where the snippet writes `download` and `run payload`: '
-        'unrolling the flag loop drops the state the loop exits to.',
-    "$s = 1; while ($s -ne 0) { switch ($s) { 1 { $k = 0; $s = 2 } "
-    "2 { if ($k -lt 1) { $t = 'a'; $s = 3 } else { $s = 0 } } 3 { if ($t -eq 'A') { $s = 4 } else { $s = 5 } } "
-    "4 { Write-Host 'upper'; $k = 1; $s = 6 } 5 { Write-Host 'lower'; $k = 1; $s = 6 } 6 { $s = 2 } } }":
-        'The output writes `lower` where the snippet writes `upper`: the state machine is '
-        'simulated with a case-sensitive `-eq`, and 5.1 compares strings without regard to case.',
     'function f { $b = New-Object char[] 2; $b[0] = 72; $b[1] = 105; -join $b }; Write-Host (f)':
         'The call is folded to `72105` where the snippet writes `Hi`: 5.1 converts a number '
         'stored into an element of a `char[]` to a Char, and the emulator keeps the number.',
@@ -381,10 +366,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     '$n = 0x10; Write-Host $n':
         'The output writes `0x10` where the snippet writes `16`: a numeral moved into a command '
         'argument hands the command its spelling, where the variable handed it the value.',
-    "$café = 'x'; Write-Host $café":
-        'The output raises CommandNotFound and writes `é` where the snippet writes `x`: the '
-        'variable name ends at the first letter outside ASCII, so the rest of it is read as a '
-        'command.',
     'Write-Host --% a $b; Write-Host c':
         'The output writes `--% a $b` and `c` where the snippet writes `--% a $b; Write-Host c`: '
         'the stop-parsing token hands the command the rest of the line as written, and the parser '
@@ -417,16 +398,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "Write-Output ($c -join '')":
         'The read is folded to `xy` where the snippet writes `ab`: `ReadBlock` fills the array it '
         'is handed, and it is not among the calls that are read as writing their argument.',
-    "switch -r ('abc') { 'b' { Write-Host 'regex' } default { Write-Host 'none' } }":
-        'The output writes `none` where the snippet writes `regex`: 5.1 reads `-r` as `-Regex`, '
-        'and the parser drops a switch flag it does not find spelled out.',
-    inspect.cleandoc("""
-        $h = @'
-        '@
-        Write-Host 'after'
-    """):
-        'The output writes nothing where the snippet writes `after`: `@\'` followed by `\'@` on the '
-        'next line is an empty here-string, and the parser reads the rest of the script into it.',
 }
 
 
@@ -699,6 +670,28 @@ CLAIM_TRANSCRIPTS: dict[str, tuple[str, ...]] = {
         'INFO\t',
         'OUT\tSystem.Int32\t2',
     ),
+    "$s = 'a’’b'; Write-Output $s":
+        ('OUT\tSystem.String\ta’b',),
+    "$s = 'a’'b'; Write-Output $s":
+        ("OUT\tSystem.String\ta'b",),
+    '$s = "a””b"; Write-Output $s':
+        ('OUT\tSystem.String\ta”b',),
+    '$s = "a`“b"; Write-Output $s':
+        ('OUT\tSystem.String\ta“b',),
+    '$s = "`e"; Write-Output ($s -eq \'e\')':
+        ('OUT\tSystem.Boolean\tTrue',),
+    '$s = "`u{41}"; Write-Output $s':
+        ('OUT\tSystem.String\tu{41}',),
+    "$s = 'a‘‘b‚‚c‛‛d'; Write-Output $s":
+        ('OUT\tSystem.String\ta‘b‚c‛d',),
+    '$s = "a““b„„c"; Write-Output $s':
+        ('OUT\tSystem.String\ta“b„c',),
+    "$s = '\x1bx'; Write-Output ([int]$s[0])":
+        ('OUT\tSystem.Int32\t27',),
+    "W'rite-Outpu't 'x'":
+        ('OUT\tSystem.String\tx',),
+    "Write-Outp`ut 'x'":
+        ('OUT\tSystem.String\tx',),
 }
 
 #: What the host's own command tables hold, measured. The tables in `refinery.lib.scripts.ps1.data`

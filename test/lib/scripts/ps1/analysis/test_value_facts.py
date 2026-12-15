@@ -46,7 +46,6 @@ from refinery.lib.scripts.ps1.analysis.values import (
     fact_of,
     integer_of,
     is_truthy,
-    make_string_literal,
     read,
     render,
     resolve_expression_type,
@@ -74,7 +73,6 @@ from refinery.lib.scripts.ps1.model import (
     Ps1ExpandableHereString,
     Ps1ExpandableString,
     Ps1ExpressionStatement,
-    Ps1HereString,
     Ps1IntegerLiteral,
     Ps1ParenExpression,
     Ps1StringLiteral,
@@ -1679,36 +1677,6 @@ class TestPs1LiteralFacts(unittest.TestCase):
     def test_a_parenthesis_around_a_literal_reads_through_to_the_literal(self):
         self.assertEqual(_read('(0xFF)'), MEASURED['0xFF'])
         self.assertEqual(_read('((1kb))'), MEASURED['1kb'])
-
-
-class TestPs1StringSpelling(unittest.TestCase):
-
-    def test_multiline_string_emitted_as_here_string(self):
-        node = make_string_literal(inspect.cleandoc("""
-            line1
-            line2
-        """))
-        self.assertIsInstance(node, Ps1HereString)
-        self.assertEqual(node.value, inspect.cleandoc("""
-            line1
-            line2
-        """))
-        self.assertIn("@'\n", node.raw)
-        node2 = make_string_literal('no newlines')
-        self.assertIsInstance(node2, Ps1StringLiteral)
-
-    def test_make_string_literal_avoids_herestring_breakout(self):
-        unsafe = make_string_literal(inspect.cleandoc("""
-            a
-            '@
-            b
-        """))
-        self.assertNotIsInstance(unsafe, Ps1HereString)
-        safe = make_string_literal(inspect.cleandoc("""
-            a
-            b
-        """))
-        self.assertIsInstance(safe, Ps1HereString)
 
 
 class TestPs1ValueSpelling(unittest.TestCase):
