@@ -1987,8 +1987,8 @@ def apply_unary(operator: str, operand: Ps1Fact) -> Ps1Outcome:
     `_unary_arithmetic`, which is where the lowering the two share and its difference from a sign
     flip and the identity is recorded.
 
-    `-not` is absent because it is not this question: it negates a truth value, which `convert` to
-    a `Boolean` already answers, and `is_truthy` is what asks.
+    `-not` and `!` negate the truth `convert` to a `Boolean` answers, and are a Boolean whatever
+    they are given, or the throw that conversion raises.
 
     `-bnot` keeps a table of its own, `_BNOT_WIDTH`, because what it needs is not the result type
     but the *width the complement happens at*, and that is a different measurement. Reading the grid
@@ -1997,6 +1997,12 @@ def apply_unary(operator: str, operand: Ps1Fact) -> Ps1Outcome:
     operator = operator.lower()
     if operator in ('-', '+'):
         return _unary_arithmetic(operand, operator)
+    if operator in ('-not', '!'):
+        converted = convert(operand, _BOOLEAN)
+        truth = _truth(operand)
+        if truth is None:
+            return Ps1Outcome(converted.throws, Ps1Typed(_BOOLEAN))
+        return Ps1Outcome(NEVER, Ps1Constant(_BOOLEAN, not truth))
     if operator != '-bnot':
         return NOTHING
     source = _grid_type(operand)
@@ -3374,6 +3380,11 @@ def _kernel(operator: str, left: Ps1Fact, right: Ps1Fact) -> _Number | None:
         if operands[0] is None or operands[1] is None:
             return None
         return _BITWISE[operator](operands[0], operands[1])
+    if operator in _LOGICAL:
+        truths = [_truth(fact) for fact in (left, right)]
+        if truths[0] is None or truths[1] is None:
+            return None
+        return _LOGICAL[operator](truths[0], truths[1])
     if operator == '+':
         if _concatenates(left):
             return _concatenated(left, right)
@@ -3937,6 +3948,26 @@ _BITWISE: dict[str, Callable[[int, int], int]] = {
     '-bor': int.__or__,
     '-bxor': int.__xor__,
 }
+
+#: The logic operators, each over the truth of its two operands: the conversion to a `Boolean`
+#: that `if` and `[bool]` reach. Which operands run at all is the caller's to say — `-and` and `-or`
+#: skip the right one where the left settles the answer — and this answers for the two it is given.
+_LOGICAL: dict[str, Callable[[bool, bool], bool]] = {
+    '-and': bool.__and__,
+    '-or': bool.__or__,
+    '-xor': bool.__xor__,
+}
+
+
+def _truth(fact: Ps1Fact) -> bool | None:
+    """
+    The truth a value converts to, or `None` where the conversion names none or may throw.
+    """
+    converted = convert(fact, _BOOLEAN)
+    if converted.may_throw or not isinstance(converted.value, Ps1Constant):
+        return None
+    payload = converted.value.payload
+    return payload if isinstance(payload, bool) else None
 
 
 class _Comparison(typing.NamedTuple):

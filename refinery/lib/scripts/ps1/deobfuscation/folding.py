@@ -30,7 +30,6 @@ from refinery.lib.scripts.ps1.analysis.values import (
     integer_of,
     integer_of_digits,
     invariant_text,
-    is_truthy,
     make_string_literal,
     pattern_at,
     read,
@@ -737,12 +736,8 @@ class Ps1ConstantFolding(Transformer):
         op = node.operator.lower()
         if op == '-join':
             return self._handle_unary_join(node)
-        if op in ('+', '-', '-bnot'):
+        if op in ('+', '-', '-bnot', '-not', '!'):
             return _folded(apply_unary(op, read_operand(node.operand)))
-        if op in ('-not', '!'):
-            truth = is_truthy(node.operand)
-            if truth is not None:
-                return Ps1Variable(name='False' if truth else 'True')
         return None
 
     def _handle_unary_join(self, node: Ps1UnaryExpression) -> Expression | None:
@@ -1089,8 +1084,6 @@ class Ps1ConstantFolding(Transformer):
             return self._handle_binary_replace(node, op)
         if op in ('-split', '-csplit', '-isplit'):
             return self._handle_binary_split(node, op)
-        if op in ('-and', '-or', '-xor'):
-            return self._handle_logical(node, op)
         if op in ('-is', '-isnot'):
             return self._handle_type_test(node, op)
         return self._handle_comparison(node, op) or self._handle_arithmetic(node, op)
@@ -1179,19 +1172,6 @@ class Ps1ConstantFolding(Transformer):
         if verdict is None:
             return None
         return self._bool_literal(verdict if op == '-is' else not verdict)
-
-    def _handle_logical(self, node: Ps1BinaryExpression, op: str) -> Expression | None:
-        left = is_truthy(node.left)
-        right = is_truthy(node.right)
-        if left is None or right is None:
-            return None
-        if op == '-and':
-            result = left and right
-        elif op == '-or':
-            result = left or right
-        else:
-            result = left != right
-        return self._bool_literal(result)
 
     def _handle_format(self, node: Ps1BinaryExpression) -> Expression | None:
         fmt_str = text_of(read(node.left))

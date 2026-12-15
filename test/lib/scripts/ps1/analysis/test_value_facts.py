@@ -590,6 +590,53 @@ PINNED_OPERATIONS: tuple[str, ...] = (
     '[sbyte]64 -shl 1',
     '[int16]16384 -shl 2',
     '[uint32]4294967295 -shl 1',
+    '$true -and $true',
+    '1 -and 2',
+    '1 -and 0',
+    '0 -or 0',
+    '$true -xor $true',
+    '5 -xor 0',
+    "'abc' -and $true",
+    "'' -or $false",
+    "'0' -and $true",
+    "'false' -and $true",
+    "' ' -and $true",
+    '[char]0 -or $false',
+    "[char]'0' -and $true",
+    '0.0 -or $false',
+    '-0.0 -or $false',
+    '0.0d -or $false',
+    '[uint64]0 -or $false',
+    '$null -or $false',
+    '@() -or $false',
+    '@(0) -and $true',
+    '@(0, 0) -and $true',
+    '@($false) -and $true',
+    '@($null) -and $true',
+    '@(@()) -and $true',
+    '@(1, 2) -and $true',
+    '(,(,0)) -and $true',
+    '(,(,@())) -and $true',
+    '(,[char]0) -and $true',
+    "(,'') -and $true",
+    "(,' ') -and $true",
+    '(,0.0) -and $true',
+    '(,0.0d) -and $true',
+    '(,@(1, 2)) -and $true',
+    '(,$true) -and $true',
+    '[byte]0 -or $false',
+    '0L -or $false',
+    '1.5d -and $true',
+    '$true -and [char]0',
+    "$true -and ''",
+    '$true -and @()',
+    '[char]65 -and $true',
+    '(,@()) -and $true',
+    '(,(,(,0))) -and $true',
+    '(,1) -and $true',
+    "(,'a') -and $true",
+    '(,[char]65) -and $true',
+    '@(1, 2, 3) -and $true',
     '0xFFFFFFFF -bxor 0x5A',
     '0xFFFFFFFF + 0',
     '0xFFFFFFFFFFFFFFFF + 0',
@@ -2504,7 +2551,7 @@ class TestPs1MeasuredComplement(unittest.TestCase):
         )
 
     def test_an_operator_this_does_not_answer_is_refused_rather_than_complemented(self):
-        for operator in ('-not', '!', '-bxor', '-join'):
+        for operator in ('-bxor', '-join'):
             with self.subTest(operator):
                 self.assertEqual(apply_unary(operator, MEASURED['0xFF']), NOTHING)
 
@@ -3455,7 +3502,7 @@ class TestPs1EvaluateComposesTheOneStepReaders(unittest.TestCase):
             for expression in OPERATION_ROWS
             if _applied(expression).value is not UNKNOWN
         }
-        self.assertEqual(len(composed), 204)
+        self.assertEqual(len(composed), 240)
         self.assertEqual(
             composed, {expression: _applied(expression) for expression in composed})
 
@@ -3693,7 +3740,7 @@ class TestPs1EvaluateCarriesAThrowUp(unittest.TestCase):
             for child in site.node.children()
             if isinstance(child, Expression) and evaluate(child).may_throw
         ]
-        self.assertEqual(len(compared), 2869)
+        self.assertEqual(len(compared), 2827)
         self.assertEqual(
             [site.source for site, _ in compared if not evaluate(site.node).may_throw], [])
 
@@ -3879,6 +3926,22 @@ class TestPs1OperatorCaseDoesNotChangeTheAnswer(unittest.TestCase):
                     with self.subTest(F'{left!r} {operator} {right!r}'):
                         self.assertEqual(
                             apply(operator.upper(), left, right), apply(operator, left, right))
+
+
+class TestPs1NotAnswersTheOppositeOfTheTruth(unittest.TestCase):
+
+    def test_not_answers_what_the_host_printed_for_every_operand_the_source_pins(self):
+        expressions = ['-not @()', '-not @(0)', "-not '0'", '-not [char]0', '-not (,[char]0)']
+        self.assertEqual(
+            {
+                expression: apply_unary('-not', read_operand(_slot(expression.removeprefix('-not '))))
+                for expression in expressions
+            },
+            {
+                expression: Ps1Outcome(NEVER, _witnessed_fact(_measured(expression)))
+                for expression in expressions
+            },
+        )
 
 
 class TestPs1AnArrayOfOneElementTypeFollowsTheCollectionRules(unittest.TestCase):

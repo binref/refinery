@@ -4,8 +4,7 @@ import unittest.mock
 
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
-from refinery.lib.scripts.ps1.analysis import values
-from refinery.lib.scripts.ps1.deobfuscation import Ps1ConstantFolding
+from refinery.lib.scripts.ps1.deobfuscation import Ps1ConstantFolding, folding
 from refinery.lib.scripts.ps1.parser import Ps1Parser
 
 
@@ -20,15 +19,15 @@ class TestPs1FoldingAChainCostsOneDerivationPerLink(TestPs1):
 
     def _derivations(self, links: int) -> int:
         derived = 0
-        uncached = values._evaluated
+        uncounted = folding.apply
 
         def counted(*args, **kwargs):
             nonlocal derived
             derived += 1
-            return uncached(*args, **kwargs)
+            return uncounted(*args, **kwargs)
 
         script = Ps1Parser(_chain(links)).parse()
-        with unittest.mock.patch.object(values, '_evaluated', counted):
+        with unittest.mock.patch.object(folding, 'apply', counted):
             Ps1ConstantFolding().visit(script)
         return derived
 
