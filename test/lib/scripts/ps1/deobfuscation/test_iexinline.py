@@ -509,3 +509,14 @@ class TestPs1IexInliningOfAnEmptyBlock(TestPs1):
         self.assertEqual(
             self._apply("Invoke-Command -ScriptBlock { Write-Host 'x' }", Ps1IexInlining),
             "Write-Host 'x'")
+
+
+class TestPs1APayloadThatWritesNothingGivesAnAssignmentNothing(TestPs1):
+
+    @todo
+    def test_a_payload_holding_only_an_assignment_assigns_nothing_to_the_outer_name(self):
+        output = self._deobfuscate_iterative(inspect.cleandoc("""
+            $x = iex '$a = 5'
+            Write-Host "[$x]"
+        """))
+        self.assertNotIn("'[5]'", output)

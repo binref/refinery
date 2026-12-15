@@ -2868,3 +2868,12 @@ class TestPs1ABase64TextDotNetRejectsIsNotDecoded(_Ps1Ledger):
             'one' in printed or _static_calls(tree, 'convert', 'frombase64string'),
             'the failing call was dropped and nothing prints the value it leaves behind',
         )
+
+
+class TestPs1AReadThroughTheVariableDriveReadsTheLastStore(TestPs1):
+
+    @todo
+    def test_get_content_of_the_variable_drive_reads_the_value_the_last_store_left(self):
+        output = self._deobfuscate_iterative(
+            "$x = 'secret'; $x = 'b'; Write-Output (Get-Content variable:x)")
+        self.assertIn("'b'", output)

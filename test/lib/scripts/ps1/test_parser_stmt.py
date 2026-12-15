@@ -5,7 +5,7 @@ import unittest
 
 from typing import TypeVar
 
-from test import TestBase
+from test import TestBase, todo
 
 from refinery.lib.scripts import Block, Statement
 from refinery.lib.scripts.ps1.parser import Ps1Parser
@@ -1849,3 +1849,35 @@ class TestPs1AFunctionNamedForAnAliasCharacterDoesNotSwallowTheScript(TestBase):
             """
         )).parse()
         self.assertEqual(len(script.body), 2)
+
+
+class TestPs1ASwitchFlagMayBeAbbreviated(TestBase):
+
+    @todo
+    def test_an_abbreviated_regex_flag_makes_the_switch_match_by_pattern(self):
+        script = Ps1Parser("switch -r ('abc') { 'b' { 1 } }").parse()
+        flags = [node.regex for node in script.walk() if isinstance(node, Ps1SwitchStatement)]
+        self.assertEqual(flags, [True])
+
+
+class TestPs1AnEmptyHereStringEndsAtItsClosingLine(TestBase):
+
+    @todo
+    def test_the_line_after_an_empty_here_string_is_a_statement_of_its_own(self):
+        script = Ps1Parser(inspect.cleandoc("""
+            $h = @'
+            '@
+            Write-Host 'after'
+        """)).parse()
+        self.assertEqual(len(script.body), 2)
+        values = [node.value for node in script.walk() if isinstance(node, Ps1HereString)]
+        self.assertEqual(values, [''])
+
+
+class TestPs1TheStopParsingTokenHandsTheRestOfTheLineToTheCommand(TestBase):
+
+    @todo
+    def test_a_semicolon_and_a_variable_after_the_token_are_text_of_the_command(self):
+        script = Ps1Parser('Write-Host --% a $b; Write-Host c').parse()
+        self.assertEqual(len(script.body), 1)
+        self.assertEqual([node for node in script.walk() if isinstance(node, Ps1Variable)], [])

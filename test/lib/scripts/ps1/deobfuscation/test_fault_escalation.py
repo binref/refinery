@@ -1578,3 +1578,19 @@ class TestPs1AThrowInsideAnUninvokedBlockLeavesTheTrapBesideItRemovable(_Ps1Faul
             $Null = {{ throw 'x' }}
             {_FOLLOWER}
         """, _FOLLOWER)
+
+
+class TestPs1ATrapThatResumesPastALoopKeepsTheValueBeforeIt(TestPs1):
+
+    @backlog
+    def test_a_loop_variable_the_resumed_trap_skips_keeps_its_earlier_value(self):
+        output = self._deobfuscate_iterative(inspect.cleandoc("""
+            trap { continue }
+            $v = 'orig'
+            if ($Host) { $null = [int]'x'; foreach ($v in 1, 2) { } }
+            Write-Host $v
+        """))
+        self.assertTrue(
+            'trap' in output.lower() or "Write-Host 'orig'" in output,
+            'the trap that skips the loop was removed and nothing prints the value the loop skips',
+        )

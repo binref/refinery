@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import backlog, opportunity
+from test import backlog, opportunity, todo
 from test.lib.scripts import a_program
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
@@ -2573,6 +2573,16 @@ class TestPs1ACallFillingABufferArgumentDoesNotGetTheBuffersValue(TestPs1):
         self.assertEqual(
             self._deobfuscate(source), "Write-Output ([Text.Encoding]::ASCII.GetBytes('ab'))")
 
+    @backlog
+    def test_the_buffer_a_reader_fills_is_not_folded_to_what_it_held_before(self):
+        output = self._deobfuscate_iterative(inspect.cleandoc("""
+            $c = [char[]]('x', 'y')
+            $sr = [IO.StringReader]::new('ab')
+            $null = $sr.ReadBlock($c, 0, 2)
+            Write-Output ($c -join '')
+        """))
+        self.assertNotIn("'xy'", output)
+
 
 class TestPs1ACallBindingNoOverloadRaisesRatherThanRunning(TestPs1):
 
@@ -2785,3 +2795,20 @@ class TestPs1AReplacementTemplateNumberIsReadWhole(TestPs1):
     def test_an_unbraced_name_is_never_a_group_reference_and_stays_the_literal(self):
         self.assertEqual(
             self._apply("'ab' -replace '(?<g>a)', '$g'", Ps1ConstantFolding), "'$gb'")
+
+
+class TestPs1ARegexFoldCompletesWhereAGroupOrAMatchIsMissing(TestPs1):
+
+    def _assertCompletes(self, source: str):
+        try:
+            self._deobfuscate_iterative(source)
+        except Exception as error:
+            self.fail(F'deobfuscation raised {type(error).__name__}: {error}')
+
+    @todo
+    def test_a_split_on_a_pattern_whose_group_takes_no_part_completes(self):
+        self._assertCompletes("Write-Host ('ab' -split '(x)?b')")
+
+    @todo
+    def test_the_value_of_a_search_with_no_match_completes(self):
+        self._assertCompletes("Write-Host ([regex]::Matches('abc', 'z').Value)")

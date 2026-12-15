@@ -744,3 +744,23 @@ class TestPs1AScriptThatRedefinesForEachObjectDoesNotRunTheCmdlet(TestPs1):
             """
         ))
         self.assertIn('$_ * 2', result)
+
+
+class TestPs1AnAliasABlockRunInTheCallersScopeRebindsIsTheNewTarget(TestPs1):
+
+    @todo
+    def test_an_alias_rebound_inside_a_foreach_object_block_is_not_resolved_to_its_first_target(self):
+        output = self._deobfuscate_iterative(
+            "Set-Alias zzq Write-Host; 1 | ForEach-Object { Set-Alias zzq Write-Output }; zzq 'x'")
+        self.assertNotIn("Write-Host 'x'", output)
+
+
+class TestPs1AModuleQualifiedSetAliasRebindsTheAlias(TestPs1):
+
+    @backlog
+    def test_a_builtin_alias_rebound_by_a_qualified_set_alias_is_not_resolved_to_its_default(self):
+        output = self._deobfuscate_iterative(cleandoc("""
+            & 'Microsoft.PowerShell.Utility\\Set-Alias' echo Write-Host -Option AllScope -Force
+            echo 'x'
+        """))
+        self.assertNotIn("Write-Output 'x'", output)

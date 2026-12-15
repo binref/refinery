@@ -5,7 +5,7 @@ import unittest.mock
 
 from inspect import cleandoc
 
-from test import lines_executed, opportunity
+from test import blocker, lines_executed, opportunity, todo
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.analysis import cache
@@ -553,3 +553,41 @@ class TestPs1DeflatteningStartsFromTheValueTheLoopReads(TestPs1):
             Write-Host 'c'
             Write-Host 'end'
         """))
+
+
+class TestPs1DeflatteningKeepsWhatTheMachineDoesAfterALoop(TestPs1):
+
+    @blocker
+    def test_the_state_a_flag_loop_exits_to_still_runs(self):
+        output = self._deobfuscate_iterative(cleandoc("""
+            $s = 1
+            while ($s -ne 0) {
+              switch ($s) {
+                1 { $ok = 0; $s = 2 }
+                2 { if ($ok -eq 0) { $s = 3 } else { $s = 4 } }
+                3 { Write-Host 'download'; $ok = 1; $s = 2 }
+                4 { Write-Host 'run payload'; $s = 0 }
+              }
+            }
+        """))
+        self.assertIn("'run payload'", output)
+
+
+class TestPs1DeflatteningComparesValuesAsTheHostDoes(TestPs1):
+
+    @todo
+    def test_a_string_is_equal_to_its_spelling_in_another_case(self):
+        output = self._deobfuscate_iterative(cleandoc("""
+            $s = 1
+            while ($s -ne 0) {
+              switch ($s) {
+                1 { $k = 0; $s = 2 }
+                2 { if ($k -lt 1) { $t = 'a'; $s = 3 } else { $s = 0 } }
+                3 { if ($t -eq 'A') { $s = 4 } else { $s = 5 } }
+                4 { Write-Host 'upper'; $k = 1; $s = 6 }
+                5 { Write-Host 'lower'; $k = 1; $s = 6 }
+                6 { $s = 2 }
+              }
+            }
+        """))
+        self.assertIn("'upper'", output)

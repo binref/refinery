@@ -1171,6 +1171,37 @@ BEHAVIOURS: tuple[str, ...] = (
     "Get-Variable -ValueOnly | Out-Null; Write-Output 'after'",
     "Set-Variable -Value 5; Write-Output 'after'",
     "Get-Item -Filter x | Out-Null; Write-Output 'after'",
+    "$c = 'a' + [char]0x2019 + '; Write-Host injected; ' + [char]0x2019; Write-Host $c",
+    "$s = 1; while ($s -ne 0) { switch ($s) { 1 { $ok = 0; $s = 2 } "
+    "2 { if ($ok -eq 0) { $s = 3 } else { $s = 4 } } 3 { Write-Host 'download'; $ok = 1; $s = 2 } "
+    "4 { Write-Host 'run payload'; $s = 0 } } }",
+    "$s = 1; while ($s -ne 0) { switch ($s) { 1 { $k = 0; $s = 2 } "
+    "2 { if ($k -lt 1) { $t = 'a'; $s = 3 } else { $s = 0 } } 3 { if ($t -eq 'A') { $s = 4 } else { $s = 5 } } "
+    "4 { Write-Host 'upper'; $k = 1; $s = 6 } 5 { Write-Host 'lower'; $k = 1; $s = 6 } 6 { $s = 2 } } }",
+    'function f { $b = New-Object char[] 2; $b[0] = 72; $b[1] = 105; -join $b }; Write-Host (f)',
+    "function g([int]$k) { $k + 1 }; Write-Host (g '41')",
+    'function f { $a = 1L; $a -shl 40 }; Write-Host (f)',
+    "function Write-Warning { iex '}{' }; & { Write-Warning 'real' }",
+    "$x = iex '$a = 5'; Write-Host \"[$x]\"",
+    'param($b) $a = 0; $x = $b + "$($a = 1)" + $a; Write-Host $x',
+    'param($s) trap { continue }; $y = "a$($x = [int]$s)b"; Write-Host $x $y',
+    '$n = 0x10; Write-Host $n',
+    "$café = 'x'; Write-Host $café",
+    'Write-Host --% a $b; Write-Host c',
+    "Set-Alias zzq Write-Host; 1 | ForEach-Object { Set-Alias zzq Write-Output }; zzq 'x'",
+    "& 'Microsoft.PowerShell.Utility\\Set-Alias' echo Write-Host -Option AllScope -Force; echo 'x'",
+    "$x = 'secret'; $x = 'b'; Write-Output (Get-Content variable:x)",
+    "Set-Variable x 'a' -Option ReadOnly; $x = 'b'; Write-Host $x",
+    "trap { continue }; $v = 'orig'; if ($Host) { $null = [int]'x'; foreach ($v in 1, 2) { } }; Write-Host $v",
+    "'x' | Get-Variable -Name { Write-Host 'ran'; 'Host' } | Out-Null",
+    "$c = [char[]]('x', 'y'); $sr = [IO.StringReader]::new('ab'); $null = $sr.ReadBlock($c, 0, 2); "
+    "Write-Output ($c -join '')",
+    "switch -r ('abc') { 'b' { Write-Host 'regex' } default { Write-Host 'none' } }",
+    inspect.cleandoc("""
+        $h = @'
+        '@
+        Write-Host 'after'
+    """),
 )
 
 

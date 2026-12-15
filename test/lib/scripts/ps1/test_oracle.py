@@ -339,6 +339,94 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "Get-Item -Filter x | Out-Null; Write-Output 'after'":
         'The lookup is removed where the snippet writes `MissingMandatoryParameter` before it '
         'runs: its output is discarded, and a removal does not ask whether the binder rejects it.',
+    "$c = 'a' + [char]0x2019 + '; Write-Host injected; ' + [char]0x2019; Write-Host $c":
+        'The output writes `a`, `injected` and an empty string where the snippet writes the one '
+        'line `a’; Write-Host injected; ’`. 5.1 reads a typographic quote as a quote, and the '
+        'folded string is printed between straight quotes without escaping the ones inside it, so '
+        'the text of the string runs as code.',
+    "$s = 1; while ($s -ne 0) { switch ($s) { 1 { $ok = 0; $s = 2 } "
+    "2 { if ($ok -eq 0) { $s = 3 } else { $s = 4 } } 3 { Write-Host 'download'; $ok = 1; $s = 2 } "
+    "4 { Write-Host 'run payload'; $s = 0 } } }":
+        'The output writes `download` where the snippet writes `download` and `run payload`: '
+        'unrolling the flag loop drops the state the loop exits to.',
+    "$s = 1; while ($s -ne 0) { switch ($s) { 1 { $k = 0; $s = 2 } "
+    "2 { if ($k -lt 1) { $t = 'a'; $s = 3 } else { $s = 0 } } 3 { if ($t -eq 'A') { $s = 4 } else { $s = 5 } } "
+    "4 { Write-Host 'upper'; $k = 1; $s = 6 } 5 { Write-Host 'lower'; $k = 1; $s = 6 } 6 { $s = 2 } } }":
+        'The output writes `lower` where the snippet writes `upper`: the state machine is '
+        'simulated with a case-sensitive `-eq`, and 5.1 compares strings without regard to case.',
+    'function f { $b = New-Object char[] 2; $b[0] = 72; $b[1] = 105; -join $b }; Write-Host (f)':
+        'The call is folded to `72105` where the snippet writes `Hi`: 5.1 converts a number '
+        'stored into an element of a `char[]` to a Char, and the emulator keeps the number.',
+    "function g([int]$k) { $k + 1 }; Write-Host (g '41')":
+        'The call is folded to `411` where the snippet writes `42`: 5.1 converts the string '
+        'argument to the `[int]` the parameter declares, and the emulator binds it unconverted, so '
+        'the addition concatenates.',
+    'function f { $a = 1L; $a -shl 40 }; Write-Host (f)':
+        'The call is folded to `256` where the snippet writes `1099511627776`: the emulator '
+        'shifts the Int64 `1L` at the width of an Int32.',
+    "function Write-Warning { iex '}{' }; & { Write-Warning 'real' }":
+        'The output writes the warning `real` where the snippet raises a ParseException: the '
+        'function is removed because its payload does not parse, and the call inside the block '
+        'then runs the cmdlet of the same name.',
+    "$x = iex '$a = 5'; Write-Host \"[$x]\"":
+        'The output writes `[5]` where the snippet writes `[]`: a payload that is an assignment '
+        'writes nothing, and inlining it into the assigned value makes the value of the '
+        'assignment the result.',
+    'param($b) $a = 0; $x = $b + "$($a = 1)" + $a; Write-Host $x':
+        'The output writes `0` where the snippet writes `1`: the assignment inside the string runs '
+        'before the read of `$a` behind it, and the hoist moves it after that read.',
+    'param($s) trap { continue }; $y = "a$($x = [int]$s)b"; Write-Host $x $y':
+        'The output writes ` ab` where the snippet writes `0 ab`: the assignment is taken out of '
+        'the string, and when the statement it was to be moved into is refused, it is dropped.',
+    '$n = 0x10; Write-Host $n':
+        'The output writes `0x10` where the snippet writes `16`: a numeral moved into a command '
+        'argument hands the command its spelling, where the variable handed it the value.',
+    "$café = 'x'; Write-Host $café":
+        'The output raises CommandNotFound and writes `é` where the snippet writes `x`: the '
+        'variable name ends at the first letter outside ASCII, so the rest of it is read as a '
+        'command.',
+    'Write-Host --% a $b; Write-Host c':
+        'The output writes `--% a $b` and `c` where the snippet writes `--% a $b; Write-Host c`: '
+        'the stop-parsing token hands the command the rest of the line as written, and the parser '
+        'ends that text at the semicolon.',
+    "Set-Alias zzq Write-Host; 1 | ForEach-Object { Set-Alias zzq Write-Output }; zzq 'x'":
+        'The output writes `x` to the host where the snippet writes it to the output stream: the '
+        '`ForEach-Object` block runs in the scope of its caller, so its `Set-Alias` rebinds `zzq` '
+        'to `Write-Output`, and the call is resolved to the first target.',
+    "& 'Microsoft.PowerShell.Utility\\Set-Alias' echo Write-Host -Option AllScope -Force; echo 'x'":
+        'The output writes `x` to the output stream where the snippet writes it to the host: the '
+        'module-qualified `Set-Alias` rebinds `echo` to `Write-Host`, the alias reader does not '
+        'read it as a binding, and `echo` is resolved to its default `Write-Output`.',
+    "$x = 'secret'; $x = 'b'; Write-Output (Get-Content variable:x)":
+        'The output raises PathNotFound and writes `$null` where the snippet writes `b`: both '
+        'stores are removed, because `Get-Content` on the variable drive is not read as a read of '
+        '`$x`.',
+    "Set-Variable x 'a' -Option ReadOnly; $x = 'b'; Write-Host $x":
+        'The output writes `b` where the snippet reports VariableNotWritable and writes `a`: the '
+        'store into the read-only variable fails, and the read is folded to the value it failed '
+        'to store.',
+    "trap { continue }; $v = 'orig'; if ($Host) { $null = [int]'x'; foreach ($v in 1, 2) { } }; Write-Host $v":
+        'The output writes `2` where the snippet writes `orig`: the trap resumes after the `if`, '
+        'so the loop never runs, and the trap and the failing cast are removed because a loop '
+        'variable is not counted among the writes the trap skips.',
+    "'x' | Get-Variable -Name { Write-Host 'ran'; 'Host' } | Out-Null":
+        'The output is empty where the snippet writes `ran`: a block handed to a parameter that '
+        'takes pipeline input runs once per input, and the statement is removed as a lookup '
+        'without effect.',
+    "$c = [char[]]('x', 'y'); $sr = [IO.StringReader]::new('ab'); $null = $sr.ReadBlock($c, 0, 2); "
+    "Write-Output ($c -join '')":
+        'The read is folded to `xy` where the snippet writes `ab`: `ReadBlock` fills the array it '
+        'is handed, and it is not among the calls that are read as writing their argument.',
+    "switch -r ('abc') { 'b' { Write-Host 'regex' } default { Write-Host 'none' } }":
+        'The output writes `none` where the snippet writes `regex`: 5.1 reads `-r` as `-Regex`, '
+        'and the parser drops a switch flag it does not find spelled out.',
+    inspect.cleandoc("""
+        $h = @'
+        '@
+        Write-Host 'after'
+    """):
+        'The output writes nothing where the snippet writes `after`: `@\'` followed by `\'@` on the '
+        'next line is an empty here-string, and the parser reads the rest of the script into it.',
 }
 
 

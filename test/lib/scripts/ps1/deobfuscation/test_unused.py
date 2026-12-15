@@ -2473,3 +2473,11 @@ class TestPs1AHandlerElsewhereDoesNotGuardABodyTheStatementItselfRuns(TestPs1):
             }
         """)
         self.assertEqual(self._deobfuscate(guarded), guarded)
+
+
+class TestPs1ALibraryKeepsTheLastStoreOfEachName(TestPs1):
+
+    @todo
+    def test_the_last_store_of_a_name_a_library_overwrites_is_kept(self):
+        output = self._deobfuscate_iterative("$Version = '1.0'; $Copy = $Version; $Version = '2.0'")
+        self.assertIn("'2.0'", output)

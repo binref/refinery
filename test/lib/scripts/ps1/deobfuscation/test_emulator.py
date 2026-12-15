@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from inspect import cleandoc
 
-from test import backlog, opportunity, todo, wontfix
+from test import backlog, blocker, opportunity, todo, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
@@ -2096,3 +2096,46 @@ class TestPs1AFoldedCallKeepsItsPipelinePosition(TestPs1):
             """
         ))
         self.assertNotIn("| 'H'", result)
+
+
+class TestPs1AStoreIntoATypedArrayConvertsTheValueToItsElementType(TestPs1):
+
+    @blocker
+    def test_a_number_stored_into_a_char_array_is_a_char(self):
+        output = self._deobfuscate_iterative(cleandoc("""
+            function f {
+              $b = New-Object char[] 2
+              $b[0] = 72
+              $b[1] = 105
+              -join $b
+            }
+            Write-Host (f)
+        """))
+        self.assertNotIn('72105', output)
+
+
+class TestPs1AnArgumentIsConvertedToTheTypeOfItsParameter(TestPs1):
+
+    @todo
+    def test_a_string_bound_to_an_int_parameter_is_added_as_a_number(self):
+        output = self._deobfuscate_iterative("function g([int]$k) { $k + 1 }; Write-Host (g '41')")
+        self.assertNotIn("'411'", output)
+
+
+class TestPs1AnInt64InAnEmulatedBodyKeepsItsWidth(TestPs1):
+
+    @todo
+    def test_a_long_shifted_left_by_forty_is_not_shifted_at_thirty_two_bits(self):
+        output = self._deobfuscate_iterative('function f { $a = 1L; $a -shl 40 }; Write-Host (f)')
+        self.assertNotIn('Write-Host 256', output)
+
+
+class TestPs1AFunctionStaysWhileACallToItStays(TestPs1):
+
+    @todo
+    def test_a_function_whose_payload_does_not_parse_is_kept_beside_its_call(self):
+        output = self._deobfuscate_iterative("function whoami { iex '}{' }; & { whoami }")
+        self.assertTrue(
+            'function whoami' in output or 'whoami' not in output,
+            'a call to the function stands without the function, so another command of its name runs',
+        )

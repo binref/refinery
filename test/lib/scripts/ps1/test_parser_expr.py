@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from test import TestBase
+from test import TestBase, todo
 
 import inspect
 import itertools
@@ -1285,3 +1285,13 @@ class TestPs1AnOperatorTouchingAValueNamesAMemberOfIt(TestBase):
             f $x .
             g 1
         """))
+
+
+class TestPs1AVariableNameMayHoldLettersOutsideAscii(TestBase):
+
+    @todo
+    def test_a_name_with_an_accented_letter_is_one_variable(self):
+        script = Ps1Parser("$café = 'x'").parse()
+        self.assertEqual(len(script.body), 1)
+        names = [node.name for node in script.walk() if isinstance(node, Ps1Variable)]
+        self.assertEqual(names, ['café'])

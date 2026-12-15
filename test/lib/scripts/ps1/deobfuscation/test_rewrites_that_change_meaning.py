@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from inspect import cleandoc
 
-from test import lines_executed, wontfix, todo
+from test import backlog, blocker, lines_executed, todo, wontfix
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
+from refinery.lib.scripts.ps1.ast import get_command_name
 from refinery.lib.scripts.ps1.deobfuscation import deobfuscate
+from refinery.lib.scripts.ps1.model import Ps1CommandInvocation
 from refinery.lib.scripts.ps1.parser import Ps1Parser
 from refinery.lib.scripts.ps1.synth import Ps1Synthesizer
 
@@ -168,9 +170,49 @@ class TestPs1AStoreAVariableRefusesIsNotFoldedIntoItsReads(TestPs1):
         """))
         self.assertNotIn("Write-Host 'a'", output)
 
+    @backlog
+    def test_a_store_into_a_read_only_variable_outside_any_handler_is_not_folded(self):
+        output = self._deobfuscate_iterative(cleandoc("""
+            Set-Variable x 'a' -Option ReadOnly
+            $x = 'b'
+            Write-Host $x
+        """))
+        self.assertNotIn("Write-Host 'b'", output)
+
 
 class TestPs1APayloadThatDoesNotParseIsNotInlined(TestPs1):
 
     @todo
     def test_a_payload_missing_its_closing_parenthesis_stays_a_payload(self):
         self.assertIn("'$x = ('", self._deobfuscate("iex '$x = ('"))
+
+
+class TestPs1AFoldedStringNeverBecomesCode(TestPs1):
+
+    @blocker
+    def test_a_string_holding_typographic_quotes_runs_no_command_spelled_inside_it(self):
+        output = self._deobfuscate_iterative(
+            "$c = 'a' + [char]0x2019 + '; Remove-Item C:\\x; ' + [char]0x2019; Write-Host $c")
+        commands = [
+            get_command_name(node)
+            for node in Ps1Parser(output).parse().walk()
+            if isinstance(node, Ps1CommandInvocation)
+        ]
+        self.assertNotIn('Remove-Item', commands)
+
+
+class TestPs1ANumeralMovedIntoACommandArgumentPassesTheValueItHeld(TestPs1):
+
+    @todo
+    def test_a_hexadecimal_value_inlined_into_a_native_argument_is_not_passed_as_its_spelling(self):
+        output = self._deobfuscate_iterative('$n = 0x10; & notepad.exe $n')
+        self.assertNotIn('notepad.exe 0x10', output)
+
+
+class TestPs1ABlockACommandBindsPerInputRuns(TestPs1):
+
+    @backlog
+    def test_a_block_bound_to_a_pipeline_parameter_of_a_reading_cmdlet_is_kept(self):
+        output = self._deobfuscate_iterative(
+            "'x' | Get-Item -Path { Start-Process calc; 'C:\\Windows' } | Out-Null")
+        self.assertIn('Start-Process', output)
