@@ -924,3 +924,46 @@ class TestAWriteThroughAValueNoNameOwnsIsAWriteOfItsKeyOnEveryOwner(TestBase):
             _keys_written_on_every_owner(source, 'constructor'),
             dict.fromkeys(('Object', 'Array', 'Function', 'String'), False),
         )
+
+
+A_BINDING_STORED_INTO_INSIDE_A_SPELLING_AND_WRITTEN_THROUGH = [
+    'var p; var q = Object.getPrototypeOf(p = []); p.x = 1;',
+    'var p; var q = (p = []).__proto__; p.x = 1;',
+    'var p; var q = (p = {}).constructor; p.x = 1;',
+]
+
+
+class TestABindingStoredIntoInsideASpellingHoldsTheLiteralItIsGiven(TestBase):
+
+    def test_a_write_through_the_binding_records_no_built_in(self):
+        rows = A_BINDING_STORED_INTO_INSIDE_A_SPELLING_AND_WRITTEN_THROUGH
+        self.assertEqual(
+            {source: _recorded(source)[0] & {'Array', 'Object'} for source in rows},
+            {source: frozenset() for source in rows},
+        )
+
+    def test_a_method_writing_its_receiver_called_through_the_binding_writes_no_built_in(self):
+        source = 'var p; var q = Object.getPrototypeOf(p = []); p.push(1);'
+        self.assertTrue(ModelCache(JsParser(source).parse()).intrinsic_writes.followable)
+
+
+class TestACompoundAssignmentEvaluatesToNoLiteralOnItsRight(TestBase):
+
+    def test_a_write_through_the_prototype_of_its_value_names_no_owner_of_that_literal_and_writes_its_key_on_every_owner(self):
+        source = 'var s = ""; (s += []).__proto__.z = 9;'
+        self.assertNotIn('Array', _recorded(source)[0])
+        self.assertEqual(
+            _keys_written_on_every_owner(source, 'z'),
+            dict.fromkeys(('Object', 'Array', 'Function', 'String'), True),
+        )
+
+
+class TestTheScanCostsEachValueOfABindingOnce(TestBase):
+
+    def test_the_work_for_a_binding_that_may_hold_any_of_many_values_grows_linearly(self):
+        def work(count: int) -> int:
+            alternatives = ' || '.join(F't === {k}' for k in range(count))
+            model = build_semantic_model(JsParser(F'var t = g(), v; v = {alternatives};').parse())
+            return lines_executed(lambda: build_intrinsic_writes(model))
+
+        self.assertWorkGrowsLinearly(work, 100)

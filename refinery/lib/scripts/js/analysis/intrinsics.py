@@ -928,7 +928,8 @@ def _written_part(
         if not isinstance(node, (JsMemberExpression, JsCallExpression)):
             for member in _written_members(_write_target(node)):
                 key = key_text(member)
-                record(aliases.names_at(_member_chain_foot(member), assumed), key)
+                spelled = spelled_owners(_innermost_member(member), assumed)
+                record(aliases.names_at(_member_chain_foot(member), assumed) | spelled, key)
                 if key is not None and member.object is not None and reach.unattributed(member.object):
                     ownerless.add(key)
                 written_global = model.may_name_a_global(member, assumed)
@@ -1417,8 +1418,8 @@ class _IntrinsicAliases:
         """
         Every intrinsic-root name the value of *node* may denote: those of each name among its
         `denoting_leaves` (`names_denoted_by`), and the owner of each spelling of a built-in object
-        through a literal that one of them is received by (`owners_spelled_at`), which records in
-        *assumptions* what it assumed of a key it could not read.
+        through a literal that one of them is or is the foot of (`owners_spelled_at`), which
+        records in *assumptions* what it assumed of a key it could not read.
         """
         names: set[str] = set()
         for leaf in denoting_leaves(node):
@@ -1680,20 +1681,34 @@ def _literal_owners(node: Node | None) -> frozenset[str]:
     The owners (`literal_owner`) of the literals *node* may evaluate to, looking through the forms
     that hand the value of an operand on
     (`refinery.lib.scripts.js.analysis.model.forwarded_operands`) as `denoting_leaves` does, but
-    into no member access: `(0, [])` and `c ? [] : {}` evaluate to their literals, while `[].x`
-    evaluates to no literal at all.
+    into no member access and no assignment that computes its value (`_computes_its_value`):
+    `(0, [])` and `c ? [] : {}` evaluate to their literals, while `[].x` and `s += []` evaluate to
+    no literal at all.
     """
     owners: set[str] = set()
     pending: list[Node | None] = [node]
     while pending:
         cursor = strip_parens(pending.pop())
-        if cursor is None:
+        if cursor is None or _computes_its_value(cursor):
             continue
         if (operands := forwarded_operands(cursor)) is not None:
             pending.extend(operands)
         elif (owner := literal_owner(cursor)) is not None:
             owners.add(owner)
     return frozenset(owners)
+
+
+def _computes_its_value(node: Node) -> bool:
+    """
+    Whether *node* is an assignment whose value its operator computes from both sides, as `s += []`
+    makes a string, rather than one that evaluates to its right side or to the old value of its
+    target.
+    """
+    return (
+        isinstance(node, JsAssignmentExpression)
+        and node.operator != '='
+        and node.operator not in LOGICAL_ASSIGNMENT_OPERATORS
+    )
 
 
 def spelled_owners(node: Node, assumptions: KeyAssumptions) -> frozenset[str]:
@@ -1740,25 +1755,19 @@ def owners_spelled_at(leaf: Node, assumptions: KeyAssumptions) -> frozenset[str]
     """
     The owners (`spelled_owners`) of the spelling of a built-in object through a literal that a
     value whose leaf (`denoting_leaves`) is *leaf* evaluates to: those of *leaf* itself where it is
-    such a call, and otherwise those of the member access or the call that receives *leaf* through
-    the forms that hand a value on, as `[]` is received by `.__proto__` in `[].__proto__.x` and in
-    `(0, []).__proto__.x`, and `(0, [])` is in the second, where it is the foot of the chain. What
-    the answer assumed of a key it could not read is recorded in *assumptions*.
+    such a call, and otherwise those of the member access *leaf* is the foot of
+    (`_member_chain_foot`), which reads its key off *leaf* in parentheses or none, as `.__proto__`
+    does off `[]` in `[].__proto__.x` and off `(0, [])` in `(0, []).__proto__.x`. A leaf any other
+    form hands on is a value of its own, which no spelling around that form stores: `p` holds an
+    array in `Object.getPrototypeOf(p = [])`. What the answer assumed of a key it could not read is
+    recorded in *assumptions*.
     """
     if isinstance(leaf, JsCallExpression):
         return spelled_owners(leaf, assumptions)
     cursor = leaf
-    while (parent := cursor.parent) is not None:
-        if isinstance(parent, JsParenthesizedExpression):
-            cursor = parent
-            continue
-        operands = forwarded_operands(parent)
-        if operands is None or not any(operand is cursor for operand in operands):
-            break
+    while isinstance(parent := cursor.parent, JsParenthesizedExpression):
         cursor = parent
     if isinstance(parent, JsMemberExpression) and parent.object is cursor:
-        return spelled_owners(parent, assumptions)
-    if isinstance(parent, JsCallExpression) and any(argument is cursor for argument in parent.arguments):
         return spelled_owners(parent, assumptions)
     return _NO_NAMES
 
@@ -1780,6 +1789,17 @@ def _member_chain_foot(node: JsMemberExpression) -> Node | None:
     cursor: Node | None = node
     while isinstance(cursor, JsMemberExpression):
         cursor = strip_parens(cursor.object)
+    return cursor
+
+
+def _innermost_member(node: JsMemberExpression) -> JsMemberExpression:
+    """
+    The member access of the chain *node* that reads its key off the foot of the chain
+    (`_member_chain_foot`), looking through parentheses: `[].__proto__` in `[].__proto__.x.y`.
+    """
+    cursor = node
+    while isinstance(inner := strip_parens(cursor.object), JsMemberExpression):
+        cursor = inner
     return cursor
 
 
