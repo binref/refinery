@@ -35,6 +35,7 @@ from refinery.lib.scripts.ps1.analysis.values import (
     Ps1Fact,
     Ps1Outcome,
     Ps1Typed,
+    Ps1ValueSettings,
     _coerced_numeral,
     _stamped,
     apply,
@@ -43,6 +44,7 @@ from refinery.lib.scripts.ps1.analysis.values import (
     collect_byte_array,
     collect_integers,
     convert,
+    convert_as,
     evaluate,
     fact_of,
     frozen,
@@ -590,6 +592,8 @@ PINNED_OPERATIONS: tuple[str, ...] = (
     '[sbyte]64 -shl 1',
     '[int16]16384 -shl 2',
     '[uint32]4294967295 -shl 1',
+    "'5' * 2",
+    "'ab' * 1.5",
     '$true -and $true',
     '1 -and 2',
     '1 -and 0',
@@ -3502,7 +3506,7 @@ class TestPs1EvaluateComposesTheOneStepReaders(unittest.TestCase):
             for expression in OPERATION_ROWS
             if _applied(expression).value is not UNKNOWN
         }
-        self.assertEqual(len(composed), 240)
+        self.assertEqual(len(composed), 242)
         self.assertEqual(
             composed, {expression: _applied(expression) for expression in composed})
 
@@ -3740,7 +3744,7 @@ class TestPs1EvaluateCarriesAThrowUp(unittest.TestCase):
             for child in site.node.children()
             if isinstance(child, Expression) and evaluate(child).may_throw
         ]
-        self.assertEqual(len(compared), 2827)
+        self.assertEqual(len(compared), 2824)
         self.assertEqual(
             [site.source for site, _ in compared if not evaluate(site.node).may_throw], [])
 
@@ -3926,6 +3930,74 @@ class TestPs1OperatorCaseDoesNotChangeTheAnswer(unittest.TestCase):
                     with self.subTest(F'{left!r} {operator} {right!r}'):
                         self.assertEqual(
                             apply(operator.upper(), left, right), apply(operator, left, right))
+
+
+class TestPs1AsConvertsOrAnswersNull(unittest.TestCase):
+
+    def test_as_answers_what_the_host_printed_for_every_measured_row(self):
+        self.assertEqual(
+            {
+                expression: convert_as(read_operand(_slot(row.operand)), _type(row.target))
+                for expression, row in AS_ROWS.items()
+            },
+            {
+                expression: Ps1Outcome(NEVER, _witnessed_fact(_measured(expression)))
+                for expression in AS_ROWS
+            },
+        )
+
+
+class TestPs1AnOperationBuildsNoValueLargerThanItsCallerAllows(unittest.TestCase):
+
+    def test_a_string_repeated_within_the_size_allowed_is_answered(self):
+        self.assertEqual(
+            apply('*', Ps1Constant(STRING, 'ab'), Ps1Constant(INT32, 2), Ps1ValueSettings(max_size=4)),
+            Ps1Outcome(NEVER, Ps1Constant(STRING, 'abab')),
+        )
+
+    def test_a_string_repeated_past_the_size_allowed_is_declined(self):
+        outcome = apply(
+            '*', Ps1Constant(STRING, 'ab'), Ps1Constant(INT32, 2), Ps1ValueSettings(max_size=3))
+        self.assertNotIsInstance(outcome.value, Ps1Constant)
+
+    def test_text_joined_past_the_size_allowed_is_declined(self):
+        outcome = apply(
+            '+', Ps1Constant(STRING, 'ab'), Ps1Constant(STRING, 'cd'), Ps1ValueSettings(max_size=3))
+        self.assertNotIsInstance(outcome.value, Ps1Constant)
+
+    def test_an_array_joined_past_the_size_allowed_is_declined(self):
+        pair = Ps1Constant(OBJECT_ARRAY, (Ps1Constant(INT32, 1), Ps1Constant(INT32, 2)))
+        outcome = apply('+', pair, Ps1Constant(INT32, 3), Ps1ValueSettings(max_size=2))
+        self.assertNotIsInstance(outcome.value, Ps1Constant)
+
+
+class TestPs1ACollectionBecomesTextWithTheSeparatorItsCallerNames(unittest.TestCase):
+
+    PAIR = Ps1Constant(OBJECT_ARRAY, (Ps1Constant(INT32, 1), Ps1Constant(INT32, 2)))
+
+    def test_text_plus_a_collection_writes_the_separator_between_its_elements(self):
+        self.assertEqual(
+            apply('+', Ps1Constant(STRING, 'a'), self.PAIR, Ps1ValueSettings(separator=',')),
+            Ps1Outcome(NEVER, Ps1Constant(STRING, 'a1,2')),
+        )
+
+    def test_a_collection_cast_to_a_string_writes_the_separator_between_its_elements(self):
+        self.assertEqual(
+            convert(self.PAIR, STRING, Ps1ValueSettings(separator=' ')),
+            Ps1Outcome(NEVER, Ps1Constant(STRING, '1 2')),
+        )
+
+    def test_a_collection_of_fewer_than_two_elements_needs_no_separator(self):
+        one = Ps1Constant(OBJECT_ARRAY, (Ps1Constant(INT32, 1),))
+        none = Ps1Constant(OBJECT_ARRAY, ())
+        self.assertEqual(
+            [convert(one, STRING), convert(none, STRING)],
+            [Ps1Outcome(NEVER, Ps1Constant(STRING, '1')), Ps1Outcome(NEVER, Ps1Constant(STRING, ''))],
+        )
+
+    def test_a_collection_is_not_written_where_the_separator_is_not_known(self):
+        outcome = apply('+', Ps1Constant(STRING, 'a'), self.PAIR)
+        self.assertNotIsInstance(outcome.value, Ps1Constant)
 
 
 class TestPs1NotAnswersTheOppositeOfTheTruth(unittest.TestCase):

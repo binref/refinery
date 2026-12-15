@@ -529,9 +529,20 @@ def _folded(outcome) -> Expression | None:
     throw is never folded: the script's throw is part of what it does, and replacing it with the
     value the operation would have had deletes that. Everything else is left to `render`, which is
     the one place that decides whether a value has a spelling — including `$null`, which is a value
-    an operation can produce and not a sign that it produced nothing.
+    an operation can produce and not a sign that it produced nothing. A collection of more than
+    `_MAX_STRING_EXPAND` elements is not written: the domain builds one where the script does, and
+    the fold would write every element into the script text.
     """
-    return None if outcome.may_throw else render(outcome.value)
+    if outcome.may_throw:
+        return None
+    value = outcome.value
+    if (
+        isinstance(value, Ps1Constant)
+        and isinstance(value.payload, tuple)
+        and len(value.payload) > _MAX_STRING_EXPAND
+    ):
+        return None
+    return render(value)
 
 
 class Ps1ConstantFolding(Transformer):
@@ -1077,7 +1088,7 @@ class Ps1ConstantFolding(Transformer):
         if op == '+':
             return self._handle_arithmetic(node, op) or self._handle_concat(node)
         if op == '*':
-            return self._handle_string_multiply(node) or self._handle_arithmetic(node, op)
+            return self._handle_multiplication(node)
         if op == '-join':
             return self._handle_binary_join(node)
         if op in ('-replace', '-creplace', '-ireplace'):
@@ -1127,22 +1138,22 @@ class Ps1ConstantFolding(Transformer):
         return _folded(apply(op, read_operand(node.left), read_operand(node.right)))
 
     @staticmethod
-    def _handle_string_multiply(node: Ps1BinaryExpression) -> Expression | None:
+    def _handle_multiplication(node: Ps1BinaryExpression) -> Expression | None:
         """
-        Replication, which `*` performs when its *left* operand is a String and nothing else.
-
-        A negative count is a throw and not an empty string. Measured: `'ab' * -1` terminates the
-        script with an `ArgumentOutOfRangeException`, and so does `'ab' * 0xFFFFFFFF`, whose count
-        is the Int32 -1. Folding either to `''` would turn a script that stopped into one that
-        carries on, so a negative count is left unfolded.
+        A product, or the repetition `*` performs where its left operand is a String or a
+        collection, as the value domain answers it. A repetition is written only up to
+        `_MAX_STRING_EXPAND` characters: the domain builds a longer one where the script does, and
+        a fold would write all of it into the script text.
         """
-        s = text_of(read(node.left))
-        count = integer_of(read(node.right))
-        if s is None or count is None or count < 0:
+        outcome = apply('*', read_operand(node.left), read_operand(node.right))
+        value = outcome.value
+        if (
+            isinstance(value, Ps1Constant)
+            and isinstance(value.payload, str)
+            and len(value.payload) > _MAX_STRING_EXPAND
+        ):
             return None
-        if len(s) * count > _MAX_STRING_EXPAND:
-            return None
-        return make_string_literal(s * count)
+        return _folded(outcome)
 
     @staticmethod
     def _bool_literal(result: bool) -> Ps1Variable:

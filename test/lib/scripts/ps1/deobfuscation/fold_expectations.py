@@ -1819,7 +1819,6 @@ NOT_YET_SIMPLIFIED: frozenset[str] = frozenset({
     "$t = 'B' -cgt 'a'; Write-Output (,$t); Write-Output $t",
     "$t = 'B' -igt 'a'; Write-Output (,$t); Write-Output $t",
     "$t = 'a' + @(1, 2); Write-Output (,$t); Write-Output $t",
-    "$t = 'ab' * 1.5; Write-Output (,$t); Write-Output $t",
     "$t = 'abc' -as [int]; Write-Output (,$t); Write-Output $t",
     "$t = 'x' + [decimal]'1.0'; Write-Output (,$t); Write-Output $t",
     "$t = 'ss' -eq [char]0x00DF; Write-Output (,$t); Write-Output $t",

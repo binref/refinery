@@ -1095,7 +1095,13 @@ def coerced_text(fact: Ps1Fact) -> str | None:
     A *method* does not coerce this way and must not ask this: it converts each argument to the
     parameter's declared type, and the two disagree — `'abc'.Substring([char]1)` is `bc`, where the
     Char becomes the number one and its text would be a control character that throws.
+
+    A collection names no text here although a cast of one to `String` writes it: a string operator
+    applies itself to each element of a collection rather than to the text the collection would be,
+    so `,'a' -replace 'a', 'b'` is a collection holding `b` and not the String `b`.
     """
+    if _is_array(fact):
+        return None
     outcome = convert(fact, _STRING)
     return None if outcome.may_throw else text_of(outcome.value)
 
@@ -1724,11 +1730,28 @@ _SPANNED = frozenset({
 #: collection of Chars stays one. `_stamped` has the arm that licenses it.
 _Number = int | float | bool | decimal.Decimal | str | tuple['Ps1Fact', ...]
 
-#: How long a collection an operator may build. A repetition's size is an operand rather than a
-#: bound, so `@(1, 2) * 0xFFFFFFFF` is an allocation and not an answer; above this the operation is
-#: declined and the caller keeps the expression it had. Matched to the bound the folding pass
-#: already applies to a string repetition, so the two cannot disagree about what is too large.
-_MAX_COLLECTION = 0x1000
+@dataclasses.dataclass(frozen=True)
+class Ps1ValueSettings:
+    """
+    What a caller decides about the values an operation may build.
+
+    `max_size` is the longest String and the longest array a `+` or a `*` builds; above it the
+    operation is declined before anything is built and the caller keeps the expression it had. A
+    repetition's size is an operand rather than a bound, so `'ab' * 2147483647` is an allocation and
+    not an answer. The default is high enough for a payload a script assembles by concatenation and
+    low enough that a loop doubling a string stops long before memory does.
+
+    `separator` is the text `$OFS` writes between two elements where a collection becomes a String,
+    or `None` where the caller cannot say which; see `refinery.lib.scripts.ps1.analysis.separator`
+    for why that is a question about the point of the conversion and not about the value.
+    """
+
+    max_size: int = 0x1000000
+    separator: str | None = None
+
+
+#: The settings of a caller that has decided nothing.
+DEFAULT_SETTINGS = Ps1ValueSettings()
 
 
 class _Throws(Exception):
@@ -1749,9 +1772,15 @@ class _Throws(Exception):
         self.certain = certain
 
 
-def apply(operator: str, left: Ps1Fact, right: Ps1Fact) -> Ps1Outcome:
+def apply(
+    operator: str,
+    left: Ps1Fact,
+    right: Ps1Fact,
+    settings: Ps1ValueSettings = DEFAULT_SETTINGS,
+) -> Ps1Outcome:
     """
-    What `left <operator> right` produces. The *type* comes from the measured grid in
+    What `left <operator> right` produces under the caller's `settings`. The *type* comes from the
+    measured grid in
     `refinery.lib.scripts.ps1.data`, never from a rule written here, and the *value* from a kernel
     that is checked against it: a computed value whose type is not one the grid recorded for that
     cell is refused rather than reported, because the grid is what a host did and the kernel is only
@@ -1784,11 +1813,11 @@ def apply(operator: str, left: Ps1Fact, right: Ps1Fact) -> Ps1Outcome:
     if cell is None:
         return NOTHING
     if not cell.may_throw or _throws_are_modelled(operator, left, right):
-        kept = _kept_operand(operator, left, right)
-        if kept is not None:
-            return Ps1Outcome(NEVER, kept)
         try:
-            computed = _kernel(operator, left, right)
+            kept = _kept_operand(operator, left, right)
+            if kept is not None:
+                return Ps1Outcome(NEVER, kept)
+            computed = _kernel(operator, left, right, settings)
         except _Throws as throw:
             return Ps1Outcome(ALWAYS if throw.certain else MAYBE, UNKNOWN)
         if computed is not None:
@@ -1806,14 +1835,26 @@ def _kept_operand(operator: str, left: Ps1Fact, right: Ps1Fact) -> Ps1Fact | Non
     """
     if operator == '+' and left is NULL and _is_array(right):
         return right
-    if (
-        operator == '*'
-        and _is_array(left)
-        and _is_domain_integer(right)
-        and _integer_payload(right) == 1
-    ):
+    if operator == '*' and _is_array(left) and _repeat_count(right) == 1:
         return left
     return None
+
+
+def _repeat_count(fact: Ps1Fact) -> int | None:
+    """
+    How often a `*` repeats its left operand, or `None` where this cannot say: the right operand
+    converted to an `Int32` as a cast converts it, measured — `'ab' * 1.5` is `abab`, and
+    `@() * [uint64]18446744073709551615` throws for a count no `Int32` holds. A String count is
+    not read, because what one converts to there was never measured.
+    """
+    if isinstance(fact, Ps1Constant) and fact.type == _STRING:
+        return None
+    converted = convert(fact, _INT32)
+    if converted.certainly_throws:
+        raise _Throws
+    if converted.may_throw:
+        return None
+    return integer_of(converted.value)
 
 
 #: The operators whose result type the promotion decides rather than the grid. These are the five
@@ -2165,11 +2206,15 @@ def _from_enum(fact: Ps1Constant, target: Ps1TypeName) -> Ps1Outcome:
     return convert(Ps1Constant(storage, ordinal), target)
 
 
-def convert(fact: Ps1Fact, target: Ps1TypeName) -> Ps1Outcome:
+def convert(
+    fact: Ps1Fact,
+    target: Ps1TypeName,
+    settings: Ps1ValueSettings = DEFAULT_SETTINGS,
+) -> Ps1Outcome:
     """
-    What `[target] fact` produces, read from the measured conversion grid exactly as `apply` reads
-    the binary one: the *type* is what a host was observed to produce and the *value* comes from a
-    kernel checked against it.
+    What `[target] fact` produces under the caller's `settings`, read from the measured conversion
+    grid exactly as `apply` reads the binary one: the *type* is what a host was observed to produce
+    and the *value* comes from a kernel checked against it.
 
     A cast throws where the value does not fit its target — measured, `[byte]300`, `[byte]-1`,
     `[int]2147483648`, `[char]65536` and `[char]-1` all throw rather than wrapping — and `_cast`
@@ -2216,7 +2261,7 @@ def convert(fact: Ps1Fact, target: Ps1TypeName) -> Ps1Outcome:
         return NOTHING
     if not cell.may_throw or _cast_throws_are_modelled(target):
         try:
-            computed = _cast(target, fact)
+            computed = _cast(target, fact, settings)
         except _Throws as throw:
             return Ps1Outcome(ALWAYS if throw.certain else MAYBE, UNKNOWN)
         if computed is not None:
@@ -2226,6 +2271,25 @@ def convert(fact: Ps1Fact, target: Ps1TypeName) -> Ps1Outcome:
     outcome = _from_conversion_cell(cell, _spans(fact))
     if _string_cast_certainly_throws(fact, target):
         return Ps1Outcome(ALWAYS, outcome.value)
+    return outcome
+
+
+def convert_as(
+    fact: Ps1Fact,
+    target: Ps1TypeName,
+    settings: Ps1ValueSettings = DEFAULT_SETTINGS,
+) -> Ps1Outcome:
+    """
+    What `fact -as [target]` produces: what the cast produces where it converts, and `$null` where
+    it throws, so the operator itself never throws. Measured: `5 -as [long]` is the Int64 5 while
+    `'abc' -as [int]` and `300 -as [byte]` are `$null`. A cast that may throw without being certain
+    to names no answer, because the two outcomes are different values.
+    """
+    outcome = convert(fact, target, settings)
+    if outcome.certainly_throws:
+        return Ps1Outcome(NEVER, NULL)
+    if outcome.may_throw:
+        return NOTHING
     return outcome
 
 
@@ -2758,7 +2822,11 @@ def _element_is_true(fact: Ps1Fact) -> bool | None:
     return truth.value.payload if isinstance(truth.value.payload, bool) else None
 
 
-def _cast(target: Ps1TypeName, fact: Ps1Fact) -> _Number | None:
+def _cast(
+    target: Ps1TypeName,
+    fact: Ps1Fact,
+    settings: Ps1ValueSettings = DEFAULT_SETTINGS,
+) -> _Number | None:
     """
     The value a cast produces, or `None` where this module computes nothing for it.
 
@@ -2787,10 +2855,11 @@ def _cast(target: Ps1TypeName, fact: Ps1Fact) -> _Number | None:
     """
     if fact is NULL:
         return '' if target == _STRING else _cast(target, Ps1Constant(_INT32, 0))
-    if target == _BOOLEAN:
-        elements = _elements(fact)
-        if elements is not None:
-            return _collection_is_true(elements)
+    elements = _elements(fact)
+    if elements is not None and target == _BOOLEAN:
+        return _collection_is_true(elements)
+    if elements is not None and target == _STRING:
+        return _joined(elements, settings.separator)
     if not isinstance(fact, Ps1Constant):
         return None
     if target == _STRING:
@@ -3342,7 +3411,12 @@ def _stamped(value: _Number, candidates: frozenset[Ps1TypeName]) -> Ps1Fact:
     return UNKNOWN
 
 
-def _kernel(operator: str, left: Ps1Fact, right: Ps1Fact) -> _Number | None:
+def _kernel(
+    operator: str,
+    left: Ps1Fact,
+    right: Ps1Fact,
+    settings: Ps1ValueSettings,
+) -> _Number | None:
     """
     The value an application produces, or `None` where this module computes nothing for it. The
     arithmetic is computed only over operands that are integers of the domain's own widths, or a
@@ -3387,19 +3461,16 @@ def _kernel(operator: str, left: Ps1Fact, right: Ps1Fact) -> _Number | None:
         return _LOGICAL[operator](truths[0], truths[1])
     if operator == '+':
         if _concatenates(left):
-            return _concatenated(left, right)
+            return _concatenated(left, right, settings)
         if left is NULL and isinstance(right, Ps1Constant):
             # `$null` on the left of `+` is answered with the right operand *as it stands*, so
             # `$null + @(1, 2)` is that collection and not a longer one — measured two elements,
             # where `@(1, 2) + $null` is three. Nothing is added and nothing is converted.
             return right.payload
     if _elements(left) is not None and operator in ('+', '*'):
-        return _collected_operand(operator, left, right)
+        return _collected_operand(operator, left, right, settings)
     if operator == '*' and _replicated(left):
-        # A String on the left of `*` is repeated, not multiplied: `'5' * 2` is the String `55` and
-        # not the number 10. Nothing here computes that repetition, so the pair is declined before
-        # it can be read as arithmetic.
-        return None
+        return _repeated_text(left, right, settings)
     if operator in _COMPARISON_SPELLINGS:
         elements = _elements(left)
         if elements is not None:
@@ -3479,26 +3550,77 @@ def _concatenates(fact: Ps1Fact) -> typing.TypeGuard[Ps1Constant]:
     return _is_text(fact)
 
 
-def _concatenated(left: Ps1Constant, right: Ps1Fact) -> str | None:
+def _concatenated(left: Ps1Constant, right: Ps1Fact, settings: Ps1ValueSettings) -> str | None:
     """
     The text `+` joins when its *left* operand is a String or a Char, or `None` where this module
     computes nothing for it. Which operands those are is `_concatenates`, which the caller has
     already asked.
 
     The right operand contributes what a cast of it to `String` would, `$null` contributing nothing:
-    `'a' + $null` is `a`, measured. A value `_rendered` refuses is refused here for its own reason —
-    an `Object[]` because `$OFS` separates it and lives in the session, a right operand that is not a
-    constant because there is no value to spell.
+    `'a' + $null` is `a`, measured. A collection contributes its elements with the caller's
+    separator between them, so it is refused where the caller cannot name one. A right operand that
+    is not a constant is refused because there is no value to spell, and a text longer than the
+    caller allows because building it is the cost the limit is there to stop.
     """
     head = _rendered(left)
     if head is None:
         return None
     if right is NULL:
         return head
-    if not isinstance(right, Ps1Constant):
+    elements = _elements(right)
+    if elements is not None:
+        tail = _joined(elements, settings.separator)
+    elif isinstance(right, Ps1Constant):
+        tail = _rendered(right)
+    else:
         return None
-    tail = _rendered(right)
-    return None if tail is None else head + tail
+    if tail is None or len(head) + len(tail) > settings.max_size:
+        return None
+    return head + tail
+
+
+def _joined(elements: typing.Sequence[Ps1Fact], separator: str | None) -> str | None:
+    """
+    The text a collection is written as where it becomes a String: each element as a cast of it to
+    `String` writes it, `$null` as nothing, with `separator` between two of them. Measured: `[string]
+    @(1, 2)` is `1 2` with nothing written to `$OFS` and `1,2` under `$OFS = ','`, while `[string]@(1)`
+    is `1` and `[string]@()` is empty whatever `$OFS` holds. An element that is itself a collection
+    is refused, because how 5.1 writes one inside another was never measured.
+    """
+    texts: list[str] = []
+    for one in elements:
+        if one is NULL:
+            texts.append('')
+            continue
+        if _is_array(one) or not isinstance(one, Ps1Constant):
+            return None
+        text = _rendered(one)
+        if text is None:
+            return None
+        texts.append(text)
+    if len(texts) < 2:
+        return ''.join(texts)
+    return None if separator is None else separator.join(texts)
+
+
+def _repeated_text(left: Ps1Fact, right: Ps1Fact, settings: Ps1ValueSettings) -> str | None:
+    """
+    The text `*` repeats when its *left* operand is a String, which is repeated and not multiplied:
+    measured, `'5' * 2` is the String `55` and `'ab' * 1.5` is `abab`. A negative count throws —
+    `'ab' * -1` and `'ab' * 0xFFFFFFFF` end the script with an `ArgumentOutOfRangeException` — and a
+    text longer than the caller allows is declined before it is built.
+    """
+    text = left.payload if isinstance(left, Ps1Constant) else None
+    if not isinstance(text, str):
+        return None
+    count = _repeat_count(right)
+    if count is None:
+        return None
+    if count < 0:
+        raise _Throws
+    if len(text) * count > settings.max_size:
+        return None
+    return text * count
 
 
 def _numeric_pair(left: Ps1Fact, right: Ps1Fact):
@@ -3771,7 +3893,12 @@ def _is_array(fact: Ps1Fact) -> bool:
     return _elements(fact) is not None
 
 
-def _collected_operand(operator: str, left: Ps1Fact, right: Ps1Fact) -> _Number | None:
+def _collected_operand(
+    operator: str,
+    left: Ps1Fact,
+    right: Ps1Fact,
+    settings: Ps1ValueSettings,
+) -> _Number | None:
     """
     What a collection on the left of `+` or `*` produces, or `None` where this declines to say.
 
@@ -3780,25 +3907,26 @@ def _collected_operand(operator: str, left: Ps1Fact, right: Ps1Fact) -> _Number 
     appends an element. `@(1, 2) * 2` repeats and `@(1, 2) * 0` is empty. The collection has to be
     on the left: `5 + @(1, 2)` and `2 * @(1, 2)` both throw, and their cells record it.
 
-    **The repeat count is taken as an `Int32` and throws when it does not fit one.** Measured:
-    `@() * [uint64]18446744073709551615` throws an `InvalidCastIConvertible`, where `@() * 5000` is
-    the empty collection. The throw is the count's conversion and not the size of anything, which is
-    why an empty left operand does not escape it: nothing repeated is nothing, and 5.1 still refuses
-    the count before it can say so. `_MAX_COLLECTION` bounds what this builds and is a separate
+    **The repeat count is taken as an `Int32` and throws when it does not fit one** — see
+    `_repeat_count`. The throw is the count's conversion and not the size of anything, which is why
+    an empty left operand does not escape it: nothing repeated is nothing, and 5.1 still refuses the
+    count before it can say so. The caller's size limit bounds what this builds and is a separate
     question — it bounds the *product*, which is zero for every count when there is nothing to
-    repeat, so it is no bound at all here and never was the thing standing in the way.
+    repeat.
     """
     elements = _elements(left)
     if elements is None:
         return None
     if operator == '+':
         tail = _elements(right)
-        joined = (*elements, *(tail if tail is not None else (right,)))
-        return None if len(joined) > _MAX_COLLECTION else joined
-    if not _is_domain_integer(right):
+        size = len(elements) + (1 if tail is None else len(tail))
+        if size > settings.max_size:
+            return None
+        return (*elements, *(tail if tail is not None else (right,)))
+    count = _repeat_count(right)
+    if count is None:
         return None
-    count = _within(_INTEGER_RANGE[_INT32], _integer_payload(right))
-    if count < 0 or len(elements) * count > _MAX_COLLECTION:
+    if count < 0 or len(elements) * count > settings.max_size:
         return None
     return tuple(elements) * count
 

@@ -609,7 +609,6 @@ class TestPs1AValueThatIsNoIntegerIsNotReadAsOne(TestPs1):
         source = "$x = 'ab' * 1.5"
         self.assertIn(self._apply(source, Ps1ConstantFolding), (source, "$x = 'abab'"))
 
-    @opportunity
     def test_a_real_repeat_count_folds_to_the_rounded_repetition(self):
         self.assertEqual(self._apply("$x = 'ab' * 1.5", Ps1ConstantFolding), "$x = 'abab'")
 
