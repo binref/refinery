@@ -3285,19 +3285,11 @@ class PlanBatch(BatchedTransformer, Generic[_Plan]):
         super().__init__()
         self._plans: list[_Plan] = []
 
-    @contextmanager
-    def _batch_of_its_own(self) -> Generator[None, None, None]:
+    def _open_batch(self) -> None:
         """
-        A batch that holds no plan for the block, the one around it held back until the block ends:
-        a sweep made inside a look, of a program the pass parsed apart, decides and applies its own
-        plans and leaves those of the sweep around it as they were.
+        Start a batch that holds no plan.
         """
-        around = self._plans
-        self._plans = []
-        try:
-            yield
-        finally:
-            self._plans = around
+        self._plans.clear()
 
     def _submit(self, plan: _Plan) -> None:
         raise NotImplementedError
@@ -3330,19 +3322,12 @@ class ScopePlanBatch(PlanBatch[_Plan]):
         super().__init__()
         self._emitted: dict[Node, set[str]] = {}
 
-    @contextmanager
-    def _batch_of_its_own(self) -> Generator[None, None, None]:
+    def _open_batch(self) -> None:
         """
-        A batch that holds no plan and has registered no binding for the block, the one around it
-        held back until the block ends (`PlanBatch._batch_of_its_own`).
+        Start a batch that holds no plan and has registered no binding.
         """
-        around = self._emitted
-        self._emitted = {}
-        try:
-            with super()._batch_of_its_own():
-                yield
-        finally:
-            self._emitted = around
+        super()._open_batch()
+        self._emitted.clear()
 
     def emits(self, scope: Node, name: str) -> None:
         """
@@ -3389,10 +3374,10 @@ class BatchedUnitTransformer(PlanBatch[_Plan], UnitTransformer):
     """
     A batched pass (`PlanBatch`) that looks at one unit at a time
     (`refinery.lib.scripts.js.deobfuscation.unitpass`): its looks decide, and no plan applies inside
-    a look, so every decision of a sweep reads the tree the sweep started on. Each sweep has a batch
-    of its own, which opens where the sweep starts looking at its units, and its plans apply once
-    the last look ends, or, with `batching` off, the plans of each look once that look ends, against
-    the tree its decisions read. A pass of this form that walks
+    a look, so every decision of a sweep reads the tree the sweep started on. The batch opens where a
+    sweep starts looking at its units, and its plans apply once the last look ends, or, with
+    `batching` off, the plans of each look once that look ends, against the tree its decisions
+    read. A pass of this form that walks
     (`refinery.lib.scripts.unitpass.UnitTransformer.walks`) is refused where it is defined: its walk
     makes the look at a nested unit inside the look around it, so without batching a plan would
     apply inside a look.
@@ -3404,9 +3389,9 @@ class BatchedUnitTransformer(PlanBatch[_Plan], UnitTransformer):
             raise TypeError(F'{cls.__name__} is a batched pass that walks')
 
     def look_at_each(self, program: Node, due: Sequence[Node]) -> None:
-        with self._batch_of_its_own():
-            super().look_at_each(program, due)
-            self._apply_plans()
+        self._open_batch()
+        super().look_at_each(program, due)
+        self._apply_plans()
 
     @contextmanager
     def looking(self, unit: Node) -> Generator[None, None, None]:

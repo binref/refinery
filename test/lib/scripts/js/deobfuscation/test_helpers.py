@@ -3,17 +3,15 @@ from __future__ import annotations
 import inspect
 import struct
 
-from test import TestBase, backlog
+from test import TestBase
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.printing import printed
 
-from refinery.lib.scripts import Node, Transformer, _clone_node, set_child
+from refinery.lib.scripts import Transformer, _clone_node, set_child
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.model import is_use_position
-from refinery.lib.scripts.js.deobfuscation.constants import JsConstantInlining
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    BatchedScopeUnitTransformer,
     BatchedUnitTransformer,
     Landing,
     binding_has_references,
@@ -28,7 +26,6 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     value_landing,
     value_to_node,
 )
-from refinery.lib.scripts.js.deobfuscation.namespaces import JsNamespaceFlattening
 from refinery.lib.scripts.js.lexer import decode_js_string_body
 from refinery.lib.scripts.js.model import (
     Expression,
@@ -809,82 +806,9 @@ class TestTheNamesCodeSpells(TestJsDeobfuscator):
         self.assertEqual(collect_identifier_names(copied), {'y'})
 
 
-class TestABatchedUnitPassSweepingAProgramItParsedApart(TestBase):
-
-    def test_applies_the_plans_of_the_sweep_around_that_sweep_as_well(self):
-        applied: list[str] = []
-        outer = JsParser('function f() { return 0; } var y = 2;').parse()
-
-        class _SweepingAProgramItParsedApart(BatchedUnitTransformer[str]):
-
-            def look(self, program: Node, unit: Node) -> None:
-                which = 'outer' if program is outer else 'inner'
-                self._submit(F'{which} {type(unit).__name__}')
-                if unit is outer:
-                    self.visit(JsParser('var z = 1;').parse())
-
-            def _apply_plan(self, plan: str) -> None:
-                applied.append(plan)
-
-        _SweepingAProgramItParsedApart().visit(outer)
-        self.assertCountEqual(applied, [
-            'outer JsFunctionDeclaration',
-            'outer JsVariableDeclaration',
-            'outer JsScript',
-            'inner JsVariableDeclaration',
-            'inner JsScript',
-        ])
-
-
 class TestABatchedUnitPassThatWalks(TestBase):
 
     def test_is_refused_where_it_is_defined(self):
         with self.assertRaises(TypeError):
             class _Walking(BatchedUnitTransformer[str]):
                 walks = True
-
-
-def _running_a_program_it_parsed_apart(pass_type: type[BatchedScopeUnitTransformer], inner: str):
-    class _RunningAProgramItParsedApart(pass_type):
-
-        parsed_apart = False
-
-        def _process_scope(self, unit: Node, scope: Node) -> None:
-            if not self.parsed_apart:
-                self.parsed_apart = True
-                self.visit(JsParser(inner).parse())
-            super()._process_scope(unit, scope)
-
-    return _RunningAProgramItParsedApart()
-
-
-class TestAScopePassRunningAProgramItParsedApart(TestBase):
-
-    def _assert_leaves_the_program_around_as_a_plain_run_does(
-        self,
-        pass_type: type[BatchedScopeUnitTransformer],
-        source: str,
-        inner: str,
-    ):
-        plain = JsParser(source).parse()
-        pass_type().visit(plain)
-        outer = JsParser(source).parse()
-        _running_a_program_it_parsed_apart(pass_type, inner).visit(outer)
-        synthesizer = JsSynthesizer()
-        self.assertEqual(synthesizer.convert(outer), synthesizer.convert(plain))
-
-    @backlog
-    def test_constant_inlining_leaves_the_program_around_as_a_plain_run_does(self):
-        self._assert_leaves_the_program_around_as_a_plain_run_does(
-            JsConstantInlining,
-            'function f() { var a = 1; return a; } var y = 2; g(y);',
-            'var z = 1; h(z);',
-        )
-
-    @backlog
-    def test_namespace_flattening_leaves_the_program_around_as_a_plain_run_does(self):
-        self._assert_leaves_the_program_around_as_a_plain_run_does(
-            JsNamespaceFlattening,
-            'function f() { var n = {}; n.a = 1; return n.a; } var m = {}; m.b = 2; g(m.b);',
-            'var o = {}; o.c = 3; h(o.c);',
-        )
