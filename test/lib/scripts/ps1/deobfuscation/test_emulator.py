@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import functools
+
 from inspect import cleandoc
 
 from test import backlog, blocker, opportunity, todo, wontfix
@@ -2139,3 +2141,22 @@ class TestPs1AFunctionStaysWhileACallToItStays(TestPs1):
             'function whoami' in output or 'whoami' not in output,
             'a call to the function stands without the function, so another command of its name runs',
         )
+
+
+class TestPs1AnEmulatedCallCountsAgainstTheStepBudget(TestPs1):
+
+    _RECURSION = 'function f($n) { if ($n -lt 2) { $n } else { (f ($n - 1)) + (f ($n - 2)) } }'
+
+    def test_a_recursion_making_more_calls_than_the_budget_allows_is_not_folded(self):
+        output = self._apply(
+            F'{self._RECURSION}; $r = f 15',
+            functools.partial(Ps1FunctionEvaluator, max_iterations=1000),
+        )
+        self.assertIn('f 15', output)
+
+    def test_a_recursion_within_the_budget_is_folded(self):
+        output = self._apply(
+            F'{self._RECURSION}; $r = f 10',
+            functools.partial(Ps1FunctionEvaluator, max_iterations=1000),
+        )
+        self.assertIn('$r = 55', output)

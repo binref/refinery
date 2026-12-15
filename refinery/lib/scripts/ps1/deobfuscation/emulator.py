@@ -995,6 +995,11 @@ class _Ps1Interpreter:
         raise _Ps1InterpreterError
 
     def _tick(self):
+        """
+        Charge one step against the budget. A pass of a loop and a call of a user function each
+        cost one, so that neither a long loop nor a deep or wide recursion runs unbounded: a body
+        without a loop still calls itself as often as its arguments say.
+        """
         self._iterations += 1
         if self._iterations > self.max_iterations:
             raise _Ps1InterpreterError
@@ -1136,6 +1141,7 @@ class _Ps1Interpreter:
         funcdef = self._functions.get(cmd)
         if funcdef is None:
             raise _Ps1InterpreterError
+        self._tick()
         if node.invocation_operator == '.':
             # Dot-sourced, the body runs in the scope of the caller, and a child interpreter holds
             # what it writes in a scope of its own.
