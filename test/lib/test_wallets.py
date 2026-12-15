@@ -143,3 +143,13 @@ class TestWalletValidation(TestBase):
         addr = b'PNWOET7LLOWMBMLE4KOCELCX6X3D3Q4H2Q4QJASYIEOF7YIPPQBG3YQ5YI'
         self.assertTrue(validate('ALGO', addr))
         self.assertFalse(validate('ALGO', addr[:-1] + b'A'))
+
+    def test_validate_nano(self):
+        addr = b'nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3'
+        self.assertTrue(validate('XNO', addr))
+        self.assertTrue(validate('XNO', b'xrb_' + addr[5:]))
+        self.assertTrue(validate('XNO', b'nano_1111111111111111111111111111111111111111111111111111hifc8npp'))
+        self.assertFalse(validate('XNO', addr[:-1] + b'4'))
+        self.assertFalse(validate('XNO', addr[:5] + b'4' + addr[6:]))
+        self.assertFalse(validate('XNO', b'nono_' + addr[5:]))
+        self.assertFalse(validate('XNO', addr[:-1]))
