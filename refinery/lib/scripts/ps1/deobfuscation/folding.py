@@ -13,6 +13,14 @@ from refinery.lib.scripts.ps1.analysis.cache import model_cache
 from refinery.lib.scripts.ps1.analysis.effects import is_fault_free, may_be_dropped
 from refinery.lib.scripts.ps1.analysis.environment import stores_the_environment_name
 from refinery.lib.scripts.ps1.analysis.model import Ps1SemanticModel
+from refinery.lib.scripts.ps1.analysis.textops import (
+    DotnetRegexError,
+    StringMethodError,
+    apply_format_string,
+    apply_string_method,
+    dotnet_from_base64,
+    dotnet_regex_replace,
+)
 from refinery.lib.scripts.ps1.analysis.values import (
     CONVERT_PATTERN,
     CONVERT_SIGNED,
@@ -54,14 +62,8 @@ from refinery.lib.scripts.ps1.data import (
 )
 from refinery.lib.scripts.ps1.deobfuscation.constants import PS1_ENV_CONSTANTS
 from refinery.lib.scripts.ps1.deobfuscation.helpers import (
-    DotnetRegexError,
-    StringMethodError,
-    apply_format_string,
-    apply_string_method,
     collect_format_arguments,
     detect_encoding_chain,
-    dotnet_from_base64,
-    dotnet_regex_replace,
     extract_foreach_scriptblock,
     is_pipeline_item,
     is_static_type_call,

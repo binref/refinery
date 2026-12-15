@@ -19,6 +19,7 @@ from refinery.lib.scripts.ps1.analysis.blocks import (
     runs_alike_in_the_scope_around_it,
 )
 from refinery.lib.scripts.ps1.analysis.cache import model_cache
+from refinery.lib.scripts.ps1.analysis.textops import dotnet_from_base64
 from refinery.lib.scripts.ps1.analysis.values import collect_byte_array
 from refinery.lib.scripts.ps1.ast import (
     extract_new_object,
@@ -32,10 +33,7 @@ from refinery.lib.scripts.ps1.ast import (
     string_value,
 )
 from refinery.lib.scripts.ps1.data import ENCODING_MAP, is_type
-from refinery.lib.scripts.ps1.deobfuscation.helpers import (
-    dotnet_from_base64,
-    extract_foreach_scriptblock,
-)
+from refinery.lib.scripts.ps1.deobfuscation.helpers import extract_foreach_scriptblock
 from refinery.lib.scripts.ps1.deobfuscation.substitution import (
     substitute,
     substitute_field,

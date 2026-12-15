@@ -31,6 +31,14 @@ from refinery.lib.scripts.ps1.analysis.model import (
     occurrence_role,
 )
 from refinery.lib.scripts.ps1.analysis.separator import OFS_FALLBACK, OFS_NAME
+from refinery.lib.scripts.ps1.analysis.textops import (
+    DotnetRegexError,
+    StringMethodError,
+    apply_format_string,
+    apply_string_method,
+    dotnet_from_base64,
+    dotnet_regex_replace,
+)
 from refinery.lib.scripts.ps1.analysis.values import (
     CONVERT_PATTERN,
     CONVERT_SIGNED,
@@ -82,13 +90,7 @@ from refinery.lib.scripts.ps1.data import (
 )
 from refinery.lib.scripts.ps1.deobfuscation.constants import PS1_ENGINE_VARIABLES
 from refinery.lib.scripts.ps1.deobfuscation.helpers import (
-    DotnetRegexError,
-    StringMethodError,
-    apply_format_string,
-    apply_string_method,
     detect_encoding_chain,
-    dotnet_from_base64,
-    dotnet_regex_replace,
     extract_foreach_scriptblock,
     ps_divide,
     ps_modulo,
