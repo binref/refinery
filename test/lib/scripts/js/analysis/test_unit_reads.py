@@ -45,6 +45,8 @@ from refinery.lib.scripts.js.analysis.reads import (
 from refinery.lib.scripts.js.analysis.summaries import build_summaries, last_step
 from refinery.lib.scripts.js.analysis.tampering import TamperingModel, _Gathered
 from refinery.lib.scripts.js.deobfuscation import _Run
+from refinery.lib.scripts.js.deobfuscation.cff import JsControlFlowUnflattening
+from refinery.lib.scripts.js.deobfuscation.deadcode import JsDeadCodeElimination
 from refinery.lib.scripts.js.deobfuscation.objectfold import JsObjectFold
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.deobfuscation.unused import JsUnusedCodeRemoval
@@ -752,6 +754,64 @@ class _ReadingTheFunctionInItAndThenRemovingIt(UnitTransformer):
         _models(self, node).model.knows(node)
         return None
 
+
+_SHAPES_DEAD_CODE_ELIMINATION_LOOKS_AT = {
+    'dropped branch holding a named function expression': (
+        'function f() { if (false) { var q = function named() { return 1; }; } return q; } console.log(f());'
+    ),
+    'dropped branch holding a named IIFE': 'function f() { if (false) { (function named() {})(); } return 1; } console.log(f());',
+    'test holding a named function expression': (
+        'function f() { if (function named() {}) { a(); } else { b(); } } f();'
+    ),
+    'block at top, const at top': 'const K = {}; { if (K) { a(); } else { b(); } }',
+    'block at top, written in a function': 'var K = {}; function h() { K = 0; } { if (K) { a(); } else { b(); } } h;',
+    'block at top, IIFE test': '{ if ((function () { return 0; })()) { a(); } else { b(); } }',
+    'block at top, typeof function at top': "{ if (typeof g === 'function') { a(); } else { b(); } } function g() {}",
+    'block at top, call of a function at top': '{ if (f()) { a(); } else { b(); } } function f() { return 1; }',
+    'block at top, test with effect': '{ if ((f(), 0)) { a(); } else { b(); } } function f() { return 1; }',
+    'function, test reads a global written later at top': 'function f() { if (K) { a(); } else { b(); } } f(); var K = {};',
+    'static block, test reads const at top': 'const K = {}; class A { static { if (K) { a(); } else { b(); } } }',
+    'never-run statement holding a named function expression': (
+        'function outer() { return 0; use(function inner() { return 1; }); } console.log(outer());'
+    ),
+    'never-run statement holding a named function expression at top': (
+        'throw 0; use(function inner() { return 1; });'
+    ),
+    'never-run statement holding a class with methods and fields': (
+        'function outer() { return 0; use(class K { m() {} get x() { return 1; } [k] = 1; static s = 2; static { use(3); } }); }'
+        ' console.log(outer());'
+    ),
+    'never-run statement holding an object with methods': (
+        'function outer() { return 0; use({ m() {}, get x() { return 1; }, [k]: function named() {} }); } console.log(outer());'
+    ),
+    'never-run statement holding an arrow with default': (
+        'function outer() { return 0; use((a = 1) => a, async function* gen() {}); } console.log(outer());'
+    ),
+    'never-run statement holding a nested function declaration in a block': (
+        'function outer() { return 0; { function inner() { return 1; } } } console.log(outer());'
+    ),
+    'block at top, let of the name at top': 'let g = 0; { if (false) { function g() {} } } console.log(typeof g, g);',
+    'block at top, directive at top': "'use strict'; { if (false) { function g() {} } } console.log(typeof g);",
+    'block at top, no conflict': '{ if (false) { function g() {} } } console.log(typeof g);',
+    'labeled block at top': 'l: { if (false) { function g() {} } } console.log(typeof g);',
+    'if at top in an if at top': 'if (c) { if (false) { function g() {} } } console.log(typeof g);',
+    'block at top, class of the name at top': 'class g {} { if (false) { function g() {} } } console.log(typeof g);',
+    'block at top, never-run statement declaring a block function': (
+        '{ throw 0; { function g() {} } } console.log(typeof g);'
+    ),
+    'try at top': 'try { if (false) { function g() {} } } catch (e) {} console.log(typeof g);',
+    'block in a static block': 'class A { static { { if (false) { function g() {} } } A.t = typeof g; } } console.log(A.t);',
+    'block in a function, let at top': (
+        'let g = 0; function f() { { if (false) { function g() {} } } return typeof g; } console.log(f(), g);'
+    ),
+}
+
+_SHAPES_CONTROL_FLOW_UNFLATTENING_LOOKS_AT = {
+    'block at top, psr': (
+        "{ var o = '1|0'.split('|'), i = 0;"
+        " while (true) { switch (o[i++]) { case '0': 7; continue; case '1': 8; continue; } break; } } 9;"
+    ),
+}
 
 _PARTS_OF_NESTED_ROOTS_THE_UNIT_AROUND_HOLDS = {
     'the name of a function declared in it': (
@@ -1786,6 +1846,41 @@ class TestALookAsksTheModelAndTheEffectModelUnderTheNotesOfWhatTheirQuestionsRea
             JsObjectFold,
         )
 
+    def test_dead_code_elimination_asking_whether_a_statement_holding_a_function_runs_is_not_refused(self):
+        _looked_at_under_every_check(
+            'function outer() { return 0; use(function () { return 1; }); } console.log(outer());',
+            JsDeadCodeElimination,
+        )
+
+    def test_dead_code_elimination_asking_whether_a_statement_of_a_static_block_runs_is_not_refused(self):
+        _looked_at_under_every_check(
+            "class A { static { try { throw 1; use('never'); } catch (e) { use(e); } } } console.log(typeof A);",
+            JsDeadCodeElimination,
+        )
+
+    def test_dead_code_elimination_dropping_a_branch_at_the_top_that_declares_a_function_is_not_refused(self):
+        _looked_at_under_every_check(
+            'let h = 0; if (false) { function g() {} } console.log(typeof g, h);',
+            JsDeadCodeElimination,
+        )
+
+    def test_control_flow_unflattening_asking_whether_anything_else_reads_its_order_is_not_refused(self):
+        _looked_at_under_every_check(
+            "function f() { var o = '1|0'.split('|'), i = 0;"
+            " while (true) { switch (o[i++]) { case '0': use(0); continue; case '1': use(1); continue; } break; } } f();",
+            JsControlFlowUnflattening,
+        )
+
+    def test_dead_code_elimination_is_answered_under_every_check_on_each_shape(self):
+        for label, source in _SHAPES_DEAD_CODE_ELIMINATION_LOOKS_AT.items():
+            with self.subTest(label):
+                _looked_at_under_every_check(source, JsDeadCodeElimination)
+
+    def test_control_flow_unflattening_is_answered_under_every_check_on_each_shape(self):
+        for label, source in _SHAPES_CONTROL_FLOW_UNFLATTENING_LOOKS_AT.items():
+            with self.subTest(label):
+                _looked_at_under_every_check(source, JsControlFlowUnflattening)
+
     def test_a_look_asking_the_names_of_its_function_which_the_code_around_it_gives_is_not_refused(self):
         _looked_at_under_every_check(_A_FUNCTION_EXPRESSION_HELD_IN_A_NAME_AT_THE_TOP, _AskingTheNamesOfTheFunctionHeldInH)
 
@@ -2037,7 +2132,6 @@ class TestALookReadsOutsideItsUnitOnlyAsItsPassDeclares(TestBase):
     def test_a_look_reading_a_nested_function_it_noted_inside_another_question_and_then_removing_it_is_answered(self):
         _looked_at_under_every_check(_NESTED_FUNCTIONS, _ReadingTheFunctionInItAndThenRemovingIt)
 
-    @backlog
     def test_a_look_reading_a_part_of_a_nested_root_that_the_nested_unit_leaves_to_its_unit_is_answered_without_its_pass_declaring_it(self):
         for label, (source, pass_type) in _PARTS_OF_NESTED_ROOTS_THE_UNIT_AROUND_HOLDS.items():
             with self.subTest(label):

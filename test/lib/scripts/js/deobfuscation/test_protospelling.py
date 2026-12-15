@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, lines_executed
+from test import TestBase, lines_executed, todo
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import Reading, before_and_after, each_program_still_prints
@@ -276,6 +276,33 @@ class TestAWriteThisPassSpellsOutIsAskedAboutByTheNextGate(TestJsDeobfuscator):
 
     def test_a_write_this_pass_spells_out_refuses_the_next_rewrite(self):
         each_program_still_prints(self, A_MECHANISM_THIS_PASS_ITSELF_MAKES_VISIBLE)
+
+
+A_MECHANISM_THIS_PASS_ITSELF_MAKES_VISIBLE_BEFORE_THE_READ = {
+    inspect.cleandoc("""
+        function C() {}
+        C.prototype.q = 5;
+        ({}).__proto__.constructor = C;
+        function r() { return ({}).constructor.prototype.q; }
+        console.log(r());
+    """):
+        '5\n',
+    inspect.cleandoc("""
+        function C() {}
+        C.prototype.q = 5;
+        ({}).__proto__.constructor = C;
+        console.log(({}).constructor.prototype.q);
+    """):
+        '5\n',
+}
+
+
+@requires_node
+class TestAWriteThisPassSpellsOutBeforeTheReadIsAskedAboutByTheNextGate(TestJsDeobfuscator):
+
+    @todo
+    def test_a_write_this_pass_spells_out_refuses_the_rewrite_of_a_read_after_it(self):
+        each_program_still_prints(self, A_MECHANISM_THIS_PASS_ITSELF_MAKES_VISIBLE_BEFORE_THE_READ)
 
 
 class TestThePassWalksTheTreeOnce(TestBase):

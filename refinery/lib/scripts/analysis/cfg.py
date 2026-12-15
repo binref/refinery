@@ -1904,6 +1904,7 @@ class ControlFlowModel:
         locator: ElementLocator | None = None,
     ):
         self.graphs = graphs
+        self._apart = apart
         self._locator = ElementLocator(graphs, apart) if locator is None else locator
 
     @property
@@ -1920,6 +1921,29 @@ class ControlFlowModel:
         at a time of its own — or `None` when it owns none.
         """
         return self.graphs.get(id(owner))
+
+    def graph_around(self, statement: Node) -> ControlFlowGraph | None:
+        """
+        The graph of the body *statement* stands in: that of the run evaluating it, whose owner is
+        the nearest node above it that holds the part it stands in apart (*apart*), or the root of
+        the tree; `None` where a node on the way holds code the graphs do not draw (`draws`), or
+        where the owner has no graph.
+        """
+        cursor = statement
+        while (holder := cursor.parent) is not None:
+            if not self.draws(holder):
+                return None
+            if self._apart(holder, cursor):
+                return self.graph_of(holder)
+            cursor = holder
+        return self.graph_of(cursor)
+
+    def draws(self, holder: Node) -> bool:
+        """
+        Whether the graphs draw the code *holder* holds where they draw the code around it, which a
+        language whose graphs leave some code out answers for that code.
+        """
+        return True
 
     def built_from(self, statement: Node) -> bool:
         """

@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import inspect
 
-from typing import Iterable
+from typing import Callable, Iterable
 
-from test import TestBase, opportunity
+from test import TestBase, opportunity, skipped_without_pin
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
@@ -15,10 +15,27 @@ from test.lib.scripts.js.differential import (
     prints,
 )
 from test.lib.scripts.js.node.oracle import requires_node
-from test.lib.scripts.js.run import deobfuscate_for_node, deobfuscate_source
+from test.lib.scripts.js.printing import body_replaced, function_named, top_statement_replaced, value_set
+from test.lib.scripts.js.run import (
+    A_SMALL_FUNCTION,
+    a_later_run_and_one_from_scratch,
+    deobfuscate_for_node,
+    deobfuscate_source,
+    lines_of_a_later_run,
+    making_small_return_zero,
+)
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
+from refinery.lib.scripts.js.deobfuscation import deadcode
 from refinery.lib.scripts.js.deobfuscation.deadcode import JsDeadCodeElimination
+from refinery.lib.scripts.js.model import (
+    JsBlockStatement,
+    JsCallExpression,
+    JsExpressionStatement,
+    JsNumericLiteral,
+    JsScript,
+    JsStaticBlock,
+)
 from refinery.lib.scripts.js.parser import JsParser
 
 
@@ -1643,3 +1660,167 @@ class TestWhatNeverRunsButIsNotCodeThatRunsStays(TestJsDeobfuscator):
             """
         )
         self.assertEqual(self._deadcode(source), source)
+
+
+class TestALaterRunOfDeadCodeEliminationAfterAnEdit(TestBase):
+
+    def _assertLeavesWhatARunFromScratchLeaves(self, source: str, edit: Callable[[JsScript], None]):
+        edited, later, fresh = a_later_run_and_one_from_scratch(source, edit, JsDeadCodeElimination)
+        self.assertNotEqual(later, edited)
+        self.assertEqual(later, fresh)
+
+    def test_a_branch_goes_once_another_function_stops_writing_the_name_its_test_reads(self):
+        self._assertLeavesWhatARunFromScratchLeaves(
+            'var K = {}; function g() { K = 0; } function f() { if (K) { use(1); } else { use(2); } } f(); g();',
+            lambda ast: body_replaced(function_named(ast, 'g'), 'use(0);'),
+        )
+
+
+def _branches_on_a_parameter(size: int) -> str:
+    branches = ' '.join(F'if (a) {{ use({k}); }}' for k in range(size))
+    return F'{branches} return 0; let z = 1;'
+
+
+def _the_number_the_first_statement_of(holder: JsBlockStatement | JsStaticBlock) -> Callable[[], None]:
+    statement = holder.body[0]
+    assert isinstance(statement, JsExpressionStatement) and isinstance(statement.expression, JsCallExpression)
+    number = statement.expression.arguments[0]
+    assert isinstance(number, JsNumericLiteral)
+    return lambda: value_set(number, 'value', 7.0)
+
+
+def _the_first_number_in_function_f(ast: JsScript) -> Callable[[], None]:
+    body = function_named(ast, 'F').body
+    assert body is not None
+    return _the_number_the_first_statement_of(body)
+
+
+def _the_first_number_in_the_static_block(ast: JsScript) -> Callable[[], None]:
+    return _the_number_the_first_statement_of(next(node for node in ast.walk() if isinstance(node, JsStaticBlock)))
+
+
+class TestTheWorkOfALaterRunOfDeadCodeElimination(TestBase):
+
+    @skipped_without_pin
+    def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_function_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function (a) {{ {_branches_on_a_parameter(size)} }}; big(0);'
+                F' {A_SMALL_FUNCTION} console.log(small());',
+                making_small_return_zero,
+                JsDeadCodeElimination,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_in_a_function_costs_the_pass_itself_nothing_for_the_function_around_it_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function (a) {{ {A_SMALL_FUNCTION} use(small()); {_branches_on_a_parameter(size)} }};'
+                F' console.log(big(0));',
+                making_small_return_zero,
+                JsDeadCodeElimination,
+                deadcode,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_at_the_top_costs_a_later_run_nothing_for_a_function_no_edit_touched_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function (a) {{ {_branches_on_a_parameter(size)} }}; big(0); use(0);',
+                lambda ast: lambda: top_statement_replaced(ast, 2, 'use(1);'),
+                JsDeadCodeElimination,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_in_a_function_costs_the_pass_itself_nothing_for_a_static_block_in_it_however_large(self):
+        def work(size: int) -> int:
+            branches = ' '.join(F'if (a) {{ use({k}); }}' for k in range(size))
+            return lines_of_a_later_run(
+                F'function F(a) {{ use(100); class A {{ static {{ {branches} }} }} return A; }} F(0);',
+                _the_first_number_in_function_f,
+                JsDeadCodeElimination,
+                deadcode,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @opportunity
+    @skipped_without_pin
+    def test_an_edit_in_a_static_block_costs_the_pass_itself_nothing_for_the_function_around_it_however_large(self):
+        def work(size: int) -> int:
+            branches = ' '.join(F'if (a) {{ use({k}); }}' for k in range(size))
+            return lines_of_a_later_run(
+                F'function F(a) {{ {branches} class A {{ static {{ use(100); }} }} return A; }} F(0);',
+                _the_first_number_in_the_static_block,
+                JsDeadCodeElimination,
+                deadcode,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @opportunity
+    @skipped_without_pin
+    def test_an_edit_at_the_top_costs_the_pass_itself_nothing_for_the_statements_at_the_top_no_edit_touched(self):
+        def work(size: int) -> int:
+            statements = ' '.join(F'use({k});' for k in range(size))
+            return lines_of_a_later_run(
+                F'var a = g(); use(-1); {statements}',
+                lambda ast: lambda: top_statement_replaced(ast, 1, 'use(-2);'),
+                JsDeadCodeElimination,
+                deadcode,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @opportunity
+    @skipped_without_pin
+    def test_an_edit_at_the_top_costs_the_pass_itself_nothing_for_a_block_at_the_top_no_edit_touched_however_large(self):
+        def work(size: int) -> int:
+            branches = ' '.join(F'if (a) {{ use({k}); }}' for k in range(size))
+            return lines_of_a_later_run(
+                F'var a = g(); if (b) {{ {branches} }} use(0);',
+                lambda ast: lambda: top_statement_replaced(ast, 2, 'use(1);'),
+                JsDeadCodeElimination,
+                deadcode,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+
+class TestDeadCodeInAStaticBlock(TestJsDeobfuscator):
+
+    @opportunity
+    def test_a_branch_standing_directly_in_a_static_block_goes(self):
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                class A {
+                  static {
+                    use(2);
+                  }
+                }
+                """
+            ),
+            self._deadcode('class A { static { if (false) { use(1); } use(2); } }'),
+        )
+
+    @opportunity
+    def test_a_statement_of_a_static_block_behind_a_throw_goes(self):
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                class A {
+                  static {
+                    throw 1;
+                  }
+                }
+                """
+            ),
+            self._deadcode('class A { static { throw 1; use(0); } }'),
+        )

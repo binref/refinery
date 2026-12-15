@@ -16,6 +16,7 @@ from refinery.lib.scripts.js.analysis.model import (
     ContainerRole,
     Role,
     ScopeKind,
+    annex_b_var_home,
     container_reference_role,
     is_simple_assignment_target,
     reference_role,
@@ -2810,3 +2811,44 @@ class TestWhichReferencesStandOutsideTheCodeLeftOut(TestBase):
                 ast, model = _model(source)
                 references = model.references(model.root_scope.bindings['x'], exclude=left_out(ast))
                 self.assertEqual(_the_keys_x_is_read_at(references), outside)
+
+
+_FUNCTIONS_DECLARED_IN_BLOCKS = (
+    'function f() { { function g() {} } }',
+    'function f() { if (x) { function g() {} } }',
+    'function f() { let g; { function g() {} } }',
+    'function f(g) { { function g() {} } }',
+    'function f() { { let g; { function g() {} } } }',
+    'function f() { { function arguments() {} } }',
+    'var f = () => { { function arguments() {} } };',
+    'function f() { { function* g() {} } }',
+    'function f() { { async function g() {} } }',
+    'function f() { "use strict"; { function g() {} } }',
+    'class C { static { { function g() {} } } }',
+    '{ function g() {} }',
+    'let g; { function g() {} }',
+    'if (x) { function g() {} } else { function g() {} }',
+    'try {} catch (g) { { function g() {} } }',
+    'try {} catch ({g}) { { function g() {} } }',
+    'switch (x) { case 1: function g() {} }',
+    'function f() { function g() {} }',
+    'function f(g) { function g() {} }',
+    'function f() { if (x) function g() {} }',
+    'function f() { l: { function g() {} } }',
+    'if (x) function g() {}',
+    'let g = 0; { if (false) { function g() {} } }',
+    'class g {} { function g() {} }',
+)
+
+
+class TestTheVarAFunctionDeclaredInABlockNamesIsReadOffTheCopyTheModelMade(TestBase):
+
+    def test_the_model_answers_what_the_climb_over_the_code_around_answers(self):
+        for kind in (FileKind.script, FileKind.commonjs, FileKind.commonjs_or_es_module, FileKind.es_module):
+            for source in _FUNCTIONS_DECLARED_IN_BLOCKS:
+                ast = JsParser(source).parse()
+                model = build_semantic_model(ast, file_kind=kind)
+                for node in ast.walk():
+                    if isinstance(node, JsFunctionDeclaration):
+                        with self.subTest(kind=kind.name, source=source):
+                            self.assertIs(model.annex_b_var_home_of(node), annex_b_var_home(node, kind))

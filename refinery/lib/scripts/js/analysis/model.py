@@ -1657,6 +1657,14 @@ def _copy_made_by(binding: Binding, declaration: Node | None) -> AnnexBCopy | No
     return next((copy for copy in binding.copies_made if copy.declaration is declaration), None)
 
 
+@read_path(ReadKind.RESOLUTION, subject='binding')
+def _scope_node_of(binding: Binding) -> Node:
+    """
+    The node introducing the scope *binding* is declared in.
+    """
+    return binding.scope.node
+
+
 @read_path(ReadKind.REFERENCES, subject='binding')
 def _referenced(binding: Binding) -> bool:
     """
@@ -5045,6 +5053,21 @@ class SemanticModel:
         read_the_code_in(notes)
 
     @read_path(ReadKind.RESOLUTION, subject='binding')
+    def annex_b_copies_of(self, binding: Binding) -> tuple[AnnexBCopy, ...]:
+        """
+        The copies Annex B makes of *binding*, the binding of a function declared in a block, each
+        into a `var` of the body around the block (`AnnexBCopy`).
+        """
+        return binding.copies_made
+
+    def reached_without_a_reference(self, binding: Binding) -> bool:
+        """
+        Whether something reads the value of *binding* where no reference of it stands: it is
+        exported, or carried by an object the program hands a call.
+        """
+        return _reached(binding)
+
+    @read_path(ReadKind.RESOLUTION, subject='binding')
     def dynamic_references(
         self, binding: Binding, *, exclude: Node | None = None,
     ) -> list[JsIdentifier]:
@@ -6197,6 +6220,27 @@ class SemanticModel:
         strict code throughout whatever its text says, or the text makes it strict.
         """
         return self.file_kind.may_be_an_es_module or strict_at(node)
+
+    def annex_b_var_home_of(self, declaration: JsFunctionDeclaration) -> Node | None:
+        """
+        The function, script or static block whose `var` names the function *declaration* declares,
+        or `None` where nothing outside the block holding it ever does, as `annex_b_var_home`
+        answers it. A declaration written directly in the list of a body is answered by that rule,
+        which reads no code but that of the body; for one written in a block, the answer is read off
+        the copy Annex B makes of it (`AnnexBCopy`), which this model made by that rule, so no climb
+        over the code around the declaration reads the lexical names on the way to the home. A copy
+        that writes the `arguments` its home already has declares no `var` (`annex_b_target`).
+        """
+        if declaration.id is None:
+            return None
+        held = statement_list_holding(declaration)
+        if held is not None and (is_a_var_home(held) or (held.parent is not None and is_a_var_home(held.parent))):
+            return annex_b_var_home(declaration, self.file_kind)
+        block = self.binding_of(declaration.id)
+        if block is None or (copy := _copy_made_by(block, declaration)) is None:
+            return None
+        home = _scope_node_of(copy.var)
+        return None if _writes_own_arguments(declaration, home, self.file_kind) else home
 
     def annex_b_copy_observed(self, declaration: JsFunctionDeclaration) -> bool:
         """

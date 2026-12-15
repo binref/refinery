@@ -3,14 +3,16 @@ from __future__ import annotations
 import inspect
 import struct
 
+from test import TestBase
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.printing import printed
 
-from refinery.lib.scripts import Transformer, _clone_node, set_child
+from refinery.lib.scripts import Node, Transformer, _clone_node, set_child
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.model import is_use_position
 from refinery.lib.scripts.js.deobfuscation.helpers import (
+    BatchedUnitTransformer,
     Landing,
     binding_has_references,
     collect_identifier_names,
@@ -802,3 +804,30 @@ class TestTheNamesCodeSpells(TestJsDeobfuscator):
         set_child(value, 'left', JsIdentifier(name='y'))
         copied = _the_value_stored_by(_clone_node(statement))
         self.assertEqual(collect_identifier_names(copied), {'y'})
+
+
+class TestABatchedUnitPassSweepingAProgramItParsedApart(TestBase):
+
+    def test_applies_the_plans_of_the_sweep_around_that_sweep_as_well(self):
+        applied: list[str] = []
+        outer = JsParser('function f() { return 0; } var y = 2;').parse()
+
+        class _SweepingAProgramItParsedApart(BatchedUnitTransformer[str]):
+
+            def look(self, program: Node, unit: Node) -> None:
+                which = 'outer' if program is outer else 'inner'
+                self._submit(F'{which} {type(unit).__name__}')
+                if unit is outer:
+                    self.visit(JsParser('var z = 1;').parse())
+
+            def _apply_plan(self, plan: str) -> None:
+                applied.append(plan)
+
+        _SweepingAProgramItParsedApart().visit(outer)
+        self.assertCountEqual(applied, [
+            'outer JsFunctionDeclaration',
+            'outer JsVariableDeclaration',
+            'outer JsScript',
+            'inner JsVariableDeclaration',
+            'inner JsScript',
+        ])

@@ -145,7 +145,6 @@ from refinery.lib.scripts.js.numbers import (
 from refinery.lib.scripts.js.strict import (
     directive_prologue,
     is_prologue_host,
-    keeping_directives,
     statement_list,
 )
 from refinery.lib.scripts.js.synth import escape_js_string
@@ -2668,9 +2667,9 @@ def binding_has_references(
         if exclude_ids and id(ref) in exclude_ids:
             continue
         return True
-    for copy in binding.copies_made:
+    for copy in model.annex_b_copies_of(binding):
         var = copy.var
-        if var.dynamic_refs or var.exported or var.reachable_through_a_handed_object:
+        if model.dynamic_references(var) or model.reached_without_a_reference(var):
             return True
         for ref in model.references(var, exclude=exclude):
             if exclude_ids and id(ref) in exclude_ids:
@@ -3099,43 +3098,6 @@ def _declared_identifiers(node: Node) -> Iterator[JsIdentifier]:
         yield from pattern_identifiers(node.param)
 
 
-class BodyProcessingTransformer(Transformer):
-    """
-    Intermediate base for JS deobfuscation transformers that process the statement list (body) of
-    `refinery.lib.scripts.js.model.JsScript` and `refinery.lib.scripts.js.model.JsBlockStatement`
-    nodes after visiting children. Subclasses override `_process_body`.
-    """
-
-    def visit_JsScript(self, node: JsScript):
-        self.generic_visit(node)
-        self._process_body(node, node.body)
-        return None
-
-    def visit_JsBlockStatement(self, node: JsBlockStatement):
-        self.generic_visit(node)
-        self._process_body(node, node.body)
-        return None
-
-    def _process_body(self, parent: Node, body: list[Statement]) -> None:
-        raise NotImplementedError
-
-    def _replace_body(self, parent: Node, replacement: list[Statement]) -> None:
-        """
-        Replace the body of *parent* with *replacement* through `refinery.lib.scripts.set_body`, so
-        the adoption of the new statements and the advance of the tree's mutation counter happen the
-        one way every splice performs them, and mark the transformer as changed.
-
-        A Use Strict Directive the old body opened with is carried over to the head of the new one. A
-        replacement drops a directive without removing anything — nothing is deleted, the statement
-        simply is not among the statements handed in — so the rule that no removal may drop one has to
-        be stated here as well, and stated as a repair rather than a refusal: a pass that has already
-        rewritten the references it is about to install cannot be declined at this point without
-        shipping a half-edited tree.
-        """
-        set_body(parent, keeping_directives(parent, replacement))
-        self.mark_changed()
-
-
 def scope_decided_at(node: Node) -> Node | None:
     """
     The scope a scope pass decides for at *node*: the script for the script, the body of a function
@@ -3218,7 +3180,7 @@ class BatchedTransformer(Transformer):
     correctness half is the non-interference contract above. The `--no-batch` differential
     (`test/conftest.py`) runs every batched pass with `batching` off: each plan is applied where it
     is decided, or, by a pass that looks at one unit at a time, once the look deciding it ends
-    (`BatchedScopeUnitTransformer`), and every later decision reads the models the tree then
+    (`BatchedUnitTransformer`), and every later decision reads the models the tree then
     warrants.
     """
 
@@ -3308,35 +3270,34 @@ class PinnedTransformer(Transformer):
         """
 
 
-class ScopePlanBatch(BatchedTransformer, Generic[_Plan]):
+class PlanBatch(BatchedTransformer, Generic[_Plan]):
     """
-    The batch of a scope pass in the regime of `BatchedTransformer` whose decisions are plans: each
-    is handed to the batch as it is decided (`_submit`), and the plans the batch holds apply in the
-    order they were decided (`_apply_plans`). A batched scope pass emits bindings, and a plan lands
-    after every other plan of its batch was decided, so it owes two obligations beyond the regime's:
-
-    - Every binding the batch emits or exposes — the `var` and `function` declarations it installs,
-      and the bare identifiers its rewrites create — is registered through `emits` at decision time,
-      and a later candidate in the same scope holds a colliding key back through `name_emitted_in`.
-      Without it, the later candidate decides against an entry tree that does not yet carry the
-      earlier emission and the two installs collide. A key held back for an emission that never
-      landed is re-decided by the next invocation like any other stand-down.
-    - The attachment the regime requires is checked: every node a plan holds from the decision is
-      tested through `refinery.lib.scripts.is_attached`, or `refinery.lib.scripts.attached_since`
-      from the version of the tree the decision read, when the plan is applied.
+    The batch of a pass in the regime of `BatchedTransformer` whose decisions are plans: each is
+    handed to the batch as it is decided (`_submit`), and the plans the batch holds apply in the
+    order they were decided (`_apply_plans`). A plan lands after every other plan of its batch was
+    decided, so the attachment the regime requires is checked: every node a plan holds from the
+    decision is tested through `refinery.lib.scripts.is_attached`, or
+    `refinery.lib.scripts.attached_since` from the version of the tree the decision read, when the
+    plan is applied.
     """
 
     def __init__(self):
         super().__init__()
         self._plans: list[_Plan] = []
-        self._emitted: dict[Node, set[str]] = {}
 
-    def _open_batch(self) -> None:
+    @contextmanager
+    def _batch_of_its_own(self) -> Generator[None, None, None]:
         """
-        Start a batch that holds no plan and has registered no binding.
+        A batch that holds no plan for the block, the one around it held back until the block ends:
+        a sweep made inside a look, of a program the pass parsed apart, decides and applies its own
+        plans and leaves those of the sweep around it as they were.
         """
-        self._plans.clear()
-        self._emitted.clear()
+        around = self._plans
+        self._plans = []
+        try:
+            yield
+        finally:
+            self._plans = around
 
     def _submit(self, plan: _Plan) -> None:
         raise NotImplementedError
@@ -3351,6 +3312,37 @@ class ScopePlanBatch(BatchedTransformer, Generic[_Plan]):
 
     def _apply_plan(self, plan: _Plan) -> None:
         raise NotImplementedError
+
+
+class ScopePlanBatch(PlanBatch[_Plan]):
+    """
+    The batch of a scope pass (`PlanBatch`). A batched scope pass emits bindings, so it owes one
+    obligation beyond the batch's: every binding the batch emits or exposes — the `var` and
+    `function` declarations it installs, and the bare identifiers its rewrites create — is
+    registered through `emits` at decision time, and a later candidate in the same scope holds a
+    colliding key back through `name_emitted_in`. Without it, the later candidate decides against
+    an entry tree that does not yet carry the earlier emission and the two installs collide. A key
+    held back for an emission that never landed is re-decided by the next invocation like any other
+    stand-down.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._emitted: dict[Node, set[str]] = {}
+
+    @contextmanager
+    def _batch_of_its_own(self) -> Generator[None, None, None]:
+        """
+        A batch that holds no plan and has registered no binding for the block, the one around it
+        held back until the block ends (`PlanBatch._batch_of_its_own`).
+        """
+        around = self._emitted
+        self._emitted = {}
+        try:
+            with super()._batch_of_its_own():
+                yield
+        finally:
+            self._emitted = around
 
     def emits(self, scope: Node, name: str) -> None:
         """
@@ -3393,19 +3385,20 @@ class ScopeUnitTransformer(UnitTransformer):
         raise NotImplementedError
 
 
-class BatchedScopeUnitTransformer(ScopePlanBatch[_Plan], ScopeUnitTransformer):
+class BatchedUnitTransformer(PlanBatch[_Plan], UnitTransformer):
     """
-    A batched scope pass (`ScopePlanBatch`) that looks at one unit at a time
-    (`ScopeUnitTransformer`). A plan may edit code outside the unit of the look that decided it,
-    such as the code of a function nested in it, so none applies inside a look: the batch opens
-    where a sweep starts looking at its units, and its plans apply once the last look ends, or, with
-    `batching` off, the plans of each look once that look ends, against the tree its decisions read.
+    A batched pass (`PlanBatch`) that looks at one unit at a time
+    (`refinery.lib.scripts.js.deobfuscation.unitpass`): its looks decide, and no plan applies inside
+    a look, so every decision of a sweep reads the tree the sweep started on. Each sweep has a batch
+    of its own, which opens where the sweep starts looking at its units, and its plans apply once the
+    last look ends, or, with `batching` off, the plans of each look once that look ends, against the
+    tree its decisions read.
     """
 
     def look_at_each(self, program: Node, due: Sequence[Node]) -> None:
-        self._open_batch()
-        super().look_at_each(program, due)
-        self._apply_plans()
+        with self._batch_of_its_own():
+            super().look_at_each(program, due)
+            self._apply_plans()
 
     @contextmanager
     def looking(self, unit: Node) -> Generator[None, None, None]:
@@ -3420,6 +3413,15 @@ class BatchedScopeUnitTransformer(ScopePlanBatch[_Plan], ScopeUnitTransformer):
         earliest.
         """
         self._plans.append(plan)
+
+
+class BatchedScopeUnitTransformer(ScopePlanBatch[_Plan], BatchedUnitTransformer[_Plan], ScopeUnitTransformer):
+    """
+    A batched scope pass (`ScopePlanBatch`) that looks at one unit at a time
+    (`BatchedUnitTransformer`, `ScopeUnitTransformer`). A plan may edit code outside the unit of the
+    look that decided it, such as the code of a function nested in it, which is one more reason
+    none applies inside a look.
+    """
 
 
 class PinnedUnitTransformer(PinnedTransformer, UnitTransformer):

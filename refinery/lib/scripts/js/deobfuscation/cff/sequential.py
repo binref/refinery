@@ -8,18 +8,19 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from refinery.lib.scripts import Node, Statement, set_child_list
+from refinery.lib.scripts import Node, Statement, set_body, set_child_list
 from refinery.lib.scripts.js.analysis.cache import model_cache
 from refinery.lib.scripts.js.analysis.completion import reaches_script_completion
 from refinery.lib.scripts.js.analysis.model import SemanticModel
+from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    BodyProcessingTransformer,
     access_key,
     binding_has_references,
     is_while_true,
     preserve_script_end_value,
     string_value,
 )
+from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
     JsArrayExpression,
     JsBlockStatement,
@@ -39,6 +40,8 @@ from refinery.lib.scripts.js.model import (
 )
 from refinery.lib.scripts.js.numbers import js_number_to_string
 from refinery.lib.scripts.js.options import preserves_script_return
+from refinery.lib.scripts.js.strict import keeping_directives
+from refinery.lib.scripts.unitpass import Reach
 
 
 def _strip_trailing_flow(stmts: list[Statement]) -> list[Statement]:
@@ -245,9 +248,16 @@ def _consumed_only_by_dispatcher(
     return True
 
 
-class JsControlFlowUnflattening(BodyProcessingTransformer):
+class JsControlFlowUnflattening(UnitTransformer):
     """
     Detect and recover CFF dispatchers in function bodies and script-level code.
+
+    The pass looks at one unit of the semantic model at a time
+    (`refinery.lib.scripts.js.deobfuscation.unitpass`): the look at a unit recovers the dispatchers
+    standing in the statement lists of its code (the program's list of top-level statements, and the
+    blocks of any other unit), the lists inside another first. The look at the program reads the
+    statements of the top-level list, units of their own; no look reads the code of a function, a
+    static block or the initializer of a field nested in its unit.
 
     A dispatcher whose last dispatched case runs on with a bare `continue` exhausts its order array,
     matches no case, and completes `undefined`; a last case that instead leaves the switch reaches the
@@ -257,13 +267,25 @@ class JsControlFlowUnflattening(BodyProcessingTransformer):
     stood at the completion position and the recovered tail would otherwise answer with a value.
     """
 
+    reach = Reach.NESTED
+    nested_stops = MODEL_UNITS.nested_kinds
+    asks = True
+
     def __init__(self):
         super().__init__()
         self._root: JsScript | None = None
 
-    def visit_JsScript(self, node: JsScript):
-        self._root = node
-        return super().visit_JsScript(node)
+    def look(self, program: Node, unit: Node) -> None:
+        """
+        Recover the dispatchers in every statement list of the code of *unit*, the lists inside
+        another first.
+        """
+        if not isinstance(program, JsScript):
+            return
+        self._root = program
+        holders = [node for node in self.code_of(unit) if isinstance(node, (JsScript, JsBlockStatement))]
+        for holder in reversed(holders):
+            self._process_body(holder, holder.body)
 
     def _process_body(self, parent: Node, body: list[Statement]) -> None:
         i = 0
@@ -311,5 +333,6 @@ class JsControlFlowUnflattening(BodyProcessingTransformer):
                     reaches_completion=reaches_script_completion(stmt, self._root),
                 )
             replacement = body[:order_info.first_init_idx] + recovered + body[i + 1:]
-            self._replace_body(parent, replacement)
+            set_body(parent, keeping_directives(parent, replacement))
+            self.mark_changed()
             i = order_info.first_init_idx + len(recovered)

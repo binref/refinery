@@ -1137,31 +1137,44 @@ def _referenced_in_the_part(part: _Part, binding: Binding) -> bool:
 def _own_code(unit: Node) -> set[int]:
     """
     The nodes of the own code of *unit* for a pass: its root and every node below it down to the
-    roots of the units nested in it, those roots included.
+    roots of the units nested in it, those roots included, and the parts of those roots their units
+    leave to the code around them (`_left_around`).
     """
     own = {id(unit)}
     pending = list(unit.children())
     while pending:
         node = pending.pop()
         own.add(id(node))
-        if not MODEL_UNITS.is_unit(node):
-            pending.extend(node.children())
+        pending.extend(_left_around(node) if MODEL_UNITS.is_unit(node) else node.children())
     return own
 
 
 def _nested_code(unit: Node, stops: tuple[type[Node], ...]) -> set[int]:
     """
     The nodes a look at *unit* reads where its pass reads the units nested in it: every node below
-    it down to the roots of the nested units of the kinds *stops*, those roots included.
+    it down to the roots of the nested units of the kinds *stops*, those roots included, and the
+    parts of those roots their units leave to the code around them (`_left_around`).
     """
     own = {id(unit)}
     pending = list(unit.children())
     while pending:
         node = pending.pop()
         own.add(id(node))
-        if not (isinstance(node, stops) and MODEL_UNITS.is_unit(node)):
+        if isinstance(node, stops) and MODEL_UNITS.is_unit(node):
+            pending.extend(_left_around(node))
+        else:
             pending.extend(node.children())
     return own
+
+
+def _left_around(root: Node) -> list[Node]:
+    """
+    The children of *root*, the root of a unit, that its unit does not cover
+    (`refinery.lib.scripts.js.analysis.units.MODEL_UNITS`), which are code of the unit around it:
+    the name of a function declared below the top, the key and the decorators of a field.
+    """
+    covers = MODEL_UNITS.covers
+    return [child for child in root.children() if not covers(root, child)]
 
 
 def _own_nodes_of_a_look(look: Look, unit: Node) -> set[int]:

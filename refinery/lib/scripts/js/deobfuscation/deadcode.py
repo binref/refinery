@@ -12,21 +12,18 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from refinery.lib.scripts import Node, Statement
+from refinery.lib.scripts import Node, Statement, attached_since, set_body, tree_version
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
-    annex_b_var_home,
     is_unread_source,
     pattern_identifiers,
     walk_skipping_functions,
 )
-from refinery.lib.scripts.js.deobfuscation.helpers import (
-    BatchedTransformer,
-    BodyProcessingTransformer,
-    is_truthy,
-)
+from refinery.lib.scripts.js.analysis.reads import ReadKind
+from refinery.lib.scripts.js.deobfuscation.helpers import BatchedUnitTransformer, is_truthy
 from refinery.lib.scripts.js.model import (
+    FUNCTION_NODES,
     JsBlockStatement,
     JsClassDeclaration,
     JsExportAllDeclaration,
@@ -39,11 +36,14 @@ from refinery.lib.scripts.js.model import (
     JsImportDeclaration,
     JsLabeledStatement,
     JsScript,
+    JsStaticBlock,
     JsSwitchCase,
     JsVariableDeclaration,
     JsVariableDeclarator,
     JsVarKind,
 )
+from refinery.lib.scripts.js.strict import keeping_directives
+from refinery.lib.scripts.unitpass import Reach
 
 
 def _is_scoped_to_the_block_holding_it(stmt: Statement | None) -> bool:
@@ -105,7 +105,7 @@ def _the_names_a_dropped_branch_still_declares(
                 for ident in pattern_identifiers(declarator.id)
             ]
         elif isinstance(node, JsFunctionDeclaration) and node.id is not None:
-            if annex_b_var_home(node, model.file_kind) is None:
+            if model.annex_b_var_home_of(node) is None:
                 continue
             if model.file_kind.may_be_an_es_module:
                 if model.annex_b_copy_observed(node):
@@ -173,16 +173,15 @@ class _Removal(NamedTuple):
 def _statements_that_never_run(body: list[Statement], cache: ModelCache) -> _Removal | None:
     """
     The statements of *body* that never run and can go, or `None` where there are none. Which
-    statements can run is the shared control-flow model's answer
-    (`refinery.lib.scripts.analysis.dominance.DominatorModel.never_runs`). What stays although it
+    statements can run is the shared control-flow model's answer, asked once for the list
+    (`refinery.lib.scripts.analysis.dominance.DominatorModel.never_running`). What stays although it
     never runs stays (`_stays_where_it_never_runs`), and so does a statement where it cannot be said
     which names it still declares (`_the_names_a_dropped_branch_still_declares`).
     """
     gone: set[Statement] = set()
     names: list[str] = []
-    for stmt in body:
-        if _stays_where_it_never_runs(stmt) or not cache.dominance.never_runs(stmt):
-            continue
+    candidates = [stmt for stmt in body if not _stays_where_it_never_runs(stmt)]
+    for stmt in cache.dominance.never_running(candidates):
         if (declared := _the_names_a_dropped_branch_still_declares(stmt, cache.model)) is None:
             continue
         gone.add(stmt)
@@ -203,15 +202,32 @@ class _Decision(NamedTuple):
     still_declared: tuple[str, ...]
 
 
-class JsDeadCodeElimination(BatchedTransformer, BodyProcessingTransformer):
+class _ListPlan(NamedTuple):
+    """
+    What a look decided about one statement list of the code of its unit, at the version of the tree
+    *version*: the node holding the list, the statements of it that never run and go (`_Removal`),
+    and the decision about each `if` standing in it.
+    """
+    holder: JsScript | JsBlockStatement | JsSwitchCase
+    version: int
+    removal: _Removal | None
+    decisions: dict[Node, _Decision]
+
+
+class JsDeadCodeElimination(BatchedUnitTransformer[_ListPlan]):
     """
     Remove unreachable code guarded by constant conditions, and statements that never run.
 
-    The pass runs in the batched regime of
-    `refinery.lib.scripts.js.deobfuscation.helpers.BatchedTransformer`. One walk over the tree the
-    run entered on decides every `if` standing in a statement list, and the pass's usual walk then
-    makes the edits, innermost list first, each list replaced once. That walk reaches only the lists
-    the tree still holds, so every edit lands on an attached list.
+    The pass looks at one unit of the semantic model at a time
+    (`refinery.lib.scripts.js.deobfuscation.unitpass`) in the batched regime of
+    `refinery.lib.scripts.js.deobfuscation.helpers.BatchedUnitTransformer`: the look at a unit
+    decides about the statement lists of its code (the program's list of top-level statements, and
+    the blocks and `switch` cases of any other unit), and the plans apply once the last look of the
+    sweep ends, the lists of a unit after the lists inside them and the units nested in it before the
+    unit around them, each list replaced once. A look reads the units nested in its unit down to the
+    functions and the static blocks: the statements of the top-level list are units of their own,
+    and a branch a look drops may hold a class whose fields it reads. A plan whose list the tree no
+    longer holds is not applied.
 
     A decision reads the value the test evaluates to and whether the test has an effect, and both
     survive every other edit of the run, because each edit keeps every surviving statement's
@@ -220,89 +236,71 @@ class JsDeadCodeElimination(BatchedTransformer, BodyProcessingTransformer):
     runs once in its place; a test without one goes, and nothing observed it; and the `var`
     declarations left behind for a dropped branch carry no value. A block that holds a declaration
     scoped to it is kept whole rather than lifted. The values every other test reads are therefore
-    the ones they read on the entry tree.
+    the ones they read on the tree the sweep started on.
 
-    The same walk decides, for every statement list, which statements never run: those the
-    control-flow graph of the entry tree does not reach. No edit of the run gives control a way it
-    did not have: a statement that never runs makes no jump, a dropped branch takes its ways with
-    it, a lifted branch keeps the jumps it makes and their targets, and a test kept behind runs
-    where the `if` ran. A statement unreached on the entry tree is therefore unreached on the tree
-    the run leaves, and one an edit leaves unreached only now goes in the next run.
+    A look decides as well, for every statement list of its unit, which statements never run: those
+    the control-flow graph of the tree the sweep started on does not reach. No edit of the run gives
+    control a way it did not have: a statement that never runs makes no jump, a dropped branch takes
+    its ways with it, a lifted branch keeps the jumps it makes and their targets, and a test kept
+    behind runs where the `if` ran. A statement unreached on that tree is therefore unreached on the
+    tree the run leaves, and one an edit leaves unreached only now goes in the next run.
     """
 
-    def __init__(self):
-        super().__init__()
-        self._root: JsScript | None = None
-        self._decisions: dict[JsIfStatement, _Decision] | None = None
-        self._removals: dict[Node, _Removal] | None = None
+    reach = Reach.NESTED
+    nested_stops = (*FUNCTION_NODES, JsStaticBlock)
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
 
-    def visit_JsScript(self, node: JsScript):
-        self._root = node
-        self._decisions = None
-        self._removals = None
-        if self.batching:
-            cache = model_cache(self, node)
-            lists = [holder for holder in node.walk() if isinstance(holder, _STATEMENT_LISTS)]
-            self._decisions = {
-                stmt: decision for holder in lists for stmt in holder.body
+    def look(self, program: Node, unit: Node) -> None:
+        """
+        Decide about every statement list of the code of *unit*, the lists inside another first. No
+        statement goes in a run that entered on no script: there is no control-flow graph to ask.
+        """
+        if not isinstance(program, JsScript):
+            return
+        cache = model_cache(self, program)
+        version = tree_version(program)
+        holders = [node for node in self.code_of(unit) if isinstance(node, _STATEMENT_LISTS)]
+        for holder in reversed(holders):
+            removal = _statements_that_never_run(holder.body, cache)
+            decisions: dict[Node, _Decision] = {
+                stmt: decision for stmt in holder.body
                 if isinstance(stmt, JsIfStatement)
-                and (decision := self._decide(stmt)) is not None
+                and (decision := self._decide(stmt, cache)) is not None
             }
-            self._removals = {
-                holder: removal for holder in lists
-                if (removal := _statements_that_never_run(holder.body, cache)) is not None
-            }
-        try:
-            return super().visit_JsScript(node)
-        finally:
-            self._decisions = None
-            self._removals = None
+            if removal is not None or decisions:
+                self._submit(_ListPlan(holder, version, removal, decisions))
 
-    def visit_JsSwitchCase(self, node: JsSwitchCase):
-        self.generic_visit(node)
-        self._process_body(node, node.body)
-        return None
-
-    def _process_body(self, parent: Node, body: list[Statement]):
+    def _apply_plan(self, plan: _ListPlan) -> None:
+        """
+        Make the edits of *plan* where the tree still holds its list.
+        """
+        holder = plan.holder
+        if not attached_since(holder, plan.version):
+            return
         result: list[Statement] = []
         changed = False
-        removal = self._removal(parent, body)
+        removal = plan.removal
         declared = False
-        for stmt in body:
+        for stmt in holder.body:
             if removal is not None and stmt in removal.gone:
                 if not declared and removal.still_declared:
                     declared = True
                     result.append(_declaring(removal.still_declared))
                 changed = True
                 continue
-            replacement = self._try_prune(stmt)
+            replacement = self._pruned(stmt, plan.decisions.get(stmt))
             if replacement is not None:
                 result.extend(replacement)
                 changed = True
             else:
                 result.append(stmt)
         if changed:
-            self._replace_body(parent, result)
+            set_body(holder, keeping_directives(holder, result))
+            self.mark_changed()
 
-    def _removal(self, parent: Node, body: list[Statement]) -> _Removal | None:
-        """
-        The statements of *body*, the list of *parent*, that never run and go. No statement goes in
-        a run that entered on no script: there is no control-flow graph to ask.
-        """
-        if self._removals is not None:
-            return self._removals.get(parent)
-        if self._root is None:
-            return None
-        return _statements_that_never_run(body, model_cache(self, self._root))
-
-    def _try_prune(self, stmt: Statement) -> list[Statement] | None:
-        if not isinstance(stmt, JsIfStatement):
-            return None
-        if self._decisions is None:
-            decision = self._decide(stmt)
-        else:
-            decision = self._decisions.get(stmt)
-        if decision is None:
+    def _pruned(self, stmt: Statement, decision: _Decision | None) -> list[Statement] | None:
+        if decision is None or not isinstance(stmt, JsIfStatement):
             return None
         taken = stmt.consequent if decision.test_is_truthy else stmt.alternate
         result = self._unwrap_branch(taken)
@@ -312,15 +310,12 @@ class JsDeadCodeElimination(BatchedTransformer, BodyProcessingTransformer):
             result.insert(0, JsExpressionStatement(expression=stmt.test))
         return result
 
-    def _decide(self, stmt: JsIfStatement) -> _Decision | None:
+    def _decide(self, stmt: JsIfStatement, cache: ModelCache) -> _Decision | None:
         """
-        The decision for *stmt*, or `None` where the value of its test is not known. Whether a test
-        denotes a value at all is a scope question — `undefined` is a value only where nothing has
-        bound that name — so no branch is pruned in a run that entered on no script.
+        The decision for *stmt*, or `None` where the value of its test is not known.
         """
-        if stmt.test is None or self._root is None:
+        if stmt.test is None:
             return None
-        cache = model_cache(self, self._root)
         truthy = is_truthy(stmt.test, cache)
         if truthy is None:
             return None

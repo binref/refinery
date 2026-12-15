@@ -34,7 +34,7 @@ extra refusal, which `refinery.lib.scripts.analysis.reaching` makes.
 from __future__ import annotations
 
 from typing import AbstractSet as Set
-from typing import Iterator
+from typing import Iterator, Sequence, TypeVar
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.cfg import (
@@ -44,6 +44,8 @@ from refinery.lib.scripts.analysis.cfg import (
     Projection,
     flood,
 )
+
+_Statement = TypeVar('_Statement', bound=Node)
 
 
 def _immediate_dominators(
@@ -384,24 +386,35 @@ class DominatorModel:
         pass deleting the statements that cannot run asks. A compound statement runs when its first
         executable node is reached, so a `do` loop whose tail-tested condition is unreachable still
         runs its body: the statement never runs only when every control-flow node standing for a
-        part of it in the graph of its body is unreachable. A node of a body nested in it belongs to
-        the graph of that body and says nothing about whether the statement around it runs, so it
-        is not counted, and a statement no node of that graph stands for a part of is not proven
-        never to run. In a graph whose every node is reached, nothing is.
+        part of it in the graph of its body is unreachable. Those are the nodes the graph built for
+        it that stand for an element (`refinery.lib.scripts.analysis.cfg.ControlFlowGraph.built_for`):
+        a body nested in it has a graph of its own and says nothing about whether the statement
+        around it runs, and a join the build drew stands for no part of it. A statement the graph
+        was not built from, or for which it built no such node, is not proven never to run. In a
+        graph whose every node is reached, nothing is.
         """
-        if (graph := self._graph_around(statement)) is None:
-            return False
+        return bool(self.never_running([statement]))
+
+    def never_running(self, statements: Sequence[_Statement]) -> list[_Statement]:
+        """
+        The statements of *statements*, members of one statement list, that never run, as
+        `never_runs` answers it for each, in their order. They stand in one graph, so the graph and
+        what is reached of it are asked once for all of them, and where every node of the graph is
+        reached, none of them is asked about.
+        """
+        if not statements or (graph := self._flow.graph_around(statements[0])) is None:
+            return []
         reachable = self.reached_from_entry(graph, Projection.MAY)
         if len(reachable) == len(graph.nodes):
-            return False
-        saw_node = False
-        for element in statement.walk():
-            if (node := graph.node_of(element)) is None:
+            return []
+        found: list[_Statement] = []
+        for statement in statements:
+            if (built := graph.built_for(statement)) is None:
                 continue
-            saw_node = True
-            if id(node) in reachable:
-                return False
-        return saw_node
+            drawn = [node for node in built if node.element is not None]
+            if drawn and not any(id(node) in reachable for node in drawn):
+                found.append(statement)
+        return found
 
     def completes(self, statement: Node) -> bool:
         """
@@ -410,24 +423,12 @@ class DominatorModel:
         (`refinery.lib.scripts.analysis.cfg.ControlFlowGraph.completion_of`). A statement the graph
         was not built as a member of a sequence of may.
         """
-        if (graph := self._graph_around(statement)) is None:
+        if (graph := self._flow.graph_around(statement)) is None:
             return True
         if (completion := graph.completion_of(statement)) is None:
             return True
         reachable = self.reached_from_entry(graph, Projection.MAY)
         return any(id(node) in reachable for node in completion)
-
-    def _graph_around(self, statement: Node) -> ControlFlowGraph | None:
-        """
-        The graph of the body *statement* stands in: that of its nearest ancestor a graph is drawn
-        for.
-        """
-        cursor = statement.parent
-        while cursor is not None:
-            if (graph := self._flow.graph_of(cursor)) is not None:
-                return graph
-            cursor = cursor.parent
-        return None
 
     def reachable(
         self, start: CfgNode, *, forward: bool, projection: Projection,

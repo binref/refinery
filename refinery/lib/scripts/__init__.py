@@ -1192,10 +1192,10 @@ def set_child_list(parent: Node, attr: str, items: list) -> None:
     leaves the version untouched and silently opts the tree out of that consistency check.
 
     The existing list object is spliced rather than replaced, so a caller iterating the list it was
-    handed — as `refinery.lib.scripts.js.deobfuscation.helpers.BodyProcessingTransformer` hands one
-    to `_process_body` — keeps observing the node's current children. Where the field holds no list
-    yet, a copy of `items` is installed rather than the caller's own object: a caller retaining
-    that list has no handle on the tree.
+    handed — as `refinery.lib.scripts.js.deobfuscation.cff.sequential.JsControlFlowUnflattening`
+    goes on through the list it recovered a dispatcher in — keeps observing the node's current
+    children. Where the field holds no list yet, a copy of `items` is installed rather than the
+    caller's own object: a caller retaining that list has no handle on the tree.
     """
     journal = _journal
     installed: list[Node] = []

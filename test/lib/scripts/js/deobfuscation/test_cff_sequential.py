@@ -4,11 +4,18 @@ import inspect
 
 from unittest import mock
 
-from test import TestBase, lines_executed, opportunity
+from test import TestBase, lines_executed, opportunity, skipped_without_pin
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
+from test.lib.scripts.js.printing import body_replaced, function_named, top_statement_replaced
+from test.lib.scripts.js.run import (
+    A_SMALL_FUNCTION,
+    a_later_run_and_one_from_scratch,
+    lines_of_a_later_run,
+    making_small_return_zero,
+)
 
 from refinery.lib.scripts.js.analysis.cache import ModelCache
-from refinery.lib.scripts.js.deobfuscation.cff import JsControlFlowUnflattening
+from refinery.lib.scripts.js.deobfuscation.cff import JsControlFlowUnflattening, sequential
 from refinery.lib.scripts.js.deobfuscation.cff.sequential import _strip_trailing_flow
 from refinery.lib.scripts.js.model import (
     JsBreakStatement,
@@ -408,3 +415,100 @@ class TestUnflatteningManyFunctions(TestBase):
             return lines
 
         self.assertWorkGrowsLinearly(work, 8)
+
+
+class TestALaterRunOfControlFlowUnflatteningAfterAnEdit(TestBase):
+
+    def test_a_dispatcher_is_recovered_once_a_nested_function_stops_reading_its_order(self):
+        edited, later, fresh = a_later_run_and_one_from_scratch(
+            "function f() { var o = '1|0'.split('|'), i = 0; function peek() { return o; }"
+            " while (true) { switch (o[i++]) { case '0': use(0); continue; case '1': use(1); continue; } break; }"
+            ' return peek; } f();',
+            lambda ast: body_replaced(function_named(ast, 'peek'), 'return 0;'),
+            JsControlFlowUnflattening,
+        )
+        self.assertNotEqual(later, edited)
+        self.assertEqual(later, fresh)
+
+
+def _dispatchers_reading_their_order(size: int) -> str:
+    return ' '.join(
+        F"var o{k} = '1|0'.split('|'), i{k} = 0;"
+        F" while (true) {{ switch (o{k}[i{k}++]) {{ case '0': use(o{k}); continue; case '1': continue; }} break; }}"
+        for k in range(size)
+    )
+
+
+class TestTheWorkOfALaterRunOfControlFlowUnflattening(TestBase):
+
+    @skipped_without_pin
+    def test_an_edit_in_one_function_costs_a_later_run_nothing_for_another_function_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ {_dispatchers_reading_their_order(size)} }}; big();'
+                F' {A_SMALL_FUNCTION} console.log(small());',
+                making_small_return_zero,
+                JsControlFlowUnflattening,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_in_a_function_costs_the_pass_itself_nothing_for_the_function_around_it_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ {A_SMALL_FUNCTION} use(small()); {_dispatchers_reading_their_order(size)} }};'
+                F' big();',
+                making_small_return_zero,
+                JsControlFlowUnflattening,
+                sequential,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @skipped_without_pin
+    def test_an_edit_at_the_top_costs_a_later_run_nothing_for_a_function_no_edit_touched_however_large(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var big = function () {{ {_dispatchers_reading_their_order(size)} }}; big(); use(0);',
+                lambda ast: lambda: top_statement_replaced(ast, 2, 'use(1);'),
+                JsControlFlowUnflattening,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+    @opportunity
+    @skipped_without_pin
+    def test_an_edit_at_the_top_costs_the_pass_itself_nothing_for_the_dispatchers_at_the_top_no_edit_touched(self):
+        def work(size: int) -> int:
+            return lines_of_a_later_run(
+                F'var a = g(); use(-1); {_dispatchers_reading_their_order(size)}',
+                lambda ast: lambda: top_statement_replaced(ast, 1, 'use(-2);'),
+                JsControlFlowUnflattening,
+                sequential,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+
+class TestADispatcherInAStaticBlock(TestJsDeobfuscator):
+
+    @opportunity
+    def test_a_dispatcher_standing_directly_in_a_static_block_is_recovered(self):
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                class A {
+                  static {
+                    use(1);
+                    use(0);
+                  }
+                }
+                """
+            ),
+            self._run_transformer(
+                "class A { static { var o = '1|0'.split('|'), i = 0;"
+                " while (true) { switch (o[i++]) { case '0': use(0); continue; case '1': use(1); continue; } break; } } }",
+                JsControlFlowUnflattening,
+            ),
+        )

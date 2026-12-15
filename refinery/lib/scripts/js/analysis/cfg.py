@@ -45,6 +45,7 @@ from refinery.lib.scripts.js.model import (
     JsObjectPattern,
     JsReturnStatement,
     JsScript,
+    JsStaticBlock,
     JsSwitchCase,
     JsSwitchStatement,
     JsThrowStatement,
@@ -277,6 +278,17 @@ class JsControlFlowModel(ControlFlowModel):
     @read_path(ReadKind.GRAPH, subject='owner')
     def graph_of(self, owner: Node) -> ControlFlowGraph | None:
         return super().graph_of(owner)
+
+    @read_path(ReadKind.GRAPH)
+    def graph_around(self, statement: Node) -> ControlFlowGraph | None:
+        return super().graph_around(statement)
+
+    def draws(self, holder: Node) -> bool:
+        """
+        Whether the graphs draw the code *holder* holds: every node but a static block of a class,
+        whose statements no graph has a node for.
+        """
+        return not isinstance(holder, JsStaticBlock)
 
     @read_path(ReadKind.GRAPH)
     def node_of(self, element: Node) -> CfgNode | None:

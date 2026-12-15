@@ -3,10 +3,11 @@ from __future__ import annotations
 from test import TestBase
 
 from refinery.lib.scripts.analysis.cfg import ElementLocator
-from refinery.lib.scripts.js.analysis.cfg import ControlFlowGraph, build_cfg, build_control_flow
+from refinery.lib.scripts.js.analysis.cfg import ControlFlowGraph, build_cfg, build_control_flow, build_control_flow_model
 from refinery.lib.scripts.js.analysis.evaluation import evaluated_later
 from refinery.lib.scripts.js.model import (
     JsBreakStatement,
+    JsCallExpression,
     JsCatchClause,
     JsContinueStatement,
     JsDoWhileStatement,
@@ -19,6 +20,7 @@ from refinery.lib.scripts.js.model import (
     JsIfStatement,
     JsPropertyDefinition,
     JsReturnStatement,
+    JsScript,
     JsWhileStatement,
 )
 from refinery.lib.scripts.js.parser import JsParser
@@ -392,3 +394,40 @@ class TestTheInitializerOfAFieldIsLocatedInAGraphOfItsOwn(TestBase):
         root, _, owner, element = self._place_of('class A { static [k] = v; }', 'v')
         self.assertIs(owner, root)
         self.assertIs(element, root.body[0])
+
+
+def _the_graph_around_the_call_of_use(source: str) -> tuple[ControlFlowGraph | None, JsScript]:
+    root = JsParser(source).parse()
+    statement = next(
+        node for node in root.walk()
+        if isinstance(node, JsExpressionStatement)
+        and isinstance(call := node.expression, JsCallExpression)
+        and isinstance(call.callee, JsIdentifier)
+        and call.callee.name == 'use'
+    )
+    return build_control_flow_model(root).graph_around(statement), root
+
+
+class TestTheGraphAroundAStatement(TestBase):
+
+    def test_no_graph_is_around_a_statement_of_a_static_block_wherever_its_class_stands(self):
+        for source in (
+            'class A { static { use(1); } }',
+            'function F() { class A { static { use(1); } } return A; }',
+            "function F() { class A { [(class { static { use(1); } }, 'k')] = 1; } return A; }",
+        ):
+            with self.subTest(source=source):
+                self.assertIsNone(_the_graph_around_the_call_of_use(source)[0])
+
+    def test_the_graph_around_a_statement_of_a_function_is_the_one_of_that_function(self):
+        graph, root = _the_graph_around_the_call_of_use('function F() { if (x) { use(1); } }')
+        function = root.body[0]
+        self.assertIsNotNone(graph)
+        assert graph is not None
+        self.assertIs(graph.owner, function)
+
+    def test_the_graph_around_a_statement_at_the_top_is_the_one_of_the_script(self):
+        graph, root = _the_graph_around_the_call_of_use('if (x) { use(1); }')
+        self.assertIsNotNone(graph)
+        assert graph is not None
+        self.assertIs(graph.owner, root)
