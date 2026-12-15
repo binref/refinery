@@ -1600,11 +1600,22 @@ _INTEGER_RANGE: dict[Ps1TypeName, tuple[int, int]] = {
     name: (low, high) for name, low, high in _INTEGER_WIDTHS
 }
 
-#: The widths a shift masks its count by, from the *left operand's type* rather than from how large
-#: its value happens to be. Only the two the mask is documented for are here; a shift over a narrower
-#: left operand keeps that operand's type in the grid and is not computed, because what the count is
-#: masked by there was never measured.
-_SHIFT_WIDTHS = {_INT32: 32, _INT64: 64}
+#: The width a shift computes at, from the *left operand's type* rather than from how large its
+#: value happens to be: the count is masked to that width and the result wrapped back into the type
+#: the operand had. A type narrower than an `Int32` shifts at 32 bits and keeps its type, measured:
+#: `[byte]255 -shl 1` is the Byte 254, `[byte]65 -shl 7` the Byte 128, `[byte]1 -shl 32` the Byte 1,
+#: `[sbyte]64 -shl 1` the SByte -128 and `[int16]16384 -shl 2` the Int16 0, each the same in a
+#: variable as written as a literal.
+_SHIFT_WIDTHS = {
+    _BYTE: 32,
+    _SBYTE: 32,
+    _INT16: 32,
+    _UINT16: 32,
+    _INT32: 32,
+    _UINT32: 32,
+    _INT64: 64,
+    _UINT64: 64,
+}
 
 #: The grid's row for `$null`, which the capture collected under the one name that is not a type a
 #: value can have.
@@ -3262,10 +3273,10 @@ def _kernel(operator: str, left: Ps1Fact, right: Ps1Fact) -> _Number | None:
     grid that decides whether the context is arithmetic at all, so a `$null` reaching an operator
     that does something else with it never gets here.
 
-    A shift is computed only over an `Int32` or `Int64` left operand, because the count is masked by
-    the *left operand's width* and only those two widths are documented. That the width comes from
-    the type and not from how large the value happens to be is the point: a small value in a wide
-    variable is still shifted at the wide mask.
+    A shift is computed over an integer left operand at the width `_SHIFT_WIDTHS` names for its
+    type, and wrapped back into that type. That the width comes from the type and not from how large
+    the value happens to be is the point: a small value in a wide variable is still shifted at the
+    wide mask.
 
     A bitwise operator is computed only over integers. PowerShell will bitwise a Double by rounding
     it first, which is a conversion, and a kernel that reached for Python's operators there would be
@@ -3276,10 +3287,11 @@ def _kernel(operator: str, left: Ps1Fact, right: Ps1Fact) -> _Number | None:
             return None
         left_type = type_of(left)
         width = None if left_type is None else _SHIFT_WIDTHS.get(left_type)
-        if width is None:
+        if left_type is None or width is None:
             return None
         count = _integer_payload(right) & (width - 1)
-        return _shifted(_integer_payload(left), count, width, operator == '-shl')
+        shifted = _shifted(_integer_payload(left), count, width, operator == '-shl')
+        return _truncated_at_width(_INTEGER_RANGE[left_type], shifted)
     if operator in _BITWISE:
         operands = [_bitwise_operand(fact) for fact in (left, right)]
         if operands[0] is None or operands[1] is None:
