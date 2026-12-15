@@ -277,8 +277,8 @@ class JsControlFlowUnflattening(UnitTransformer):
 
     def look(self, program: Node, unit: Node) -> None:
         """
-        Recover the dispatchers in every statement list of the code of *unit*, the lists inside
-        another first.
+        Recover the dispatchers in the program's list of top-level statements where *unit* is the
+        program, and in every block of the code of *unit* otherwise, the lists inside another first.
         """
         if not isinstance(program, JsScript):
             return

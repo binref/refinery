@@ -4,8 +4,10 @@ import inspect
 
 from unittest import mock
 
-from test import TestBase, lines_executed, opportunity, skipped_without_pin
+from test import TestBase, lines_executed, opportunity, skipped_without_pin, wontfix
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
+from test.lib.scripts.js.differential import Reading, each_program_still_prints
+from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.printing import body_replaced, function_named, top_statement_replaced
 from test.lib.scripts.js.run import (
     A_SMALL_FUNCTION,
@@ -512,3 +514,119 @@ class TestADispatcherInAStaticBlock(TestJsDeobfuscator):
                 JsControlFlowUnflattening,
             ),
         )
+
+
+A_NAME_OF_THE_DISPATCHER_READ_THROUGH_A_WITH_BODY = {
+    inspect.cleandoc("""
+        function f(obj) {
+          var o = '1|0'.split('|'), i = 0;
+          with (obj) { console.log(o.length); }
+          while (true) {
+            switch (o[i++]) { case '0': console.log(0); continue; case '1': console.log(1); continue; }
+            break;
+          }
+        }
+        f({});
+    """):
+        '2\n1\n0\n',
+}
+
+A_CASE_DECLARING_A_NAME_OF_THE_SWITCH = {
+    inspect.cleandoc("""
+        function f(q) {
+          var o = '0|1'.split('|'), i = 0;
+          while (true) {
+            switch (o[i++]) { case '0': let q = 1; console.log(q); continue; case '1': continue; }
+            break;
+          }
+          return q;
+        }
+        console.log(f(5));
+    """):
+        '1\n5\n',
+}
+
+A_CASE_THAT_DOES_NOT_END_IN_A_BARE_CONTINUE = {
+    inspect.cleandoc("""
+        var o = '0|1'.split('|'), i = 0;
+        while (true) {
+          switch (o[i++]) { case '0': console.log('a'); case '1': console.log('b'); continue; }
+          break;
+        }
+    """):
+        'a\nb\nb\n',
+    inspect.cleandoc("""
+        var o = '1|0'.split('|'), i = 0;
+        while (true) {
+          switch (o[i++]) { case '0': console.log('a'); continue; case '1': console.log('b'); break; }
+          break;
+        }
+    """):
+        'b\n',
+    inspect.cleandoc("""
+        var x = true, o = '0|1'.split('|'), i = 0;
+        while (true) {
+          switch (o[i++]) {
+            case '0': if (x) { continue; } console.log('a'); continue;
+            case '1': console.log('b'); continue;
+          }
+          break;
+        }
+    """):
+        'b\n',
+}
+
+AN_ORDER_NAMING_A_CASE_TWICE = {
+    inspect.cleandoc("""
+        function f() {
+          var n = 0, o = '0|1|0'.split('|'), i = 0;
+          while (true) {
+            switch (o[i++]) { case '0': n = n + 1; continue; case '1': console.log(n); continue; }
+            break;
+          }
+          return n;
+        }
+        console.log(f());
+    """):
+        '1\n2\n',
+}
+
+A_COUNTER_A_FUNCTION_DECLARED_IN_A_BLOCK_OVERWRITES = {
+    inspect.cleandoc("""
+        function f() {
+          var o = '1|0'.split('|'), i = 0;
+          { function i() {} }
+          while (true) {
+            switch (o[i++]) { case '0': console.log(0); continue; case '1': console.log(1); continue; }
+            break;
+          }
+        }
+        f();
+        console.log('done');
+    """):
+        'done\n',
+}
+
+
+@requires_node
+class TestADispatcherTheObfuscationDoesNotWriteStillPrintsWhatItPrinted(TestBase):
+
+    @wontfix('the obfuscation names the order and the counter afresh; the code it wraps reads neither')
+    def test_a_name_of_the_dispatcher_read_through_a_with_body(self):
+        each_program_still_prints(self, A_NAME_OF_THE_DISPATCHER_READ_THROUGH_A_WITH_BODY, Reading.SCRIPT.read)
+
+    @wontfix('the obfuscation flattens no block declaring a `let`, a `const` or a class')
+    def test_a_case_declaring_a_name_of_the_switch(self):
+        each_program_still_prints(self, A_CASE_DECLARING_A_NAME_OF_THE_SWITCH, Reading.SCRIPT.read)
+
+    @wontfix('the obfuscation ends every case with a `continue` and flattens no block that jumps')
+    def test_a_case_that_does_not_end_in_a_bare_continue(self):
+        each_program_still_prints(self, A_CASE_THAT_DOES_NOT_END_IN_A_BARE_CONTINUE, Reading.SCRIPT.read)
+
+    @wontfix('the order the obfuscation writes names each case once')
+    def test_an_order_naming_a_case_twice(self):
+        each_program_still_prints(self, AN_ORDER_NAMING_A_CASE_TWICE, Reading.SCRIPT.read)
+
+    @wontfix('the obfuscation names the counter afresh; no function of the code it wraps has its name')
+    def test_a_counter_a_function_declared_in_a_block_overwrites(self):
+        each_program_still_prints(self, A_COUNTER_A_FUNCTION_DECLARED_IN_A_BLOCK_OVERWRITES, Reading.SCRIPT.read)

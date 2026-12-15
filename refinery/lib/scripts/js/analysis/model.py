@@ -1437,6 +1437,20 @@ def _lexical_function_names(statements: list[Statement]) -> frozenset[str]:
     )
 
 
+def _head_declares_lexically(node: Node, name: str) -> bool:
+    """
+    Whether *node* is a `for`, a `for-in` or a `for-of` loop whose head declares *name* with a `let`
+    or a `const`, which a `var` of the name in the body of the loop would conflict with.
+    """
+    if isinstance(node, JsForStatement):
+        head = node.init
+    elif isinstance(node, (JsForInStatement, JsForOfStatement)):
+        head = node.left
+    else:
+        return False
+    return isinstance(head, JsVariableDeclaration) and name in lexically_declared_names([head])
+
+
 def _annex_b_copy_home(
     declaration: JsFunctionDeclaration,
     file_kind: FileKind,
@@ -1464,7 +1478,7 @@ def _annex_b_copy_home(
         return None
     cursor: Node | None = declaration.parent
     while cursor is not None:
-        if cache.declares(cursor, name):
+        if cache.declares(cursor, name) or _head_declares_lexically(cursor, name):
             return None
         if (
             isinstance(cursor, JsCatchClause)
@@ -1508,8 +1522,8 @@ def annex_b_var_home(
     it:
 
     - a `let`, `const` or `class` of the same name between the block and the body, the body's own
-      list included, or a generator or an async function of the same name in a block between them,
-      which the `var` would conflict with;
+      list and the heads of the loops between them included, or a generator or an async function
+      of the same name in a block between them, which the `var` would conflict with;
     - a parameter of the function, which already binds the name;
     - the name `arguments`, whose binding the function already has, which is a condition about a
       function and not about a script or a static block, neither of which has one.
@@ -6225,16 +6239,17 @@ class SemanticModel:
         """
         The function, script or static block whose `var` names the function *declaration* declares,
         or `None` where nothing outside the block holding it ever does, as `annex_b_var_home`
-        answers it. A declaration written directly in the list of a body is answered by that rule,
-        which reads no code but that of the body; for one written in a block, the answer is read off
-        the copy Annex B makes of it (`AnnexBCopy`), which this model made by that rule, so no climb
-        over the code around the declaration reads the lexical names on the way to the home. A copy
-        that writes the `arguments` its home already has declares no `var` (`annex_b_target`).
+        answers it. A declaration written directly in the list of a body (`hoists_its_functions`) is
+        answered by that rule, which reads no code but that of the body; for one written in a block,
+        the answer is read off the copy Annex B makes of it (`AnnexBCopy`), which this model made by
+        that rule, so no climb over the code around the declaration reads the lexical names on the
+        way to the home. A copy that writes the `arguments` its home already has declares no `var`
+        (`annex_b_target`).
         """
         if declaration.id is None:
             return None
         held = statement_list_holding(declaration)
-        if held is not None and (is_a_var_home(held) or (held.parent is not None and is_a_var_home(held.parent))):
+        if held is not None and hoists_its_functions(held):
             return annex_b_var_home(declaration, self.file_kind)
         block = self.binding_of(declaration.id)
         if block is None or (copy := _copy_made_by(block, declaration)) is None:

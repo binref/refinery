@@ -14,6 +14,7 @@ from typing import NamedTuple
 
 from refinery.lib.scripts import Node, Statement, attached_since, set_body, tree_version
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
+from refinery.lib.scripts.js.analysis.completion import reaches_script_completion
 from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
     is_unread_source,
@@ -42,6 +43,7 @@ from refinery.lib.scripts.js.model import (
     JsVariableDeclarator,
     JsVarKind,
 )
+from refinery.lib.scripts.js.options import preserves_script_return
 from refinery.lib.scripts.js.strict import keeping_directives
 from refinery.lib.scripts.unitpass import Reach
 
@@ -238,8 +240,8 @@ class JsDeadCodeElimination(BatchedUnitTransformer[_ListPlan]):
     scoped to it is kept whole rather than lifted. The values every other test reads are therefore
     the ones they read on the tree the sweep started on.
 
-    A look decides as well, for every statement list of its unit, which statements never run: those
-    the control-flow graph of the tree the sweep started on does not reach. No edit of the run gives
+    A look decides as well, for each list it decides about, which statements never run: those the
+    control-flow graph of the tree the sweep started on does not reach. No edit of the run gives
     control a way it did not have: a statement that never runs makes no jump, a dropped branch takes
     its ways with it, a lifted branch keeps the jumps it makes and their targets, and a test kept
     behind runs where the `if` ran. A statement unreached on that tree is therefore unreached on the
@@ -253,19 +255,27 @@ class JsDeadCodeElimination(BatchedUnitTransformer[_ListPlan]):
 
     def look(self, program: Node, unit: Node) -> None:
         """
-        Decide about every statement list of the code of *unit*, the lists inside another first. No
-        statement goes in a run that entered on no script: there is no control-flow graph to ask.
+        Decide about the program's list of top-level statements where *unit* is the program, and
+        about every block and `switch` case of the code of *unit* otherwise, the lists inside
+        another first. No statement goes in a run that entered on no script: there is no
+        control-flow graph to ask. Where the value the script completes with is kept
+        (`refinery.lib.scripts.js.options.preserves_script_return`), an `if` that may supply it
+        stays: one that runs no branch, or a branch that completes with no value, completes with
+        `undefined` on a host that follows ES2015 and leaves the value before it on an older one,
+        and no statement put in its place answers both.
         """
         if not isinstance(program, JsScript):
             return
         cache = model_cache(self, program)
         version = tree_version(program)
+        spares_the_completion = unit is program and preserves_script_return(self.options)
         holders = [node for node in self.code_of(unit) if isinstance(node, _STATEMENT_LISTS)]
         for holder in reversed(holders):
             removal = _statements_that_never_run(holder.body, cache)
             decisions: dict[Node, _Decision] = {
                 stmt: decision for stmt in holder.body
                 if isinstance(stmt, JsIfStatement)
+                and not (spares_the_completion and reaches_script_completion(stmt, program))
                 and (decision := self._decide(stmt, cache)) is not None
             }
             if removal is not None or decisions:

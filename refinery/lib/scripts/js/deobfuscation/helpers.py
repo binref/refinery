@@ -3390,10 +3390,18 @@ class BatchedUnitTransformer(PlanBatch[_Plan], UnitTransformer):
     A batched pass (`PlanBatch`) that looks at one unit at a time
     (`refinery.lib.scripts.js.deobfuscation.unitpass`): its looks decide, and no plan applies inside
     a look, so every decision of a sweep reads the tree the sweep started on. Each sweep has a batch
-    of its own, which opens where the sweep starts looking at its units, and its plans apply once the
-    last look ends, or, with `batching` off, the plans of each look once that look ends, against the
-    tree its decisions read.
+    of its own, which opens where the sweep starts looking at its units, and its plans apply once
+    the last look ends, or, with `batching` off, the plans of each look once that look ends, against
+    the tree its decisions read. A pass of this form that walks
+    (`refinery.lib.scripts.unitpass.UnitTransformer.walks`) is refused where it is defined: its walk
+    makes the look at a nested unit inside the look around it, so without batching a plan would
+    apply inside a look.
     """
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if cls.walks:
+            raise TypeError(F'{cls.__name__} is a batched pass that walks')
 
     def look_at_each(self, program: Node, due: Sequence[Node]) -> None:
         with self._batch_of_its_own():

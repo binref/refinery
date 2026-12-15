@@ -10,6 +10,8 @@ from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
     Program,
     Reading,
+    each_completion_value_still_holds,
+    each_program_still_prints,
     each_program_still_prints_what_it_pins,
     node_prints_what_each_program_pins,
     prints,
@@ -1824,3 +1826,40 @@ class TestDeadCodeInAStaticBlock(TestJsDeobfuscator):
             ),
             self._deadcode('class A { static { throw 1; use(0); } }'),
         )
+
+
+A_FUNCTION_DECLARED_IN_THE_BODY_OF_A_LOOP_WHOSE_HEAD_DECLARES_ITS_NAME = {
+    'for (let g = 0; g < 1; g++) { if (false) { function g() {} } } console.log(typeof g);':
+        'undefined\n',
+    'for (const g of [1]) { if (false) { function g() {} } } console.log(typeof g);':
+        'undefined\n',
+    'for (let g in { a: 1 }) { if (false) { function g() {} } } console.log(typeof g);':
+        'undefined\n',
+    'for (let g = 0; g < 1; g++) { continue; { function g() {} } } console.log(typeof g);':
+        'undefined\n',
+}
+
+
+@requires_node
+class TestAFunctionDeclaredInTheBodyOfALoopWhoseHeadDeclaresItsName(TestBase):
+
+    def test_each_program_still_prints_what_it_printed(self):
+        each_program_still_prints(
+            self,
+            A_FUNCTION_DECLARED_IN_THE_BODY_OF_A_LOOP_WHOSE_HEAD_DECLARES_ITS_NAME,
+            Reading.SCRIPT.read,
+        )
+
+
+A_COMPLETION_AN_IF_SUPPLIES = (
+    '7; if (false) { 5; }',
+    '7; if (true) {}',
+    '7; if (0) { 5; } else { var x; }',
+)
+
+
+@requires_node
+class TestAnIfAtTheCompletionOfAScriptKeepsTheValueTheScriptCompletesWith(TestBase):
+
+    def test_each_script_still_completes_with_its_value(self):
+        each_completion_value_still_holds(self, A_COMPLETION_AN_IF_SUPPLIES)

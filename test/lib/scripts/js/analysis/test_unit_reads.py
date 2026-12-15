@@ -683,11 +683,16 @@ class TestAnAnswerTheEffectModelKeepsForManyAskers(TestBase):
 _NESTED_FUNCTIONS = 'function outer() { function inner(a) { return a; } return inner(0); } console.log(outer());'
 
 
-def _looked_at_under_every_check(source: str, *transformers: type[Transformer]) -> JsScript:
+def _looked_at_under_every_check(
+    source: str,
+    *transformers: type[Transformer],
+    preserve_script_return: bool = False,
+) -> JsScript:
     ast = _parse(source)
     pipeline = DeobfuscationPipeline([TransformerGroup('looks', *transformers)])
+    options = DeobfuscationOptions(trust_eval=True, preserve_script_return=preserve_script_return)
     with checks():
-        _Run.over(ast, DeobfuscationOptions(trust_eval=True), pipeline=pipeline).deobfuscated(None)
+        _Run.over(ast, options, pipeline=pipeline).deobfuscated(None)
     return ast
 
 
@@ -1880,6 +1885,15 @@ class TestALookAsksTheModelAndTheEffectModelUnderTheNotesOfWhatTheirQuestionsRea
         for label, source in _SHAPES_CONTROL_FLOW_UNFLATTENING_LOOKS_AT.items():
             with self.subTest(label):
                 _looked_at_under_every_check(source, JsControlFlowUnflattening)
+
+    def test_each_shape_is_answered_under_every_check_where_the_value_the_script_completes_with_is_kept(self):
+        shapes = [
+            *((label, source, JsDeadCodeElimination) for label, source in _SHAPES_DEAD_CODE_ELIMINATION_LOOKS_AT.items()),
+            *((label, source, JsControlFlowUnflattening) for label, source in _SHAPES_CONTROL_FLOW_UNFLATTENING_LOOKS_AT.items()),
+        ]
+        for label, source, pass_type in shapes:
+            with self.subTest(label):
+                _looked_at_under_every_check(source, pass_type, preserve_script_return=True)
 
     def test_a_look_asking_the_names_of_its_function_which_the_code_around_it_gives_is_not_refused(self):
         _looked_at_under_every_check(_A_FUNCTION_EXPRESSION_HELD_IN_A_NAME_AT_THE_TOP, _AskingTheNamesOfTheFunctionHeldInH)
