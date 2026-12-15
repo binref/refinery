@@ -32,7 +32,8 @@ from refinery.lib.scripts.js.analysis.evaluation import enclosing_run
 from refinery.lib.scripts.js.analysis.intrinsics import (
     SPECIES_KEYS,
     binding_unattributed_sources,
-    binding_value_roots,
+    binding_value_leaves,
+    owners_spelled_at,
     value_sources,
 )
 from refinery.lib.scripts.js.analysis.model import (
@@ -50,7 +51,7 @@ from refinery.lib.scripts.js.analysis.model import (
 from refinery.lib.scripts.js.analysis.reads import KINDS_OF_GROUPS, PARTS_READ, KindOf, ReadKind, apart, read_path
 from refinery.lib.scripts.js.builtins import PURE_INTRINSIC_ROOTS
 from refinery.lib.scripts.js.keys import key_may_be
-from refinery.lib.scripts.js.model import JsFunctionDeclaration, JsMemberExpression
+from refinery.lib.scripts.js.model import JsFunctionDeclaration, JsIdentifier, JsMemberExpression
 from refinery.lib.scripts.modelcache import ChangeSet
 
 __all__ = [
@@ -248,7 +249,7 @@ class BindingRecords:
     def names_of(self, binding: Binding) -> frozenset[str]:
         """
         Every built-in name a value of *binding* may denote: the names its declarations and its
-        writes spell (`refinery.lib.scripts.js.analysis.intrinsics.binding_value_roots`), and those
+        writes spell (`refinery.lib.scripts.js.analysis.intrinsics.binding_value_leaves`), and those
         of every binding whose name they spell, through chains of any length and through cycles.
         """
         return self._state.names.answers.get(binding, _NO_NAMES)
@@ -307,17 +308,22 @@ def _every_binding(model: SemanticModel) -> Iterator[Binding]:
 
 def _names_given(model: SemanticModel, binding: Binding, searched: _Searched) -> tuple[frozenset[str], tuple[Binding, ...]]:
     """
-    The names a value of *binding* denotes directly, and the bindings of the names it holds. A root
-    spelled as a pure intrinsic denotes it even where a local of that name exists, and a root that
-    resolves to no binding is a free global denoting itself.
+    The names a value of *binding* denotes directly, and the bindings of the names it holds. A name
+    spelled as a pure intrinsic denotes it even where a local of that name exists, a name that
+    resolves to no binding is a free global denoting itself, and a spelling of a built-in object
+    through a literal denotes its owner
+    (`refinery.lib.scripts.js.analysis.intrinsics.owners_spelled_at`), which records what it assumed
+    of a key it could not read in the model.
     """
     names: set[str] = set()
     sources: dict[Binding, None] = {}
-    for root in binding_value_roots(model, binding, searched.leaves):
-        if root.name in PURE_INTRINSIC_ROOTS:
-            names.add(root.name)
-        elif (source := model.resolve(root)) is None:
-            names.add(root.name)
+    for leaf in binding_value_leaves(model, binding, searched.leaves):
+        if not isinstance(leaf, JsIdentifier):
+            names.update(owners_spelled_at(leaf, model.assumed_keys))
+        elif leaf.name in PURE_INTRINSIC_ROOTS:
+            names.add(leaf.name)
+        elif (source := model.resolve(leaf)) is None:
+            names.add(leaf.name)
         else:
             sources[source] = None
     return frozenset(names), tuple(sources)

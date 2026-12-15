@@ -48,6 +48,7 @@ from refinery.lib.scripts.js.deobfuscation import _Run
 from refinery.lib.scripts.js.deobfuscation.cff import JsControlFlowUnflattening
 from refinery.lib.scripts.js.deobfuscation.deadcode import JsDeadCodeElimination
 from refinery.lib.scripts.js.deobfuscation.objectfold import JsObjectFold
+from refinery.lib.scripts.js.deobfuscation.protospelling import JsPrototypeSpellingNormalization
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.deobfuscation.unused import JsUnusedCodeRemoval
 from refinery.lib.scripts.js.model import (
@@ -817,6 +818,19 @@ _SHAPES_CONTROL_FLOW_UNFLATTENING_LOOKS_AT = {
         " while (true) { switch (o[i++]) { case '0': 7; continue; case '1': 8; continue; } break; } } 9;"
     ),
 }
+
+_SHAPES_PROTOTYPE_SPELLING_LOOKS_AT = {
+    'a spelling at the top': '[].__proto__.z = 9; console.log([].z);',
+    'a spelling in a function': 'function f() { return Object.getPrototypeOf([]); } console.log(f() === Array.prototype);',
+    'a spelling in the literal of a spelling': 'console.log(Object.getPrototypeOf([[].__proto__]) === Array.prototype);',
+    'a literal holding a function': 'console.log([function () { return 1; }].__proto__ === Array.prototype);',
+    'a spelling in a static block': 'class A { static { A.p = ({}).constructor.prototype; } } console.log(A.p === Object.prototype);',
+    'a mechanism replaced in another function': (
+        'function C() {} function g() { ({}).__proto__.constructor = C; }'
+        ' function f() { return ({}).constructor.prototype; } g(); console.log(f() === C.prototype);'
+    ),
+}
+
 
 _PARTS_OF_NESTED_ROOTS_THE_UNIT_AROUND_HOLDS = {
     'the name of a function declared in it': (
@@ -1885,6 +1899,11 @@ class TestALookAsksTheModelAndTheEffectModelUnderTheNotesOfWhatTheirQuestionsRea
         for label, source in _SHAPES_CONTROL_FLOW_UNFLATTENING_LOOKS_AT.items():
             with self.subTest(label):
                 _looked_at_under_every_check(source, JsControlFlowUnflattening)
+
+    def test_prototype_spelling_is_answered_under_every_check_on_each_shape(self):
+        for label, source in _SHAPES_PROTOTYPE_SPELLING_LOOKS_AT.items():
+            with self.subTest(label):
+                _looked_at_under_every_check(source, JsPrototypeSpellingNormalization)
 
     def test_each_shape_is_answered_under_every_check_where_the_value_the_script_completes_with_is_kept(self):
         shapes = [

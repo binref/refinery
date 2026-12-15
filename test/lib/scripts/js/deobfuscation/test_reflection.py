@@ -2850,6 +2850,50 @@ class TestAReplacedFunctionPrototypeConstructorRedirectsNavigation(TestJsDeobfus
                 self.assertEqual(behavior(source), behavior(deobfuscated))
 
 
+_EVIL_CONSTRUCTOR_INSTALLED_THROUGH_A_FUNCTION_LITERAL = (
+    'var evil = function (code) { return function () { return 999; }; };'
+    ' (function () {}).__proto__.constructor = evil;'
+)
+
+
+@requires_node
+class TestAFunctionPrototypeConstructorReplacedThroughALiteralRedirectsNavigation(TestJsDeobfuscator):
+
+    def test_each_navigation_spelling_keeps_what_the_replacement_returns(self):
+        spellings = [
+            *_NAVIGATION_SPELLINGS_A_REPLACED_CONSTRUCTOR_REACHES,
+            "console.log([].constructor.constructor('return 42')());",
+        ]
+        for spelling in spellings:
+            source = F'{_EVIL_CONSTRUCTOR_INSTALLED_THROUGH_A_FUNCTION_LITERAL} {spelling}'
+            deobfuscated = deobfuscate_source(source)
+            with self.subTest(spelling):
+                self.assertEqual(behavior(source), behavior(deobfuscated))
+
+
+_A_FUNCTION_PROTOTYPE_CONSTRUCTOR_REPLACED_THROUGH_A_VALUE_NO_NAME_SPELLS = [
+    '(0, function () {}).__proto__.constructor = evil;',
+    'var f = function () {}; f.__proto__.constructor = evil;',
+    '[].constructor.__proto__.constructor = evil;',
+    'Array.__proto__.constructor = evil;',
+    '[].push.__proto__.constructor = evil;',
+]
+
+
+@requires_node
+class TestAFunctionPrototypeConstructorReplacedThroughAValueNoNameSpellsRedirectsNavigation(TestJsDeobfuscator):
+
+    def test_each_replacement_keeps_what_it_returns(self):
+        for replacement in _A_FUNCTION_PROTOTYPE_CONSTRUCTOR_REPLACED_THROUGH_A_VALUE_NO_NAME_SPELLS:
+            source = (
+                'var evil = function (code) { return function () { return 999; }; };'
+                F" {replacement} console.log([].constructor.constructor('return 42')());"
+            )
+            deobfuscated = deobfuscate_source(source)
+            with self.subTest(replacement):
+                self.assertEqual(behavior(source), behavior(deobfuscated))
+
+
 _A_CONSTRUCTION_REPLACING_SPLIT_THEN_A_CONSTRUCTION_CALLING_IT = {
     'nothing before': inspect.cleandoc("""
         (function(){}).constructor('String.prototype.split = function(){ return ["X"]; };')();

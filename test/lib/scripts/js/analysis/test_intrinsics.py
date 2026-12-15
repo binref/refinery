@@ -827,3 +827,100 @@ class TestTheModelRecordsTheKeysTheScanAssumed(TestBase):
         key = next(node.property for node in model.root.walk() if isinstance(node, JsMemberExpression) and node.computed)
         assert key is not None
         self.assertTrue(model.assumed_keys.revealed_by(key, 'Math'))
+
+
+A_WRITE_THROUGH_A_SPELLING_OF_A_BUILT_IN_AND_THROUGH_ITS_NAME = {
+    '({}).__proto__.constructor = C;':
+        'Object.prototype.constructor = C;',
+    '[].__proto__.z = 9;':
+        'Array.prototype.z = 9;',
+    'Object.getPrototypeOf([]).z = 9;':
+        'Array.prototype.z = 9;',
+    '[].constructor.prototype.z = 9;':
+        'Array.prototype.z = 9;',
+    "''.constructor.prototype.trim = f;":
+        'String.prototype.trim = f;',
+    'var p = [].__proto__; p.constructor = C;':
+        'var p = Array.prototype; p.constructor = C;',
+    'patch([].__proto__);':
+        'patch(Array.prototype);',
+    "Reflect.set([].__proto__, 'constructor', C);":
+        "Reflect.set(Array.prototype, 'constructor', C);",
+    "Object.defineProperty(({}).__proto__, 'constructor', {value: C});":
+        "Object.defineProperty(Object.prototype, 'constructor', {value: C});",
+    'delete [].__proto__.constructor;':
+        'delete Array.prototype.constructor;',
+    "var k = 'constructor'; ({}).__proto__[k] = C;":
+        "var k = 'constructor'; Object.prototype[k] = C;",
+    '({}).constructor.create = f;':
+        'Object.create = f;',
+    '(() => 0).__proto__.constructor = f;':
+        'Function.prototype.constructor = f;',
+    '(0, {}).__proto__.constructor = C;':
+        '(0, Object).prototype.constructor = C;',
+    'function w(c) { (c ? [] : {}).__proto__.z = 9; }':
+        'function w(c) { (c ? Array : Object).prototype.z = 9; }',
+    'var p = (0, {}).constructor; p.create = f;':
+        'var p = (0, Object); p.create = f;',
+}
+
+
+A_WRITE_THAT_REACHES_NO_BUILT_IN_THROUGH_A_LITERAL = [
+    '[].__proto__ = null;',
+    '({}).constructor = 1;',
+    '({a: 1}).z = 1;',
+    '[1, 2].z = 1;',
+]
+
+
+def _recorded(source: str) -> tuple[frozenset[str], dict[str, frozenset[str] | None]]:
+    writes = ModelCache(JsParser(source).parse()).intrinsic_writes
+    return writes.names, writes.keys
+
+
+class TestAWriteThroughASpellingOfABuiltInIsRecordedAsOneThroughItsName(TestBase):
+
+    def test_a_write_through_a_spelling_records_the_names_and_keys_a_write_through_the_name_records(self):
+        rows = A_WRITE_THROUGH_A_SPELLING_OF_A_BUILT_IN_AND_THROUGH_ITS_NAME
+        self.assertEqual(
+            {spelled: _recorded(spelled) for spelled in rows},
+            {spelled: _recorded(named) for spelled, named in rows.items()},
+        )
+
+    def test_a_write_to_a_new_value_spelled_with_a_literal_records_no_built_in(self):
+        self.assertEqual(
+            {source: _recorded(source)[0] & {'Array', 'Object'} for source in A_WRITE_THAT_REACHES_NO_BUILT_IN_THROUGH_A_LITERAL},
+            {source: frozenset() for source in A_WRITE_THAT_REACHES_NO_BUILT_IN_THROUGH_A_LITERAL},
+        )
+
+
+A_WRITE_THROUGH_A_VALUE_NO_NAME_OWNS = {
+    '[].__proto__.__proto__.constructor = C;': 'constructor',
+    'Array.prototype.__proto__.constructor = C;': 'constructor',
+    'var o = {}; o.__proto__.getPrototypeOf = f;': 'getPrototypeOf',
+    "var k = '__proto__'; [][k].create = f;": 'create',
+    "Object.defineProperty(Object.getPrototypeOf([].__proto__), 'constructor', {value: C});": 'constructor',
+    'delete [].__proto__.__proto__.__proto__;': '__proto__',
+}
+
+
+def _keys_written_on_every_owner(source: str, key: str) -> dict[str, bool]:
+    writes = ModelCache(JsParser(source).parse()).intrinsic_writes
+    return {name: writes.key_written(name, key) for name in ('Object', 'Array', 'Function', 'String')}
+
+
+class TestAWriteThroughAValueNoNameOwnsIsAWriteOfItsKeyOnEveryOwner(TestBase):
+
+    def test_a_certain_key_written_through_a_value_no_name_owns_is_written_on_every_owner(self):
+        rows = A_WRITE_THROUGH_A_VALUE_NO_NAME_OWNS
+        self.assertEqual(
+            {source: _keys_written_on_every_owner(source, key) for source, key in rows.items()},
+            {source: dict.fromkeys(('Object', 'Array', 'Function', 'String'), True) for source in rows},
+        )
+
+    def test_a_key_not_known_written_through_a_value_no_name_owns_is_no_write_of_another_key(self):
+        source = 'var a = g(); a[i][j] = v;'
+        self.assertEqual(
+            _keys_written_on_every_owner(source, 'constructor'),
+            dict.fromkeys(('Object', 'Array', 'Function', 'String'), False),
+        )

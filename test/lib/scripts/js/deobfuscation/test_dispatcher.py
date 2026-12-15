@@ -1198,6 +1198,22 @@ A_CACHE_INITIALIZER_THAT_RUNS_PROGRAM_CODE = {
     )): 'create\n3\n',
 }
 
+A_CACHE_INITIALIZER_WHOSE_CREATE_IS_REPLACED_THROUGH_A_VALUE_NO_NAME_SPELLS = {
+    a_dispatcher(
+        BOTH,
+        ['console.log((p = [1, 2], d("k1")));'],
+        prefix_lines=[F'{replaced}.create = function () {{ console.log("create"); return {{}}; }};'],
+    ): 'create\n3\n'
+    for replaced in (
+        '({}).constructor',
+        '(0, {}).constructor',
+        'var o = {}; o.constructor',
+        '[].__proto__.__proto__.constructor',
+        'Array.prototype.__proto__.constructor',
+    )
+}
+
+
 A_MODULE_EXPORTING_THE_PAYLOAD_AND_THE_CACHE = {
     '\n'.join((
         *A_LENGTH_HELPER,
@@ -1217,6 +1233,10 @@ class TestTheUnwrapRemovesOnlyWhatOnlyTheRouterUsed(TestBase):
     @requires_node
     def test_a_cache_initializer_that_runs_program_code_still_prints(self):
         each_program_still_prints(self, A_CACHE_INITIALIZER_THAT_RUNS_PROGRAM_CODE)
+
+    @requires_node
+    def test_a_cache_initializer_whose_create_is_replaced_through_a_value_no_name_spells_still_prints(self):
+        each_program_still_prints(self, A_CACHE_INITIALIZER_WHOSE_CREATE_IS_REPLACED_THROUGH_A_VALUE_NO_NAME_SPELLS)
 
     @requires_node
     def test_a_module_exporting_the_payload_and_the_cache_still_prints(self):

@@ -836,7 +836,7 @@ class TestTheScanUnderASpeculation(KeptAnalysisTest):
                 served.append(cache.intrinsic_writes.keys)
                 _prepend(_body(ast, 'h'), 'Object.prototype.b = 1;')
                 cache.intrinsic_writes
-        self.assertEqual(served, [{'Object': frozenset({'a'})}])
+        self.assertEqual(served, [{'Object': frozenset({'a'}), 'Array': frozenset({'x'})}])
 
     def test_a_run_reading_the_model_alone_still_assumes_inside_a_pin_it_enters_after_an_edit_the_scan_would_refute(self):
         ast = _parse('''

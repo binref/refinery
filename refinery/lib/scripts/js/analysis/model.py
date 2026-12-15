@@ -5569,7 +5569,7 @@ class SemanticModel:
         recognizer whose safe direction is admitting decides on ANY value and ignores completeness; a
         consumer whose rewrite needs the binding to hold nothing else requires completeness first, and
         must also require a value, since a complete empty list answers every universal question
-        vacuously. `refinery.lib.scripts.js.analysis.intrinsics.binding_value_roots` is the
+        vacuously. `refinery.lib.scripts.js.analysis.intrinsics.binding_value_leaves` is the
         may-side sibling that over-approximates where this list refuses, and `Binding.store_sites`
         the one that lists where a value is stored rather than which.
         """

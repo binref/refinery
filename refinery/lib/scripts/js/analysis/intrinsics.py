@@ -59,9 +59,12 @@ from refinery.lib.scripts.js.keys import (
 from refinery.lib.scripts.js.model import (
     ACCESSOR_INSTALL_METHODS,
     LOGICAL_ASSIGNMENT_OPERATORS,
+    JsArrayExpression,
     JsArrowFunctionExpression,
     JsAssignmentExpression,
+    JsBigIntLiteral,
     JsBinaryExpression,
+    JsBooleanLiteral,
     JsCallExpression,
     JsConditionalExpression,
     JsExpressionStatement,
@@ -73,11 +76,15 @@ from refinery.lib.scripts.js.model import (
     JsLogicalExpression,
     JsMemberExpression,
     JsNewExpression,
+    JsNumericLiteral,
+    JsObjectExpression,
     JsParenthesizedExpression,
     JsProperty,
+    JsRegExpLiteral,
     JsReturnStatement,
     JsSequenceExpression,
     JsSpreadElement,
+    JsStringLiteral,
     JsTaggedTemplateExpression,
     JsTemplateLiteral,
     JsUnaryExpression,
@@ -233,6 +240,8 @@ _PROTOTYPE_KEY = frozenset({'prototype'})
 
 _CONSTRUCTOR_KEY = frozenset({'constructor'})
 
+_PROTO_KEY = frozenset({'__proto__'})
+
 
 class _BuiltinReach:
     """
@@ -240,11 +249,15 @@ class _BuiltinReach:
     the root owning it, and whether a write, a call writing its receiver, or a hand-off reaches one:
     the question behind `IntrinsicWrites.followable`.
 
-    The scan attributes a write to the name at the foot of the chain it goes through and follows
-    that name through the bindings holding it (`_IntrinsicAliases`). A built-in object reached
-    without spelling its owner escapes both: `''.constructor.prototype.x = 1` writes
-    `String.prototype` through no name, and so does `var p = [].__proto__; p.x = 1`. A value is
-    *unattributed* where it may be such an object:
+    The scan attributes a write to the name at the foot of the chain it goes through, or to the
+    owner of a literal a spelling at its foot reads a built-in object off (`spelled_owners`), and
+    follows that name through the bindings holding it (`_IntrinsicAliases`). A built-in object
+    reached without naming its owner is one the scan cannot follow for certain:
+    `''.constructor.prototype.x = 1` writes `String.prototype` only while the mechanism its spelling
+    goes through is the language's, `var p = [].__proto__; p.x = 1` likewise, and
+    `[].__proto__.__proto__.x = 1` writes `Object.prototype` through a chain rooted at `Array`. The
+    scan records the key of each such write for no owner as well (`IntrinsicWrites.ownerless`). A
+    value is *unattributed* where it may be such an object:
 
     - a member read whose key is unknown, or one a built-in type's chain supplies
       (`refinery.lib.scripts.js.builtins.BUILTIN_MEMBER_NAMES`): each may hand out a prototype or a
@@ -268,9 +281,10 @@ class _BuiltinReach:
     cost one search between them.
     """
 
-    def __init__(self, model: SemanticModel, aliases: _IntrinsicAliases):
+    def __init__(self, model: SemanticModel, aliases: _IntrinsicAliases, assumed: KeyAssumptions):
         self.model = model
         self.aliases = aliases
+        self.assumed = assumed
         self._answers: dict[Node, bool] = {}
 
     def unattributed(self, node: Node) -> bool:
@@ -351,14 +365,11 @@ class _BuiltinReach:
         """
         Whether *node* may evaluate to a built-in object: an unattributed value, or a value rooted
         at a name the scan watches (`ESCAPE_WATCHED_ROOTS`), as `Array.prototype` is rooted at
-        `Array`.
+        `Array` and `[].__proto__.p` at `Array` too (`spelled_owners`).
         """
         if self.unattributed(node):
             return True
-        return any(
-            self.aliases.names_denoted_by(root) & ESCAPE_WATCHED_ROOTS
-            for root in _denoted_roots(node)
-        )
+        return bool(self.aliases.names_at(node, self.assumed) & ESCAPE_WATCHED_ROOTS)
 
     def _handed_off(self, node: Node) -> bool:
         """
@@ -430,7 +441,13 @@ class IntrinsicWrites:
     the escape by key alone (`_KEY_RECORDED_ROOTS`), and, under the model that suspects code it
     cannot read, no call runs through a key the reflection check leaves uncounted
     (`_constructs_through_an_unread_key`). A fold that reads a built-in's chain or converts an
-    object without spelling its owner asks it on top of the questions about *names*.
+    object without spelling its owner asks it on top of the questions about *names*. *ownerless*
+    are the keys the program certainly writes, deletes or installs a descriptor for through a value
+    that may be a built-in object no name leads to: `[].__proto__.__proto__.constructor = C` writes
+    `constructor` on `Object.prototype` through a chain rooted at `Array`, and
+    `var o = {}; o.__proto__.x = 1` writes `x` through no root at all. Every such write is one
+    *followable* says the scan does not follow; a write under a key not known is left to that
+    answer alone, so `a[i][j] = v` records no key here.
 
     The two are produced together because they are read off the same nodes and must not disagree:
     a name recorded in one for a reason the other cannot express is a name one caller refuses and
@@ -445,19 +462,22 @@ class IntrinsicWrites:
     keys: dict[str, frozenset[str] | None]
     aliases: _IntrinsicAliases
     followable: bool
+    ownerless: frozenset[str]
     state: ScanState | None = None
 
     @read_path(ReadKind.WRITTEN, subject='name')
     def key_written(self, name: str, key: str) -> bool:
         """
-        Whether the program writes the property *key* on a chain rooted at the global *name*:
-        `Object.prototype.constructor = C`, `delete Object.getPrototypeOf`, or a descriptor
-        installed for that key. A name whose written keys cannot be bounded answers `True` for
-        every key, and so does a name outside `KEYED_WRITE_ROOTS`, which the scan records nothing
-        about at all. See `refinery.lib.scripts.js.analysis.effects.EffectModel.global_key_written`
-        for why the question is asked of a name rather than of a receiver.
+        Whether the program may write the property *key* on a built-in object of the global
+        *name*: on a chain rooted at it, `Object.prototype.constructor = C`,
+        `delete Object.getPrototypeOf`, or a descriptor installed for that key, or through a value
+        that may be any built-in object (`ownerless`). A name whose written keys cannot be bounded
+        answers `True` for every key, and so does a name outside `KEYED_WRITE_ROOTS`, which the scan
+        records nothing about at all. See
+        `refinery.lib.scripts.js.analysis.effects.EffectModel.global_key_written` for why the
+        question is asked of a name rather than of a receiver.
         """
-        if name not in KEYED_WRITE_ROOTS:
+        if name not in KEYED_WRITE_ROOTS or key in self.ownerless:
             return True
         keys = self.keys.get(name, frozenset())
         return keys is None or key in keys
@@ -482,18 +502,19 @@ class IntrinsicWrites:
         `scope.P.p = 1` write `Object.prototype` unrecorded; stored in a binding,
         `var P = Object.prototype` makes `P.p = 1` a recorded write.
 
-        A value may carry what any of its `denoting_leaves` evaluates to, and one of them qualifies
-        where the scan's aliases resolve it to a root the scan watches, where it may be the global
-        object, or where the model was not built over it and so cannot say. The foot of a member
-        chain is no value the chain evaluates to: it qualifies through the root it names, as
+        A value may carry what any of its `denoting_leaves` evaluates to. It qualifies where the
+        scan resolves one of them to a root the scan watches (`_IntrinsicAliases.names_at`, which
+        records in the model what it assumed of a key it could not read), and where one of them may
+        be the global object or the model was not built over it and so cannot say. The foot of a
+        member chain is no value the chain evaluates to: it qualifies through the root it names, as
         `Object` does for `Object.prototype`, and never as the global object, since what
         `window.document` evaluates to is a property of that object.
         """
         model = self.aliases.model
+        if self.aliases.names_at(value, model.assumed_keys) & ESCAPE_WATCHED_ROOTS:
+            return True
         for leaf in denoting_leaves(value):
             if not model.knows(leaf):
-                return True
-            if isinstance(leaf, JsIdentifier) and self.aliases.names_denoted_by(leaf) & ESCAPE_WATCHED_ROOTS:
                 return True
             if not _is_member_object(leaf) and model.may_be_the_global_object(leaf):
                 return True
@@ -633,7 +654,10 @@ class WriteSpeculation:
         The build *writes* of the scan as the run reads it: presented as following every write
         while the assumption holds, and as it is once the assumption is discharged. Raises
         `SpeculationRefuted` where *writes* records more than the build before it, and at every
-        build once that has happened.
+        build once that has happened. The keys written for no owner (`IntrinsicWrites.ownerless`)
+        are presented as they are: each is a write the scan does not follow, which the assumption
+        holds writes nothing, so answering it written only refuses more, and no build of a
+        discharged run records one.
         """
         if self.state is SpeculationState.DISCHARGED:
             return writes
@@ -691,7 +715,9 @@ def build_intrinsic_writes(model: SemanticModel, records: BindingRecords | None 
     A write target names the intrinsic it patches only when the program spells it out.
     `var m = Math; m.floor = f` patches `Math` while mentioning it nowhere in the assignment, so the
     chain root is resolved through the values its binding may hold rather than taken as the name it
-    is spelled with.
+    is spelled with. A chain rooted in a literal is attributed to the owner of the built-in object
+    it reaches there (`spelled_owners`): `[].__proto__.x = 1` writes `Array` as
+    `Array.prototype.x = 1` does.
 
     A write need not be *anywhere* in the program for a name to belong here. Handing an intrinsic to
     code whose writes this analysis cannot enumerate — `patch(Math)` for a `patch` it cannot resolve
@@ -770,14 +796,17 @@ def composed_writes(model: SemanticModel, parts: Iterable[WrittenPart], aliases:
     """
     The scan of *model* whose parts are *parts*, read through the relation *aliases*: the names its
     scopes bind, whose keys a watched one of them leaves unbounded, and the union of the names, of
-    the keys of each name, and whether every part follows every write it makes.
+    the keys of each name, of the keys written for no owner, and whether every part follows every
+    write it makes.
     """
     names: set[str] = set(bound_names(model))
     keys: dict[str, set[str] | None] = {name: None for name in names & KEYED_WRITE_ROOTS}
     followable = True
+    ownerless: set[str] = set()
     for part in parts:
         names.update(part.names)
         followable = followable and part.followable
+        ownerless.update(part.ownerless)
         for name, written in part.keys.items():
             if written is None:
                 keys[name] = None
@@ -788,6 +817,7 @@ def composed_writes(model: SemanticModel, parts: Iterable[WrittenPart], aliases:
         {name: None if written is None else frozenset(written) for name, written in keys.items()},
         aliases,
         followable,
+        frozenset(ownerless),
     )
 
 
@@ -796,7 +826,8 @@ class WrittenPart(NamedTuple):
     What the code of one unit contributes to the write scan of its program
     (`build_intrinsic_writes`): the names it writes, the keys it writes on each watched name, or
     `None` for a name whose keys it cannot bound, whether the scan follows every write it makes on
-    a built-in object, and what its computation read outside the unit
+    a built-in object, the keys it certainly writes through a value that may be a built-in object
+    no name leads to (`IntrinsicWrites.ownerless`), and what its computation read outside the unit
     (`refinery.lib.scripts.js.analysis.reads.ReadNotes`), or `None` where it read nothing beyond the
     built-in names of the bindings the code of the unit references and whether they may hold a
     built-in object no name leads to. It also holds what it assumed of each key among its nodes it
@@ -808,6 +839,7 @@ class WrittenPart(NamedTuple):
     names: frozenset[str]
     keys: Mapping[str, frozenset[str] | None]
     followable: bool
+    ownerless: frozenset[str]
     notes: ReadNotes | None
     assumed: tuple[tuple[Node, frozenset[str] | None], ...]
 
@@ -816,7 +848,7 @@ _NO_NAMES: frozenset[str] = frozenset()
 
 _NO_KEYS: Mapping[str, frozenset[str] | None] = MappingProxyType({})
 
-_UNWRITTEN = WrittenPart(_NO_NAMES, _NO_KEYS, True, None, ())
+_UNWRITTEN = WrittenPart(_NO_NAMES, _NO_KEYS, True, _NO_NAMES, None, ())
 
 INDEXED_KINDS = frozenset({ReadKind.NAMES, ReadKind.UNATTRIBUTED})
 """
@@ -842,8 +874,9 @@ def written_part(
     names and whether they may hold a built-in object no name leads to.
     """
     notes = ReadNotes()
+    assumed = KeyAssumptions()
     with computing(model, piece.unit, notes, INDEXED_KINDS):
-        part = _written_part(model, aliases, _BuiltinReach(model, aliases), piece)
+        part = _written_part(model, aliases, _BuiltinReach(model, aliases, assumed), piece, assumed)
         if notes.bindings:
             notes.leave_out(model._bindings_referenced_in(piece.unit), INDEXED_KINDS)
     return part._replace(notes=notes) if notes else part
@@ -854,11 +887,11 @@ def _written_part(
     aliases: _IntrinsicAliases,
     reach: _BuiltinReach,
     piece: Piece,
+    assumed: KeyAssumptions,
 ) -> WrittenPart:
     nodes = [node for node in piece.walk if not isinstance(node, Region)]
     names: set[str] = set()
     keys: dict[str, set[str] | None] = {}
-    assumed = KeyAssumptions()
 
     def record_keys(found: frozenset[str], key: str | None) -> None:
         for name in found & KEYED_WRITE_ROOTS:
@@ -874,6 +907,7 @@ def _written_part(
         record_keys(found, key)
 
     followable = True
+    ownerless: set[str] = set()
 
     def record_escape(watched: frozenset[str]) -> None:
         nonlocal followable
@@ -891,6 +925,19 @@ def _written_part(
                 if watched and _value_escapes(model, aliases, node, watched):
                     record_escape(watched)
             continue
+        if not isinstance(node, (JsMemberExpression, JsCallExpression)):
+            for member in _written_members(_write_target(node)):
+                key = key_text(member)
+                record(aliases.names_at(_member_chain_foot(member), assumed), key)
+                if key is not None and member.object is not None and reach.unattributed(member.object):
+                    ownerless.add(key)
+                written_global = model.may_name_a_global(member, assumed)
+                if written_global is not None:
+                    record(frozenset({written_global}), None)
+            continue
+        if watched := spelled_owners(node, assumed) & ESCAPE_WATCHED_ROOTS:
+            if _value_escapes(model, aliases, node, watched):
+                record_escape(watched)
         if isinstance(node, JsMemberExpression):
             if not key_may_be(node, ESCAPE_WATCHED_ROOTS):
                 continue
@@ -904,24 +951,19 @@ def _written_part(
             continue
         if isinstance(node, JsCallExpression):
             for install in accessor_installs(node):
-                for base in _denoted_roots(install.target):
-                    record(aliases.names_denoted_by(base), install.key)
+                record(aliases.names_at(install.target, assumed), install.key)
+                if install.key is not None and reach.unattributed(install.target):
+                    ownerless.add(install.key)
                 if install.key is not None and model.may_be_the_global_object(install.target):
                     record(frozenset({install.key}), None)
-            continue
-        for member in _written_members(_write_target(node)):
-            for base in _member_chain_roots(member):
-                record(aliases.names_denoted_by(base), key_text(member))
-            written_global = model.may_name_a_global(member, assumed)
-            if written_global is not None:
-                record(frozenset({written_global}), None)
     held = assumed.items()
-    if not names and not keys and followable and not held:
+    if not names and not keys and followable and not ownerless and not held:
         return _UNWRITTEN
     return WrittenPart(
         frozenset(names) if names else _NO_NAMES,
         {name: None if written is None else frozenset(written) for name, written in keys.items()} if keys else _NO_KEYS,
         followable,
+        frozenset(ownerless) if ownerless else _NO_NAMES,
         None,
         held,
     )
@@ -1329,8 +1371,9 @@ class _IntrinsicAliases:
     accessor-install targets are already over-approximated, `Object.defineProperty(0 || Math, …)`
     among them.
 
-    The backward step is `_denoted_roots`, the same value-preserving walk the install-target scan
-    uses, reused rather than reimplemented for two reasons. It already looks through exactly the
+    The backward step is `denoting_leaves` (`names_at`, and `binding_value_leaves` for the
+    records), the same value-preserving walk the install-target scan uses, reused rather than
+    reimplemented for two reasons. It already looks through exactly the
     forms a fold collapses (`||`, `&&`, `??`, conditional, sequence-last, assignment-RHS, parens),
     which is what keeps this answer stable while passes run — the pinning contract in
     `refinery.lib.scripts.js.analysis.cache.ModelCache` requires that this set never *grow* across a
@@ -1369,6 +1412,21 @@ class _IntrinsicAliases:
         *write* target, whose declaration id is not a reference at all.
         """
         return self.records.names_of(binding)
+
+    def names_at(self, node: Node | None, assumptions: KeyAssumptions) -> frozenset[str]:
+        """
+        Every intrinsic-root name the value of *node* may denote: those of each name among its
+        `denoting_leaves` (`names_denoted_by`), and the owner of each spelling of a built-in object
+        through a literal that one of them is received by (`owners_spelled_at`), which records in
+        *assumptions* what it assumed of a key it could not read.
+        """
+        names: set[str] = set()
+        for leaf in denoting_leaves(node):
+            if isinstance(leaf, JsIdentifier):
+                names.update(self.names_denoted_by(leaf))
+            else:
+                names.update(owners_spelled_at(leaf, assumptions))
+        return frozenset(names)
 
 
 def unattributed_sources(model: SemanticModel, value: Node) -> tuple[bool, list[Node | Binding]]:
@@ -1486,17 +1544,19 @@ def binding_unattributed_sources(model: SemanticModel, binding: Binding) -> tupl
     return False, sources
 
 
-def binding_value_roots(
+def binding_value_leaves(
     model: SemanticModel,
     binding: Binding,
     known: dict[Node, tuple[Node, ...]] | None = None,
-) -> Iterator[JsIdentifier]:
+) -> Iterator[Node]:
     """
-    Every name a value of *binding* may denote, over its declarations' initializers and the right
-    side of every plain assignment to it. Both are needed: a binding declared empty and assigned
-    later (`var m; m = Math`) holds the intrinsic just as one initialized with it does. A
-    declarator whose store lands in another binding than the one it declares contributes nothing:
-    the value it spells never reaches the binding it declares.
+    Every node a value of *binding* may evaluate to (`denoting_leaves`), a name among them or the
+    foot of a spelling of a built-in object through a literal (`owners_spelled_at`), over its
+    declarations' initializers and the right side of every plain assignment to it. Both are
+    needed: a binding declared empty and assigned later (`var m; m = Math`) holds the intrinsic
+    just as one initialized with it does. A declarator whose store lands in another binding than
+    the one it declares contributes nothing: the value it spells never reaches the binding it
+    declares.
 
     A write the model cannot pin to a value
     (`refinery.lib.scripts.js.analysis.model.Binding.indefinite_writes`) contributes as well. This
@@ -1518,14 +1578,14 @@ def binding_value_roots(
         parent = getattr(declaration, 'parent', None)
         initializer = getattr(parent, 'init', None)
         if initializer is not None and not model.stores_elsewhere(declaration):
-            yield from _denoted_roots(initializer, known)
+            yield from denoting_leaves(initializer, known)
     for reference in (*binding.writes, *binding.indefinite_writes):
         parent = getattr(reference, 'parent', None)
         if isinstance(parent, JsAssignmentExpression) and parent.left is reference:
-            yield from _denoted_roots(parent.right, known)
+            yield from denoting_leaves(parent.right, known)
         elif isinstance(parent, JsVariableDeclarator) and parent.id is reference:
             if parent.init is not None:
-                yield from _denoted_roots(parent.init, known)
+                yield from denoting_leaves(parent.init, known)
 
 
 def denoting_leaves(node: Node | None, known: dict[Node, tuple[Node, ...]] | None = None) -> list[Node]:
@@ -1572,6 +1632,135 @@ def denoting_leaves(node: Node | None, known: dict[Node, tuple[Node, ...]] | Non
         else:
             leaves.append(cursor)
     return leaves
+
+
+def literal_owner(node: Node | None) -> str | None:
+    """
+    The global name owning the prototype the literal *node* inherits and the `constructor` it reads
+    there, as the syntax alone decides them: `Array` for an array literal, `Object` for an object
+    literal that spreads nothing and no property of which may be keyed `__proto__` or
+    `constructor`, `Function` for a function or an arrow that is neither async nor a generator, and
+    the owner of the primitive a string, number, BigInt, boolean or regular expression literal, or
+    a template no tag reads, evaluates to. `None` for any other node, a class among them, whose
+    heritage and static members decide.
+
+    A `__proto__` property sets another prototype or installs an own property that shadows the
+    accessor, a `constructor` property shadows the one the prototype holds, and a spread may carry
+    either in, so no such literal is decided by its syntax.
+    """
+    node = strip_parens(node)
+    if isinstance(node, JsArrayExpression):
+        return 'Array'
+    if isinstance(node, JsObjectExpression):
+        if all(
+            isinstance(prop, JsProperty) and not key_may_be(prop, PROTOTYPE_CHAIN_PROPERTIES)
+            for prop in node.properties
+        ):
+            return 'Object'
+        return None
+    if isinstance(node, JsFunctionExpression):
+        return None if node.is_async or node.generator else 'Function'
+    if isinstance(node, JsArrowFunctionExpression):
+        return None if node.is_async else 'Function'
+    if isinstance(node, (JsStringLiteral, JsTemplateLiteral)):
+        return 'String'
+    if isinstance(node, JsNumericLiteral):
+        return 'Number'
+    if isinstance(node, JsBigIntLiteral):
+        return 'BigInt'
+    if isinstance(node, JsBooleanLiteral):
+        return 'Boolean'
+    if isinstance(node, JsRegExpLiteral):
+        return 'RegExp'
+    return None
+
+
+def _literal_owners(node: Node | None) -> frozenset[str]:
+    """
+    The owners (`literal_owner`) of the literals *node* may evaluate to, looking through the forms
+    that hand the value of an operand on
+    (`refinery.lib.scripts.js.analysis.model.forwarded_operands`) as `denoting_leaves` does, but
+    into no member access: `(0, [])` and `c ? [] : {}` evaluate to their literals, while `[].x`
+    evaluates to no literal at all.
+    """
+    owners: set[str] = set()
+    pending: list[Node | None] = [node]
+    while pending:
+        cursor = strip_parens(pending.pop())
+        if cursor is None:
+            continue
+        if (operands := forwarded_operands(cursor)) is not None:
+            pending.extend(operands)
+        elif (owner := literal_owner(cursor)) is not None:
+            owners.add(owner)
+    return frozenset(owners)
+
+
+def spelled_owners(node: Node, assumptions: KeyAssumptions) -> frozenset[str]:
+    """
+    The global names owning the built-in objects *node* may reach through a literal
+    (`literal_owner`), where the mechanisms the language installs answer it: `[].__proto__` and
+    `Object.getPrototypeOf([])` reach `Array.prototype`, `({}).constructor` reaches `Object`, and
+    `(c ? [] : {}).__proto__` reaches either prototype. A member access counts where it is read
+    under a key certainly `__proto__` or `constructor` off a value that may be a literal, so
+    `[].__proto__ = p`, which sets the prototype of a new array, reaches nothing; a call counts
+    where it is given one value that may be a literal and reads a method certainly keyed
+    `getPrototypeOf` off any object. What the answer assumed of a key it could not read is recorded
+    in *assumptions*, and only where the receiver may be a literal.
+
+    The scan attributes a write through such a spelling, a descriptor installed on it and its
+    hand-off to the owner, as it attributes those of `Array.prototype` to `Array`, so that it
+    records the same names and keys whether a program spells a built-in object through a literal or
+    names it. A write through a spelling stays one the scan does not follow for certain
+    (`_BuiltinReach`), whose certain key the scan also records for no owner
+    (`IntrinsicWrites.ownerless`): a program that replaced the mechanism the spelling goes through
+    writes elsewhere.
+    """
+    if isinstance(node, JsMemberExpression):
+        if not key_may_be(node, PROTOTYPE_CHAIN_PROPERTIES):
+            return _NO_NAMES
+        owners = _literal_owners(node.object)
+        if not owners or reference_role(node) is not Role.READ:
+            return _NO_NAMES
+        return owners if key_is(node, PROTOTYPE_CHAIN_PROPERTIES, assumptions) else _NO_NAMES
+    if isinstance(node, JsCallExpression):
+        if len(node.arguments) != 1 or isinstance(node.arguments[0], JsSpreadElement):
+            return _NO_NAMES
+        callee = strip_parens(node.callee)
+        if not isinstance(callee, JsMemberExpression) or not key_may_be(callee, _PROTOTYPE_READERS):
+            return _NO_NAMES
+        owners = _literal_owners(node.arguments[0])
+        if not owners:
+            return _NO_NAMES
+        return owners if key_is(callee, _PROTOTYPE_READERS, assumptions) else _NO_NAMES
+    return _NO_NAMES
+
+
+def owners_spelled_at(leaf: Node, assumptions: KeyAssumptions) -> frozenset[str]:
+    """
+    The owners (`spelled_owners`) of the spelling of a built-in object through a literal that a
+    value whose leaf (`denoting_leaves`) is *leaf* evaluates to: those of *leaf* itself where it is
+    such a call, and otherwise those of the member access or the call that receives *leaf* through
+    the forms that hand a value on, as `[]` is received by `.__proto__` in `[].__proto__.x` and in
+    `(0, []).__proto__.x`, and `(0, [])` is in the second, where it is the foot of the chain. What
+    the answer assumed of a key it could not read is recorded in *assumptions*.
+    """
+    if isinstance(leaf, JsCallExpression):
+        return spelled_owners(leaf, assumptions)
+    cursor = leaf
+    while (parent := cursor.parent) is not None:
+        if isinstance(parent, JsParenthesizedExpression):
+            cursor = parent
+            continue
+        operands = forwarded_operands(parent)
+        if operands is None or not any(operand is cursor for operand in operands):
+            break
+        cursor = parent
+    if isinstance(parent, JsMemberExpression) and parent.object is cursor:
+        return spelled_owners(parent, assumptions)
+    if isinstance(parent, JsCallExpression) and any(argument is cursor for argument in parent.arguments):
+        return spelled_owners(parent, assumptions)
+    return _NO_NAMES
 
 
 def _denoted_roots(node: Node | None, known: dict[Node, tuple[Node, ...]] | None = None) -> Iterator[JsIdentifier]:
