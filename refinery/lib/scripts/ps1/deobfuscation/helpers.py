@@ -292,7 +292,6 @@ def reads_what_the_switch_binds(
     return False
 
 
-@functools.lru_cache(maxsize=4096)
 def parsed_code(code: str) -> Ps1Script | None:
     """
     The script that text run as code parses to, or `None` where 5.1 refuses to parse it and so
@@ -300,7 +299,7 @@ def parsed_code(code: str) -> Ps1Script | None:
     goes on to its next statement. The parser here reads on past such an error and leaves a node
     standing for what it could not read, so a script holding one is not code that runs, and its
     statements written into the script in place of the text would stop the whole script from
-    parsing.
+    parsing. Each call parses anew, because the caller writes the statements into a script.
     """
     try:
         script = Ps1Parser(code).parse()
@@ -311,6 +310,7 @@ def parsed_code(code: str) -> Ps1Script | None:
     return script
 
 
+@functools.lru_cache(maxsize=4096)
 def is_bare_command_name(name: str) -> bool:
     """
     Whether `name` can be written as a command name without quotes: written alone, it reads back as

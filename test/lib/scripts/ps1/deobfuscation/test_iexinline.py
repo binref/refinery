@@ -534,6 +534,14 @@ class TestPs1APayloadThatDoesNotParseIsLeftToTheCommandThatRunsIt(TestPs1):
         self.assertEqual(self._apply(source, Ps1IexInlining), source)
 
 
+class TestPs1TheSamePayloadInTwoScriptsIsReadForEachOfThem(TestPs1):
+
+    def test_a_payload_inlined_into_one_script_is_inlined_alike_into_the_next(self):
+        first = self._deobfuscate_iterative("$x = 'a'; Invoke-Expression 'Write-Host $x'")
+        second = self._deobfuscate_iterative("$x = 'b'; Invoke-Expression 'Write-Host $x'")
+        self.assertEqual((first, second), ("Write-Host 'a'", "Write-Host 'b'"))
+
+
 class TestPs1AnErrorInCodeRunForAValueEndsOnlyTheCommandThatRunsIt(TestPs1):
 
     def test_a_value_made_by_code_that_may_fail_is_written_in_a_subexpression(self):
