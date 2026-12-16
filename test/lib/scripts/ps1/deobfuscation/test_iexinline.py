@@ -534,9 +534,24 @@ class TestPs1APayloadThatDoesNotParseIsLeftToTheCommandThatRunsIt(TestPs1):
         self.assertEqual(self._apply(source, Ps1IexInlining), source)
 
 
+class TestPs1AnErrorInCodeRunForAValueEndsOnlyTheCommandThatRunsIt(TestPs1):
+
+    def test_a_value_made_by_code_that_may_fail_is_written_in_a_subexpression(self):
+        self.assertEqual(
+            self._apply("$x = 5; $x = Invoke-Expression '[int]''a'''", Ps1IexInlining),
+            "$x = 5\n$x = $([int]'a')")
+
+    def test_the_code_of_another_call_running_code_is_written_as_that_value(self):
+        self.assertEqual(
+            self._apply("Invoke-Expression (Invoke-Expression '[int]''a''')", Ps1IexInlining),
+            "Invoke-Expression ([int]'a')")
+
+    def test_a_value_made_by_code_that_cannot_fail_is_written_as_that_value(self):
+        self.assertEqual(self._apply("$x = Invoke-Expression '''a'' + ''b'''", Ps1IexInlining), "$x = 'a' + 'b'")
+
+
 class TestPs1APayloadThatWritesNothingGivesAnAssignmentNothing(TestPs1):
 
-    @todo
     def test_a_payload_holding_only_an_assignment_assigns_nothing_to_the_outer_name(self):
         output = self._deobfuscate_iterative(inspect.cleandoc("""
             $x = iex '$a = 5'

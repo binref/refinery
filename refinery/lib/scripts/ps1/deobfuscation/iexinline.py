@@ -11,7 +11,7 @@ from __future__ import annotations
 import gzip
 import zlib
 
-from refinery.lib.scripts import Expression, Transformer
+from refinery.lib.scripts import Expression, Node, Transformer
 from refinery.lib.scripts.ps1.analysis.blocks import (
     CALL_BOUND_VARIABLES,
     PROVENANCE_VARIABLES,
@@ -20,7 +20,7 @@ from refinery.lib.scripts.ps1.analysis.blocks import (
 )
 from refinery.lib.scripts.ps1.analysis.cache import model_cache
 from refinery.lib.scripts.ps1.analysis.textops import dotnet_from_base64
-from refinery.lib.scripts.ps1.analysis.values import collect_byte_array
+from refinery.lib.scripts.ps1.analysis.values import collect_byte_array, is_fault_free
 from refinery.lib.scripts.ps1.ast import (
     extract_new_object,
     get_body,
@@ -208,6 +208,31 @@ def _extract_iex_value(cmd: Ps1CommandInvocation) -> Expression | None:
             return None
         return arg.value
     return arg
+
+
+def _is_the_code_of_a_call_running_code(node: Node, shadowed: frozenset[str]) -> bool:
+    """
+    Whether *node*, in parentheses, is the code another call of `Invoke-Expression` runs. An error
+    raised there ends that call's statement, where in a `$( )` it hands the call nothing, which
+    the command rejects as an error of its own and does nothing else: measured, with `$x` holding
+    5, `$x = Invoke-Expression ([int]'a')` and `$x = Invoke-Expression ($([int]'a'))` both leave
+    5, the second reporting one error more.
+    """
+    paren = node.parent
+    if not isinstance(paren, Ps1ParenExpression):
+        return False
+    holder = paren.parent
+    if isinstance(holder, Ps1CommandArgument):
+        holder = holder.parent
+    if not isinstance(holder, Ps1CommandInvocation):
+        return False
+    name = get_command_name(holder)
+    return (
+        name is not None
+        and name.lower() in _IEX_NAMES
+        and _runs_the_command_it_names(holder, shadowed)
+        and _extract_iex_value(holder) is paren
+    )
 
 
 def _try_extract_scriptblock_create_arg(expr: Expression) -> Expression | None:
@@ -569,9 +594,21 @@ class Ps1IexInlining(Transformer):
             self.mark_changed()
 
     def _try_inline_expression(self, node: Ps1CommandInvocation) -> Expression | None:
+        """
+        What stands in place of a call that runs code of one statement in a value position: the one
+        value the code spells where it cannot fail, and otherwise the statement in a `$( )`. An
+        error the code raises ends only the statement of the call that runs it, so the statement
+        holding the call still finishes, and so does one holding a `$( )`: measured,
+        `$x = 5; $x = Invoke-Expression '[int]''a'''` empties `$x`, as `$x = $([int]'a')` does,
+        where `$x = [int]'a'` leaves it 5. A statement of the code that writes nothing, such as an
+        assignment, writes nothing in a `$( )` either. The value is written bare as well where it
+        is the code of another `Invoke-Expression`, which `_is_the_code_of_a_call_running_code`
+        explains.
+        """
         sb_arg = _try_extract_scriptblock_create_from_statement(node)
         if sb_arg is not None:
-            code = _resolve_to_string(sb_arg, self._shadowed_at(node))
+            shadowed = self._shadowed_at(node)
+            code = _resolve_to_string(sb_arg, shadowed)
             parsed = None if code is None else self._try_parse_in_a_scope_of_its_own(code)
         else:
             name = get_command_name(node)
@@ -587,10 +624,12 @@ class Ps1IexInlining(Transformer):
             parsed = None if code is None else self._try_parse(code)
         if parsed is None or len(parsed) != 1:
             return None
-        stmt = parsed[0]
-        if not isinstance(stmt, Ps1ExpressionStatement) or stmt.expression is None:
-            return None
-        return stmt.expression
+        stmt, = parsed
+        if isinstance(stmt, Ps1ExpressionStatement) and stmt.expression is not None and (
+            is_fault_free(stmt.expression) or _is_the_code_of_a_call_running_code(node, shadowed)
+        ):
+            return stmt.expression
+        return Ps1SubExpression(body=[stmt])
 
     def _try_inline_scriptblock_create_expression(self, node: Ps1InvokeMember) -> Expression | None:
         """

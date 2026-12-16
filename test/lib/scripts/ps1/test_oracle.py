@@ -342,10 +342,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
         'The output writes the warning `real` where the snippet raises a ParseException: the '
         'function is removed because its payload does not parse, and the call inside the block '
         'then runs the cmdlet of the same name.',
-    "$x = iex '$a = 5'; Write-Host \"[$x]\"":
-        'The output writes `[5]` where the snippet writes `[]`: a payload that is an assignment '
-        'writes nothing, and inlining it into the assigned value makes the value of the '
-        'assignment the result.',
     'param($b) $a = 0; $x = $b + "$($a = 1)" + $a; Write-Host $x':
         'The output writes `0` where the snippet writes `1`: the assignment inside the string runs '
         'before the read of `$a` behind it, and the hoist moves it after that read.',

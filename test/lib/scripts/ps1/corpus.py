@@ -1225,6 +1225,19 @@ BEHAVIOURS: tuple[str, ...] = (
     "$x = Invoke-Expression '}{'; Write-Host \"[$x]\"",
     #: What `Invoke-Expression` does with text whose first word is a run of `!`.
     "Invoke-Expression '!!!###@@@'; Write-Host 'after'",
+    #: Whether an error raised by code that `Invoke-Expression` runs, or that stands in a `$( )`,
+    #: parentheses or `@( )`, ends the statement holding it, and so an assignment there.
+    "function f { Invoke-Expression '[int]''a''' }; $x = 5; $x = f; Write-Host \"[$x]\"",
+    "$x = 5; $x = Invoke-Expression '[int]''a'''; Write-Host \"[$x]\"",
+    "$x = 5; $x = Invoke-Expression 'Write-Output 1; [int]''a'''; Write-Host \"[$x]\"",
+    "$x = 5; $x = $([int]'a'); Write-Host \"[$x]\"",
+    "$x = 5; $x = ([int]'a'); Write-Host \"[$x]\"",
+    "$x = 5; $x = $(Write-Output 1; [int]'a'); Write-Host \"[$x]\"",
+    "$x = 5; $x = @([int]'a'); Write-Host \"[$x]\"",
+    "$x = 5; $x = Invoke-Expression ($([int]'a')); Write-Host \"[$x]\"",
+    "$x = 5; $x = Invoke-Expression ([int]'a'); Write-Host \"[$x]\"",
+    "Invoke-Expression ($([int]'a')); Write-Host 'after'",
+    "Invoke-Expression ([int]'a'); Write-Host 'after'",
 )
 
 
