@@ -342,12 +342,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
         'The output writes the warning `real` where the snippet raises a ParseException: the '
         'function is removed because its payload does not parse, and the call inside the block '
         'then runs the cmdlet of the same name.',
-    'param($b) $a = 0; $x = $b + "$($a = 1)" + $a; Write-Host $x':
-        'The output writes `0` where the snippet writes `1`: the assignment inside the string runs '
-        'before the read of `$a` behind it, and the hoist moves it after that read.',
-    'param($s) trap { continue }; $y = "a$($x = [int]$s)b"; Write-Host $x $y':
-        'The output writes ` ab` where the snippet writes `0 ab`: the assignment is taken out of '
-        'the string, and when the statement it was to be moved into is refused, it is dropped.',
     '$n = 0x10; Write-Host $n':
         'The output writes `0x10` where the snippet writes `16`: a numeral moved into a command '
         'argument hands the command its spelling, where the variable handed it the value.',

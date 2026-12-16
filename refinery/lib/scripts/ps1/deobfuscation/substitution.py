@@ -240,10 +240,29 @@ def substitute_statement(
     No model is read for either, so a pass may substitute statement after statement at the cost of
     the lines it splices.
     """
+    if not may_substitute_statement(container, statement, replacement, moved):
+        return False
+    return land(container, 'body', statement, replacement)
+
+
+def may_substitute_statement(
+    container: Node,
+    statement: Statement,
+    replacement: list[Statement],
+    moved: Part = (),
+) -> bool:
+    """
+    Whether `substitute_statement` would put `replacement` where `statement` stands, asked without
+    editing anything: every refusal it meets is a question about the nodes alone. A pass whose
+    substitution means what it says only together with other edits — `Ps1ExpandableStringHoist`
+    rewrites a string and moves the assignments inside it out to the list — asks this before making
+    any of them, since an edit made and then left without its splice loses what it moved.
+    """
     if not replacement:
         raise ValueError('an empty replacement is a removal; open a Ps1RemovalPlan for it')
     if not may_substitute(statement, replacement, moved):
         return False
-    if rescopes_a_handler(replacement) or raisers_a_splice_moves(getattr(container, 'body', None) or (), replacement):
-        return False
-    return land(container, 'body', statement, replacement)
+    return not (
+        rescopes_a_handler(replacement)
+        or raisers_a_splice_moves(getattr(container, 'body', None) or (), replacement)
+    )

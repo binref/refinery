@@ -1,7 +1,7 @@
 """
 Hoist void subexpressions out of expandable strings, replacing the expandable
 string with a plain string literal of its text parts. The hoisted statements
-are inserted around the parent statement preserving their side effects. Only
+are inserted before the parent statement preserving their side effects. Only
 operates on expandable strings where ALL subexpressions are void-producing
 (assignments only — a command inside `$( ... )` contributes its output to the
 string, so it is never hoisted).
@@ -9,12 +9,15 @@ string, so it is never hoisted).
 Safety constraint: only a string that its statement evaluates exactly once
 whenever the statement runs is hoisted; one in a script block, a body, a
 condition of a compound statement or an operand a `-and` or `-or` may skip is
-left alone. Subexpressions from an expandable string that nothing but constants
-is evaluated before are inserted BEFORE the parent statement (they were going to
-run first anyway). Subexpressions from other expandable strings are inserted
-AFTER the parent statement to preserve execution order.
+left alone. Only a string that nothing but constants is evaluated before is
+hoisted, since its assignments were going to run first anyway. One evaluated
+after anything else stays where it is: whatever its statement evaluates after it
+may read what it assigns, a function called there included, as may the
+statement's own assignment, so neither side of the statement is its place.
 """
 from __future__ import annotations
+
+from typing import Iterator, NamedTuple
 
 from refinery.lib.scripts import Block, Node, Statement, Transformer
 from refinery.lib.scripts.ps1.analysis.values import UNKNOWN, evaluate, make_string_literal
@@ -24,7 +27,12 @@ from refinery.lib.scripts.ps1.ast import (
     may_be_skipped_by_a_short_circuit,
     writes_nothing_as_a_statement,
 )
-from refinery.lib.scripts.ps1.deobfuscation.substitution import substitute, substitute_statement
+from refinery.lib.scripts.ps1.deobfuscation.substitution import (
+    may_substitute,
+    may_substitute_statement,
+    substitute,
+    substitute_statement,
+)
 from refinery.lib.scripts.ps1.model import (
     Ps1Code,
     Ps1CommandArgument,
@@ -70,6 +78,22 @@ def _runs_once_with(node: Node, stmt: Node) -> bool:
     return not may_be_skipped_by_a_short_circuit(node)
 
 
+def _ancestors_up_to(node: Node, stmt: Node) -> Iterator[Node]:
+    """
+    The nodes between *node* and the statement *stmt* that holds it, innermost first.
+    """
+    cursor = node.parent
+    while cursor is not None and cursor is not stmt:
+        yield cursor
+        cursor = cursor.parent
+
+
+class _Rewrite(NamedTuple):
+    string: Ps1ExpandableString
+    literal: Ps1StringLiteral
+    moved: list[Statement]
+
+
 class Ps1ExpandableStringHoist(Transformer):
 
     def visit(self, node):
@@ -79,12 +103,20 @@ class Ps1ExpandableStringHoist(Transformer):
                 continue
             i = 0
             while i < len(body):
-                before, after, replaced = self._extract_void_subexpressions(body[i])
-                if before or after:
-                    hoisted = [*before, body[i], *after]
-                    if substitute_statement(container, body[i], hoisted):
-                        i += len(before) + len(after)
-                if replaced:
+                statement = body[i]
+                rewrites = self._planned_rewrites(statement)
+                hoisted = [moved for rewrite in rewrites for moved in rewrite.moved]
+                if hoisted and not may_substitute_statement(container, statement, [*hoisted, statement]):
+                    rewrites = [rewrite for rewrite in rewrites if not rewrite.moved]
+                    hoisted = []
+                landed = [
+                    rewrite for rewrite in rewrites
+                    if substitute(rewrite.string, rewrite.literal, moved=rewrite.moved)
+                ]
+                hoisted = [moved for rewrite in landed for moved in rewrite.moved]
+                if hoisted and substitute_statement(container, statement, [*hoisted, statement]):
+                    i += len(hoisted)
+                if landed:
                     self.mark_changed()
                 i += 1
         return None
@@ -100,14 +132,15 @@ class Ps1ExpandableStringHoist(Transformer):
         return writes_nothing_as_a_statement(stmt.expression)
 
     @staticmethod
-    def _runs_first(node: Node, stmt: Node) -> bool:
+    def _runs_first(node: Node, stmt: Node, rewritten: set[int]) -> bool:
         """
         Check whether nothing but constants is evaluated before *node* when the statement *stmt*
         runs, reading its parts in the order `refinery.lib.scripts.ps1.ast.in_evaluation_order`
         gives: an operand, an argument, an element or a receiver that is evaluated ahead of the
         part holding *node* has to be a constant that cannot throw, and the name of an argument
-        evaluates nothing. A constant reads no variable and runs nothing, so evaluating it later
-        leaves every other effect where it was, and hoisting the subexpressions before the
+        evaluates nothing. A string in *rewritten* counts as one, since it becomes the literal of
+        its text in the same edit. A constant reads no variable and runs nothing, so evaluating it
+        later leaves every other effect where it was, and hoisting the subexpressions before the
         statement does not change what anything observes. That is the one place they may go when the
         statement is a pipeline: its commands run after the whole of its input is evaluated, and
         read what the input assigned.
@@ -128,29 +161,34 @@ class Ps1ExpandableStringHoist(Transformer):
             if isinstance(evaluated, Ps1CommandArgument):
                 holding.add(id(evaluated))
                 continue
-            if not _is_constant(evaluated):
+            if id(evaluated) not in rewritten and not _is_constant(evaluated):
                 return False
         return True
 
-    def _extract_void_subexpressions(self, stmt) -> tuple[list, list, bool]:
+    def _planned_rewrites(self, stmt) -> list[_Rewrite]:
         """
-        Walk the statement tree, find expandable strings whose every part is literal text or a void
-        subexpression, replace them with string literals, and return `(before, after, replaced)`.
+        The expandable strings of the statement whose every part is literal text or a void
+        subexpression, each with the literal of its text and the statements its subexpressions
+        hold, in the order they run. Nothing is edited here, so that the caller can ask whether the
+        whole edit lands before making any part of it: a string rewritten while its assignments are
+        refused a place in the list would lose them.
 
         Every part has to be accounted for: a part that is neither — the `$env:APPDATA` in
         `"$env:APPDATA$($z=1)\\dropper.exe"` — has no text this can write down, so rewriting the
-        string around it would silently delete what it interpolated. `replaced` is reported apart
-        from the two lists because a subexpression with an empty body rewrites the string while
-        hoisting no statement; and hoisting is done only after the replace, so a string nested inside
-        one already rewritten is not reached and run twice. A string whose subexpressions hoist a
-        statement is rewritten only where `_runs_once_with` places it: hoisted out of a body, a
-        condition or a skipped operand, an assignment would run where the string never did.
+        string around it would silently delete what it interpolated. A subexpression with an empty
+        body rewrites the string while hoisting no statement. A string nested inside one already
+        planned is not planned again, since it is moved with the statements of the outer one. A
+        string whose subexpressions hoist a statement is rewritten only where `_runs_once_with`
+        places it and where `_runs_first` finds nothing evaluated ahead of it: hoisted out of a
+        body, a condition or a skipped operand, an assignment would run where the string never did,
+        and hoisted past something its statement evaluates first, it would run before that.
         """
-        before: list = []
-        after: list = []
-        replaced = False
+        rewrites: list[_Rewrite] = []
+        rewritten: set[int] = set()
         for node in list(stmt.walk_in_order()):
             if not isinstance(node, Ps1ExpandableString):
+                continue
+            if any(id(ancestor) in rewritten for ancestor in _ancestors_up_to(node, stmt)):
                 continue
             if not all(
                 isinstance(part, (Ps1StringLiteral, Ps1SubExpression))
@@ -165,22 +203,13 @@ class Ps1ExpandableStringHoist(Transformer):
                 for sub in subs
             ):
                 continue
-            text_parts: list[str] = []
-            for part in node.parts:
-                if isinstance(part, Ps1StringLiteral):
-                    text_parts.append(part.value)
-            collected: list = []
-            for sub in subs:
-                collected.extend(sub.body)
-            if collected and not _runs_once_with(node, stmt):
+            literal = make_string_literal(''.join(
+                part.value for part in node.parts if isinstance(part, Ps1StringLiteral)))
+            moved: list[Statement] = [statement for sub in subs for statement in sub.body]
+            if moved and not (_runs_once_with(node, stmt) and self._runs_first(node, stmt, rewritten)):
                 continue
-            first = self._runs_first(node, stmt)
-            literal = make_string_literal(''.join(text_parts))
-            if not substitute(node, literal, moved=collected):
+            if not may_substitute(node, literal, moved):
                 continue
-            if first:
-                before.extend(collected)
-            else:
-                after.extend(collected)
-            replaced = True
-        return before, after, replaced
+            rewrites.append(_Rewrite(node, literal, moved))
+            rewritten.add(id(node))
+        return rewrites

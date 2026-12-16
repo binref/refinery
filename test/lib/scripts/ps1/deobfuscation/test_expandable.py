@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import inspect
 
-from test import todo
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.deobfuscation import Ps1ExpandableStringHoist
@@ -158,7 +157,6 @@ class TestPs1ASubexpressionAStatementMayNotEvaluateStaysWhereItRuns(TestPs1):
 
 class TestPs1AnAssignmentInsideAStringRunsBeforeTheReadsAfterIt(TestPs1):
 
-    @todo
     def test_a_read_later_in_the_same_expression_sees_the_value_the_string_assigned(self):
         output = self._deobfuscate_iterative(inspect.cleandoc("""
             param($b)
@@ -171,7 +169,6 @@ class TestPs1AnAssignmentInsideAStringRunsBeforeTheReadsAfterIt(TestPs1):
 
 class TestPs1AnAssignmentInsideAStringIsNeverDropped(TestPs1):
 
-    @todo
     def test_an_assignment_the_hoist_cannot_move_out_of_the_string_still_runs(self):
         output = self._deobfuscate_iterative(inspect.cleandoc("""
             param($s)
