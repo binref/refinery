@@ -2823,10 +2823,23 @@ class TestPs1ARegexFoldCompletesWhereAGroupOrAMatchIsMissing(TestPs1):
         except Exception as error:
             self.fail(F'deobfuscation raised {type(error).__name__}: {error}')
 
-    @todo
     def test_a_split_on_a_pattern_whose_group_takes_no_part_completes(self):
         self._assertCompletes("Write-Host ('ab' -split '(x)?b')")
 
-    @todo
     def test_the_value_of_a_search_with_no_match_completes(self):
         self._assertCompletes("Write-Host ([regex]::Matches('abc', 'z').Value)")
+
+    def test_a_split_leaves_out_a_group_that_takes_no_part(self):
+        self.assertEqual(
+            self._deobfuscate_iterative("Write-Output ('a1b' -split '(1)|(2)')"),
+            "Write-Output ('a', '1', 'b')")
+
+    def test_the_value_of_a_search_with_no_match_is_null(self):
+        self.assertEqual(
+            self._deobfuscate_iterative("$v = [regex]::Matches('abc', 'z').Value; Write-Output @($v).Count"),
+            'Write-Output 1')
+
+    def test_the_value_of_a_search_with_one_match_is_that_text(self):
+        self.assertEqual(
+            self._deobfuscate_iterative("$v = [regex]::Matches('abc', 'b').Value; Write-Output $v"),
+            "Write-Output 'b'")

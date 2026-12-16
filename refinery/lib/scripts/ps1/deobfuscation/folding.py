@@ -438,7 +438,20 @@ def _pipeline_output(value: Expression | None) -> Expression | None:
     """
     if isinstance(value, Ps1ArrayLiteral) and len(value.elements) == 1:
         return value.elements[0]
+    if isinstance(value, Ps1ArrayLiteral) and not value.elements:
+        return None
     return value
+
+
+def _member_enumeration(value: Expression | None) -> Expression | None:
+    """
+    What a member read off every element of a collection gives: the one value where there is one
+    element, and `$null` where there is none. Measured, `[regex]::Matches('abc', 'b').Value` is the
+    String `b`, and `[regex]::Matches('abc', 'z').Value` is `$null`, which `@( )` counts as one.
+    """
+    if isinstance(value, Ps1ArrayLiteral) and not value.elements:
+        return Ps1Variable(name='Null')
+    return _pipeline_output(value)
 
 
 def _method_arguments(
@@ -720,7 +733,7 @@ class Ps1ConstantFolding(Transformer):
         call_member = inner.member if isinstance(inner.member, str) else None
         if call_member is None:
             return None
-        return self._fold_regex_call_result(inner, call_member.lower())
+        return _member_enumeration(self._fold_regex_call_result(inner, call_member.lower()))
 
     @staticmethod
     def _try_join_regex_matches(operand: Expression) -> Expression | None:
@@ -1279,7 +1292,7 @@ class Ps1ConstantFolding(Transformer):
         try:
             parts: list[str] = []
             for s in inputs:
-                parts.extend(re.split(pattern_str, s, flags=flags))
+                parts.extend(part for part in re.split(pattern_str, s, flags=flags) if part is not None)
         except re.error:
             return None
         elements: list[Expression] = [make_string_literal(p) for p in parts]

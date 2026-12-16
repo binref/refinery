@@ -502,7 +502,9 @@ def _split_arguments(right: Ps1Fact) -> tuple[Ps1Fact, int] | None:
 def split_operator(subject: Ps1Fact, right: Ps1Fact, case_sensitive: bool) -> Ps1Fact:
     """
     What `subject -split right` produces: the `String[]` of the parts the delimiter pattern
-    separates. A collection on the left splits each of its elements, which this does not compute.
+    separates, and the text of each group the pattern captures between them; a group that takes no
+    part in a match is left out, measured: `'ab' -split '(x)?b'` is `a` and the empty String. A
+    collection on the left splits each of its elements, which this does not compute.
     """
     text = coerced_text(subject)
     arguments = _split_arguments(right)
@@ -514,7 +516,8 @@ def split_operator(subject: Ps1Fact, right: Ps1Fact, case_sensitive: bool) -> Ps
         return UNKNOWN
     flags = 0 if case_sensitive else re.IGNORECASE
     try:
-        return _strings(re.split(dotnet_regex_pattern(pattern), text, maxsplit=count, flags=flags))
+        parts = re.split(dotnet_regex_pattern(pattern), text, maxsplit=count, flags=flags)
+        return _strings([part for part in parts if part is not None])
     except re.error:
         return UNKNOWN
 

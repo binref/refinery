@@ -1238,6 +1238,12 @@ BEHAVIOURS: tuple[str, ...] = (
     "$x = 5; $x = Invoke-Expression ([int]'a'); Write-Host \"[$x]\"",
     "Invoke-Expression ($([int]'a')); Write-Host 'after'",
     "Invoke-Expression ([int]'a'); Write-Host 'after'",
+    #: What a split keeps of a group that takes no part in a match, and what reading a member off
+    #: the matches of a search that finds none gives.
+    "Write-Output ('ab' -split '(x)?b').Count; Write-Output ('ab' -split '(x)?b')",
+    "Write-Output ('a1b' -split '(1)|(2)').Count; Write-Output ('a1b' -split '(1)|(2)')",
+    "$v = [regex]::Matches('abc', 'z').Value; Write-Output ($null -eq $v); Write-Output @($v).Count",
+    "$v = [regex]::Matches('abc', 'b').Value; Write-Output $v.GetType().Name; Write-Output $v",
 )
 
 
