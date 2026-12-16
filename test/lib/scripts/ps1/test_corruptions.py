@@ -2871,7 +2871,6 @@ class TestPs1ABase64TextDotNetRejectsIsNotDecoded(_Ps1Ledger):
 
 class TestPs1AReadThroughTheVariableDriveReadsTheLastStore(TestPs1):
 
-    @todo
     def test_get_content_of_the_variable_drive_reads_the_value_the_last_store_left(self):
         output = self._deobfuscate_iterative(
             "$x = 'secret'; $x = 'b'; Write-Output (Get-Content variable:x)")

@@ -1343,7 +1343,6 @@ class TestPs1EverySpellingOfAReadOfTheErrorRecordKeepsTheRaise(TestPs1):
                 Write-Host $ExecutionContext.SessionState.PSVariable.GetValue('Error').Count
             """)))
 
-    @backlog
     def test_a_read_through_the_variable_drive_keeps_the_raise(self):
         self.assertIn("[int]'a'", self._deobfuscate(
             cleandoc("""

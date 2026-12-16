@@ -357,10 +357,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
         'The output writes `x` to the output stream where the snippet writes it to the host: the '
         'module-qualified `Set-Alias` rebinds `echo` to `Write-Host`, the alias reader does not '
         'read it as a binding, and `echo` is resolved to its default `Write-Output`.',
-    "$x = 'secret'; $x = 'b'; Write-Output (Get-Content variable:x)":
-        'The output raises PathNotFound and writes `$null` where the snippet writes `b`: both '
-        'stores are removed, because `Get-Content` on the variable drive is not read as a read of '
-        '`$x`.',
     "Set-Variable x 'a' -Option ReadOnly; $x = 'b'; Write-Host $x":
         'The output writes `b` where the snippet reports VariableNotWritable and writes `a`: the '
         'store into the read-only variable fails, and the read is folded to the value it failed '

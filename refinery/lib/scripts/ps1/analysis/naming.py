@@ -146,6 +146,7 @@ _ITEM_COMMANDS: dict[str, Ps1NameRole] = {
     'clear-item': Ps1NameRole.WRITES,
     'copy-item': Ps1NameRole.READS,
     'get-childitem': Ps1NameRole.READS,
+    'get-content': Ps1NameRole.READS,
     'get-item': Ps1NameRole.READS,
     'move-item': Ps1NameRole.UNBINDS,
     'new-item': Ps1NameRole.WRITES,
