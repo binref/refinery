@@ -1066,26 +1066,12 @@ class Ps1Parser:
                     offset=tok.offset, text=tok.value, message='comma operator without operand')
             return Ps1ArrayLiteral(offset=tok.offset, elements=[operand])
 
-        if tok.kind in (Ps1TokenKind.INCREMENT, Ps1TokenKind.DECREMENT):
+        if tok.kind in (Ps1TokenKind.INCREMENT, Ps1TokenKind.DECREMENT, Ps1TokenKind.EXCLAIM) or (
+            tok.kind == Ps1TokenKind.OPERATOR and tok.value in ('-not', '-bnot', '-split', '-csplit', '-isplit', '-join')
+        ):
             op = self._advance()
             self._skip_newlines()
-            operand = self._parse_unary_expression()
-            return Ps1UnaryExpression(
-                offset=tok.offset, operator=op.value, operand=operand, prefix=True)
-
-        if tok.kind == Ps1TokenKind.EXCLAIM:
-            self._advance()
-            self._skip_newlines()
-            operand = self._parse_unary_expression()
-            return Ps1UnaryExpression(
-                offset=tok.offset, operator='!', operand=operand, prefix=True)
-
-        if tok.kind == Ps1TokenKind.OPERATOR and tok.value in ('-not', '-bnot', '-split', '-csplit', '-isplit', '-join'):
-            op = self._advance()
-            self._skip_newlines()
-            operand = self._parse_unary_expression()
-            return Ps1UnaryExpression(
-                offset=tok.offset, operator=op.value, operand=operand, prefix=True)
+            return self._prefixed(tok.offset, op.value)
 
         if tok.kind in (Ps1TokenKind.PLUS, Ps1TokenKind.DASH):
             op = self._advance()
@@ -1093,9 +1079,7 @@ class Ps1Parser:
             if signed is not None:
                 return self._parse_primary_postfix(signed)
             self._skip_newlines()
-            operand = self._parse_unary_expression()
-            return Ps1UnaryExpression(
-                offset=tok.offset, operator=op.value, operand=operand, prefix=True)
+            return self._prefixed(tok.offset, op.value)
 
         if tok.kind == Ps1TokenKind.LBRACKET:
             type_expr = self._try_parse_type_literal()
@@ -1110,6 +1094,17 @@ class Ps1Parser:
                 return self._parse_primary_postfix(type_expr)
 
         return self._parse_primary_expression()
+
+    def _prefixed(self, offset: int, operator: str) -> Expression:
+        """
+        The operand after a prefix operator written at *offset*, under that operator, or an error
+        node where nothing that is an operand follows: measured, 5.1 refuses `!!!` with
+        `MissingExpressionAfterOperator` and runs none of the text holding it.
+        """
+        operand = self._parse_unary_expression()
+        if operand is None:
+            return self._error_since(offset, 'missing expression after operator')
+        return Ps1UnaryExpression(offset=offset, operator=operator, operand=operand, prefix=True)
 
     def _try_parse_type_literal(self) -> Ps1TypeExpression | None:
         """

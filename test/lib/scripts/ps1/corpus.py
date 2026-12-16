@@ -1223,6 +1223,8 @@ BEHAVIOURS: tuple[str, ...] = (
     "Invoke-Expression '}{'; Write-Host 'after'",
     "& { Invoke-Expression '}{' }; Write-Host 'after'",
     "$x = Invoke-Expression '}{'; Write-Host \"[$x]\"",
+    #: What `Invoke-Expression` does with text whose first word is a run of `!`.
+    "Invoke-Expression '!!!###@@@'; Write-Host 'after'",
 )
 
 

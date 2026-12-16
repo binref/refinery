@@ -18,6 +18,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1CastExpression,
     Ps1CommandArgument,
     Ps1CommandInvocation,
+    Ps1ErrorNode,
     Ps1ScopeModifier,
     Ps1ExpandableString,
     Ps1HashLiteral,
@@ -1293,6 +1294,17 @@ class TestPs1AnOperatorTouchingAValueNamesAMemberOfIt(TestBase):
             f $x .
             g 1
         """))
+
+
+class TestPs1AnOperatorWithoutItsOperandIsAParseError(TestBase):
+
+    def test_a_negation_with_nothing_after_it_is_an_error(self):
+        for source in ('!', '!!!', '!!!###@@@', '$x = -not'):
+            with self.subTest(source):
+                script = Ps1Parser(source).parse()
+                self.assertTrue(any(isinstance(node, Ps1ErrorNode) for node in script.walk()))
+                self.assertEqual(Ps1Synthesizer().convert(script), Ps1Synthesizer().convert(Ps1Parser(
+                    Ps1Synthesizer().convert(script)).parse()))
 
 
 class TestPs1AVariableNameMayHoldLettersOutsideAscii(TestBase):
