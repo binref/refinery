@@ -1127,7 +1127,16 @@ SIMPLIFIED: dict[str, Expectation] = {
         KeptAsWritten(),
     '$out = New-Object byte[] 3; for ($i = 0; $i -lt 3; $i++) { $out[$i] = 7 -bxor $k[$i % '
     '$k.Length] }; Write-Host "out=$($out -join \',\')"':
-        KeptAsWritten(),
+        Simplified(
+            keeps=(
+                'for ($i = 0; $i ',
+                '$out[$i] = 7 ',
+                '$k[$i % $k.Length]',
+                'Write-Host "out=$($out ',
+            ),
+            gains=('[byte[]](0, 0, 0)',),
+            lacks=('New-Object',),
+        ),
     "trap { continue }; if ((Get-Date).Year -gt 2000) { $v = [int]'a'; Write-Host 't' }; "
     "Write-Host 'after'":
         KeptAsWritten(),
@@ -1337,23 +1346,6 @@ NOT_YET_SIMPLIFIED: frozenset[str] = frozenset({
     inspect.cleandoc("""
         $ErrorActionPreference = 'SilentlyContinue'
         $p = @('a')
-        $ErrorActionPreference = 'Stop'; $null = [int]$p[0]; Write-Host 'rest'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'SilentlyContinue'
-        $p = @('a')
-        $null = $($null = [int]$p[0]; Write-Host 'rest'); Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'SilentlyContinue'
-        $p = @('a')
-        $v1 = 'one'; $v1 = [int]$p[0]; Write-Host $v1
-    """),
-    "$ErrorActionPreference = 'SilentlyContinue'\n$p = @('a')\nforeach ($i in 1, 2) { try { try { "
-    "continue } finally { Write-Host 'f'; $null = [int]$p[0] } } catch { }; Write-Host 'm' }; Write-Host 'after'",
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'SilentlyContinue'
-        $p = @('a')
         function f1 { $null = [int]$p[0]; Write-Host 'rest' }; trap { Write-Host 't'; continue }; f1; Write-Host 'after'
     """),
     inspect.cleandoc("""
@@ -1373,80 +1365,6 @@ NOT_YET_SIMPLIFIED: frozenset[str] = frozenset({
     """),
     "$ErrorActionPreference = 'SilentlyContinue'\n$p = @('a')\nfunction f1 { try { try { return } "
     "finally { Write-Host 'f'; $null = [int]$p[0] } } catch { }; Write-Host 'tail' }; f1; Write-Host 'after'",
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'SilentlyContinue'
-        $p = @('a')
-        trap { continue }; $v1 = 'one'; $v1 = [int]$p[0]; throw 'x'; Write-Host $v1
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'SilentlyContinue'
-        $p = @('a')
-        try { $null = [int]$p[0]; Write-Host 'rest' } catch [System.IO.IOException] { Write-Host 'c' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'SilentlyContinue'
-        $p = @('a')
-        try { $null = [int]$p[0]; Write-Host 'rest' } catch [System.InvalidCastException] { Write-Host 'c' }; Write-Host 'after'
-    """),
-    "$ErrorActionPreference = 'SilentlyContinue'\n$p = @('a')\ntry { $null = [int]$p[0]; Write-Host "
-    "'rest' } catch [System.Management.Automation.RuntimeException] { Write-Host 'c' }; Write-Host 'after'",
-    "$ErrorActionPreference = 'SilentlyContinue'\n$p = @('a')\ntry { $null = [int]$p[0]; Write-Host 'rest' } catch "
-    "[System.Management.Automation.RuntimeException] { Write-Host 'r' } catch [System.Exception] { Write-Host 'e' }; Write-Host 'after'",
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'SilentlyContinue'
-        $p = @('a')
-        try { $null = [int]$p[0]; Write-Host 'rest' } catch [System.Management.Automation.RuntimeException] { Write-Host 'r' } catch [System.InvalidCastException] { Write-Host 'i' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'SilentlyContinue'
-        $p = @('a')
-        try { $null = [int]$p[0]; Write-Host 'rest' } catch { Write-Host 'c' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'SilentlyContinue'
-        $p = @('a')
-        try { $null = [int]$p[0]; Write-Host 'rest' } finally { Write-Host 'fin' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'SilentlyContinue'
-        $p = @('a')
-        try { foreach ($i in 1, 2) { $null = [int]$p[0]; Write-Host 'rest' } } catch { Write-Host 'c' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'SilentlyContinue'
-        $p = @('a')
-        try { throw 'x' } catch { $null = [int]$p[0]; Write-Host 'rest' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'SilentlyContinue'
-        $p = @('a')
-        try { throw 'x' } catch { & { $null = [int]$p[0]; Write-Host 'rest' }; Write-Host 'c' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'SilentlyContinue'
-        $p = @('a')
-        try { throw 'x' } catch { try { throw 'x' } finally { $null = [int]$p[0]; Write-Host 'rest' } }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'SilentlyContinue'
-        $p = @('a')
-        try { try { $null = [int]$p[0] } finally { }; Write-Host 'rest' } finally { }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'SilentlyContinue'
-        $p = @('a')
-        try { try { exit } finally { Write-Host 'f'; $null = [int]$p[0] } } catch { }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'SilentlyContinue'
-        $p = @('a')
-        try { try { return } finally { Write-Host 'f'; $null = [int]$p[0] } } catch { }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'SilentlyContinue'
-        $p = @('a')
-        try { try { throw 'x' } finally { $null = [int]$p[0]; Write-Host 'rest' } } catch { Write-Host 'c' }; Write-Host 'after'
-    """),
     inspect.cleandoc("""
         $ErrorActionPreference = 'SilentlyContinue'
         $p = @('a', $true)
@@ -1524,33 +1442,6 @@ NOT_YET_SIMPLIFIED: frozenset[str] = frozenset({
     inspect.cleandoc("""
         $ErrorActionPreference = 'Stop'
         $p = @('a')
-        $ErrorActionPreference = 'Stop'; $null = [int]$p[0]; Write-Host 'rest'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
-        $null = $($null = [int]$p[0]; Write-Host 'rest'); Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
-        $null = [int]$p[0]; Write-Host 'rest'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
-        $v1 = 'one'; $v1 = [int]$p[0]; Write-Host $v1
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
-        foreach ($i in 1, 2) { $null = [int]$p[0]; Write-Host 'rest' }; Write-Host 'after'
-    """),
-    "$ErrorActionPreference = 'Stop'\n$p = @('a')\nforeach ($i in 1, 2) { try { try { continue } "
-    "finally { Write-Host 'f'; $null = [int]$p[0] } } catch { }; Write-Host 'm' }; Write-Host 'after'",
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
         function f1 { $null = [int]$p[0]; Write-Host 'rest' }; f1; Write-Host 'after'
     """),
     inspect.cleandoc("""
@@ -1579,85 +1470,6 @@ NOT_YET_SIMPLIFIED: frozenset[str] = frozenset({
         $ErrorActionPreference = 'Stop'
         $p = @('a')
         trap { Write-Host 't'; $null = [int]$p[0]; continue }; try { throw 'x' } catch [System.IO.IOException] { }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
-        trap { continue }; $v1 = 'one'; $v1 = [int]$p[0]; throw 'x'; Write-Host $v1
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
-        try { $null = [int]$p[0]; Write-Host 'rest' } catch [System.IO.IOException] { Write-Host 'c' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
-        try { $null = [int]$p[0]; Write-Host 'rest' } catch [System.InvalidCastException] { Write-Host 'c' }; Write-Host 'after'
-    """),
-    "$ErrorActionPreference = 'Stop'\n$p = @('a')\ntry { $null = [int]$p[0]; Write-Host 'rest' } "
-    "catch [System.Management.Automation.RuntimeException] { Write-Host 'c' }; Write-Host 'after'",
-    "$ErrorActionPreference = 'Stop'\n$p = @('a')\ntry { $null = [int]$p[0]; Write-Host 'rest' } catch "
-    "[System.Management.Automation.RuntimeException] { Write-Host 'r' } catch [System.Exception] { Write-Host 'e' }; Write-Host 'after'",
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
-        try { $null = [int]$p[0]; Write-Host 'rest' } catch [System.Management.Automation.RuntimeException] { Write-Host 'r' } catch [System.InvalidCastException] { Write-Host 'i' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
-        try { $null = [int]$p[0]; Write-Host 'rest' } catch { Write-Host 'c' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
-        try { $null = [int]$p[0]; Write-Host 'rest' } finally { Write-Host 'fin' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
-        try { Write-Host 't' } finally { $null = [int]$p[0]; Write-Host 'rest' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
-        try { foreach ($i in 1, 2) { $null = [int]$p[0]; Write-Host 'rest' } } catch { Write-Host 'c' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
-        try { throw 'x' } catch { $null = [int]$p[0]; Write-Host 'rest' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
-        try { throw 'x' } catch { & { $null = [int]$p[0]; Write-Host 'rest' }; Write-Host 'c' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
-        try { throw 'x' } catch { try { throw 'x' } finally { $null = [int]$p[0]; Write-Host 'rest' } }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
-        try { try { $null = [int]$p[0] } finally { }; Write-Host 'rest' } finally { }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
-        try { try { exit } finally { Write-Host 'f'; $null = [int]$p[0] } } catch { }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
-        try { try { return } finally { Write-Host 'f'; $null = [int]$p[0] } } catch { }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $ErrorActionPreference = 'Stop'
-        $p = @('a')
-        try { try { throw 'x' } finally { $null = [int]$p[0]; Write-Host 'rest' } } catch { Write-Host 'c' }; Write-Host 'after'
     """),
     inspect.cleandoc("""
         $ErrorActionPreference = 'Stop'
@@ -1712,20 +1524,6 @@ NOT_YET_SIMPLIFIED: frozenset[str] = frozenset({
     '$o = [pscustomobject]@{}; Add-Member -Type NoteProperty k v -InputObject $o; $o.k',
     inspect.cleandoc("""
         $p = @('a')
-        $ErrorActionPreference = 'Stop'; $null = [int]$p[0]; Write-Host 'rest'
-    """),
-    inspect.cleandoc("""
-        $p = @('a')
-        $null = $($null = [int]$p[0]; Write-Host 'rest'); Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $p = @('a')
-        $v1 = 'one'; $v1 = [int]$p[0]; Write-Host $v1
-    """),
-    "$p = @('a')\nforeach ($i in 1, 2) { try { try { continue } finally { "
-    "Write-Host 'f'; $null = [int]$p[0] } } catch { }; Write-Host 'm' }; Write-Host 'after'",
-    inspect.cleandoc("""
-        $p = @('a')
         function f1 { $null = [int]$p[0]; Write-Host 'rest' }; trap { Write-Host 't'; continue }; f1; Write-Host 'after'
     """),
     inspect.cleandoc("""
@@ -1742,70 +1540,6 @@ NOT_YET_SIMPLIFIED: frozenset[str] = frozenset({
     """),
     "$p = @('a')\nfunction f1 { try { try { return } finally { Write-Host 'f'; "
     "$null = [int]$p[0] } } catch { }; Write-Host 'tail' }; f1; Write-Host 'after'",
-    inspect.cleandoc("""
-        $p = @('a')
-        trap { Write-Host 't'; $null = [int]$p[0]; continue }; try { throw 'x' } catch [System.IO.IOException] { }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $p = @('a')
-        trap { continue }; $v1 = 'one'; $v1 = [int]$p[0]; throw 'x'; Write-Host $v1
-    """),
-    inspect.cleandoc("""
-        $p = @('a')
-        try { $null = [int]$p[0]; Write-Host 'rest' } catch [System.IO.IOException] { Write-Host 'c' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $p = @('a')
-        try { $null = [int]$p[0]; Write-Host 'rest' } catch [System.InvalidCastException] { Write-Host 'c' }; Write-Host 'after'
-    """),
-    "$p = @('a')\ntry { $null = [int]$p[0]; Write-Host 'rest' } catch "
-    "[System.Management.Automation.RuntimeException] { Write-Host 'c' }; Write-Host 'after'",
-    "$p = @('a')\ntry { $null = [int]$p[0]; Write-Host 'rest' } catch "
-    "[System.Management.Automation.RuntimeException] { Write-Host 'r' } catch [System.Exception] { Write-Host 'e' }; Write-Host 'after'",
-    inspect.cleandoc("""
-        $p = @('a')
-        try { $null = [int]$p[0]; Write-Host 'rest' } catch [System.Management.Automation.RuntimeException] { Write-Host 'r' } catch [System.InvalidCastException] { Write-Host 'i' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $p = @('a')
-        try { $null = [int]$p[0]; Write-Host 'rest' } catch { Write-Host 'c' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $p = @('a')
-        try { $null = [int]$p[0]; Write-Host 'rest' } finally { Write-Host 'fin' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $p = @('a')
-        try { foreach ($i in 1, 2) { $null = [int]$p[0]; Write-Host 'rest' } } catch { Write-Host 'c' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $p = @('a')
-        try { throw 'x' } catch { $null = [int]$p[0]; Write-Host 'rest' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $p = @('a')
-        try { throw 'x' } catch { & { $null = [int]$p[0]; Write-Host 'rest' }; Write-Host 'c' }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $p = @('a')
-        try { throw 'x' } catch { try { throw 'x' } finally { $null = [int]$p[0]; Write-Host 'rest' } }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $p = @('a')
-        try { try { $null = [int]$p[0] } finally { }; Write-Host 'rest' } finally { }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $p = @('a')
-        try { try { exit } finally { Write-Host 'f'; $null = [int]$p[0] } } catch { }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $p = @('a')
-        try { try { return } finally { Write-Host 'f'; $null = [int]$p[0] } } catch { }; Write-Host 'after'
-    """),
-    inspect.cleandoc("""
-        $p = @('a')
-        try { try { throw 'x' } finally { $null = [int]$p[0]; Write-Host 'rest' } } catch { Write-Host 'c' }; Write-Host 'after'
-    """),
     "$p = @('a'); function f1 { $null = [int]$p[0]; "
     "Write-Host 'm1' }; trap { continue }; f1; Write-Host 'm2'",
     "$q = 'abc'; [int]$q = 5; Write-Output $q.GetType().FullName",
@@ -1815,11 +1549,14 @@ NOT_YET_SIMPLIFIED: frozenset[str] = frozenset({
     "$t = '10' -cle '9'; Write-Output (,$t); Write-Output $t",
     "$t = '10' -ge 9; Write-Output (,$t); Write-Output $t",
     "$t = '10' -gt 9; Write-Output (,$t); Write-Output $t",
+    "$t = '10' -le '9'; Write-Output (,$t); Write-Output $t",
+    "$t = '10' -lt '9'; Write-Output (,$t); Write-Output $t",
     "$t = '10' -lt 9; Write-Output (,$t); Write-Output $t",
+    "$t = '2' -lt '10'; Write-Output (,$t); Write-Output $t",
     "$t = 'B' -cgt 'a'; Write-Output (,$t); Write-Output $t",
+    "$t = 'B' -gt 'a'; Write-Output (,$t); Write-Output $t",
     "$t = 'B' -igt 'a'; Write-Output (,$t); Write-Output $t",
     "$t = 'a' + @(1, 2); Write-Output (,$t); Write-Output $t",
-    "$t = 'abc' -as [int]; Write-Output (,$t); Write-Output $t",
     "$t = 'x' + [decimal]'1.0'; Write-Output (,$t); Write-Output $t",
     "$t = 'ss' -eq [char]0x00DF; Write-Output (,$t); Write-Output $t",
     "$t = 'ſ' -cmatch 's'; Write-Output (,$t); Write-Output $t",
@@ -1828,15 +1565,12 @@ NOT_YET_SIMPLIFIED: frozenset[str] = frozenset({
     '$t = +[decimal]1.5; Write-Output (,$t); Write-Output $t',
     '$t = +[single]1.5; Write-Output (,$t); Write-Output $t',
     '$t = 0.50000000000000000000000000001d; Write-Output (,$t); Write-Output $t',
-    "$t = 1 -eq 'abc'; Write-Output (,$t); Write-Output $t",
     "$t = 1 -lt '5'; Write-Output (,$t); Write-Output $t",
-    "$t = 1 -ne 'abc'; Write-Output (,$t); Write-Output $t",
     '$t = 1.5 / -0.0; Write-Output (,$t); Write-Output $t',
     "$t = 10 -ge '9'; Write-Output (,$t); Write-Output $t",
     "$t = 10 -lt '9'; Write-Output (,$t); Write-Output $t",
     '$t = 1d + 0.1; Write-Output (,$t); Write-Output $t',
     '$t = 1d - 0.1; Write-Output (,$t); Write-Output $t',
-    '$t = 300 -as [byte]; Write-Output (,$t); Write-Output $t',
     '$t = 9.9999999999999999999999999999d + 0d; Write-Output (,$t); Write-Output $t',
     '$t = 9.9999999999999999999999999999d; Write-Output (,$t); Write-Output $t',
     '$t = @(1, 2) -band 1; Write-Output (,$t); Write-Output $t.Count',
@@ -1909,8 +1643,6 @@ NOT_YET_SIMPLIFIED: frozenset[str] = frozenset({
     "function Get-Language { $Null = 668 }; language; Write-Host 'A'",
     "function Get-Zqfrob { Write-Output 'hit' }; Zqfrob",
     "function Get-Zqfrob { Write-Output 'p' }; function Zqfrob { Write-Output 'b' }; Zqfrob",
-    'function dec($d, $k) { $o = @(0) * $d.Length; for ($i = 0; $i -lt $d.Length; $i++) { $o[$i] '
-    '= $d[$i] -bxor $k[$i % $k.Length] }; $o }; $key = 1, 2, 3; Write-Output (dec (4, 5, 6) $key)',
     'function f { $input; $input | ForEach-Object { Write-Host "seen:$_" } }; 1, 2 | f',
     'function f { [object[]]$a = 1, 2; [Array]::Reverse(@($a)); Write-Output $a }; f',
     'function f { [void]$input; $input | ForEach-Object { Write-Host "seen:$_" } }; 1, 2 | f',

@@ -5,7 +5,7 @@ import unittest.mock
 
 from inspect import cleandoc
 
-from test import lines_executed, opportunity
+from test import lines_executed
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.analysis import cache
@@ -271,7 +271,6 @@ class TestPs1ControlFlowDeflattening(TestPs1):
         result = self._apply(code, Ps1ControlFlowDeflattening)
         self.assertEqual(result, 'Write-Host $script:reached')
 
-    @opportunity
     def test_a_state_id_too_wide_for_an_integer_is_followed_to_the_case_that_spells_it(self):
         code = cleandoc("""
             $s = 0

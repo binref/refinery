@@ -179,13 +179,13 @@ def collect_facts(node: Node | None) -> list[Ps1Fact] | None:
     This is the only place the elements of a collection are taken apart, and every caller that wants
     something *of* each of them — an integer, a text, a number-or-text — asks the element that
     question itself. A collector per question would each have to state again which spellings build a
-    collection, and `read` already knows: `@(1, 2)`, `(1, 2)`, `1, 2`, a `[char[]]` or `[byte[]]`
-    over any of them and a cast over any of those are one answer here.
+    collection, and `read` already knows: `@(1, 2)`, `(1, 2)`, `1, 2`, a typed array cast such as
+    `[byte[]]` over any of them and a cast over any of those are one answer here.
     """
     fact = read(node)
-    if isinstance(fact, Ps1Constant) and fact.type in (_OBJECT_ARRAY, _CHAR_ARRAY, _BYTE_ARRAY):
-        payload = fact.payload
-        return None if not isinstance(payload, tuple) else list(payload)
+    elements = _elements(fact)
+    if elements is not None:
+        return list(elements)
     return None if fact is UNKNOWN else [fact]
 
 
@@ -766,7 +766,9 @@ class Ps1Constant(Ps1Fact):
     `1.0d` as `1.0` and `1.00d` as `1.00`, and a caller that puts facts in a set or keys a
     dictionary by them has to see as many values as the host writes texts. Python's
     `decimal.Decimal` compares the number alone, which is why identity for that payload is stated
-    here rather than inherited.
+    here rather than inherited. A `Double` zero carries its sign for the same reason: `1 / -0.0` is
+    negative infinity where `1 / 0.0` is positive infinity, and Python's `float` compares the two
+    zeros equal.
     """
 
     type: Ps1TypeName
@@ -783,6 +785,8 @@ class Ps1Constant(Ps1Fact):
         here, there = self.payload, other.payload
         if isinstance(here, decimal.Decimal) and isinstance(there, decimal.Decimal):
             return here.as_tuple() == there.as_tuple()
+        if isinstance(here, float) and isinstance(there, float):
+            return here == there and math.copysign(1.0, here) == math.copysign(1.0, there)
         return here == there
 
     def __hash__(self) -> int:
@@ -930,6 +934,29 @@ def type_of(fact: Ps1Fact) -> Ps1TypeName | None:
     if isinstance(fact, (Ps1Typed, Ps1Constant, Ps1Array)):
         return fact.type
     return None
+
+
+def array_element(array: Ps1TypeName) -> Ps1TypeName | None:
+    """
+    The type each element of a one-dimensional array type has, or `None` for a type that is not
+    one: `System.Byte` for `System.Byte[]`.
+    """
+    return array._replace(ranks=()) if array.ranks == (1,) else None
+
+
+def elements_of(fact: Ps1Fact) -> typing.Sequence[Ps1Fact] | None:
+    """
+    The facts an array holds, in order, or `None` for a fact that is not an array: an array with
+    identity holds the facts a store last put there, and an array value the ones it was built of.
+    """
+    return _elements(fact)
+
+
+def truth_of(fact: Ps1Fact) -> bool | None:
+    """
+    The truth `if` and `[bool]` read a value as, or `None` where this module names none.
+    """
+    return _truth(fact)
 
 
 def frozen(fact: Ps1Fact) -> Ps1Fact:
@@ -1449,10 +1476,7 @@ def _cast_spelling(node: Ps1CastExpression) -> Ps1Fact:
     underneath the cast answers `UNKNOWN` and the whole cast does too.
     """
     target = resolve_type(node.type_name)
-    if target is None or (
-        target not in _SPELLED_BY_A_CAST
-        and target not in (_CHAR_ARRAY, _BYTE_ARRAY)
-    ):
+    if target is None or target not in _SPELLED_BY_A_CAST:
         return UNKNOWN
     outcome = convert(read(node.operand), target)
     return UNKNOWN if outcome.may_throw else outcome.value
@@ -2243,7 +2267,9 @@ def convert(
     rules were checked for.
 
     An array cast to the type it already has is that array as it stands, measured: a store through
-    `[byte[]]$a` is a store into `$a`.
+    `[byte[]]$a` is a store into `$a`. An array of another integer width or of Strings is built the
+    way a `byte[]` is, each element converted on its own: measured, `[int[]]` builds an `Int32[]` and
+    a store into one converts what it is given as `[int]` does.
     """
     if _is_array(fact) and type_of(fact) == target:
         return Ps1Outcome(NEVER, fact)
@@ -2251,6 +2277,9 @@ def convert(
         return _to_char_array(fact)
     if target == _BYTE_ARRAY:
         return _to_byte_array(fact)
+    element = array_element(target)
+    if element is not None and (element in _INTEGER_RANGE or element == _STRING):
+        return _to_element_array(fact, target, element)
     if target in _FOLDABLE_ENUMS:
         return _to_enum(fact, target)
     if isinstance(fact, Ps1Constant) and fact.type in _FOLDABLE_ENUMS:
@@ -3440,14 +3469,14 @@ def _kernel(
     performing a different one.
     """
     if operator in ('-shl', '-shr'):
-        if not _is_domain_integer(left) or not _is_domain_integer(right):
+        count = _shift_count(right)
+        if not _is_domain_integer(left) or count is None:
             return None
         left_type = type_of(left)
         width = None if left_type is None else _SHIFT_WIDTHS.get(left_type)
         if left_type is None or width is None:
             return None
-        count = _integer_payload(right) & (width - 1)
-        shifted = _shifted(_integer_payload(left), count, width, operator == '-shl')
+        shifted = _shifted(_integer_payload(left), count & (width - 1), width, operator == '-shl')
         return _truncated_at_width(_INTEGER_RANGE[left_type], shifted)
     if operator in _BITWISE:
         operands = [_bitwise_operand(fact) for fact in (left, right)]
@@ -3987,6 +4016,18 @@ def _char_code(fact: Ps1Fact) -> int | None:
     return ord(fact.payload) if isinstance(fact.payload, str) and len(fact.payload) == 1 else None
 
 
+def _shift_count(fact: Ps1Fact) -> int | None:
+    """
+    The number a shift reads its count as, or `None` for a count this does not read. A Char is its
+    code point and a Boolean its truth, measured: `1 -shl [char]65` is 2, `256 -shr [char]66` is
+    64 and `2 -shl $true` is 4.
+    """
+    if _is_domain_integer(fact):
+        return _integer_payload(fact)
+    code = _char_code(fact)
+    return _truth_value(fact) if code is None else code
+
+
 def _shifted(value: int, count: int, width: int, left: bool) -> int:
     """
     A shift performed in a `width`-bit two's complement register, which is where PowerShell performs
@@ -4133,6 +4174,10 @@ _COMPARISON_SPELLINGS: dict[str, _Comparison] = {
 }
 
 
+#: Every spelling of the six comparison operators.
+COMPARISON_OPERATORS = frozenset(_COMPARISON_SPELLINGS)
+
+
 def _compared(operator: str, left: Ps1Fact, right: Ps1Fact) -> bool | None:
     """
     What a comparison produces, or `None` where this module computes nothing for it. Every spelling
@@ -4150,13 +4195,24 @@ def _compared(operator: str, left: Ps1Fact, right: Ps1Fact) -> bool | None:
         operands = _numeric_pair(left, right)
     except _Throws:
         # An ordering that cannot read a number out of a text is a throw — `1 -lt 'abc'` ends the
-        # script — but an equality is not: 5.1 answers `1 -eq 'abc'` with `$false`, never a throw.
-        # The domain still declines to compute the equality (it over-claims a *may*-throw as before),
-        # so the throw is kept but capped so nothing reads this coercion as a *certain* one.
-        if comparison.equality:
-            raise _Throws(False)
-        raise
+        # script — but an equality is not: 5.1 converts the text to the type of the number as a
+        # cast does and answers a text that conversion certainly rejects as unequal, measured
+        # `1 -eq 'abc'` being `$false`. A text the cast may read is declined, with the throw
+        # capped so nothing reads this coercion as a *certain* one.
+        if not comparison.equality:
+            raise
+        if _cast_certainly_rejects(right, left):
+            return comparison.negated
+        raise _Throws(False)
     return None if operands is None else comparison.decides(*operands)
+
+
+def _cast_certainly_rejects(text: Ps1Fact, number: Ps1Fact) -> bool:
+    """
+    Whether a cast of the String *text* to the integer type *number* has is certain to throw.
+    """
+    target = type_of(number)
+    return target is not None and _string_cast_certainly_throws(text, target)
 
 
 def _filtered(
@@ -4312,6 +4368,42 @@ def _compared_as_text(comparison: _Comparison, left: Ps1Fact, right: Ps1Fact) ->
     return same != comparison.negated
 
 
+def switch_matches(value: Ps1Fact, condition: Ps1Fact, case_sensitive: bool = False) -> bool | None:
+    """
+    Whether a `switch` runs the clause labelled *condition* for *value*, or `None` where the host
+    culture decides it and this does not. Measured, two numbers compare numerically — `5` matches
+    `5.0` — and every other pairing compares the texts of the two operands, which is an answer no
+    `-eq` direction gives: `'True'` matches `$true`, `'007'` does not match `7`, `5` does not match
+    `'005'`, and `$null` matches only `''`. A text either side carries beyond ASCII is a collation
+    there and not a reading of code points, and the two agree only where both operands are ASCII.
+    """
+    numbers = [_switch_number(one) for one in (value, condition)]
+    if numbers[0] is not None and numbers[1] is not None:
+        return numbers[0] == numbers[1]
+    left, right = _switch_text(value), _switch_text(condition)
+    if left is None or right is None or not left.isascii() or not right.isascii():
+        return None
+    return left == right if case_sensitive else left.lower() == right.lower()
+
+
+def _switch_number(fact: Ps1Fact) -> int | float | decimal.Decimal | None:
+    """
+    The number a `switch` clause test compares numerically, which a value of an integer width, a
+    Double and a Decimal are; a Boolean is not one, measured: `$true` matches no number at all.
+    """
+    if not isinstance(fact, Ps1Constant) or fact.type == _BOOLEAN or fact.type == _CHAR:
+        return None
+    return _numeric_source(fact)
+
+
+def _switch_text(fact: Ps1Fact) -> str | None:
+    """
+    The text a `switch` clause test reads a value as where it does not compare two numbers: `$null`
+    is the empty text, and every other value is the text no culture writes differently.
+    """
+    return '' if fact is NULL else invariant_text(fact)
+
+
 #: The literal suffix that pins a spelled number to its type, for the types that have one. The set
 #: is the whole of what 5.1 has: `l` names an Int64 and `d` a Decimal, and the rest of the suffixes
 #: a reader may expect — `y`, `uy`, `s`, `us`, `u`, `ul`, `n` — arrived in 6.2 and 7.0.
@@ -4334,12 +4426,26 @@ _CAST_SPELLING = {
     _UINT64: 'uint64',
 }
 
+#: The element types of the arrays `_rendered_typed_array` writes, each with the accelerator its
+#: cast is spelled with: every integer width, `Char` and `String`. These are the arrays the host
+#: hands a script out of a decoder, a split or a typed allocation, and `convert` builds each of
+#: them element by element from the collection the cast is written over.
+_ARRAY_CAST_SPELLING = {
+    **_CAST_SPELLING,
+    _INT32: 'int',
+    _INT64: 'long',
+    _CHAR: 'char',
+    _STRING: 'string',
+}
+
 #: The types a cast *spells* rather than converts to, which is the six widths above, the `Char`
-#: `_rendered_character` writes the same way and the enums `_rendered_enum` writes as the cast of
-#: a member name. One set keys both directions — `render` writes a cast for exactly these and
-#: `read` reads one back for exactly these — so neither can grow without the other and
-#: `read(render(fact)) == fact` cannot quietly stop holding.
-_SPELLED_BY_A_CAST = frozenset(_CAST_SPELLING) | {_CHAR} | _FOLDABLE_ENUMS
+#: `_rendered_character` writes the same way, the enums `_rendered_enum` writes as the cast of
+#: a member name and the arrays `_rendered_typed_array` writes as the cast of their elements. One
+#: set keys both directions — `render` writes a cast for exactly these and `read` reads one back
+#: for exactly these — so neither can grow without the other and `read(render(fact)) == fact`
+#: cannot quietly stop holding.
+_SPELLED_BY_A_CAST = frozenset(_CAST_SPELLING) | {_CHAR} | _FOLDABLE_ENUMS | frozenset(
+    element._replace(ranks=(1,)) for element in _ARRAY_CAST_SPELLING)
 
 
 def render(fact: Ps1Fact) -> Expression | None:
@@ -4377,6 +4483,8 @@ def render(fact: Ps1Fact) -> Expression | None:
         return _rendered_enum(fact)
     if fact.type == _OBJECT_ARRAY:
         return _rendered_array(payload) if isinstance(payload, tuple) else None
+    if fact.type in _SPELLED_BY_A_CAST and fact.type.ranks:
+        return _rendered_typed_array(fact) if isinstance(payload, tuple) else None
     if fact.type == _DOUBLE:
         return _rendered_double(payload)
     if isinstance(payload, bool) or not isinstance(payload, (int, decimal.Decimal)):
@@ -4479,6 +4587,42 @@ def _rendered_array(elements: tuple[Ps1Fact, ...]) -> Expression | None:
             return None
         spelled.append(one)
     return Ps1ArrayLiteral(elements=spelled)
+
+
+def _rendered_typed_array(fact: Ps1Constant) -> Expression | None:
+    """
+    An array of one element type, written as the cast of its elements to that array type, which
+    `_cast_spelling` reads back through `convert`: `[int[]](0, 0)`, `[string[]]('a', 'b')`, and a
+    `Char[]` as the cast of the String its characters spell, `[char[]]'hi'`. Measured, `[int[]]`
+    builds an `Int32[]` converting each element as `[int]` does, and `[char[]]'ABC'` is a `Char[]`
+    of three.
+
+    An integer element is written as the decimal numeral of its value, which the cast converts back
+    without loss for the reason `_CAST_SPELLING` gives. An element that is not a value of the
+    element type has no spelling here: a cast converts what it is handed, so a `$null` among
+    Strings would be read back as whatever the conversion makes of it, which is a different array.
+    """
+    element = typing.cast(Ps1TypeName, array_element(fact.type))
+    payloads: list = []
+    for one in typing.cast(tuple, fact.payload):
+        if not isinstance(one, Ps1Constant) or one.type != element:
+            return None
+        payloads.append(one.payload)
+    type_name = F'{_ARRAY_CAST_SPELLING[element]}[]'
+    if element in (_CHAR, _STRING):
+        if not all(isinstance(one, str) for one in payloads):
+            return None
+        if element == _CHAR:
+            return Ps1CastExpression(type_name=type_name, operand=make_string_literal(''.join(payloads)))
+        spelled: list[Expression] = [make_string_literal(one) for one in payloads]
+    else:
+        if not all(isinstance(one, int) and not isinstance(one, bool) for one in payloads):
+            return None
+        spelled = [Ps1IntegerLiteral(raw=str(one)) for one in payloads]
+    if not spelled:
+        return Ps1CastExpression(type_name=type_name, operand=Ps1ArrayExpression(body=[]))
+    operand = Ps1ParenExpression(expression=Ps1ArrayLiteral(elements=spelled))
+    return Ps1CastExpression(type_name=type_name, operand=operand)
 
 
 def _rendered_double(payload) -> Expression | None:

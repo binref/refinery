@@ -1,19 +1,55 @@
 """
-The .NET text operations PowerShell reaches, computed over Python strings: a regular expression
-rewritten into the dialect Python's `re` reads and replaced with .NET's substitution tokens, the
-bytes `[Convert]::FromBase64String` decodes, the `System.String` instance methods and the composite
-format `-f` applies. Each answers what the host answers or raises where the host raises, and none
-of them decides whether a caller may fold the answer; that is the caller's question.
+The .NET library operations PowerShell reaches beyond its arithmetic: the string operators, the
+`System.String` instance methods, and the static methods of `System.Convert`, `System.String`,
+`System.Text.Encoding` and `System.Math`.
+
+They come in two layers. The lower one computes over Python strings: a regular expression rewritten
+into the dialect Python's `re` reads and replaced with .NET's substitution tokens, the bytes
+`[Convert]::FromBase64String` decodes, the string methods and the composite format `-f` applies;
+each answers what the host answers or raises where the host raises. The upper one is the same
+operations over values of `refinery.lib.scripts.ps1.analysis.values`, typed as the host types their
+results: an operand is read the way the host converts it, and an answer is a fact, with `UNKNOWN`
+where this module names none. Neither layer decides whether a caller may fold an answer; that is
+the caller's question.
 """
 from __future__ import annotations
 
 import base64
+import decimal
+import math
 import re
 
-from typing import Callable
+from typing import Callable, Sequence
 
-from refinery.lib.scripts.ps1.analysis.values import integer_of_digits
-from refinery.lib.scripts.ps1.data import FORMAT_PATTERN
+from refinery.lib.scripts.ps1.analysis.values import (
+    CONVERT_PATTERN,
+    CONVERT_SIGNED,
+    DEFAULT_SETTINGS,
+    NULL,
+    UNKNOWN,
+    Ps1Constant,
+    Ps1Fact,
+    Ps1ValueSettings,
+    coerced_text,
+    convert,
+    elements_of,
+    integer_at,
+    integer_of,
+    integer_of_digits,
+    invariant_text,
+    pattern_at,
+    text_of,
+    type_of,
+)
+from refinery.lib.scripts.ps1.data import (
+    ENCODING_MAP,
+    FORMAT_PATTERN,
+    named_type,
+    resolve_type,
+    static_overloads,
+)
+from refinery.lib.scripts.ps1.dotnet import Ps1TypeName
+from refinery.lib.scripts.ps1.patterns import wildcard_regex
 
 
 class DotnetRegexError(Exception):
@@ -376,3 +412,552 @@ def apply_format_string(fmt: str, args: list[str | int]) -> str | None:
         return FORMAT_PATTERN.sub(replacer, fmt)
     except (IndexError, ValueError):
         return None
+
+
+_STRING = named_type('System.String')
+_CHAR = named_type('System.Char')
+_BOOLEAN = named_type('System.Boolean')
+_BYTE = named_type('System.Byte')
+_INT16 = named_type('System.Int16')
+_INT32 = named_type('System.Int32')
+_INT64 = named_type('System.Int64')
+_DOUBLE = named_type('System.Double')
+_DECIMAL = named_type('System.Decimal')
+_STRING_ARRAY = named_type('System.String[]')
+_CHAR_ARRAY = named_type('System.Char[]')
+_BYTE_ARRAY = named_type('System.Byte[]')
+
+
+class _Oversized(Exception):
+    """
+    Raised while a text is being built once it has grown past what the caller allows.
+    """
+
+
+def _string(text: str) -> Ps1Fact:
+    return Ps1Constant(_STRING, text)
+
+
+def _boolean(truth: bool) -> Ps1Fact:
+    return Ps1Constant(_BOOLEAN, truth)
+
+
+def _strings(texts: Sequence[str | None]) -> Ps1Fact:
+    """
+    The `String[]` holding *texts*, which is what splitting a text builds: measured, `-split` and
+    `.Split()` each hand back a `String[]`. A part the split names no text for refuses the array.
+    """
+    gathered: list[Ps1Fact] = []
+    for text in texts:
+        if text is None:
+            return UNKNOWN
+        gathered.append(_string(text))
+    return Ps1Constant(_STRING_ARRAY, tuple(gathered))
+
+
+def _int32(fact: Ps1Fact) -> int | None:
+    """
+    The `Int32` a count or an argument converts to, as a cast converts it, or `None` where it
+    converts to none.
+    """
+    outcome = convert(fact, _INT32)
+    return None if outcome.may_throw else integer_of(outcome.value)
+
+
+def _written_text(fact: Ps1Fact) -> str | None:
+    """
+    The text a String or a Char is, and `None` for every other value.
+    """
+    return coerced_text(fact) if type_of(fact) in (_STRING, _CHAR) else None
+
+
+def _split_arguments(right: Ps1Fact) -> tuple[Ps1Fact, int] | None:
+    """
+    The delimiter and the Python `maxsplit` a `-split` right operand names.
+
+    5.1 reads a right operand that is a collection as `<delimiter>, <max-substrings>, <options>` in
+    that order. A max-substrings of `n` caps the result at `n` elements, which .NET's
+    `Regex.Split(input, n)` reaches with `n - 1` splits; a zero caps nothing and is the unlimited
+    default the bare operator also passes. Python's `maxsplit` is `n - 1` for `n` at least two, and
+    its zero is that same unlimited, so both map across.
+
+    Three cases are refused rather than answered with a value 5.1 does not produce: a
+    max-substrings of one, which caps at a single unsplit element that `maxsplit` cannot express
+    because its zero already means unlimited; a negative one, which splits a right-to-left regex
+    Python's `re` has no equivalent for; and any explicit split option.
+    """
+    elements = elements_of(right)
+    if elements is None:
+        return right, 0
+    if len(elements) == 1:
+        return elements[0], 0
+    if len(elements) != 2:
+        return None
+    limit = _int32(elements[1])
+    if limit is None or limit == 1 or limit < 0:
+        return None
+    return elements[0], max(limit - 1, 0)
+
+
+def split_operator(subject: Ps1Fact, right: Ps1Fact, case_sensitive: bool) -> Ps1Fact:
+    """
+    What `subject -split right` produces: the `String[]` of the parts the delimiter pattern
+    separates. A collection on the left splits each of its elements, which this does not compute.
+    """
+    text = coerced_text(subject)
+    arguments = _split_arguments(right)
+    if text is None or arguments is None:
+        return UNKNOWN
+    delimiter, count = arguments
+    pattern = coerced_text(delimiter)
+    if pattern is None:
+        return UNKNOWN
+    flags = 0 if case_sensitive else re.IGNORECASE
+    try:
+        return _strings(re.split(dotnet_regex_pattern(pattern), text, maxsplit=count, flags=flags))
+    except re.error:
+        return UNKNOWN
+
+
+def split_unary(subject: Ps1Fact) -> Ps1Fact:
+    """
+    What `-split subject` produces: the `String[]` of the runs of text between whitespace.
+    """
+    text = coerced_text(subject)
+    if text is None:
+        return UNKNOWN
+    return _strings([part for part in re.split(r'\s+', text) if part])
+
+
+def join_operator(
+    items: Ps1Fact,
+    separator: Ps1Fact,
+    settings: Ps1ValueSettings = DEFAULT_SETTINGS,
+) -> Ps1Fact:
+    """
+    What `items -join separator` produces: the text of each element with the separator between
+    two of them, each element written as a string operator writes it — measured, `-join (72, 105)`
+    is `72105` and `-join [char[]](72, 105)` is `Hi`. A value that is not a collection is its own
+    text, and a text longer than the caller allows is declined before it is built.
+    """
+    glue = coerced_text(separator)
+    elements = elements_of(items)
+    parts = [coerced_text(items)] if elements is None else [coerced_text(one) for one in elements]
+    texts = [one for one in parts if one is not None]
+    if glue is None or len(texts) != len(parts):
+        return UNKNOWN
+    if sum(map(len, texts)) + len(glue) * max(len(texts) - 1, 0) > settings.max_size:
+        return UNKNOWN
+    return _string(glue.join(texts))
+
+
+def replace_operator(
+    subject: Ps1Fact,
+    right: Ps1Fact,
+    case_sensitive: bool,
+    settings: Ps1ValueSettings = DEFAULT_SETTINGS,
+) -> Ps1Fact:
+    """
+    What `subject -replace pattern, replacement` produces, with the right operand the two-element
+    collection that names both. A text longer than the caller allows is declined while it is built.
+    """
+    text = coerced_text(subject)
+    elements = elements_of(right)
+    if text is None or elements is None or len(elements) != 2:
+        return UNKNOWN
+    pattern, template = (coerced_text(one) for one in elements)
+    if pattern is None or template is None:
+        return UNKNOWN
+    produce = _dotnet_replacement(template, text)
+    budget = settings.max_size - len(text)
+
+    def bounded(match: re.Match) -> str:
+        nonlocal budget
+        piece = produce(match)
+        budget -= len(piece)
+        if budget < 0:
+            raise _Oversized
+        return piece
+
+    flags = 0 if case_sensitive else re.IGNORECASE
+    try:
+        return _string(re.sub(dotnet_regex_pattern(pattern), bounded, text, flags=flags))
+    except (re.error, DotnetRegexError, _Oversized):
+        return UNKNOWN
+
+
+def match_operator(
+    subject: Ps1Fact,
+    pattern: Ps1Fact,
+    case_sensitive: bool,
+) -> tuple[bool, dict[int, str]] | None:
+    """
+    What `subject -match pattern` finds, or `None` where this cannot say: whether the pattern
+    occurs, and where it does, the `$Matches` table the find leaves. The table holds the whole match
+    under the key `0` and each group that took part under its own number; a group an optional
+    quantifier skipped is no key at all, which is how 5.1 fills it — `'ac' -match '(a)(b)?(c)'`
+    leaves keys `0`, `1` and `3`. A pattern that names a group is refused, because 5.1 keys that
+    group by its name and numbers the others first.
+    """
+    text = coerced_text(subject)
+    expression = coerced_text(pattern)
+    if text is None or expression is None:
+        return None
+    try:
+        found = re.search(expression, text, flags=0 if case_sensitive else re.IGNORECASE)
+    except re.error:
+        return None
+    if found is None:
+        return False, {}
+    if found.re.groupindex:
+        return None
+    table = {0: found.group(0)}
+    for index in range(1, found.re.groups + 1):
+        captured = found.group(index)
+        if captured is not None:
+            table[index] = captured
+    return True, table
+
+
+def like_operator(subject: Ps1Fact, pattern: Ps1Fact, case_sensitive: bool) -> Ps1Fact:
+    """
+    What `subject -like pattern` produces for a text on both sides.
+    """
+    text = _written_text(subject)
+    wildcard = _written_text(pattern)
+    if text is None or wildcard is None:
+        return UNKNOWN
+    compiled = wildcard_regex(wildcard, case_sensitive=case_sensitive)
+    if compiled is None:
+        return UNKNOWN
+    return _boolean(compiled.match(text) is not None)
+
+
+def _method_argument(fact: Ps1Fact) -> int | str | None:
+    """
+    What a `System.String` method is handed for an argument: a number converted to the `Int32` its
+    offsets and counts take, and a text as it stands. `$null` is refused, because what a method
+    makes of it depends on the method: `Replace` reads it as the empty text where `Contains`
+    throws.
+    """
+    if type_of(fact) in (_STRING, _CHAR):
+        return coerced_text(fact)
+    if isinstance(fact, Ps1Constant) and type_of(fact) != _DECIMAL:
+        return _int32(fact)
+    return None
+
+
+def _method_result(value: str | int | bool | list[str]) -> Ps1Fact:
+    if isinstance(value, bool):
+        return _boolean(value)
+    if isinstance(value, int):
+        return integer_at(_INT32, value)
+    if isinstance(value, list):
+        return _strings(value)
+    return _string(value)
+
+
+def _replaced_size(text: str, old: str, new: str) -> int:
+    return len(text) + text.count(old) * max(len(new) - len(old), 0)
+
+
+def string_method(
+    subject: Ps1Fact,
+    method: str,
+    args: Sequence[Ps1Fact],
+    settings: Ps1ValueSettings = DEFAULT_SETTINGS,
+) -> Ps1Fact:
+    """
+    What calling the instance method *method* on *subject* produces. A `System.Char` carries none
+    of a String's text methods, so 5.1 throws for `([char]65).ToUpper()` and `.Trim()` where it
+    answers the same call on a String; its `ToString` is the one-character String it spells. A text
+    longer than the caller allows is declined before it is built.
+    """
+    method = method.lower()
+    if type_of(subject) == _CHAR:
+        written = coerced_text(subject)
+        if written is None or method != 'tostring' or args:
+            return UNKNOWN
+        return _string(written)
+    text = text_of(subject)
+    coerced = [_method_argument(one) for one in args]
+    arguments = [one for one in coerced if one is not None]
+    if text is None or len(arguments) != len(coerced):
+        return UNKNOWN
+    if method == 'tochararray' and not arguments:
+        return Ps1Constant(_CHAR_ARRAY, tuple(Ps1Constant(_CHAR, one) for one in text))
+    if method in ('padleft', 'padright') and 1 <= len(arguments) <= 2:
+        return _padded(text, method == 'padleft', arguments, settings)
+    if method == 'replace' and len(arguments) == 2:
+        old, new = arguments
+        if not isinstance(old, str) or not isinstance(new, str) or not old:
+            return UNKNOWN
+        if _replaced_size(text, old, new) > settings.max_size:
+            return UNKNOWN
+    try:
+        return _method_result(apply_string_method(text, method, arguments))
+    except (StringMethodError, IndexError, ValueError, TypeError, OverflowError):
+        return UNKNOWN
+
+
+def _padded(text: str, left: bool, arguments: list[int | str], settings: Ps1ValueSettings) -> Ps1Fact:
+    width, *fill = arguments
+    character = fill[0] if fill else ' '
+    if not isinstance(width, int) or width < 0 or width > settings.max_size:
+        return UNKNOWN
+    if not isinstance(character, str) or len(character) != 1:
+        return UNKNOWN
+    return _string(text.rjust(width, character) if left else text.ljust(width, character))
+
+
+_BASED_TARGETS = {
+    'tobyte'  : _BYTE,
+    'toint16' : _INT16,
+    'toint32' : _INT32,
+    'toint64' : _INT64,
+}
+
+
+def _based_number(source: Ps1Fact, base: Ps1Fact, target: Ps1TypeName) -> Ps1Fact:
+    """
+    The numeral a based `Convert` method reads as a value of the width *target* names, refused
+    where 5.1 refuses it: the bases it accepts are two, eight, ten and sixteen, and a sign it takes
+    at ten alone, so `'-10'` at sixteen is the `ArgumentException` the host raises rather than the
+    minus sixteen Python's `int` reads. Whitespace is not read either. Off base ten the digits are
+    the bit pattern `pattern_at` reads, so `'FFFFFFFF'` at sixteen is the Int32 -1 and a `'1FF'` a
+    Byte refuses rather than masks; at ten they are a magnitude against the range the width holds,
+    so `'-40000'` an Int16 refuses rather than wraps.
+    """
+    text = invariant_text(source)
+    radix = _int32(base)
+    if text is None or radix not in (2, 8, 10, 16):
+        return UNKNOWN
+    if radix == 10:
+        if CONVERT_SIGNED.match(text) is None:
+            return UNKNOWN
+        return integer_at(target, int(text))
+    if CONVERT_PATTERN[radix].match(text) is None:
+        return UNKNOWN
+    return pattern_at(target, int(text, radix))
+
+
+def convert_method(method: str, args: Sequence[Ps1Fact]) -> Ps1Fact:
+    """
+    What the static method *method* of `System.Convert` produces for *args*.
+    """
+    method = method.lower()
+    target = _BASED_TARGETS.get(method)
+    if target is not None and len(args) == 2:
+        return _based_number(args[0], args[1], target)
+    if len(args) != 1:
+        return UNKNOWN
+    argument, = args
+    if method == 'tochar':
+        if type_of(argument) == _CHAR:
+            return argument
+        code = integer_of(argument)
+        return UNKNOWN if code is None or not 0 <= code <= 0xFFFF else Ps1Constant(_CHAR, chr(code))
+    if method == 'tostring':
+        text = '' if argument is NULL else invariant_text(argument)
+        return UNKNOWN if text is None else _string(text)
+    if method == 'frombase64string':
+        text = text_of(argument)
+        decoded = None if text is None else dotnet_from_base64(text)
+        if decoded is None:
+            return UNKNOWN
+        return Ps1Constant(_BYTE_ARRAY, tuple(Ps1Constant(_BYTE, one) for one in decoded))
+    if method == 'tobase64string':
+        octets = _octets(argument)
+        return UNKNOWN if octets is None else _string(base64.b64encode(octets).decode('ascii'))
+    return UNKNOWN
+
+
+def _octets(fact: Ps1Fact) -> bytes | None:
+    """
+    The bytes a collection converts to where a method takes a `Byte[]`, as a `[byte[]]` cast
+    converts it, or `None` for a value that is not a collection or an element that does not convert.
+    """
+    if elements_of(fact) is None:
+        return None
+    outcome = convert(fact, _BYTE_ARRAY)
+    converted = None if outcome.may_throw else elements_of(outcome.value)
+    if converted is None:
+        return None
+    octets = bytearray()
+    for one in converted:
+        number = integer_of(one)
+        if number is None:
+            return None
+        octets.append(number)
+    return bytes(octets)
+
+
+def decoded_text(items: Ps1Fact, encoding: str) -> Ps1Fact:
+    """
+    What `GetString` of the named .NET encoding produces from a collection of bytes. A byte
+    sequence the encoding does not decode is refused: .NET writes a replacement character there
+    where Python raises, and which one it writes is not something this computes.
+    """
+    octets = _octets(items)
+    if octets is None:
+        return UNKNOWN
+    try:
+        return _string(octets.decode(ENCODING_MAP.get(encoding.lower(), encoding.lower())))
+    except (UnicodeDecodeError, LookupError):
+        return UNKNOWN
+
+
+def _culture_free_text(fact: Ps1Fact) -> str | None:
+    """
+    The text a .NET method writes a value as by calling its `ToString`, which is the current
+    culture's for a number with a fraction and so named only for the values no culture writes
+    differently; `$null` writes nothing.
+    """
+    return '' if fact is NULL else invariant_text(fact)
+
+
+def _culture_free_texts(facts: Sequence[Ps1Fact]) -> list[str] | None:
+    texts: list[str] = []
+    for fact in facts:
+        text = _culture_free_text(fact)
+        if text is None:
+            return None
+        texts.append(text)
+    return texts
+
+
+def string_static(method: str, args: Sequence[Ps1Fact]) -> Ps1Fact:
+    """
+    What the static method *method* of `System.String` produces for *args*.
+    """
+    method = method.lower()
+    if method == 'isnullorempty' and len(args) == 1:
+        argument, = args
+        if argument is NULL:
+            return _boolean(True)
+        if not isinstance(argument, Ps1Constant) or elements_of(argument) is not None:
+            return UNKNOWN
+        return _boolean(text_of(argument) == '')
+    if method == 'join' and len(args) >= 2:
+        separator = _culture_free_text(args[0])
+        elements = elements_of(args[1]) if len(args) == 2 else None
+        texts = _culture_free_texts(args[1:] if elements is None else elements)
+        if separator is None or texts is None:
+            return UNKNOWN
+        return _string(separator.join(texts))
+    texts = _culture_free_texts(args)
+    if not texts:
+        return UNKNOWN
+    if method == 'concat':
+        return _string(''.join(texts))
+    if method == 'format':
+        template, *values = texts
+        formatted = apply_format_string(template, list(values))
+        return UNKNOWN if formatted is None else _string(formatted)
+    return UNKNOWN
+
+
+def _bound_overload(
+    overloads: list[dict],
+    args: Sequence[Ps1Fact],
+) -> tuple[Ps1TypeName, list[Ps1Constant]] | None:
+    """
+    The overload a static method call binds to and the arguments as that overload receives them, or
+    `None` where this cannot say which one the host picks. An overload whose parameter types are the
+    arguments' own types is the one every binder picks; where there is none, a method with one
+    overload of that arity is handed each argument converted to its parameter type, as a cast
+    converts it. Anything else is a choice between overloads that was never measured.
+    """
+    signatures = [
+        signature for overload in overloads
+        if (signature := _signature(overload)) is not None and len(signature[1]) == len(args)
+    ]
+    given = [type_of(one) for one in args]
+    chosen = next((signature for signature in signatures if signature[1] == given), None)
+    if chosen is None and len(signatures) == 1:
+        chosen = signatures[0]
+    if chosen is None:
+        return None
+    returns, parameters = chosen
+    bound: list[Ps1Constant] = []
+    for argument, parameter in zip(args, parameters):
+        outcome = convert(argument, parameter)
+        if outcome.may_throw or not isinstance(outcome.value, Ps1Constant):
+            return None
+        bound.append(outcome.value)
+    return returns, bound
+
+
+def _signature(overload: dict) -> tuple[Ps1TypeName, list[Ps1TypeName]] | None:
+    """
+    The return type and the parameter types of a collected overload, in the order the parameters
+    are written, or `None` for an overload naming a type the table does not resolve.
+    """
+    returns = resolve_type(overload['returns'])
+    parameters: list[Ps1TypeName] = []
+    for parameter in sorted(overload['parameters'], key=lambda one: one['position']):
+        resolved = resolve_type(parameter['type'])
+        if resolved is None:
+            return None
+        parameters.append(resolved)
+    return None if returns is None else (returns, parameters)
+
+
+def _rounded(number, rounding: str):
+    if isinstance(number, decimal.Decimal):
+        return number.to_integral_value(rounding=rounding)
+    if rounding == decimal.ROUND_FLOOR:
+        return float(math.floor(number))
+    if rounding == decimal.ROUND_CEILING:
+        return float(math.ceil(number))
+    return float(round(number))
+
+
+def _square_root(number):
+    if not isinstance(number, float) or number < 0:
+        raise ValueError
+    return math.sqrt(number)
+
+
+def _power(base, exponent):
+    if not isinstance(base, float) or not isinstance(exponent, float):
+        raise ValueError
+    return math.pow(base, exponent)
+
+
+_MATH: dict[str, Callable] = {
+    'abs'     : abs,
+    'floor'   : lambda number: _rounded(number, decimal.ROUND_FLOOR),
+    'ceiling' : lambda number: _rounded(number, decimal.ROUND_CEILING),
+    'round'   : lambda number: _rounded(number, decimal.ROUND_HALF_EVEN),
+    'pow'     : _power,
+    'sqrt'    : _square_root,
+    'min'     : min,
+    'max'     : max,
+}
+
+
+def math_method(method: str, args: Sequence[Ps1Fact]) -> Ps1Fact:
+    """
+    What the static method *method* of `System.Math` produces for *args*, typed by the overload
+    the call binds to: measured, `[Math]::Sqrt(36)` is the Double 6, and `[Math]::Abs(-3)` binds
+    the `Int32` overload and is the Int32 3. `Round` is computed for one argument only, which rounds
+    half to even; the overload with a digit count rounds by a rule nothing here measured.
+    """
+    compute = _MATH.get(method.lower())
+    bound = None if compute is None else _bound_overload(static_overloads('System.Math', method), args)
+    if compute is None or bound is None:
+        return UNKNOWN
+    returns, arguments = bound
+    try:
+        number = compute(*(one.payload for one in arguments))
+    except (ValueError, OverflowError, TypeError, ArithmeticError):
+        return UNKNOWN
+    if returns == _DOUBLE:
+        valid = isinstance(number, float) and math.isfinite(number)
+        return Ps1Constant(_DOUBLE, number) if valid else UNKNOWN
+    if returns == _DECIMAL:
+        return Ps1Constant(_DECIMAL, number) if isinstance(number, decimal.Decimal) else UNKNOWN
+    if isinstance(number, bool) or not isinstance(number, int):
+        return UNKNOWN
+    return integer_at(returns, number)

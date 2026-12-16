@@ -18,7 +18,6 @@ import copy
 import enum
 import functools
 import lzma
-import operator
 import re
 import typing
 
@@ -1021,15 +1020,6 @@ GET_COMMAND_ALIASES = frozenset({'get-command', 'gcm'})
 
 FOREACH_ALIASES = frozenset({'%', 'foreach', 'foreach-object'})
 
-COMPARISON_OPS = {
-    '-eq': operator.eq,
-    '-ne': operator.ne,
-    '-lt': operator.lt,
-    '-le': operator.le,
-    '-gt': operator.gt,
-    '-ge': operator.ge,
-}
-
 ENCODING_MAP = {
     'ascii'            : 'ascii',            # noqa
     'bigendianunicode' : 'utf-16-be',        # noqa
@@ -2012,10 +2002,8 @@ class OperatorOutcome(typing.NamedTuple):
         `may_throw` answers a different question, and reading it as this one conflates them: `$true *
         2` throws with nothing witnessed, while `$true / 2` is 0.5 and throws only over a divisor the
         left operand has no part in. The claim is about the *cell*, never one operand; projecting it
-        onto a side (`_NO_OPERATOR_METHOD_ON_BOOLEAN`) needs its own operand-wise evidence and is
-        sound only because it is used to refuse, where a wrong projection costs a fold rather than
-        inventing a value. A cell that produced `$null` did produce something, so `may_be_null`
-        excludes it.
+        onto a side needs its own operand-wise evidence. A cell that produced `$null` did produce
+        something, so `may_be_null` excludes it.
         """
         return self.may_throw and not self.may_be_null and not self.types
 

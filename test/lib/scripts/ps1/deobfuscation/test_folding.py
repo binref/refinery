@@ -2387,15 +2387,24 @@ class TestPs1AConversionBetweenTwoNamesSharesInBothDirections(TestPs1):
         '$y = [int[]]$x',
     )
 
+    _COPY_READ = (
+        'Write-Output (1, 2, 3)',
+        'Write-Output ([int[]](1, 2, 3))',
+    )
+
     def _assertEachConversionLeavesTheReadOrAnswersItsOwnCase(self, tail: str, stored: str) -> None:
-        for definitions, answer in (
-            (self._SHARING, F'Write-Output ({stored})'),
-            (self._COPYING, 'Write-Output (1, 2, 3)'),
-        ):
-            for definition in definitions:
-                with self.subTest(definition):
-                    source = F'$x = 1, 2, 3\n{definition}\n{tail}'
-                    self._assertDeobfuscatesToOneOf(source, source, answer)
+        for definition in self._SHARING:
+            with self.subTest(definition):
+                source = F'$x = 1, 2, 3\n{definition}\n{tail}'
+                self._assertDeobfuscatesToOneOf(source, source, F'Write-Output ({stored})')
+        for definition in self._COPYING:
+            with self.subTest(definition):
+                source = F'$x = 1, 2, 3\n{definition}\n{tail}'
+                output = self._deobfuscate(source)
+                self.assertTrue(
+                    output == self._untouched(source) or output.splitlines()[-1] in self._COPY_READ,
+                    output,
+                )
 
     def test_a_store_through_the_second_name_reaches_the_first_only_where_the_two_share(self):
         self._assertEachConversionLeavesTheReadOrAnswersItsOwnCase(

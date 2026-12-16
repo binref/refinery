@@ -67,6 +67,7 @@ from refinery.lib.scripts.ps1.deobfuscation.helpers import (
     extract_foreach_scriptblock,
     is_pipeline_item,
     is_static_type_call,
+    too_large_to_write,
     unwrap_single_paren,
 )
 from refinery.lib.scripts.ps1.deobfuscation.substitution import (
@@ -531,20 +532,12 @@ def _folded(outcome) -> Expression | None:
     throw is never folded: the script's throw is part of what it does, and replacing it with the
     value the operation would have had deletes that. Everything else is left to `render`, which is
     the one place that decides whether a value has a spelling — including `$null`, which is a value
-    an operation can produce and not a sign that it produced nothing. A collection of more than
-    `_MAX_STRING_EXPAND` elements is not written: the domain builds one where the script does, and
-    the fold would write every element into the script text.
+    an operation can produce and not a sign that it produced nothing. A collection too large to
+    write (`refinery.lib.scripts.ps1.deobfuscation.helpers.too_large_to_write`) is not written.
     """
-    if outcome.may_throw:
+    if outcome.may_throw or too_large_to_write(outcome.value):
         return None
-    value = outcome.value
-    if (
-        isinstance(value, Ps1Constant)
-        and isinstance(value.payload, tuple)
-        and len(value.payload) > _MAX_STRING_EXPAND
-    ):
-        return None
-    return render(value)
+    return render(outcome.value)
 
 
 class Ps1ConstantFolding(Transformer):

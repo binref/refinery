@@ -22,23 +22,28 @@ from refinery.lib.scripts.ps1.analysis.effects import (
     output_sink,
 )
 from refinery.lib.scripts.ps1.analysis.values import (
+    COMPARISON_OPERATORS,
+    Ps1Constant,
+    Ps1Fact,
+    apply,
+    elements_of,
+    fact_of,
     integer_of,
     is_truthy,
     read,
     statement_certainly_throws,
+    switch_matches,
 )
 from refinery.lib.scripts.ps1.ast import (
     get_body,
     get_command_name,
-    is_builtin_variable,
     unwrap_parens,
 )
-from refinery.lib.scripts.ps1.data import COMPARISON_OPS, KNOWN_CMDLETS
+from refinery.lib.scripts.ps1.data import KNOWN_CMDLETS
 from refinery.lib.scripts.ps1.deobfuscation.helpers import (
     is_pipeline_item,
     store_dropped_to_value,
     switch_clause_body,
-    switch_matches,
 )
 from refinery.lib.scripts.ps1.deobfuscation.removal import Ps1RemovalPlans
 from refinery.lib.scripts.ps1.model import (
@@ -56,7 +61,6 @@ from refinery.lib.scripts.ps1.model import (
     Ps1ForLoop,
     Ps1IfStatement,
     Ps1IntegerLiteral,
-    Ps1RealLiteral,
     Ps1ScopeModifier,
     Ps1ScriptBlock,
     Ps1StringLiteral,
@@ -253,8 +257,7 @@ def _evaluate_for_condition(node: Ps1ForLoop) -> bool | None:
         return None
     if not isinstance(cond, Ps1BinaryExpression):
         return None
-    op_fn = COMPARISON_OPS.get(cond.operator.lower())
-    if op_fn is None:
+    if cond.operator.lower() not in COMPARISON_OPERATORS:
         return None
     var_name = init.target.name.lower()
     var_scope = init.target.scope
@@ -262,7 +265,18 @@ def _evaluate_for_condition(node: Ps1ForLoop) -> bool | None:
     right_val = _resolve_side(cond.right, var_name, var_scope, init_val)
     if left_val is None or right_val is None:
         return None
-    return bool(op_fn(left_val, right_val))
+    return _compared(cond.operator, left_val, right_val)
+
+
+def _compared(operator: str, left: int, right: int) -> bool | None:
+    """
+    What a comparison answers for two integers, or `None` where the value module names no answer.
+    """
+    outcome = apply(operator, fact_of(left), fact_of(right))
+    answer = outcome.value
+    if outcome.may_throw or not isinstance(answer, Ps1Constant) or not isinstance(answer.payload, bool):
+        return None
+    return answer.payload
 
 
 def _resolve_side(
@@ -325,17 +339,17 @@ def _counter_condition(cond, var_name: str, var_scope: Ps1ScopeModifier):
     """
     if not isinstance(cond, Ps1BinaryExpression):
         return None
-    op_fn = COMPARISON_OPS.get(cond.operator.lower())
-    if op_fn is None:
+    operator = cond.operator.lower()
+    if operator not in COMPARISON_OPERATORS:
         return None
     left_int = integer_of(read(cond.left))
     right_int = integer_of(read(cond.right))
     if _is_counter_variable(cond.left, var_name, var_scope) and right_int is not None:
         bound = right_int
-        return (lambda value: bool(op_fn(value, bound))), bound
+        return (lambda value: _compared(operator, value, bound)), bound
     if _is_counter_variable(cond.right, var_name, var_scope) and left_int is not None:
         bound = left_int
-        return (lambda value: bool(op_fn(bound, value))), bound
+        return (lambda value: _compared(operator, bound, value)), bound
     return None
 
 
@@ -375,7 +389,9 @@ def _simulate_empty_for_terminal(node: Ps1ForLoop) -> tuple[Ps1Variable, int] | 
     cap = min(abs(bound - init_int) // abs(delta) + 2, 100_000)
     value = init_int
     iterations = 0
-    while predicate(value):
+    while (truth := predicate(value)) is not False:
+        if truth is None:
+            return None
         value += delta
         iterations += 1
         if iterations > cap:
@@ -415,22 +431,14 @@ def _body_running_once(
     return list(once)
 
 
-_NO_LITERAL = object()
-
-
-def _switch_literal(node):
+def _switch_literal(node) -> Ps1Fact | None:
     """
-    Extract the constant `int`/`str`/`bool` value a switch value or clause condition compares with,
-    or `_NO_LITERAL` when it is not a compile-time constant.
+    The one value a switch value or clause condition spells, or `None` where it spells none.
     """
-    node = unwrap_parens(node)
-    if isinstance(node, (Ps1IntegerLiteral, Ps1RealLiteral, Ps1StringLiteral)):
-        return node.value
-    if is_builtin_variable(node, {'true'}):
-        return True
-    if is_builtin_variable(node, {'false'}):
-        return False
-    return _NO_LITERAL
+    fact = read(node)
+    if not isinstance(fact, Ps1Constant) or elements_of(fact) is not None:
+        return None
+    return fact
 
 
 def _type_definition_ids(node: Node) -> set[int]:
@@ -726,7 +734,7 @@ class Ps1DeadCodeElimination(Transformer):
         if node.regex or node.wildcard or node.file:
             return None
         value = _switch_literal(node.value)
-        if value is _NO_LITERAL:
+        if value is None:
             return None
         default_body: list[Statement] | None = None
         result: list[Statement] = []
@@ -736,10 +744,10 @@ class Ps1DeadCodeElimination(Transformer):
                 default_body = block.body
                 continue
             cond_val = _switch_literal(condition)
-            if cond_val is _NO_LITERAL:
+            if cond_val is None:
                 # A non-constant clause condition might match at runtime; cannot resolve statically.
                 return None
-            match = switch_matches(value, cond_val, case_sensitive=node.case_sensitive)
+            match = switch_matches(value, cond_val, node.case_sensitive)
             if match is None:
                 return None
             if match:

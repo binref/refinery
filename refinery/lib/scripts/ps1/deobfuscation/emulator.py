@@ -3,18 +3,21 @@ Evaluate user-defined PowerShell functions called with constant arguments.
 """
 from __future__ import annotations
 
-import base64
-import re
-
 from collections import ChainMap, defaultdict
 from typing import TYPE_CHECKING, NoReturn
 
 if TYPE_CHECKING:
-    from typing import Iterable, Mapping, Sequence, TypeAlias
+    from typing import Any, Callable, Hashable, Iterable, Mapping, Sequence
 
-    _Value: TypeAlias = 'str | int | float | bool | list | None | _MatchTable'
-
-from refinery.lib.scripts import Block, Node, Statement, Transformer
+from refinery.lib.scripts import (
+    Block,
+    Node,
+    Statement,
+    Transformer,
+    _clone_node,
+    canonical,
+    tree_root,
+)
 from refinery.lib.scripts.ps1.analysis.blocks import reads_one_of, runs_alike_in_the_scope_around_it
 from refinery.lib.scripts.ps1.analysis.cache import Ps1ModelCache, model_cache
 from refinery.lib.scripts.ps1.analysis.commands import CommandKind, Ps1CommandModel
@@ -23,6 +26,7 @@ from refinery.lib.scripts.ps1.analysis.effects import (
     opens_a_redirection_target,
     takes_output_away,
 )
+from refinery.lib.scripts.ps1.analysis.identity import object_sources
 from refinery.lib.scripts.ps1.analysis.model import (
     Binding,
     Ps1NameSet,
@@ -32,32 +36,45 @@ from refinery.lib.scripts.ps1.analysis.model import (
 )
 from refinery.lib.scripts.ps1.analysis.separator import OFS_FALLBACK, OFS_NAME
 from refinery.lib.scripts.ps1.analysis.textops import (
-    DotnetRegexError,
-    StringMethodError,
-    apply_format_string,
-    apply_string_method,
-    dotnet_from_base64,
-    dotnet_regex_replace,
+    convert_method,
+    decoded_text,
+    join_operator,
+    like_operator,
+    match_operator,
+    math_method,
+    replace_operator,
+    split_operator,
+    split_unary,
+    string_method,
+    string_static,
 )
 from refinery.lib.scripts.ps1.analysis.values import (
-    CONVERT_PATTERN,
-    CONVERT_SIGNED,
+    NULL,
     UNKNOWN,
+    Ps1Array,
     Ps1Constant,
     Ps1Fact,
+    Ps1ValueSettings,
+    apply,
     apply_unary,
-    char_fact,
-    coerced_text,
-    collect_facts,
-    collection_fact,
-    fact_of,
+    array_element,
+    convert,
+    convert_as,
+    elements_of,
+    frozen,
     integer_at,
     integer_of,
+    invariant_text,
     make_string_literal,
     null_expression,
-    pattern_at,
     read,
+    read_operand,
     render,
+    survives_being_written,
+    switch_matches,
+    text_of,
+    truth_of,
+    type_of,
 )
 from refinery.lib.scripts.ps1.analysis.world import (
     WorldRole,
@@ -72,15 +89,12 @@ from refinery.lib.scripts.ps1.ast import (
     is_builtin_variable,
     is_piped_into,
     normalize_command_name,
-    normalize_dotnet_type_name,
     standalone_command_statement,
     stands_in_a_stream,
     unwrap_parens,
     writes_nothing_as_a_statement,
 )
 from refinery.lib.scripts.ps1.data import (
-    COMPARISON_OPS,
-    ENCODING_MAP,
     PS1_AUTOMATIC_VARIABLES,
     PS1_KNOWN_VARIABLES,
     SIMPLE_IDENTIFIER,
@@ -92,11 +106,7 @@ from refinery.lib.scripts.ps1.deobfuscation.constants import PS1_ENGINE_VARIABLE
 from refinery.lib.scripts.ps1.deobfuscation.helpers import (
     detect_encoding_chain,
     extract_foreach_scriptblock,
-    ps_divide,
-    ps_modulo,
-    ps_shift_left,
-    ps_shift_right,
-    switch_matches,
+    too_large_to_write,
 )
 from refinery.lib.scripts.ps1.deobfuscation.removal import Ps1RemovalPlan, Ps1RemovalPlans
 from refinery.lib.scripts.ps1.deobfuscation.substitution import (
@@ -153,7 +163,6 @@ from refinery.lib.scripts.ps1.model import (
     Ps1WhileLoop,
 )
 from refinery.lib.scripts.ps1.options import eval_is_trusted
-from refinery.lib.scripts.ps1.patterns import wildcard_regex
 
 _MAX_INTERPRETER_ITERATIONS = 100_000
 _MAX_INTERPRETER_STRING_LEN = 1_000_000
@@ -163,10 +172,13 @@ _MAX_INTERPRETER_DEPTH = 64
 #: spells it back as a literal recursion this deep, so the run's budget goes to the refusal instead.
 _MAX_INTERPRETER_NESTING = 100
 
-#: The absence of a name from the interpreter environment, which a stored `$null` is not: the
-#: pipeline variable is bound for a `switch` clause scan and restored to whichever of the two it
-#: was, and the sentinel keeps a name the environment never held from reading as one it did.
-_UNBOUND = object()
+#: How many array elements, and how many String characters, the interpreter builds in the time one
+#: step of its budget takes. Measured: a pass of a loop takes about 25 µs, building an array with
+#: identity about 45 ns per element and copying a String about 45 µs per million characters. A
+#: value built is charged one step per this many, so a loop that appends to what it holds pays for
+#: every copy it makes, and the budget bounds its time as it bounds any other loop's.
+_ELEMENTS_PER_STEP = 512
+_CHARACTERS_PER_STEP = 0x80000
 
 #: What a script may read unseen before the cache of one run has said otherwise: nothing.
 _NOTHING_UNSEEN = Ps1NameSet(False, frozenset())
@@ -176,170 +188,98 @@ _NOTHING_UNSEEN = Ps1NameSet(False, frozenset())
 #: `_runs_code_the_tree_cannot_see` has found such a site.
 _EVERY_NAME_UNSEEN = Ps1NameSet(True, frozenset())
 
-#: The operators whose *left* operand a `Boolean` may not be. 5.1 dispatches an operator to a method
-#: on the left operand's type and `Boolean` carries none of these three, so `$true * 2` is
-#: `The operation '[System.Boolean] * [System.Int32]' is not defined` — where the interpreter would
-#: answer a number, because Python's `bool` is an `int` and nothing here carries the .NET type that
-#: tells the two apart. What is left out is left out on the same measurement: `$true + 1`,
-#: `$true / 2` and `$true -bxor 1` are values on 5.1, and a `Boolean` on the *right* is a value for
-#: every one of the ten. The measured grid is not the oracle for this list — it answers a cell and
-#: not an operand, so its throw over `/` and `%` is the divisor `$false`, which `ps_divide` and
-#: `ps_modulo` already refuse where it stands.
-_NO_OPERATOR_METHOD_ON_BOOLEAN = frozenset({'*', '-shl', '-shr'})
+_OBJECT = named_type('System.Object')
+_OBJECT_ARRAY = named_type('System.Object[]')
+_STRING = named_type('System.String')
+_CHAR = named_type('System.Char')
+_BOOLEAN = named_type('System.Boolean')
+_INT32 = named_type('System.Int32')
+_DOUBLE = named_type('System.Double')
+_DECIMAL = named_type('System.Decimal')
 
-#: The operators whose *left* operand a `Char` may not be, the same three the grid's `System.Char`
-#: row marks as always throwing. 5.1 dispatches to a method on the left type and a `Char` carries
-#: none of these, so `[char]65 -shl 2` is `The operation '[System.Char] -shl [System.Int32]' is not
-#: defined` — where the interpreter, carrying the Char as the one-character string it spells, would
-#: shift its code point. A Char on the *right* is a value for every one: it is the count a shift
-#: reads and the number `-band`, `-bor` and `-bxor` fold against.
-_NO_OPERATOR_METHOD_ON_CHAR = frozenset({'*', '-shl', '-shr'})
+_TRUE = Ps1Constant(_BOOLEAN, True)
+_FALSE = Ps1Constant(_BOOLEAN, False)
+_ONE = Ps1Constant(_INT32, 1)
+_EMPTY = Ps1Constant(_STRING, '')
 
-#: The one element type `Ps1ForEachPipeline._get_constant_array` may drop off an array cast that the
-#: script's own spelling does not already name: a `Char` is measured against `UInt16` because a code
-#: point is what it holds, and the domain's integer widths carry no cell for `Char` itself.
-_CHAR_WIDTH = named_type('System.UInt16')
+#: The element types whose arrays `New-Object` fills with the zero of the type, which is what a cast
+#: of `$null` to each converts to; an array of a reference type holds `$null` in every cell instead.
+_ZEROED_ELEMENTS = frozenset(named_type(name) for name in (
+    'System.Boolean',
+    'System.Byte',
+    'System.Char',
+    'System.Double',
+    'System.Int16',
+    'System.Int32',
+    'System.Int64',
+    'System.SByte',
+    'System.UInt16',
+    'System.UInt32',
+    'System.UInt64',
+))
+_NULLED_ELEMENTS = frozenset({_OBJECT, _STRING})
 
-_BYTE_WIDTH = named_type('System.Byte')
+#: The parameter types 5.1 binds only a value of their own type to, where every other declared type
+#: converts what it is given: a `Boolean` parameter refuses a String outright.
+_BOUND_AS_THEY_ARE = frozenset({_BOOLEAN, named_type('System.Management.Automation.SwitchParameter')})
 
-_INT16_WIDTH = named_type('System.Int16')
-_INT32_WIDTH = named_type('System.Int32')
-_INT64_WIDTH = named_type('System.Int64')
+#: The compound assignments, each the binary operator it applies between what the name holds and
+#: what it is given.
+_COMPOUND_OPERATORS = {
+    '+=': '+',
+    '-=': '-',
+    '*=': '*',
+    '/=': '/',
+    '%=': '%',
+}
+
+#: The string operators by every spelling 5.1 accepts, each mapped to the operation it names,
+#: whether the case of a text counts, and whether its answer is negated: the bare spelling and the
+#: `-i` one ignore the case and the `-c` one keeps it.
+_STRING_OPERATORS: dict[str, tuple[str, bool, bool]] = {
+    F'-{prefix}{negation}{base}': (base, prefix == 'c', negation == 'not')
+    for base, negations in (
+        ('split', ('',)),
+        ('replace', ('',)),
+        ('match', ('', 'not')),
+        ('like', ('', 'not')),
+        ('contains', ('', 'not')),
+        ('in', ('', 'not')),
+    )
+    for negation in negations
+    for prefix in ('', 'i', 'c')
+}
 
 
-def _width_of(spelling: str) -> Ps1TypeName | None:
+class _Nothing(Ps1Fact):
     """
-    The type an element of an array cast to *spelling* is measured against, or `None` for a spelling
-    that names no type at all.
-
-    Which spellings name a type is `refinery.lib.scripts.ps1.data.resolve_type` and not a table of
-    its own, because a table would have to restate the accelerators 5.1 has and a name it invented
-    is the one mistake that costs a fold its soundness: `[ushort]` does not resolve on 5.1, so a
-    script written with it stops there, and a table that carried it would drop the cast and fold on
-    past the error. Whether the type it names is a width the item survives is `integer_at`'s
-    question, asked in `_fills_the_width`, so this refuses nothing that resolves.
-    """
-    return _CHAR_WIDTH if spelling == 'char' else resolve_type(spelling)
-
-
-def _value_of(fact: Ps1Fact) -> tuple[bool, _Value]:
-    """
-    The interpreter's own currency for a value the domain names, or `(False, None)` where its
-    currency cannot hold that value.
-
-    The test is a **round trip** rather than a list of types this happens to know: a `_Value`
-    carries a magnitude and a Python kind and no .NET type at all, so it may stand for a fact only
-    where `refinery.lib.scripts.ps1.analysis.values.fact_of` gives that same fact back. What that
-    refuses is exactly what carrying the value here would lose — a Char, whose payload is a
-    String's; a Decimal; and every integer written at a width its own magnitude does not take, so
-    `[byte] 5` is declined rather than folded back out as the Int32 `5`. It is one rule, so the
-    types the interpreter grows into cannot come apart from the types it may accept.
-
-    **`$null` is refused although it round-trips**, because the round trip is about the value and
-    this is about the currency: `None` is what the interpreter also uses for a statement that
-    emitted nothing, and `_Ps1Interpreter._append` drops it on that reading. A `$null` handed in as
-    an item comes back out of the stream as an item that is not there, so `1, $null, 2 | %{ $_ }`
-    would fold to a collection of two. Until the interpreter has a mark for *no output*, an
-    emitted `$null` is a value it cannot carry.
-    """
-    carried = _carried(fact)
-    if carried is None:
-        return False, None
-    return (True, carried) if fact_of(carried) == fact else (False, None)
-
-
-def _fills_the_width(fact: Ps1Fact, width: str) -> bool:
-    """
-    Whether an element of an array cast to *width* is a number that width holds, which is what
-    `Ps1ForEachPipeline._get_constant_array` needs before it may drop the cast and hand the element
-    on as the number written inside it.
-
-    Two ways to fail and they fail alike here. An element that is not a number at all is converted
-    by the cast rather than merely renamed — `[int[]]('1', '2')` hands out Int32s where the text
-    would concatenate. And a number the width does not hold is not converted at all: 5.1 throws on
-    `[byte[]](300, 1)`, so a fold that answered `300, 1` would put a value where the script has an
-    error.
-    """
-    named = _width_of(width)
-    found = integer_of(fact)
-    if named is None or found is None:
-        return False
-    return integer_at(named, found) is not UNKNOWN
-
-
-def _carried(fact: Ps1Fact) -> _Value:
-    """
-    The Python object under a fact, read with no regard for whether it stands for the value —
-    which is `_value_of`'s question and is asked of the answer rather than of the parts.
-
-    `None` is this function's refusal and never a value it carries, which is what lets an element
-    refuse the collection around it: a `$null` item reads as `None` here and the interpreter's
-    stream deletes a `None`, so a collection holding one would come back a member short. That is
-    the same refusal `_value_of` states for a `$null` handed over on its own, and stating it here
-    is what makes it reach an element — a list is not `None`, so the caller's test never sees the
-    item that could not be carried.
-    """
-    if isinstance(fact, Ps1Constant):
-        payload = fact.payload
-        if isinstance(payload, tuple):
-            items = [_carried(one) for one in payload]
-            return None if any(one is None for one in items) else items
-        if isinstance(payload, (str, bool, int, float)):
-            return payload
-    return None
-
-
-class _Char(str):
-    """
-    A `System.Char` the interpreter carries as the one-character string it spells, kept apart
-    from an ordinary String so that an operation a String has and a Char does not is refused rather
-    than run. 5.1 repeats a String on the left of `*` and throws for a Char there, so `[char]65 * 2`
-    stops the fold where `'A' * 2` folds to `AA`. Being a `str` subclass, a Char reads as its text
-    everywhere a String would — it concatenates, coerces and indexes the same — and only the places
-    that must tell the two apart look for this type.
+    What a statement, a call or a pipeline that wrote nothing evaluates to, which 5.1 keeps apart
+    from `$null`: measured, after `function g { }; $x = g`, `@($x).Count` is 0 where `@($null).Count`
+    is 1, a pipeline and a `foreach` over `$x` run no pass, and a bare `$x` writes nothing. An
+    assignment keeps it as it is; an operator, a conversion and a parameter bound to it read it as
+    `$null`, and so does an element of a comma list. It has no spelling.
     """
 
+    __slots__ = ()
 
-class _Byte(int):
-    """
-    A `System.Byte` the interpreter carries as the integer it names, kept apart from an ordinary
-    number so that a fold spelling the value back out writes the width the body produced rather
-    than the Int32 its magnitude is. Everything a Byte does with another number promotes —
-    measured, `[byte]200 + [byte]200` is the Int32 `400` — and being an `int` subclass this does
-    exactly that for free: every operation the interpreter runs over it returns a plain number.
-    """
+    def __repr__(self) -> str:
+        return 'NOTHING'
 
 
-class _CharArray(list):
-    """
-    A `System.Char[]` the interpreter carries as the list of characters it holds, kept apart from
-    an ordinary collection because the two spell differently: an `Object[]` of Chars is written as
-    the elements and a `Char[]` has no spelling at all (`render` spells none), so a value this
-    wide refuses a fold. Being a `list` subclass it reads as its elements everywhere a collection
-    would — it joins, indexes and counts the same — and only the places that must tell the two
-    apart look for this type.
-    """
+_NOTHING = _Nothing()
 
 
-class _ByteArray(list):
-    """
-    A `System.Byte[]` the interpreter carries as the list of bytes it holds, kept apart from an
-    ordinary collection for the reason `_CharArray` is: the domain spells no `Byte[]`, so a value
-    this wide refuses a fold rather than leaving as the `Object[]` of Bytes its elements would
-    spell. Being a `list` subclass it reads as its elements everywhere a collection would.
-    """
-
-
-class _MatchTable:
+class _MatchTable(Ps1Fact):
     """
     The `$Matches` automatic variable, the `System.Hashtable` a successful `-match` leaves behind.
     It holds the whole match under the Int32 key `0` and each group that took part under its own
     number, every value a String. It answers a subscript and nothing else: a script reads its
     captures as `$Matches[<n>]`, so an index into it is honoured, and every other use — coercing it
-    to text, adding to it, spelling it back as a value — is left to fall through to the
-    interpreter's refusal, which stops a fold at the first step that would need a hashtable this
-    does not model rather than inventing one.
+    to text, adding to it, spelling it back as a value — reaches the value module as a fact it names
+    nothing for, which stops a fold at the first step that would need a hashtable this does not
+    model rather than inventing one.
     """
+
     __slots__ = ('entries',)
 
     def __init__(self, entries: dict[int, str]):
@@ -357,88 +297,88 @@ _MATCHES_NAME = 'matches'
 _ENGINE_SUPPLIED_VARIABLES = PS1_AUTOMATIC_VARIABLES | frozenset(PS1_KNOWN_VARIABLES)
 
 
-def _matches_table(match: re.Match) -> _MatchTable:
+def _read(value: Ps1Fact) -> Ps1Fact:
     """
-    The `$Matches` table a successful match leaves: the whole match under the Int32 key `0` and each
-    group that took part under its own number. A group an optional quantifier skipped is absent from
-    the table rather than empty, which is how 5.1 fills it — `'ac' -match '(a)(b)?(c)'` leaves keys
-    `0`, `1` and `3` and reads `$Matches[2]` as `$null`.
+    What an operator, a conversion, a method and a parameter read *value* as: nothing written is
+    `$null` to every one of them.
     """
-    entries: dict[int, str] = {0: match.group(0)}
-    for index in range(1, match.re.groups + 1):
-        captured = match.group(index)
-        if captured is not None:
-            entries[index] = captured
-    return _MatchTable(entries)
+    return NULL if value is _NOTHING else value
 
 
-def _fact_of_value(value: _Value) -> Ps1Fact:
+def _names_a_value(fact: Ps1Fact) -> bool:
+    return fact is NULL or isinstance(fact, (Ps1Constant, Ps1Array))
+
+
+def _thawed(fact: Ps1Fact) -> Ps1Fact:
     """
-    The fact a computed value denotes, keeping the kinds the interpreter's currency carries: a
-    `_Char` builds the Char fact and a `_Byte` the Byte fact, both rather than the wider value the
-    payload alone names; a `_CharArray` and a `_ByteArray` name nothing, because neither array has
-    a spelling; and a plain collection is built elementwise under the same rule, since every
-    producer of one other than the `char[]` and `byte[]` casts — a pipeline, an array literal,
-    an `@()` — builds an `Object[]` on the host, whose elements a cast of a numeral spells
-    exactly. A collection the emulated code built that holds itself names nothing: no spelling
-    reads back as it, so a store a fold would spell for one is refused. A container more than one
-    route reaches names nothing either: its fact would spell each route its own copy, which reads
-    back as a second container where the script holds one, and building it walks a number of
-    routes that doubles with every sharing — the refusal is paid before either. Everything else
-    is `fact_of`'s to answer.
+    *fact* as the emulated script holds it. An array value read off the source or built by an
+    operation becomes an array with identity, so that a store into it is seen through every name
+    that holds it: each evaluation of a literal builds a new array on the host, and so does each
+    operation that builds one. An array that already has identity is that array, inside a new one
+    as much as on its own, which is what keeps `@(0) + (,$i)` holding the array `$i` holds.
+
+    The test is on the class rather than through `isinstance`, because it runs once per element of
+    every array an append builds and no class derives from `Ps1Constant`.
     """
-    if _spells_a_shared_container(value):
-        return UNKNOWN
-    return _fact_of_value_on_a_path(value, frozenset())
+    if type(fact) is not Ps1Constant or type(fact.payload) is not tuple:
+        return fact
+    return Ps1Array(fact.type, [
+        one if type(one) is not Ps1Constant or type(one.payload) is not tuple else _thawed(one)
+        for one in fact.payload
+    ])
 
 
-def _fact_of_value_on_a_path(value: _Value, path: frozenset[int]) -> Ps1Fact:
-    if isinstance(value, _Char):
-        return char_fact(str(value))
-    if isinstance(value, _Byte):
-        return integer_at(_BYTE_WIDTH, int(value))
-    if isinstance(value, (_CharArray, _ByteArray)):
-        return UNKNOWN
-    if isinstance(value, list):
-        if id(value) in path:
-            return UNKNOWN
-        return collection_fact(
-            _fact_of_value_on_a_path(one, path | {id(value)}) for one in value
-        )
-    return fact_of(value)
-
-
-def _rendered_value(value: _Value) -> Expression | None:
+def _collapse(stream: list[Ps1Fact]) -> Ps1Fact:
     """
-    The expression that spells a computed value, or `None` where nothing does.
-
-    This is the output half of the rule `_value_of` holds at the input: a value leaves the
-    interpreter only where the fact it denotes reads back from the spelling `render` writes, so a
-    spelling that would fold out as a different value refuses rather than installs. `None` is
-    refused here although `render` spells it, for the reason `_value_to_node` states.
+    The value a success stream is where a statement, a call or a pipeline produces it: nothing for
+    an empty stream, the one object it holds, or an `Object[]` of them all.
     """
-    if value is None:
+    if not stream:
+        return _NOTHING
+    if len(stream) == 1:
+        return stream[0]
+    return Ps1Array(_OBJECT_ARRAY, list(stream))
+
+
+def _spelled(value: Ps1Fact) -> Expression | None:
+    """
+    The expression that spells a computed value, or `None` where nothing does. A value leaves the
+    interpreter as the one it holds at that moment (`refinery.lib.scripts.ps1.analysis.values.frozen`)
+    and only where the fact it is reads back from the spelling `render` writes, so a spelling that
+    would fold out as a different value refuses rather than installs. A `Decimal` whose places a
+    numeral standing in for it would lose is refused (`survives_being_written`), and so is a value
+    nested deeper than `_MAX_INTERPRETER_NESTING`. Nothing written has no spelling: measured,
+    `@(g).Count` is 0 for a body that writes nothing and 1 for `@($null)`. An array the value
+    reaches by more than one route is refused too (`_spells_a_shared_container`), and so is a
+    collection too large for any pass to write
+    (`refinery.lib.scripts.ps1.deobfuscation.helpers.too_large_to_write`).
+    """
+    if value is _NOTHING or _deeper_than_the_nesting_bound(value) or too_large_to_write(value):
         return None
-    fact = _fact_of_value(value)
+    if _spells_a_shared_container(value):
+        return None
+    fact = frozen(value)
+    if not survives_being_written(fact):
+        return None
     expression = render(fact)
     if expression is None:
         return None
     return expression if read(expression) == fact else None
 
 
-def _written_in_place_of(call: Node, stream: list[_Value]) -> _Value:
+def _written_in_place_of(call: Node, stream: list[Ps1Fact]) -> Ps1Fact:
     """
     The value whose spelling, written where *call* stands, hands on what the call wrote to
     *stream*: the value the call produces, except where the call stands in a stream and wrote one
     collection as one object, which only a collection holding it hands on there. See
     `refinery.lib.scripts.ps1.ast.stands_in_a_stream`.
     """
-    if len(stream) == 1 and isinstance(stream[0], list) and stands_in_a_stream(call):
-        return [stream[0]]
-    return _Ps1Interpreter._collapse(stream)
+    if len(stream) == 1 and elements_of(stream[0]) is not None and stands_in_a_stream(call):
+        return Ps1Array(_OBJECT_ARRAY, [stream[0]])
+    return _collapse(stream)
 
 
-def _deeper_than_the_nesting_bound(value: _Value) -> bool:
+def _deeper_than_the_nesting_bound(value: Ps1Fact) -> bool:
     """
     Whether *value* nests collections deeper than `_MAX_INTERPRETER_NESTING`, which is asked of
     every collection the interpreter builds: a fold that builds one this deep spells it back as a
@@ -453,8 +393,9 @@ def _deeper_than_the_nesting_bound(value: _Value) -> bool:
     return _deepest_nesting(value, {}, set()) > _MAX_INTERPRETER_NESTING
 
 
-def _deepest_nesting(value: _Value, memo: dict[int, int], measuring: set[int]) -> int:
-    if not isinstance(value, list):
+def _deepest_nesting(value: Ps1Fact, memo: dict[int, int], measuring: set[int]) -> int:
+    elements = elements_of(value)
+    if elements is None:
         return 0
     if id(value) not in memo:
         if id(value) in measuring:
@@ -462,7 +403,7 @@ def _deepest_nesting(value: _Value, memo: dict[int, int], measuring: set[int]) -
         else:
             measuring.add(id(value))
             deepest = max(
-                (_deepest_nesting(one, memo, measuring) for one in value),
+                (_deepest_nesting(one, memo, measuring) for one in elements),
                 default=0,
             )
             measuring.discard(id(value))
@@ -472,6 +413,13 @@ def _deepest_nesting(value: _Value, memo: dict[int, int], measuring: set[int]) -
 
 class _Ps1InterpreterError(Exception):
     pass
+
+
+class _BudgetExhausted(_Ps1InterpreterError):
+    """
+    The run spent its step budget. Unlike any other refusal, this one costs the whole budget to
+    reach, which is why a driver remembers it.
+    """
 
 
 class _ReturnSignal(Exception):
@@ -485,7 +433,7 @@ class _ReturnSignal(Exception):
     array. A `return` writes to the stream exactly as the expression alone does, so it must reach
     its catcher in the same shape.
     """
-    def __init__(self, stream: list[_Value]):
+    def __init__(self, stream: list[Ps1Fact]):
         self.stream = stream
 
 
@@ -549,18 +497,78 @@ def _takes_the_jump(signal: _JumpSignal, loop_label: str | None) -> bool:
     return loop_label is not None and loop_label[1:].lower() == signal.label
 
 
-def _strict_mode_flags(cache) -> tuple[bool, bool]:
+def _strict_v2_may_be_in_force(cache: Ps1ModelCache) -> bool:
     """
-    The two strict-mode questions every driver that emulates a body asks of the fault reach: whether
-    `Set-StrictMode -Version 2` may be in force, under which the object adapter's faked `Count` on
-    `$null` raises, and whether any `Set-StrictMode` may be, under which a read of a never-assigned
-    name is a statement-terminating error. One place reads them, so a driver that emulates a body
-    cannot leave one of the two out.
+    Whether `Set-StrictMode -Version 2` may be in force where a driver emulates a body, under which
+    the object adapter's faked `Count` on `$null` raises.
     """
-    return (
-        cache.faults.strict_mode_v2_may_be_in_force(),
-        cache.faults.strict_mode_may_be_in_force(),
+    return cache.faults.strict_mode_v2_may_be_in_force()
+
+
+def _unset_reads_refused(
+    script: Ps1Script,
+    cache: Ps1ModelCache,
+    bound_elsewhere: frozenset[str] = frozenset(),
+) -> Ps1NameSet:
+    """
+    The names a read of which, before the emulated code writes them, is not the `$null` 5.1 reads a
+    never-assigned name as on a script run of its own; the interpreter refuses those reads.
+
+    It is every name where `Set-StrictMode` may be in force, under which such a read is an error;
+    where the script writes a name no reader can spell, which may be any of them; and where code the
+    script runs from data may assign any of them — under a run that does not trust eval, any such
+    code (`_runs_code_the_tree_cannot_see`), and under one that does, a payload the run can read
+    and has not spliced yet, such as `iex '$u = 5'`: a run that trusts eval assumes that code it
+    cannot read leaves the script's names alone, and code it can read is no such code. Otherwise it
+    is *bound_elsewhere*, the names a write outside the emulated code may have bound first, and the
+    parameters the script declares, which the invocation that runs it binds.
+    """
+    if eval_is_trusted(cache.options):
+        runs_code = _runs_a_payload_it_can_read(script, cache)
+    else:
+        runs_code = _runs_code_the_tree_cannot_see(script, cache)
+    every_name = (
+        runs_code
+        or cache.faults.strict_mode_may_be_in_force()
+        or cache.model.writes_unreadable_names
     )
+    if every_name:
+        return _EVERY_NAME_UNSEEN
+    parameters = () if script.param_block is None else script.param_block.parameters
+    declared = frozenset(
+        parameter.variable.name.lower() for parameter in parameters
+        if isinstance(parameter.variable, Ps1Variable)
+    )
+    return Ps1NameSet(False, bound_elsewhere | declared)
+
+
+def _runs_a_payload_it_can_read(script: Ps1Script, cache: Ps1ModelCache) -> bool:
+    """
+    Whether a command in *script* runs code supplied as data whose text the source spells as a
+    String, handed as an argument or piped in: `iex '$u = 5'` and `'$u = 5' | iex`. Such code is
+    not the code a run that trusts eval excuses, because it can be read, and what it assigns is
+    assigned by the script.
+    """
+    commands = cache.commands
+    for invocation in script.walk():
+        if not isinstance(invocation, Ps1CommandInvocation):
+            continue
+        if commands.world_role(invocation) is not WorldRole.LEAK:
+            continue
+        handed: list[Node | None] = [
+            argument.value if isinstance(argument, Ps1CommandArgument) else argument
+            for argument in invocation.arguments
+        ]
+        element = invocation.parent
+        pipeline = None if element is None else element.parent
+        if isinstance(element, Ps1PipelineElement) and isinstance(pipeline, Ps1Pipeline):
+            position = next(
+                index for index, one in enumerate(pipeline.elements) if one is element)
+            if position > 0:
+                handed.append(pipeline.elements[position - 1].expression)
+        if any(text_of(read(one)) is not None for one in handed):
+            return True
+    return False
 
 
 #: The variables the engine reads by itself, so that code depends on the value one holds where it
@@ -660,55 +668,55 @@ def _runs_alike_where_the_call_stands(
 
 
 class _Ps1Interpreter:
+    """
+    Runs a script block over values of `refinery.lib.scripts.ps1.analysis.values`: every operator,
+    conversion and comparison is the value module's answer and every string operation and library
+    method that of `refinery.lib.scripts.ps1.analysis.textops`, so this owns only what the language
+    does with them — the scopes, the success stream, the control flow and the short-circuit. Any
+    answer of "may throw" or "unknown" ends the run with `_Ps1InterpreterError`.
+    """
 
     def __init__(
         self,
         max_iterations: int = _MAX_INTERPRETER_ITERATIONS,
         max_string_len: int = _MAX_INTERPRETER_STRING_LEN,
         functions: Mapping[str, Ps1FunctionDefinition] | None = None,
-        parent_env: Mapping[str, _Value] | None = None,
+        parent_env: Mapping[str, Ps1Fact] | None = None,
         depth: int = 0,
-        caller_scope_names: frozenset[str] = frozenset(),
         strict_v2_may_be_in_force: bool = True,
-        strict_may_be_in_force: bool = False,
+        unset_reads_refused: Ps1NameSet = _NOTHING_UNSEEN,
+        numerals: dict[int, Ps1Fact] | None = None,
     ):
         self.max_iterations = max_iterations
         self.max_string_len = max_string_len
         self._functions: Mapping[str, Ps1FunctionDefinition] = functions or {}
-        self._parent_env: Mapping[str, _Value] | None = parent_env
-        self._env: dict[str, _Value] = {}
+        self._parent_env: Mapping[str, Ps1Fact] | None = parent_env
+        self._env: dict[str, Ps1Fact] = {}
         self._iterations = 0
         self._depth = depth
         #: Whether the script may arm `Set-StrictMode -Version 2`, under which the `Count` and
         #: `Length` the object adapter fakes onto `$null` raise rather than answer. The default is
         #: the safe one: a body evaluated without a script to scan for the arming withholds those
-        #: fakes. Only the driver that has scanned the whole script lowers it. See
-        #: `_resolve_property`.
+        #: fakes. Only the driver that has scanned the whole script lowers it. See `_property`.
         self._strict_v2 = strict_v2_may_be_in_force
-        #: Whether the script may arm `Set-StrictMode` at any version, under which a read of a
-        #: never-assigned name is a statement-terminating error rather than the `$null` a default
-        #: read answers. This gates an *existing* fold, so the default is the current behaviour —
-        #: a body evaluated without a script to scan reads an unset name as `$null` — and only the
-        #: driver that measured the arming raises it. See `_eval_variable`.
-        self._strict = strict_may_be_in_force
-        #: The names an enclosing scope this fold was entered without may bind — the script-scope
-        #: writes the driver gives it. A read of one before this body writes it is refused, not
-        #: read as `$null`; see `_eval_variable`.
-        self._caller_scope_names = caller_scope_names
-        #: Whether a statement has handed `$null` to the success stream, which `_append` drops —
-        #: the registered mid-stream defect, held as a fact a driver with the choice may refuse
-        #: the fold over rather than install a stream shorter than the one 5.1 assembles.
-        self._dropped_null = False
+        #: The names a read of which, before the emulated code writes them, is refused rather than
+        #: read as `$null`; see `_unset_reads_refused` and `_eval_variable`.
+        self._unset_reads_refused = unset_reads_refused
+        #: The value each numeral node reads as, by the identity of the node, shared with every
+        #: interpreter a call opens: a loop reads the same numerals on every pass, and the tree it
+        #: reads them from does not change while the run lasts.
+        self._numerals: dict[int, Ps1Fact] = {} if numerals is None else numerals
+        self._settings: Ps1ValueSettings | None = None
 
-    def _lookup(self, key: str) -> _Value:
+    def _lookup(self, key: str) -> Ps1Fact:
         """
         Read a variable through the scope chain: the local scope first, then enclosing scopes.
         """
         if key in self._env:
             return self._env[key]
         if self._parent_env is not None:
-            return self._parent_env.get(key)
-        return None
+            return self._parent_env.get(key, NULL)
+        return NULL
 
     def _written(self, key: str) -> bool:
         """
@@ -723,29 +731,66 @@ class _Ps1Interpreter:
             return True
         return self._parent_env is not None and key in self._parent_env
 
+    def _store(self, key: str, value: Ps1Fact):
+        self._env[key] = value
+        if key == OFS_NAME:
+            self._settings = None
+
+    def _value_settings(self) -> Ps1ValueSettings:
+        """
+        What this run decides about the values an operation builds: no String or array longer than
+        `max_string_len`, and a collection joined into a String with the separator `$OFS` holds.
+        """
+        if self._settings is None:
+            self._settings = Ps1ValueSettings(self.max_string_len, self._separator())
+        return self._settings
+
+    def _separator(self) -> str | None:
+        """
+        What a collection coerced to a String is written with between its elements: `$OFS`, read
+        out of the scope chain the way the engine reads it at the point the coercion happens, or
+        `None` where this cannot say.
+
+        **A name the emulated code has not itself written is not defaulted.** An interpreter is
+        entered at a call site whose caller scope it does not hold, and the caller is entitled to
+        have written `$OFS`; writing the fallback space there would be a value 5.1 does not
+        produce. `refinery.lib.scripts.ps1.analysis.separator` asks the same question statically,
+        at a point where the enclosing scope is in view, and it is what folds the collections this
+        declines. A write of `$null` is the fallback and a write of `''` is not — see that module
+        for the measurement. A separator whose text the host's culture writes, or a collection, is
+        not named either.
+        """
+        if not self._written(OFS_NAME):
+            return None
+        written = _read(self._lookup(OFS_NAME))
+        if written is NULL:
+            return OFS_FALLBACK
+        return invariant_text(written)
+
     def emit(
         self,
         script_block: Ps1ScriptBlock,
-        bindings: dict[str, _Value],
-    ) -> list[_Value]:
+        bindings: dict[str, Ps1Fact],
+    ) -> list[Ps1Fact]:
         """
         The success stream a script block writes: one entry per object it hands out.
 
         `execute` is this collapsed, and the two are separate entries because **the collapse is
         lossy in exactly the way a pipeline needs**. A block emitting one two-element array and a
-        block emitting two values collapse to the same Python list, and nothing downstream can
-        tell them apart afterwards — measured, they are different pipelines: `@(1, 2) | %{ ,($_,
-        $_) }` has `.Count` 2 with an `Object[]` at each position, where `%{ $_, $_ }` has
-        `.Count` 4. A caller assembling a pipeline's own stream out of per-item results therefore
-        asks this, and one that wants the value a call produced asks `execute`.
+        block emitting two values collapse to the same array, and nothing downstream can tell them
+        apart afterwards — measured, they are different pipelines: `@(1, 2) | %{ ,($_, $_) }` has
+        `.Count` 2 with an `Object[]` at each position, where `%{ $_, $_ }` has `.Count` 4. A
+        caller assembling a pipeline's own stream out of per-item results therefore asks this, and
+        one that wants the value a call produced asks `execute`.
         """
         if script_block.begin_block or script_block.process_block:
             raise _Ps1InterpreterError
         if script_block.end_block or script_block.dynamicparam_block:
             raise _Ps1InterpreterError
         self._env = dict(bindings)
+        self._settings = None
         self._iterations = 0
-        stream: list[_Value] = []
+        stream: list[Ps1Fact] = []
         try:
             for statement in script_block.body:
                 self._emit_stmt(statement, stream)
@@ -765,40 +810,37 @@ class _Ps1Interpreter:
     def execute(
         self,
         script_block: Ps1ScriptBlock,
-        bindings: dict[str, _Value],
-    ) -> _Value:
-        return self._collapse(self.emit(script_block, bindings))
+        bindings: dict[str, Ps1Fact],
+    ) -> Ps1Fact:
+        return _collapse(self.emit(script_block, bindings))
 
-    def _exec_statements(self, stmts: list) -> _Value:
+    def _exec_statements(self, stmts: list) -> Ps1Fact:
         """
         Execute a statement list and return the collapsed success-stream value, mirroring how
-        PowerShell assembles a function/scriptblock result: assignments and redirected pipelines
-        emit nothing, every other statement contributes its value, and the accumulated output
-        collapses to `$null` (none), a scalar (one), or a list (many).
+        PowerShell assembles a function/scriptblock result: a statement that writes nothing
+        contributes nothing, every other statement contributes what it writes, and the
+        accumulated output collapses to nothing, one object, or an array of them.
         """
-        stream: list = []
+        stream: list[Ps1Fact] = []
         for stmt in stmts:
             self._emit_stmt(stmt, stream)
-        return self._collapse(stream)
-
-    def _append(self, stream: list, value: _Value):
-        if value is None:
-            self._dropped_null = True
-            return
-        if isinstance(value, list):
-            stream.extend(value)
-        else:
-            stream.append(value)
+        return _collapse(stream)
 
     @staticmethod
-    def _collapse(stream: list) -> _Value:
-        if not stream:
-            return None
-        if len(stream) == 1:
-            return stream[0]
-        return list(stream)
+    def _append(stream: list[Ps1Fact], value: Ps1Fact):
+        """
+        Hand *stream* what an expression standing as a statement writes: nothing written is
+        nothing, a collection is its elements, and any other value is itself — `$null` included.
+        """
+        if value is _NOTHING:
+            return
+        elements = elements_of(value)
+        if elements is None:
+            stream.append(value)
+        else:
+            stream.extend(elements)
 
-    def _write(self, stream: list, expression):
+    def _write(self, stream: list[Ps1Fact], expression):
         """
         Hand *stream* what *expression* writes as a statement of its own. A command hands on each
         object it wrote as it stands, so a body that writes one array writes that one array; any
@@ -806,7 +848,7 @@ class _Ps1Interpreter:
         """
         if isinstance(expression, Ps1Pipeline):
             element = self._only_element(expression)
-            written: list = []
+            written: list[Ps1Fact] = []
             self._write(written, element.expression)
             if not takes_output_away(element):
                 stream.extend(written)
@@ -815,7 +857,7 @@ class _Ps1Interpreter:
         else:
             self._append(stream, self._eval(expression))
 
-    def _emit_stmt(self, stmt, stream: list):
+    def _emit_stmt(self, stmt, stream: list[Ps1Fact]):
         if isinstance(stmt, Ps1ExpressionStatement):
             if writes_nothing_as_a_statement(stmt.expression):
                 self._eval(stmt.expression)
@@ -853,18 +895,18 @@ class _Ps1Interpreter:
             raise _ContinueSignal(_jump_label(stmt))
         raise _Ps1InterpreterError
 
-    def _exec_pipeline(self, node: Ps1Pipeline) -> _Value:
+    def _exec_pipeline(self, node: Ps1Pipeline) -> Ps1Fact:
         """
         The value a one-stage pipeline hands the body around it. An element is where the parser
         writes a redirection that follows an expression — a command keeps its own — so the two
-        questions `_eval_command` asks a redirected command are asked of the element here, with
+        questions `_command_stream` asks a redirected command are asked of the element here, with
         the answers it gives there: a redirection that opens a file ends the emulation rather
         than answer for a file the source writes, and a discard takes the value away where a
         merge leaves it standing.
         """
         elem = self._only_element(node)
         result = self._eval(elem.expression)
-        return None if takes_output_away(elem) else result
+        return _NOTHING if takes_output_away(elem) else result
 
     @staticmethod
     def _only_element(node: Ps1Pipeline) -> Ps1PipelineElement:
@@ -877,7 +919,7 @@ class _Ps1Interpreter:
             raise _Ps1InterpreterError
         return elem
 
-    def _exec_for(self, node: Ps1ForLoop, stream: list):
+    def _exec_for(self, node: Ps1ForLoop, stream: list[Ps1Fact]):
         if node.initializer:
             self._eval(node.initializer)
         while True:
@@ -898,7 +940,12 @@ class _Ps1Interpreter:
             if node.iterator:
                 self._eval(node.iterator)
 
-    def _exec_foreach(self, node: Ps1ForEachLoop, stream: list):
+    def _exec_foreach(self, node: Ps1ForEachLoop, stream: list[Ps1Fact]):
+        """
+        A `foreach` statement runs one pass per element of a collection and one for any other
+        value; over nothing written it runs none, measured. Over `$null` it is refused, because
+        what 5.1 does there was never measured.
+        """
         if not isinstance(node.variable, Ps1Variable):
             raise _Ps1InterpreterError
         if node.variable.scope not in (Ps1ScopeModifier.NONE, Ps1ScopeModifier.LOCAL):
@@ -907,13 +954,18 @@ class _Ps1Interpreter:
             raise _Ps1InterpreterError
         key = node.variable.name.lower()
         iterable = self._eval(node.iterable)
-        if isinstance(iterable, list):
-            items: list = iterable
+        if iterable is NULL:
+            raise _Ps1InterpreterError
+        elements = elements_of(iterable)
+        if iterable is _NOTHING:
+            items: Sequence[Ps1Fact] = ()
+        elif elements is None:
+            items = (iterable,)
         else:
-            items = [iterable]
+            items = elements
         for item in items:
             self._tick()
-            self._env[key] = item
+            self._store(key, item)
             try:
                 self._exec_block(node.body, stream)
             except _BreakSignal as signal:
@@ -925,7 +977,7 @@ class _Ps1Interpreter:
                     raise
                 continue
 
-    def _exec_while(self, node: Ps1WhileLoop, stream: list):
+    def _exec_while(self, node: Ps1WhileLoop, stream: list[Ps1Fact]):
         while True:
             self._tick()
             if not self._truthy(self._eval(node.condition)):
@@ -941,7 +993,7 @@ class _Ps1Interpreter:
                     raise
                 continue
 
-    def _exec_do_loop(self, node: Ps1DoLoop, stream: list):
+    def _exec_do_loop(self, node: Ps1DoLoop, stream: list[Ps1Fact]):
         while True:
             self._tick()
             try:
@@ -958,7 +1010,7 @@ class _Ps1Interpreter:
             if node.is_until == truth:
                 break
 
-    def _exec_if(self, node: Ps1IfStatement, stream: list):
+    def _exec_if(self, node: Ps1IfStatement, stream: list[Ps1Fact]):
         for condition, body in node.clauses:
             if self._truthy(self._eval(condition)):
                 self._exec_block(body, stream)
@@ -966,7 +1018,7 @@ class _Ps1Interpreter:
         if node.else_block:
             self._exec_block(node.else_block, stream)
 
-    def _exec_switch(self, node: Ps1SwitchStatement, stream: list):
+    def _exec_switch(self, node: Ps1SwitchStatement, stream: list[Ps1Fact]):
         """
         The clauses a `switch` runs for the one value its input spells. A collection input is
         refused: 5.1 runs its clause scan once per element, and one scan is not that. A `break`
@@ -977,28 +1029,33 @@ class _Ps1Interpreter:
         """
         if node.regex or node.wildcard or node.file:
             raise _Ps1InterpreterError
-        value = self._eval(node.value)
-        if isinstance(value, list):
+        value = self._value(node.value)
+        if elements_of(value) is not None:
             raise _Ps1InterpreterError
-        held = self._env.get('_') if '_' in self._env else _UNBOUND
+        bound = '_' in self._env
+        held = self._env.get('_', NULL)
         self._env['_'] = value
         try:
             self._scan_switch_clauses(node, stream, value)
         finally:
-            if held is _UNBOUND:
-                del self._env['_']
-            else:
+            if bound:
                 self._env['_'] = held
+            else:
+                del self._env['_']
 
-    def _scan_switch_clauses(self, node: Ps1SwitchStatement, stream: list, value: _Value):
+    def _scan_switch_clauses(
+        self,
+        node: Ps1SwitchStatement,
+        stream: list[Ps1Fact],
+        value: Ps1Fact,
+    ):
         default_block = None
         matched = False
         for condition, block in node.clauses:
             if condition is None:
                 default_block = block
                 continue
-            cond_val = self._eval(condition)
-            matches = switch_matches(value, cond_val, case_sensitive=node.case_sensitive)
+            matches = switch_matches(value, self._value(condition), node.case_sensitive)
             if matches is None:
                 raise _Ps1InterpreterError
             if matches:
@@ -1023,7 +1080,7 @@ class _Ps1Interpreter:
                 if not _takes_the_jump(signal, node.label):
                     raise
 
-    def _exec_block(self, block, stream: list):
+    def _exec_block(self, block, stream: list[Ps1Fact]):
         if block is None:
             return
         if isinstance(block, Block):
@@ -1032,101 +1089,138 @@ class _Ps1Interpreter:
             return
         raise _Ps1InterpreterError
 
-    def _tick(self):
+    def _tick(self, steps: int = 1):
         """
-        Charge one step against the budget. A pass of a loop and a call of a user function each
+        Charge *steps* against the budget. A pass of a loop and a call of a user function each
         cost one, so that neither a long loop nor a deep or wide recursion runs unbounded: a body
-        without a loop still calls itself as often as its arguments say.
+        without a loop still calls itself as often as its arguments say. A value built costs what
+        `_built` charges for it.
         """
-        self._iterations += 1
+        self._iterations += steps
         if self._iterations > self.max_iterations:
-            raise _Ps1InterpreterError
+            raise _BudgetExhausted
 
-    @staticmethod
-    def _numeral(literal: Ps1IntegerLiteral) -> int:
+    def _built(self, value: Ps1Fact) -> Ps1Fact:
         """
-        The number an integer literal spells, asked of the value domain rather than of the node's
-        derived `value`: a hexadecimal numeral names the pattern its digits fill and not the
-        magnitude they read as, so `0xFFFFFFFF` is -1 and `0xFFFFFFFFL` is 4294967295. The bound
-        argument of a call is read the same way — see
-        `Ps1FunctionEvaluator._extract_constant_value` — and a body that answered differently from
-        its own call site would be two readers of one spelling.
+        *value*, which the run has just built, with the building charged: one step per
+        `_ELEMENTS_PER_STEP` elements of an array and per `_CHARACTERS_PER_STEP` characters of a
+        String.
         """
-        found = integer_of(read(literal))
+        elements = elements_of(value)
+        if elements is not None:
+            steps = len(elements) // _ELEMENTS_PER_STEP
+        elif isinstance(value, Ps1Constant) and isinstance(value.payload, str):
+            steps = len(value.payload) // _CHARACTERS_PER_STEP
+        else:
+            return value
+        if steps:
+            self._tick(steps)
+        return value
+
+    def _numeral(self, literal: Ps1IntegerLiteral | Ps1RealLiteral) -> Ps1Fact:
+        """
+        The value a numeral is, as the value module reads it off its spelling: a hexadecimal
+        numeral names the pattern its digits fill and not the magnitude they read as, so
+        `0xFFFFFFFF` is -1 and `0xFFFFFFFFL` is 4294967295, and a multiplier suffix does not make a
+        numeral a fraction, so `1kb` is the Int32 1024.
+        """
+        found = self._numerals.get(id(literal))
         if found is None:
+            found = self._numerals[id(literal)] = read(literal)
+        if not isinstance(found, Ps1Constant):
             raise _Ps1InterpreterError
         return found
 
-    @staticmethod
-    def _real(literal: Ps1RealLiteral) -> _Value:
+    def _operand(self, expression) -> Ps1Fact:
         """
-        The number a real literal spells, asked of the value domain for the reason `_numeral` gives
-        and refused where this currency cannot hold it.
-
-        A multiplier suffix does not make a numeral a fraction: measured, `1kb` is the Int32 1024
-        where the node's derived `value` is the float 1024.0, and since `_value_to_node` spells a
-        float as a `Double` the derived reading wrote a type the script never had. A `Decimal` — the
-        `d` suffix — has no place in this currency at all and is declined rather than flattened onto
-        a `Double`, which is the same rule `_value_of` states for a bound argument.
+        What an operand of an operator reads as: a numeral written there is the value the parser
+        folds it to (`refinery.lib.scripts.ps1.analysis.values.read_operand`), which a `Decimal`
+        written to places that hold no fraction differs in, and anything else is its value.
         """
-        ok, value = _value_of(read(literal))
-        if not ok:
+        inner = unwrap_parens(expression) if isinstance(expression, Expression) else expression
+        if not isinstance(inner, (Ps1IntegerLiteral, Ps1RealLiteral)):
+            return self._value(expression)
+        key = -id(inner)
+        found = self._numerals.get(key)
+        if found is None:
+            found = self._numerals[key] = read_operand(inner)
+        if not isinstance(found, Ps1Constant):
             raise _Ps1InterpreterError
-        return value
+        return found
 
-    def _eval(self, expr) -> _Value:
-        if expr is None:
-            return None
-        if isinstance(expr, Ps1StringLiteral):
-            return expr.value
-        if isinstance(expr, Ps1ExpandableString):
-            return self._eval_string_parts(expr.parts)
-        if isinstance(expr, Ps1ExpandableHereString):
-            return self._eval_string_parts(expr.parts)
-        if isinstance(expr, Ps1HereString):
-            return expr.value
-        if isinstance(expr, Ps1IntegerLiteral):
-            return self._numeral(expr)
-        if isinstance(expr, Ps1RealLiteral):
-            return self._real(expr)
-        if isinstance(expr, Ps1Variable):
-            return self._eval_variable(expr)
-        if isinstance(expr, Ps1AssignmentExpression):
-            return self._eval_assignment(expr)
-        if isinstance(expr, Ps1BinaryExpression):
-            return self._eval_binary(expr)
-        if isinstance(expr, Ps1UnaryExpression):
-            return self._eval_unary(expr)
-        if isinstance(expr, Ps1ParenExpression):
-            return self._eval(expr.expression)
-        if isinstance(expr, Ps1MemberAccess):
-            return self._eval_member_access(expr)
-        if isinstance(expr, Ps1InvokeMember):
-            return self._eval_invoke_member(expr)
-        if isinstance(expr, Ps1IndexExpression):
-            return self._eval_index(expr)
-        if isinstance(expr, Ps1ArrayLiteral):
-            elements = [self._eval(e) for e in expr.elements]
-            if _deeper_than_the_nesting_bound(elements):
-                raise _Ps1InterpreterError
-            return elements
-        if isinstance(expr, Ps1ArrayExpression):
-            return self._eval_array_expression(expr)
-        if isinstance(expr, Ps1CastExpression):
-            return self._eval_cast(expr)
-        if isinstance(expr, Ps1SubExpression):
-            return self._exec_statements(expr.body)
-        if isinstance(expr, Ps1Pipeline):
-            return self._exec_pipeline(expr)
-        if isinstance(expr, Ps1PipelineElement):
-            if expr.redirections:
-                raise _Ps1InterpreterError
-            return self._eval(expr.expression)
-        if isinstance(expr, Ps1CommandInvocation):
-            return self._eval_command(expr)
+    def _value(self, expression) -> Ps1Fact:
+        """
+        The value an expression produces where it is read rather than written: nothing written
+        is `$null` there.
+        """
+        return _read(self._eval(expression))
+
+    def _answer(self, fact: Ps1Fact) -> Ps1Fact:
+        """
+        A value the value module or a library operation answered, as the script holds it, or the
+        end of the run where it answered none.
+        """
+        if not _names_a_value(fact):
+            raise _Ps1InterpreterError
+        return self._built(_thawed(fact))
+
+    def _applied(self, operator: str, left: Ps1Fact, right: Ps1Fact) -> Ps1Fact:
+        outcome = apply(operator, left, right, self._value_settings())
+        if outcome.may_throw:
+            raise _Ps1InterpreterError
+        return self._answer(outcome.value)
+
+    def _converted(self, value: Ps1Fact, target: Ps1TypeName) -> Ps1Fact:
+        outcome = convert(value, target, self._value_settings())
+        if outcome.may_throw:
+            raise _Ps1InterpreterError
+        return self._answer(outcome.value)
+
+    def _truthy(self, value: Ps1Fact) -> bool:
+        truth = truth_of(_read(value))
+        if truth is None:
+            raise _Ps1InterpreterError
+        return truth
+
+    def _eval(self, expr) -> Ps1Fact:
+        """
+        The value *expr* produces, by the evaluator `_EVALUATORS` names for its class.
+        """
+        kind = type(expr)
+        evaluator = _EVALUATORS.get(kind)
+        if evaluator is None:
+            evaluator = _evaluator_for(kind)
+        return evaluator(self, expr)
+
+    def _eval_string_literal(self, expr: Ps1StringLiteral | Ps1HereString) -> Ps1Fact:
+        return Ps1Constant(_STRING, expr.value)
+
+    def _eval_expandable(self, expr: Ps1ExpandableString | Ps1ExpandableHereString) -> Ps1Fact:
+        return self._eval_string_parts(expr.parts)
+
+    def _eval_paren(self, expr: Ps1ParenExpression) -> Ps1Fact:
+        if expr.expression is None:
+            raise _Ps1InterpreterError
+        return self._eval(expr.expression)
+
+    def _eval_array_literal(self, expr: Ps1ArrayLiteral) -> Ps1Fact:
+        array = Ps1Array(_OBJECT_ARRAY, [self._value(e) for e in expr.elements])
+        if _deeper_than_the_nesting_bound(array):
+            raise _Ps1InterpreterError
+        return self._built(array)
+
+    def _eval_subexpression(self, expr: Ps1SubExpression) -> Ps1Fact:
+        return self._exec_statements(expr.body)
+
+    def _eval_pipeline_element(self, expr: Ps1PipelineElement) -> Ps1Fact:
+        if expr.redirections:
+            raise _Ps1InterpreterError
+        return self._eval(expr.expression)
+
+    def _refuse(self, expr) -> NoReturn:
         raise _Ps1InterpreterError
 
-    def _eval_command(self, node: Ps1CommandInvocation) -> _Value:
+    def _eval_command(self, node: Ps1CommandInvocation) -> Ps1Fact:
         """
         The value a command in the emulated body produces, or `_Ps1InterpreterError` when this
         cannot say.
@@ -1137,7 +1231,7 @@ class _Ps1Interpreter:
         folding the enclosing call into the result would delete a file the script produced, and the
         only honest answer is that this cannot say. Taking the output away is not a reason to stop —
         the command still runs, and `Invoke-Expression $code > $Null` still hands its code out — it
-        only means the value never reaches the caller: `$a = j > $Null` binds `$a` to `$null`. So it
+        only means the value never reaches the caller: `$a = j > $Null` binds `$a` to nothing. So it
         is asked *after* the command has been evaluated and discards what came back. Asking it
         before would refuse a body this can fold; not asking it at all answers `4` for
         `$a = New-Object byte[] 4 > $Null; $a.Length`. A merge that neither opens nor takes —
@@ -1147,9 +1241,9 @@ class _Ps1Interpreter:
         `refinery.lib.scripts.ps1.deobfuscation.substitution.may_substitute`, because there the
         replacement stands where the redirection was written and changes what it evaluates to.
         """
-        return self._collapse(self._command_stream(node))
+        return _collapse(self._command_stream(node))
 
-    def _command_stream(self, node: Ps1CommandInvocation) -> list[_Value]:
+    def _command_stream(self, node: Ps1CommandInvocation) -> list[Ps1Fact]:
         """
         The objects a command hands the success stream, one entry each; `_eval_command` is this
         collapsed into the value the call produces.
@@ -1159,7 +1253,7 @@ class _Ps1Interpreter:
         stream = self._command_output(node)
         return [] if takes_output_away(node) else stream
 
-    def _command_output(self, node: Ps1CommandInvocation) -> list[_Value]:
+    def _command_output(self, node: Ps1CommandInvocation) -> list[Ps1Fact]:
         name = get_command_name(node)
         if name is None:
             raise _Ps1InterpreterError
@@ -1168,21 +1262,19 @@ class _Ps1Interpreter:
         if builtin in ('iex', 'invokeexpression'):
             self._eval_iex(node)
         if builtin == 'newobject':
-            return [self._eval_new_object(node)]
+            return self._eval_new_object(node)
         return self._eval_user_function_call(node, name)
 
     def _eval_iex(self, node: Ps1CommandInvocation) -> NoReturn:
         positional = self._collect_positional_args(node)
         if len(positional) != 1:
             raise _Ps1InterpreterError
-        code_str = positional[0]
-        if not isinstance(code_str, str):
+        code = text_of(positional[0])
+        if code is None:
             raise _Ps1InterpreterError
-        raise InvokeExpression(code_str, node)
+        raise InvokeExpression(code, node)
 
-    def _eval_user_function_call(
-        self, node: Ps1CommandInvocation, cmd: str,
-    ) -> list[_Value]:
+    def _eval_user_function_call(self, node: Ps1CommandInvocation, cmd: str) -> list[Ps1Fact]:
         funcdef = self._functions.get(cmd)
         if funcdef is None:
             raise _Ps1InterpreterError
@@ -1205,7 +1297,7 @@ class _Ps1Interpreter:
         if bindings is None:
             raise _Ps1InterpreterError
         if self._parent_env is None:
-            parent_env: Mapping[str, _Value] = self._env
+            parent_env: Mapping[str, Ps1Fact] = self._env
         else:
             parent_env = ChainMap(self._env, self._parent_env)
         child = _Ps1Interpreter(
@@ -1214,9 +1306,9 @@ class _Ps1Interpreter:
             functions=self._functions,
             parent_env=parent_env,
             depth=self._depth + 1,
-            caller_scope_names=self._caller_scope_names,
             strict_v2_may_be_in_force=self._strict_v2,
-            strict_may_be_in_force=self._strict,
+            unset_reads_refused=self._unset_reads_refused,
+            numerals=self._numerals,
         )
         try:
             return child.emit(body, bindings)
@@ -1226,7 +1318,7 @@ class _Ps1Interpreter:
                 parsed, funcdef, child._env, self._functions
             ):
                 raise _Ps1InterpreterError
-            written: list[_Value] = []
+            written: list[Ps1Fact] = []
             self._append(written, self._resolve_iex_code(iex.code, parsed, node))
             return written
         finally:
@@ -1237,7 +1329,7 @@ class _Ps1Interpreter:
         code: str,
         parsed: Ps1Script,
         site: Ps1CommandInvocation,
-    ) -> _Value:
+    ) -> Ps1Fact:
         """
         What the call at *site* produces when the function it calls hands *code*, which parses to
         *parsed*, to `Invoke-Expression`, which runs it where the call stands. Code that only reads
@@ -1251,13 +1343,13 @@ class _Ps1Interpreter:
             expr = parsed.body[0].expression
             if isinstance(expr, Ps1Variable):
                 resolved = self._eval_variable(expr)
-                if isinstance(resolved, str):
+                if text_of(resolved) is not None:
                     return resolved
                 raise _Ps1InterpreterError
         raise InvokeExpression(code, site)
 
-    def _collect_positional_args(self, node: Ps1CommandInvocation) -> list[_Value]:
-        positional: list[_Value] = []
+    def _collect_positional_args(self, node: Ps1CommandInvocation) -> list[Ps1Fact]:
+        positional: list[Ps1Fact] = []
         for arg in node.arguments:
             if isinstance(arg, Ps1CommandArgument):
                 if arg.kind != Ps1CommandArgumentKind.POSITIONAL:
@@ -1267,104 +1359,107 @@ class _Ps1Interpreter:
                 expr = arg
             else:
                 continue
-            positional.append(self._eval(expr) if expr is not None else None)
+            positional.append(NULL if expr is None else self._value(expr))
         return positional
 
-    def _eval_new_object(self, node: Ps1CommandInvocation) -> _Value:
+    def _eval_new_object(self, node: Ps1CommandInvocation) -> list[Ps1Fact]:
         """
-        What `New-Object T[] size` builds. The zero the host writes into every cell is a value of
-        the element type, so the array this returns is built the way the casts build theirs: a
-        `byte[]` of zero Bytes and a `char[]` of null Chars, each the typed collection the
-        interpreter carries because the domain spells no array of that width, and any other
-        integer width the plain cells of a collection spell elementwise. The two typed
-        collections are picked by spelling and not by width, for a `char` and a `uint16` are the
-        same width on 5.1 and only the `char[]` holds Chars. An element type that is none of
-        these is refused rather than filled with zeros: a reference type — `string[]`,
-        `object[]` — holds `$null` in every cell on the host, and a type the tables do not name
-        is not one this can vouch for at all.
+        What `New-Object T[] size` writes: one `T[]` holding *size* cells, measured — `@(New-Object
+        byte[] 2).Count` is 1. A cell of a value type holds that type's zero, which is what a cast
+        of `$null` to it is, and a cell of `String` or `Object` holds `$null`; any other element
+        type is not one this vouches for. A size 5.1's `[int]` converter certainly rejects is a
+        non-terminating error, so the command writes nothing and the body runs on, measured —
+        `$a = New-Object byte[] '0b10'; $a.Count` is 0.
         """
         positional = self._collect_positional_args(node)
         if len(positional) != 2:
             raise _Ps1InterpreterError
-        type_name = positional[0]
-        if not isinstance(type_name, str) or not type_name.lower().endswith('[]'):
+        spelling, size = positional
+        name = text_of(spelling)
+        array = None if name is None else resolve_type(name)
+        element = None if array is None else array_element(array)
+        if array is None or element is None:
             raise _Ps1InterpreterError
-        spelling = normalize_dotnet_type_name(type_name[:-2])
-        width = _width_of(spelling)
-        if width is None or integer_at(width, 0) is UNKNOWN:
+        if element in _ZEROED_ELEMENTS:
+            fill = self._converted(NULL, element)
+        elif element in _NULLED_ELEMENTS:
+            fill = NULL
+        else:
             raise _Ps1InterpreterError
-        size_arg = positional[1]
-        try:
-            size = self._to_int(size_arg)
-        except _Ps1InterpreterError:
-            # A size that 5.1's `[int]` converter refuses is a non-terminating error, so the cmdlet
-            # writes `$null` and the body runs on rather than throwing. Only a String reaches that
-            # converter; a value this cannot read at all leaves the fold refused. A Char never
-            # refuses — it reads as its code point in the branch above — so it is not seen here.
-            if isinstance(size_arg, str):
-                return None
-            raise
-        if size < 0 or size > self.max_string_len:
+        counted = convert(size, _INT32)
+        if counted.certainly_throws and text_of(size) is not None:
+            return []
+        cells = None if counted.may_throw else integer_of(counted.value)
+        if cells is None or cells < 0 or cells > self.max_string_len:
             raise _Ps1InterpreterError
-        if spelling == 'char':
-            return _CharArray(self._cast_element(None, _CHAR_WIDTH) for _ in range(size))
-        if spelling == 'byte':
-            return _ByteArray(self._cast_element(0, _BYTE_WIDTH) for _ in range(size))
-        return [0] * size
+        return [self._built(Ps1Array(array, [fill] * cells))]
 
-    def _eval_string_parts(self, parts: list) -> str:
+    def _interpolated(self, value: Ps1Fact) -> str:
+        """
+        The text a value contributes to an expandable string: nothing for `$null` and for nothing
+        written, the elements of a collection joined with the separator `$OFS` names, and for any
+        other value the text no culture writes differently.
+        """
+        value = _read(value)
+        if value is NULL:
+            return ''
+        elements = elements_of(value)
+        if elements is None:
+            text = invariant_text(value)
+            if text is None:
+                raise _Ps1InterpreterError
+            return text
+        texts = [self._interpolated(one) for one in elements if elements_of(one) is None]
+        if len(texts) != len(elements):
+            raise _Ps1InterpreterError
+        if len(texts) < 2:
+            return ''.join(texts)
+        separator = self._value_settings().separator
+        if separator is None:
+            raise _Ps1InterpreterError
+        return separator.join(texts)
+
+    def _eval_string_parts(self, parts: list) -> Ps1Fact:
         out: list[str] = []
         for part in parts:
             if isinstance(part, Ps1StringLiteral):
                 out.append(part.value)
             elif isinstance(part, Ps1SubExpression):
-                val = self._exec_statements(part.body)
-                out.append(self._to_str(val))
+                out.append(self._interpolated(self._exec_statements(part.body)))
             else:
-                out.append(self._to_str(self._eval(part)))
+                out.append(self._interpolated(self._eval(part)))
         result = ''.join(out)
         if len(result) > self.max_string_len:
             raise _Ps1InterpreterError
-        return result
+        return self._built(Ps1Constant(_STRING, result))
 
-    @staticmethod
-    def _writes_its_null(expression) -> bool:
+    def _eval_array_expression(self, expr: Ps1ArrayExpression) -> Ps1Fact:
         """
-        Whether a `$null` the expression evaluates to is a value it wrote, rather than the absence
-        of any output: a redirected element that takes its output away, a command whose body
-        emitted nothing, and a subexpression collapsed by `_exec_statements` each evaluate to
-        `None` for a stream that wrote nothing at all.
-        """
-        while isinstance(expression, Ps1ParenExpression) and expression.expression is not None:
-            expression = expression.expression
-        return not isinstance(expression, (Ps1Pipeline, Ps1CommandInvocation, Ps1SubExpression))
+        The `Object[]` that `@(...)` collects: what its statements write, each collection among
+        it unrolled once, and nothing for a statement that wrote nothing. A `$null` a statement
+        writes is one of the elements — measured, `[byte[]]@($null)` is the one-element array of
+        `0`.
 
-    def _eval_array_expression(self, expr: Ps1ArrayExpression) -> list:
+        Around one expression whose compiled type is already an array, `@(...)` gives that array
+        back rather than a new one, as
+        `refinery.lib.scripts.ps1.analysis.identity.object_sources` reads it: measured,
+        `@([object[]]$x)` is the array `$x` holds, so a store through it reaches `$x`. Where that
+        rests on how 5.1 compiled the block, which a local a constraint may type, this cannot say.
         """
-        The elements `@(...)` collects. 5.1 counts the `$null` a statement hands the stream among
-        them — measured, `[byte[]]@($null)` is the one-element array of `0` — so where `_append`
-        drops one for the sake of the collapse every other stream waits on, this stream is the
-        value itself and keeps what the host wrote. A statement whose `None` is the absence of
-        output rather than a `$null` written — `_writes_its_null` names them — still goes through
-        `_emit_stmt`, because dropping one there is the count the host wrote.
-        """
-        results: list[_Value] = []
+        sources = object_sources(expr)
+        if sources.operand is not None:
+            if not sources.certain:
+                raise _Ps1InterpreterError
+            handed = self._eval(sources.operand)
+            if elements_of(handed) is None:
+                raise _Ps1InterpreterError
+            return handed
+        results: list[Ps1Fact] = []
         for stmt in expr.body:
-            if (
-                isinstance(stmt, Ps1ExpressionStatement)
-                and not writes_nothing_as_a_statement(stmt.expression)
-                and self._writes_its_null(stmt.expression)
-            ):
-                value = self._eval(stmt.expression)
-                if isinstance(value, list):
-                    results.extend(value)
-                else:
-                    results.append(value)
-                continue
             self._emit_stmt(stmt, results)
-        return results
+        return self._built(Ps1Array(_OBJECT_ARRAY, results))
 
-    def _eval_variable(self, node: Ps1Variable) -> _Value:
+    def _eval_variable(self, node: Ps1Variable) -> Ps1Fact:
         if node.scope not in (Ps1ScopeModifier.NONE, Ps1ScopeModifier.LOCAL):
             # A name qualified by anything but `local:` — `$global:`, `$script:`, the `env:` drive,
             # any provider drive — is a store outside the currency this body runs on: the `env:`
@@ -1377,40 +1472,33 @@ class _Ps1Interpreter:
             raise _Ps1InterpreterError
         name = node.name.lower()
         if name == 'true':
-            return True
+            return _TRUE
         if name == 'false':
-            return False
+            return _FALSE
         if name == 'null':
-            return None
+            return NULL
         if name == 'psitem':
             name = '_'
-        if name in _ENGINE_SUPPLIED_VARIABLES and not self._written(name):
+        if self._written(name):
+            return self._lookup(name)
+        if name in _ENGINE_SUPPLIED_VARIABLES:
             # An engine-supplied variable holds state this body does not carry: the pipeline item
             # of the caller, `$args` of a call that supplied none, the `$Matches` an earlier match
             # left, and the session scalars such as `$FormatEnumerationLimit` the host seeds with a
-            # value no isolated body knows. Reading one as `$null` because no scope here wrote it is
-            # a wrong answer every caller of the interpreter shares, so the refusal lives here and
-            # not in one driver. A write the emulated code itself performed — the `matches` a
-            # `-match` inside the body refills, the `_` a driver seeds — is what `_written` clears
-            # it on.
+            # value no isolated body knows. A write the emulated code itself performed — the
+            # `matches` a `-match` inside the body refills, the `_` a driver seeds — is what
+            # `_written` clears it on.
             raise _Ps1InterpreterError
-        if name in self._caller_scope_names and not self._written(name):
-            # A name an enclosing scope binds, read before this body writes it, is refused rather
-            # than read as `$null`: the caller scope this fold is entered without may hold the
-            # value (see `Ps1SemanticModel.script_scope_write_names`). `$q = $env:Temp;
-            # function f { $q + 1 }` is `$env:Temp + 1` on the host, not `1`. A name no enclosing
-            # scope writes is genuinely unset, so an accumulator `$r = $r + …` still reads its
-            # first `$r` as `$null` and folds.
+        refused = self._unset_reads_refused
+        if refused.every_name or name in refused.names:
+            # A name something outside the emulated code may have bound first is not `$null`:
+            # `$q = $env:Temp; function f { $q + 1 }` is `$env:Temp + 1` on the host, not `1`.
             raise _Ps1InterpreterError
-        if self._strict and not self._written(name):
-            # Under `Set-StrictMode` a read of a never-assigned name is a statement-terminating
-            # error, not the `$null` an isolated body reads it as, so the fold is withheld rather
-            # than answered with a value 5.1 throws on — including the accumulator's first `$r`,
-            # which is exactly such a read.
-            raise _Ps1InterpreterError
-        return self._lookup(name)
+        # A name nothing assigns reads as `$null`, as it does on a script run of its own: an
+        # accumulator `$r = $r + …` reads its first `$r` that way.
+        return NULL
 
-    def _eval_assignment(self, node: Ps1AssignmentExpression) -> _Value:
+    def _eval_assignment(self, node: Ps1AssignmentExpression) -> Ps1Fact:
         if isinstance(node.target, Ps1IndexExpression):
             return self._eval_index_assignment(node)
         if not isinstance(node.target, Ps1Variable):
@@ -1421,28 +1509,28 @@ class _Ps1Interpreter:
             raise _Ps1InterpreterError
         key = node.target.name.lower()
         value = self._eval(node.value)
-        op = node.operator
-        if op == '=':
-            self._env[key] = value
-        elif op == '+=':
-            # PowerShell compound assignment reads only the local scope (verified): a `$x += v`
-            # against a variable that exists only in an enclosing scope starts from $null, unlike a
-            # plain read of `$x`. Do NOT look through the scope chain here.
-            current = self._env.get(key)
-            self._env[key] = self._add(current, value)
-        elif op == '-=':
-            current = self._env.get(key)
-            self._env[key] = self._numeric_op(current, value, int.__sub__, float.__sub__)
-        elif op == '*=':
-            current = self._env.get(key)
-            if isinstance(current, bool):
-                raise _Ps1InterpreterError
-            self._env[key] = self._numeric_op(current, value, int.__mul__, float.__mul__)
-        else:
+        if node.operator == '=':
+            self._store(key, value)
+            return value
+        operator = _COMPOUND_OPERATORS.get(node.operator)
+        if operator is None:
             raise _Ps1InterpreterError
-        return self._env[key]
+        # A compound assignment reads only the local scope (verified): a `$x += v` against a
+        # variable that exists only in an enclosing scope starts from $null, unlike a plain read
+        # of `$x`. Do NOT look through the scope chain here.
+        current = _read(self._env.get(key, NULL))
+        updated = self._applied(operator, current, _read(value))
+        self._store(key, updated)
+        return updated
 
-    def _eval_index_assignment(self, node: Ps1AssignmentExpression) -> _Value:
+    def _eval_index_assignment(self, node: Ps1AssignmentExpression) -> Ps1Fact:
+        """
+        A store into one element of an array. An `Object[]` keeps what it is given as it is, and an
+        array of one element type converts it the way a cast to that type does — measured, an
+        `Int32[]` given `'5'` holds the Int32 5, a `Char[]` given 72 the Char `H` and a `String[]`
+        given `$null` the empty String. A conversion that may throw ends the run: 5.1 reports the
+        error and leaves the element as it was.
+        """
         target = node.target
         if not isinstance(target, Ps1IndexExpression):
             raise _Ps1InterpreterError
@@ -1452,440 +1540,260 @@ class _Ps1Interpreter:
             raise _Ps1InterpreterError
         if node.operator != '=':
             raise _Ps1InterpreterError
-        key = target.object.name.lower()
-        lst = self._lookup(key)
-        if not isinstance(lst, list):
+        array = self._lookup(target.object.name.lower())
+        if not isinstance(array, Ps1Array):
             raise _Ps1InterpreterError
-        idx = self._to_index(self._eval(target.index))
-        value = self._eval(node.value)
+        index = self._index(self._value(target.index))
+        value = self._value(node.value)
+        if array.type == _OBJECT_ARRAY:
+            stored = value
+        else:
+            element = array_element(array.type)
+            if element is None:
+                raise _Ps1InterpreterError
+            stored = self._converted(value, element)
         try:
-            lst[idx] = value
+            array.elements[index] = stored
         except IndexError:
             raise _Ps1InterpreterError
         return value
 
-    def _eval_binary(self, node: Ps1BinaryExpression) -> _Value:
+    def _eval_binary(self, node: Ps1BinaryExpression) -> Ps1Fact:
         op = node.operator.lower()
         if op == '-as':
             if not isinstance(node.right, Ps1TypeExpression):
                 raise _Ps1InterpreterError
-            left = self._eval(node.left)
-            return self._apply_type_cast(node.right.name, left)
-        left = self._eval(node.left)
-        if op == '-and':
-            return self._truthy(left) and self._truthy(self._eval(node.right))
-        if op == '-or':
-            return self._truthy(left) or self._truthy(self._eval(node.right))
-        right = self._eval(node.right)
-        if isinstance(left, bool) and op in _NO_OPERATOR_METHOD_ON_BOOLEAN:
-            raise _Ps1InterpreterError
-        if isinstance(left, _Char) and op in _NO_OPERATOR_METHOD_ON_CHAR:
-            raise _Ps1InterpreterError
-        if op == '+':
-            return self._add(left, right)
-        if op == '-':
-            return self._numeric_op(left, right, int.__sub__, float.__sub__)
-        if op == '*':
-            return self._multiply(left, right)
-        if op == '/':
-            return self._numeric_op(left, right, ps_divide, ps_divide)
-        if op == '%':
-            return self._numeric_op(left, right, ps_modulo, ps_modulo)
-        if op == '-band':
-            return self._int_op(left, right, int.__and__)
-        if op == '-bor':
-            return self._int_op(left, right, int.__or__)
-        if op == '-bxor':
-            return self._int_op(left, right, int.__xor__)
-        if op == '-shl':
-            return self._shifted(left, right, ps_shift_left)
-        if op == '-shr':
-            return self._shifted(left, right, ps_shift_right)
-        if op == '-xor':
-            return self._truthy(left) != self._truthy(right)
-        cmp_fn = COMPARISON_OPS.get(op)
-        if cmp_fn is not None:
-            return self._compare(left, right, cmp_fn)
-        if op in ('-split', '-csplit', '-isplit'):
-            return self._eval_split(left, right, op)
-        if op == '-join':
-            return self._eval_join(left, right)
-        if op in ('-replace', '-creplace', '-ireplace'):
-            return self._eval_replace(left, right, op)
-        if op in ('-match', '-cmatch', '-imatch'):
-            return self._eval_match(left, right, op)
-        if op in ('-notmatch', '-cnotmatch', '-inotmatch'):
-            return not self._eval_match(left, right, op)
-        if op == '-contains':
-            return self._eval_contains(left, right)
-        if op == '-notcontains':
-            return not self._eval_contains(left, right)
-        if op == '-in':
-            return self._eval_contains(right, left)
-        if op == '-notin':
-            return not self._eval_contains(right, left)
-        if op in ('-like', '-clike', '-ilike'):
-            return self._eval_like(left, right, op)
-        if op in ('-notlike', '-cnotlike', '-inotlike'):
-            return not self._eval_like(left, right, op)
-        raise _Ps1InterpreterError
-
-    def _eval_unary(self, node: Ps1UnaryExpression) -> _Value:
-        op = node.operator
-        if op in ('++', '--'):
-            if not isinstance(node.operand, Ps1Variable):
+            target = resolve_type(node.right.name)
+            if target is None:
                 raise _Ps1InterpreterError
-            if node.operand.scope not in (Ps1ScopeModifier.NONE, Ps1ScopeModifier.LOCAL):
-                # The same refusal `_eval_assignment` states of a store: an increment of a name
-                # qualified past the local scope writes the store it names, which is not the plain
-                # one this would write.
-                raise _Ps1InterpreterError
-            key = node.operand.name.lower()
-            if key == 'psitem':
-                # The remap `_eval_variable` performs of the read, so the store lands in the name
-                # the reads of `$_` see.
-                key = '_'
-            current = self._eval_variable(node.operand)
-            if current is None:
-                # The one operand 5.1 increments from zero; every other non-number it refuses
-                # the whole statement for, raising OperatorRequiresNumber and leaving the name
-                # holding what it held, so this raises rather than answers a number it computes.
-                current = 0
-            elif not isinstance(current, (int, float)) or isinstance(current, bool):
-                raise _Ps1InterpreterError
-            delta = 1 if op == '++' else -1
-            new_val = current + delta
-            self._env[key] = new_val
-            return current if not node.prefix else new_val
-        if op.lower() == '-not' or op == '!':
-            return not self._truthy(self._eval(node.operand))
-        if op.lower() == '-bnot':
-            val = self._eval(node.operand)
-            if not isinstance(val, int):
-                raise _Ps1InterpreterError
-            return ~int(val)
-        if op == '-':
-            val = self._eval(node.operand)
-            if isinstance(val, int):
-                return -val
-            if isinstance(val, float):
-                return -val
-            raise _Ps1InterpreterError
-        if op == '+':
-            # The one semantics the value domain measured, reached through the fact bridge rather
-            # than restated here: `+` is the addition against zero 5.1 compiles it to, not the
-            # identity, and its string operand is re-lexed as a numeral — never `_add`, whose
-            # Int32+String concatenation is a divergence this must not inherit.
-            outcome = apply_unary('+', _fact_of_value(self._eval(node.operand)))
+            outcome = convert_as(self._value(node.left), target, self._value_settings())
             if outcome.may_throw:
                 raise _Ps1InterpreterError
-            carries, value = _value_of(outcome.value)
-            if not carries:
+            return self._answer(outcome.value)
+        if op in ('-and', '-or'):
+            left = self._operand(node.left)
+            if self._truthy(left) == (op == '-or'):
+                return _TRUE if op == '-or' else _FALSE
+            return self._applied(op, left, self._operand(node.right))
+        if op == '-join':
+            items, separator = self._value(node.left), self._value(node.right)
+            return self._answer(join_operator(items, separator, self._value_settings()))
+        spelled = _STRING_OPERATORS.get(op)
+        if spelled is not None:
+            left, right = self._value(node.left), self._value(node.right)
+            return self._eval_string_operator(spelled, left, right)
+        return self._applied(op, self._operand(node.left), self._operand(node.right))
+
+    def _eval_string_operator(
+        self,
+        spelled: tuple[str, bool, bool],
+        left: Ps1Fact,
+        right: Ps1Fact,
+    ) -> Ps1Fact:
+        operation, cased, negated = spelled
+        if operation == 'split':
+            return self._answer(split_operator(left, right, cased))
+        if operation == 'replace':
+            return self._answer(replace_operator(left, right, cased, self._value_settings()))
+        if operation == 'match':
+            found = match_operator(left, right, cased)
+            if found is None:
                 raise _Ps1InterpreterError
-            return value
-        if op.lower() == '-split':
-            val = self._eval(node.operand)
-            parts = re.split(r'\s+', self._coerce_str(val))
-            return [p for p in parts if p]
-        if op.lower() == '-join':
-            val = self._eval(node.operand)
-            if isinstance(val, list):
-                return ''.join(self._coerce_str(item) for item in val)
-            return self._coerce_str(val)
-        raise _Ps1InterpreterError
+            occurs, table = found
+            if occurs:
+                self._store(_MATCHES_NAME, _MatchTable(table))
+            return _TRUE if occurs != negated else _FALSE
+        if operation == 'like':
+            liked = like_operator(left, right, cased)
+            if not isinstance(liked, Ps1Constant):
+                raise _Ps1InterpreterError
+            return _TRUE if (liked.payload is True) != negated else _FALSE
+        if operation == 'in':
+            left, right = right, left
+        held = self._contains(left, right, '-ceq' if cased else '-eq')
+        return _TRUE if held != negated else _FALSE
 
-    _MEMBER_ARITHMETIC = re.compile(r'^(\w+)([+\-])(\d+)$')
+    def _contains(self, collection: Ps1Fact, item: Ps1Fact, equality: str) -> bool:
+        """
+        The `-contains`/`-in` membership test: an element matches when 5.1's `LanguagePrimitives.
+        Equals` holds between it and the item, which is the same equality `-eq` runs with the
+        element on its left. A single element that matches answers `$True`; an item this cannot
+        decide against some element leaves the whole test refused rather than answered `$False`,
+        since a later element it could not read might have been the one that matched.
+        """
+        elements = elements_of(collection)
+        if elements is None:
+            raise _Ps1InterpreterError
+        undecided = False
+        for element in elements:
+            if element is item:
+                return True
+            outcome = apply(equality, element, item, self._value_settings())
+            if outcome.may_throw or type_of(outcome.value) != _BOOLEAN:
+                undecided = True
+            elif outcome.value == _TRUE:
+                return True
+        if undecided:
+            raise _Ps1InterpreterError
+        return False
 
-    def _eval_member_access(self, node: Ps1MemberAccess) -> _Value:
-        obj = self._eval(node.object)
+    def _eval_unary(self, node: Ps1UnaryExpression) -> Ps1Fact:
+        op = node.operator.lower()
+        if op in ('++', '--'):
+            return self._eval_increment(node)
+        if op == '-split':
+            return self._answer(split_unary(self._value(node.operand)))
+        if op == '-join':
+            items = self._value(node.operand)
+            return self._answer(join_operator(items, _EMPTY, self._value_settings()))
+        outcome = apply_unary(op, self._operand(node.operand))
+        if outcome.may_throw:
+            raise _Ps1InterpreterError
+        return self._answer(outcome.value)
+
+    def _eval_increment(self, node: Ps1UnaryExpression) -> Ps1Fact:
+        """
+        `++` and `--`, which add one to or take one from a number and store it back: 5.1 starts a
+        `$null` from zero and refuses every other value that is not a number, raising
+        OperatorRequiresNumber and leaving the name holding what it held, so this ends the run
+        there rather than answers a value it computes.
+        """
+        if not isinstance(node.operand, Ps1Variable):
+            raise _Ps1InterpreterError
+        if node.operand.scope not in (Ps1ScopeModifier.NONE, Ps1ScopeModifier.LOCAL):
+            # The same refusal `_eval_assignment` states of a store: an increment of a name
+            # qualified past the local scope writes the store it names, which is not the plain
+            # one this would write.
+            raise _Ps1InterpreterError
+        key = node.operand.name.lower()
+        if key == 'psitem':
+            # The remap `_eval_variable` performs of the read, so the store lands in the name
+            # the reads of `$_` see.
+            key = '_'
+        current = _read(self._eval_variable(node.operand))
+        if current is NULL:
+            current = Ps1Constant(_INT32, 0)
+        elif integer_of(current) is None and type_of(current) not in (_DOUBLE, _DECIMAL):
+            raise _Ps1InterpreterError
+        updated = self._applied('+' if node.operator == '++' else '-', current, _ONE)
+        self._store(key, updated)
+        return updated if node.prefix else current
+
+    def _eval_member_access(self, node: Ps1MemberAccess) -> Ps1Fact:
+        obj = self._value(node.object)
         member = get_member_name(node.member)
         if member is None:
             raise _Ps1InterpreterError
         name = member.lower()
-        result = self._resolve_property(obj, name)
+        result = self._property(obj, name)
         if result is not None:
             return result
-        # Handle parser quirk: $obj.Length-1 is parsed as member 'Length-1'
-        m = self._MEMBER_ARITHMETIC.match(name)
-        if m:
-            prop = m.group(1)
-            op = m.group(2)
-            offset = int(m.group(3))
-            base = self._resolve_property(obj, prop)
-            if isinstance(base, (int, float)):
-                if op == '-':
-                    return base - offset
-                return base + offset
+        # The parser reads `$obj.Length-1` as the member `Length-1`.
+        for sign in '+-':
+            prop, found, offset = name.partition(sign)
+            if found and offset.isdigit() and prop.isidentifier():
+                base = self._property(obj, prop)
+                if base is not None:
+                    return self._applied(sign, base, self._answer(integer_at(_INT32, int(offset))))
         raise _Ps1InterpreterError
 
-    def _resolve_property(self, obj: _Value, name: str) -> _Value:
-        if obj is None:
+    def _property(self, obj: Ps1Fact, name: str) -> Ps1Fact | None:
+        if obj is NULL:
             # The object adapter fakes a `Count` of 0 onto `$null`, which reads on wherever
             # `Set-StrictMode -Version 2` is not armed and raises where it is; a real `Length` it
             # does not fake, so that stays refused.
             if name == 'count' and not self._strict_v2:
-                return 0
+                return Ps1Constant(_INT32, 0)
             return None
-        if isinstance(obj, str):
-            if name == 'length':
-                return len(obj)
+        if name not in ('length', 'count'):
             return None
-        if isinstance(obj, list):
-            if name in ('length', 'count'):
-                return len(obj)
-            return None
+        elements = elements_of(obj)
+        if elements is not None:
+            return Ps1Constant(_INT32, len(elements))
+        text = text_of(obj)
+        if text is not None and name == 'length':
+            return Ps1Constant(_INT32, len(text))
         return None
 
-    def _eval_invoke_member(self, node: Ps1InvokeMember) -> _Value:
+    def _eval_invoke_member(self, node: Ps1InvokeMember) -> Ps1Fact:
         if node.access == Ps1AccessKind.STATIC:
             return self._eval_static_invoke(node)
-        enc = self._try_encoding_chain(node)
-        if enc is not None:
-            return enc
-        obj = self._eval(node.object)
+        encoding = detect_encoding_chain(node)
+        if encoding is not None:
+            if len(node.arguments) != 1:
+                raise _Ps1InterpreterError
+            return self._answer(decoded_text(self._value(node.arguments[0]), encoding))
+        obj = self._value(node.object)
         member = get_member_name(node.member)
         if member is None:
             raise _Ps1InterpreterError
         name = member.lower()
-        args = [self._eval(a) for a in node.arguments]
-        if isinstance(obj, _Char):
-            return self._invoke_char_method(str(obj), name, args)
-        if isinstance(obj, str):
-            return self._invoke_string_method(obj, name, args)
-        if isinstance(obj, list):
-            return self._invoke_list_method(obj, name, args)
+        args = [self._value(a) for a in node.arguments]
+        elements = elements_of(obj)
+        if elements is None:
+            return self._answer(string_method(obj, name, args, self._value_settings()))
+        if name == 'contains' and len(args) == 1:
+            return self._list_contains(elements, args[0])
         raise _Ps1InterpreterError
 
-    def _eval_static_invoke(self, node: Ps1InvokeMember) -> _Value:
+    @staticmethod
+    def _list_contains(elements: Sequence[Ps1Fact], item: Ps1Fact) -> Ps1Fact:
+        """
+        What an array's `Contains` method answers: whether an element is `Equals` to the item, which
+        for two values of the domain is that they have one type and one value, and for an array that
+        it is the same array. A `Decimal` is refused, because .NET calls two of them equal across
+        the places they were written with and a fact does not.
+        """
+        if any(type_of(one) == _DECIMAL for one in (*elements, item)):
+            raise _Ps1InterpreterError
+        return _TRUE if any(one is item or one == item for one in elements) else _FALSE
+
+    def _eval_static_invoke(self, node: Ps1InvokeMember) -> Ps1Fact:
         if not isinstance(node.object, Ps1TypeExpression):
             raise _Ps1InterpreterError
         type_name = node.object.name
         member = get_member_name(node.member)
         if member is None:
             raise _Ps1InterpreterError
-        name = member.lower()
-        args = [self._eval(a) for a in node.arguments]
+        args = [self._value(a) for a in node.arguments]
         if is_type(type_name, 'System.Convert'):
-            return self._invoke_convert(name, args)
-        if is_type(type_name, 'System.Text.Encoding'):
-            return self._invoke_encoding(name, args)
+            return self._answer(convert_method(member, args))
         if is_type(type_name, 'System.String'):
-            return self._invoke_string_static(name, args)
+            return self._answer(string_static(member, args))
         if is_type(type_name, 'System.Math'):
-            return self._invoke_math_static(name, args)
+            return self._answer(math_method(member, args))
         raise _Ps1InterpreterError
 
-    def _based_number(self, args: list[_Value], target: Ps1TypeName) -> int:
-        """
-        The numeral a based `Convert` method reads as a value of the width *target* names, refused
-        where 5.1 refuses it: the bases it accepts are two, eight, ten and sixteen, and a sign it
-        takes at ten alone, so `'-10'` at sixteen is the `ArgumentException` the host raises rather
-        than the minus sixteen Python's `int` reads. Whitespace is not read either, which the
-        `strip` this once performed got wrong along with Python's `int`. Off base ten the digits
-        are the bit pattern `pattern_at` reads, so `'FFFFFFFF'`
-        at sixteen is the Int32 -1 and a `'1FF'` a Byte refuses rather than masks; at ten they are a
-        magnitude against the range the width holds, so `'-40000'` an Int16 refuses rather than
-        wraps. Both are the answers `_fold_convert_int` folds the call to, measured of the host.
-        """
-        source = self._to_str(args[0])
-        base = self._to_int(args[1])
-        if base not in (2, 8, 10, 16):
-            raise _Ps1InterpreterError
-        if base == 10:
-            if CONVERT_SIGNED.match(source) is None:
-                raise _Ps1InterpreterError
-            fact = integer_at(target, int(source))
-        else:
-            if CONVERT_PATTERN[base].match(source) is None:
-                raise _Ps1InterpreterError
-            fact = pattern_at(target, int(source, base))
-        number = integer_of(fact)
-        if number is None:
-            raise _Ps1InterpreterError
-        return number
-
-    def _invoke_convert(self, method: str, args: list[_Value]) -> _Value:
-        try:
-            if method == 'tobyte' and len(args) == 2:
-                return _Byte(self._based_number(args, _BYTE_WIDTH))
-            if method == 'toint16' and len(args) == 2:
-                return self._based_number(args, _INT16_WIDTH)
-            if method == 'toint32' and len(args) == 2:
-                return self._based_number(args, _INT32_WIDTH)
-            if method == 'toint64' and len(args) == 2:
-                return self._based_number(args, _INT64_WIDTH)
-            if method == 'tochar' and len(args) == 1:
-                return _Char(chr(self._to_int(args[0])))
-            if method == 'tostring' and len(args) == 1:
-                return self._to_str(args[0])
-            if method == 'frombase64string' and len(args) == 1:
-                decoded = dotnet_from_base64(self._to_str(args[0]))
-                if decoded is None:
-                    raise _Ps1InterpreterError
-                return list(decoded)
-            if method == 'tobase64string' and len(args) == 1:
-                value = args[0]
-                if not isinstance(value, list):
-                    raise _Ps1InterpreterError
-                return base64.b64encode(bytearray(int(b) for b in value)).decode('ascii')
-        except (ValueError, OverflowError, TypeError):
-            raise _Ps1InterpreterError
-        raise _Ps1InterpreterError
-
-    def _invoke_encoding(self, method: str, args: list[_Value]) -> _Value:
-        encoding = ENCODING_MAP.get(method)
-        if encoding is None or len(args) != 1:
-            raise _Ps1InterpreterError
-        return self._decode_byte_list(args[0], encoding)
-
-    def _try_encoding_chain(self, node: Ps1InvokeMember) -> _Value | None:
-        enc_name = detect_encoding_chain(node)
-        if enc_name is None:
-            return None
-        encoding = ENCODING_MAP.get(enc_name.lower(), enc_name.lower())
-        if len(node.arguments) != 1:
-            raise _Ps1InterpreterError
-        arg = self._eval(node.arguments[0])
-        return self._decode_byte_list(arg, encoding)
-
-    def _decode_byte_list(self, value: _Value, encoding: str) -> str:
-        if not isinstance(value, list):
-            raise _Ps1InterpreterError
-        raw = bytearray()
-        for item in value:
-            if item is None:
-                raise _Ps1InterpreterError
-            number = self._to_int(item)
-            if not 0 <= number <= 0xFF:
-                raise _Ps1InterpreterError
-            raw.append(number)
-        try:
-            return raw.decode(encoding)
-        except (UnicodeDecodeError, LookupError):
-            raise _Ps1InterpreterError
-
-    def _invoke_string_static(self, method: str, args: list[_Value]) -> _Value:
-        if method == 'join' and len(args) >= 2:
-            separator = self._to_str(args[0])
-            if len(args) > 2 or not isinstance(args[1], list):
-                return separator.join(self._to_str(a) for a in args[1:])
-            return separator.join(self._to_str(item) for item in args[1])
-        if method == 'format' and len(args) >= 1:
-            fmt = self._to_str(args[0])
-            str_args = [self._to_str(a) for a in args[1:]]
-            result = apply_format_string(fmt, str_args)
-            if result is None:
-                raise _Ps1InterpreterError
-            return result
-        if method == 'isnullorempty' and len(args) == 1:
-            v = args[0]
-            return v is None or (isinstance(v, str) and len(v) == 0)
-        if method == 'concat' and len(args) >= 1:
-            return ''.join(self._to_str(a) for a in args)
-        raise _Ps1InterpreterError
-
-    def _invoke_math_static(self, method: str, args: list[_Value]) -> _Value:
-        import math
-        try:
-            if method == 'abs' and len(args) == 1:
-                v = args[0]
-                if isinstance(v, int):
-                    return abs(v)
-                if isinstance(v, float):
-                    return abs(v)
-            if method == 'floor' and len(args) == 1:
-                val = self._to_float(args[0])
-                return int(math.floor(val))
-            if method == 'ceiling' and len(args) == 1:
-                val = self._to_float(args[0])
-                return int(math.ceil(val))
-            if method == 'round' and len(args) in (1, 2):
-                val = self._to_float(args[0])
-                digits = self._to_int(args[1]) if len(args) == 2 else 0
-                result = round(val, digits)
-                return int(result) if digits == 0 else result
-            if method == 'pow' and len(args) == 2:
-                base = self._to_float(args[0])
-                exp = self._to_float(args[1])
-                result = math.pow(base, exp)
-                return int(result) if result == int(result) else result
-            if method == 'sqrt' and len(args) == 1:
-                val = self._to_float(args[0])
-                return math.sqrt(val)
-            if method == 'min' and len(args) == 2:
-                a = args[0] if isinstance(args[0], (int, float)) else self._to_int(args[0])
-                b = args[1] if isinstance(args[1], (int, float)) else self._to_int(args[1])
-                return min(a, b)
-            if method == 'max' and len(args) == 2:
-                a = args[0] if isinstance(args[0], (int, float)) else self._to_int(args[0])
-                b = args[1] if isinstance(args[1], (int, float)) else self._to_int(args[1])
-                return max(a, b)
-        except (ValueError, OverflowError, TypeError):
-            raise _Ps1InterpreterError
-        raise _Ps1InterpreterError
-
-    def _invoke_char_method(
-        self, s: str, method: str, args: list[_Value],
-    ) -> _Value:
-        """
-        A `System.Char` carries none of a String's text methods, so 5.1 throws for
-        `([char]65).ToUpper()`, `.Substring(0)`, `.Trim()` and their like where it would fold the
-        same call on a String. Only `ToString`, which every value answers, folds here, and it
-        yields the one-character String the Char spells; everything else refuses so the fold stops
-        where the script would.
-        """
-        if method == 'tostring' and not args:
-            return s
-        raise _Ps1InterpreterError
-
-    def _invoke_string_method(
-        self, s: str, method: str, args: list[_Value],
-    ) -> _Value:
-        try:
-            coerced = [self._to_int(a) if isinstance(a, (int, float, bool)) else self._to_str(a) for a in args]
-            return apply_string_method(s, method, coerced)
-        except StringMethodError:
-            pass
-        except (IndexError, ValueError, TypeError, OverflowError):
-            raise _Ps1InterpreterError
-        try:
-            if method == 'tochararray' and not args:
-                return _CharArray(_Char(c) for c in s)
-            if method == 'padleft' and len(args) >= 1:
-                width = self._to_int(args[0])
-                ch = self._to_str(args[1]) if len(args) > 1 else ' '
-                return s.rjust(width, ch)
-            if method == 'padright' and len(args) >= 1:
-                width = self._to_int(args[0])
-                ch = self._to_str(args[1]) if len(args) > 1 else ' '
-                return s.ljust(width, ch)
-        except (IndexError, ValueError, TypeError, OverflowError):
-            raise _Ps1InterpreterError
-        raise _Ps1InterpreterError
-
-    def _invoke_list_method(
-        self, lst: list, method: str, args: list[_Value],
-    ) -> _Value:
-        if method == 'contains' and len(args) == 1:
-            return args[0] in lst
-        raise _Ps1InterpreterError
-
-    def _eval_index(self, node: Ps1IndexExpression) -> _Value:
-        obj = self._eval(node.object)
+    def _eval_index(self, node: Ps1IndexExpression) -> Ps1Fact:
+        obj = self._value(node.object)
         if isinstance(obj, _MatchTable):
-            return self._match_group(obj, self._eval(node.index))
-        idx = self._to_index(self._eval(node.index))
+            return self._match_group(obj, self._value(node.index))
+        index = self._index(self._value(node.index))
         try:
-            if isinstance(obj, str):
-                return _Char(obj[idx])
-            if isinstance(obj, list):
-                return obj[idx]
+            elements = elements_of(obj)
+            if elements is not None:
+                return elements[index]
+            text = text_of(obj)
+            if text is not None:
+                return Ps1Constant(_CHAR, text[index])
         except IndexError:
             raise _Ps1InterpreterError
         raise _Ps1InterpreterError
 
+    def _index(self, value: Ps1Fact) -> int:
+        """
+        A subscript is converted to Int32 the way any value is, except that `$null` is no index:
+        5.1 raises NullArrayIndex where a plain Int32 conversion of `$null` would answer zero.
+        """
+        if value is NULL:
+            raise _Ps1InterpreterError
+        index = integer_of(self._converted(value, _INT32))
+        if index is None:
+            raise _Ps1InterpreterError
+        return index
+
     @staticmethod
-    def _match_group(table: _MatchTable, index: _Value) -> _Value:
+    def _match_group(table: _MatchTable, index: Ps1Fact) -> Ps1Fact:
         """
         A subscript into `$Matches`. 5.1 keys the table by Int32 group number and reads a key it
         does not hold as `$null` — `$Matches['1']` is empty where `$Matches[1]` is the first group,
@@ -1893,490 +1801,102 @@ class _Ps1Interpreter:
         number answers absent rather than a wrong group. An index that is neither a number nor text
         is refused, so the fold stops rather than guessing which group a value names.
         """
-        if isinstance(index, bool):
-            raise _Ps1InterpreterError
-        if isinstance(index, int):
-            return table.entries.get(index)
-        if isinstance(index, str):
-            return None
+        number = integer_of(index)
+        if number is not None:
+            captured = table.entries.get(number)
+            return NULL if captured is None else Ps1Constant(_STRING, captured)
+        if text_of(index) is not None:
+            return NULL
         raise _Ps1InterpreterError
 
-    def _eval_cast(self, node: Ps1CastExpression) -> _Value:
-        val = self._eval(node.operand)
-        return self._apply_type_cast(node.type_name, val)
-
-    def _apply_type_cast(self, type_name: str, val: _Value) -> _Value:
-        tn = normalize_dotnet_type_name(type_name)
-        if tn == 'string':
-            return self._coerce_str(val)
-        if tn in ('int', 'int32', 'int64'):
-            found = self._to_int(val)
-            named = _width_of(tn)
-            # A number the width does not hold is a throw and not a wrap, which the domain states
-            # for every width — see `integer_at` — and this cast states with it: an `Int64` the
-            # script casts to `Int32` is the `InvalidCastIConvertible` the host raises, and the
-            # magnitude is a value the script has none of.
-            if named is None or integer_at(named, found) is UNKNOWN:
-                raise _Ps1InterpreterError
-            return found
-        if tn == 'char':
-            # The width check is the `integer_at` membership the element cast already asks, for the
-            # same reason it asks it: a code point beyond `Char` is a throw on the host and a
-            # character Python alone allows, which no script could hold.
-            if isinstance(val, int) and integer_at(_CHAR_WIDTH, val) is not UNKNOWN:
-                return _Char(chr(val))
+    def _eval_cast(self, node: Ps1CastExpression) -> Ps1Fact:
+        target = resolve_type(node.type_name)
+        if target is None:
             raise _Ps1InterpreterError
-        if tn == 'char[]':
-            return self._cast_element_array(val, _CHAR_WIDTH)
-        if tn == 'byte[]':
-            return self._cast_element_array(val, _BYTE_WIDTH)
-        if tn == 'byte':
-            result = self._to_int(val)
-            if not 0 <= result <= 0xFF:
-                raise _Ps1InterpreterError
-            return _Byte(result)
-        raise _Ps1InterpreterError
+        return self._converted(self._value(node.operand), target)
 
-    def _cast_element_array(self, val: _Value, width: Ps1TypeName) -> _Value:
-        """
-        What a `char[]` or `byte[]` cast builds, mirroring the domain's composed rows: a `$null`
-        stays `$null`, a collection converts each of its elements, and any other operand is the
-        scalar the host converts and wraps into the one-element array. A String is that scalar to
-        a `byte[]` cast — the numeral it spells there, measured `[byte[]]'80'` being the
-        one-element array of `80` — while a `char[]` cast takes it apart into its characters.
-        """
-        if val is None:
-            return None
-        if width == _CHAR_WIDTH and isinstance(val, str) and not isinstance(val, _Char):
-            return _CharArray(_Char(c) for c in val)
-        if isinstance(val, list):
-            items = [self._cast_element(one, width) for one in val]
-            return _ByteArray(items) if width == _BYTE_WIDTH else _CharArray(items)
-        item = self._cast_element(val, width)
-        return _ByteArray((item,)) if width == _BYTE_WIDTH else _CharArray((item,))
 
-    def _cast_element(self, val: _Value, width: Ps1TypeName) -> _Value:
-        """
-        The element a `char[]` or `byte[]` cast converts `val` to, which is the scalar conversion
-        of the element type. A String is the numeral it spells to a Byte — hexadecimal included —
-        while to a Char it is the one-character string and nothing else, measured `[char]'65'`
-        throwing where `[byte]'65'` is `65`; and a number a Char does not hold is the host's
-        throw rather than a character, which is why a Boolean and a real reach no `Char` here.
-        A `$null` is the conversion the grid measured for it — the null character to a Char and
-        zero to a Byte, the same answer the domain's `convert` gives.
-        """
-        if width == _CHAR_WIDTH:
-            if val is None:
-                return _Char('\x00')
-            if isinstance(val, _Char):
-                return val
-            if isinstance(val, str):
-                if len(val) != 1:
-                    raise _Ps1InterpreterError
-                return _Char(val)
-            if not isinstance(val, int) or isinstance(val, bool):
-                raise _Ps1InterpreterError
-        number = self._to_int(val)
-        if integer_at(width, number) is UNKNOWN:
-            raise _Ps1InterpreterError
-        return _Byte(number) if width == _BYTE_WIDTH else _Char(chr(number))
+#: The method of `_Ps1Interpreter` that evaluates an expression, by the class of the expression. A
+#: class this does not name is answered by the first of its bases it does (`_evaluator_for`), and
+#: one with no such base is refused.
+_EVALUATORS: dict[type, Callable[[_Ps1Interpreter, Any], Ps1Fact]] = {
+    Ps1StringLiteral          : _Ps1Interpreter._eval_string_literal,
+    Ps1HereString             : _Ps1Interpreter._eval_string_literal,
+    Ps1ExpandableString       : _Ps1Interpreter._eval_expandable,
+    Ps1ExpandableHereString   : _Ps1Interpreter._eval_expandable,
+    Ps1IntegerLiteral         : _Ps1Interpreter._numeral,
+    Ps1RealLiteral            : _Ps1Interpreter._numeral,
+    Ps1Variable               : _Ps1Interpreter._eval_variable,
+    Ps1AssignmentExpression   : _Ps1Interpreter._eval_assignment,
+    Ps1BinaryExpression       : _Ps1Interpreter._eval_binary,
+    Ps1UnaryExpression        : _Ps1Interpreter._eval_unary,
+    Ps1ParenExpression        : _Ps1Interpreter._eval_paren,
+    Ps1MemberAccess           : _Ps1Interpreter._eval_member_access,
+    Ps1InvokeMember           : _Ps1Interpreter._eval_invoke_member,
+    Ps1IndexExpression        : _Ps1Interpreter._eval_index,
+    Ps1ArrayLiteral           : _Ps1Interpreter._eval_array_literal,
+    Ps1ArrayExpression        : _Ps1Interpreter._eval_array_expression,
+    Ps1CastExpression         : _Ps1Interpreter._eval_cast,
+    Ps1SubExpression          : _Ps1Interpreter._eval_subexpression,
+    Ps1Pipeline               : _Ps1Interpreter._exec_pipeline,
+    Ps1PipelineElement        : _Ps1Interpreter._eval_pipeline_element,
+    Ps1CommandInvocation      : _Ps1Interpreter._eval_command,
+}
 
-    def _add(self, left: _Value, right: _Value) -> _Value:
-        if left is None and isinstance(right, str):
-            return right
-        if isinstance(left, str) and right is None:
-            return left
-        if isinstance(left, str) or isinstance(right, str):
-            result = self._coerce_str(left) + self._coerce_str(right)
-            if len(result) > self.max_string_len:
-                raise _Ps1InterpreterError
-            return result
-        if isinstance(left, (int, float)) or isinstance(right, (int, float)):
-            return self._numeric_op(left, right, int.__add__, float.__add__)
-        if isinstance(left, list):
-            if isinstance(right, list):
-                return left + right
-            return left + [right]
-        raise _Ps1InterpreterError
 
-    def _multiply(self, left: _Value, right: _Value) -> _Value:
-        if isinstance(left, str) and isinstance(right, int):
-            # A repeat count .NET refuses is a count this refuses with it: a negative one is the
-            # `ArgumentOutOfRangeException` the host raises, and Python's own repeat would answer
-            # the empty string. The length is asked of the counts rather than of the product,
-            # because building the product to measure it is the allocation the cap refuses.
-            if right < 0 or len(left) * right > self.max_string_len:
-                raise _Ps1InterpreterError
-            return left * right
-        return self._numeric_op(left, right, int.__mul__, float.__mul__)
-
-    @staticmethod
-    def _numeric_op(left: _Value, right: _Value, int_op, float_op) -> int | float:
-        if left is None:
-            left = 0
-        if right is None:
-            right = 0
-        try:
-            if isinstance(left, float) or isinstance(right, float):
-                return float_op(float(left), float(right))  # type: ignore
-            if isinstance(left, int) and isinstance(right, int):
-                return int_op(left, right)
-        except (ZeroDivisionError, ValueError, OverflowError, ArithmeticError):
-            raise _Ps1InterpreterError
-        raise _Ps1InterpreterError
-
-    @staticmethod
-    def _shifted(left: _Value, right: _Value, op) -> _Value:
-        """
-        A shift, answered at the width the left operand carries: 5.1 converts a Byte to `Int32` to
-        compute the shift and back to a Byte to answer it, wrapping through the conversion —
-        measured, `[byte]1 -shl 4` is the Byte `16` and `[byte]1 -shl -1` is the Byte `0`. Every
-        other left operand answers the plain number it always did.
-        """
-        result = _Ps1Interpreter._int_op(left, right, op)
-        return _Byte(result & 0xFF) if isinstance(left, _Byte) else result
-
-    @staticmethod
-    def _int_op(left: _Value, right: _Value, op) -> int:
-        if left is None:
-            left = 0
-        if right is None:
-            right = 0
-        if isinstance(left, str):
-            left = _Ps1Interpreter._to_int(left)
-        if isinstance(right, str):
-            right = _Ps1Interpreter._to_int(right)
-        if isinstance(left, int) and isinstance(right, int):
-            return op(left, right)
-        raise _Ps1InterpreterError
-
-    @staticmethod
-    def _compare(left: _Value, right: _Value, op) -> bool:
-        if isinstance(left, str) and isinstance(right, str):
-            # A case-insensitive comparison of texts is the host's culture and not the code points,
-            # and the two agree only where both operands are ASCII: measured, `'ss'` is equal to the
-            # sharp s the culture expands it to. What the culture does with any other text is not
-            # something this can decide, so it refuses rather than guess.
-            if not left.isascii() or not right.isascii():
-                raise _Ps1InterpreterError
-            return op(left.lower(), right.lower())
-        if isinstance(left, (int, float)) and isinstance(right, (int, float)):
-            return op(left, right)
-        if left is None:
-            left = 0
-        if right is None:
-            right = 0
-        if isinstance(left, (int, float)) and isinstance(right, (int, float)):
-            return op(left, right)
-        raise _Ps1InterpreterError
-
-    def _eval_split(self, left: _Value, right: _Value, op: str) -> list:
-        s = self._coerce_str(left)
-        delimiter, maxsplit = self._split_delimiter_and_maxsplit(right)
-        pattern = self._coerce_str(delimiter)
-        flags = re.IGNORECASE if op != '-csplit' else 0
-        try:
-            return re.split(pattern, s, maxsplit=maxsplit, flags=flags)
-        except re.error:
-            raise _Ps1InterpreterError
-
-    def _split_delimiter_and_maxsplit(self, right: _Value) -> tuple[_Value, int]:
-        """
-        The delimiter and the Python `maxsplit` a `-split` right operand names.
-
-        5.1 reads a right operand that is a collection as `<delimiter>, <max-substrings>, <options>`
-        in that order (`parserutils.SplitOperatorImpl`). A max-substrings of `n` caps the result at
-        `n` elements, which .NET's `Regex.Split(input, n)` reaches with `n - 1` splits; a zero caps
-        nothing and is the unlimited default the bare operator also passes. Python's `maxsplit` is
-        `n - 1` for `n` at least two, and its zero is that same unlimited, so both map across.
-
-        Three cases are refused rather than answered with a value 5.1 does not produce: a
-        max-substrings of one, which caps at a single unsplit element that `maxsplit` cannot express
-        because its zero already means unlimited; a negative one, which splits a right-to-left regex
-        Python's `re` has no equivalent for; and any explicit split option.
-        """
-        if not isinstance(right, list):
-            return right, 0
-        if len(right) == 1:
-            return right[0], 0
-        if len(right) != 2:
-            raise _Ps1InterpreterError
-        limit = self._to_int(right[1])
-        if limit == 0:
-            return right[0], 0
-        if limit < 2:
-            raise _Ps1InterpreterError
-        return right[0], limit - 1
-
-    def _eval_join(self, left: _Value, right: _Value) -> str:
-        separator = self._coerce_str(right)
-        if isinstance(left, list):
-            return separator.join(self._coerce_str(item) for item in left)
-        return self._coerce_str(left)
-
-    def _eval_replace(self, left: _Value, right: _Value, op: str) -> str:
-        s = self._coerce_str(left)
-        if isinstance(right, list) and len(right) == 2:
-            pattern = self._coerce_str(right[0])
-            replacement = self._coerce_str(right[1])
-        else:
-            raise _Ps1InterpreterError
-        flags = re.IGNORECASE if op != '-creplace' else 0
-        try:
-            return dotnet_regex_replace(pattern, replacement, s, flags=flags)
-        except (re.error, DotnetRegexError):
-            raise _Ps1InterpreterError
-
-    def _eval_match(self, left: _Value, right: _Value, op: str) -> bool:
-        """
-        The `-match` family, which answers whether the pattern is found and, on a find, refills the
-        `$Matches` table with the whole match and every group that took part. 5.1 leaves `$Matches`
-        untouched where the pattern is not found — a failed `-match` and a `-notmatch` whose pattern
-        misses both read the table an earlier match left — so it is rewritten only where the search
-        returns a match, and the value returned stays the bare found/not-found the operator negates.
-        """
-        if not isinstance(left, str) or not isinstance(right, str):
-            raise _Ps1InterpreterError
-        flags = re.IGNORECASE if op[1] != 'c' else 0
-        try:
-            found = re.search(right, left, flags=flags)
-        except re.error:
-            raise _Ps1InterpreterError
+def _evaluator_for(kind: type) -> Callable[[_Ps1Interpreter, Any], Ps1Fact]:
+    """
+    The evaluator `_EVALUATORS` names for the first base of *kind* it names, filed under *kind*
+    for the next expression of it, or the refusal where it names none.
+    """
+    for base in kind.__mro__:
+        found = _EVALUATORS.get(base)
         if found is not None:
-            self._env[_MATCHES_NAME] = _matches_table(found)
-        return found is not None
+            break
+    else:
+        found = _Ps1Interpreter._refuse
+    _EVALUATORS[kind] = found
+    return found
 
-    def _eval_contains(self, collection: _Value, item: _Value) -> bool:
-        """
-        The `-contains`/`-in` membership test: an element matches when 5.1's `LanguagePrimitives.
-        Equals` holds between it and the item, which is the same equality `-eq` runs. A single
-        element that matches answers `$True`; an item this cannot decide against some element leaves
-        the whole test refused rather than answered `$False`, since a later element it could not
-        read might have been the one that matched.
-        """
-        if not isinstance(collection, list):
-            raise _Ps1InterpreterError
-        undecided = False
-        for elem in collection:
-            try:
-                if self._ps_equals(elem, item):
-                    return True
-            except _Ps1InterpreterError:
-                undecided = True
-        if undecided:
-            raise _Ps1InterpreterError
-        return False
 
-    def _ps_equals(self, first: _Value, second: _Value, ignore_case: bool = True) -> bool:
-        """
-        Whether 5.1's `LanguagePrimitives.Equals(first, second, ignoreCase, InvariantCulture)`
-        holds. The second operand is converted to the first's type and the two are compared, so
-        `'1' -eq 1` joins on the text `'1'` and `1 -eq '1'` on the number `1`.
+class _CallMemory:
+    """
+    What `Ps1FunctionEvaluator` learned from the calls it ran over one tree, kept on the tree so
+    that every later pass over it reads it: the expression a call folds to, or `None` where it folds
+    to nothing because its value has no spelling or its run spent the whole budget. Any other
+    refusal is cheap to reach again and is not kept.
 
-        The distinction this owes a wrong answer is between a conversion 5.1 *rejects* and one this
-        interpreter cannot *reproduce*. A rejection — `1 -eq 'abc'`, whose right operand is no Int32 —
-        is caught by 5.1 as an `InvalidCastException` and answered `$False`, so it is answered here
-        the same way. A conversion whose result is the host culture's to write — a `Double` rendered
-        as text, a `String` read as a `Double` — is refused with `_Ps1InterpreterError` rather than
-        answered with a value 5.1 may not share.
-        """
-        if first is None or second is None:
-            return first is None and second is None
-        if isinstance(first, list) or isinstance(second, list):
-            if first is second:
-                return True
-            raise _Ps1InterpreterError
-        if isinstance(first, str):
-            if isinstance(second, float):
-                raise _Ps1InterpreterError
-            second_string = self._to_str(second)
-            if not first.isascii() or not second_string.isascii():
-                # Case is the host culture's to fold and Python's `lower` folds it differently —
-                # the long s is one it answers `'s'` for and .NET does not — so a text either
-                # side carries beyond ASCII is refused in both case modes rather than compared
-                # with an alphabet the host may not share.
-                raise _Ps1InterpreterError
-            if ignore_case:
-                return first.lower() == second_string.lower()
-            return first == second_string
-        if type(first) is type(second):
-            return first == second
-        if self._is_number(first) and self._is_number(second):
-            return first == second
-        return self._equals_after_cast(first, second)
+    An answer is filed under what the run read: the definitions of every function as programs
+    (`refinery.lib.scripts.canonical`), the settings of the run — its budget, its size limit, the
+    strict mode and the names a read of which is refused — and, per call, the function called, the
+    facts it was handed and whether the call stands in a stream. A call that matches all of it is
+    a call whose run would repeat the one that was filed. Once the definitions or the settings
+    change, no call can match an answer filed before, so those are dropped.
+    """
 
-    def _equals_after_cast(self, first: _Value, second: _Value) -> bool:
-        """
-        `first.Equals(secondConverted)` for the scalars 5.1 reaches by converting the second operand
-        to the type of the first. A `String` the target type rejects is not equal rather than a
-        throw; a `String` read as a `Double` is refused, since its parse is the host culture's.
-        """
-        if isinstance(first, bool):
-            if isinstance(second, str):
-                return first == (len(second) > 0)
-            return first == bool(second)
-        if isinstance(first, int):
-            if isinstance(second, bool):
-                return first == int(second)
-            if isinstance(second, str):
-                try:
-                    return first == self._string_to_int(second)
-                except _Ps1InterpreterError:
-                    return False
-            raise _Ps1InterpreterError
-        if isinstance(first, float):
-            if isinstance(second, bool):
-                return first == float(second)
-            raise _Ps1InterpreterError
-        raise _Ps1InterpreterError
+    def __init__(self):
+        self._filed_under: Hashable = None
+        self._answers: dict[Hashable, Expression | None] = {}
 
     @staticmethod
-    def _is_number(value: _Value) -> bool:
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-    @staticmethod
-    def _eval_like(left: _Value, right: _Value, op: str) -> bool:
-        if not isinstance(left, str) or not isinstance(right, str):
-            raise _Ps1InterpreterError
-        pattern = wildcard_regex(right, case_sensitive=op[1] == 'c')
-        if pattern is None:
-            raise _Ps1InterpreterError
-        return pattern.match(left) is not None
-
-    @staticmethod
-    def _truthy(value: _Value) -> bool:
-        if value is None:
-            return False
-        if isinstance(value, bool):
-            return value
-        if isinstance(value, int):
-            return value != 0
-        if isinstance(value, float):
-            return value != 0.0
-        if isinstance(value, str):
-            return len(value) > 0
-        if isinstance(value, list):
-            if len(value) != 1:
-                return len(value) > 0
-            element = value[0]
-            if isinstance(element, list):
-                return len(element) > 0
-            return _Ps1Interpreter._truthy(element)
-        return True
-
-    def _to_str(self, value: _Value) -> str:
-        if isinstance(value, str):
-            return value
-        if value is None:
-            return ''
-        if isinstance(value, bool):
-            return 'True' if value else 'False'
-        if isinstance(value, int):
-            return str(value)
-        if isinstance(value, float):
-            # A `Double`'s text is the current culture's to write everywhere `_to_str` is reached —
-            # string interpolation, a `.ToString()` call, the `$OFS` separator a collection is
-            # joined with — so it is refused rather than written as a value 5.1's session may not
-            # share. A string *operator* coerces it culture-invariantly instead; that is
-            # `_coerce_str`.
-            raise _Ps1InterpreterError
-        if isinstance(value, list):
-            return self._separator().join(self._to_str(item) for item in value)
-        raise _Ps1InterpreterError
-
-    def _coerce_str(self, value: _Value) -> str:
+    def of(node: Node) -> _CallMemory:
         """
-        The text a value contributes where a string *operator* coerces it — the `[string]` cast,
-        `+`, `-join`, `-split` and `-replace`. That coercion is culture-invariant, so it is a text
-        this unit can write for every value, including the one whose Python `str` disagrees with
-        5.1's: a `Double`, written here by the value domain's measured `[string]` text. Every other
-        value carries no culture in its text and is deferred to `_to_str` unchanged.
+        The memory kept on the tree *node* belongs to.
         """
-        if isinstance(value, float):
-            text = coerced_text(fact_of(value))
-            if text is None:
-                raise _Ps1InterpreterError
-            return text
-        return self._to_str(value)
+        extras = vars(tree_root(node))
+        memory = extras.get('_ps1_call_memory')
+        if memory is None:
+            memory = extras['_ps1_call_memory'] = _CallMemory()
+        return memory
 
-    def _separator(self) -> str:
+    def answers(self, filed_under: Hashable) -> dict[Hashable, Expression | None]:
         """
-        What a collection coerced to a String is written with between its elements: `$OFS`, read
-        out of the scope chain the way the engine reads it at the point the coercion happens.
-
-        **A name the emulated code has not itself written is refused, not defaulted.** An
-        interpreter is entered at a call site whose caller scope it does not hold — the outermost
-        `_parent_env` is `None`, which is *unknown beyond here* and not *empty* — and the caller is
-        entitled to have written `$OFS`. Writing the fallback space there would be a value 5.1 does
-        not produce, and an explicit refusal is what this unit owes a wrong answer.
-        `refinery.lib.scripts.ps1.analysis.separator` asks the same question statically, at a point
-        where the enclosing scope is in view, and it is what folds the collections this declines.
-
-        A write of `$null` is the fallback and a write of `''` is not — see that module for the
-        measurement. A `Double` separator is refused because its text is the one thing here the
-        host's culture writes, and a collection separator because reading it asks this again.
+        The answers filed under *filed_under*, the definitions and settings of the run asking.
         """
-        if not self._written(OFS_NAME):
-            raise _Ps1InterpreterError
-        written = self._lookup(OFS_NAME)
-        if written is None:
-            return OFS_FALLBACK
-        if isinstance(written, (str, bool, int)):
-            return self._to_str(written)
-        raise _Ps1InterpreterError
-
-    @staticmethod
-    def _to_int(value: _Value) -> int:
-        if isinstance(value, bool):
-            return int(value)
-        if isinstance(value, int):
-            return value
-        if isinstance(value, float):
-            return round(value)
-        if isinstance(value, _Char):
-            return ord(value)
-        if isinstance(value, str):
-            return _Ps1Interpreter._string_to_int(value)
-        if value is None:
-            return 0
-        raise _Ps1InterpreterError
-
-    @staticmethod
-    def _string_to_int(text: str) -> int:
-        """
-        Read a String as Int32 the way 5.1's converter does, which is its own numeral grammar and
-        not Python's. A `0x` prefix names hexadecimal, a leading zero is just a decimal digit, and
-        neither a `0b`/`0o` prefix nor a `_` separator names anything, so `'0b10'`, `'0o10'` and
-        `'1_0'` throw where Python's own `int` would read them as two, eight and ten.
-        """
-        body = text.strip()
-        sign = -1 if body[:1] == '-' else 1
-        if body[:1] in ('+', '-'):
-            body = body[1:]
-        if not body or '_' in body:
-            raise _Ps1InterpreterError
-        try:
-            if body[:2].lower() == '0x':
-                return sign * int(body[2:], 16)
-            return sign * int(body, 10)
-        except ValueError:
-            raise _Ps1InterpreterError
-
-    def _to_index(self, value: _Value) -> int:
-        """
-        A subscript is converted to Int32 the way any value is, except that `$null` is no index:
-        5.1 raises NullArrayIndex where a plain Int32 conversion of `$null` would answer zero.
-        """
-        if value is None:
-            raise _Ps1InterpreterError
-        return self._to_int(value)
-
-    def _to_float(self, value: _Value) -> float:
-        if isinstance(value, _Char):
-            return float(ord(value))
-        if isinstance(value, (int, float)):
-            return float(value)
-        return float(self._to_str(value))
+        if filed_under != self._filed_under:
+            self._filed_under = filed_under
+            self._answers = {}
+        return self._answers
 
 
 class Ps1FunctionEvaluator(Transformer):
@@ -2384,6 +1904,10 @@ class Ps1FunctionEvaluator(Transformer):
     Evaluate calls to user-defined functions when all arguments are constants.
     Replaces the call expression with the computed string or integer literal.
     Removes function definitions once all their calls have been resolved.
+
+    A call this ran before over the same definitions is answered from `_CallMemory`: a pass of
+    the pipeline runs this again after every change anywhere in the script, and a call that spent
+    the whole budget would otherwise spend it again each time.
     """
 
     def __init__(
@@ -2402,9 +1926,10 @@ class Ps1FunctionEvaluator(Transformer):
         self._ambiguous: set[str] = set()
         self._unreached: frozenset[str] = frozenset()
         self._commands: Ps1CommandModel | None = None
-        self._caller_scope_names: frozenset[str] = frozenset()
         self._strict_v2 = True
-        self._strict = False
+        self._unset_reads_refused = _NOTHING_UNSEEN
+        self._memory = _CallMemory()
+        self._remembered: dict[Hashable, Expression | None] | None = None
         self._entry = False
 
     def visit(self, node):
@@ -2427,9 +1952,13 @@ class Ps1FunctionEvaluator(Transformer):
             cache = model_cache(self, node)
             exports = cache.call_graph.exports_a_name
             self._commands = cache.commands
-            self._caller_scope_names = cache.model.script_scope_write_names()
-            self._strict_v2, self._strict = _strict_mode_flags(cache)
+            self._strict_v2 = _strict_v2_may_be_in_force(cache)
+            self._unset_reads_refused = _unset_reads_refused(
+                node, cache, cache.model.script_scope_write_names(),
+            ) if isinstance(node, Ps1Script) else _EVERY_NAME_UNSEEN
             self._unreached = cache.used_before_defined
+            self._memory = _CallMemory.of(node)
+            self._remembered = None
             super().visit(node)
             # Folding a call into its value preserves meaning whoever else can reach the name, so
             # the substitution above is unconditional. Deleting the *definition* is a name-keyed
@@ -2515,16 +2044,24 @@ class Ps1FunctionEvaluator(Transformer):
         bindings = self._bind_parameters(funcdef, args)
         if bindings is None:
             return None
+        if funcdef.body is None:
+            return None
+        answers = self._answers()
+        handed = tuple(sorted(args.items())) if isinstance(args, dict) else tuple(args)
+        call = (key, handed, stands_in_a_stream(node))
+        if call in answers:
+            remembered = answers[call]
+            if remembered is None:
+                return None
+            self._replaced_counts[key] = self._replaced_counts.get(key, 0) + 1
+            return _clone_node(remembered)
         interpreter = _Ps1Interpreter(
             max_iterations=self.max_iterations,
             max_string_len=self.max_string_len,
             functions=self._functions,
-            caller_scope_names=self._caller_scope_names,
             strict_v2_may_be_in_force=self._strict_v2,
-            strict_may_be_in_force=self._strict,
+            unset_reads_refused=self._unset_reads_refused,
         )
-        if funcdef.body is None:
-            return None
         try:
             stream = interpreter.emit(funcdef.body, bindings)
         except InvokeExpression as iex:
@@ -2544,35 +2081,51 @@ class Ps1FunctionEvaluator(Transformer):
                 return None
             self._replaced_counts[key] = self._replaced_counts.get(key, 0) + 1
             return replacement
+        except _BudgetExhausted:
+            answers[call] = None
+            return None
         except _Ps1InterpreterError:
             return None
-        if interpreter._dropped_null:
-            # The value a call folds is the body's stream collapsed, and 5.1 keeps a `$null` a
-            # statement hands that stream while the interpreter drops it: folding would install a
-            # shorter stream than the one the host assembles.
-            return None
-        replacement = self._value_to_node(_written_in_place_of(node, stream))
+        replacement = _spelled(_written_in_place_of(node, stream))
+        answers[call] = None if replacement is None else _clone_node(replacement)
         if replacement is None:
             return None
         self._replaced_counts[key] = self._replaced_counts.get(key, 0) + 1
         return replacement
 
-    @staticmethod
-    def _extract_constant_value(val: Expression | None) -> tuple[bool, _Value]:
+    def _answers(self) -> dict[Hashable, Expression | None]:
         """
-        The value an argument expression pins, as the interpreter's own currency, or `(False, None)`
-        where it pins none this can hold.
+        The answers `_CallMemory` holds for the definitions and settings of this walk, asked for
+        once per walk and only where a call is about to be run.
+        """
+        if self._remembered is None:
+            definitions = tuple(
+                (name, canonical(definition))
+                for name, definition in sorted(self._functions.items(), key=lambda item: item[0])
+            )
+            self._remembered = self._memory.answers((
+                definitions,
+                self.max_iterations,
+                self.max_string_len,
+                self._strict_v2,
+                self._unset_reads_refused,
+            ))
+        return self._remembered
 
-        The value comes through `read`, not from an integer literal's derived `value`: `0xFFFFFFFF`
-        binds to a parameter as -1, where its derived value is four billion. `_value_of` then
-        refuses the values this interpreter cannot carry.
+    @staticmethod
+    def _extract_constant_value(val: Expression | None) -> Ps1Fact | None:
         """
-        return _value_of(read(val))
+        The value an argument expression pins, or `None` where it pins none. The value comes
+        through `read`, not from an integer literal's derived `value`: `0xFFFFFFFF` binds to a
+        parameter as -1, where its derived value is four billion.
+        """
+        fact = read(val)
+        return fact if _names_a_value(fact) else None
 
     @staticmethod
     def _extract_constant_args(
         node: Ps1CommandInvocation,
-    ) -> list[_Value] | dict[str, _Value] | None:
+    ) -> list[Ps1Fact] | dict[str, Ps1Fact] | None:
         arguments = node.arguments
         has_switch = any(
             isinstance(a, Ps1CommandArgument)
@@ -2580,7 +2133,7 @@ class Ps1FunctionEvaluator(Transformer):
             for a in arguments
         )
         if has_switch:
-            named: dict[str, _Value] = {}
+            named: dict[str, Ps1Fact] = {}
             i = 0
             while i < len(arguments):
                 arg = arguments[i]
@@ -2599,15 +2152,15 @@ class Ps1FunctionEvaluator(Transformer):
                             val_expr = val_arg
                         else:
                             return None
-                        ok, val = Ps1FunctionEvaluator._extract_constant_value(val_expr)
-                        if not ok:
+                        val = Ps1FunctionEvaluator._extract_constant_value(val_expr)
+                        if val is None:
                             return None
                         named[param_name] = val
                         i += 1
                         continue
                     if arg.kind == Ps1CommandArgumentKind.NAMED:
-                        ok, val = Ps1FunctionEvaluator._extract_constant_value(arg.value)
-                        if not ok:
+                        val = Ps1FunctionEvaluator._extract_constant_value(arg.value)
+                        if val is None:
                             return None
                         named[arg.name.lstrip('-').lower()] = val
                         i += 1
@@ -2616,12 +2169,12 @@ class Ps1FunctionEvaluator(Transformer):
                 else:
                     return None
             return named
-        args: list[_Value] = []
+        args: list[Ps1Fact] = []
         for arg in arguments:
             if isinstance(arg, Ps1CommandArgument):
                 if arg.kind == Ps1CommandArgumentKind.NAMED:
-                    ok, val = Ps1FunctionEvaluator._extract_constant_value(arg.value)
-                    if not ok:
+                    val = Ps1FunctionEvaluator._extract_constant_value(arg.value)
+                    if val is None:
                         return None
                     args.append(val)
                     continue
@@ -2632,8 +2185,8 @@ class Ps1FunctionEvaluator(Transformer):
                 val_expr = arg
             else:
                 return None
-            ok, extracted = Ps1FunctionEvaluator._extract_constant_value(val_expr)
-            if not ok:
+            extracted = Ps1FunctionEvaluator._extract_constant_value(val_expr)
+            if extracted is None:
                 return None
             args.append(extracted)
         return args
@@ -2641,38 +2194,66 @@ class Ps1FunctionEvaluator(Transformer):
     @staticmethod
     def _bind_parameters(
         funcdef: Ps1FunctionDefinition,
-        args: list[_Value] | dict[str, _Value],
-    ) -> dict[str, _Value] | None:
+        args: list[Ps1Fact] | dict[str, Ps1Fact],
+    ) -> dict[str, Ps1Fact] | None:
+        """
+        The names a call of *funcdef* binds and the value each holds, or `None` where this cannot
+        say. A value read off the source is a new value on every call, so an array argument or
+        default is a new array each time; an array the caller holds is that array, as it is on the
+        host. A parameter that declares a type holds what it is bound to converted to that type, as
+        a cast converts it — `function g([int]$k) { $k + 1 }; g '41'` is 42 — except a `Boolean`
+        or a switch, which 5.1 binds only a value of its own type to; a parameter declaring more
+        than one type is not one this binds.
+        """
         body = funcdef.body
         if body is None:
             return None
         param_block = body.param_block
 
-        def _default(param: Ps1ParameterDeclaration) -> tuple[bool, _Value]:
-            if param.default_value is not None:
-                return Ps1FunctionEvaluator._extract_constant_value(param.default_value)
-            return True, None
+        def _bound(param: Ps1ParameterDeclaration, value: Ps1Fact | None) -> Ps1Fact | None:
+            if value is None and param.default_value is None:
+                value = NULL
+            elif value is None:
+                value = Ps1FunctionEvaluator._extract_constant_value(param.default_value)
+            if value is None:
+                return None
+            declared = [
+                resolve_type(constraint.name) for constraint in param.attributes
+                if isinstance(constraint, Ps1TypeExpression)
+            ]
+            if len(declared) > 1:
+                return None
+            if declared:
+                target, = declared
+                if target is None:
+                    return None
+                if target in _BOUND_AS_THEY_ARE:
+                    if type_of(value) != target:
+                        return None
+                elif target != _OBJECT:
+                    outcome = convert(value, target)
+                    if outcome.may_throw or not _names_a_value(outcome.value):
+                        return None
+                    value = outcome.value
+            return _thawed(value)
 
         if isinstance(args, dict):
             if param_block is None:
                 return {} if not args else None
-            bindings: dict[str, _Value] = {}
+            bindings: dict[str, Ps1Fact] = {}
             for param in param_block.parameters:
                 if not isinstance(param.variable, Ps1Variable):
                     return None
                 key = param.variable.name.lower()
-                if key in args:
-                    bindings[key] = args[key]
-                else:
-                    ok, val = _default(param)
-                    if not ok:
-                        return None
-                    bindings[key] = val
+                bound = _bound(param, args.get(key))
+                if bound is None:
+                    return None
+                bindings[key] = bound
             return bindings
 
         if param_block is None:
             if args:
-                return {'args': args}
+                return {'args': Ps1Array(_OBJECT_ARRAY, [_thawed(one) for one in args])}
             return {}
         params = param_block.parameters
         bindings = {}
@@ -2680,32 +2261,11 @@ class Ps1FunctionEvaluator(Transformer):
             if not isinstance(param.variable, Ps1Variable):
                 return None
             key = param.variable.name.lower()
-            if i < len(args):
-                bindings[key] = args[i]
-            else:
-                ok, val = _default(param)
-                if not ok:
-                    return None
-                bindings[key] = val
+            bound = _bound(param, args[i] if i < len(args) else None)
+            if bound is None:
+                return None
+            bindings[key] = bound
         return bindings
-
-    @staticmethod
-    def _value_to_node(value: _Value) -> Expression | None:
-        """
-        The expression that spells a computed value, or `None` where nothing does.
-
-        Both halves are the domain's: `_fact_of_value` says which PowerShell value a Python object
-        denotes, keeping the kinds the interpreter's currency carries, and `render` says how that
-        value is written — with the round trip `_rendered_value` enforces between them.
-
-        **Producing nothing is not producing `$null`**, and that is why `None` is refused here
-        although `render` spells it. A variable bound to either reads the same, which is what makes
-        the two look interchangeable, but the stream does not: measured, `@(g).Count` is 0 for a
-        body that emits nothing and 1 for `@($null)`, and `g | %{ }` runs the block no times where
-        `$null | %{ }` runs it once. An emission that did not happen has no expression to stand in
-        its place.
-        """
-        return _rendered_value(value)
 
     @staticmethod
     def _make_iex_node(
@@ -2858,12 +2418,10 @@ class Ps1SubExpressionEvaluator(Transformer):
         self.max_string_len = max_string_len
         self._entry = False
         self._model: Ps1SemanticModel | None = None
-        self._write_sites: dict[str, list[Node]] = {}
-        self._doubts_names = False
-        self._runs_data_code = False
         self._unseen = _NOTHING_UNSEEN
         self._strict_v2 = True
-        self._strict = False
+        self._unset_reads_refused = _NOTHING_UNSEEN
+        self._write_sites: dict[str, list[Node]] = {}
 
     def visit(self, node: Node):
         if self._entry or not isinstance(node, Ps1Script):
@@ -2872,9 +2430,6 @@ class Ps1SubExpressionEvaluator(Transformer):
         try:
             cache = model_cache(self, node)
             self._model = cache.model
-            self._write_sites = cache.model.write_sites()
-            self._doubts_names = cache.model.writes_unreadable_names
-            self._runs_data_code = runs_code_supplied_as_data(cache.world_measurement)
             # The same readers `Ps1PrefixEvaluator` guards its stores against: code the tree runs
             # as data — an `iex` payload spelled out or hidden behind an alias of the script's own —
             # reads a name no occurrence stands for, and the splice that installs it runs after
@@ -2885,17 +2440,17 @@ class Ps1SubExpressionEvaluator(Transformer):
                 self._unseen = _EVERY_NAME_UNSEEN
             else:
                 self._unseen = cache.names_may_be_read_unseen
-            self._strict_v2, self._strict = _strict_mode_flags(cache)
+            self._strict_v2 = _strict_v2_may_be_in_force(cache)
+            self._unset_reads_refused = _unset_reads_refused(node, cache)
+            self._write_sites = cache.model.write_sites()
             return super().visit(node)
         finally:
             self._entry = False
             self._model = None
-            self._write_sites = {}
-            self._doubts_names = False
-            self._runs_data_code = False
             self._unseen = _NOTHING_UNSEEN
             self._strict_v2 = True
-            self._strict = False
+            self._unset_reads_refused = _NOTHING_UNSEEN
+            self._write_sites = {}
 
     def visit_Ps1SubExpression(self, node: Ps1SubExpression):
         self.generic_visit(node)
@@ -2903,7 +2458,7 @@ class Ps1SubExpressionEvaluator(Transformer):
         if model is None or read(node) is not UNKNOWN:
             return None
         reads, written = _names_read_and_written(node)
-        if not self._may_evaluate(node, reads, written):
+        if not self._may_evaluate(node, written):
             return None
         retained = _names_a_reader_may_observe(self._model, self._unseen, (node,), written)
         if retained is None:
@@ -2919,7 +2474,7 @@ class Ps1SubExpressionEvaluator(Transformer):
         value, env = result
         if _spells_a_shared_container(value, *(env[name] for name in retained if name in env)):
             return None
-        literal = Ps1FunctionEvaluator._value_to_node(value)
+        literal = _spelled(value)
         if literal is None:
             return None
         stores = _retained_stores(retained, env)
@@ -2936,7 +2491,7 @@ class Ps1SubExpressionEvaluator(Transformer):
         self.mark_changed()
         return None
 
-    def _may_evaluate(self, node: Ps1SubExpression, reads: set[str], written: set[str]) -> bool:
+    def _may_evaluate(self, node: Ps1SubExpression, written: set[str]) -> bool:
         if carried_redirections(node):
             # 5.1 keeps what a redirected stage writes out of the stream this folds, and the
             # interpreter refuses the spelling already; this is the one scan that keeps the
@@ -2951,15 +2506,7 @@ class Ps1SubExpressionEvaluator(Transformer):
                 # enclosing function, a `break` the enclosing loop — so the value this would
                 # install is not the value the script produces.
                 return False
-        if not self._reads_follow_certain_writes(node, written):
-            return False
-        if self._doubts_names or self._runs_data_code:
-            if reads - written - self._write_sites.keys() - PS1_AUTOMATIC_VARIABLES:
-                # A name no write anywhere in the script claims reads as `$null` only where
-                # nothing outside the syntax can have written it: a write aimed at a name nobody
-                # can read, or code a site runs out of data this tree does not contain.
-                return False
-        return True
+        return self._reads_follow_certain_writes(node, written)
 
     def _reads_follow_certain_writes(
         self, node: Ps1SubExpression, written: set[str],
@@ -3099,32 +2646,29 @@ class Ps1SubExpressionEvaluator(Transformer):
 
     def _evaluate(
         self, node: Ps1SubExpression, reads: set[str],
-    ) -> tuple[_Value, Mapping[str, _Value]] | None:
+    ) -> tuple[Ps1Fact, Mapping[str, Ps1Fact]] | None:
         """
         The value the body's success stream collapses to and the environment the body left, or
-        `None` where this will not answer. The interpreter is refused every name an enclosing scope
-        may hold and given no functions: a user-function call inside a `$(...)` declines, because
-        the call-site bookkeeping that licenses folding a call is the function evaluator's and does
-        not transfer to a value position. An `Invoke-Expression` the body raises refuses the fold
-        rather than installing the command the function evaluator substitutes, which would drop the
-        rest of the stream.
+        `None` where this will not answer. A name the body reads before it writes it is `$null`
+        where nothing assigns it anywhere and refused where a write outside the body may have
+        bound it first, or wherever `_unset_reads_refused` refuses every such read. The interpreter
+        is given no functions: a user-function call inside a `$(...)` declines, because the
+        call-site bookkeeping that licenses folding a call is the function evaluator's and does not
+        transfer to a value position. An `Invoke-Expression` the body raises refuses the fold rather
+        than installing the command the function evaluator substitutes, which would drop the rest
+        of the stream.
         """
+        bound_elsewhere = frozenset(name for name in reads if self._written_outside(node, name))
+        refused = self._unset_reads_refused
         interpreter = _Ps1Interpreter(
             max_iterations=self.max_iterations,
             max_string_len=self.max_string_len,
-            caller_scope_names=frozenset(
-                name for name in reads if self._written_outside(node, name)
-            ),
             strict_v2_may_be_in_force=self._strict_v2,
-            strict_may_be_in_force=self._strict,
+            unset_reads_refused=Ps1NameSet(refused.every_name, refused.names | bound_elsewhere),
         )
         try:
             value = interpreter._exec_statements(node.body)
         except (InvokeExpression, _Ps1InterpreterError):
-            return None
-        if interpreter._dropped_null:
-            # 5.1 keeps a `$null` a statement hands the stream while the interpreter drops it, so
-            # a fold would install a shorter stream than the one the host assembles.
             return None
         return value, interpreter._env
 
@@ -3155,11 +2699,9 @@ class Ps1PrefixEvaluator(Transformer):
     alike.
 
     **The interpreter is given no functions and no caller.** A call inside the prefix declines —
-    the call-site bookkeeping that licenses folding one is the function evaluator's — and every
-    plain variable name the script spells is declared caller-bound, so a read of a name before
-    the prefix writes it refuses rather than reads `$null`: the invocation that runs the script
-    may have bound anything, and a decode loop's first accumulator read is the one read this
-    would otherwise guess at.
+    the call-site bookkeeping that licenses folding one is the function evaluator's — and a read of
+    a name before the prefix writes it is the `$null` a script run of its own reads, except where
+    `_unset_reads_refused` says something the tree does not show may have bound it.
 
     **What the fold keeps is decided over the whole prefix at once.** The names the prefix
     writes are asked of the union of its statements' subtrees — per-statement retention would
@@ -3220,21 +2762,18 @@ class Ps1PrefixEvaluator(Transformer):
         cache = model_cache(self, script)
         if is_a_library(script, cache.world_reach):
             return
-        strict_v2, strict = _strict_mode_flags(cache)
         interpreter = _Ps1Interpreter(
             max_iterations=self.max_iterations,
             max_string_len=self.max_string_len,
-            caller_scope_names=_plain_variable_names(script),
-            strict_v2_may_be_in_force=strict_v2,
-            strict_may_be_in_force=strict,
+            strict_v2_may_be_in_force=_strict_v2_may_be_in_force(cache),
+            unset_reads_refused=_unset_reads_refused(script, cache),
         )
         folded: list[Statement] = []
-        env: dict[str, _Value] = {}
+        env: dict[str, Ps1Fact] = {}
         for statement in body:
             if not self._may_fold(statement):
                 break
-            stream: list[_Value] = []
-            dropped = interpreter._dropped_null
+            stream: list[Ps1Fact] = []
             try:
                 interpreter._emit_stmt(statement, stream)
             except (
@@ -3247,7 +2786,7 @@ class Ps1PrefixEvaluator(Transformer):
                 break
             except Exception:
                 break
-            if stream or interpreter._dropped_null is not dropped:
+            if stream:
                 break
             folded.append(statement)
             env = _snapshot_env(interpreter._env)
@@ -3303,7 +2842,7 @@ class Ps1PrefixEvaluator(Transformer):
         return True
 
 
-def _snapshot_env(env: Mapping[str, _Value]) -> dict[str, _Value]:
+def _snapshot_env(env: Mapping[str, Ps1Fact]) -> dict[str, Ps1Fact]:
     """
     A snapshot of *env* no interpreter step afterwards can write into, which a fold spells its
     stores from. A statement that mutates a container in place and then refuses stays in the
@@ -3311,32 +2850,29 @@ def _snapshot_env(env: Mapping[str, _Value]) -> dict[str, _Value]:
     interpreter keeps its own state for the statements after the fold. One *memo* serves the whole
     snapshot, so two names holding one container hold one container in it too.
     """
-    memo: dict[int, _Value] = {}
+    memo: dict[int, Ps1Array] = {}
     return {name: _detached(value, memo) for name, value in env.items()}
 
 
-def _detached(value: _Value, memo: dict[int, _Value]) -> _Value:
+def _detached(value: Ps1Fact, memo: dict[int, Ps1Array]) -> Ps1Fact:
     """
     A copy of *value* a mutation of the interpreter's own state cannot reach, or *value* itself
-    where it is one no mutation can write: a container is copied through *memo*, which keeps the
+    where it is one no mutation can write: an array is copied through *memo*, which keeps the
     aliasing the interpreter's answer carries — the sharing `_spells_a_shared_container` refuses
-    to break — and breaks a cycle the copy would otherwise follow forever. The copy is of the
-    container's own kind, so a typed array stays one: a `_ByteArray` names no fact, which is what
-    keeps a store holding it out of a fold, and a plain list of the same cells would spell as the
-    `Object[]` those cells are on no host at all.
+    to break — and breaks a cycle the copy would otherwise follow forever. The copy keeps the type
+    of the array, so a typed array stays one.
     """
-    if not isinstance(value, list):
+    if not isinstance(value, Ps1Array):
         return value
     found = memo.get(id(value))
     if found is not None:
         return found
-    copy: list = type(value)()
-    memo[id(value)] = copy
-    copy.extend(_detached(one, memo) for one in value)
+    copy = memo[id(value)] = Ps1Array(value.type, [])
+    copy.elements.extend(_detached(one, memo) for one in value.elements)
     return copy
 
 
-def _spells_a_shared_container(*spelled: _Value) -> bool:
+def _spells_a_shared_container(*spelled: Ps1Fact) -> bool:
     """
     Whether any value among *spelled* is a container more than one route reaches — under two
     names, twice within one value, or from itself. The interpreter holds such a value as one
@@ -3352,31 +2888,13 @@ def _spells_a_shared_container(*spelled: _Value) -> bool:
     return any(_revisits_a_container(one, seen) for one in spelled)
 
 
-def _revisits_a_container(value: _Value, seen: set[int]) -> bool:
-    if not isinstance(value, list):
+def _revisits_a_container(value: Ps1Fact, seen: set[int]) -> bool:
+    if not isinstance(value, Ps1Array):
         return False
     if id(value) in seen:
         return True
     seen.add(id(value))
-    return any(_revisits_a_container(one, seen) for one in value)
-
-
-def _plain_variable_names(script: Node) -> frozenset[str]:
-    """
-    Every unqualified or `local:` variable name the script spells, which is what the interpreter
-    is told its caller may bind. A script is run by an invocation this tree cannot see, and one
-    that dot-sourced or splatted into it may have bound any of them, so a read of one before the
-    prefix writes it is a refusal rather than a `$null`.
-    """
-    names: set[str] = set()
-    for descendant in script.walk():
-        if not isinstance(descendant, Ps1Variable):
-            continue
-        if descendant.scope not in (Ps1ScopeModifier.NONE, Ps1ScopeModifier.LOCAL):
-            continue
-        name = descendant.name.lower()
-        names.add('_' if name == 'psitem' else name)
-    return frozenset(names)
+    return any(_revisits_a_container(one, seen) for one in value.elements)
 
 
 def _already_spells(folded: Sequence[Statement], stores: Sequence[Statement]) -> bool:
@@ -3576,7 +3094,7 @@ def _runs_code_the_tree_cannot_see(script: Ps1Script, cache: Ps1ModelCache) -> b
 
 
 def _retained_stores(
-    retained: set[str], env: Mapping[str, _Value],
+    retained: set[str], env: Mapping[str, Ps1Fact],
 ) -> list[Statement] | None:
     """
     One store per retained name the emulated code wrote on the taken path, holding the final
@@ -3586,10 +3104,9 @@ def _retained_stores(
     written name holds afterwards is the interpreter's final one; a store that rewrites it where
     the fold can spell it is exact. The names are visited in their own order, so the fold is
     deterministic over a set. A name the code wrote `$null` is stored as `$Null` — it was set on
-    5.1, and `Set-StrictMode` tells a set-to-`$null` name from an unset one — where `render`'s
-    refusal of `None` is about the stream, in which an emitted `$null` and an emission that did
-    not happen differ. A name the code never wrote on the taken path is not stored at all: it is
-    unset on both sides of the fold.
+    5.1, and `Set-StrictMode` tells a set-to-`$null` name from an unset one — and a name holding
+    nothing written refuses the fold, because no spelling stores that. A name the code never wrote
+    on the taken path is not stored at all: it is unset on both sides of the fold.
 
     Two names holding the one collection are refused. Each store spells a collection of its own,
     and a change made in place through one name would no longer show through the other.
@@ -3604,11 +3121,11 @@ def _retained_stores(
         if name not in env:
             continue
         value = env[name]
-        if isinstance(value, list):
+        if isinstance(value, Ps1Array):
             if id(value) in collections:
                 return None
             collections.add(id(value))
-        spelled = null_expression() if value is None else _rendered_value(value)
+        spelled = null_expression() if value is NULL else _spelled(value)
         if spelled is None:
             return None
         stores.append(Ps1ExpressionStatement(
@@ -3650,11 +3167,11 @@ class Ps1ForEachPipeline(Transformer):
             return None
         if self._has_free_variables(script_block):
             return None
-        results: list[_Value] = []
+        results: list[Ps1Fact] = []
         interpreter = _Ps1Interpreter()
         for item in items:
             try:
-                results.extend(interpreter.emit(script_block, {'_': item}))
+                results.extend(interpreter.emit(script_block, {'_': _thawed(item)}))
             except (_Ps1InterpreterError, InvokeExpression):
                 return None
         return substituted(node, self._results_to_node(node, results))
@@ -3670,51 +3187,38 @@ class Ps1ForEachPipeline(Transformer):
         return False
 
     @staticmethod
-    def _get_constant_array(expr: Expression | None) -> list[_Value] | None:
+    def _get_constant_array(expr: Expression | None) -> Sequence[Ps1Fact] | None:
         """
         The items a pipeline source hands one at a time, or `None` where this cannot say what they
-        are. A scalar source is one item, which is what a pipeline does with one.
-
-        **The element type of an array cast is dropped, and that is the residual this stands on.**
-        `[Char[]](72, 73)` is read as the numbers written inside it, so a block reading `$_` is
-        emulated over an Int32 where 5.1 hands it a Char. The two agree wherever the block converts
-        the item back — `[Char]($_ -bxor $k)`, which is the shape loaders write — and come apart
-        wherever it does not. What ends it is not a wider reader here but the interpreter carrying
-        a Char at all: until its values have types, an element of a `Char[]` has nowhere to land,
-        and refusing the cast outright would drop the folds that shape depends on. A cast to a
-        *scalar* is not dropped, because `[string](1, 2)` is one item and not two.
-
-        **What may be dropped is exactly a width over numbers, and nothing else.** The residual is
-        that the block sees a number where 5.1 shows it a narrower one; a cast this cannot read
-        that way changes what the block is handed, not merely what it is called. `[Char[]]'ab'`
-        hands out two Chars where the operand alone is one String, so dropping it changes the
-        *count*; `[int[]]('1', '2')` hands out numbers where the elements alone are text, so
-        `$_ + 1` becomes concatenation. Both are refused here, and so is `[byte[]](300, 1)`, where
-        the cast is not merely narrower than the number but does not hold it: 5.1 throws there and
-        the pipeline never runs at all.
+        are. A scalar source is one item, which is what a pipeline does with one, and a collection
+        hands each element. An array cast converts each element to its element type, so the block
+        reads what 5.1 hands it: `[char[]](72, 73)` hands two Chars, `[int[]]('1', '2')` two
+        Int32s, and `[byte[]](300, 1)` nothing at all, because 5.1 throws there and the pipeline
+        never runs. A cast whose type does not resolve is refused, and a cast to a scalar is one
+        item: `[string](1, 2)` is one String.
         """
-        widths: list[str] = []
+        casts: list[Ps1TypeName] = []
         while isinstance(expr, Ps1CastExpression):
-            target = normalize_dotnet_type_name(expr.type_name)
-            if not target.endswith('[]'):
-                break
-            widths.append(target[:-2])
-            expr = expr.operand
-        facts = collect_facts(expr)
-        if facts is None:
-            return None
-        if any(not _fills_the_width(fact, width) for width in widths for fact in facts):
-            return None
-        values: list[_Value] = []
-        for fact in facts:
-            ok, value = _value_of(fact)
-            if not ok:
+            target = resolve_type(expr.type_name)
+            if target is None:
                 return None
-            values.append(value)
-        return values
+            if array_element(target) is None:
+                break
+            casts.append(target)
+            expr = expr.operand
+        fact = read(expr)
+        for target in reversed(casts):
+            outcome = convert(fact, target)
+            if outcome.may_throw:
+                return None
+            fact = outcome.value
+        if not _names_a_value(fact):
+            return None
+        elements = elements_of(fact)
+        return (fact,) if elements is None else elements
 
     @staticmethod
-    def _results_to_node(pipeline: Ps1Pipeline, results: list[_Value]) -> Expression | None:
+    def _results_to_node(pipeline: Ps1Pipeline, results: list[Ps1Fact]) -> Expression | None:
         """
         Turn the success stream of `<array> | %{ ... }` into a node that stands for *pipeline*.
 
@@ -3736,21 +3240,17 @@ class Ps1ForEachPipeline(Transformer):
         """
         if not results:
             return None
-        return Ps1FunctionEvaluator._value_to_node(_written_in_place_of(pipeline, results))
+        return _spelled(_written_in_place_of(pipeline, results))
 
 
-def evaluate_truthy(
-    condition: Expression,
-    bindings: Mapping[str, int | float | str | bool | None],
-) -> bool | None:
+def evaluate_truthy(condition: Expression, bindings: Mapping[str, Ps1Fact]) -> bool | None:
     """
-    Evaluate a PS1 condition with the given variable bindings and return its truthiness. Returns
-    `None` if the expression cannot be evaluated.
+    The truth a PowerShell condition has where each name of *bindings* holds its value, or `None`
+    where it cannot be evaluated.
     """
     try:
         interp = _Ps1Interpreter(max_iterations=100)
-        interp._env = dict(bindings)
-        value = interp._eval(condition)
-        return _Ps1Interpreter._truthy(value)
+        interp._env = {name: _thawed(value) for name, value in bindings.items()}
+        return interp._truthy(interp._eval(condition))
     except (_Ps1InterpreterError, InvokeExpression, _BreakSignal, _ContinueSignal):
         return None

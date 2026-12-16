@@ -657,26 +657,34 @@ class TestPs1MeasuredBranch(TestPs1):
 
 UNSETTLED_SOURCES: tuple[str, ...] = (
     cleandoc("""
+        while (@() + $env:X) {
+          'A'
+        }
+    """),
+    '$x = (@() + $env:X) -and $True',
+)
+
+THROWING_CONDITIONS: tuple[str, ...] = (
+    cleandoc("""
         if ($Null * [int]'abc') {
           'A'
         } else {
           'B'
         }
     """),
-    cleandoc("""
-        while (@() + (0 -Shl $True)) {
-          'A'
-        }
-    """),
     "$x = -Not ($Null * [int]'abc')",
-    '$x = (@() + (0 -Shl $True)) -and $True',
 )
 
 
 class TestPs1UnsettledConditionIsLeftStanding(TestPs1):
 
-    def test_a_condition_the_domain_cannot_settle_is_left_where_it_stands(self):
+    def test_a_condition_over_an_unknown_value_is_left_where_it_stands(self):
         for source in UNSETTLED_SOURCES:
+            with self.subTest(source):
+                self.assertEqual(self._deobfuscate_iterative(source, remove_junk=False), source)
+
+    def test_a_condition_that_throws_is_left_where_it_stands(self):
+        for source in THROWING_CONDITIONS:
             with self.subTest(source):
                 self.assertEqual(self._deobfuscate_iterative(source, remove_junk=False), source)
 

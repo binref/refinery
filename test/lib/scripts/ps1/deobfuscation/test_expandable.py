@@ -21,9 +21,9 @@ class TestPs1ExpandableStringFolding(TestPs1):
         self.assertIn('"htt"', result)
         self.assertNotIn('$(', result)
 
-    def test_expandable_variable_not_folded(self):
+    def test_expandable_variable_nothing_assigns_folds_to_null(self):
         result = self._deobfuscate("\"\"\"$($x)\"\"\"", remove_junk=False)
-        self.assertIn('$x', result)
+        self.assertEqual(result, "'\"\"'")
 
     def test_expandable_full_chain_with_iex(self):
         result = self._deobfuscate_iterative(

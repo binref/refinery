@@ -4,7 +4,7 @@ import unittest
 
 from inspect import cleandoc
 
-from test import backlog, opportunity, todo
+from test import opportunity
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.deobfuscation import (
@@ -382,12 +382,33 @@ class TestPs1SubExpressionEvaluator(TestPs1):
             "$x = $('a', 'b')",
         )
 
-    def test_a_dropped_null_emission_refuses(self):
-        self._assertUnchanged(cleandoc("""
-            $x = $('a'
-            $z
-            'b')
-        """), Ps1SubExpressionEvaluator)
+    def test_a_name_nothing_assigns_is_a_null_element_of_the_value(self):
+        self.assertEqual(
+            self._apply(cleandoc("""
+                $x = $('a'
+                $z
+                'b')
+            """), Ps1SubExpressionEvaluator),
+            "$x = $('a', $Null, 'b')",
+        )
+
+    def test_a_name_nothing_assigns_is_left_alone_under_strict_where_unreadable_code_runs(self):
+        output = self._deobfuscate("iex $c\nWrite-Output $($q + 'x')", trust_eval=False)
+        self.assertIn('$q', output)
+
+    def test_a_parameter_the_script_declares_is_not_read_as_null(self):
+        for source in [
+            "param($b)\nWrite-Output $($b + 'x')",
+            "param($b)\nfunction f { $b + 'x' }\nWrite-Output (f)",
+            "param($b)\n$x = $b + 'x'\nWrite-Output $x",
+        ]:
+            for trust_eval in (False, True):
+                with self.subTest(source=source, trust_eval=trust_eval):
+                    self.assertIn('$b', self._deobfuscate(source, trust_eval=trust_eval))
+
+    def test_a_name_nothing_assigns_reads_as_null_where_eval_is_trusted(self):
+        output = self._deobfuscate("iex $c\nWrite-Output $($q + 'x')", trust_eval=True)
+        self.assertNotIn('$q', output)
 
     def test_a_body_emitting_nothing_stays(self):
         self._assertUnchanged(cleandoc("""
@@ -452,12 +473,16 @@ class TestPs1SubExpressionEvaluator(TestPs1):
             """),
         )
 
-    def test_a_tochararray_write_read_outside_refuses_its_store(self):
-        self._assertUnchanged(cleandoc("""
+    def test_a_tochararray_write_read_outside_is_retained_as_a_char_array(self):
+        self.assertEqual(self._apply(cleandoc("""
             $x = $($w = 'AB'.ToCharArray()
             'v')
             Write-Output $w
-        """), Ps1SubExpressionEvaluator)
+        """), Ps1SubExpressionEvaluator), cleandoc("""
+            $w = [char[]]'AB'
+            $x = $('v')
+            Write-Output $w
+        """))
 
     def test_a_capture_variable_that_copies_a_body_array_may_be_retained(self):
         self.assertEqual(
@@ -510,20 +535,27 @@ class TestPs1SubExpressionEvaluator(TestPs1):
             Write-Output $b
         """), Ps1SubExpressionEvaluator)
 
-    def test_a_retained_new_object_byte_array_refuses(self):
-        self._assertUnchanged(cleandoc("""
+    def test_a_retained_new_object_byte_array_is_written_as_a_byte_array(self):
+        self.assertEqual(self._apply(cleandoc("""
             $len = $($b = New-Object byte[] 2
             $b.Length)
             $b -is [byte[]]
-        """), Ps1SubExpressionEvaluator)
+        """), Ps1SubExpressionEvaluator), cleandoc("""
+            $b = [byte[]](0, 0)
+            $len = $(2)
+            $b -is [byte[]]
+        """))
 
-    @todo
-    def test_a_retained_decoded_byte_array_refuses(self):
-        self._assertUnchanged(cleandoc("""
+    def test_a_retained_decoded_byte_array_is_written_as_a_byte_array(self):
+        self.assertEqual(self._apply(cleandoc("""
             $len = $($b = [Convert]::FromBase64String('aGk=')
             $b.Length)
             $b -is [byte[]]
-        """), Ps1SubExpressionEvaluator)
+        """), Ps1SubExpressionEvaluator), cleandoc("""
+            $b = [byte[]](104, 105)
+            $len = $(2)
+            $b -is [byte[]]
+        """))
 
     def test_a_collection_the_value_holds_is_the_one_a_retained_name_holds(self):
         source = '''
@@ -541,7 +573,6 @@ class TestPs1SubExpressionEvaluator(TestPs1):
             f $d[1][0]
         """), Ps1SubExpressionEvaluator)
 
-    @backlog
     def test_a_retained_integer_keeps_its_declared_width(self):
         for producer, spelled, cast in [
             ("[Convert]::ToInt16('FF', 16)", '[int16]255', '[int16]'),
@@ -665,7 +696,7 @@ class TestPs1SubExpressionEvaluator(TestPs1):
 
     def test_a_retained_store_with_no_spelling_refuses(self):
         self._assertUnchanged(cleandoc("""
-            $x = $($w = [char[]]'AB'
+            $x = $($w = [decimal]'1.0'
             'v')
             Write-Output $w
         """), Ps1SubExpressionEvaluator)

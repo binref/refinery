@@ -333,11 +333,17 @@ class TestPs1PrefixEvaluator(TestPs1):
             f $o
         """), Ps1PrefixEvaluator)
 
-    def test_an_increment_of_a_caller_bound_name_ends_the_prefix(self):
-        self._assertUnchanged(cleandoc("""
-            $o = $i++
-            f $o
-        """), Ps1PrefixEvaluator)
+    def test_an_increment_of_a_name_nothing_assigns_starts_from_null(self):
+        self.assertEqual(
+            self._apply(cleandoc("""
+                $o = $i++
+                f $o
+            """), Ps1PrefixEvaluator),
+            cleandoc("""
+                $o = 0
+                f $o
+            """),
+        )
 
     def test_an_increment_folds_the_values_the_host_computes(self):
         source = cleandoc("""
@@ -495,13 +501,12 @@ class TestPs1PrefixEvaluator(TestPs1):
             $t = $a[0] -eq '0'
             f $t
         """)
-        self.assertEqual(
+        self.assertIn(
             self._apply(source, Ps1PrefixEvaluator),
-            cleandoc("""
-                $a = 0, 0
-                $t = $a[0] -eq '0'
+            (source, cleandoc("""
+                $t = $True
                 f $t
-            """),
+            """)),
         )
 
     def test_a_replace_whose_template_number_is_above_the_hosts_parse_ends_the_prefix(self):

@@ -1885,7 +1885,6 @@ class TestPs1ACopyIsNotPutWhereCodeNobodyCanReadMayStoreThroughIt(_Ps1Ledger):
 
 class TestPs1ABodyWritingAByteArrayWritesBytes(_Ps1Ledger):
 
-    @backlog
     def test_a_folded_call_to_a_body_writing_a_byte_array_does_not_spell_bare_numbers(self):
         tree = self._deobfuscated_tree(
             'function dec($d) { $o = New-Object byte[] 2; $o[0] = $d; $o[1] = 1; $o }; '

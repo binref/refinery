@@ -193,7 +193,6 @@ class TestPs1AGuardComparingAPreferenceToAMemberNameIsDecided(_Ps1AutomaticVaria
             _PAYLOAD,
         )
 
-    @opportunity
     def test_a_switch_over_a_preference_takes_the_clause_naming_its_member(self):
         self._assertDeobfuscatesTo(
             F"switch ($ErrorActionPreference) {{ 'Continue' {{ {_PAYLOAD} }} default {{ {_OTHER} }} }}",

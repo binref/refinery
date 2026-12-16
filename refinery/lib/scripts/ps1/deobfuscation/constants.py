@@ -4,7 +4,7 @@ Inline constant variable references in PowerShell scripts.
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Callable, Iterator
+from typing import Callable, Iterator, Sequence
 
 from refinery.lib.scripts import (
     Expression,
@@ -37,6 +37,7 @@ from refinery.lib.scripts.ps1.analysis.values import (
     Ps1Fact,
     char_fact,
     convert,
+    elements_of,
     folded_binary,
     folded_increment,
     integer_of,
@@ -353,14 +354,28 @@ def _constant_value_key(node: Node) -> tuple | None:
     return None if fact is UNKNOWN else ('value', fact)
 
 
-def _get_array_literal(node: Node) -> Ps1ArrayLiteral | None:
+def _element_spellings(value: Node) -> Sequence[Node] | None:
     """
-    Return the indexable `refinery.lib.scripts.ps1.model.Ps1ArrayLiteral` from either a bare literal
-    or `@(...)`.
+    The spelling an index reads each element of a constant collection out as, or `None` where
+    *value* names no collection. An element of a collection the source wrote out, bare or in
+    `@(...)`, is that element as written, for the reason `_clone_constant` keeps a numeral's own
+    text. A typed array is written as a cast — `[byte[]](0, 1)` — which converts what it is handed,
+    so its element is the value the cast made and is written as that value: the `0` an index reads
+    out of `[byte[]](0, 1)` is a Byte.
     """
-    if isinstance(node, Expression):
-        return unwrap_to_array_literal(node)
-    return None
+    array = unwrap_to_array_literal(value) if isinstance(value, Expression) else None
+    if array is not None:
+        return array.elements
+    elements = elements_of(read(value))
+    if elements is None:
+        return None
+    spelled: list[Node] = []
+    for element in elements:
+        one = render(element)
+        if one is None:
+            return None
+        spelled.append(one)
+    return spelled
 
 
 def _clone_constant(node: Node) -> Expression:
@@ -745,12 +760,17 @@ class Ps1ConstantInlining(Transformer):
         budgeted = {
             key: values for key, values in table.values.items() if key not in table.ambient
         }
-        value_lengths: dict[str, int] = {}
-        array_literals: dict[str, Ps1ArrayLiteral | None] = {}
-        for key, values in budgeted.items():
-            value_lengths[key] = max(len(synth.convert(value)) for value in values)
-            array_literals[key] = _get_array_literal(values[0])
+        value_lengths: dict[str, int] = {
+            key: max(len(synth.convert(value)) for value in values)
+            for key, values in budgeted.items()
+        }
+        collections: dict[str, Sequence[Node] | None] = {}
         elem_lengths: dict[tuple[str, int], int] = {}
+
+        def elements_of_key(key: str) -> Sequence[Node] | None:
+            if key not in collections:
+                collections[key] = _element_spellings(budgeted[key][0])
+            return collections[key]
 
         expansion: defaultdict[str, int] = defaultdict(int)
         for node in _walk_outer_scope(root):
@@ -763,15 +783,13 @@ class Ps1ConstantInlining(Transformer):
                     continue
                 idx = integer_of(read(node.index))
                 if idx is not None:
-                    array = array_literals[key]
-                    if array is None:
-                        continue
-                    if not 0 <= idx < len(array.elements):
+                    elements = elements_of_key(key)
+                    if elements is None or not 0 <= idx < len(elements):
                         continue
                     ref_len = 1 + len(var.name) + 1 + len(synth.convert(node.index)) + 1
                     cache_key = (key, idx)
                     if cache_key not in elem_lengths:
-                        elem_lengths[cache_key] = len(synth.convert(array.elements[idx]))
+                        elem_lengths[cache_key] = len(synth.convert(elements[idx]))
                     expansion[key] += max(0, elem_lengths[cache_key] - ref_len)
                 elif isinstance(budgeted[key][0], (Ps1StringLiteral, Ps1HereString)):
                     expansion[key] += max(0, value_lengths[key] - (1 + len(var.name)))
@@ -780,9 +798,9 @@ class Ps1ConstantInlining(Transformer):
                 if key is None or key not in budgeted or is_write_occurrence(node):
                     continue
                 shape = _shape_member_of(node)
-                array = array_literals[key] if shape is not None else None
-                if array is not None:
-                    count = 1 if shape == 'rank' else len(array.elements)
+                elements = elements_of_key(key) if shape is not None else None
+                if elements is not None:
+                    count = 1 if shape == 'rank' else len(elements)
                     expansion[key] += max(0, len(str(count)) - (1 + len(node.name)))
                     continue
                 expansion[key] += max(0, value_lengths[key] - (1 + len(node.name)))
@@ -861,10 +879,10 @@ class Ps1ConstantInlining(Transformer):
             if replacement is None:
                 return None
         else:
-            array = _get_array_literal(const_value)
-            if array is None or not 0 <= idx < len(array.elements):
+            elements = _element_spellings(const_value)
+            if elements is None or not 0 <= idx < len(elements):
                 return None
-            replacement = _clone_constant(array.elements[idx])
+            replacement = _clone_constant(elements[idx])
         return (lambda: substitute(node, replacement)), var, replacement
 
     def _substitute_variable_reference(

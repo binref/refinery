@@ -4,15 +4,16 @@ Shared utilities for PowerShell deobfuscation transforms.
 from __future__ import annotations
 
 import functools
-import math
 
 from typing import TYPE_CHECKING, Sequence, TypeGuard
 
 from refinery.lib.scripts import Node, Statement, set_value
 from refinery.lib.scripts.ps1.analysis.blocks import binds_the_pipeline_variable, reads_one_of
 from refinery.lib.scripts.ps1.analysis.values import (
+    Ps1Fact,
     coerced_text,
     collect_facts,
+    elements_of,
     integer_of,
     make_string_literal,
 )
@@ -51,6 +52,20 @@ from refinery.lib.scripts.ps1.parser import Ps1Parser
 if TYPE_CHECKING:
     from refinery.lib.scripts.ps1.analysis.callgraph import Ps1CallGraph
     from refinery.lib.scripts.ps1.analysis.dispatch import Ps1Dispatch
+
+#: The most elements a collection a pass writes into the script may hold. A fold or an emulated run
+#: builds a larger one where the script does, and spelling it would put every element into the
+#: script text.
+MAX_WRITTEN_ELEMENTS = 0x1000
+
+
+def too_large_to_write(fact: Ps1Fact) -> bool:
+    """
+    Whether *fact* is a collection of more than `MAX_WRITTEN_ELEMENTS` elements, which no pass
+    writes into the script.
+    """
+    elements = elements_of(fact)
+    return elements is not None and len(elements) > MAX_WRITTEN_ELEMENTS
 
 
 def store_dropped_to_value(rhs: Expression) -> Ps1ExpressionStatement:
@@ -197,74 +212,6 @@ def is_pipeline_item(node: Node | None) -> TypeGuard[Ps1Variable]:
     )
 
 
-def ps_divide(a: int | float, b: int | float) -> int | float:
-    """
-    PowerShell division: integer operands yield an `int` only when the division is exact, otherwise
-    a `float`; any float operand yields a `float`. Raises `ZeroDivisionError` on division by zero.
-    """
-    if b == 0:
-        raise ZeroDivisionError
-    if isinstance(a, int) and isinstance(b, int) and a % b == 0:
-        return a // b
-    return a / b
-
-
-def ps_modulo(a: int | float, b: int | float) -> int | float:
-    """
-    PowerShell modulo: the result truncates toward zero and takes the sign of the dividend (unlike
-    Python's floored `%`). Raises `ZeroDivisionError` when `b` is zero.
-    """
-    if b == 0:
-        raise ZeroDivisionError
-    if isinstance(a, int) and isinstance(b, int):
-        r = abs(a) % abs(b)
-        return -r if a < 0 else r
-    return math.fmod(a, b)
-
-
-def ps_shift_left(value: int, count: int) -> int:
-    """
-    PowerShell `-shl`: the left operand is taken as a 32-bit integer unless its magnitude needs 64
-    bits, the shift count is masked to the operand width (5 bits for `Int32`, 6 for `Int64`), and the
-    result wraps within the signed range of that width, matching .NET.
-    """
-    width = 32 if -0x80000000 <= value <= 0x7FFFFFFF else 64
-    span = 1 << width
-    result = (value << (count & (width - 1))) & (span - 1)
-    if result >= span >> 1:
-        result -= span
-    return result
-
-
-def ps_shift_right(value: int, count: int) -> int:
-    """
-    PowerShell `-shr`: an arithmetic, sign-preserving right shift of the left operand taken as a
-    32-bit integer unless its magnitude needs 64 bits, with the shift count masked to the operand
-    width (5 bits for `Int32`, 6 for `Int64`), matching .NET.
-    """
-    width = 32 if -0x80000000 <= value <= 0x7FFFFFFF else 64
-    return value >> (count & (width - 1))
-
-
-def switch_text(value) -> str | None:
-    """
-    The text a `switch` clause comparison reads *value* as, or `None` where the host culture
-    writes it: measured, the clause test compares the texts of the two operands once either is not
-    a number, so every other operand reaches the comparison as its text — a `Boolean` as `True`
-    or `False`, `$null` as the empty string, an integer as its digits — and a `Double`'s text is
-    the culture's to write.
-    """
-    if isinstance(value, bool):
-        return 'True' if value else 'False'
-    if isinstance(value, str):
-        return value
-    if value is None:
-        return ''
-    if isinstance(value, int):
-        return str(value)
-    return None
-
-
 def switch_clause_body(
     body: list[Statement],
     dispatch: Ps1Dispatch,
@@ -342,40 +289,6 @@ def reads_what_the_switch_binds(
                 reached.add((id(definition), rebound))
                 pending.append((definition.body, rebound))
     return False
-
-
-def switch_matches(value, condition, *, case_sensitive: bool = False) -> bool | None:
-    """
-    PowerShell `switch` clause matching for already-evaluated scalar values, or `None` where the
-    host culture decides the match and this does not. Measured, two numbers compare numerically —
-    `5` matches `5.0` — and every other pairing compares the texts of the two operands, which is
-    an answer no `-eq` direction gives: `'True'` matches `$true`, `'007'` does not match `7`, `5`
-    does not match `'005'`, and `$null` matches only `''`. A text either side carries beyond ASCII
-    is a collation there and not a reading of code points, and the two agree only where both
-    operands are ASCII.
-    """
-    if _switches_as_numbers(value, condition):
-        return value == condition
-    left = switch_text(value)
-    right = switch_text(condition)
-    if left is None or right is None:
-        return None
-    if not left.isascii() or not right.isascii():
-        return None
-    return left == right if case_sensitive else left.lower() == right.lower()
-
-
-def _switches_as_numbers(value, condition) -> bool:
-    """
-    Whether both operands are numbers no `Boolean` hides in, the one pairing the clause test
-    answers numerically: measured, `5` matches `5.0` while `$true` matches no number at all.
-    """
-    return (
-        isinstance(value, (int, float))
-        and isinstance(condition, (int, float))
-        and not isinstance(value, bool)
-        and not isinstance(condition, bool)
-    )
 
 
 @functools.lru_cache(maxsize=4096)

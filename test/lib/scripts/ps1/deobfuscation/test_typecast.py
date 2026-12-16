@@ -73,7 +73,7 @@ class TestPs1TypeCastExtra(TestPs1):
     def test_a_char_array_cast_stands_rather_than_folding_to_a_string(self):
         self.assertEqual(
             self._deobfuscate('[char[]](72,101,108,108,111)'),
-            '[char[]](72, 101, 108, 108, 111)')
+            "[char[]]'Hello'")
 
     @opportunity
     def test_a_parenthesized_as_char_conversion_is_written_as_the_bare_char_cast(self):

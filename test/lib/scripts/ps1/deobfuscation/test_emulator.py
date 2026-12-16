@@ -4,23 +4,24 @@ import functools
 
 from inspect import cleandoc
 
-from test import backlog, blocker, opportunity, todo, wontfix
+from test import backlog, opportunity, todo, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
+from refinery.lib.scripts import set_value
 from refinery.lib.scripts.ps1 import data
 from refinery.lib.scripts.ps1.deobfuscation import (
     Ps1ForEachPipeline,
     Ps1FunctionEvaluator,
 )
+from refinery.lib.scripts.ps1.analysis.values import elements_of, fact_of, frozen, Ps1Constant
 from refinery.lib.scripts.ps1.deobfuscation.emulator import (
-    _NO_OPERATOR_METHOD_ON_BOOLEAN,
-    _NO_OPERATOR_METHOD_ON_CHAR,
     _Ps1Interpreter,
     evaluate_truthy,
 )
-from refinery.lib.scripts.ps1.model import Ps1ScriptBlock
+from refinery.lib.scripts.ps1.model import Ps1IntegerLiteral, Ps1RealLiteral, Ps1ScriptBlock
 from refinery.lib.scripts.ps1.parser import Ps1Parser
+from refinery.lib.scripts.ps1.synth import Ps1Synthesizer
 from refinery.units.scripting.dps1 import dps1
 
 INT32 = 'System.Int32'
@@ -33,11 +34,16 @@ def _boolean_cell(operator: str, right: str) -> data.OperatorOutcome:
     return cell
 
 
-def _char_cell(operator: str, right: str) -> data.OperatorOutcome:
-    cell = data.binary_outcome(operator, 'System.Char', right)
-    if cell is None:
-        raise KeyError(F'the grid has no cell for a Char {operator} {right}')
-    return cell
+def _plain(value):
+    """
+    A value the interpreter holds, as the Python value it carries, for comparing with one written
+    out by hand: an array is the list of its elements and a scalar its payload.
+    """
+    elements = elements_of(value)
+    if elements is not None:
+        return [_plain(one) for one in elements]
+    fixed = frozen(value)
+    return fixed.payload if isinstance(fixed, Ps1Constant) else None
 
 
 class TestPs1FunctionEvaluator(TestPs1):
@@ -586,7 +592,7 @@ class TestPs1EmulatorExtra(TestPs1):
             'function f { $c = [char[]]@($null); $c.Count }; $x = f', Ps1FunctionEvaluator)
         self.assertEqual(result, '$x = 1')
 
-    def test_a_null_a_function_body_hands_the_stream_keeps_its_call_from_folding(self):
+    def test_a_null_a_function_body_writes_is_an_element_of_the_value_its_call_folds_to(self):
         source = cleandoc("""
             function f {
               $null
@@ -594,7 +600,7 @@ class TestPs1EmulatorExtra(TestPs1):
             }
             $x = f
         """)
-        self.assertEqual(self._apply(source, Ps1FunctionEvaluator), source)
+        self.assertEqual(self._apply(source, Ps1FunctionEvaluator), '$x = $Null, 1')
 
     def test_function_trailing_assignment_emits_nothing(self):
         result = self._apply("function g { $r = 'hidden' }; $y = g", Ps1FunctionEvaluator)
@@ -876,7 +882,7 @@ class TestPs1AHexadecimalArgumentDenotesThePatternItFills(TestPs1):
         self.assertEqual(self._apply(self._call('0xFF'), Ps1FunctionEvaluator), '$x = 255')
         self.assertEqual(
             self._apply(self._call('0x7FFFFFFF', '$n + 1'), Ps1FunctionEvaluator),
-            '$x = 2147483648L',
+            '$x = 2147483648.0',
         )
 
     def test_the_long_suffix_binds_the_digits_read_as_a_number(self):
@@ -1015,13 +1021,13 @@ class TestPs1TheStreamABlockWritesIsAskedForBesideTheValueItCollapsesTo(TestPs1)
         return block
 
     def _emit(self, body: str) -> list:
-        return _Ps1Interpreter().emit(self._block(body), {'_': 1})
+        return [_plain(one) for one in _Ps1Interpreter().emit(self._block(body), {'_': fact_of(1)})]
 
     def _emitted(self, body: str) -> tuple[list, list]:
         return self._emit(body), self._emit(F'return {body}')
 
     def _execute(self, body: str):
-        return _Ps1Interpreter().execute(self._block(body), {'_': 1})
+        return _plain(_Ps1Interpreter().execute(self._block(body), {'_': fact_of(1)}))
 
     def test_an_array_handed_out_whole_is_one_entry_where_its_values_are_two(self):
         self.assertEqual(self._emit(',($_, $_)'), [[1, 1]])
@@ -1206,7 +1212,6 @@ class TestPs1AnArrayCastAnElementDoesNotFitIsAThrowAndNotARename(TestPs1):
             with self.subTest(source):
                 self._assertUnchanged(source, Ps1ForEachPipeline)
 
-    @backlog
     def test_a_pipeline_over_a_cast_every_element_fits_hands_on_the_element_type(self):
         for source, folded in [
             ('[byte[]](5, 6) | % { $_ }', '[byte]5, [byte]6'),
@@ -1244,7 +1249,6 @@ class TestPs1AnArrayCastToATypeThatDoesNotResolveRunsNoBlock(TestPs1):
                     '2, 3',
                 )
 
-    @backlog
     def test_a_sum_over_a_64_bit_element_is_an_int64(self):
         for spelling in ['int64', 'long']:
             with self.subTest(spelling):
@@ -1253,7 +1257,6 @@ class TestPs1AnArrayCastToATypeThatDoesNotResolveRunsNoBlock(TestPs1):
                     '2L, 3L',
                 )
 
-    @backlog
     def test_a_sum_over_an_unsigned_32_or_64_bit_element_keeps_the_element_type(self):
         for spelling in ['uint32', 'uint64']:
             with self.subTest(spelling):
@@ -1263,7 +1266,6 @@ class TestPs1AnArrayCastToATypeThatDoesNotResolveRunsNoBlock(TestPs1):
                     (self._apply(source), F'[{spelling}]2, [{spelling}]3'),
                 )
 
-    @todo
     def test_a_sum_over_a_char_element_appends_the_number_as_text(self):
         source = '[char[]](1, 2) | % { $_ + 1 }'
         self.assertIn(
@@ -1395,14 +1397,6 @@ class TestPs1WhichSideOfWhichOperatorABooleanMayStandOn(TestPs1):
             with self.subTest(source):
                 self._assertUnchanged(source, Ps1ForEachPipeline)
 
-    def test_the_operators_refused_are_the_ones_the_grid_says_always_throw_for_a_boolean(self):
-        operators = list(data._OPERATORS['binary'])
-        self.assertEqual(len(operators), 63)
-        self.assertEqual(
-            {operator for operator in operators if _boolean_cell(operator, INT32).always_throws},
-            set(_NO_OPERATOR_METHOD_ON_BOOLEAN),
-        )
-
     def test_the_boolean_row_reaches_past_the_int32_the_refusal_is_pinned_to(self):
         operators = list(data._OPERATORS['binary'])
         types = list(data._OPERATORS['witnesses'])
@@ -1459,14 +1453,6 @@ class TestPs1WhichSideOfWhichOperatorACharMayStandOn(TestPs1):
             with self.subTest(expression):
                 self.assertEqual(
                     self._apply(self._body(expression), Ps1FunctionEvaluator), F'$x = {expected}')
-
-    def test_the_operators_refused_are_the_ones_the_grid_says_always_throw_for_a_char(self):
-        operators = list(data._OPERATORS['binary'])
-        self.assertEqual(len(operators), 63)
-        self.assertEqual(
-            {operator for operator in operators if _char_cell(operator, INT32).always_throws},
-            set(_NO_OPERATOR_METHOD_ON_CHAR),
-        )
 
 
 class TestPs1AHexadecimalNumeralInsideABodyDenotesThePatternItFills(TestPs1):
@@ -2102,7 +2088,6 @@ class TestPs1AFoldedCallKeepsItsPipelinePosition(TestPs1):
 
 class TestPs1AStoreIntoATypedArrayConvertsTheValueToItsElementType(TestPs1):
 
-    @blocker
     def test_a_number_stored_into_a_char_array_is_a_char(self):
         output = self._deobfuscate_iterative(cleandoc("""
             function f {
@@ -2129,6 +2114,36 @@ class TestPs1AStoreIntoATypedArrayConvertsTheValueToItsElementType(TestPs1):
         self.assertEqual(output, "Write-Host '51'")
 
 
+class TestPs1AnAccumulatorNothingAssignsStartsFromNull(TestPs1):
+
+    _DECODER = (
+        'Function F ([String]$s){For($i=1; $i -lt $s.Length-1; $i+=2)'
+        '{$r=$r+$s.Substring($i, 1)};$r;}'
+    )
+
+    def test_a_decoder_whose_accumulator_nothing_assigns_folds_where_no_unreadable_code_runs(self):
+        for trust_eval in (False, True):
+            with self.subTest(trust_eval=trust_eval):
+                output = self._deobfuscate(
+                    F"{self._DECODER}\n$x = F 'HaEbLcLdOeX'\nWrite-Output $x", trust_eval=trust_eval)
+                self.assertIn('abcde', output)
+
+    def test_a_decoder_whose_accumulator_nothing_assigns_is_kept_under_strict_beside_unreadable_code(self):
+        output = self._deobfuscate(
+            F"iex $c\n{self._DECODER}\n$x = F 'HaEbLcLdOeX'\nWrite-Output $x", trust_eval=False)
+        self.assertNotIn('abcde', output)
+
+    def test_a_decoder_whose_accumulator_nothing_assigns_folds_beside_unreadable_code_where_eval_is_trusted(self):
+        output = self._deobfuscate(
+            F"iex $c\n{self._DECODER}\n$x = F 'HaEbLcLdOeX'\nWrite-Output $x", trust_eval=True)
+        self.assertIn('abcde', output)
+
+    def test_an_accumulator_a_literal_payload_assigns_is_not_read_as_null_where_eval_is_trusted(self):
+        output = self._deobfuscate(
+            F"iex '$r = 9'\n{self._DECODER}\n$x = F 'HaEbLcLdOeX'\nWrite-Output $x", trust_eval=True)
+        self.assertNotIn("'abcde'", output)
+
+
 class TestPs1AnArrayBuiltFromAnotherSharesItsElements(TestPs1):
 
     def test_a_store_through_an_array_added_to_null_reaches_the_array_added(self):
@@ -2148,6 +2163,28 @@ class TestPs1AnArrayBuiltFromAnotherSharesItsElements(TestPs1):
             'function f { ,(New-Object int[] 2) }; $x = f; $y = f; $x[0] = 5; Write-Host $y[0]'
         )
         self.assertEqual(output, 'Write-Host 0')
+
+
+class TestPs1AnArrayOfOneElementTypeIsWrittenAsTheCastThatBuildsIt(TestPs1):
+
+    def test_an_array_a_call_returned_is_written_with_its_element_type(self):
+        output = self._deobfuscate_iterative(
+            'function f { ,(New-Object byte[] 2) }; $x = f; $x[1] = Get-Random; Write-Host $x'
+        )
+        self.assertEqual(output, '$x = [byte[]](0, 0)\n$x[1] = Get-Random\nWrite-Host $x')
+
+    def test_a_store_into_an_array_a_call_returned_converts_to_its_element_type(self):
+        output = self._deobfuscate_iterative(
+            "function f { ,(New-Object byte[] 2) }; $x = f; $x[0] = '7'; Write-Host ($x[0] + 1)"
+        )
+        self.assertEqual(output, 'Write-Host 8')
+
+    def test_an_array_larger_than_any_pass_writes_stays_the_code_that_builds_it(self):
+        self._assertKept(cleandoc("""
+            $out = New-Object byte[] 5000
+            $out[0] = Get-Random
+            Write-Host $out
+        """))
 
 
 class TestPs1AShiftOfAByteComputesInTheByte(TestPs1):
@@ -2183,7 +2220,6 @@ class TestPs1AnArrayWrittenWithAUnaryCommaIsUnrolledOnce(TestPs1):
 
 class TestPs1ACallThatWritesNothingAssignsNothing(TestPs1):
 
-    @todo
     def test_an_array_subexpression_of_a_variable_assigned_nothing_is_empty(self):
         output = self._deobfuscate_iterative(
             'function g { }; function f { $x = g; @($x).Count }; Write-Host (f)'
@@ -2218,7 +2254,6 @@ class TestPs1AnEmulatedBodyBuildsNoValueTheHostCouldNotHold(TestPs1):
 
 class TestPs1AnArgumentIsConvertedToTheTypeOfItsParameter(TestPs1):
 
-    @todo
     def test_a_string_bound_to_an_int_parameter_is_added_as_a_number(self):
         output = self._deobfuscate_iterative("function g([int]$k) { $k + 1 }; Write-Host (g '41')")
         self.assertNotIn("'411'", output)
@@ -2226,7 +2261,6 @@ class TestPs1AnArgumentIsConvertedToTheTypeOfItsParameter(TestPs1):
 
 class TestPs1AnInt64InAnEmulatedBodyKeepsItsWidth(TestPs1):
 
-    @todo
     def test_a_long_shifted_left_by_forty_is_not_shifted_at_thirty_two_bits(self):
         output = self._deobfuscate_iterative('function f { $a = 1L; $a -shl 40 }; Write-Host (f)')
         self.assertNotIn('Write-Host 256', output)
@@ -2262,6 +2296,20 @@ class TestPs1AnEmulatedCallCountsAgainstTheStepBudget(TestPs1):
         self.assertIn('$r = 55', output)
 
 
+class TestPs1BuildingALargeValueCountsAgainstTheStepBudget(TestPs1):
+
+    _APPEND = 'function f($n) { $a = @(); for ($i = 0; $i -lt $n; $i++) { $a += 1 }; $a.Count }'
+
+    def _evaluated(self, source: str) -> str:
+        return self._apply(source, functools.partial(Ps1FunctionEvaluator, max_iterations=1000))
+
+    def test_an_append_loop_whose_copies_outrun_the_budget_is_not_folded(self):
+        self.assertIn('$r = f 900', self._evaluated(F'{self._APPEND}; $r = f 900'))
+
+    def test_an_append_loop_whose_copies_fit_the_budget_is_folded(self):
+        self.assertIn('$r = 200', self._evaluated(F'{self._APPEND}; $r = f 200'))
+
+
 class TestPs1EachEmulatedCallHasABudgetOfItsOwn(TestPs1):
 
     _DELAY = 'function w { $i = 0; while ($i -lt 2000) { $i++ }; 1 }'
@@ -2279,6 +2327,41 @@ class TestPs1EachEmulatedCallHasABudgetOfItsOwn(TestPs1):
         self.assertIn('function w', output)
         self.assertIn('$a = w', output)
         self.assertIn('$b = w', output)
+
+
+class TestPs1ACallIsAnsweredForTheDefinitionAsItStandsAfterAnEdit(TestPs1):
+
+    def _evaluated_before_and_after(self, source: str, before: str, after: str) -> str:
+        tree = Ps1Parser(source).parse()
+        evaluator = functools.partial(Ps1FunctionEvaluator, max_iterations=1000)
+        evaluator().visit(tree)
+        numeral, = [
+            node for node in tree.walk()
+            if isinstance(node, (Ps1IntegerLiteral, Ps1RealLiteral)) and node.raw == before
+        ]
+        set_value(numeral, 'raw', after)
+        evaluator().visit(tree)
+        return Ps1Synthesizer().convert(tree)
+
+    def test_a_call_that_ran_out_of_budget_is_folded_once_its_loop_is_edited_to_fit(self):
+        output = self._evaluated_before_and_after(
+            'function w { $i = 0; while ($i -lt 2000) { $i++ }; 1 }; $a = w', '2000', '20')
+        self.assertIn('$a = 1', output)
+
+    def test_a_call_whose_value_had_no_spelling_is_folded_once_its_body_is_edited_to_have_one(self):
+        output = self._evaluated_before_and_after(
+            'function f { $d = 1.0d; $d * 1 }; $a = f', '1.0d', '1.5d')
+        self.assertIn('$a = 1.5d', output)
+
+    def test_a_call_handed_zero_is_answered_alike_after_a_call_handed_a_negative_zero(self):
+        def stored(source: str) -> list[str]:
+            output = self._apply(source, Ps1FunctionEvaluator)
+            return [line for line in output.splitlines() if line.startswith('$b = ')]
+        function = 'function f($x) { $x * -1 }'
+        self.assertEqual(
+            stored(F'{function}; $a = f (-0.0); $b = f 0.0'),
+            stored(F'{function}; $b = f 0.0'),
+        )
 
 
 class TestPs1AnEmulatedCallAnswersForTheArgumentsAndTheDefinitionItIsGiven(TestPs1):

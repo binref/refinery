@@ -202,10 +202,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "$x = 'a'; . { Write-Output $local:x }; $x = 'b'":
         'The same through a dot, which runs the block in its caller\'s scope as `ForEach-Object` '
         'does.',
-    'function dec($d) { $o = New-Object byte[] 2; $o[0] = $d; $o[1] = 1; $o }; '
-    'Write-Output (dec 5)':
-        'The call is folded to `(5, 1)`, which writes two Int32 values where the snippet writes '
-        'two Bytes: the values are right and the type they are spelled as is not.',
     "$x = 'a'; $c = '$script:x = \"b\"'; function f { iex $c }; f; Write-Host $x":
         'The read is folded to `a` across a call that rewrites it: the string carries a write to '
         '`$x`, so the snippet prints `b`.',
@@ -339,13 +335,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "Get-Item -Filter x | Out-Null; Write-Output 'after'":
         'The lookup is removed where the snippet writes `MissingMandatoryParameter` before it '
         'runs: its output is discarded, and a removal does not ask whether the binder rejects it.',
-    'function f { $b = New-Object char[] 2; $b[0] = 72; $b[1] = 105; -join $b }; Write-Host (f)':
-        'The call is folded to `72105` where the snippet writes `Hi`: 5.1 converts a number '
-        'stored into an element of a `char[]` to a Char, and the emulator keeps the number.',
-    "function g([int]$k) { $k + 1 }; Write-Host (g '41')":
-        'The call is folded to `411` where the snippet writes `42`: 5.1 converts the string '
-        'argument to the `[int]` the parameter declares, and the emulator binds it unconverted, so '
-        'the addition concatenates.',
     'function f { $a = 1L; $a -shl 40 }; Write-Host (f)':
         'The call is folded to `256` where the snippet writes `1099511627776`: the emulator '
         'shifts the Int64 `1L` at the width of an Int32.',
@@ -404,10 +393,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "function f { $b = [Convert]::FromBase64String('QQ=='); $b[0] -shl 7 }; Write-Host (f)":
         'The call is folded to `8320` where the snippet writes `128`: an element of the `Byte[]` '
         'is a Byte, a shift of a Byte computes in the Byte, and the interpreter shifts an Int32.',
-    'function g { }; function f { $x = g; @($x).Count }; Write-Host (f)':
-        'The call is folded to `1` where the snippet writes `0`: a call that writes nothing '
-        'assigns nothing, which `@( )` counts as no element, and the interpreter assigns `$null`, '
-        'which it counts as one.',
 }
 
 
@@ -5205,25 +5190,6 @@ TYPE_DEFECTS: dict[str, str] = {
         'transcript starts with, and the value the row measures after it is the zero of an empty '
         'array. The interpreter reads the numeral the base its spelling states, so the fold answers '
         'the eight elements it counts and the error record alone is the difference.',
-    "$t = 1 + '1e400'; Write-Output (,$t); Write-Output $t":
-        'The operator converts its right operand to the number its left is on 5.1, and a numeral '
-        'beyond what a Double holds is the InvalidCastFromStringToInteger the row measures. The '
-        'interpreter concatenates where the host converts, so the fold answers the String the '
-        'digits spell.',
-    "$t = 16 + 'file'; Write-Output (,$t); Write-Output $t":
-        'The operator converts its right operand to the number its left is on 5.1, and a word is '
-        'the InvalidCastFromStringToInteger the row measures. The interpreter concatenates where '
-        'the host converts, so the fold answers the String the digits spell.',
-    '$a = [byte[]](1, 2); $a[0] = 300; $t = $a[0]; Write-Output (,$t); Write-Output $t':
-        'A store into an element of a `byte[]` converts the value to a Byte, and 300 is the '
-        'InvalidCastIConvertible the row measures, so the element keeps its 1. The interpreter '
-        'stores the number unconverted, and the fold writes the Int32 300.',
-    "$a = New-Object byte[] 1; $a[0] = '7'; $t = $a[0]; Write-Output (,$t); Write-Output $t":
-        'The store converts the String to the Byte 7. The interpreter keeps the String, and the '
-        'fold writes `\'7\'`.',
-    '$a = New-Object char[] 1; $a[0] = 72; $t = $a[0]; Write-Output (,$t); Write-Output $t':
-        'The store converts the number to the Char `H`. The interpreter keeps the Int32, and the '
-        'fold writes 72.',
     "$a = 'a,b' -split ','; $a[0] = 5; $t = $a[0]; Write-Output (,$t); Write-Output ($t + 1)":
         '`-split` hands out a `String[]`, so the store converts 5 to the String `5` and the '
         'addition concatenates to `51`. The interpreter keeps the Int32, and the fold writes 5 '

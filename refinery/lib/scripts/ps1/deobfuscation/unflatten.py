@@ -10,15 +10,21 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable, Generator, NamedTuple
+from typing import TYPE_CHECKING, Callable, Generator, Iterable, NamedTuple
 
 from refinery.lib.scripts import Block, Node, Statement, Transformer, _clone_node, is_attached, tree_root
 from refinery.lib.scripts.ps1.analysis.cache import Ps1ModelCache, model_cache
 from refinery.lib.scripts.ps1.analysis.effects import Ps1BodyReads, reads_in_bodies
 from refinery.lib.scripts.ps1.analysis.naming import Ps1NameRole, named_references, reads_unreadable_name
 from refinery.lib.scripts.ps1.analysis.opaque import runs_unreadable_code, writes_nobody_can_attribute
-from refinery.lib.scripts.ps1.analysis.values import integer_of, read
-from refinery.lib.scripts.ps1.ast import binding_key, get_body, is_builtin_variable, unwrap_parens
+from refinery.lib.scripts.ps1.analysis.values import (
+    Ps1Constant,
+    elements_of,
+    evaluate,
+    switch_matches,
+    text_of,
+)
+from refinery.lib.scripts.ps1.ast import binding_key, get_body, unwrap_parens
 from refinery.lib.scripts.ps1.deobfuscation.emulator import evaluate_truthy
 from refinery.lib.scripts.ps1.deobfuscation.helpers import (
     inside_value_producing_context,
@@ -33,12 +39,9 @@ from refinery.lib.scripts.ps1.model import (
     Ps1BreakStatement,
     Ps1ExpressionStatement,
     Ps1IfStatement,
-    Ps1IntegerLiteral,
     Ps1ParenExpression,
-    Ps1RealLiteral,
     Ps1ScopeModifier,
     Ps1Script,
-    Ps1StringLiteral,
     Ps1SwitchStatement,
     Ps1UnaryExpression,
     Ps1Variable,
@@ -52,49 +55,38 @@ if TYPE_CHECKING:
     from refinery.lib.scripts.ps1.analysis.callgraph import Ps1CallGraph
     from refinery.lib.scripts.ps1.analysis.dispatch import Ps1Dispatch
     _VarKey = tuple[str, Ps1ScopeModifier]
-    _StateKey = int | float | str
+    _StateKey = Ps1Constant
 
 
-def _is_bool_literal(node: Node) -> bool | None:
+def _unwrap_constant(node) -> Ps1Constant | None:
     """
-    Check if a node is a `$True` or `$False` variable literal. Returns the boolean value,
-    or `None` if the node is not a boolean literal.
+    The one value an expression certainly evaluates to, as the value module computes it, or `None`
+    where it names none: a hexadecimal literal is typed by its width and carries that width's sign,
+    so `0xFFFFFFFF` is the Int32 -1 rather than four billion, and a state machine that matched the
+    magnitude would route itself into a case the host never enters.
     """
-    if is_builtin_variable(node, frozenset({'true', 'false'})):
-        return node.name.lower() == 'true'
-    return None
+    outcome = evaluate(node)
+    value = outcome.value
+    if outcome.may_throw or not isinstance(value, Ps1Constant) or elements_of(value) is not None:
+        return None
+    return value
 
 
-def _integer_state_key(node: Ps1IntegerLiteral) -> int | None:
+def _dispatches_by_equality(states: Iterable[_StateKey], case_sensitive: bool) -> bool:
     """
-    The integer PowerShell gives an integer literal, or `None` for a numeral too wide to type. This
-    is not `node.value`, which is the numeral's magnitude: a hexadecimal literal is typed by its
-    width and carries that width's sign, so `0xFFFFFFFF` is the Int32 -1 rather than four billion,
-    and a state machine that matches the magnitude routes itself into a case the host never enters.
-    The value the host assigns is what `read` types and `integer_of` reads back.
+    Whether a `switch` sends each of *states* to the one clause labelled with that same value, so
+    that a machine may look its states up by value. The host matches a value to a label by its own
+    rule, which is not the identity of the two values: two numbers match by their magnitude, and
+    every other pair by their text, with the case ignored unless the switch says otherwise. Two
+    different values that match each other are a dispatch the lookup would get wrong, and a pair
+    whose match this cannot decide is one it cannot vouch for.
     """
-    return integer_of(read(node))
-
-
-def _unwrap_constant(node) -> _StateKey | None:
-    """
-    Extract a constant value (int, float, or string) from an AST node.
-    """
-    node = unwrap_parens(node) if isinstance(node, Expression) else node
-    if isinstance(node, Ps1IntegerLiteral):
-        return _integer_state_key(node)
-    if isinstance(node, Ps1RealLiteral):
-        return node.value
-    if isinstance(node, Ps1StringLiteral):
-        return node.value
-    if isinstance(node, Ps1UnaryExpression) and node.operator == '-':
-        inner = unwrap_parens(node.operand) if isinstance(node.operand, Expression) else node.operand
-        if isinstance(inner, Ps1IntegerLiteral):
-            magnitude = _integer_state_key(inner)
-            return None if magnitude is None else -magnitude
-        if isinstance(inner, Ps1RealLiteral):
-            return -inner.value
-    return None
+    distinct = list(set(states))
+    for index, value in enumerate(distinct):
+        for other in distinct[index + 1:]:
+            if switch_matches(value, other, case_sensitive) is not False:
+                return False
+    return True
 
 
 @dataclass
@@ -251,7 +243,7 @@ def _get_simple_assignment(
 
 def _resolve_bool(
     node: Node,
-    env: dict[_VarKey, _StateKey | bool],
+    env: dict[_VarKey, _StateKey],
 ) -> bool | None:
     """
     The truth value a condition takes where the simulated variables hold *env*, or `None` where it
@@ -535,6 +527,11 @@ def _extract_state_machine(
         )
     if len(states) > _MAX_STATES:
         return None
+    reached = set(states)
+    for block in states.values():
+        reached.update(block.transition.successors)
+    if not _dispatches_by_equality(reached, match.switch.case_sensitive):
+        return None
     if (match.switch.regex or match.switch.wildcard) and not _patterns_match_by_value(
         match.switch, states, is_exit,
     ):
@@ -560,20 +557,24 @@ def _patterns_match_by_value(
     label may also stand inside another state the machine dispatches on.
     """
     syntax = _REGEX_SYNTAX if switch.regex else _WILDCARD_SYNTAX
-    labels = list(states)
-    if not all(isinstance(label, str) and label.isascii() and syntax.isdisjoint(label) for label in labels):
-        return False
+    labels: list[str] = []
+    for state in states:
+        label = text_of(state)
+        if label is None or not label.isascii() or not syntax.isdisjoint(label):
+            return False
+        labels.append(label)
     folded: Callable[[str], str] = (lambda text: text) if switch.case_sensitive else str.lower
     dispatched = set(states)
     for block in states.values():
         dispatched.update(target for target in block.transition.successors if not is_exit(target))
-    for value in dispatched:
-        if not isinstance(value, str):
+    for state in dispatched:
+        value = text_of(state)
+        if value is None:
             return False
         if switch.regex:
-            matched = [label for label in labels if isinstance(label, str) and folded(label) in folded(value)]
+            matched = [label for label in labels if folded(label) in folded(value)]
         else:
-            matched = [label for label in labels if isinstance(label, str) and folded(label) == folded(value)]
+            matched = [label for label in labels if folded(label) == folded(value)]
         if matched != [value]:
             return False
     return True
@@ -783,13 +784,9 @@ def _collect_internal_vars(
                     if _unwrap_constant(value) is not None:
                         candidates.add(key)
                         changed = True
-                    elif isinstance(value, Ps1Variable):
-                        if _is_bool_literal(value) is not None:
-                            candidates.add(key)
-                            changed = True
-                        elif _var_key(value) in candidates:
-                            candidates.add(key)
-                            changed = True
+                    elif isinstance(value, Ps1Variable) and _var_key(value) in candidates:
+                        candidates.add(key)
+                        changed = True
     # A variable referenced by an emitted (non-suppressed) statement is real data, not a dispatch
     # artifact: suppressing its assignment would leave the recovered code reading an undefined
     # variable. Drop such variables from the internal set (the state variable always stays internal).
@@ -822,7 +819,7 @@ def _all_statement_lists(block: _StateBlock) -> Generator[list[Statement], None,
 
 
 def _update_env(
-    env: dict[_VarKey, _StateKey | bool],
+    env: dict[_VarKey, _StateKey],
     key: _VarKey,
     value: Node,
 ):
@@ -833,10 +830,6 @@ def _update_env(
         env[key] = const_val
         return
     if isinstance(value, Ps1Variable):
-        bool_val = _is_bool_literal(value)
-        if bool_val is not None:
-            env[key] = bool_val
-            return
         src_key = _var_key(value)
         if src_key in env:
             env[key] = env[src_key]
@@ -846,7 +839,7 @@ def _update_env(
 
 def _simulate_statements(
     stmts: list[Statement],
-    env: dict[_VarKey, _StateKey | bool],
+    env: dict[_VarKey, _StateKey],
     internal_vars: set[_VarKey],
     output: list[Statement],
 ):
@@ -871,7 +864,7 @@ def _simulate_arm(
     header: _StateKey,
     is_exit: Callable[[_StateKey], bool],
     latches: set[_StateKey],
-    env: dict[_VarKey, _StateKey | bool],
+    env: dict[_VarKey, _StateKey],
     internal_vars: set[_VarKey],
     output: list[Statement],
 ) -> tuple[list[Statement], _StateKey | None] | None:
@@ -928,13 +921,13 @@ def _seed_env_from_preamble(
     header: _StateKey,
     is_exit: Callable[[_StateKey], bool],
     internal_vars: set[_VarKey],
-) -> dict[_VarKey, _StateKey | bool] | None:
+) -> dict[_VarKey, _StateKey] | None:
     """
     Walk the linear chain from entry to header, simulating assignments to build the initial
     variable environment. Returns the env or `None` if the path from entry to header is not a
     simple linear chain.
     """
-    env: dict[_VarKey, _StateKey | bool] = {}
+    env: dict[_VarKey, _StateKey] = {}
     discard: list[Statement] = []
     current = entry
     visited: set[_StateKey] = set()
@@ -1022,7 +1015,7 @@ def _try_unroll_loop(
     after_the_loop = None if exit_target is None or is_exit(exit_target) else exit_target
 
     seed = _seed_env_from_preamble(states, entry, header, is_exit, internal_vars)
-    env: dict[_VarKey, _StateKey | bool] = seed if seed is not None else {}
+    env: dict[_VarKey, _StateKey] = seed if seed is not None else {}
     result: list[Statement] = []
 
     for _ in range(_MAX_UNROLL_ITERATIONS):

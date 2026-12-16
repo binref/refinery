@@ -159,6 +159,16 @@ def _measured(expression: str) -> tuple[str, str]:
     return carried, rendered
 
 
+def _as_printed(fact: Ps1Fact) -> Ps1Fact:
+    """
+    The fact as far as the host's printed text tells it: 5.1 prints a `Double` zero as `0` whatever
+    its sign.
+    """
+    if isinstance(fact, Ps1Constant) and fact.type == DOUBLE and fact.payload == 0:
+        return Ps1Constant(DOUBLE, 0.0)
+    return fact
+
+
 def _measured_fact(expression: str) -> Ps1Fact:
     name, rendered = _measured(expression)
     return Ps1Constant(_type(name), _PAYLOADS[name](rendered))
@@ -722,6 +732,8 @@ DECIDED_COMPARISONS: dict[str, tuple[str, ...]] = {
         "1 -eq '1.0'",
         "10 -ne '10'",
         '2 -eq $true',
+        "1 -eq 'abc'",
+        "1 -ne 'abc'",
     ),
     'a Boolean on the left, so the right operand is read as a truth': (
         '$true -eq 1',
@@ -793,8 +805,6 @@ UNDECIDED_COMPARISONS: tuple[str, ...] = (
     "10 -lt '9'",
     "10 -ge '9'",
     "1 -lt '5'",
-    "1 -eq 'abc'",
-    "1 -ne 'abc'",
     "'10' -gt 9",
     "'10' -le '9'",
     "'2' -lt '10'",
@@ -1494,7 +1504,7 @@ class TestPs1MeasuredNumerals(unittest.TestCase):
     def test_every_measured_numeral_reads_as_the_fact_the_host_printed(self):
         for expression in DECIDED:
             with self.subTest(expression):
-                self.assertEqual(_read(expression), MEASURED[expression])
+                self.assertEqual(_as_printed(_read(expression)), MEASURED[expression])
 
     def test_a_numeral_5_1_cannot_read_is_not_read_here_either(self):
         for expression in REFUSED:
@@ -1812,6 +1822,10 @@ class TestPs1ValueSpelling(unittest.TestCase):
                 self.assertEqual(_read(expression), _measured_fact(expression))
         self.assertEqual(_measured('[byte]5'), ('System.Byte', '5'))
 
+    def test_a_negative_zero_is_a_different_value_from_zero(self):
+        self.assertNotEqual(_read('-0.0'), _read('0.0'))
+        self.assertEqual(len({_read('-0.0'), _read('0.0')}), 2)
+
     def test_a_char_and_a_one_character_string_are_not_written_alike(self):
         self.assertEqual(_measured('[char]65'), ('System.Char', 'A'))
         self.assertEqual(_spelled(Ps1Constant(CHAR, 'A')), '[char]65')
@@ -1849,6 +1863,27 @@ class TestPs1ValueSpelling(unittest.TestCase):
             with self.subTest(expression):
                 self.assertEqual(
                     _read_shape(_spelled(_read(expression))), _measured_shape(expression))
+
+    def test_an_array_of_one_element_type_is_written_as_the_cast_that_builds_it(self):
+        for spelling, element in (
+            ('[int[]](0, 0)', 'System.Int32'),
+            ('[byte[]](104, 105)', 'System.Byte'),
+            ('[uint64[]](18446744073709551615, 0)', 'System.UInt64'),
+            ('[long[]](-9223372036854775808, 1)', 'System.Int64'),
+            ("[string[]]('a', 'b')", 'System.String'),
+            ("[char[]]'hi'", 'System.Char'),
+            ('[int[]](,7)', 'System.Int32'),
+            ('[int[]]@()', 'System.Int32'),
+        ):
+            with self.subTest(spelling):
+                fact = _read(spelling)
+                self.assertEqual(type_of(fact), _type(F'{element}[]'))
+                self.assertTrue(all(type_of(one) == _type(element) for one in _elements(fact)))
+                self.assertEqual(_spelled(fact), spelling)
+
+    def test_an_array_of_one_element_type_holding_a_value_of_another_type_is_not_written(self):
+        self.assertIsNone(render(Ps1Constant(_type('System.String[]'), (NULL,))))
+        self.assertIsNone(render(Ps1Constant(BYTE_ARRAY, (Ps1Constant(INT32, 1),))))
 
     def test_a_collection_holding_a_value_with_no_spelling_is_not_written_shorter(self):
         self.assertIsNone(render(Ps1Constant(OBJECT_ARRAY, (Ps1Constant(INT32, 1), UNKNOWN))))
@@ -3473,7 +3508,11 @@ class TestPs1EvaluateComposesTheOneStepReaders(unittest.TestCase):
 
     def test_a_literal_evaluates_to_the_fact_the_host_printed_for_it(self):
         self.assertEqual(
-            {expression: _evaluated(expression) for expression in DECIDED},
+            {
+                expression: Ps1Outcome(outcome.throws, _as_printed(outcome.value))
+                for expression in DECIDED
+                for outcome in (_evaluated(expression),)
+            },
             {expression: Ps1Outcome(NEVER, MEASURED[expression]) for expression in DECIDED},
         )
 
@@ -3506,7 +3545,7 @@ class TestPs1EvaluateComposesTheOneStepReaders(unittest.TestCase):
             for expression in OPERATION_ROWS
             if _applied(expression).value is not UNKNOWN
         }
-        self.assertEqual(len(composed), 242)
+        self.assertEqual(len(composed), 244)
         self.assertEqual(
             composed, {expression: _applied(expression) for expression in composed})
 
@@ -3589,7 +3628,7 @@ class TestPs1EvaluateAgreesOrRefuses(unittest.TestCase):
 
     def test_an_expression_the_source_pins_evaluates_to_exactly_what_it_pins(self):
         compared = [site for site in SITES if read(site.node) is not UNKNOWN]
-        self.assertEqual(len(compared), 3458)
+        self.assertEqual(len(compared), 3462)
         self.assertEqual(
             [
                 site.source for site in compared
@@ -3646,7 +3685,7 @@ class TestPs1EvaluateAgreesOrRefuses(unittest.TestCase):
             [row.source for row in STRINGS if row.named != Ps1Constant(STRING, row.text)], [])
 
     def test_the_bytes_the_array_reader_collects_are_the_numbers_the_elements_name(self):
-        self.assertEqual(len(BYTE_ARRAYS), 180)
+        self.assertEqual(len(BYTE_ARRAYS), 184)
         self.assertEqual(
             [row.source for row in BYTE_ARRAYS if list(row.collected) != row.payloads], [])
 
@@ -3744,7 +3783,7 @@ class TestPs1EvaluateCarriesAThrowUp(unittest.TestCase):
             for child in site.node.children()
             if isinstance(child, Expression) and evaluate(child).may_throw
         ]
-        self.assertEqual(len(compared), 2824)
+        self.assertEqual(len(compared), 2818)
         self.assertEqual(
             [site.source for site, _ in compared if not evaluate(site.node).may_throw], [])
 

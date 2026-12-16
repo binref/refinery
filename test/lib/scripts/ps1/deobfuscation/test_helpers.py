@@ -4,11 +4,17 @@ from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.analysis.cache import Ps1ModelCache
 from refinery.lib.scripts.ps1.analysis.commands import CommandKind, Denotation
+from refinery.lib.scripts.ps1.analysis.values import fact_of
+from refinery.lib.scripts.ps1.analysis.values import switch_matches as switch_matches_facts
 from refinery.lib.scripts.ps1.ast import get_command_name
-from refinery.lib.scripts.ps1.deobfuscation.helpers import set_command_name, switch_matches
+from refinery.lib.scripts.ps1.deobfuscation.helpers import set_command_name
 from refinery.lib.scripts.ps1.model import Ps1CommandInvocation, Ps1Script
 from refinery.lib.scripts.ps1.parser import Ps1Parser
 from refinery.lib.scripts.ps1.synth import Ps1Synthesizer
+
+
+def switch_matches(value, condition) -> bool | None:
+    return switch_matches_facts(fact_of(value), fact_of(condition))
 
 
 def _command_named(tree: Ps1Script, name: str) -> Ps1CommandInvocation:
