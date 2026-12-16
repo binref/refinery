@@ -33,7 +33,7 @@ from refinery.lib.scripts.ps1.ast import (
     string_value,
 )
 from refinery.lib.scripts.ps1.data import ENCODING_MAP, is_type
-from refinery.lib.scripts.ps1.deobfuscation.helpers import extract_foreach_scriptblock
+from refinery.lib.scripts.ps1.deobfuscation.helpers import extract_foreach_scriptblock, parsed_code
 from refinery.lib.scripts.ps1.deobfuscation.substitution import (
     substitute,
     substitute_field,
@@ -704,14 +704,6 @@ class Ps1IexInlining(Transformer):
             return None
         return _try_extract_invoke_command_body(cmd, shadowed)
 
-    @staticmethod
-    def _try_parse_script(code: str) -> Ps1Script | None:
-        try:
-            from refinery.lib.scripts.ps1.parser import Ps1Parser
-            return Ps1Parser(code).parse()
-        except Exception:
-            return None
-
     @classmethod
     def _try_parse(cls, code: str) -> list | None:
         """
@@ -720,7 +712,7 @@ class Ps1IexInlining(Transformer):
         parameters where the code runs, a `using` statement, which only the start of a script
         may hold, or a `return` that `_returns_from_the_code` reports.
         """
-        parsed = cls._try_parse_script(code)
+        parsed = parsed_code(code)
         if parsed is None or not parsed.body or parsed.param_block is not None:
             return None
         if _holds_a_using_statement(parsed) or _returns_from_the_code(parsed):
@@ -733,7 +725,7 @@ class Ps1IexInlining(Transformer):
         The statements of code that runs in a scope of its own, where they do the same in place of
         the call that runs it; `None` where they do not, or where the code does not parse to any.
         """
-        parsed = cls._try_parse_script(code)
+        parsed = parsed_code(code)
         if parsed is None or not parsed.body or _holds_a_using_statement(parsed):
             return None
         if not runs_alike_in_the_scope_around_it(parsed):
@@ -765,7 +757,7 @@ class Ps1IexInlining(Transformer):
         statement runs the code with `&` rather than a method of the block; see
         `_runs_alike_as_a_block`.
         """
-        parsed = cls._try_parse_script(code)
+        parsed = parsed_code(code)
         if parsed is None or not (parsed.body or get_named_blocks(parsed)):
             return None
         if _holds_a_using_statement(parsed):

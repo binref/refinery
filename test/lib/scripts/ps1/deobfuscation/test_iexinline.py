@@ -511,6 +511,29 @@ class TestPs1IexInliningOfAnEmptyBlock(TestPs1):
             "Write-Host 'x'")
 
 
+class TestPs1APayloadThatDoesNotParseIsLeftToTheCommandThatRunsIt(TestPs1):
+
+    def test_a_statement_running_text_that_does_not_parse_stays_as_written(self):
+        source = inspect.cleandoc("""
+            Invoke-Expression '}{'
+            Write-Host 'after'
+        """)
+        self.assertEqual(self._apply(source, Ps1IexInlining), source)
+
+    def test_a_block_running_text_that_does_not_parse_stays_as_written(self):
+        source = inspect.cleandoc("""
+            & {
+              Invoke-Expression '}{'
+            }
+            Write-Host 'after'
+        """)
+        self.assertEqual(self._apply(source, Ps1IexInlining), source)
+
+    def test_a_value_made_from_text_that_does_not_parse_stays_as_written(self):
+        source = "$x = Invoke-Expression '}{'"
+        self.assertEqual(self._apply(source, Ps1IexInlining), source)
+
+
 class TestPs1APayloadThatWritesNothingGivesAnAssignmentNothing(TestPs1):
 
     @todo

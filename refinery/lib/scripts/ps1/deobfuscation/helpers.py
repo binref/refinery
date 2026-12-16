@@ -41,6 +41,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1MemberAccess,
     Ps1ParenExpression,
     Ps1ScopeModifier,
+    Ps1Script,
     Ps1ScriptBlock,
     Ps1StringLiteral,
     Ps1SubExpression,
@@ -292,6 +293,24 @@ def reads_what_the_switch_binds(
 
 
 @functools.lru_cache(maxsize=4096)
+def parsed_code(code: str) -> Ps1Script | None:
+    """
+    The script that text run as code parses to, or `None` where 5.1 refuses to parse it and so
+    runs none of it: measured, `Invoke-Expression '}{'` reports `ParseException` and the script
+    goes on to its next statement. The parser here reads on past such an error and leaves a node
+    standing for what it could not read, so a script holding one is not code that runs, and its
+    statements written into the script in place of the text would stop the whole script from
+    parsing.
+    """
+    try:
+        script = Ps1Parser(code).parse()
+    except Exception:
+        return None
+    if any(isinstance(node, Ps1ErrorNode) for node in script.walk()):
+        return None
+    return script
+
+
 def is_bare_command_name(name: str) -> bool:
     """
     Whether `name` can be written as a command name without quotes: written alone, it reads back as

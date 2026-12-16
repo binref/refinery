@@ -1218,6 +1218,11 @@ BEHAVIOURS: tuple[str, ...] = (
     'function f($a) { $a + 1 }; Write-Host (f 1); Write-Host (f 2)',
     'function f { ,(New-Object int[] 2) }; $x = f; $y = f; $x[0] = 5; Write-Host $y[0]',
     'function f { 1 }; Write-Host (f); function f { 2 }; Write-Host (f)',
+    #: What `Invoke-Expression` does with text that does not parse: it reports the error and the
+    #: script runs on.
+    "Invoke-Expression '}{'; Write-Host 'after'",
+    "& { Invoke-Expression '}{' }; Write-Host 'after'",
+    "$x = Invoke-Expression '}{'; Write-Host \"[$x]\"",
 )
 
 
