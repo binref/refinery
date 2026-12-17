@@ -1754,6 +1754,7 @@ _SPANNED = frozenset({
 #: collection of Chars stays one. `_stamped` has the arm that licenses it.
 _Number = int | float | bool | decimal.Decimal | str | tuple['Ps1Fact', ...]
 
+
 @dataclasses.dataclass(frozen=True)
 class Ps1ValueSettings:
     """

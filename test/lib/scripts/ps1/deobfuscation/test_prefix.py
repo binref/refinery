@@ -11,6 +11,17 @@ from refinery.lib.scripts.ps1.deobfuscation import Ps1PrefixEvaluator
 
 class TestPs1PrefixEvaluator(TestPs1):
 
+    def test_a_prefix_whose_success_flag_a_later_line_reads_is_left_standing(self):
+        self._assertUnchanged(cleandoc("""
+            $k = 104, 105
+            $o = ''
+            foreach ($c in $k) {
+              $o += [char]$c
+            }
+            Write-Host $?
+            Write-Host $o
+        """), Ps1PrefixEvaluator)
+
     def test_a_top_level_decode_loop_folds_to_its_value(self):
         source = cleandoc("""
             $b = 'def'

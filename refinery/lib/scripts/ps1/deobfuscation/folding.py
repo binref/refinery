@@ -68,7 +68,6 @@ from refinery.lib.scripts.ps1.deobfuscation.helpers import (
     is_pipeline_item,
     is_static_type_call,
     too_large_to_write,
-    unwrap_single_paren,
 )
 from refinery.lib.scripts.ps1.deobfuscation.substitution import (
     substitute_field,
