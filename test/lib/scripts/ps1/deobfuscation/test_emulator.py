@@ -1694,7 +1694,13 @@ class TestPs1RuntimeSurfacesThatAnswerTheSameInEverySession(TestPs1):
             $t = f 1 2
             $x = $t.Count
         """)
-        self.assertEqual(self._deobfuscate(source), '$x = 2')
+        self.assertEqual(
+            self._deobfuscate(source),
+            cleandoc("""
+                $t = 1, 2
+                $x = 2
+            """)
+        )
 
     def test_a_named_group_is_substituted_under_the_name_it_was_captured_with(self):
         source = cleandoc("""

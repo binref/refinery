@@ -35,10 +35,13 @@ class TestPs1ConstantInlining(TestPs1):
         self.assertNotIn('$a', result)
 
     def test_array_multiple_indices(self):
-        result = self._deobfuscate(
-            "$a = @('X','Y','Z'); $r = $a[0] + $a[2]")
-        self.assertIn('XZ', result)
-        self.assertNotIn('$a', result)
+        self.assertEqual(
+            self._deobfuscate("$a = @('X','Y','Z'); $r = $a[0] + $a[2]"),
+            cleandoc("""
+                $a = @('X', 'Y', 'Z')
+                $r = 'XZ'
+            """)
+        )
 
     def test_same_value_multiple_assignments_inlined(self):
         result = self._deobfuscate(
@@ -47,11 +50,14 @@ class TestPs1ConstantInlining(TestPs1):
         self.assertEqual(result.count("'hello'"), 2)
 
     def test_same_value_integer_multiple_assignments_folded(self):
-        result = self._deobfuscate_iterative(
-            '$x = 150; $y = ($x + 1); $x = 150; $z = ($x + 2)')
-        self.assertNotIn('$x', result)
-        self.assertIn('151', result)
-        self.assertIn('152', result)
+        self.assertEqual(
+            self._deobfuscate_iterative('$x = 150; $y = ($x + 1); $x = 150; $z = ($x + 2)'),
+            cleandoc("""
+                $y = 151
+                $x = 150
+                $z = 152
+            """)
+        )
 
     def test_variable_index_skipped(self):
         result = self._deobfuscate("$a = @('x','y'); Write-Output $a[$i]")
@@ -398,8 +404,13 @@ class TestPs1ReassignedVariableInlining(TestPs1):
                 $y = $x + 'test'
             """)
         )
-        self.assertNotIn('$x', result)
-        self.assertIn('test', result)
+        self.assertEqual(
+            result,
+            cleandoc("""
+                $x = [char]39
+                $y = "'test"
+            """)
+        )
 
     def test_seal_point_index_rhs_inlined(self):
         result = self._deobfuscate(cleandoc("""
@@ -593,7 +604,11 @@ class TestPs1ReassignedVariableInlining(TestPs1):
                 $x = 'old'
                 $y = $x + ($x = 'new')
             """)),
-            "$y = 'old' + ($x = 'new')")
+            cleandoc("""
+                $x = 'old'
+                $y = 'old' + ($x = 'new')
+            """)
+        )
 
     def test_nested_assign_seal_exclusion(self):
         result = self._deobfuscate(
@@ -1164,13 +1179,31 @@ class TestPs1ConstantInliningAcrossNamedWrites(TestPs1):
 class TestPs1AConstantInterpolatesAsTheTextItRendersTo(TestPs1):
 
     def test_a_hexadecimal_numeral_interpolates_as_the_decimal_digits_it_renders_to(self):
-        self.assertEqual(self._deobfuscate_iterative('$s = 0xFF; $t = "$s"'), "$t = '255'")
+        self.assertEqual(
+            self._deobfuscate_iterative('$s = 0xFF; $t = "$s"'),
+            cleandoc("""
+                $s = 0xFF
+                $t = '255'
+            """)
+        )
 
     def test_a_char_interpolates_as_the_character_it_holds(self):
-        self.assertEqual(self._deobfuscate_iterative('$c = [char]65; $t = "$c"'), "$t = 'A'")
+        self.assertEqual(
+            self._deobfuscate_iterative('$c = [char]65; $t = "$c"'),
+            cleandoc("""
+                $c = [char]65
+                $t = 'A'
+            """)
+        )
 
     def test_a_number_interpolated_beside_a_text_is_the_text_of_both(self):
-        self.assertEqual(self._deobfuscate_iterative('$s = 0xFF; $t = "v$s"'), "$t = 'v255'")
+        self.assertEqual(
+            self._deobfuscate_iterative('$s = 0xFF; $t = "v$s"'),
+            cleandoc("""
+                $s = 0xFF
+                $t = 'v255'
+            """)
+        )
 
 
 class TestPs1ALaunchDependentDefaultIsNotInvented(TestPs1):

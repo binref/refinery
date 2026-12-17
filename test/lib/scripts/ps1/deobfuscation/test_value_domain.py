@@ -78,7 +78,7 @@ class TestPs1AFoldedNegativeNumberInACommandArgumentNeedsParentheses(TestPs1):
         self.assertEqual(self._deobfuscate('$t = 0xFF + 0; Write-Output $t'), 'Write-Output 255')
 
     def test_a_negative_number_assigned_to_a_variable_is_not_parenthesized(self):
-        self.assertEqual(self._deobfuscate('$t = 1 - 2; $x = $t'), '$x = -1')
+        self.assertEqual(self._deobfuscate('$t = 1 - 2; $x = $t'), '$t = -1\n$x = -1')
 
     def test_a_dash_argument_the_source_wrote_is_left_the_word_it_already_is(self):
         self.assertEqual(self._deobfuscate('Write-Output -1'), 'Write-Output -1')
@@ -93,8 +93,8 @@ class TestPs1ACommandArgumentIsReadInCommandModeAllTheWayDown(TestPs1):
     def test_a_receiver_on_the_right_of_an_assignment_needs_no_parentheses(self):
         self._assertDeobfuscatesToOneOf(
             '$t = 1kb; $x = $t.GetType()',
-            '$x = 1kb.GetType()',
-            '$x = [int]',
+            '$t = 1kb\n$x = 1kb.GetType()',
+            '$t = 1kb\n$x = [int]',
         )
 
     def test_a_bracket_inside_a_command_argument_restores_the_expression_reading(self):

@@ -1104,14 +1104,23 @@ class TestPs1ConstantInliningSelectsOnlyFromConstants(TestPs1):
             self._apply(inspect.cleandoc("""
                 $a = @(1, 2)
                 $r = $a[0]
-            """), Ps1ConstantInlining), '$r = 1')
+            """), Ps1ConstantInlining),
+            inspect.cleandoc("""
+                $a = @(1, 2)
+                $r = 1
+            """)
+        )
 
     def test_a_string_is_still_indexed_when_inlined(self):
         self.assertEqual(
             self._apply(inspect.cleandoc("""
                 $a = 'abc'
                 $r = $a[0]
-            """), Ps1ConstantInlining), '$r = [char]97'
+            """), Ps1ConstantInlining),
+            inspect.cleandoc("""
+                $a = 'abc'
+                $r = [char]97
+            """)
         )
 
 

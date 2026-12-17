@@ -92,6 +92,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1Pipeline,
     Ps1PipelineElement,
     Ps1ScopeModifier,
+    Ps1Script,
     Ps1ScriptBlock,
     Ps1StringLiteral,
     Ps1SwitchStatement,
@@ -727,9 +728,10 @@ class Ps1ConstantInlining(Transformer):
         if not table:
             return None
         unseen = cache.names_may_be_read_unseen
+        read_at_the_end = cache.caller_reads_the_script_scope
         state = _Inlining(table, objects, self._blocked_by_expansion(node, table))
         self._substitute(node, state)
-        self._remove_dead_assignments(node, table, state, unseen)
+        self._remove_dead_assignments(node, table, state, unseen, read_at_the_end)
         return None
 
     def _blocked_by_expansion(self, root: Node, table: _ConstantTable) -> set[str]:
@@ -910,6 +912,7 @@ class Ps1ConstantInlining(Transformer):
         table: _ConstantTable,
         state: _Inlining,
         unseen: Ps1NameSet,
+        read_at_the_end: bool,
     ):
         """
         Delete the constant writes of every binding whose value nothing observes any more.
@@ -932,7 +935,9 @@ class Ps1ConstantInlining(Transformer):
         the layer that says a `. { }` or a `ForEach-Object` body performs that write on whoever runs
         it — where the readers are other bindings entirely, and `_block_kills` already honours the
         same fact on the read side. Deleting such a write leaves the caller reading the value from
-        before the body.
+        before the body. A library's own scope is the same case one level up: the caller that
+        dot-sources it reads its writes once it has run, which *read_at_the_end* says
+        (`refinery.lib.scripts.ps1.analysis.cache.Ps1ModelCache.caller_reads_the_script_scope`).
 
         A name the script may read where no occurrence of it stands has readers no count of its
         reads holds — see
@@ -949,7 +954,7 @@ class Ps1ConstantInlining(Transformer):
                 continue
             if len(replacements) < len(binding.reads):
                 continue
-            if self._writes_leave_the_body(state.flow, binding):
+            if self._writes_leave_the_body(state.flow, binding, read_at_the_end):
                 continue
             if any(write.role.observes for write in binding.writes):
                 continue
@@ -973,14 +978,20 @@ class Ps1ConstantInlining(Transformer):
             self.mark_changed()
 
     @staticmethod
-    def _writes_leave_the_body(flow: Ps1VariableFlow, binding: Binding) -> bool:
+    def _writes_leave_the_body(
+        flow: Ps1VariableFlow,
+        binding: Binding,
+        read_at_the_end: bool,
+    ) -> bool:
         """
         Whether *binding*'s writes land in the scope of whatever runs the body they are written in,
         rather than in a scope that ends with that body. True for every block but a proven child
         scope — see `refinery.lib.scripts.ps1.analysis.blocks` for why that asymmetry is the safe
-        one.
+        one — and for the script's own scope where *read_at_the_end* says a caller reads it.
         """
         node = binding.scope.node
+        if isinstance(node, Ps1Script):
+            return read_at_the_end
         return isinstance(node, Ps1ScriptBlock) and flow.blocks.may_write_caller_scope(node)
 
     _find_removable_statement = staticmethod(_find_removable_statement)

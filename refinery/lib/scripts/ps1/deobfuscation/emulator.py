@@ -2304,6 +2304,7 @@ class Ps1SubExpressionEvaluator(Transformer):
         self._entry = False
         self._model: Ps1SemanticModel | None = None
         self._unseen = _NOTHING_UNSEEN
+        self._read_at_the_end = False
         self._strict_v2 = True
         self._unset_reads_refused = _NOTHING_UNSEEN
         self._write_sites: dict[str, list[Node]] = {}
@@ -2325,6 +2326,7 @@ class Ps1SubExpressionEvaluator(Transformer):
                 self._unseen = _EVERY_NAME_UNSEEN
             else:
                 self._unseen = cache.names_may_be_read_unseen
+            self._read_at_the_end = cache.caller_reads_the_script_scope
             self._strict_v2 = _strict_v2_may_be_in_force(cache)
             self._unset_reads_refused = _unset_reads_refused(node, cache)
             self._write_sites = cache.model.write_sites()
@@ -2333,6 +2335,7 @@ class Ps1SubExpressionEvaluator(Transformer):
             self._entry = False
             self._model = None
             self._unseen = _NOTHING_UNSEEN
+            self._read_at_the_end = False
             self._strict_v2 = True
             self._unset_reads_refused = _NOTHING_UNSEEN
             self._write_sites = {}
@@ -2345,7 +2348,13 @@ class Ps1SubExpressionEvaluator(Transformer):
         reads, written = _names_read_and_written(node)
         if not self._may_evaluate(node, written):
             return None
-        retained = _names_a_reader_may_observe(self._model, self._unseen, (node,), written)
+        retained = _names_a_reader_may_observe(
+            self._model,
+            self._unseen,
+            self._read_at_the_end,
+            (node,),
+            written,
+        )
         if retained is None:
             return None
         hoist = None
@@ -2686,7 +2695,13 @@ class Ps1PrefixEvaluator(Transformer):
             unseen = _EVERY_NAME_UNSEEN
         else:
             unseen = cache.names_may_be_read_unseen
-        retained = _names_a_reader_may_observe(cache.model, unseen, folded, written)
+        retained = _names_a_reader_may_observe(
+            cache.model,
+            unseen,
+            cache.caller_reads_the_script_scope,
+            folded,
+            written,
+        )
         if retained is None:
             return
         stores = _retained_stores(retained, env)
@@ -2887,6 +2902,7 @@ def _is_inside(inner: Node, region_ids: set[int]) -> bool:
 def _names_a_reader_may_observe(
     model: Ps1SemanticModel | None,
     unseen: Ps1NameSet,
+    read_at_the_end: bool,
     region: Sequence[Node],
     written: set[str],
 ) -> set[str] | None:
@@ -2896,14 +2912,16 @@ def _names_a_reader_may_observe(
     An engine variable is the outright refusal, because the engine reads it between statements —
     `$OFS` at the next collection coercion, `$ErrorActionPreference` at the next failing cmdlet —
     so a reader of one observes the write wherever a pass could put a store. Every other written
-    name is one a reader could observe for either of two reasons, and either one is answered by
+    name is one a reader could observe for one of three reasons, and each is answered by
     retention rather than refusal: the script spells a reader outside *region*, which
     `_binding_reads_outside` answers through the semantic model — in both models, since a spelled
     reader is not what the trusting model's contract excuses — or the script may read it where no
     occurrence of it stands, which
     `refinery.lib.scripts.ps1.analysis.cache.Ps1ModelCache.names_may_be_read_unseen` answers:
-    code taken from data, a listing of every variable, a variable handed out. A name with
-    neither reader is one no fold needs to answer for and is dropped.
+    code taken from data, a listing of every variable, a variable handed out; or it is a name of
+    the script's own scope, and *read_at_the_end* says the caller that dot-sources the script reads
+    those once it has run (`Ps1ModelCache.caller_reads_the_script_scope`). A name with no reader is
+    one no fold needs to answer for and is dropped.
     """
     if not written:
         return set()
@@ -2923,11 +2941,13 @@ def _names_a_reader_may_observe(
                 and (binding := model.binding_of(descendant)) is not None
             ):
                 bindings_of[descendant.name.lower()].add(binding)
+    script_scope = model.script_scope
     return (written & unseen.names) | {
         name
         for name in written
         if name not in bindings_of
         or _binding_reads_outside(bindings_of[name], region_ids)
+        or read_at_the_end and any(binding.scope is script_scope for binding in bindings_of[name])
     }
 
 

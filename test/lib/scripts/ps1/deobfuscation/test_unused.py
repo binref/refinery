@@ -2477,7 +2477,24 @@ class TestPs1AHandlerElsewhereDoesNotGuardABodyTheStatementItselfRuns(TestPs1):
 
 class TestPs1ALibraryKeepsTheLastStoreOfEachName(TestPs1):
 
-    @todo
     def test_the_last_store_of_a_name_a_library_overwrites_is_kept(self):
         output = self._deobfuscate_iterative("$Version = '1.0'; $Copy = $Version; $Version = '2.0'")
         self.assertIn("'2.0'", output)
+
+    def test_a_name_a_library_reads_keeps_its_store_beside_the_fold_of_the_read(self):
+        output = self._deobfuscate_iterative('$x = 150; $y = $x + 1')
+        self.assertEqual(output, cleandoc("""
+            $x = 150
+            $y = 151
+        """))
+
+    def test_a_store_a_library_overwrites_before_any_read_goes(self):
+        output = self._deobfuscate_iterative('$x = 1; $x = 2')
+        self.assertEqual(output, '$x = 2')
+
+    def test_a_name_a_library_stores_inside_a_subexpression_keeps_its_last_value(self):
+        output = self._deobfuscate_iterative("$m = $($a = 'x'; $a + 'y')")
+        self.assertEqual(output, cleandoc("""
+            $a = 'x'
+            $m = 'xy'
+        """))

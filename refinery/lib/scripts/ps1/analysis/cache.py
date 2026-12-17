@@ -30,6 +30,7 @@ from refinery.lib.scripts.ps1.analysis.effects import (
     Ps1HandlerVerdicts,
     Ps1OutputFlow,
     build_output_flow,
+    is_a_library,
 )
 from refinery.lib.scripts.ps1.analysis.errorstate import (
     Ps1ErrorStateReach,
@@ -87,6 +88,7 @@ class Ps1ModelCache(ModelCacheBase):
         '_used_before_defined',
         '_calls_after_a_definition',
         '_names_may_be_read_unseen',
+        '_caller_reads_the_script_scope',
         '_names_may_be_removed',
         '_names_may_be_constrained',
         '_raises_alone',
@@ -114,6 +116,7 @@ class Ps1ModelCache(ModelCacheBase):
     _used_before_defined: frozenset[str] | None
     _calls_after_a_definition: frozenset[int] | None
     _names_may_be_read_unseen: Ps1NameSet | None
+    _caller_reads_the_script_scope: bool | None
     _names_may_be_removed: Ps1NameSet | None
     _names_may_be_constrained: Ps1NameSet | None
     _raises_alone: Ps1RaiseModel | None
@@ -420,6 +423,19 @@ class Ps1ModelCache(ModelCacheBase):
             or self.model.reads_unreadable_names,
             self.model.variables_handed_out,
         ))
+
+    @property
+    def caller_reads_the_script_scope(self) -> bool:
+        """
+        Whether a caller this tree does not hold reads the variables of the script's own scope once
+        the script has run. A library is there to be dot-sourced
+        (`refinery.lib.scripts.ps1.analysis.effects.is_a_library`), so its end is not the end of the
+        run: the caller reads the last value it stored in each of those names. A pass that deletes a
+        store for want of a reader counts the end of such a script as a read of every one of them,
+        and a store a later one overwrites before any read is still dead.
+        """
+        return self._lazy('_caller_reads_the_script_scope', lambda: is_a_library(
+            self.root, self.world_reach))
 
     @property
     def names_may_be_removed(self) -> Ps1NameSet:

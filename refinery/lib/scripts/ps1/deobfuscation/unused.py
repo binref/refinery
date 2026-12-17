@@ -721,6 +721,11 @@ class Ps1DeadStoreElimination(Transformer):
 
     5.1 writes `1`.
 
+    A library's own scope is such a variable one level up: the caller that dot-sources it reads
+    what the script last stored, and catches what the script raises, so neither the end of a
+    library nor an error leaving it ends the run
+    (`refinery.lib.scripts.ps1.analysis.cache.Ps1ModelCache.caller_reads_the_script_scope`).
+
     A name the script may read where no occurrence of it stands can be read between a store and
     the overwrite this pass treats as a kill — see
     `refinery.lib.scripts.ps1.analysis.cache.Ps1ModelCache.names_may_be_read_unseen` — so no store
@@ -746,6 +751,7 @@ class Ps1DeadStoreElimination(Transformer):
         self._body_names = reads_in_bodies(node).names
         self._calls = cache.call_graph
         self._error_dispatch = cache.faults.dispatch
+        self._script_end_is_read = cache.caller_reads_the_script_scope
         for owner in list(node.walk()):
             self._propose_dead_stores(owner, model, world, unseen, plans, cache.handlers)
         if plans.commit():
@@ -774,7 +780,7 @@ class Ps1DeadStoreElimination(Transformer):
         pending: dict[str, list[Ps1ExpressionStatement]] = {}
         dead: list[Ps1ExpressionStatement] = []
         has_read: set[str] = set()
-        leaving_ends_the_run = isinstance(node, Ps1Script)
+        leaving_ends_the_run = isinstance(node, Ps1Script) and not self._script_end_is_read
         for stmt in body:
             if pending and (
                 handlers.raises_past(stmt)
@@ -801,7 +807,7 @@ class Ps1DeadStoreElimination(Transformer):
                 if var in pending:
                     dead.extend(pending[var])
                 pending[var] = [store]
-        if isinstance(node, Ps1Script):
+        if leaving_ends_the_run:
             for var, stores in pending.items():
                 if var in has_read:
                     dead.extend(stores)

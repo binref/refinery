@@ -28,7 +28,15 @@ class TestPs1SubExpressionEvaluator(TestPs1):
             }}
             $r)
         """)
-        self.assertEqual(self._deobfuscate(source), F'$m = {XOR_TEXT!r}')
+        self.assertEqual(
+            self._deobfuscate(source),
+            cleandoc(F"""
+                $a = {XOR_BYTES[0]}, {XOR_BYTES[1]}
+                $i = 2
+                $r = '{XOR_TEXT}'
+                $m = '{XOR_TEXT}'
+            """),
+        )
 
     def test_the_fold_lands_as_one_literal_statement(self):
         source = cleandoc(F"""
@@ -38,10 +46,14 @@ class TestPs1SubExpressionEvaluator(TestPs1):
               $r = $r + [char]($a[$i] -bxor {XOR_KEY})
             }}
             $r)
+            Write-Host $m
         """)
         self.assertEqual(
             self._apply(source, Ps1SubExpressionEvaluator),
-            F'$m = $({XOR_TEXT!r})',
+            cleandoc(F"""
+                $m = $('{XOR_TEXT}')
+                Write-Host $m
+            """),
         )
 
     def test_a_bare_literal_body_is_left_to_the_value_domain(self):
@@ -59,7 +71,10 @@ class TestPs1SubExpressionEvaluator(TestPs1):
                 $x = $($r = [char]66
                 $r)
             """), Ps1SubExpressionEvaluator),
-            '$x = $([char]66)',
+            cleandoc("""
+                $r = [char]66
+                $x = $([char]66)
+            """),
         )
 
     def test_a_char_array_body_folds_to_the_collection_it_collapses_to(self):
@@ -68,7 +83,10 @@ class TestPs1SubExpressionEvaluator(TestPs1):
                 $x = $($r = [char[]]'AB'
                 $r)
             """), Ps1SubExpressionEvaluator),
-            '$x = $([char]65, [char]66)',
+            cleandoc("""
+                $r = [char[]]'AB'
+                $x = $([char]65, [char]66)
+            """),
         )
 
     def test_a_byte_result_folds_at_its_own_width(self):
@@ -77,7 +95,10 @@ class TestPs1SubExpressionEvaluator(TestPs1):
                 $x = $($r = [byte]77
                 $r)
             """), Ps1SubExpressionEvaluator),
-            '$x = $([byte]77)',
+            cleandoc("""
+                $r = [byte]77
+                $x = $([byte]77)
+            """),
         )
 
     def test_the_xor_idiom_retains_its_stores_where_code_runs_from_data(self):
@@ -368,6 +389,7 @@ class TestPs1SubExpressionEvaluator(TestPs1):
             """), Ps1SubExpressionEvaluator),
             cleandoc("""
                 foreach ($j in 1..3) {
+                  $s = 'a'
                   $x = $('a')
                 }
             """),
@@ -380,7 +402,10 @@ class TestPs1SubExpressionEvaluator(TestPs1):
                   $e
                 })
             """), Ps1SubExpressionEvaluator),
-            "$x = $('a', 'b')",
+            cleandoc("""
+                $e = 'b'
+                $x = $('a', 'b')
+            """),
         )
 
     def test_a_name_nothing_assigns_is_a_null_element_of_the_value(self):
