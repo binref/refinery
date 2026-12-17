@@ -65,6 +65,28 @@ def is_whitespace(c: str) -> bool:
     return unicodedata.category(c) in _SEPARATOR_CATEGORIES
 
 
+def verbatim_text_end(source: str, start: int) -> int:
+    """
+    Where the text the stop-parsing token `--%` hands on ends, read from *start*: at the end of the
+    line, or at a `|` that stands outside double quotes; a double quote opens and closes such a
+    stretch, and a single quote does not. Measured on 5.1, see
+    `refinery.lib.scripts.ps1.lexer.Ps1Lexer.read_verbatim_argument`.
+    """
+    quoted = False
+    end = start
+    length = len(source)
+    while end < length:
+        c = source[end]
+        if c in '\r\n':
+            break
+        if c in DOUBLE_QUOTES:
+            quoted = not quoted
+        elif c == '|' and not quoted:
+            break
+        end += 1
+    return end
+
+
 def forces_new_token(c: str) -> bool:
     """
     Whether `c` ends the token being read, whatever that token began with. Above ASCII that is

@@ -3628,7 +3628,7 @@ class TestPs1EvaluateAgreesOrRefuses(unittest.TestCase):
 
     def test_an_expression_the_source_pins_evaluates_to_exactly_what_it_pins(self):
         compared = [site for site in SITES if read(site.node) is not UNKNOWN]
-        self.assertEqual(len(compared), 3462)
+        self.assertEqual(len(compared), 3464)
         self.assertEqual(
             [
                 site.source for site in compared
@@ -3643,7 +3643,7 @@ class TestPs1EvaluateAgreesOrRefuses(unittest.TestCase):
             if resolve_expression_type(site.node) is not None
             and type_of(evaluate(site.node).value) is not None
         ]
-        self.assertEqual(len(compared), 3488)
+        self.assertEqual(len(compared), 3490)
         self.assertEqual(
             [
                 site.source for site in compared
@@ -3659,7 +3659,7 @@ class TestPs1EvaluateAgreesOrRefuses(unittest.TestCase):
             if candidate_types(site.node, CLOSED_WORLD)
             and type_of(evaluate(site.node).value) is not None
         ]
-        self.assertEqual(len(compared), 3488)
+        self.assertEqual(len(compared), 3490)
         self.assertEqual(
             [
                 site.source for site in compared
@@ -3680,7 +3680,7 @@ class TestPs1EvaluateAgreesOrRefuses(unittest.TestCase):
         self.assertIn(OBJECT_ARRAY, candidate_types(_slot('[array]5'), CLOSED_WORLD))
 
     def test_a_string_the_tree_reader_spells_is_the_string_named_here(self):
-        self.assertEqual(len(STRINGS), 1972)
+        self.assertEqual(len(STRINGS), 1974)
         self.assertEqual(
             [row.source for row in STRINGS if row.named != Ps1Constant(STRING, row.text)], [])
 

@@ -74,6 +74,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1TypeExpression,
     Ps1UnaryExpression,
     Ps1Variable,
+    Ps1VerbatimArgument,
     Ps1WhileLoop,
     numeral_is_its_own_text,
 )
@@ -192,6 +193,15 @@ def _takes_its_spelling_for_its_text(node: Expression) -> bool:
     )
 
 
+def _hands_on_text(argument: Ps1CommandArgument | Expression) -> bool:
+    """
+    Whether *argument* is the stop-parsing token with the text it hands on.
+    """
+    if isinstance(argument, Ps1CommandArgument):
+        return isinstance(argument.value, Ps1VerbatimArgument)
+    return isinstance(argument, Ps1VerbatimArgument)
+
+
 class Ps1Synthesizer(Synthesizer):
     """
     Three things decide how a node is written, and all three are properties of the slot it goes into
@@ -216,6 +226,26 @@ class Ps1Synthesizer(Synthesizer):
         self._word_slot_ahead = False
         self._word_slot = False
         self._mode = Ps1LexerMode.EXPRESSION
+        self._line_ends = False
+
+    def convert(self, node: Node) -> str:
+        self._line_ends = False
+        return super().convert(node)
+
+    def _write(self, text: str):
+        """
+        Write *text*, on a new line where the text the stop-parsing token hands on was the last
+        thing written: that text runs to the end of its line, so whatever is written behind it on
+        the same line becomes part of it. Measured on 5.1, a bracket may close on the next line:
+        `Write-Host (Write-Output --% a⏎)` writes `--% a`.
+        """
+        if self._line_ends and text and text[0] != '\n':
+            self._newline()
+        super()._write(text)
+
+    def _newline(self):
+        self._line_ends = False
+        super()._newline()
 
     def visit(self, node: Node) -> Node | None:
         """
@@ -492,12 +522,19 @@ class Ps1Synthesizer(Synthesizer):
             # `& 'i' + 'ex'` invokes `i` and then concatenates, so a computed command name needs
             # brackets for the invocation operator to reach the whole expression.
             self._emit_word(node.name, precedence.ATOM)
-        for arg in node.arguments:
+        arguments = list(node.arguments)
+        text = arguments.pop() if arguments and _hands_on_text(arguments[-1]) else None
+        for arg in arguments:
             self._write(' ')
             self.visit(arg)
         for redir in node.redirections:
             self._write(' ')
             self.visit(redir)
+        if text is not None:
+            # Measured on 5.1, a redirection written before the stop-parsing token redirects,
+            # where one written behind it is part of the text the token hands on.
+            self._write(' ')
+            self.visit(text)
 
     def visit_Ps1CommandArgument(self, node: Ps1CommandArgument):
         if node.kind == Ps1CommandArgumentKind.SWITCH:
@@ -507,8 +544,16 @@ class Ps1Synthesizer(Synthesizer):
             if node.value:
                 self._emit_argument_value(node.value)
         elif node.kind == Ps1CommandArgumentKind.POSITIONAL:
-            if node.value:
+            if isinstance(node.value, Ps1VerbatimArgument):
+                self.visit(node.value)
+            elif node.value:
                 self._emit_argument_value(node.value)
+
+    def visit_Ps1VerbatimArgument(self, node: Ps1VerbatimArgument):
+        self._write('--%')
+        if node.text:
+            self._write(F' {node.text}')
+        self._line_ends = True
 
     def _emit_argument_value(self, value: Expression):
         """
@@ -737,7 +782,12 @@ class Ps1Synthesizer(Synthesizer):
 
     def visit_Ps1Pipeline(self, node: Ps1Pipeline):
         for i, elem in enumerate(node.elements):
-            if i > 0:
+            if i > 0 and self._line_ends:
+                # The text the stop-parsing token hands on ends at the bar, so the blanks before
+                # it are already the text's own.
+                self._line_ends = False
+                self._write('| ')
+            elif i > 0:
                 self._write(' | ')
             self.visit(elem)
 

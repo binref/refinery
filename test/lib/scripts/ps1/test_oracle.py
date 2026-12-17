@@ -335,10 +335,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "Get-Item -Filter x | Out-Null; Write-Output 'after'":
         'The lookup is removed where the snippet writes `MissingMandatoryParameter` before it '
         'runs: its output is discarded, and a removal does not ask whether the binder rejects it.',
-    'Write-Host --% a $b; Write-Host c':
-        'The output writes `--% a $b` and `c` where the snippet writes `--% a $b; Write-Host c`: '
-        'the stop-parsing token hands the command the rest of the line as written, and the parser '
-        'ends that text at the semicolon.',
     "Set-Alias zzq Write-Host; 1 | ForEach-Object { Set-Alias zzq Write-Output }; zzq 'x'":
         'The output writes `x` to the host where the snippet writes it to the output stream: the '
         '`ForEach-Object` block runs in the scope of its caller, so its `Set-Alias` rebinds `zzq` '
@@ -5599,6 +5595,7 @@ class TestPs1DeobfuscationPreservesTheEnvironmentInterface(Ps1OracleTest):
 UNREWRITTEN_SNIPPETS: frozenset[str] = frozenset({
     "Write-Host ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('SGVs!bG8=')))",
     "[Text.Encoding]::ASCII.GetString([byte[]](80, 300))",
+    'Write-Host --% a $b; Write-Host c',
 })
 
 

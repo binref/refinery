@@ -5,10 +5,12 @@ import unittest
 
 from typing import TypeVar
 
-from test import TestBase, todo
+from test import TestBase
 
 from refinery.lib.scripts import Block, Statement
+from refinery.lib.scripts.ps1.ast import get_command_name
 from refinery.lib.scripts.ps1.parser import Ps1Parser
+from refinery.lib.scripts.ps1.synth import Ps1Synthesizer
 from refinery.lib.scripts.ps1.model import (
     Expression,
     Ps1ArrayExpression,
@@ -1870,8 +1872,53 @@ class TestPs1AnEmptyHereStringEndsAtItsClosingLine(TestBase):
 
 class TestPs1TheStopParsingTokenHandsTheRestOfTheLineToTheCommand(TestBase):
 
-    @todo
     def test_a_semicolon_and_a_variable_after_the_token_are_text_of_the_command(self):
         script = Ps1Parser('Write-Host --% a $b; Write-Host c').parse()
         self.assertEqual(len(script.body), 1)
         self.assertEqual([node for node in script.walk() if isinstance(node, Ps1Variable)], [])
+
+    def _stages(self, source: str) -> list[int]:
+        script = Ps1Parser(source).parse()
+        return [
+            len(node.elements) for node in script.walk()
+            if isinstance(node, Ps1Pipeline) and len(node.elements) > 1
+        ]
+
+    def test_a_bar_outside_double_quotes_ends_the_text_and_begins_the_next_stage(self):
+        self.assertEqual(self._stages('Write-Output --% a & $b; c | ForEach-Object { $_ }'), [2])
+
+    def test_a_bar_inside_double_quotes_is_text(self):
+        self.assertEqual(self._stages('Write-Output --% "a | $b" | ForEach-Object { $_ }'), [2])
+
+    def test_a_bar_inside_single_quotes_ends_the_text(self):
+        script = Ps1Parser("Write-Output --% 'a | b' | ForEach-Object { $_ }").parse()
+        names = [
+            get_command_name(node) for node in script.walk()
+            if isinstance(node, Ps1CommandInvocation)
+        ]
+        self.assertNotIn('ForEach-Object', names)
+
+    def test_a_newline_ends_the_text(self):
+        script = Ps1Parser('Write-Output --% a # $c\nWrite-Output $z').parse()
+        self.assertEqual(len(script.body), 2)
+        self.assertEqual(
+            [node.name for node in script.walk() if isinstance(node, Ps1Variable)],
+            ['z'],
+        )
+
+    def test_the_token_after_the_end_of_parameters_still_stops_parsing(self):
+        script = Ps1Parser('Write-Output -- --% $b; c').parse()
+        self.assertEqual(len(script.body), 1)
+        self.assertEqual([node for node in script.walk() if isinstance(node, Ps1Variable)], [])
+
+    def test_a_word_that_only_begins_with_the_token_is_an_ordinary_argument(self):
+        script = Ps1Parser('Write-Output --%a $b; c').parse()
+        self.assertEqual(len(script.body), 2)
+        self.assertEqual(
+            [node.name for node in script.walk() if isinstance(node, Ps1Variable)],
+            ['b'],
+        )
+
+    def test_a_brace_after_the_token_is_text_and_closes_no_block(self):
+        script = Ps1Parser('& { Write-Output --% a }').parse()
+        self.assertIn('Write-Output --% a }', Ps1Synthesizer().convert(script))

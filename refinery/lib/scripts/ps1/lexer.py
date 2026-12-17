@@ -17,6 +17,7 @@ from refinery.lib.scripts.ps1.token import (
     forces_new_token,
     forces_new_token_after_number,
     is_whitespace,
+    verbatim_text_end,
 )
 
 
@@ -558,6 +559,23 @@ class Ps1Lexer:
             self.pos += 1
         kind = Ps1TokenKind.GENERIC_EXPAND if has_expansion else Ps1TokenKind.GENERIC_TOKEN
         return Ps1Token(kind, src[start:self.pos], start)
+
+    def read_verbatim_argument(self) -> str:
+        """
+        The text the stop-parsing token `--%` hands a command, read from `Ps1Lexer.pos` just behind
+        the token. Measured on 5.1, the blanks after the token are skipped, and the text runs to the
+        end of the line or to a `|` that stands outside double quotes, which begins the next stage
+        of the pipeline (`refinery.lib.scripts.ps1.token.verbatim_text_end`). The blanks before the
+        `|` belong to the text, and so do `#`, `;`, `&`, `$` and a backtick before the end of the
+        line, so `& { Write-Output --% a }` leaves the block open.
+        """
+        src = self.source
+        length = len(src)
+        while self.pos < length and is_whitespace(src[self.pos]):
+            self.pos += 1
+        start = self.pos
+        self.pos = verbatim_text_end(src, start)
+        return src[start:self.pos]
 
     def scan_member_access(self) -> Ps1Token | None:
         """

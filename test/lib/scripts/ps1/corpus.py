@@ -101,6 +101,7 @@ SNIPPETS: dict[str, str] = {
     'Ps1TypeExpression'       : 'function f { param([int] $a) }',
     'Ps1UnaryExpression'      : '-not $x',
     'Ps1Variable'             : '$x',
+    'Ps1VerbatimArgument'     : 'Write-Output 2>&1 --% a  "b | $c" # $d | Out-String',
     'Ps1WhileLoop'            : 'while ($a) { 1 }',
 }
 
@@ -1316,6 +1317,29 @@ BEHAVIOURS: tuple[str, ...] = (
     "function F { Write-Output 'H' }; $y = F; 'x' | F",
     "function F($a) { Write-Output \"x$a\" }; function G { F (Get-Random -Maximum 1) }; "
     'Write-Host (F 1); G',
+    #: The stop-parsing token hands a cmdlet or a function two arguments, `--%` and the rest of the
+    #: line as written, up to a `|` outside double quotes; a line that ends in it is followed by a
+    #: second one the tool rewrites.
+    'Write-Output --% a  b | ForEach-Object { "[$_]" }',
+    'function f { Write-Host $args.Count; foreach ($a in $args) { Write-Host "[$a]" } }; '
+    'f x --% a $b; c',
+    'Write-Output --% "a | b" | ForEach-Object { "[$_]" }',
+    "$env:QQ = 'v'; Write-Output --% %QQ% | ForEach-Object { \"[$_]\" }",
+    "Write-Output --% a # c\nWrite-Output ('z' + 'y')",
+    'Write-Output --% | ForEach-Object { "[$_]" }',
+    'Write-Output --%| ForEach-Object { "[$_]" }',
+    'Write-Output -- --% a | ForEach-Object { "[$_]" }',
+    'Write-Output --%a b | ForEach-Object { "[$_]" }',
+    'Write-Output –-% a | ForEach-Object { "[$_]" }',
+    "Write-Output --% a `\nWrite-Output ('z' + 'y')",
+    'Write-Output --% a & b; c | ForEach-Object { "[$_]" }',
+    "$v = 'q'; Write-Output $v --% $v | ForEach-Object { \"[$_]\" }",
+    'Write-Output --% a\t| ForEach-Object { "[$_]" }',
+    "Write-Output --% 'a b' | ForEach-Object { \"[$_]\" }",
+    "Write-Output --% \"a | b | ForEach-Object { \"[$_]\" }\nWrite-Output ('z' + 'y')",
+    "Write-Host (Write-Output --% a\n)\nWrite-Output ('z' + 'y')",
+    'Write-Output 2>&1 --% a | ForEach-Object { "[$_]" }',
+    "Write-Output --% a  \"b | $c\" # $d\nWrite-Output ('z' + 'y')",
 )
 
 

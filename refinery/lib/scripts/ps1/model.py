@@ -8,6 +8,7 @@ import enum
 from dataclasses import dataclass, field
 
 from refinery.lib.scripts import Block, Expression, Node, Statement
+from refinery.lib.scripts.ps1.token import is_whitespace, verbatim_text_end
 
 
 class Ps1ScopeModifier(enum.Enum):
@@ -253,11 +254,49 @@ class Ps1CommandArgument(Node):
 
 
 @dataclass(repr=False, eq=False)
+class Ps1VerbatimArgument(Expression):
+    """
+    The stop-parsing token `--%` with the *text* it hands a command as written, which is the rest
+    of the line or what stands before a `|` outside double quotes
+    (`refinery.lib.scripts.ps1.lexer.Ps1Lexer.read_verbatim_argument`). Measured on 5.1, a cmdlet
+    or a function receives two arguments, the string `--%` and the text: `f x --% a $b; c` hands
+    `$args` the three strings `x`, `--%` and `a $b; c`. A native program receives the text on its
+    command line instead, where `about_Parsing` documents that `%NAME%` reads the environment.
+    Nothing in the text is code, so a pass reads none of it, and the text ends its line wherever it
+    is printed.
+    """
+    text: str = ''
+
+    def has_spelling(self) -> bool:
+        """
+        The text reads back as itself only where it neither begins with a blank, which the token's
+        reader skips, nor holds the end of a line or a `|` outside double quotes, where the reader
+        stops. Where it may stand is `Ps1CommandInvocation.has_spelling`'s question.
+        """
+        text = self.text
+        if text and is_whitespace(text[0]):
+            return False
+        return verbatim_text_end(text, 0) == len(text)
+
+
+@dataclass(repr=False, eq=False)
 class Ps1CommandInvocation(Expression):
     name: Expression | None = None
     arguments: list[Ps1CommandArgument | Expression] = field(default_factory=list)
     invocation_operator: str = ''
     redirections: list[Ps1Redirection] = field(default_factory=list)
+
+    def has_spelling(self) -> bool:
+        """
+        The text the stop-parsing token hands on runs to the end of the line, so nothing written
+        after it is an argument: a command spells a `Ps1VerbatimArgument` only as its last one.
+        """
+        for argument in self.arguments[:-1]:
+            if isinstance(argument, Ps1CommandArgument):
+                argument = argument.value
+            if isinstance(argument, Ps1VerbatimArgument):
+                return False
+        return True
 
 
 @dataclass(repr=False, eq=False)

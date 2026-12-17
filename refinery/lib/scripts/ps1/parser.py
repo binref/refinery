@@ -82,6 +82,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1TypeExpression,
     Ps1UnaryExpression,
     Ps1Variable,
+    Ps1VerbatimArgument,
     Ps1WhileLoop,
     Statement,
     numeral_is_its_own_text,
@@ -834,6 +835,11 @@ class Ps1Parser:
         an operator is the literal word it spells rather than a parameter. The marker is only the
         space-isolated `--`; a `--` glued to a value (`$i--`, `--$i`) is one word the lexer already
         reads whole. See `_END_OF_PARAMETERS_WORD_KINDS`.
+
+        The stop-parsing token `--%` is the word itself, measured to stop parsing after `--` as
+        well, while `--%a` and `–-%` are ordinary words. What follows it is read as text
+        (`refinery.lib.scripts.ps1.model.Ps1VerbatimArgument`), so what can come next is the end of
+        the line or the next stage of the pipeline.
         """
         with self._mode(Ps1LexerMode.ARGUMENT):
             offset = self._current.offset
@@ -868,7 +874,17 @@ class Ps1Parser:
             redirections: list[Ps1Redirection] = []
             parameters_ended = False
             while not self._is_pipeline_terminator():
-                if not parameters_ended and self._at(Ps1TokenKind.DECREMENT):
+                if self._at(Ps1TokenKind.GENERIC_TOKEN) and self._current.value == '--%':
+                    tok = self._advance()
+                    arguments.append(Ps1CommandArgument(
+                        offset=tok.offset,
+                        kind=Ps1CommandArgumentKind.POSITIONAL,
+                        value=Ps1VerbatimArgument(
+                            offset=tok.offset,
+                            text=self._lexer.read_verbatim_argument(),
+                        ),
+                    ))
+                elif not parameters_ended and self._at(Ps1TokenKind.DECREMENT):
                     tok = self._advance()
                     arguments.append(Ps1CommandArgument(
                         offset=tok.offset,

@@ -240,3 +240,28 @@ class TestPs1ABlockACommandBindsPerInputRuns(TestPs1):
         output = self._deobfuscate_iterative(
             "'x' | Get-Item -Path { Start-Process calc; 'C:\\Windows' } | Out-Null")
         self.assertIn('Start-Process', output)
+
+
+class TestPs1AProgramTheScriptStartsInheritsTheEnvironment(TestPs1):
+
+    @todo
+    def test_a_store_into_the_environment_stays_before_a_program_that_reads_it(self):
+        output = self._deobfuscate_iterative("$env:QQ = 'v'; cmd.exe /c echo %QQ%")
+        self.assertIn("$env:QQ = 'v'", output)
+
+    @todo
+    def test_a_store_into_the_environment_stays_before_a_program_handed_text_after_the_token(self):
+        output = self._deobfuscate_iterative("$env:QQ = 'v'; cmd.exe /c --% echo %QQ%")
+        self.assertIn("$env:QQ = 'v'", output)
+
+
+class TestPs1TheTextAfterTheStopParsingTokenIsHandedOnAsWritten(TestPs1):
+
+    def test_the_rest_of_the_line_stays_one_argument_of_the_native_command(self):
+        source = 'cmd.exe /c --% echo (x) & echo $y; Write-Host done'
+        self.assertEqual(self._deobfuscate_iterative(source), source)
+
+    def test_a_variable_after_the_token_is_text_and_not_its_value(self):
+        output = self._deobfuscate_iterative(
+            "$y = 'q'; icacls.exe C:\\x /grant --% Users:(CI)(OI)F $y")
+        self.assertIn('icacls.exe C:\\x /grant --% Users:(CI)(OI)F $y', output.splitlines())

@@ -714,3 +714,31 @@ class TestPs1AStringValueIsPrintedAsTextThatReadsBackAsIt(TestBase):
                     if isinstance(statement, Ps1ExpressionStatement)
                 ]
                 self.assertEqual(read, [value])
+
+
+class TestPs1TheTextAfterTheStopParsingTokenPrintsBackAsWritten(TestBase):
+
+    def _printed(self, source: str) -> str:
+        return Ps1Synthesizer().convert(Ps1Parser(source).parse())
+
+    def test_the_text_keeps_its_blanks_its_quotes_and_its_hash(self):
+        source = 'Write-Output --% a  "b | $c" # $d'
+        self.assertEqual(self._printed(source), source)
+
+    def test_the_blanks_before_the_bar_stay_in_the_text(self):
+        self.assertEqual(
+            self._printed('Write-Output --% a\t | ForEach-Object { $_ }'),
+            'Write-Output --% a\t | ForEach-Object {\n  $_\n}',
+        )
+
+    def test_a_bracket_closing_around_the_command_goes_on_a_line_of_its_own(self):
+        source = 'Write-Host (Write-Output --% a\n)'
+        self.assertEqual(self._printed(source), source)
+
+    def test_a_redirection_written_before_the_token_is_printed_before_it(self):
+        source = 'Write-Output 2>&1 --% a'
+        self.assertEqual(self._printed(source), source)
+
+    def test_the_token_with_nothing_after_it_prints_back_alone(self):
+        source = 'Write-Output --%'
+        self.assertEqual(self._printed(source), source)
