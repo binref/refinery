@@ -5069,6 +5069,13 @@ class TestPs1OracleMeasuresWhatItClaims(Ps1OracleTest):
             F'the host on PATH is {host}',
         )
 
+    def test_a_script_reaches_no_module_and_no_program_a_machine_installed_beside_windows(self):
+        host = host_info()
+        home = host.home.lower()
+        windows = host.windows.lower()
+        self.assertEqual([base for base in host.modules if not base.lower().startswith(home)], [])
+        self.assertEqual([folder for folder in host.path if not folder.lower().startswith(windows)], [])
+
     def test_a_construct_powershell_cannot_parse_is_reported_as_an_error(self):
         report, = parse_reports(['if ('])
         self.assertEqual(report.errors, ('IfStatementMissingCondition',))
