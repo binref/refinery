@@ -5,7 +5,7 @@ from uuid import uuid4
 from math import cos, exp
 from enum import Enum
 
-from .. import TestBase
+from .. import TestBase, opportunity
 
 
 class E(int, Enum):
@@ -14,6 +14,7 @@ class E(int, Enum):
 
 class TestJSONLib(TestBase):
 
+    @opportunity
     def test_orjson_is_available(self):
         self.assertIsNot(json.dumps, json.py_json_dumps)
 
