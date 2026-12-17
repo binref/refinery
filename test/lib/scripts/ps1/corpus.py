@@ -1218,6 +1218,31 @@ BEHAVIOURS: tuple[str, ...] = (
     'function f($a) { $a + 1 }; Write-Host (f 1); Write-Host (f 2)',
     'function f { ,(New-Object int[] 2) }; $x = f; $y = f; $x[0] = 5; Write-Host $y[0]',
     'function f { 1 }; Write-Host (f); function f { 2 }; Write-Host (f)',
+    #: How a function call binds its arguments: by name, by a prefix of the name, as a switch, by
+    #: position into what names left over, through a parameter's type and default, and what the
+    #: host does with a name no parameter has.
+    "function g($a, $b) { $a + $b }; Write-Host (g -b:'x' 'y')",
+    "function g($a, $b) { $a + $b }; Write-Host (g -b 'x' 'y')",
+    "function g($a, $b) { \"$a|$b\" }; Write-Host (g -A 1 2)",
+    "function g([switch]$v, $a) { \"$v|$a\" }; Write-Host (g -v 'x')",
+    "function g([switch]$v, $a) { \"$v|$a\" }; Write-Host (g -v:$false 'x')",
+    "function g([switch]$v) { \"$v|$args\" }; Write-Host (g 'x')",
+    "function g($bar) { \"v$bar\" }; Write-Host (g -b 'x')",
+    "function g($bar, $baz) { \"v$bar\" }; Write-Host (g -ba 'x')",
+    "function g($a) { \"a$a\" }; Write-Host (g -zzz 'x')",
+    "function g($a) { \"$a|$($args.Count)\" }; Write-Host (g -a 1 -b 2)",
+    "function g($a) { \"a$a|$args\" }; Write-Host (g 'x' 'y')",
+    "function g { [CmdletBinding()] param($a) \"a$a\" }; Write-Host (g 'x' 'y')",
+    "function g($a) { \"[$a]\" }; Write-Host (g -a)",
+    "function g([string]$s) { $s + 1 }; Write-Host (g 5)",
+    "function g([int]$k) { $k + 1 }; Write-Host (g 'abc')",
+    "function g([int]$a = '5') { $a + 1 }; Write-Host (g)",
+    "function g($a) { \"$($args.Count)|$($null -eq $args)\" }; Write-Host (g 1)",
+    "function g { \"$($args.Count)|$($null -eq $args)|$($args.GetType().Name)\" }; Write-Host (g)",
+    "function g { [CmdletBinding()] param($a, $b) \"$a|$b|$($args.Count)|$($null -eq $args)\" }; "
+    'Write-Host (g 1 2)',
+    "function g { param([Parameter(Mandatory)] $a) \"[$a]\" }; Write-Host (g 'x')",
+    "function g { [CmdletBinding()] param($eval) \"[$eval]\" }; Write-Host (g -e 'x')",
     #: What `Invoke-Expression` does with text that does not parse: it reports the error and the
     #: script runs on.
     "Invoke-Expression '}{'; Write-Host 'after'",
@@ -1244,6 +1269,16 @@ BEHAVIOURS: tuple[str, ...] = (
     "Write-Output ('a1b' -split '(1)|(2)').Count; Write-Output ('a1b' -split '(1)|(2)')",
     "$v = [regex]::Matches('abc', 'z').Value; Write-Output ($null -eq $v); Write-Output @($v).Count",
     "$v = [regex]::Matches('abc', 'b').Value; Write-Output $v.GetType().Name; Write-Output $v",
+    #: What each spelling of a number is read as where it stands as a command argument.
+    "function t { foreach ($a in $args) { Write-Output ($a.GetType().Name + ':' + $a) } }; "
+    't 16 0x10 1.5 1e3 16L 1kb -5 0x10L 1d 07 .5 5. 0xFFFFFFFF 2147483648 -0x10 1.5e2',
+    "function g([string]$s) { $s }; Write-Host (g 0x10)",
+    'function g($a) { "[$a]" }; Write-Host (g 0x10)',
+    'function g($a) { $a + 1 }; Write-Host (g 0xFFFFFFFF)',
+    'function g([byte]$k, [int]$i, [long]$l, [double]$d, [char]$c, [decimal]$m, [string[]]$t) { '
+    "\"$($k.GetType().Name)=$k $($i.GetType().Name)=$i $($l.GetType().Name)=$l "
+    "$($d.GetType().Name)=$d $([int]$c) $($m.GetType().Name)=$m $($t.GetType().Name)=$t\" }; "
+    'Write-Host (g 0x20 0x20 0x20 0x20 0x41 0x20 0x20)',
 )
 
 

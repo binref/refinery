@@ -182,13 +182,14 @@ class TestPs1SubExpressionEvaluator(TestPs1):
     def test_a_read_of_a_session_variable_refuses(self):
         self._assertUnchanged('$x = $($FormatEnumerationLimit + 1)', Ps1SubExpressionEvaluator)
 
-    def test_a_call_without_arguments_reading_args_is_refused(self):
-        self._assertUnchanged(cleandoc("""
+    def test_a_call_without_arguments_reads_args_as_an_empty_array(self):
+        source = cleandoc("""
             function f {
               ,$args
             }
             $t = f
-        """), Ps1FunctionEvaluator)
+        """)
+        self.assertEqual(self._apply(source, Ps1FunctionEvaluator), '$t = @()')
 
     def test_a_command_addressed_write_refuses_the_read(self):
         self._assertUnchanged(cleandoc("""

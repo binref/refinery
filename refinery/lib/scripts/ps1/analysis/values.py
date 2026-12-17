@@ -1326,7 +1326,7 @@ def collection_fact(facts: typing.Iterable[Ps1Fact]) -> Ps1Fact:
     names no collection: a shorter array than the script builds is a different value.
     """
     gathered = tuple(facts)
-    if not all(_is_value(one) for one in gathered):
+    if not all(is_value(one) for one in gathered):
         return UNKNOWN
     return Ps1Constant(_OBJECT_ARRAY, gathered)
 
@@ -1431,7 +1431,7 @@ def _collected(outcomes: typing.Iterable[Ps1Outcome]) -> Ps1Outcome:
     throw beside the number one, in a fact that says it is exactly this value.
     """
     gathered = tuple(outcomes)
-    if not all(_is_value(outcome.value) for outcome in gathered):
+    if not all(is_value(outcome.value) for outcome in gathered):
         return NOTHING
     return Ps1Outcome(
         throw_join(*(outcome.throws for outcome in gathered)),
@@ -1439,7 +1439,7 @@ def _collected(outcomes: typing.Iterable[Ps1Outcome]) -> Ps1Outcome:
     )
 
 
-def _is_value(fact: Ps1Fact) -> bool:
+def is_value(fact: Ps1Fact) -> bool:
     """
     Whether a fact names a value rather than a bound on one. `$null` is one: it is what an absent
     value *is*, not the absence of knowledge about it.

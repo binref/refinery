@@ -18,6 +18,7 @@ from refinery.lib.scripts import (
     canonical,
     tree_root,
 )
+from refinery.lib.scripts.ps1.analysis.binding import Ps1Binding, bind_arguments
 from refinery.lib.scripts.ps1.analysis.blocks import reads_one_of, runs_alike_in_the_scope_around_it
 from refinery.lib.scripts.ps1.analysis.cache import Ps1ModelCache, model_cache
 from refinery.lib.scripts.ps1.analysis.commands import CommandKind, Ps1CommandModel
@@ -65,6 +66,7 @@ from refinery.lib.scripts.ps1.analysis.values import (
     integer_at,
     integer_of,
     invariant_text,
+    is_value,
     make_string_literal,
     null_expression,
     read,
@@ -145,7 +147,6 @@ from refinery.lib.scripts.ps1.model import (
     Ps1IntegerLiteral,
     Ps1InvokeMember,
     Ps1MemberAccess,
-    Ps1ParameterDeclaration,
     Ps1ParenExpression,
     Ps1Pipeline,
     Ps1PipelineElement,
@@ -218,10 +219,6 @@ _ZEROED_ELEMENTS = frozenset(named_type(name) for name in (
     'System.UInt64',
 ))
 _NULLED_ELEMENTS = frozenset({_OBJECT, _STRING})
-
-#: The parameter types 5.1 binds only a value of their own type to, where every other declared type
-#: converts what it is given: a `Boolean` parameter refuses a String outright.
-_BOUND_AS_THEY_ARE = frozenset({_BOOLEAN, named_type('System.Management.Automation.SwitchParameter')})
 
 #: The compound assignments, each the binary operator it applies between what the name holds and
 #: what it is given.
@@ -305,10 +302,6 @@ def _read(value: Ps1Fact) -> Ps1Fact:
     return NULL if value is _NOTHING else value
 
 
-def _names_a_value(fact: Ps1Fact) -> bool:
-    return fact is NULL or isinstance(fact, (Ps1Constant, Ps1Array))
-
-
 def _thawed(fact: Ps1Fact) -> Ps1Fact:
     """
     *fact* as the emulated script holds it. An array value read off the source or built by an
@@ -326,6 +319,17 @@ def _thawed(fact: Ps1Fact) -> Ps1Fact:
         one if type(one) is not Ps1Constant or type(one.payload) is not tuple else _thawed(one)
         for one in fact.payload
     ])
+
+
+def _bound_names(binding: Ps1Binding) -> dict[str, Ps1Fact]:
+    """
+    The names a body runs with under *binding*: each parameter, and `$args` holding what no
+    parameter took. A value read off the source is a new value on every call, so an array argument
+    or default is a new array each time; an array the caller holds is that array, as on the host.
+    """
+    names = {key: _thawed(value) for key, value in binding.parameters.items()}
+    names['args'] = Ps1Array(_OBJECT_ARRAY, [_thawed(one) for one in binding.remaining])
+    return names
 
 
 def _collapse(stream: list[Ps1Fact]) -> Ps1Fact:
@@ -1160,7 +1164,7 @@ class _Ps1Interpreter:
         A value the value module or a library operation answered, as the script holds it, or the
         end of the run where it answered none.
         """
-        if not _names_a_value(fact):
+        if not is_value(fact):
             raise _Ps1InterpreterError
         return self._built(_thawed(fact))
 
@@ -1292,10 +1296,10 @@ class _Ps1Interpreter:
             raise _Ps1InterpreterError
         if body.end_block or body.dynamicparam_block:
             raise _Ps1InterpreterError
-        positional = self._collect_positional_args(node)
-        bindings = Ps1FunctionEvaluator._bind_parameters(funcdef, positional)
-        if bindings is None:
+        binding = bind_arguments(body, node.arguments, self._evaluated_arguments(node))
+        if binding is None:
             raise _Ps1InterpreterError
+        bindings = _bound_names(binding)
         if self._parent_env is None:
             parent_env: Mapping[str, Ps1Fact] = self._env
         else:
@@ -1347,6 +1351,21 @@ class _Ps1Interpreter:
                     return resolved
                 raise _Ps1InterpreterError
         raise InvokeExpression(code, site)
+
+    def _evaluated_arguments(self, node: Ps1CommandInvocation) -> list[Ps1Fact | None]:
+        """
+        What each argument of *node* evaluates to, in the order they are written, and `None` for a
+        parameter name written without a value.
+        """
+        values: list[Ps1Fact | None] = []
+        for argument in node.arguments:
+            if isinstance(argument, Ps1CommandArgument):
+                if argument.kind is Ps1CommandArgumentKind.SWITCH:
+                    values.append(None)
+                    continue
+                argument = argument.value
+            values.append(None if argument is None else self._value(argument))
+        return values
 
     def _collect_positional_args(self, node: Ps1CommandInvocation) -> list[Ps1Fact]:
         positional: list[Ps1Fact] = []
@@ -2038,16 +2057,16 @@ class Ps1FunctionEvaluator(Transformer):
             # runs the alias, not the body — folding it would substitute a value 5.1 never produces.
             # Counted before the refusal for the reason the redirection guard states.
             return None
-        args = self._extract_constant_args(node)
-        if args is None:
-            return None
-        bindings = self._bind_parameters(funcdef, args)
-        if bindings is None:
-            return None
         if funcdef.body is None:
             return None
+        values = self._argument_values(node)
+        if values is None:
+            return None
+        binding = bind_arguments(funcdef.body, node.arguments, values)
+        if binding is None:
+            return None
         answers = self._answers()
-        handed = tuple(sorted(args.items())) if isinstance(args, dict) else tuple(args)
+        handed = (tuple(sorted(binding.parameters.items())), binding.remaining)
         call = (key, handed, stands_in_a_stream(node))
         if call in answers:
             remembered = answers[call]
@@ -2063,7 +2082,7 @@ class Ps1FunctionEvaluator(Transformer):
             unset_reads_refused=self._unset_reads_refused,
         )
         try:
-            stream = interpreter.emit(funcdef.body, bindings)
+            stream = interpreter.emit(funcdef.body, _bound_names(binding))
         except InvokeExpression as iex:
             parsed = _parsed_hand_out(iex.code)
             if parsed is None:
@@ -2113,159 +2132,25 @@ class Ps1FunctionEvaluator(Transformer):
         return self._remembered
 
     @staticmethod
-    def _extract_constant_value(val: Expression | None) -> Ps1Fact | None:
+    def _argument_values(node: Ps1CommandInvocation) -> list[Ps1Fact | None] | None:
         """
-        The value an argument expression pins, or `None` where it pins none. The value comes
-        through `read`, not from an integer literal's derived `value`: `0xFFFFFFFF` binds to a
-        parameter as -1, where its derived value is four billion.
+        What each argument of *node* pins, `None` for a parameter name written without a value, or
+        `None` for the whole call where an argument pins nothing. The value comes through `read`,
+        not from an integer literal's derived `value`: `0xFFFFFFFF` binds to a parameter as -1,
+        where its derived value is four billion.
         """
-        fact = read(val)
-        return fact if _names_a_value(fact) else None
-
-    @staticmethod
-    def _extract_constant_args(
-        node: Ps1CommandInvocation,
-    ) -> list[Ps1Fact] | dict[str, Ps1Fact] | None:
-        arguments = node.arguments
-        has_switch = any(
-            isinstance(a, Ps1CommandArgument)
-            and a.kind == Ps1CommandArgumentKind.SWITCH
-            for a in arguments
-        )
-        if has_switch:
-            named: dict[str, Ps1Fact] = {}
-            i = 0
-            while i < len(arguments):
-                arg = arguments[i]
-                if isinstance(arg, Ps1CommandArgument):
-                    if arg.kind == Ps1CommandArgumentKind.SWITCH:
-                        param_name = arg.name.lstrip('-').lower()
-                        i += 1
-                        if i >= len(arguments):
-                            return None
-                        val_arg = arguments[i]
-                        if isinstance(val_arg, Ps1CommandArgument):
-                            if val_arg.kind != Ps1CommandArgumentKind.POSITIONAL:
-                                return None
-                            val_expr = val_arg.value
-                        elif isinstance(val_arg, Expression):
-                            val_expr = val_arg
-                        else:
-                            return None
-                        val = Ps1FunctionEvaluator._extract_constant_value(val_expr)
-                        if val is None:
-                            return None
-                        named[param_name] = val
-                        i += 1
-                        continue
-                    if arg.kind == Ps1CommandArgumentKind.NAMED:
-                        val = Ps1FunctionEvaluator._extract_constant_value(arg.value)
-                        if val is None:
-                            return None
-                        named[arg.name.lstrip('-').lower()] = val
-                        i += 1
-                        continue
-                    return None
-                else:
-                    return None
-            return named
-        args: list[Ps1Fact] = []
-        for arg in arguments:
-            if isinstance(arg, Ps1CommandArgument):
-                if arg.kind == Ps1CommandArgumentKind.NAMED:
-                    val = Ps1FunctionEvaluator._extract_constant_value(arg.value)
-                    if val is None:
-                        return None
-                    args.append(val)
+        values: list[Ps1Fact | None] = []
+        for argument in node.arguments:
+            if isinstance(argument, Ps1CommandArgument):
+                if argument.kind is Ps1CommandArgumentKind.SWITCH:
+                    values.append(None)
                     continue
-                if arg.kind != Ps1CommandArgumentKind.POSITIONAL:
-                    return None
-                val_expr = arg.value
-            elif isinstance(arg, Expression):
-                val_expr = arg
-            else:
+                argument = argument.value
+            fact = read(argument)
+            if not is_value(fact):
                 return None
-            extracted = Ps1FunctionEvaluator._extract_constant_value(val_expr)
-            if extracted is None:
-                return None
-            args.append(extracted)
-        return args
-
-    @staticmethod
-    def _bind_parameters(
-        funcdef: Ps1FunctionDefinition,
-        args: list[Ps1Fact] | dict[str, Ps1Fact],
-    ) -> dict[str, Ps1Fact] | None:
-        """
-        The names a call of *funcdef* binds and the value each holds, or `None` where this cannot
-        say. A value read off the source is a new value on every call, so an array argument or
-        default is a new array each time; an array the caller holds is that array, as it is on the
-        host. A parameter that declares a type holds what it is bound to converted to that type, as
-        a cast converts it — `function g([int]$k) { $k + 1 }; g '41'` is 42 — except a `Boolean`
-        or a switch, which 5.1 binds only a value of its own type to; a parameter declaring more
-        than one type is not one this binds.
-        """
-        body = funcdef.body
-        if body is None:
-            return None
-        param_block = body.param_block
-
-        def _bound(param: Ps1ParameterDeclaration, value: Ps1Fact | None) -> Ps1Fact | None:
-            if value is None and param.default_value is None:
-                value = NULL
-            elif value is None:
-                value = Ps1FunctionEvaluator._extract_constant_value(param.default_value)
-            if value is None:
-                return None
-            declared = [
-                resolve_type(constraint.name) for constraint in param.attributes
-                if isinstance(constraint, Ps1TypeExpression)
-            ]
-            if len(declared) > 1:
-                return None
-            if declared:
-                target, = declared
-                if target is None:
-                    return None
-                if target in _BOUND_AS_THEY_ARE:
-                    if type_of(value) != target:
-                        return None
-                elif target != _OBJECT:
-                    outcome = convert(value, target)
-                    if outcome.may_throw or not _names_a_value(outcome.value):
-                        return None
-                    value = outcome.value
-            return _thawed(value)
-
-        if isinstance(args, dict):
-            if param_block is None:
-                return {} if not args else None
-            bindings: dict[str, Ps1Fact] = {}
-            for param in param_block.parameters:
-                if not isinstance(param.variable, Ps1Variable):
-                    return None
-                key = param.variable.name.lower()
-                bound = _bound(param, args.get(key))
-                if bound is None:
-                    return None
-                bindings[key] = bound
-            return bindings
-
-        if param_block is None:
-            if args:
-                return {'args': Ps1Array(_OBJECT_ARRAY, [_thawed(one) for one in args])}
-            return {}
-        params = param_block.parameters
-        bindings = {}
-        for i, param in enumerate(params):
-            if not isinstance(param.variable, Ps1Variable):
-                return None
-            key = param.variable.name.lower()
-            bound = _bound(param, args[i] if i < len(args) else None)
-            if bound is None:
-                return None
-            bindings[key] = bound
-        return bindings
+            values.append(fact)
+        return values
 
     @staticmethod
     def _make_iex_node(
@@ -3212,7 +3097,7 @@ class Ps1ForEachPipeline(Transformer):
             if outcome.may_throw:
                 return None
             fact = outcome.value
-        if not _names_a_value(fact):
+        if not is_value(fact):
             return None
         elements = elements_of(fact)
         return (fact,) if elements is None else elements

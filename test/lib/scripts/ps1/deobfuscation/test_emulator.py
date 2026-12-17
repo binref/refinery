@@ -2259,6 +2259,51 @@ class TestPs1AnArgumentIsConvertedToTheTypeOfItsParameter(TestPs1):
         self.assertNotIn("'411'", output)
 
 
+class TestPs1AnArgumentBindsTheParameterTheHostBindsItTo(TestPs1):
+
+    def test_a_named_argument_written_first_leaves_the_first_parameter_to_the_positional_one(self):
+        output = self._deobfuscate_iterative("function g($a, $b) { $a + $b }; Write-Host (g -b:'x' 'y')")
+        self.assertEqual(output, "Write-Host 'yx'")
+
+    def test_a_prefix_of_a_parameter_name_binds_that_parameter(self):
+        output = self._deobfuscate_iterative("function g($bar) { \"v$bar\" }; Write-Host (g -b 'x')")
+        self.assertEqual(output, "Write-Host 'vx'")
+
+    def test_a_prefix_of_two_parameter_names_is_not_folded(self):
+        output = self._deobfuscate_iterative(
+            "function g($bar, $baz) { \"v$bar\" }; Write-Host (g -ba 'x')"
+        )
+        self.assertIn("g -ba 'x'", output)
+
+    def test_an_advanced_function_handed_a_positional_argument_no_parameter_takes_is_not_folded(self):
+        output = self._deobfuscate_iterative(
+            "function g { [CmdletBinding()] param($a) \"a$a\" }; Write-Host (g 'x' 'y')"
+        )
+        self.assertIn("g 'x' 'y'", output)
+
+    def test_a_prefix_of_a_declared_parameter_binds_it_before_a_common_parameter(self):
+        output = self._deobfuscate_iterative(
+            "function g { [CmdletBinding()] param($eval) \"[$eval]\" }; Write-Host (g -e 'x')"
+        )
+        self.assertEqual(output, "Write-Host '[x]'")
+
+    def test_a_positional_argument_no_parameter_takes_is_handed_to_args(self):
+        output = self._deobfuscate_iterative("function g($a) { \"a$a|$args\" }; Write-Host (g 'x' 'y')")
+        self.assertEqual(output, "Write-Host 'ax|y'")
+
+    def test_a_numeral_written_as_an_argument_binds_its_spelling_to_a_string_parameter(self):
+        output = self._deobfuscate_iterative("function g([string]$s) { $s }; Write-Host (g 0x10)")
+        self.assertEqual(output, "Write-Host '0x10'")
+
+    def test_a_numeral_written_as_an_argument_binds_its_value_to_an_untyped_parameter(self):
+        output = self._deobfuscate_iterative('function g($a) { "[$a]" }; Write-Host (g 0x10)')
+        self.assertEqual(output, "Write-Host '[16]'")
+
+    def test_a_parameter_name_binds_whatever_its_case(self):
+        output = self._deobfuscate_iterative("function g($a, $b) { \"$a|$b\" }; Write-Host (g -A 1 2)")
+        self.assertEqual(output, "Write-Host '1|2'")
+
+
 class TestPs1AnInt64InAnEmulatedBodyKeepsItsWidth(TestPs1):
 
     def test_a_long_shifted_left_by_forty_is_not_shifted_at_thirty_two_bits(self):
