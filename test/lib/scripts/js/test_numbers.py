@@ -9,6 +9,7 @@ from test import TestBase
 
 from refinery.lib.scripts.js.numbers import (
     TRIMMABLE_WHITESPACE,
+    ImplementationApproximated,
     is_negative_zero,
     js_number_to_string,
     js_parse_float,
@@ -99,6 +100,21 @@ class TestJsParseInt(TestBase):
         self.assertEqual(-math.inf, self._parses('-' + '1' * 400))
         self.assertEqual(math.inf, self._parses('1' * 5000))
         self.assertEqual(math.inf, self._parses('0x' + 'f' * 300))
+
+    def test_a_value_of_two_to_the_fifty_three_or_more_in_a_radix_the_engine_may_approximate_is_not_answered(self):
+        with self.assertRaises(ImplementationApproximated):
+            js_parse_int('gf4i0vtvqr1', 33)
+        with self.assertRaises(ImplementationApproximated):
+            js_parse_int('-gf4i0vtvqr1', 33)
+        with self.assertRaises(ImplementationApproximated):
+            js_parse_int('1' + '0' * 198, 36)
+        with self.assertRaises(ImplementationApproximated):
+            js_parse_int('z' * 400, 36)
+
+    def test_a_value_below_two_to_the_fifty_three_or_in_a_radix_read_exactly_is_answered(self):
+        self.assertEqual(763873637740581.0, self._parses('gf4i0vtvqr', 33))
+        self.assertEqual(2.0 ** 100, self._parses('1' + '0' * 20, 32))
+        self.assertEqual(math.inf, self._parses('v' * 300, 32))
 
     def test_leading_zeros_are_not_digits_of_the_number_they_precede(self):
         self.assertEqual(5.0, self._parses('0' * 500 + '5'))

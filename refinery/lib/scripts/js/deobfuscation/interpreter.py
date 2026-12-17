@@ -103,6 +103,7 @@ from refinery.lib.scripts.js.model import (
 )
 from refinery.lib.scripts.js.numbers import (
     TRIMMABLE_WHITESPACE,
+    ImplementationApproximated,
     js_parse_float,
     js_parse_int,
 )
@@ -1019,7 +1020,10 @@ def _global_parse_int(args: list[Value]) -> Value:
         return float('nan')
     s = to_string(args[0])
     radix = _to_int32(to_number(args[1])) if len(args) > 1 else 0
-    result = js_parse_int(s, radix)
+    try:
+        result = js_parse_int(s, radix)
+    except ImplementationApproximated:
+        raise InterpreterError
     if result is None:
         return float('nan')
     return result
