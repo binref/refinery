@@ -129,7 +129,12 @@ from refinery.lib.scripts.ps1.ast import (
     resolve_command_name,
     string_value,
 )
-from refinery.lib.scripts.ps1.data import KNOWN_ALIAS, KNOWN_CMDLETS, abbreviated_parameter
+from refinery.lib.scripts.ps1.data import (
+    KNOWN_ALIAS,
+    KNOWN_CMDLETS,
+    abbreviated_parameter,
+    module_qualified_command,
+)
 from refinery.lib.scripts.ps1.model import (
     Ps1CommandArgument,
     Ps1CommandArgumentKind,
@@ -952,17 +957,38 @@ class Ps1CommandModel:
         the whole-tree walk reads whatever it does. The unlocatable node is, defensively — a node in
         no control-flow graph is one this model knows nothing about, including whether the script
         bound the name it carries.
+
+        **A name qualified by the module of its command runs that command**, whatever the script
+        binds under the bare name: neither `function Set-Alias { }` nor `Set-Alias Write-Output
+        Write-Host` changes what `Microsoft.PowerShell.Utility\\Set-Alias` or
+        `Microsoft.PowerShell.Utility\\Write-Output` runs (measured). It is reported as that cmdlet
+        only where the bare name resolves to it too, and as unknown elsewhere, because a caller
+        rewrites the name to `Denotation.target` and the bare spelling of a name the script took
+        over runs what the script bound.
+        """
+        name = get_command_name(invocation)
+        if name is None:
+            return _Resolution(Denotation(CommandKind.UNKNOWN, None), (), False)
+        if self._flow.locate(invocation) is None:
+            return _Resolution(Denotation(CommandKind.UNKNOWN, None), (), True)
+        bare = module_qualified_command(name)
+        if bare is None:
+            return self._resolve_name(name, invocation)
+        resolution = self._resolve_name(bare, invocation)
+        if resolution.denotation.kind is CommandKind.CMDLET:
+            return resolution
+        return _Resolution(Denotation(CommandKind.UNKNOWN, None), (), False)
+
+    def _resolve_name(self, name: str, invocation: Ps1CommandInvocation) -> _Resolution:
+        """
+        Resolve the command name `name` where `invocation` runs, through the tiers `_resolve`
+        describes.
         """
         implicated: list[AliasDefinition] = []
 
         def resolved(kind: CommandKind, target: str | None, unread: bool = False) -> _Resolution:
             return _Resolution(Denotation(kind, target), tuple(implicated), unread)
 
-        name = get_command_name(invocation)
-        if name is None:
-            return resolved(CommandKind.UNKNOWN, None)
-        if self._flow.locate(invocation) is None:
-            return resolved(CommandKind.UNKNOWN, None, True)
         visited: set[str] = set()
         current = normalize_command_name(name)
         spelling = name

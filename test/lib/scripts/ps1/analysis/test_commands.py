@@ -266,6 +266,49 @@ class TestPs1CommandDenotation(TestBase):
             Denotation(CommandKind.UNKNOWN, None))
 
 
+class TestPs1AModuleQualifiedNameDenotesTheCommandOfThatModule(TestBase):
+
+    def test_a_name_qualified_by_the_module_of_its_cmdlet_denotes_the_cmdlet(self):
+        for source, name, target in (
+            (
+                "Microsoft.PowerShell.Utility\\Write-Output 'x'",
+                'Microsoft.PowerShell.Utility\\Write-Output',
+                'Write-Output',
+            ),
+            (
+                "& 'microsoft.powershell.utility\\set-alias' zzq Write-Host",
+                'microsoft.powershell.utility\\set-alias',
+                'Set-Alias',
+            ),
+        ):
+            with self.subTest(source):
+                self.assertEqual(_denotation(source, name), Denotation(CommandKind.CMDLET, target))
+
+    def test_a_name_qualified_by_another_module_is_unknown(self):
+        self.assertEqual(
+            _denotation(
+                "Microsoft.PowerShell.Core\\Write-Output 'x'",
+                'Microsoft.PowerShell.Core\\Write-Output',
+            ),
+            Denotation(CommandKind.UNKNOWN, None))
+
+    def test_a_qualified_name_whose_bare_spelling_the_script_takes_over_is_unknown(self):
+        for source in (
+            inspect.cleandoc("""
+                function Write-Output { 'f' }
+                Microsoft.PowerShell.Utility\\Write-Output 'x'
+            """),
+            inspect.cleandoc("""
+                Set-Alias Write-Output Write-Host
+                Microsoft.PowerShell.Utility\\Write-Output 'x'
+            """),
+        ):
+            with self.subTest(source):
+                self.assertEqual(
+                    _denotation(source, 'Microsoft.PowerShell.Utility\\Write-Output'),
+                    Denotation(CommandKind.UNKNOWN, None))
+
+
 class TestPs1CommandWorldRole(TestBase):
 
     def test_a_leak_named_directly_is_a_leak(self):
@@ -611,6 +654,24 @@ class TestExtractAliasDefinition(TestBase):
         ):
             with self.subTest(source):
                 self.assertEqual(_binding(source), (name, 'Write-Output', False, False, False))
+
+    def test_a_defining_command_qualified_by_its_module_is_a_definition(self):
+        for source, throws_if_bound in (
+            ('Microsoft.PowerShell.Utility\\Set-Alias zzq Write-Output', False),
+            ("& 'microsoft.powershell.utility\\new-alias' zzq Write-Output", True),
+        ):
+            with self.subTest(source):
+                self.assertEqual(
+                    _binding(source), ('zzq', 'Write-Output', False, False, throws_if_bound))
+
+    def test_a_qualifier_that_is_not_the_module_of_a_defining_cmdlet_is_not_read_as_one(self):
+        for source in (
+            'Microsoft.PowerShell.Core\\Set-Alias zzq Write-Output',
+            'Microsoft.PowerShell.Utility\\sal zzq Write-Output',
+            'C:\\tools\\Set-Alias zzq Write-Output',
+        ):
+            with self.subTest(source):
+                self.assertIsNone(_binding(source))
 
     def test_a_command_that_binds_a_name_by_another_route_is_not_a_definition(self):
         for source in (

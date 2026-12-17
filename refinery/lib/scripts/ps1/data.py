@@ -2215,6 +2215,23 @@ def command(name: str) -> dict | None:
     return _COMMAND_LOOKUP.get(name.lower())
 
 
+def module_qualified_command(name: str) -> str | None:
+    """
+    The command a module-qualified `name` runs: the part after its last backslash, when the part
+    before it is the module this table records that command under, compared without case. `None`
+    for a name without a module qualifier, and for one whose qualifier names another module or a
+    folder, under which 5.1 finds none of these commands: `Microsoft.PowerShell.Core\\Write-Host`
+    raises `CommandNotFoundException` (measured).
+    """
+    module, backslash, bare = name.rpartition('\\')
+    if not backslash or not module:
+        return None
+    record = _COMMAND_LOOKUP.get(bare.lower())
+    if record is None or not record['module'] or record['module'].lower() != module.lower():
+        return None
+    return bare
+
+
 def command_output_types(name: str) -> frozenset[str] | None:
     """
     The declared output types of a command, lowercased, or `None` when the command declares none. A

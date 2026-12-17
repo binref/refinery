@@ -22,6 +22,7 @@ from refinery.lib.scripts.ps1.ast import (
     resolve_command_spelling,
     string_value,
 )
+from refinery.lib.scripts.ps1.data import module_qualified_command
 from refinery.lib.scripts.ps1.model import (
     Ps1CommandArgument,
     Ps1CommandArgumentKind,
@@ -31,7 +32,9 @@ from refinery.lib.scripts.ps1.model import (
 #: The command names that define an alias. `sal` and `nal` are themselves default aliases of
 #: `Set-Alias` and `New-Alias`; they are matched by spelling here because a script that has not
 #: redefined them means exactly what they say, and one that has is caught as a collision when the
-#: redefined name is later used.
+#: redefined name is later used. A cmdlet name qualified by its own module is matched as the bare
+#: name: `Microsoft.PowerShell.Utility\\Set-Alias echo Write-Host -Option AllScope -Force` rebinds
+#: `echo` on 5.1 (measured).
 ALIAS_DEFINING_COMMANDS = frozenset({'set-alias', 'sal', 'new-alias', 'nal'})
 
 #: The defining command that raises rather than rebinding when the name it is given already has a
@@ -101,7 +104,10 @@ def extract_alias_definition(cmd: Ps1CommandInvocation) -> AliasDefinition | Non
     `Get-ChildItem` in a script that had just made it `Get-Content`.
     """
     name = get_command_name(cmd)
-    if name is None or name.lower() not in ALIAS_DEFINING_COMMANDS:
+    if name is None:
+        return None
+    name = module_qualified_command(name) or name
+    if name.lower() not in ALIAS_DEFINING_COMMANDS:
         return None
     command = resolve_command_spelling(name)
     alias_name: str | None = None

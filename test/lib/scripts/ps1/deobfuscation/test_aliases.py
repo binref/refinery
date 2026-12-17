@@ -773,10 +773,24 @@ class TestPs1AnAliasABlockRunInTheCallersScopeRebindsIsTheNewTarget(TestPs1):
 
 class TestPs1AModuleQualifiedSetAliasRebindsTheAlias(TestPs1):
 
-    @backlog
     def test_a_builtin_alias_rebound_by_a_qualified_set_alias_is_not_resolved_to_its_default(self):
         output = self._deobfuscate_iterative(cleandoc("""
             & 'Microsoft.PowerShell.Utility\\Set-Alias' echo Write-Host -Option AllScope -Force
             echo 'x'
         """))
         self.assertNotIn("Write-Output 'x'", output)
+
+    def test_a_name_a_qualified_set_alias_binds_is_resolved_to_its_target(self):
+        output = self._deobfuscate_iterative(cleandoc("""
+            Microsoft.PowerShell.Utility\\Set-Alias zzq Write-Host
+            zzq 'x'
+        """))
+        self.assertEqual(output, "Write-Host 'x'")
+
+    def test_a_qualified_name_stays_qualified_where_a_script_function_takes_its_bare_name(self):
+        output = self._deobfuscate_iterative(cleandoc("""
+            function Set-Alias { Write-Host 'f' }
+            Microsoft.PowerShell.Utility\\Set-Alias zzq Write-Host
+            zzq 'x'
+        """))
+        self.assertIn('Microsoft.PowerShell.Utility\\Set-Alias zzq Write-Host', output.splitlines())

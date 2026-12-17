@@ -335,10 +335,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "Get-Item -Filter x | Out-Null; Write-Output 'after'":
         'The lookup is removed where the snippet writes `MissingMandatoryParameter` before it '
         'runs: its output is discarded, and a removal does not ask whether the binder rejects it.',
-    "& 'Microsoft.PowerShell.Utility\\Set-Alias' echo Write-Host -Option AllScope -Force; echo 'x'":
-        'The output writes `x` to the output stream where the snippet writes it to the host: the '
-        'module-qualified `Set-Alias` rebinds `echo` to `Write-Host`, the alias reader does not '
-        'read it as a binding, and `echo` is resolved to its default `Write-Output`.',
     "Set-Variable x 'a' -Option ReadOnly; $x = 'b'; Write-Host $x":
         'The output writes `b` where the snippet reports VariableNotWritable and writes `a`: the '
         'store into the read-only variable fails, and the read is folded to the value it failed '

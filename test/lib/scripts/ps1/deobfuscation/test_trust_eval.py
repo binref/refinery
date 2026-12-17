@@ -142,8 +142,11 @@ class TestPs1TrustedEvalDoesNotExcuseARebindingTheScriptWritesDown(TestPs1):
         )
 
     def test_a_dot_invoked_mutator_is_kept_under_the_option(self):
-        self._assertKept(cleandoc(FR"""
+        self._assertDeobfuscatesTo(cleandoc(FR"""
             . Microsoft.PowerShell.Utility\Add-Type -TypeDefinition $src
+            {_JUNK}
+        """), cleandoc(F"""
+            Add-Type -TypeDefinition $src
             {_JUNK}
         """), trust_eval=True)
 
