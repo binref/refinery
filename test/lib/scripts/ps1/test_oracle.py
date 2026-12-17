@@ -335,10 +335,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "Get-Item -Filter x | Out-Null; Write-Output 'after'":
         'The lookup is removed where the snippet writes `MissingMandatoryParameter` before it '
         'runs: its output is discarded, and a removal does not ask whether the binder rejects it.',
-    "Set-Alias zzq Write-Host; 1 | ForEach-Object { Set-Alias zzq Write-Output }; zzq 'x'":
-        'The output writes `x` to the host where the snippet writes it to the output stream: the '
-        '`ForEach-Object` block runs in the scope of its caller, so its `Set-Alias` rebinds `zzq` '
-        'to `Write-Output`, and the call is resolved to the first target.',
     "& 'Microsoft.PowerShell.Utility\\Set-Alias' echo Write-Host -Option AllScope -Force; echo 'x'":
         'The output writes `x` to the output stream where the snippet writes it to the host: the '
         'module-qualified `Set-Alias` rebinds `echo` to `Write-Host`, the alias reader does not '

@@ -106,7 +106,7 @@ from refinery.lib.scripts.ps1.analysis.aliasdef import (
     AliasDefinition,
     extract_alias_definition,
 )
-from refinery.lib.scripts.ps1.analysis.blocks import Ps1BlockModel, Ps1BlockReach
+from refinery.lib.scripts.ps1.analysis.blocks import Ps1BlockModel, Ps1BlockReach, Ps1BlockScope
 from refinery.lib.scripts.ps1.analysis.session import a_stop_may_be_in_force
 from refinery.lib.scripts.ps1.analysis.model import is_write_occurrence
 from refinery.lib.scripts.ps1.analysis.naming import Ps1NameRole, named_references
@@ -445,6 +445,7 @@ class Ps1CommandModel:
         self._binder_reach = tuple(self._project_binder(binder) for binder in binders)
         self._binders_run_unordered = any(reach.unordered for reach in self._binder_reach)
         self._sites_by_graph: dict[int, list[CfgNode]] = {}
+        self._rebinding_sites: dict[str, dict[int, list[CfgNode]]] = {}
         self._memo: dict[int, _Resolution] = {}
         self._roles: dict[int, WorldRole] = {}
         self._introspected: frozenset[str] | None = None
@@ -1078,8 +1079,15 @@ class Ps1CommandModel:
                 if (placed := self._flow.locate(definition.node)) is not None
                 and placed[0] is graph
             ]
+            rebinding = [
+                site for site in self._rebinding_sites_in(name, graph) if site is not use]
+            if not candidates and any(
+                id(use) in self._reach.reachable(site, forward=True) for site in rebinding
+            ):
+                return _Binding(None, True)
             if candidates:
                 kills = [id(site) for site in self._binder_sites_in(graph) if site is not use]
+                kills.extend(id(site) for site in rebinding)
                 reaching = self._reach.reaching_definition(graph, use, candidates, kills)
                 if any(
                     definition is not reaching and self._in_the_process_block(definition.node)
@@ -1095,6 +1103,9 @@ class Ps1CommandModel:
                     return _Binding(reaching, False)
                 if (
                     self._a_binder_reaches(graph, use)
+                    or any(
+                        id(use) in self._reach.reachable(site, forward=True) for site in rebinding
+                    )
                     or id(use) not in self._reach.reachable(graph.entry, forward=True)
                 ):
                     return _Binding(None, True)
@@ -1106,6 +1117,39 @@ class Ps1CommandModel:
                 break
             located = self._flow.locate(facts.site)
         return _Binding(None, False)
+
+    def _rebinding_sites_in(self, name: str, graph: ControlFlowGraph) -> list[CfgNode]:
+        """
+        Where in `graph` a block runs that may rebind `name` in the scope `graph` is the body of:
+        the site of a block holding a definition of `name`, or holding a block that does, where each
+        of those blocks runs where it is written and binds in the scope that runs it. Measured on
+        5.1, `Set-Alias zzq Write-Output` inside `1 | ForEach-Object { }` or `. { }` rebinds `zzq`
+        for the code after it, and inside `& { }` it does not, which is the block's
+        `refinery.lib.scripts.ps1.analysis.blocks.Ps1BlockScope`. How often such a block runs is
+        not known here, `@() | ForEach-Object { }` runs it never, so the site is a binding this
+        model did not read: a kill of what reached before it, and a refusal where it reaches the
+        use.
+        """
+        found = self._rebinding_sites.get(name)
+        if found is None:
+            found = self._rebinding_sites[name] = {}
+            for definition in self._alias_defs.get(name, ()):
+                located = self._flow.locate(definition.node)
+                while located is not None:
+                    owner = located[0].owner
+                    if not isinstance(owner, Ps1ScriptBlock):
+                        break
+                    facts = self._blocks.facts(owner)
+                    if (
+                        facts.reach is not Ps1BlockReach.IMMEDIATE
+                        or facts.scope is Ps1BlockScope.CHILD
+                        or facts.site is None
+                    ):
+                        break
+                    located = self._flow.locate(facts.site)
+                    if located is not None:
+                        found.setdefault(id(located[0]), []).append(located[1])
+        return found.get(id(graph), [])
 
     def _binding_has_taken(
         self,

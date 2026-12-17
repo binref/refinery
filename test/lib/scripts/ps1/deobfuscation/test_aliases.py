@@ -748,11 +748,27 @@ class TestPs1AScriptThatRedefinesForEachObjectDoesNotRunTheCmdlet(TestPs1):
 
 class TestPs1AnAliasABlockRunInTheCallersScopeRebindsIsTheNewTarget(TestPs1):
 
-    @todo
     def test_an_alias_rebound_inside_a_foreach_object_block_is_not_resolved_to_its_first_target(self):
         output = self._deobfuscate_iterative(
             "Set-Alias zzq Write-Host; 1 | ForEach-Object { Set-Alias zzq Write-Output }; zzq 'x'")
         self.assertNotIn("Write-Host 'x'", output)
+
+    def test_an_alias_rebound_inside_a_dot_sourced_block_keeps_the_rebinding(self):
+        output = self._deobfuscate_iterative(
+            "Set-Alias zzq Write-Host; . { Set-Alias zzq Write-Output }; zzq 'x'")
+        self.assertNotIn("Write-Host 'x'", output)
+        self.assertIn('Set-Alias zzq Write-Output', output)
+
+    def test_a_use_in_the_block_around_a_foreach_object_block_sees_its_rebinding(self):
+        output = self._deobfuscate_iterative(
+            "Set-Alias zzq Write-Host; & { 1 | ForEach-Object { Set-Alias zzq Write-Output }; zzq 'x' }")
+        self.assertNotIn("Write-Host 'x'", output)
+        self.assertIn('Set-Alias zzq Write-Output', output)
+
+    def test_an_alias_rebound_inside_a_block_of_its_own_scope_does_not_reach_past_it(self):
+        output = self._deobfuscate_iterative(
+            "Set-Alias zzq Write-Host; & { Set-Alias zzq Write-Output }; zzq 'x'")
+        self.assertIn("Write-Host 'x'", output.splitlines())
 
 
 class TestPs1AModuleQualifiedSetAliasRebindsTheAlias(TestPs1):
