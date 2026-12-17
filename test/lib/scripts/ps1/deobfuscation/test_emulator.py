@@ -2426,3 +2426,40 @@ class TestPs1AnEmulatedCallAnswersForTheArgumentsAndTheDefinitionItIsGiven(TestP
         first, second = [line for line in output.splitlines() if line.startswith('Write-Host')]
         self.assertIn(first, ('Write-Host 1', 'Write-Host (f)'))
         self.assertIn(second, ('Write-Host 2', 'Write-Host (f)'))
+
+
+class TestPs1AFunctionTheFunctionDriveRedefinesIsNotFolded(TestPs1):
+
+    def test_a_call_runs_the_body_the_function_drive_bound_last(self):
+        self._assertUnchanged(cleandoc("""
+            function q {
+              'a'
+            }
+            ${function:q} = {
+              'P'
+            }
+            Write-Host (q)
+        """), Ps1FunctionEvaluator)
+
+
+class TestPs1AFunctionTheScriptLooksUpByNameStays(TestPs1):
+
+    def test_a_folded_function_stays_where_the_script_reads_it_from_the_function_drive(self):
+        source = "function K { 'x' }; Write-Host (K); Write-Host ($function:K -ne $Null)"
+        self.assertEqual(self._apply(source, Ps1FunctionEvaluator), cleandoc("""
+            function K {
+              'x'
+            }
+            Write-Host ('x')
+            Write-Host ($function:K -ne $Null)
+        """))
+
+    def test_a_folded_function_stays_where_the_script_looks_it_up_by_its_name(self):
+        source = "function K { 'x' }; Write-Host (K); Write-Host (Get-Command K).Name"
+        self.assertEqual(self._apply(source, Ps1FunctionEvaluator), cleandoc("""
+            function K {
+              'x'
+            }
+            Write-Host ('x')
+            Write-Host (Get-Command K).Name
+        """))

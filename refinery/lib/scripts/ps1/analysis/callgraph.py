@@ -114,12 +114,21 @@ def binds_command_identity(node: Node) -> bool:
     Every name-keyed decision has to treat such a node as an unknown: it can bind the name about to
     be deleted, and it can be the only thing that reaches it.
     """
+    return bool(command_names_bound(node))
+
+
+def command_names_bound(node: Node) -> list[str]:
+    """
+    The keys of the command names `node` binds by writing the `function:` or `alias:` namespace;
+    see `binds_command_identity`.
+    """
     if not isinstance(node, Ps1AssignmentExpression):
-        return False
-    return any(
-        variable.scope in _IDENTITY_SCOPES
+        return []
+    return [
+        normalize_command_name(variable.name)
         for variable in assignment_target_variables(node.target)
-    )
+        if variable.scope in _IDENTITY_SCOPES
+    ]
 
 
 def _is_class_method(definition: Ps1FunctionDefinition) -> bool:
@@ -188,6 +197,7 @@ class Ps1CallGraph:
         readable: bool,
         exports: bool,
         handed_out: Ps1Listed = Ps1Listed(),
+        rebound: frozenset[str] = frozenset(),
     ):
         self._definitions = dict(definitions)
         self._keyword_definitions = dict(keyword_definitions)
@@ -196,6 +206,15 @@ class Ps1CallGraph:
         self._readable = readable
         self._exports = exports
         self._handed_out = handed_out
+        self._rebound = rebound
+
+    def rebinds(self, name: str) -> bool:
+        """
+        Whether an assignment into the `function:` or `alias:` namespace binds *name*, as
+        `${function:K} = { }` does: a definition of the name beside the ones `definitions` reads,
+        which a call may reach in their place (`binds_command_identity`).
+        """
+        return normalize_command_name(name) in self._rebound
 
     def hands_out(self, name: str) -> bool:
         """
@@ -681,6 +700,7 @@ def build_call_graph(
     handed_out: set[str] = set()
     handed_out_patterns: list[str] = []
     hands_out_every = False
+    rebound: set[str] = set()
     for node in root.walk_in_order():
         if isinstance(node, (Ps1CommandInvocation, Ps1InvokeMember)) and runs_code_it_cannot_read(node):
             unattributed_sites.append(node)
@@ -716,8 +736,9 @@ def build_call_graph(
             if retry is not None:
                 retried.setdefault(key, []).append(retry)
             call_sites.setdefault(key, []).append(Ps1CallSite(node, _enclosing_function(node)))
-        elif binds_command_identity(node):
+        elif bound := command_names_bound(node):
             readable = False
+            rebound.update(bound)
     for key, names in retried.items():
         if key not in definitions:
             qualified.extend(names)
@@ -731,6 +752,7 @@ def build_call_graph(
         readable,
         exports,
         Ps1Listed(frozenset(handed_out), tuple(handed_out_patterns), hands_out_every),
+        frozenset(rebound),
     )
 
 

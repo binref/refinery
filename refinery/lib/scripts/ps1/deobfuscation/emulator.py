@@ -1969,7 +1969,11 @@ class Ps1FunctionEvaluator(Transformer):
             # create nor destroy an `Export-ModuleMember` invocation, and asking afterwards drops
             # the whole shared model on the mutation counter to rebuild it for one boolean.
             cache = model_cache(self, node)
-            exports = cache.call_graph.exports_a_name
+            graph = cache.call_graph
+            exports = graph.exports_a_name
+            # An assignment into the `function:` namespace is one more definition of the name, so
+            # the name is as ambiguous as one with two `function` statements.
+            self._ambiguous.update(key for key in self._functions if graph.rebinds(key))
             self._commands = cache.commands
             self._strict_v2 = _strict_v2_may_be_in_force(cache)
             self._unset_reads_refused = _unset_reads_refused(
@@ -2195,8 +2199,13 @@ class Ps1FunctionEvaluator(Transformer):
         proposals would delete what a kept definition still calls, manufacturing a call to a
         function that is no longer defined. The calls are judged with the models of the tree the
         definitions left: beside its definition, a call runs a body the raise model cannot clear.
+
+        A function the script reaches other than by calling it, such as through `$function:K` or
+        `Get-Command K`, is not this pass's to delete
+        (`refinery.lib.scripts.ps1.analysis.callgraph.Ps1CallGraph.hands_out`).
         """
         cache = model_cache(self, root)
+        graph = cache.call_graph
         plans = Ps1RemovalPlans(handlers=cache.handlers, under_the_world=False, error_state=cache.error_state)
         proposed: dict[str, Ps1FunctionDefinition] = {}
         dead_functions: set[str] = set()
@@ -2211,6 +2220,8 @@ class Ps1FunctionEvaluator(Transformer):
             return {key for key, funcdef in proposed.items() if id(funcdef) in landing}
 
         for key, funcdef in self._functions.items():
+            if graph.hands_out(key):
+                continue
             call_count = self._call_counts.get(key, 0)
             if call_count == 0:
                 continue
@@ -2223,7 +2234,7 @@ class Ps1FunctionEvaluator(Transformer):
                 dead_functions.add(key)
         removed = accepted()
         for key, funcdef in self._functions.items():
-            if key in removed:
+            if key in removed or graph.hands_out(key):
                 continue
             callers = self._callers.get(key)
             if callers is None or not callers:

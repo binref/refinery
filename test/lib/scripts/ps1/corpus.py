@@ -1279,6 +1279,11 @@ BEHAVIOURS: tuple[str, ...] = (
     "\"$($k.GetType().Name)=$k $($i.GetType().Name)=$i $($l.GetType().Name)=$l "
     "$($d.GetType().Name)=$d $([int]$c) $($m.GetType().Name)=$m $($t.GetType().Name)=$t\" }; "
     'Write-Host (g 0x20 0x20 0x20 0x20 0x41 0x20 0x20)',
+    #: A function the script also reaches other than by calling it: through the function drive,
+    #: which may bind it a second body, or through a lookup of the command table.
+    "function K { 'x' }; Write-Host (K); Write-Host ($function:K -ne $Null)",
+    "function K { 'x' }; Write-Host (K); Write-Host (Get-Command K).Name",
+    "function q { 'a' }; ${function:q} = { 'P' }; Write-Host (q)",
 )
 
 
