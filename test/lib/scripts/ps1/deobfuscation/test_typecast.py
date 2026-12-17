@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from test import opportunity
+from test import backlog, opportunity
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.deobfuscation import (
@@ -341,3 +341,10 @@ class TestPs1ACharIsCarriedAsACharAndWrittenAsACast(TestPs1):
 
     def test_an_int_cast_of_a_char_is_the_code_point_of_its_character(self):
         self.assertEqual(self._deobfuscate("$x = [int][char]'A'"), '$x = 65')
+
+
+class TestPs1ATypeCastOfTextIsWrittenAsATypeOnlyWhereTheTextNamesOne(TestPs1):
+
+    @backlog
+    def test_text_that_reads_as_no_type_name_stays_a_cast(self):
+        self._assertKept("Write-Host ([type]'Foo]Bar')\nWrite-Host 'after'")

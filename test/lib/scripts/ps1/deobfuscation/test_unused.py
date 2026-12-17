@@ -2498,3 +2498,43 @@ class TestPs1ALibraryKeepsTheLastStoreOfEachName(TestPs1):
             $a = 'x'
             $m = 'xy'
         """))
+
+
+class TestPs1AFunctionTheCommandIntrinsicsMayRunStays(TestPs1):
+
+    @todo
+    def test_a_function_a_held_command_intrinsics_object_may_run_by_name_stays(self):
+        self._assertKept(cleandoc("""
+            $ic = $ExecutionContext.InvokeCommand
+            function Payload { Write-Host 'boom' }
+            $Null = $ic.InvokeScript(@('Payload')[(Get-Random -Maximum 1)])
+        """))
+
+    @todo
+    def test_a_function_a_string_expanded_by_a_held_command_intrinsics_object_calls_stays(self):
+        self._assertKept(cleandoc("""
+            $ic = $ExecutionContext.InvokeCommand
+            function Payload { 'boom' }
+            Write-Host $ic.ExpandString('$(Payload)')
+        """))
+
+    @todo
+    def test_a_function_the_command_intrinsics_of_an_advanced_function_may_run_stays(self):
+        self._assertKept(cleandoc("""
+            function Invoke-It {
+              [CmdletBinding()]
+              param()
+              $Null = $PSCmdlet.InvokeCommand.InvokeScript(@('Payload')[(Get-Random -Maximum 1)])
+            }
+            function Payload { Write-Host 'boom' }
+            Invoke-It
+        """))
+
+    @backlog
+    def test_a_function_a_block_the_parser_api_built_from_data_may_call_stays(self):
+        self._assertKept(cleandoc("""
+            function Payload { Write-Host 'boom' }
+            $sb = [System.Management.Automation.Language.Parser]::ParseInput(
+              @('Payload')[(Get-Random -Maximum 1)], [ref]$Null, [ref]$Null).GetScriptBlock()
+            1 | ForEach-Object -Process $sb
+        """))

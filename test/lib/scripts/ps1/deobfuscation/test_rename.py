@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from inspect import cleandoc
 
+from test import todo
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.deobfuscation import Ps1VariableRenaming
@@ -61,4 +62,36 @@ class TestPs1RenameExtra(TestPs1):
         self.assertEqual(result, cleandoc("""
             $var1 = $var3 + $var2
             Write-Output $var1
+        """))
+
+
+class TestPs1ARenamedVariableIsRenamedWhereverItIsNamed(TestPs1):
+
+    @todo
+    def test_a_read_qualified_by_its_scope_is_renamed_with_the_variable(self):
+        q = 'q' * 85
+        self._assertDeobfuscatesTo(cleandoc(F"""
+            ${q} = $args.Count
+            function f {{ Write-Host $script:{q} }}
+            f
+        """), cleandoc("""
+            $var1 = $args.Count
+            function f {
+              Write-Host $script:var1
+            }
+            f
+        """))
+
+    @todo
+    def test_a_parameter_is_renamed_where_a_call_names_it(self):
+        q = 'q' * 85
+        self._assertDeobfuscatesTo(cleandoc(F"""
+            function f {{ param(${q}) Write-Host "[${q}]" }}
+            f -{q} 5
+        """), cleandoc("""
+            function f {
+              Param($var1)
+              Write-Host "[${var1}]"
+            }
+            f -var1 5
         """))

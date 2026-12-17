@@ -1719,3 +1719,45 @@ class TestPs1ARemovalPlanJudgesWithTheModelsOfItsVerdicts(TestPs1):
                 plans.commit()
             with self.subTest(kind=kind):
                 self.assertNotIn(trap, script.body)
+
+
+class TestPs1ACallThatRunsCodeItIsHandedStays(TestPs1):
+
+    @backlog
+    def test_a_search_handed_a_comparer_built_from_a_block_stays(self):
+        self._assertKept(cleandoc("""
+            $cmp = [Collections.Generic.Comparer[int]]::Create([Comparison[int]]{ param($a, $b) Write-Host 'cmp'; 0 })
+            $Null = [Array]::BinarySearch(@(1, 2, 3), 2, $cmp)
+        """))
+
+    @backlog
+    def test_a_property_read_that_makes_a_lazy_value_stays(self):
+        self._assertKept(cleandoc("""
+            $l = [Lazy[object]]::new([Func[object]]{ Write-Host 'made'; 1 })
+            $l | Select-Object -ExpandProperty Value | Out-Null
+        """))
+
+    @backlog
+    def test_a_pipeline_that_drains_an_enumerator_stays(self):
+        self._assertKept(cleandoc("""
+            $e = (1, 2, 3).GetEnumerator()
+            $e | Out-Null
+            Write-Host $e.MoveNext()
+        """))
+
+
+class TestPs1ACallToANameTheScriptTakesOverStays(TestPs1):
+
+    @backlog
+    def test_a_call_to_a_name_a_function_alias_attribute_binds_stays(self):
+        self._assertKept(cleandoc("""
+            function f { [Alias('Get-Date')] param() Write-Host 'boom' }
+            $Null = Get-Date
+        """))
+
+    @backlog
+    def test_a_call_to_a_name_the_function_drive_rebinds_through_the_variable_drive_stays(self):
+        self._assertKept(cleandoc("""
+            $variable:ExecutionContext.InvokeProvider.Item.Set('function:Get-Date', 'Write-Host boom')
+            $Null = Get-Date
+        """))

@@ -2543,3 +2543,33 @@ class TestPs1AFunctionTheScriptLooksUpByNameStays(TestPs1):
             Write-Host ('x')
             Write-Host (Get-Command K).Name
         """))
+
+
+class TestPs1ACommandAnEmulatedBodyRunsIsTheOneItsNameDenotesAtTheCall(TestPs1):
+
+    @todo
+    def test_a_function_redefined_before_the_call_runs_its_later_body(self):
+        self._assertDeobfuscatesTo(cleandoc("""
+            function g { 'one' }
+            function f { g }
+            function g { 'two' }
+            $r = f
+            Write-Host $r
+        """), "Write-Host 'two'")
+
+    @backlog
+    def test_an_alias_outranks_a_function_of_the_same_name(self):
+        self._assertDeobfuscatesTo(cleandoc("""
+            Set-Alias g Write-Output
+            function g { 'x' }
+            function b { g 'y' }
+            Write-Host (b)
+        """), "Write-Host 'y'")
+
+    @backlog
+    def test_a_script_function_named_like_a_cmdlet_runs_in_its_place(self):
+        self._assertDeobfuscatesTo(cleandoc("""
+            function New-Object { 'mine' }
+            function f { New-Object byte[] 2 }
+            Write-Host (f)
+        """), "Write-Host 'mine'")

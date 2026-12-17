@@ -794,3 +794,45 @@ class TestPs1AModuleQualifiedSetAliasRebindsTheAlias(TestPs1):
             zzq 'x'
         """))
         self.assertIn('Microsoft.PowerShell.Utility\\Set-Alias zzq Write-Host', output.splitlines())
+
+
+class TestPs1ABlockInvokeCommandRunsWithoutANewScopeMayRebindAnAlias(TestPs1):
+
+    @backlog
+    def test_a_use_after_the_block_is_not_resolved_past_it(self):
+        self._assertKept(cleandoc("""
+            Set-Alias zz Write-Output
+            $sb = [scriptblock]::Create(@('Set-Alias zz Write-Host')[(Get-Random -Maximum 1)])
+            Invoke-Command -NoNewScope -ScriptBlock $sb
+            $v = zz 'hello'
+            Write-Host "[$v]"
+        """))
+
+
+class TestPs1AnAliasDefinitionTheScriptObservesStays(TestPs1):
+
+    @backlog
+    def test_a_definition_whose_success_is_read_through_the_variable_drive_stays(self):
+        self._assertDeobfuscatesTo(cleandoc("""
+            Write-Error 'e' -ErrorAction SilentlyContinue
+            Set-Alias zzq Write-Host
+            $s = ${variable:?}
+            zzq $s
+        """), cleandoc("""
+            Write-Error 'e' -ErrorAction SilentlyContinue
+            Set-Alias zzq Write-Host
+            $s = ${variable:?}
+            Write-Host $s
+        """))
+
+    @backlog
+    def test_a_definition_the_command_intrinsics_look_up_stays(self):
+        self._assertDeobfuscatesTo(cleandoc("""
+            Set-Alias zzq Write-Host
+            zzq 'a'
+            Write-Output ($Null -ne $ExecutionContext.InvokeCommand.GetCommand('zzq', 'Alias'))
+        """), cleandoc("""
+            Set-Alias zzq Write-Host
+            Write-Host 'a'
+            Write-Output ($Null -ne $ExecutionContext.InvokeCommand.GetCommand('zzq', 'Alias'))
+        """))

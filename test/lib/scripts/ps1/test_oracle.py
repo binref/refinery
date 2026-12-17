@@ -357,6 +357,183 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "function f { $b = [Convert]::FromBase64String('QQ=='); $b[0] -shl 7 }; Write-Host (f)":
         'The call is folded to `8320` where the snippet writes `128`: an element of the `Byte[]` '
         'is a Byte, a shift of a Byte computes in the Byte, and the interpreter shifts an Int32.',
+    '$qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq = $args.Count; '
+    'function f { Write-Host $script:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq }; f':
+        'The output writes an empty line where the snippet writes `0`: the long name is renamed '
+        'at its store and not at the read qualified by `script:`, and the store is then removed.',
+    'function f { param($qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq) '
+    'Write-Host "[$qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq]" }; '
+    'f -qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq 5':
+        'The output writes `[]` where the snippet writes `[5]`: the parameter is renamed and the '
+        'call still names it by its old name.',
+    "function g { 'one' }; function f { g }; function g { 'two' }; $r = f; Write-Host $r":
+        'The call is folded to `one` where the snippet writes `two`: the interpreter keeps one '
+        'body per name and runs the first, where 5.1 runs the body live at the call.',
+    "Set-Alias g Write-Output; function g { 'x' }; function b { g 'y' }; Write-Host (b)":
+        'The call is folded to `x` where the snippet writes `y`: the interpreter runs the function '
+        'by its name, where the alias of that name outranks it.',
+    "function New-Object { 'mine' }; function f { New-Object byte[] 2 }; Write-Host (f)":
+        'The call is folded to `0 0` where the snippet writes `mine`: the interpreter runs its own '
+        '`New-Object` by name, where the script function of that name outranks the cmdlet.',
+    "$v = Get-Variable ErrorActionPreference; $v.Value = 0; throw 'x'; Write-Host 'after'":
+        'The output writes nothing where the snippet writes `after`: the preference is set to '
+        '`SilentlyContinue` through its variable object, which is not read as a write of it, so '
+        'the line after the `throw` is removed as one that never runs.',
+    "$ExecutionContext.SessionState.PSVariable.Get('ErrorActionPreference').Value = 0; throw 'x'; "
+    "Write-Host 'after'":
+        'The same, with the variable object reached through the session API.',
+    '$x = $args.Count; Write-Host ((1, $x, 3)[0, 1] + (5, 6)).Count':
+        'The output writes `3` where the snippet writes `4`: the array on the right is appended '
+        'as one element where `+` adds its elements.',
+    "$ic = $ExecutionContext.InvokeCommand; function Payload { Write-Host 'boom' }; "
+    "$null = $ic.InvokeScript(@('Payload')[(Get-Random -Maximum 1)])":
+        'The output reports CommandNotFound where the snippet writes `boom`: `InvokeScript` on a '
+        'held command intrinsics object is not read as running code, so the function it runs by '
+        'name is removed.',
+    "$ic = $ExecutionContext.InvokeCommand; function Payload { 'boom' }; "
+    "Write-Host $ic.ExpandString('$(Payload)')":
+        'The same with `ExpandString`, whose subexpression calls the function.',
+    'function Invoke-It { [CmdletBinding()] param() '
+    "$null = $PSCmdlet.InvokeCommand.InvokeScript(@('Payload')[(Get-Random -Maximum 1)]) }; "
+    "function Payload { Write-Host 'boom' }; Invoke-It":
+        'The same with the command intrinsics of an advanced function, `$PSCmdlet.InvokeCommand`.',
+    'Write-Output ~abc | ForEach-Object { "[$_]" }':
+        'The output writes `[~]` and `[abc]` where the snippet writes `[~abc]`: a bare word that '
+        'starts with a character the lexer does not list is read as that character alone.',
+    'Write-Output ^http | ForEach-Object { "[$_]" }':
+        'The same with `^`.',
+    'Write-Output €100 | ForEach-Object { "[$_]" }':
+        'The same with `€`.',
+    "Set-Alias zz Write-Output; $sb = [scriptblock]::Create(@('Set-Alias zz Write-Host')[(Get-Random -Maximum 1)]); "
+    "Invoke-Command -NoNewScope -ScriptBlock $sb; $v = zz 'hello'; Write-Host \"[$v]\"":
+        'The output writes `[hello]` where the snippet writes `hello` and `[]`: the block runs in '
+        'the caller\'s scope and rebinds the alias, and `-NoNewScope` is not read as running '
+        'there, so the use after it is resolved to the old target.',
+    "Write-Host ([Text.Encoding]::UTF16.GetString([byte[]](65, 0))); Write-Host 'after'":
+        'The output writes `A` where the snippet reports InvokeMethodOnNull: .NET has no '
+        '`Encoding.UTF16`, and the fold decodes any name Python knows.',
+    "Write-Host ([Text.Encoding]::Latin1.GetString([byte[]](72, 105))); Write-Host 'after'":
+        'The same with `Latin1`, which .NET Framework does not have.',
+    'Write-Host ([Text.Encoding]::Default.GetString([byte[]](0x80)))':
+        'The output writes U+0080 where the snippet writes `€`: `Default` is the host\'s ANSI code '
+        'page, and the fold decodes it as Latin-1.',
+    "Set-StrictMode -Version 2; try { Write-Host 'abc'.Foo } catch { Write-Host 'caught' }":
+        'The output writes an empty line where the snippet writes `caught`: under strict mode 2 '
+        'a missing member raises, and the fold reads it as `$null`.',
+    "function f { [Alias('Get-Date')] param() Write-Host 'boom' }; $null = Get-Date":
+        'The output writes nothing where the snippet writes `boom`: the alias attribute binds '
+        '`Get-Date` to the function when it is defined, and the call is removed as a cmdlet call '
+        'without effect.',
+    "Write-Host ('{0:X}' -f '255')":
+        'The output writes `FF` where the snippet writes `255`: .NET applies no numeric format to '
+        'a String, and the fold converts it to a number.',
+    "Write-Host ('{0:X}' -f -1L)":
+        'The output writes `FFFFFFFF` where the snippet writes `FFFFFFFFFFFFFFFF`: the fold masks '
+        'every negative number to 32 bits.',
+    "Write-Host ('a{b' -f 1); Write-Host 'after'":
+        'The output writes `a{b` where the snippet reports FormatError: a brace outside a format '
+        'item raises, and the fold keeps it as text.',
+    "Write-Host ('stra' + [char]0xDF + 'e').ToUpper().Length":
+        'The output writes `7` where the snippet writes `6`: .NET maps case one character to one, '
+        'and the fold maps `ß` to `SS`.',
+    "Write-Host ([char]0x1C + 'abc').Trim().Length":
+        'The output writes `3` where the snippet writes `4`: U+001C is no white space to .NET, and '
+        'the fold trims it.',
+    "Write-Host 'abc'.Replace('', 'x'); Write-Host 'after'":
+        'The output writes `xaxbxcx` where the snippet reports ArgumentException: .NET refuses an '
+        'empty text to replace.',
+    "Write-Host 'abc'.Substring(1, -1); Write-Host 'after'":
+        'The output writes an empty line where the snippet reports ArgumentOutOfRangeException.',
+    "Write-Host 'abc'.Remove(3); Write-Host 'after'":
+        'The output writes `abc` where the snippet reports ArgumentOutOfRangeException: .NET '
+        'Framework refuses to remove from the end of the text.',
+    "Write-Host 'a b'.Split('').Count":
+        'The output writes `1` where the snippet writes `2`: an empty separator splits on white '
+        'space in .NET.',
+    "# c\rWrite-Host 'x'":
+        'The output is empty where the snippet writes `x`: a lone carriage return ends a line, and '
+        'the lexer reads the rest of the script as the comment.',
+    "Write-Error 'e' -ErrorAction SilentlyContinue; Set-Alias zzq Write-Host; $s = ${variable:?}; zzq $s":
+        'The output writes `False` where the snippet writes `True`: `${variable:?}` reads the '
+        'success of the `Set-Alias`, which is removed, so it reads that of the `Write-Error`.',
+    "Set-Alias zzq Write-Host; zzq 'a'; "
+    "Write-Output ($null -ne $ExecutionContext.InvokeCommand.GetCommand('zzq', 'Alias'))":
+        'The output writes `False` where the snippet writes `True`: the alias is looked up by the '
+        'command intrinsics, which is not read as a lookup, so its definition is removed.',
+    "Write-Host ([regex]::Replace('abc', '(b)', '[$1]', 4))":
+        'The output writes `a[b]c` where the snippet writes `a[$1]c`: option 4 is '
+        '`ExplicitCapture`, under which `(b)` captures nothing, and the fold ignores the bit.',
+    "Write-Host ([regex]::Replace('ab', 'a|ab', 'x', 'RightToLeft'))":
+        'The output writes `xb` where the snippet writes `x`: matching from the right finds `ab`, '
+        'and the fold reverses the matches found from the left.',
+    "Write-Host ('abc' -replace '[a-z-[aeiou]]', 'x')":
+        'The output writes `abc` where the snippet writes `axx`: .NET reads a class subtraction, '
+        'and Python reads another class.',
+    "Write-Host ('a{,3}' -replace 'a{,3}', 'x')":
+        'The output writes `xx{x,x3x}x` where the snippet writes `x`: .NET reads `{,3}` as text, '
+        'and Python as a quantifier.',
+    "Write-Host ([BitConverter]::ToString([byte[]](1, 2), 2, 0)); Write-Host 'after'":
+        'The output writes an empty line where the snippet reports ArgumentOutOfRangeException: '
+        'a start index at the end of the bytes raises.',
+    '$ErrorView = Get-Item .; Write-Host ($ErrorView | Get-Member)[0].Name':
+        'The output writes `Clone` where the snippet writes `LinkType`: the variable is typed as '
+        'the String a pristine session holds in it, not as what the script stores.',
+    "[object]$q = 'abc'; Write-Host ($q | Get-Member)[0].Name":
+        'The output writes `Equals` where the snippet writes `Clone`: a constraint to `[object]` '
+        'is taken as the type of the value, which stays a String.',
+    "$cmp = [Collections.Generic.Comparer[int]]::Create([Comparison[int]]{ param($a, $b) Write-Host 'cmp'; 0 }); "
+    '$null = [Array]::BinarySearch(@(1, 2, 3), 2, $cmp)':
+        'The output writes nothing where the snippet writes `cmp`: the search calls the comparer, '
+        'which runs the block, and the call is removed as one without effect.',
+    "$l = [Lazy[object]]::new([Func[object]]{ Write-Host 'made'; 1 }); "
+    '$l | Select-Object -ExpandProperty Value | Out-Null':
+        'The output writes nothing where the snippet writes `made`: reading `Value` runs the '
+        'factory, and the pipeline is removed as one without effect.',
+    '$e = (1, 2, 3).GetEnumerator(); $e | Out-Null; Write-Host $e.MoveNext()':
+        'The output writes `True` where the snippet writes `False`: the pipeline drains the '
+        'enumerator, and it is removed as one without effect.',
+    "function Payload { Write-Host 'boom' }; $sb = [System.Management.Automation.Language.Parser]::ParseInput("
+    "@('Payload')[(Get-Random -Maximum 1)], [ref]$null, [ref]$null).GetScriptBlock(); 1 | ForEach-Object -Process $sb":
+        'The output reports CommandNotFound where the snippet writes `boom`: a block the parser '
+        'API builds from data and `ForEach-Object` runs is not read as running code, so the '
+        'function it calls is removed.',
+    "$variable:ExecutionContext.InvokeProvider.Item.Set('function:Get-Date', 'Write-Host boom'); $null = Get-Date":
+        'The output does not write `boom`: the function drive is written through '
+        '`$variable:ExecutionContext`, which is not read as a takeover of the name, so the call '
+        'is removed as a cmdlet call without effect.',
+    "Write-Host ([type]'Foo]Bar'); Write-Host 'after'":
+        'The output does not parse where the snippet reports InvalidCastFromStringToType and '
+        'writes `after`: the text is written as a type literal without checking that it is one.',
+    "$h = @{ToString = 'x'}; try { Write-Host $h.ToString.Invoke() } catch { Write-Host 'caught' }":
+        'The output writes `System.Collections.Hashtable` where the snippet writes `caught`: the '
+        'key of the table shadows the method, so `Invoke` is called on a String.',
+    'iex (New-Object IO.StreamReader((New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(,'
+    "[Convert]::FromBase64String('H4sIAAAAAAAEAHu/e394UWZJqq5HfnGJQkYmAK/hUkwQAAAA'))), "
+    '[IO.Compression.CompressionMode]::Decompress)))).ReadToEnd()':
+        'The output reports CommandNotFound where the snippet writes `hi`: the reader strips the '
+        'byte order mark, and the inlined code keeps it as a command name.',
+    '$e = [Text.Encoding]::Unicode; '
+    'iex (New-Object IO.StreamReader((New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(,'
+    "[Convert]::FromBase64String('H4sIAAAAAAAEAAtnKGLIZChhSGXQZfBgyGcoBrIVGDKAYgD/LG9HGgAAAA=='))), "
+    '[IO.Compression.CompressionMode]::Decompress)), $e)).ReadToEnd()':
+        'The output reports CommandNotFound where the snippet writes `hi`: the encoding held in '
+        'the variable is not read, and the payload is decoded as UTF-8.',
+    'iex (New-Object IO.StreamReader((New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(,'
+    "[Convert]::FromBase64String('H4sIAAAAAAAEAAsvyixJ1fXILy5RyMgEAAUDLmYNAAAA'))), "
+    "[IO.Compression.CompressionMode]::Compress)))).ReadToEnd(); Write-Host 'after'":
+        'The output writes `hi` where the snippet reports ConstructorInvokedThrowException: a '
+        'stream opened to compress cannot be read, and the inlining decompresses it anyway.',
+    "$s = '76492d1116743f0423413b16050a5345MgB8AEwAcwB1AE0AdABUAEgATwA1ADMARwA4AG8AbQBvADUAMgBsAGYAZgBo"
+    'AEEAPQA9AHwAOAA1AGEAZQBiAGYANQA5ADAAOQBhADkANgAxADkAMgBjADUAZgBmADUANgA0ADkAZABmADEAMQBiAGYAZABmAA'
+    "==' | ConvertTo-SecureString -Key (1..16); $c = New-Object PSCredential('u', $s); "
+    'Write-Host $c.GetNetworkCredential().Password':
+        'The output reports ConstructorInvokedThrowException where the snippet writes `pw`: the '
+        'SecureString is replaced by the String it decrypts to, which the credential refuses.',
+    "$s = '76492d1116743f0423413b16050a5345MgB8AFUATwB2AG4ASAAyADEAZwBJADkAawBkADIAcQB4ADYAQwAxACsAawBG"
+    'AFEAPQA9AHwAYgBlAGYAMAA3ADcANAA4ADUAZgAxAGIAOABlAGUANQAyADIANwBhAGYAMAA0AGMAYQAwADIAOQA1ADMAYgBhAA'
+    "==' | ConvertTo-SecureString -Key (1..16); $c = New-Object PSCredential('u', $s); "
+    'Write-Host $c.GetNetworkCredential().Password':
+        'The same, and the plaintext `PwЖ1` is decrypted as `1`.',
 }
 
 

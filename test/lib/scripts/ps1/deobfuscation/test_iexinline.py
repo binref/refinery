@@ -558,6 +558,33 @@ class TestPs1AnErrorInCodeRunForAValueEndsOnlyTheCommandThatRunsIt(TestPs1):
         self.assertEqual(self._apply("$x = Invoke-Expression '''a'' + ''b'''", Ps1IexInlining), "$x = 'a' + 'b'")
 
 
+class TestPs1AGzipPayloadIsReadAsItsStreamReaderReadsIt(TestPs1):
+
+    @todo
+    def test_a_byte_order_mark_before_the_payload_is_not_part_of_its_code(self):
+        self._assertDeobfuscatesTo(
+            'Invoke-Expression (New-Object IO.StreamReader((New-Object IO.Compression.GZipStream((New-Object '
+            "IO.MemoryStream(,[Convert]::FromBase64String('H4sIAAAAAAAEAHu/e394UWZJqq5HfnGJQkYmAK/hUkwQAAAA'))), "
+            '[IO.Compression.CompressionMode]::Decompress)))).ReadToEnd()',
+            'Write-Host hi')
+
+    @todo
+    def test_a_payload_is_decoded_with_the_encoding_a_variable_hands_the_reader(self):
+        self._assertDeobfuscatesTo(
+            '$e = [Text.Encoding]::Unicode\n'
+            'Invoke-Expression (New-Object IO.StreamReader((New-Object IO.Compression.GZipStream((New-Object '
+            "IO.MemoryStream(,[Convert]::FromBase64String('H4sIAAAAAAAEAAtnKGLIZChhSGXQZfBgyGcoBrIVGDKAYgD/LG9HGgAAAA=='))), "
+            '[IO.Compression.CompressionMode]::Decompress)), $e)).ReadToEnd()',
+            '$Null = [Text.Encoding]::Unicode\nWrite-Host hi')
+
+    @wontfix('a stream opened to compress is never read by a working script')
+    def test_a_stream_opened_to_compress_is_not_read_as_a_payload(self):
+        self._assertKept(
+            'Invoke-Expression (New-Object IO.StreamReader((New-Object IO.Compression.GZipStream((New-Object '
+            "IO.MemoryStream(,[Convert]::FromBase64String('H4sIAAAAAAAEAAsvyixJ1fXILy5RyMgEAAUDLmYNAAAA'))), "
+            "[IO.Compression.CompressionMode]::Compress)))).ReadToEnd()\nWrite-Host 'after'")
+
+
 class TestPs1APayloadThatWritesNothingGivesAnAssignmentNothing(TestPs1):
 
     def test_a_payload_holding_only_an_assignment_assigns_nothing_to_the_outer_name(self):

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from inspect import cleandoc
 
-from test import opportunity, wontfix
+from test import backlog, opportunity, wontfix
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.deobfuscation import Ps1TypeSystemSimplifications
@@ -536,3 +536,30 @@ class TestPs1AMemberIsNotSpelledAcrossACallThatMayHaveRewrittenTheName(TestPs1):
         ]:
             with self.subTest(source):
                 self.assertEqual(self._apply(source, Ps1TypeSystemSimplifications), expected)
+
+
+class TestPs1AMemberListingIsTheOneOfTheValuesOwnType(TestPs1):
+
+    @backlog
+    def test_an_automatic_variable_the_script_stores_another_value_in_holds_that_value(self):
+        self._assertKept(cleandoc("""
+            $ErrorView = Get-Item .
+            Write-Host ($ErrorView | Get-Member)[0].Name
+        """))
+
+    @backlog
+    def test_a_constraint_to_a_base_type_keeps_the_values_own_type(self):
+        self._assertDeobfuscatesTo(cleandoc("""
+            [object]$q = 'abc'
+            Write-Host ($q | Get-Member)[0].Name
+        """), "Write-Host 'Clone'")
+
+
+class TestPs1AnInvokeOfAMemberIsCalledOnlyWhereTheMemberIsAMethod(TestPs1):
+
+    @backlog
+    def test_a_dictionary_key_named_like_a_method_is_not_called(self):
+        self._assertKept(cleandoc("""
+            $h = @{ToString = 'x'}
+            try { Write-Host $h.ToString.Invoke() } catch { Write-Host 'caught' }
+        """))

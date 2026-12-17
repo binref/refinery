@@ -1350,6 +1350,94 @@ BEHAVIOURS: tuple[str, ...] = (
     "Write-Host (Write-Output --% a\n)\nWrite-Output ('z' + 'y')",
     'Write-Output 2>&1 --% a | ForEach-Object { "[$_]" }',
     "Write-Output --% a  \"b | $c\" # $d\nWrite-Output ('z' + 'y')",
+    #: Shapes from the 2026-12 review that were never run before.
+    '$qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq = $args.Count; '
+    'function f { Write-Host $script:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq }; f',
+    'function f { param($qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq) '
+    'Write-Host "[$qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq]" }; '
+    'f -qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq 5',
+    "function g { 'one' }; function f { g }; function g { 'two' }; $r = f; Write-Host $r",
+    "Set-Alias g Write-Output; function g { 'x' }; function b { g 'y' }; Write-Host (b)",
+    "function New-Object { 'mine' }; function f { New-Object byte[] 2 }; Write-Host (f)",
+    "$v = Get-Variable ErrorActionPreference; $v.Value = 0; throw 'x'; Write-Host 'after'",
+    "$ExecutionContext.SessionState.PSVariable.Get('ErrorActionPreference').Value = 0; throw 'x'; "
+    "Write-Host 'after'",
+    '$x = $args.Count; Write-Host ((1, $x, 3)[0, 1] + (5, 6)).Count',
+    "$ic = $ExecutionContext.InvokeCommand; function Payload { Write-Host 'boom' }; "
+    "$null = $ic.InvokeScript(@('Payload')[(Get-Random -Maximum 1)])",
+    "$ic = $ExecutionContext.InvokeCommand; function Payload { 'boom' }; "
+    "Write-Host $ic.ExpandString('$(Payload)')",
+    'function Invoke-It { [CmdletBinding()] param() '
+    "$null = $PSCmdlet.InvokeCommand.InvokeScript(@('Payload')[(Get-Random -Maximum 1)]) }; "
+    "function Payload { Write-Host 'boom' }; Invoke-It",
+    'Write-Output ~abc | ForEach-Object { "[$_]" }',
+    'Write-Output ^http | ForEach-Object { "[$_]" }',
+    'Write-Output €100 | ForEach-Object { "[$_]" }',
+    "Set-Alias zz Write-Output; $sb = [scriptblock]::Create(@('Set-Alias zz Write-Host')[(Get-Random -Maximum 1)]); "
+    "Invoke-Command -NoNewScope -ScriptBlock $sb; $v = zz 'hello'; Write-Host \"[$v]\"",
+    "Write-Host ([Text.Encoding]::UTF16.GetString([byte[]](65, 0))); Write-Host 'after'",
+    "Write-Host ([Text.Encoding]::Latin1.GetString([byte[]](72, 105))); Write-Host 'after'",
+    'Write-Host ([Text.Encoding]::Default.GetString([byte[]](0x80)))',
+    "Set-StrictMode -Version 2; try { Write-Host 'abc'.Foo } catch { Write-Host 'caught' }",
+    "function f { [Alias('Get-Date')] param() Write-Host 'boom' }; $null = Get-Date",
+    "Write-Host ('{0:X}' -f '255')",
+    "Write-Host ('{0:X}' -f -1L)",
+    "Write-Host ('a{b' -f 1); Write-Host 'after'",
+    "Write-Host ('stra' + [char]0xDF + 'e').ToUpper().Length",
+    "Write-Host ([char]0x1C + 'abc').Trim().Length",
+    "Write-Host 'abc'.Replace('', 'x'); Write-Host 'after'",
+    "Write-Host 'abc'.Substring(1, -1); Write-Host 'after'",
+    "Write-Host 'abc'.Remove(3); Write-Host 'after'",
+    "Write-Host 'a b'.Split('').Count",
+    "$a = 1\r$b = 2\rWrite-Host $a $b",
+    "# c\rWrite-Host 'x'",
+    "function Get-ChildItem { [CmdletBinding()] param($Pathx) Write-Host \"fn:$Pathx\" }; gci -Pa 'v'",
+    "Write-Error 'e' -ErrorAction SilentlyContinue; Set-Alias zzq Write-Host; $s = ${variable:?}; zzq $s",
+    "Set-Alias zzq Write-Host; zzq 'a'; "
+    "Write-Output ($null -ne $ExecutionContext.InvokeCommand.GetCommand('zzq', 'Alias'))",
+    "try { [Convert].GetMethod('FromBase64String', [type[]]@([string])).Invoke($Null, @('!')) } "
+    'catch { Write-Host $_.Exception.InnerException.GetType().Name }',
+    "Write-Host ([regex]::Replace('abc', '(b)', '[$1]', 4))",
+    "Write-Host ([regex]::Replace('ab', 'a|ab', 'x', 'RightToLeft'))",
+    "Write-Host ('abc' -replace '[a-z-[aeiou]]', 'x')",
+    "Write-Host ('a{,3}' -replace 'a{,3}', 'x')",
+    "Write-Host ([BitConverter]::ToString([byte[]](1, 2), 2, 0)); Write-Host 'after'",
+    '$ErrorView = Get-Item .; Write-Host ($ErrorView | Get-Member)[0].Name',
+    "[object]$q = 'abc'; Write-Host ($q | Get-Member)[0].Name",
+    "$cmp = [Collections.Generic.Comparer[int]]::Create([Comparison[int]]{ param($a, $b) Write-Host 'cmp'; 0 }); "
+    '$null = [Array]::BinarySearch(@(1, 2, 3), 2, $cmp)',
+    "$l = [Lazy[object]]::new([Func[object]]{ Write-Host 'made'; 1 }); "
+    '$l | Select-Object -ExpandProperty Value | Out-Null',
+    '$e = (1, 2, 3).GetEnumerator(); $e | Out-Null; Write-Host $e.MoveNext()',
+    "function Payload { Write-Host 'boom' }; $sb = [System.Management.Automation.Language.Parser]::ParseInput("
+    "@('Payload')[(Get-Random -Maximum 1)], [ref]$null, [ref]$null).GetScriptBlock(); 1 | ForEach-Object -Process $sb",
+    "$variable:ExecutionContext.InvokeProvider.Item.Set('function:Get-Date', 'Write-Host boom'); $null = Get-Date",
+    "Write-Host ([type]'Foo]Bar'); Write-Host 'after'",
+    "$h = @{ToString = 'x'}; try { Write-Host $h.ToString.Invoke() } catch { Write-Host 'caught' }",
+    "Write-Host ('x' + (0d * -1))",
+    "Write-Output 'a'b | ForEach-Object { \"[$_]\" }",
+    #: A gzip payload behind `Invoke-Expression`, compressed by 5.1: text with a UTF-8 byte order
+    #: mark, UTF-16 text read through an encoding held in a variable, and a stream opened to compress.
+    'iex (New-Object IO.StreamReader((New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(,'
+    "[Convert]::FromBase64String('H4sIAAAAAAAEAHu/e394UWZJqq5HfnGJQkYmAK/hUkwQAAAA'))), "
+    '[IO.Compression.CompressionMode]::Decompress)))).ReadToEnd()',
+    '$e = [Text.Encoding]::Unicode; '
+    'iex (New-Object IO.StreamReader((New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(,'
+    "[Convert]::FromBase64String('H4sIAAAAAAAEAAtnKGLIZChhSGXQZfBgyGcoBrIVGDKAYgD/LG9HGgAAAA=='))), "
+    '[IO.Compression.CompressionMode]::Decompress)), $e)).ReadToEnd()',
+    'iex (New-Object IO.StreamReader((New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(,'
+    "[Convert]::FromBase64String('H4sIAAAAAAAEAAsvyixJ1fXILy5RyMgEAAUDLmYNAAAA'))), "
+    "[IO.Compression.CompressionMode]::Compress)))).ReadToEnd(); Write-Host 'after'",
+    #: A SecureString 5.1 encrypted under the key 1..16, handed to a credential: the plaintext `pw`,
+    #: and one with a letter outside Latin-1 (`'Pw' + [char]0x416 + '1'`).
+    "$s = '76492d1116743f0423413b16050a5345MgB8AEwAcwB1AE0AdABUAEgATwA1ADMARwA4AG8AbQBvADUAMgBsAGYAZgBo"
+    'AEEAPQA9AHwAOAA1AGEAZQBiAGYANQA5ADAAOQBhADkANgAxADkAMgBjADUAZgBmADUANgA0ADkAZABmADEAMQBiAGYAZABmAA'
+    "==' | ConvertTo-SecureString -Key (1..16); $c = New-Object PSCredential('u', $s); "
+    'Write-Host $c.GetNetworkCredential().Password',
+    "$s = '76492d1116743f0423413b16050a5345MgB8AFUATwB2AG4ASAAyADEAZwBJADkAawBkADIAcQB4ADYAQwAxACsAawBG"
+    'AFEAPQA9AHwAYgBlAGYAMAA3ADcANAA4ADUAZgAxAGIAOABlAGUANQAyADIANwBhAGYAMAA0AGMAYQAwADIAOQA1ADMAYgBhAA'
+    "==' | ConvertTo-SecureString -Key (1..16); $c = New-Object PSCredential('u', $s); "
+    'Write-Host $c.GetNetworkCredential().Password',
 )
 
 

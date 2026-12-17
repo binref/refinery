@@ -5,7 +5,7 @@ import unittest
 
 from typing import TypeVar
 
-from test import TestBase
+from test import TestBase, backlog, todo
 
 from refinery.lib.scripts import Block, Statement
 from refinery.lib.scripts.ps1.ast import get_command_name
@@ -1922,3 +1922,25 @@ class TestPs1TheStopParsingTokenHandsTheRestOfTheLineToTheCommand(TestBase):
     def test_a_brace_after_the_token_is_text_and_closes_no_block(self):
         script = Ps1Parser('& { Write-Output --% a }').parse()
         self.assertIn('Write-Output --% a }', Ps1Synthesizer().convert(script))
+
+
+class TestPs1ABareWordMayStartWithAnyCharacterThatStartsNoOtherToken(TestBase):
+
+    @todo
+    def test_a_word_starting_with_a_symbol_is_one_argument(self):
+        self.assertEqual(
+            [
+                Ps1Synthesizer().convert(Ps1Parser(F'Write-Output {word}').parse())
+                for word in ('~abc', '^http', '€100')
+            ],
+            ['Write-Output ~abc', 'Write-Output ^http', 'Write-Output €100'],
+        )
+
+
+class TestPs1ACarriageReturnOnItsOwnEndsALine(TestBase):
+
+    @backlog
+    def test_a_comment_ends_at_a_carriage_return(self):
+        self.assertEqual(
+            Ps1Synthesizer().convert(Ps1Parser("# c\rWrite-Host 'x'").parse()),
+            "Write-Host 'x'")
