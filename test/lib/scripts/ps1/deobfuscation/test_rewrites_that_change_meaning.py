@@ -244,14 +244,18 @@ class TestPs1ABlockACommandBindsPerInputRuns(TestPs1):
 
 class TestPs1AProgramTheScriptStartsInheritsTheEnvironment(TestPs1):
 
-    @todo
     def test_a_store_into_the_environment_stays_before_a_program_that_reads_it(self):
-        output = self._deobfuscate_iterative("$env:QQ = 'v'; cmd.exe /c echo %QQ%")
+        output = self._deobfuscate_iterative(
+            "$env:QQ = 'v'; cmd.exe /c echo %QQ%",
+            preserve_environment=True,
+        )
         self.assertIn("$env:QQ = 'v'", output)
 
-    @todo
     def test_a_store_into_the_environment_stays_before_a_program_handed_text_after_the_token(self):
-        output = self._deobfuscate_iterative("$env:QQ = 'v'; cmd.exe /c --% echo %QQ%")
+        output = self._deobfuscate_iterative(
+            "$env:QQ = 'v'; cmd.exe /c --% echo %QQ%",
+            preserve_environment=True,
+        )
         self.assertIn("$env:QQ = 'v'", output)
 
 
