@@ -4930,6 +4930,128 @@ def rewritten_by(unit, snippets: Sequence[str]) -> Callable[[str], str]:
     return emitted.__getitem__
 
 
+#: The modules a clean Windows PowerShell 5.1 lists that export a command, measured on Windows 11
+#: build 26200, the host the command tables in `refinery.lib.scripts.ps1.data` were captured on.
+#: A host that lists any other is not asked `corpus.LISTINGS`. A module that a Windows update adds
+#: belongs here once a clean host lists it.
+CLEAN_HOST_MODULES: frozenset[str] = frozenset({
+    'AppBackgroundTask',
+    'AppLocker',
+    'AppvClient',
+    'Appx',
+    'AssignedAccess',
+    'BitLocker',
+    'BitsTransfer',
+    'BranchCache',
+    'CimCmdlets',
+    'ConfigCI',
+    'ConfigDefender',
+    'ConfigDefenderPerformance',
+    'Defender',
+    'DefenderPerformance',
+    'DeliveryOptimization',
+    'DirectAccessClientComponents',
+    'Dism',
+    'DnsClient',
+    'EventTracingManagement',
+    'Get-NetView',
+    'HgsClient',
+    'HgsDiagnostics',
+    'HostNetworkingService',
+    'Hyper-V',
+    'International',
+    'iSCSI',
+    'ISE',
+    'Kds',
+    'LanguagePackManagement',
+    'LAPS',
+    'Microsoft.PowerShell.Archive',
+    'Microsoft.PowerShell.Diagnostics',
+    'Microsoft.PowerShell.Host',
+    'Microsoft.PowerShell.LocalAccounts',
+    'Microsoft.PowerShell.Management',
+    'Microsoft.PowerShell.ODataUtils',
+    'Microsoft.PowerShell.Operation.Validation',
+    'Microsoft.PowerShell.Security',
+    'Microsoft.PowerShell.Utility',
+    'Microsoft.ReFsDedup.Commands',
+    'Microsoft.Windows.Bcd.Cmdlets',
+    'Microsoft.WSMan.Management',
+    'MMAgent',
+    'MsDtc',
+    'NetAdapter',
+    'NetConnection',
+    'NetEventPacketCapture',
+    'NetLbfo',
+    'NetNat',
+    'NetQos',
+    'NetSecurity',
+    'NetSwitchTeam',
+    'NetTCPIP',
+    'NetworkConnectivityStatus',
+    'NetworkSwitchManager',
+    'NetworkTransition',
+    'OsConfiguration',
+    'OSLicense',
+    'PackageManagement',
+    'PcsvDevice',
+    'PersistentMemory',
+    'Pester',
+    'PKI',
+    'PnpDevice',
+    'PowerShellGet',
+    'PrintManagement',
+    'ProcessMitigations',
+    'Provisioning',
+    'PSDesiredStateConfiguration',
+    'PSDiagnostics',
+    'PSReadLine',
+    'PSScheduledJob',
+    'PSWorkflow',
+    'PSWorkflowUtility',
+    'ScheduledTasks',
+    'SecureBoot',
+    'SmbShare',
+    'SmbWitness',
+    'StartLayout',
+    'Storage',
+    'StorageBusCache',
+    'TLS',
+    'TroubleshootingPack',
+    'TrustedPlatformModule',
+    'UEV',
+    'VMDirectStorage',
+    'VpnClient',
+    'Wdac',
+    'Whea',
+    'WindowsDeveloperLicense',
+    'WindowsErrorReporting',
+    'WindowsSearch',
+    'WindowsUpdate',
+    'WinHttpProxy',
+})
+
+
+@functools.cache
+def modules_beyond_a_clean_host() -> tuple[str, ...]:
+    """
+    The modules the host lists that export a command and that `CLEAN_HOST_MODULES` does not name.
+    Module names are compared without regard to case, which is how PowerShell resolves them.
+    """
+    clean = {name.lower() for name in CLEAN_HOST_MODULES}
+    return tuple(sorted(name for name in oracle.command_modules() if name.lower() not in clean))
+
+
+def snippets_this_host_answers(snippets: Sequence[str]) -> tuple[str, ...]:
+    """
+    The *snippets* the host answers for 5.1 rather than for itself: all of them, less
+    `corpus.LISTINGS` where the host lists a module beyond a clean one.
+    """
+    if not modules_beyond_a_clean_host():
+        return tuple(snippets)
+    return tuple(snippet for snippet in snippets if snippet not in corpus.LISTINGS)
+
+
 @functools.cache
 def what_each_snippet_writes() -> dict[str, tuple[str, ...]]:
     """
@@ -4939,7 +5061,7 @@ def what_each_snippet_writes() -> dict[str, tuple[str, ...]]:
     two questions differently. Each differential still measures its own *output*, which is what
     its model can change.
     """
-    snippets = (*corpus.BEHAVIOURS, *corpus.CLAIMS)
+    snippets = snippets_this_host_answers((*corpus.BEHAVIOURS, *corpus.CLAIMS))
     return dict(zip(snippets, behaviours(snippets)))
 
 
@@ -4985,6 +5107,19 @@ class Ps1OracleTest(TestBase):
 
     def download_sample(self, *args, **kwargs):
         raise AssertionError('a test that can reach a PowerShell host may not load a sample')
+
+    def report_the_listings_left_unasked(self):
+        """
+        Record `corpus.LISTINGS` as a skipped subtest where `snippets_this_host_answers` leaves them
+        out, naming the modules that are the reason.
+        """
+        if not (beyond := modules_beyond_a_clean_host()):
+            return
+        named = ', '.join(beyond[:5])
+        if len(beyond) > 5:
+            named = F'{named} and {len(beyond) - 5} more'
+        with self.subTest(snippets='corpus.LISTINGS'):
+            self.skipTest(F'the host lists modules a clean 5.1 does not: {named}')
 
 
 class TestPs1OracleIsAvailableOnWindows(TestBase):
@@ -5235,10 +5370,14 @@ class TestPs1DeobfuscationPreservesBehaviour(Ps1OracleTest):
         output does what the snippet does. The output is compared with the snippet as measured in
         this run, so a host that answers differently from the record fails only the first question.
         """
-        snippets = (*corpus.BEHAVIOURS, *corpus.CLAIMS)
+        self.report_the_listings_left_unasked()
         measured = what_each_snippet_writes()
+        snippets = tuple(measured)
         with self.subTest(law='every belief about what a script does is what powershell does'):
-            self.assertEqual({claim: measured[claim] for claim in corpus.CLAIMS}, CLAIM_TRANSCRIPTS)
+            self.assertEqual(
+                {claim: measured[claim] for claim in corpus.CLAIMS if claim in measured},
+                {claim: transcript for claim, transcript in CLAIM_TRANSCRIPTS.items() if claim in measured},
+            )
         deobfuscated = rewritten_by(self.ldu('dps1', strict=True), snippets)
         rewritten = [snippet for snippet in snippets if deobfuscated(snippet) != snippet]
         changed = sorted(
@@ -5246,8 +5385,9 @@ class TestPs1DeobfuscationPreservesBehaviour(Ps1OracleTest):
             for snippet, after in zip(rewritten, behaviours(rewritten, deobfuscated))
             if after != measured[snippet]
         )
+        expected = {**BEHAVIOUR_DEFECTS, **BEHAVIOUR_DIVERGENCES}
         with self.subTest(law='the output behaves like the input'):
-            self.assertEqual(changed, sorted({**BEHAVIOUR_DEFECTS, **BEHAVIOUR_DIVERGENCES}))
+            self.assertEqual(changed, sorted(snippet for snippet in expected if snippet in measured))
 
     def test_every_behaviour_defect_is_a_snippet_that_is_run(self):
         self.assertEqual(sorted(set(BEHAVIOUR_DEFECTS) - corpus.executable()), [])
@@ -5281,8 +5421,9 @@ class TestPs1DeobfuscationPreservesTheEnvironmentInterface(Ps1OracleTest):
     """
 
     def test_each_output_behaves_like_its_input(self):
-        snippets = (*corpus.BEHAVIOURS, *corpus.CLAIMS)
+        self.report_the_listings_left_unasked()
         measured = what_each_snippet_writes()
+        snippets = tuple(measured)
         deobfuscated = rewritten_by(self.ldu('dps1', strict=True, env=True), snippets)
         rewritten = [snippet for snippet in snippets if deobfuscated(snippet) != snippet]
         changed = sorted(
@@ -5293,7 +5434,7 @@ class TestPs1DeobfuscationPreservesTheEnvironmentInterface(Ps1OracleTest):
         expected = (
             set(BEHAVIOUR_DEFECTS) | set(BEHAVIOUR_DIVERGENCES)
         ) - PRESERVED_ENVIRONMENT_HEALS
-        self.assertEqual(changed, sorted(expected))
+        self.assertEqual(changed, sorted(snippet for snippet in expected if snippet in measured))
 
     def test_every_healed_environment_defect_is_a_defect_of_the_folding_model(self):
         self.assertEqual(sorted(PRESERVED_ENVIRONMENT_HEALS - set(BEHAVIOUR_DEFECTS)), [])
@@ -5479,8 +5620,14 @@ class TestPs1CommandTablesRestOnMeasuredBeliefs(Ps1OracleTest):
         it names — the host must still have; a binding the table claims and the host lacks is the
         invented one this class exists to catch.
         """
-        measured = dict(zip(corpus.TABLES, behaviours(corpus.TABLES)))
-        claimed = claimed_bindings(TABLE_TRANSCRIPTS)
+        self.report_the_listings_left_unasked()
+        snippets = snippets_this_host_answers(corpus.TABLES)
+        measured = dict(zip(snippets, behaviours(snippets)))
+        claimed = {
+            name: transcript
+            for name, transcript in claimed_bindings(TABLE_TRANSCRIPTS).items()
+            if name in measured
+        }
         self.assertEqual({name: measured[name] for name in claimed}, claimed)
 
     def test_a_name_the_host_binds_is_not_measured_like_one_it_does_not(self):
@@ -5532,6 +5679,32 @@ class TestPs1CommandTableCheckIsASubsetNotAnEquality(TestBase):
         measured[invented] = _NO_SUCH_ALIAS
         claimed = claimed_bindings(TABLE_TRANSCRIPTS)
         self.assertEqual([name for name in claimed if measured[name] != claimed[name]], [invented])
+
+
+class TestPs1ListingsAreAskedOnlyOfACleanHost(TestBase):
+
+    def _asked_of_a_host_listing(self, modules: set[str]) -> tuple[str, ...]:
+        modules_beyond_a_clean_host.cache_clear()
+        try:
+            with patch.object(oracle, 'command_modules', return_value=frozenset(modules)):
+                return snippets_this_host_answers(corpus.TABLES)
+        finally:
+            modules_beyond_a_clean_host.cache_clear()
+
+    def test_a_host_listing_a_module_beyond_a_clean_one_is_asked_everything_but_the_listings(self):
+        asked = self._asked_of_a_host_listing({*CLEAN_HOST_MODULES, 'Az.Accounts'})
+        self.assertEqual(asked, tuple(snippet for snippet in corpus.TABLES if snippet not in corpus.LISTINGS))
+
+    def test_a_clean_host_is_asked_every_snippet_whatever_the_case_of_its_module_names(self):
+        asked = self._asked_of_a_host_listing({name.upper() for name in CLEAN_HOST_MODULES})
+        self.assertEqual(asked, corpus.TABLES)
+
+    def test_a_host_without_a_module_a_clean_one_lists_is_still_asked_the_listings(self):
+        asked = self._asked_of_a_host_listing(set(CLEAN_HOST_MODULES) - {'Hyper-V'})
+        self.assertEqual(asked, corpus.TABLES)
+
+    def test_every_listing_is_a_snippet_that_is_run(self):
+        self.assertEqual(sorted(corpus.LISTINGS - corpus.executable()), [])
 
 
 #: The assemblies the capture loaded before it resolved a single type, read from the capture's own

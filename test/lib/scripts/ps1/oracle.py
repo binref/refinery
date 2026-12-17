@@ -157,6 +157,16 @@ ConvertTo-Json @{
 } -Compress
 '''
 
+_MODULES_SCRIPT = R'''
+$modules = @(
+    Get-Module -ListAvailable |
+    Where-Object { $_.ExportedCommands.Count } |
+    ForEach-Object Name |
+    Sort-Object -Unique
+)
+ConvertTo-Json @{ modules = $modules } -Compress
+'''
+
 
 class OracleError(RuntimeError):
     """
@@ -257,6 +267,17 @@ def host_info(timeout: float = 120.0) -> HostInfo:
     loudly rather than quietly measure a different language.
     """
     return HostInfo(**_decode(run(_HOST_SCRIPT, timeout)))
+
+
+@functools.cache
+def command_modules(timeout: float = 120.0) -> frozenset[str]:
+    """
+    The names of the modules the host lists that export a command. A `Get-Command` handed no name
+    lists every command of every one of them, so what such a listing writes depends on this set as
+    much as on the language. A module that exports no command cannot change a listing and is left
+    out.
+    """
+    return frozenset(_decode(run(_MODULES_SCRIPT, timeout))['modules'])
 
 
 def parse_reports(sources: typing.Sequence[str], timeout: float = 120.0) -> list[ParseReport]:

@@ -215,6 +215,31 @@ SPELLINGS: tuple[str, ...] = (
     'New-Object IO.MemoryStream(,$b)',
 )
 
+_LISTINGS_IN_BEHAVIOURS: tuple[str, ...] = (
+    "Write-Output (Get-Command | Where-Object { $script:PSItem.Name -ilike '*w-*ct' }).Name",
+    "Write-Output (Get-Command | Where-Object { $_::Name -ilike '*w-*ct' }).Name",
+)
+
+_LISTINGS_IN_TABLES: tuple[str, ...] = (
+    "(Get-Command | Where-Object { $_.Name -ilike 'wr?te' }).Name",
+    "(Get-Command | Where-Object { $_.Name -ilike '*w-*ct' }).Name",
+    "(Get-Command | Where-Object { $_.Name -clike 'new-o*' }).Name",
+    "(Get-Command | Where-Object { $_.Name -clike 'New-O*' }).Name",
+    "(Get-Command | Where-Object { $_.Name -like 'mkdi?' }).Name",
+    "Write-Output (Get-Command | Where-Object { $_.Name -ilike 'A?' }).Name",
+    "(Get-Command | Where-Object { $_.Name -eq 'iex' }).Name",
+    "(Get-Command | Where-Object { $_.Name -eq 'gcim' }).Name",
+    "$c = Get-Command | Where-Object { $_.Name -ilike '*w-*ct' }; $c.CommandType",
+)
+
+#: The scripts that list every command the host has, by a `Get-Command` handed no name, and narrow
+#: that listing with a filter of their own. Unlike the rest of the corpus, what one of these writes
+#: depends on the machine: the listing reads every module the host lists, and a module a clean 5.1
+#: does not carry may add a command the filter keeps. A host that lists such a module answers these
+#: for itself rather than for 5.1, and one carrying thousands of commands more does not finish them
+#: at all, so they are only asked of a host that lists none.
+LISTINGS: frozenset[str] = frozenset({*_LISTINGS_IN_BEHAVIOURS, *_LISTINGS_IN_TABLES})
+
 #: The constructs a deobfuscation is asked to preserve the behaviour of. Read the rule in this
 #: module's own documentation before adding one: synthetic, small, safe. Each is written so that its
 #: whole behaviour is what it prints, because a differential that compares output cannot see an
@@ -1127,8 +1152,7 @@ BEHAVIOURS: tuple[str, ...] = (
     "Write-Output ('abc' | Get-Member -MemberType Method | Where-Object { $global:_.Name -ilike 'Clo?e' }).Name",
     "function f { Write-Output ('abc' | Get-Member -MemberType Method | Where-Object { $global:_.Name -ilike 'Clo?e' }).Name }; f",
     "Write-Output ('abc' | Get-Member -MemberType Method | Where-Object { $_::Name -ilike 'Clo?e' }).Name",
-    "Write-Output (Get-Command | Where-Object { $script:PSItem.Name -ilike '*w-*ct' }).Name",
-    "Write-Output (Get-Command | Where-Object { $_::Name -ilike '*w-*ct' }).Name",
+    *_LISTINGS_IN_BEHAVIOURS,
     #: Which qualifiers a variable command reads off the front of the name it is handed, and what
     #: it makes of any other prefix: the variable a listing then finds.
     "Set-Variable 'e:pathext' 5; Write-Output (Get-Variable 'E*t').Name",
@@ -1443,15 +1467,7 @@ TABLES: tuple[str, ...] = (
     "$Null = Get-Command 'zzq*'",
     #: The listing without a name, narrowed by a filter on the name: it never holds the aliases no
     #: module defines, and it hands the narrowed command on as the object a name lookup returns.
-    "(Get-Command | Where-Object { $_.Name -ilike 'wr?te' }).Name",
-    "(Get-Command | Where-Object { $_.Name -ilike '*w-*ct' }).Name",
-    "(Get-Command | Where-Object { $_.Name -clike 'new-o*' }).Name",
-    "(Get-Command | Where-Object { $_.Name -clike 'New-O*' }).Name",
-    "(Get-Command | Where-Object { $_.Name -like 'mkdi?' }).Name",
-    "Write-Output (Get-Command | Where-Object { $_.Name -ilike 'A?' }).Name",
-    "(Get-Command | Where-Object { $_.Name -eq 'iex' }).Name",
-    "(Get-Command | Where-Object { $_.Name -eq 'gcim' }).Name",
-    "$c = Get-Command | Where-Object { $_.Name -ilike '*w-*ct' }; $c.CommandType",
+    *_LISTINGS_IN_TABLES,
     "(Get-Command set-* | Where-Object { $_.Name -ilike 'g*t-item' }).Name",
     "('set-*' | Get-Command | Where-Object { $_.Name -ilike 'g*t-item' }).Name",
     "('wrnte' | Get-Command | Where-Object { $_.Name -ilike 'mkdi?' }).Name",
