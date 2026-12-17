@@ -687,6 +687,7 @@ class wallets(_PatternEnum):
     XEM = pattern("N[A-Z2-7]{39}|N[A-Z2-7]{4,7}(?:-[A-Z2-7]{4,7}){4,6}")
     XLM = pattern("G[A-D][A-Z2-7]{54}")
     XMR = pattern("4[0-9AB][1-9A-HJ-NP-Za-km-z]{90,120}")
+    XNO = pattern("(?:nano|xrb)_[13][13-9a-km-uw-z]{59}")
     XRP = pattern("r[0-9a-zA-Z]{24,34}|X[1-9A-HJ-NP-Za-km-z]{46}")
     XTZ = pattern("(?:tz[123]|KT1)[1-9A-HJ-NP-Za-km-z]{33}")
     ZCASH = pattern("(t[13][1-9A-HJ-NP-Za-km-z]{33}|z[cs][1-9A-HJ-NP-Za-km-z]{76,93}|u[1-9A-HJ-NP-Za-km-z]{100,1000})")
