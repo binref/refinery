@@ -220,10 +220,17 @@ class TestPs1AFoldedStringNeverBecomesCode(TestPs1):
 
 class TestPs1ANumeralMovedIntoACommandArgumentPassesTheValueItHeld(TestPs1):
 
-    @todo
     def test_a_hexadecimal_value_inlined_into_a_native_argument_is_not_passed_as_its_spelling(self):
         output = self._deobfuscate_iterative('$n = 0x10; & notepad.exe $n')
         self.assertNotIn('notepad.exe 0x10', output)
+
+    def test_a_numeral_written_as_an_argument_keeps_its_spelling(self):
+        output = self._deobfuscate_iterative('Write-Host 0x10 1.10 16L')
+        self.assertEqual(output, 'Write-Host 0x10 1.10 16L')
+
+    def test_a_decimal_integer_inlined_into_an_argument_stays_bare(self):
+        output = self._deobfuscate_iterative('$n = 16; Write-Host $n')
+        self.assertEqual(output, 'Write-Host 16')
 
 
 class TestPs1ABlockACommandBindsPerInputRuns(TestPs1):

@@ -75,6 +75,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1UnaryExpression,
     Ps1Variable,
     Ps1WhileLoop,
+    numeral_is_its_own_text,
 )
 from refinery.lib.scripts.ps1.token import (
     BACKTICK_ENCODE,
@@ -177,6 +178,20 @@ def _ends_elsewhere_as_a_word(node: Expression) -> bool:
     return raw is not None and not reads_as_one_numeral(raw, '', Ps1LexerMode.ARGUMENT)
 
 
+def _takes_its_spelling_for_its_text(node: Expression) -> bool:
+    """
+    Whether the node is a numeral an expression reads, written where a command's argument is read
+    in a spelling that is not the text its value converts to. Such a slot passes the spelling on as
+    the text of the number, so `$n = 0x10; & notepad.exe $n` hands the command `16`, and the same
+    value written there as `0x10` hands it `0x10`; see `Ps1IntegerLiteral.as_argument`.
+    """
+    return (
+        isinstance(node, (Ps1IntegerLiteral, Ps1RealLiteral))
+        and not node.as_argument
+        and not numeral_is_its_own_text(node)
+    )
+
+
 class Ps1Synthesizer(Synthesizer):
     """
     Three things decide how a node is written, and all three are properties of the slot it goes into
@@ -238,9 +253,15 @@ class Ps1Synthesizer(Synthesizer):
 
         Neither spelling can reach a word slot from a source — a dash or a bracket there begins a
         word — so a numeral or a type standing in one is one a pass put there, and bracketing it
-        is what makes it mean what the pass meant.
+        is what makes it mean what the pass meant. The same holds for a numeral an expression read
+        and a pass moved here, whose spelling the slot would pass on as its text
+        (`_takes_its_spelling_for_its_text`).
         """
-        if _opens_with_a_type(node) or _ends_elsewhere_as_a_word(node):
+        if (
+            _opens_with_a_type(node)
+            or _ends_elsewhere_as_a_word(node)
+            or _takes_its_spelling_for_its_text(node)
+        ):
             self._emit_bracketed(node)
             return
         self._word_slot_ahead = True
@@ -286,9 +307,9 @@ class Ps1Synthesizer(Synthesizer):
         A numeral is written exactly as it is spelled, and a numeral the source spelled is never
         re-spelled. Where it stands in a command argument the text itself is passed on: the
         receiving command reads back what was written — `Write-Host 1.10` prints `1.10` and
-        `notepad.exe 0x10` receives `0x10` rather than `16`. Holding only `raw` is what makes that
-        true by construction, and a pass that normalized one would break it here without anything
-        noticing.
+        `notepad.exe 0x10` receives `0x10` rather than `16`. Holding `raw` is what makes that true
+        by construction for a numeral read there, and `_emit_word` brackets one an expression read,
+        whose text is its value's.
         """
         self._write(node.raw)
 

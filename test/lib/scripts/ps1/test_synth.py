@@ -531,8 +531,9 @@ class TestPs1SlotsThatSwallowASpelling(TestBase):
         """
         `Write-Output 1` passes an Int32 and `Write-Output (-1)` passes an Int32, but
         `Write-Output -1` passes the String `-1`, and `+1`, `-1.5`, `-1L` and `-0.0` are words the
-        same way. A positive numeral is the control that says the bracket belongs to the sign in
-        this slot rather than to numerals as such.
+        same way. A numeral written bare as an argument also hands the command its spelling as its
+        text, so `Write-Host 0x10` prints `0x10` where `Write-Host (0x10)` prints `16`; only a plain
+        decimal integer, whose spelling is its text, stands bare.
         """
         written = {
             spelling: _written(_write_output(_numeral(spelling)))
@@ -540,10 +541,10 @@ class TestPs1SlotsThatSwallowASpelling(TestBase):
         }
         self.assertEqual(written, {
             '1'    : 'Write-Output 1',
-            '0xFF' : 'Write-Output 0xFF',
-            '1kb'  : 'Write-Output 1kb',
-            '10d'  : 'Write-Output 10d',
-            '1e3'  : 'Write-Output 1e3',
+            '0xFF' : 'Write-Output (0xFF)',
+            '1kb'  : 'Write-Output (1kb)',
+            '10d'  : 'Write-Output (10d)',
+            '1e3'  : 'Write-Output (1e3)',
             '-1'   : 'Write-Output (-1)',
             '+1'   : 'Write-Output (+1)',
             '-1.5' : 'Write-Output (-1.5)',

@@ -84,8 +84,14 @@ class Ps1IntegerLiteral(Expression):
     rather than the negative .NET value. It is derived rather than stored so that it cannot drift
     from `raw`, and it exists only until its last caller asks
     `refinery.lib.scripts.ps1.analysis.values.read` instead, which answers the whole question.
+
+    `as_argument` marks a numeral read where a command's argument is read, which keeps the text it
+    was written as for its text: measured, `Write-Host 0x10` writes `0x10` where `$n = 0x10;
+    Write-Host $n` writes `16`. It is set only where that text is not the one the value converts
+    to (`numeral_is_its_own_text`), so that a numeral read either way is one node.
     """
     raw: str = '0'
+    as_argument: bool = False
 
     @property
     def value(self) -> int:
@@ -102,10 +108,11 @@ class Ps1IntegerLiteral(Expression):
 class Ps1RealLiteral(Expression):
     """
     A numeral written in a form only a non-integer type can hold — a decimal point, an exponent, a
-    `d` suffix or a multiplier. See `Ps1IntegerLiteral` for why `raw` is the value field and what
-    `value` is weaker than.
+    `d` suffix or a multiplier. See `Ps1IntegerLiteral` for why `raw` is the value field, what
+    `value` is weaker than, and what `as_argument` marks.
     """
     raw: str = '0.0'
+    as_argument: bool = False
 
     @property
     def value(self) -> float:
@@ -114,6 +121,22 @@ class Ps1RealLiteral(Expression):
             if text.lower().endswith(suffix):
                 return _as_float(text[:-len(suffix)].rstrip('lL')) * multiplier
         return _as_float(text[:-1] if text[-1:] in ('d', 'D') else text)
+
+
+def numeral_is_its_own_text(numeral: Ps1IntegerLiteral | Ps1RealLiteral) -> bool:
+    """
+    Whether *numeral* is written as the text its value converts to: the plain decimal digits of an
+    integer, with no sign, leading zero, separator or suffix. Only such a numeral reads as the same
+    value where a command's argument is read, which keeps the text of a numeral as its text, and
+    where an expression is read; `16` is both, where `0x10`, `016`, `16L` and `1.5` differ.
+    """
+    raw = numeral.raw
+    return (
+        isinstance(numeral, Ps1IntegerLiteral)
+        and raw.isascii()
+        and raw.isdigit()
+        and str(int(raw)) == raw
+    )
 
 
 @dataclass(repr=False, eq=False)

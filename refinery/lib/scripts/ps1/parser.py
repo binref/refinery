@@ -84,6 +84,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1Variable,
     Ps1WhileLoop,
     Statement,
+    numeral_is_its_own_text,
 )
 from refinery.lib.scripts.ps1.token import (
     _VARIABLE_PATTERN_CORE,
@@ -982,6 +983,8 @@ class Ps1Parser:
                 # still reads in expression mode. `_mode` clears the flag at every nested delimiter.
                 self._argument_head = True
                 value = self._parse_unary_expression()
+                if isinstance(value, (Ps1IntegerLiteral, Ps1RealLiteral)):
+                    value.as_argument = not numeral_is_its_own_text(value)
                 if value is not None:
                     return value
         return self._bare_string(self._advance())
