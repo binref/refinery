@@ -32,10 +32,12 @@ from refinery.lib.scripts.ps1.model import (
 
 class _Proposal(NamedTuple):
     """
-    One intended edit: the statement to change, and what stands in its place afterwards.
+    One intended edit: the statement to change, what stands in its place afterwards, and whether the
+    pass proposing it has ruled out that the statement raises.
     """
     statement: Statement
     replacement: list[Statement]
+    cannot_fault: bool = False
 
 
 def _removes_a_handler(statement: Node) -> bool:
@@ -270,8 +272,11 @@ class Ps1RemovalPlan:
     removes can raise. It is passed to
     `refinery.lib.scripts.ps1.analysis.effects.deletion_is_observable`, which weighs the fault
     statement by statement; a pass that removes only things that cannot raise
-    (`Ps1DeadCodeElimination`) sets it `False` and skips the veto. The set-level refusal that a batch
-    must not leave a protected body empty is asked of every pass whatever this flag says.
+    (`Ps1DeadCodeElimination`) sets it `False` and skips the veto. A pass that has ruled the fault
+    out for some of its removals only says so with each of them (`propose`), and leaves the rest to
+    the veto: `refinery.lib.scripts.ps1.deobfuscation.emulator.Ps1FunctionEvaluator` deletes a call
+    whose body it ran to its end beside a definition it does not judge. The set-level refusal that
+    a batch must not leave a protected body empty is asked of every pass whatever this flag says.
 
     A veto normally skips the proposal it lands on and lets the rest through, which is wrong when a
     partly applied batch is broken rather than smaller: `Ps1ControlFlowDeflattening` deleting a
@@ -306,10 +311,13 @@ class Ps1RemovalPlan:
         self,
         statement: Statement,
         replacement: list[Statement] | None = None,
+        cannot_fault: bool = False,
     ) -> None:
         """
         Register that `statement` is to be replaced by `replacement`, or removed when that is `None`
-        or empty. Proposing the same statement twice keeps the later proposal.
+        or empty. Proposing the same statement twice keeps the later proposal. A caller that has
+        ruled out that `statement` raises sets *cannot_fault*, which skips the fault veto for it as
+        `removals_may_fault` does for the whole plan.
 
         A replacement is not a weaker removal: `Ps1DeadCodeElimination` resolves a constant `if`
         into the statements of the branch that runs, and a dead store becomes `$Null = <rhs>` so
@@ -320,7 +328,11 @@ class Ps1RemovalPlan:
         (`refinery.lib.scripts.Node`), so a pass may build a whole batch up front and withdraw or
         abandon it without owing anything.
         """
-        self._proposals[id(statement)] = _Proposal(statement, list(replacement or ()))
+        self._proposals[id(statement)] = _Proposal(
+            statement,
+            list(replacement or ()),
+            cannot_fault,
+        )
         self._verdict = None
 
     def propose_together(self, edits: Sequence[tuple[Statement, list[Statement] | None]]) -> bool:
@@ -405,7 +417,7 @@ class Ps1RemovalPlan:
             return any(statement_raise_kinds(raiser, proposal.statement, self.raises) for raiser in raisers)
         if self.error_state.success_flag_write_observed(proposal.statement):
             return True
-        if not self.removals_may_fault:
+        if not self.removals_may_fault or proposal.cannot_fault:
             return False
         return deletion_is_observable(proposal.statement, self.raises, self.error_state)
 
@@ -556,10 +568,11 @@ class Ps1RemovalPlans:
         statement: Statement,
         replacement: list[Statement] | None = None,
         attr: str = 'body',
+        cannot_fault: bool = False,
     ) -> None:
         """
         Register an edit against the list `parent.<attr>`, which the caller states holds
-        `statement`.
+        `statement`; *cannot_fault* is `Ps1RemovalPlan.propose`'s.
 
         `propose` has to find that list, and finding it is an identity scan over the list — the cost
         of one proposal is the length of the body, so the cost of a pass is the square of it. A pass
@@ -575,7 +588,7 @@ class Ps1RemovalPlans:
         filed = self._filed.get(id(statement))
         if filed is not None and filed[1] is not plan:
             filed[1].withdraw(statement)
-        plan.propose(statement, replacement)
+        plan.propose(statement, replacement, cannot_fault)
         self._filed[id(statement)] = (statement, plan)
 
     def _plan_for(self, parent: Node, attr: str) -> Ps1RemovalPlan:
@@ -597,21 +610,27 @@ class Ps1RemovalPlans:
         self,
         statement: Statement,
         replacement: list[Statement] | None = None,
+        cannot_fault: bool = False,
     ) -> bool:
         """
         Register an edit with the plan for the list holding `statement`, opening one if this is the
         first edit against that list, or as a direct-field rewrite when `statement` sits in no list.
         Reports whether the statement can be edited at all. A refused replacement has taken nothing
         from the tree, for the reason `Ps1RemovalPlan.propose` gives, so the caller owes nothing.
+        *cannot_fault* is `Ps1RemovalPlan.propose`'s.
         """
         owner = self._lists.owning_list(statement)
         if owner is None:
             if owning_field(statement) is None:
                 return False
-            self._rewrites[id(statement)] = _Proposal(statement, list(replacement or ()))
+            self._rewrites[id(statement)] = _Proposal(
+                statement,
+                list(replacement or ()),
+                cannot_fault,
+            )
             return True
         parent, attr = owner
-        self.propose_in(parent, statement, replacement, attr)
+        self.propose_in(parent, statement, replacement, attr, cannot_fault)
         return True
 
     def withdraw(self, statement: Node) -> None:

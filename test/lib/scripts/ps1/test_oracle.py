@@ -335,10 +335,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "Get-Item -Filter x | Out-Null; Write-Output 'after'":
         'The lookup is removed where the snippet writes `MissingMandatoryParameter` before it '
         'runs: its output is discarded, and a removal does not ask whether the binder rejects it.',
-    "function Write-Warning { iex '}{' }; & { Write-Warning 'real' }":
-        'The output writes the warning `real` where the snippet raises a ParseException: the '
-        'function is removed because its payload does not parse, and the call inside the block '
-        'then runs the cmdlet of the same name.',
     'Write-Host --% a $b; Write-Host c':
         'The output writes `--% a $b` and `c` where the snippet writes `--% a $b; Write-Host c`: '
         'the stop-parsing token hands the command the rest of the line as written, and the parser '

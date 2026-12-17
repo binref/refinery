@@ -1284,6 +1284,38 @@ BEHAVIOURS: tuple[str, ...] = (
     "function K { 'x' }; Write-Host (K); Write-Host ($function:K -ne $Null)",
     "function K { 'x' }; Write-Host (K); Write-Host (Get-Command K).Name",
     "function q { 'a' }; ${function:q} = { 'P' }; Write-Host (q)",
+    #: What a call does where the function hands `Invoke-Expression` text that runs nothing, does
+    #: not parse, or fails to bind: what the call raises, and whether the statement holding the
+    #: call still finishes.
+    "function g { Invoke-Expression '' }; g; Write-Host 'after'",
+    "function g { Invoke-Expression ' ' }; g; Write-Host 'after'",
+    "function g { Invoke-Expression '}{' }; g; Write-Host 'after'",
+    "function g { Invoke-Expression '}{'; Write-Host 'rest' }; g; Write-Host 'after'",
+    "function g { Invoke-Expression '}{' }; try { g } catch { Write-Host 'caught' }",
+    "function g { Invoke-Expression '}{' }; $x = 5; $x = g; Write-Host \"[$x]\"",
+    "$x = 5; $x = Invoke-Expression '}{'; Write-Host \"[$x]\"",
+    "$x = 5; $x = & { Invoke-Expression '}{' }; Write-Host \"[$x]\"",
+    "function g { Invoke-Expression '' }; $x = 5; $x = g; Write-Host \"[$x]\"",
+    "$x = 5; $x = & { Invoke-Expression '' }; Write-Host \"[$x]\"",
+    "Invoke-Expression ''; Write-Host 'after'",
+    "$x = 5; $x = Invoke-Expression ''; Write-Host \"[$x]\"",
+    "function g { Invoke-Expression '' }; g; Write-Host $?",
+    "Invoke-Expression ''; Write-Host $?",
+    "& { Invoke-Expression '' }; Write-Host $?",
+    "function g { Invoke-Expression ' ' }; g; Write-Host $?",
+    "function g { Invoke-Expression ' ' }; $x = 5; $x = g; Write-Host \"[$x]\"",
+    "function g { Invoke-Expression ' '; 'rest' }; Write-Host (g)",
+    "function g { Invoke-Expression ' ' }; Write-Host $Error.Count; g; Write-Host $Error.Count",
+    "function g { Invoke-Expression '# c' }; g; Write-Host 'after'",
+    "function g { Invoke-Expression '<# c #>' }; g; Write-Host 'after'",
+    "Write-Error 'e'; Invoke-Expression ' '; Write-Host $?",
+    "' ' | Invoke-Expression; Write-Host 'after'",
+    "try { Invoke-Expression '# c'; Write-Host 'in' } catch { Write-Host 'caught' }",
+    #: A call to a function whose other calls are folded, where it stands piped into or in the body
+    #: of a function that stays.
+    "function F { Write-Output 'H' }; $y = F; 'x' | F",
+    "function F($a) { Write-Output \"x$a\" }; function G { F (Get-Random -Maximum 1) }; "
+    'Write-Host (F 1); G',
 )
 
 

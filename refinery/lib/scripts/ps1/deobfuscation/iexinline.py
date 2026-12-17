@@ -33,8 +33,14 @@ from refinery.lib.scripts.ps1.ast import (
     string_value,
 )
 from refinery.lib.scripts.ps1.data import ENCODING_MAP, is_type
-from refinery.lib.scripts.ps1.deobfuscation.helpers import extract_foreach_scriptblock, parsed_code
+from refinery.lib.scripts.ps1.deobfuscation.helpers import (
+    extract_foreach_scriptblock,
+    parsed_code,
+    runs_as_nothing,
+)
+from refinery.lib.scripts.ps1.deobfuscation.removal import Ps1RemovalPlans
 from refinery.lib.scripts.ps1.deobfuscation.substitution import (
+    carried_redirections,
     substitute,
     substitute_field,
     substitute_statement,
@@ -501,7 +507,45 @@ class Ps1IexInlining(Transformer):
     def visit(self, node):
         self._inline_statements(node)
         self._inline_expressions(node)
+        self._delete_code_that_runs_as_nothing(node)
         return None
+
+    def _delete_code_that_runs_as_nothing(self, node):
+        """
+        Delete each statement that is nothing but `Invoke-Expression` run on text that runs as
+        nothing (`refinery.lib.scripts.ps1.deobfuscation.helpers.runs_as_nothing`): there are no
+        statements to put in its place, so the statement goes. Deleting one is still the removal
+        plans' question, which keep it where a read of `$?` observes it; they are told that it
+        cannot fault. A statement carrying a redirection opens its target, and stays.
+        """
+        plans: Ps1RemovalPlans | None = None
+        for container in list(node.walk()):
+            body = get_body(container)
+            if body is None:
+                continue
+            for statement in body:
+                if not isinstance(statement, Ps1ExpressionStatement):
+                    continue
+                if isinstance(statement.expression, Ps1AssignmentExpression):
+                    continue
+                if carried_redirections(statement):
+                    continue
+                shadowed = self._shadowed_at(statement)
+                code = self._try_extract_iex_string(statement, shadowed)
+                if code is None:
+                    code = self._try_extract_piped_iex_string(statement, shadowed)
+                if code is None or not runs_as_nothing(code):
+                    continue
+                if plans is None:
+                    cache = model_cache(self, node)
+                    plans = Ps1RemovalPlans(
+                        handlers=cache.handlers,
+                        under_the_world=False,
+                        error_state=cache.error_state,
+                    )
+                plans.propose(statement, cannot_fault=True)
+        if plans is not None and plans.commit():
+            self.mark_changed()
 
     def _shadowed_at(self, node) -> frozenset[str]:
         """

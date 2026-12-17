@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, NoReturn
 if TYPE_CHECKING:
     from typing import Any, Callable, Hashable, Iterable, Mapping, Sequence
 
+    from refinery.lib.scripts.ps1.analysis.callgraph import Ps1CallSite
+
 from refinery.lib.scripts import (
     Block,
     Node,
@@ -91,7 +93,6 @@ from refinery.lib.scripts.ps1.ast import (
     is_builtin_variable,
     is_piped_into,
     normalize_command_name,
-    standalone_command_statement,
     stands_in_a_stream,
     unwrap_parens,
     writes_nothing_as_a_statement,
@@ -108,6 +109,8 @@ from refinery.lib.scripts.ps1.deobfuscation.constants import PS1_ENGINE_VARIABLE
 from refinery.lib.scripts.ps1.deobfuscation.helpers import (
     detect_encoding_chain,
     extract_foreach_scriptblock,
+    holds_no_statement,
+    runs_as_nothing,
     too_large_to_write,
 )
 from refinery.lib.scripts.ps1.deobfuscation.removal import Ps1RemovalPlan, Ps1RemovalPlans
@@ -449,9 +452,22 @@ class InvokeExpression(Exception):
     *site* is the command that hands the code out: the `Invoke-Expression` itself, or the call of a
     function whose body handed it out in turn.
     """
-    def __init__(self, code: str, site: Node):
+    def __init__(self, code: str, site: Node, parsed: Ps1Script | None = None):
         self.code = code
         self.site = site
+        self._parsed = parsed
+        self._parse_tried = parsed is not None
+
+    @property
+    def parsed(self) -> Ps1Script | None:
+        """
+        The script the code parses to, or `None` where the parser gives up on it. The code may be a
+        whole payload, so it is parsed once, for whichever question asks first.
+        """
+        if not self._parse_tried:
+            self._parse_tried = True
+            self._parsed = _parsed_hand_out(self.code)
+        return self._parsed
 
 
 class _JumpSignal(Exception):
@@ -604,14 +620,28 @@ def _is_the_last_statement(script_block: Ps1ScriptBlock, site: Node) -> bool:
 def _parsed_hand_out(code: str) -> Ps1Script | None:
     """
     The script the code a function's body hands to `Invoke-Expression` parses to, or `None` where
-    the parser gives up on it. The code may be a whole payload, so it is parsed once for every
-    question asked of it.
+    the parser gives up on it.
     """
     from refinery.lib.scripts.ps1.parser import Ps1Parser
     try:
         return Ps1Parser(code).parse()
     except Exception:
         return None
+
+
+def _runs_nothing(parsed: Ps1Script) -> bool:
+    """
+    Whether the code a function's body hands to `Invoke-Expression` runs no statement of its own,
+    while the command raises an error over it: it does not parse, or it is the empty text, which
+    the binder rejects. Other text without a statement the interpreter runs as nothing
+    (`_Ps1Interpreter._eval_iex`). Measured, what the command raises inside the function ends only
+    the statement it stands in there, and the caller's statement still finishes: `$x = 5; $x = g`
+    leaves `$x` empty, where `$x = Invoke-Expression '}{'` written at the call keeps 5. Run in a
+    block of its own by `&`, the command ends the block's statement again, and leaves `$?` set as
+    the call does.
+    """
+    clean = not any(isinstance(node, Ps1ErrorNode) for node in parsed.walk())
+    return not clean or holds_no_statement(parsed)
 
 
 def _runs_alike_where_the_call_stands(
@@ -1264,18 +1294,25 @@ class _Ps1Interpreter:
         name = name.lower()
         builtin = name.replace('-', '')
         if builtin in ('iex', 'invokeexpression'):
-            self._eval_iex(node)
+            return self._eval_iex(node)
         if builtin == 'newobject':
             return self._eval_new_object(node)
         return self._eval_user_function_call(node, name)
 
-    def _eval_iex(self, node: Ps1CommandInvocation) -> NoReturn:
+    def _eval_iex(self, node: Ps1CommandInvocation) -> list[Ps1Fact]:
+        """
+        What `Invoke-Expression` writes where *node* runs it: nothing, for text that runs as nothing
+        (`refinery.lib.scripts.ps1.deobfuscation.helpers.runs_as_nothing`), and otherwise the text
+        is handed out as `InvokeExpression`.
+        """
         positional = self._collect_positional_args(node)
         if len(positional) != 1:
             raise _Ps1InterpreterError
         code = text_of(positional[0])
         if code is None:
             raise _Ps1InterpreterError
+        if runs_as_nothing(code):
+            return []
         raise InvokeExpression(code, node)
 
     def _eval_user_function_call(self, node: Ps1CommandInvocation, cmd: str) -> list[Ps1Fact]:
@@ -1317,7 +1354,7 @@ class _Ps1Interpreter:
         try:
             return child.emit(body, bindings)
         except InvokeExpression as iex:
-            parsed = _parsed_hand_out(iex.code)
+            parsed = iex.parsed
             if parsed is None or not _runs_alike_where_the_call_stands(
                 parsed, funcdef, child._env, self._functions
             ):
@@ -1350,7 +1387,7 @@ class _Ps1Interpreter:
                 if text_of(resolved) is not None:
                     return resolved
                 raise _Ps1InterpreterError
-        raise InvokeExpression(code, site)
+        raise InvokeExpression(code, site, parsed)
 
     def _evaluated_arguments(self, node: Ps1CommandInvocation) -> list[Ps1Fact | None]:
         """
@@ -1938,10 +1975,7 @@ class Ps1FunctionEvaluator(Transformer):
         self.max_iterations = max_iterations
         self.max_string_len = max_string_len
         self._functions: dict[str, Ps1FunctionDefinition] = {}
-        self._call_counts: dict[str, int] = {}
-        self._replaced_counts: dict[str, int] = {}
-        self._failed_counts: dict[str, int] = {}
-        self._callers: dict[str, set[str]] = {}
+        self._resolved: set[str] = set()
         self._ambiguous: set[str] = set()
         self._unreached: frozenset[str] = frozenset()
         self._commands: Ps1CommandModel | None = None
@@ -1957,10 +1991,7 @@ class Ps1FunctionEvaluator(Transformer):
         self._entry = True
         try:
             self._functions.clear()
-            self._call_counts.clear()
-            self._replaced_counts.clear()
-            self._failed_counts.clear()
-            self._callers.clear()
+            self._resolved.clear()
             self._ambiguous.clear()
             self._collect_functions(node)
             if not self._functions:
@@ -2014,15 +2045,6 @@ class Ps1FunctionEvaluator(Transformer):
                 if key in self._functions:
                     self._ambiguous.add(key)
                 self._functions[key] = node
-        func_names = set(self._functions)
-        for caller_key, funcdef in self._functions.items():
-            for node in funcdef.walk():
-                if isinstance(node, Ps1CommandInvocation):
-                    name = get_command_name(node)
-                    if name is not None:
-                        callee = normalize_command_name(name)
-                        if callee in func_names and callee != caller_key:
-                            self._callers.setdefault(callee, set()).add(caller_key)
 
     def visit_Ps1FunctionDefinition(self, node: Ps1FunctionDefinition):
         return None
@@ -2044,14 +2066,11 @@ class Ps1FunctionEvaluator(Transformer):
         funcdef = self._functions.get(key)
         if funcdef is None or key in self._ambiguous or key in self._unreached:
             return None
-        self._call_counts[key] = self._call_counts.get(key, 0) + 1
         if carried_redirections(node) or node.invocation_operator == '.':
-            # Counted first and refused after. What this pass installs is an expression and an
-            # expression carries no redirections, so the answer is the same for every call and every
-            # spelling — but a call the counter never heard of is one `_remove_resolved_definitions`
-            # reads as absent, and it then deletes the definition this call still names. A call that
-            # dot-sources the function runs its body in the scope of the caller, which keeps what
-            # the body writes, its parameters included, and a value standing in for it keeps none.
+            # What this pass installs is an expression and an expression carries no redirections. A
+            # call that dot-sources the function runs its body in the scope of the caller, which
+            # keeps what the body writes, its parameters included, and a value standing in for it
+            # keeps none.
             return None
         if self._commands is not None and (
             self._commands.denotation(node).kind is not CommandKind.FUNCTION
@@ -2059,7 +2078,6 @@ class Ps1FunctionEvaluator(Transformer):
             # Folding a call into its function body is a claim that the name denotes that function.
             # An alias of the same name beats it, so `Set-Alias echo X; function echo { }; echo`
             # runs the alias, not the body — folding it would substitute a value 5.1 never produces.
-            # Counted before the refusal for the reason the redirection guard states.
             return None
         if funcdef.body is None:
             return None
@@ -2076,7 +2094,7 @@ class Ps1FunctionEvaluator(Transformer):
             remembered = answers[call]
             if remembered is None:
                 return None
-            self._replaced_counts[key] = self._replaced_counts.get(key, 0) + 1
+            self._resolved.add(key)
             return _clone_node(remembered)
         interpreter = _Ps1Interpreter(
             max_iterations=self.max_iterations,
@@ -2088,22 +2106,21 @@ class Ps1FunctionEvaluator(Transformer):
         try:
             stream = interpreter.emit(funcdef.body, _bound_names(binding))
         except InvokeExpression as iex:
-            parsed = _parsed_hand_out(iex.code)
+            parsed = iex.parsed
             if parsed is None:
                 return None
-            for own_scope in (True, False):
-                if _runs_alike_where_the_call_stands(
-                    parsed, funcdef, interpreter._env, self._functions, own_scope
-                ):
-                    break
+            if _runs_nothing(parsed):
+                own_scope = False
             else:
-                return None
-            replacement = self._make_iex_node(iex.code, parsed, in_a_block=not own_scope)
-            if replacement is None:
-                self._failed_counts[key] = self._failed_counts.get(key, 0) + 1
-                return None
-            self._replaced_counts[key] = self._replaced_counts.get(key, 0) + 1
-            return replacement
+                for own_scope in (True, False):
+                    if _runs_alike_where_the_call_stands(
+                        parsed, funcdef, interpreter._env, self._functions, own_scope
+                    ):
+                        break
+                else:
+                    return None
+            self._resolved.add(key)
+            return self._make_iex_node(iex.code, in_a_block=not own_scope)
         except _BudgetExhausted:
             answers[call] = None
             return None
@@ -2111,9 +2128,8 @@ class Ps1FunctionEvaluator(Transformer):
             return None
         replacement = _spelled(_written_in_place_of(node, stream))
         answers[call] = None if replacement is None else _clone_node(replacement)
-        if replacement is None:
-            return None
-        self._replaced_counts[key] = self._replaced_counts.get(key, 0) + 1
+        if replacement is not None:
+            self._resolved.add(key)
         return replacement
 
     def _answers(self) -> dict[Hashable, Expression | None]:
@@ -2157,22 +2173,11 @@ class Ps1FunctionEvaluator(Transformer):
         return values
 
     @staticmethod
-    def _make_iex_node(
-        code: str,
-        parsed: Ps1Script,
-        in_a_block: bool = False,
-    ) -> Ps1CommandInvocation | None:
+    def _make_iex_node(code: str, in_a_block: bool = False) -> Ps1CommandInvocation:
         """
         Build an `Invoke-Expression 'code'` command node so that the existing IEX-inlining pass
         can pick it up in a later round, run in a block of its own by `&` when *in_a_block* is set.
-        Returns `None` when the code string is empty or its parse *parsed* is not a valid PowerShell
-        AST (i.e. contains error nodes).
         """
-        if not code or not code.strip():
-            return None
-        for node in parsed.walk():
-            if isinstance(node, Ps1ErrorNode):
-                return None
         call = Ps1CommandInvocation(
             name=Ps1StringLiteral(value='Invoke-Expression', raw='Invoke-Expression'),
             arguments=[Ps1CommandArgument(
@@ -2188,101 +2193,84 @@ class Ps1FunctionEvaluator(Transformer):
 
     def _remove_resolved_definitions(self, root):
         """
-        Delete the definitions whose every call this pass resolved, then the calls to the ones that
-        emitted nothing, each as one batch decided against one tree
-        (`refinery.lib.scripts.ps1.deobfuscation.removal.Ps1RemovalPlans`): a script emitting one
-        function per operation is judged with one build of the models however many it holds.
+        Delete each definition this pass resolved calls to, as one edit with nothing else, once no
+        call to it stands anywhere but in the body of a function that goes in the same batch; all
+        of them are one batch decided against one tree
+        (`refinery.lib.scripts.ps1.deobfuscation.removal.Ps1RemovalPlans`), so a script emitting
+        one function per operation is judged with one build of the models however many it holds.
 
-        A function whose callers are all being deleted goes with them, read off what the batch
-        accepts after each proposal and not off what it was asked: a removal can be declined — a
-        definition holding a payload is kept whatever the call graph says — and closing over the
-        proposals would delete what a kept definition still calls, manufacturing a call to a
-        function that is no longer defined. The calls are judged with the models of the tree the
-        definitions left: beside its definition, a call runs a body the raise model cannot clear.
+        The calls that still stand are read off the tree as the fold left it, wherever they sit: one
+        the fold refused, one piped into, one in a body this pass never ran. Any of them keeps the
+        definition, since deleting it leaves the call running whatever else answers to the name —
+        `whoami.exe` for a function `whoami`. A call in the body of the function itself, or of one
+        that goes beside it, goes with that body. A function whose calls this pass resolved none
+        of, and that no body going in the batch calls, is not this pass's to delete, and neither is
+        one the script reaches other than by calling it, such as through `$function:K` or
+        `Get-Command K` (`refinery.lib.scripts.ps1.analysis.callgraph.Ps1CallGraph.hands_out`).
 
-        A function the script reaches other than by calling it, such as through `$function:K` or
-        `Get-Command K`, is not this pass's to delete
-        (`refinery.lib.scripts.ps1.analysis.callgraph.Ps1CallGraph.hands_out`).
+        A removal can be declined — a definition holding a payload is kept whatever the call graph
+        says — so what lands is read off what the batch accepts, back to a fixpoint: a definition
+        the batch declines is withdrawn, and so is every one whose calls stood in its body. The
+        batch only shrinks, so this terminates.
         """
         cache = model_cache(self, root)
         graph = cache.call_graph
-        plans = Ps1RemovalPlans(handlers=cache.handlers, under_the_world=False, error_state=cache.error_state)
-        proposed: dict[str, Ps1FunctionDefinition] = {}
-        dead_functions: set[str] = set()
-
-        def propose(key: str, funcdef: Ps1FunctionDefinition) -> None:
-            if isinstance(funcdef.parent, (Ps1Script, Block)):
-                plans.propose_in(funcdef.parent, funcdef)
-                proposed[key] = funcdef
-
-        def accepted() -> set[str]:
-            landing = {id(statement) for statement in plans.accepted}
-            return {key for key, funcdef in proposed.items() if id(funcdef) in landing}
-
-        for key, funcdef in self._functions.items():
-            if graph.hands_out(key):
-                continue
-            call_count = self._call_counts.get(key, 0)
-            if call_count == 0:
-                continue
-            replaced = self._replaced_counts.get(key, 0)
-            failed = self._failed_counts.get(key, 0)
-            if (replaced + failed) < call_count:
-                continue
-            propose(key, funcdef)
-            if failed > 0:
-                dead_functions.add(key)
-        removed = accepted()
-        for key, funcdef in self._functions.items():
-            if key in removed or graph.hands_out(key):
-                continue
-            callers = self._callers.get(key)
-            if callers is None or not callers:
-                continue
-            if not callers.issubset(removed):
-                continue
-            propose(key, funcdef)
-            removed = accepted()
+        candidates = {
+            key: funcdef for key, funcdef in self._functions.items()
+            if key not in self._ambiguous
+            and not graph.hands_out(key)
+            and isinstance(funcdef.parent, (Ps1Script, Block))
+        }
+        sites = {key: graph.call_sites(key) for key in candidates}
+        going: dict[str, Ps1FunctionDefinition] = {}
+        growing = True
+        while growing:
+            growing = False
+            for key, funcdef in candidates.items():
+                if key not in going and self._goes_beside(key, sites[key], going):
+                    going[key] = funcdef
+                    growing = True
+        if not going:
+            return
+        plans = Ps1RemovalPlans(
+            handlers=cache.handlers,
+            under_the_world=False,
+            error_state=cache.error_state,
+        )
+        for funcdef in going.values():
+            if isinstance(parent := funcdef.parent, (Ps1Script, Block)):
+                plans.propose_in(parent, funcdef)
+        while True:
+            accepted = {id(statement) for statement in plans.accepted}
+            broken = [
+                key for key, funcdef in going.items()
+                if id(funcdef) not in accepted or not self._goes_beside(key, sites[key], going)
+            ]
+            if not broken:
+                break
+            for key in broken:
+                plans.withdraw(going.pop(key))
         if plans.commit():
             self.mark_changed()
-        if dead_functions:
-            self._remove_dead_calls(root, dead_functions)
 
-    def _remove_dead_calls(self, root, dead_functions: set[str]):
+    def _goes_beside(
+        self,
+        key: str,
+        standing: Sequence[Ps1CallSite],
+        going: Mapping[str, object],
+    ) -> bool:
         """
-        Delete the calls to functions this pass has just deleted, from `root`'s own body.
-
-        Which statement a call *is* comes from
-        `refinery.lib.scripts.ps1.ast.standalone_command_statement`, shared so this pass and the
-        alias-definition remover recognize a standalone command the same way.
-
-        The redirection refusal is a backstop and is measured to be one: a redirecting call is
-        already refused at the visit, which leaves the definition's replaced and failed counts short
-        of its call count, so the function is never proved inert and its name never reaches here.
-        It is kept because what makes it unreachable is an invariant of a different method, and what
-        it prevents if that invariant ever moves is a file: PowerShell opens the redirection target
-        as it sets the redirection up, so `deadfunc > C:\\log` creates the file although the body
-        writes nothing.
+        Whether the definition of *key* may go beside the definitions of the names in *going*, where
+        *standing* are the calls to it that stand in the tree. See `_remove_resolved_definitions`.
         """
-        if not isinstance(root, (Ps1Script, Block)):
-            return
-        held = {id(statement) for statement in root.body}
-        cache = model_cache(self, root)
-        plan = Ps1RemovalPlan(root, handlers=cache.handlers, under_the_world=False, error_state=cache.error_state)
-        for cmd in root.walk():
-            if not isinstance(cmd, Ps1CommandInvocation):
+        called_by_a_body_that_goes = False
+        for site in standing:
+            if site.caller == key:
                 continue
-            name = get_command_name(cmd)
-            if name is None or name.lower() not in dead_functions:
-                continue
-            statement = standalone_command_statement(cmd)
-            if statement is None or id(statement) not in held:
-                continue
-            if carried_redirections(statement):
-                continue
-            plan.propose(statement)
-        if plan.commit():
-            self.mark_changed()
+            if site.caller is None or site.caller not in going:
+                return False
+            called_by_a_body_that_goes = True
+        return called_by_a_body_that_goes or key in self._resolved
 
 
 class Ps1SubExpressionEvaluator(Transformer):

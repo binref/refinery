@@ -19,7 +19,14 @@ from refinery.lib.scripts.ps1.deobfuscation.emulator import (
     _Ps1Interpreter,
     evaluate_truthy,
 )
-from refinery.lib.scripts.ps1.model import Ps1IntegerLiteral, Ps1RealLiteral, Ps1ScriptBlock
+from refinery.lib.scripts.ps1.ast import get_command_name
+from refinery.lib.scripts.ps1.model import (
+    Ps1CommandInvocation,
+    Ps1FunctionDefinition,
+    Ps1IntegerLiteral,
+    Ps1RealLiteral,
+    Ps1ScriptBlock,
+)
 from refinery.lib.scripts.ps1.parser import Ps1Parser
 from refinery.lib.scripts.ps1.synth import Ps1Synthesizer
 from refinery.units.scripting.dps1 import dps1
@@ -736,12 +743,12 @@ class TestPs1EmulatorExtra(TestPs1):
     def test_a_call_to_a_function_that_emitted_nothing_goes_with_its_definition(self):
         source = cleandoc("""
             function Silent {
-              Invoke-Expression ''
+              Invoke-Expression ' '
             }
             Silent
             Write-Host 'after'
         """)
-        self.assertEqual(self._apply(source, Ps1FunctionEvaluator), "Write-Host 'after'")
+        self.assertEqual(self._deobfuscate(source), "Write-Host 'after'")
 
     def test_an_exported_definition_is_not_removed_after_its_calls_are_folded(self):
         for export in (
@@ -2319,13 +2326,86 @@ class TestPs1AnInt64InAnEmulatedBodyKeepsItsWidth(TestPs1):
 
 class TestPs1AFunctionStaysWhileACallToItStays(TestPs1):
 
-    @todo
-    def test_a_function_whose_payload_does_not_parse_is_kept_beside_its_call(self):
-        output = self._deobfuscate_iterative("function whoami { iex '}{' }; & { whoami }")
-        self.assertTrue(
-            'function whoami' in output or 'whoami' not in output,
-            'a call to the function stands without the function, so another command of its name runs',
+    def _assertKeptOrGone(self, source: str, name: str):
+        output = self._deobfuscate_iterative(source)
+        nodes = list(Ps1Parser(output).parse().walk())
+        name = name.lower()
+        defined = any(
+            isinstance(node, Ps1FunctionDefinition) and node.name.lower() == name
+            for node in nodes
         )
+        called = any(
+            isinstance(node, Ps1CommandInvocation)
+            and (get_command_name(node) or '').lower() == name
+            for node in nodes
+        )
+        self.assertTrue(
+            defined or not called,
+            F'a call to {name} stands without its function, so another command of that name runs:'
+            F'\n{output}',
+        )
+
+    def test_a_function_whose_payload_does_not_parse_is_kept_beside_its_call(self):
+        self._assertKeptOrGone("function whoami { iex '}{' }; & { whoami }", 'whoami')
+
+    def test_a_function_whose_payload_does_not_parse_is_kept_beside_a_call_whose_value_is_stored(self):
+        self._assertKeptOrGone("function whoami { iex '}{' }; $x = whoami", 'whoami')
+
+    def test_a_folded_function_is_kept_while_a_function_that_stays_calls_it(self):
+        self._assertKeptOrGone(
+            'function F($a) { "x$a" }; function G { F (Get-Random) }; F 1; G',
+            'F',
+        )
+
+    def test_a_folded_function_is_kept_while_a_piped_call_to_it_stays(self):
+        self._assertKeptOrGone("function F { 'H' }; $y = F; 'x' | F", 'F')
+
+
+class TestPs1ACallHandingInvokeExpressionTextThatRunsNothingRaisesWhatTheFunctionRaised(TestPs1):
+
+    def test_a_call_handing_text_that_does_not_parse_becomes_the_command_in_a_block_of_its_own(self):
+        output = self._deobfuscate_iterative(
+            "function g { Invoke-Expression '}{' }; $x = 5; $x = g"
+        )
+        self.assertEqual(output, cleandoc("""
+            $x = 5
+            $x = & {
+              Invoke-Expression '}{'
+            }
+        """))
+
+    def test_a_call_handing_the_empty_text_becomes_the_command_in_a_block_of_its_own(self):
+        output = self._deobfuscate_iterative(
+            "function g { Invoke-Expression '' }; g; Write-Host 'after'"
+        )
+        self.assertEqual(output, cleandoc("""
+            & {
+              Invoke-Expression ''
+            }
+            Write-Host 'after'
+        """))
+
+
+class TestPs1TextWithoutAStatementRunsAsNothing(TestPs1):
+
+    def test_a_call_handing_only_a_comment_goes_with_its_function(self):
+        output = self._deobfuscate_iterative(
+            "function g { Invoke-Expression '# c' }; g; Write-Host 'after'"
+        )
+        self.assertEqual(output, "Write-Host 'after'")
+
+    def test_the_body_goes_on_past_a_blank_it_hands_to_invoke_expression(self):
+        output = self._deobfuscate_iterative(
+            "function g { Invoke-Expression ' '; 'rest' }; Write-Host (g)"
+        )
+        self.assertEqual(output, "Write-Host 'rest'")
+
+    @opportunity
+    def test_a_call_handing_a_blank_writes_nothing_into_the_variable_it_assigns(self):
+        output = self._deobfuscate_iterative(
+            "function g { Invoke-Expression ' ' }; $x = 5; $x = g; Write-Host \"[$x]\""
+        )
+        self.assertEqual(output, "Write-Host '[]'")
 
 
 class TestPs1AnEmulatedCallCountsAgainstTheStepBudget(TestPs1):

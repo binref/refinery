@@ -20,6 +20,7 @@ from refinery.lib.scripts.ps1.analysis.values import (
 from refinery.lib.scripts.ps1.ast import (
     get_command_name,
     get_member_name,
+    get_named_blocks,
     resolve_command_name,
     string_value,
 )
@@ -308,6 +309,30 @@ def parsed_code(code: str) -> Ps1Script | None:
     if any(isinstance(node, Ps1ErrorNode) for node in script.walk()):
         return None
     return script
+
+
+def holds_no_statement(script: Ps1Script) -> bool:
+    """
+    Whether *script* holds no code at all: no statement, no named block and no `param` block.
+    """
+    return not script.body and not get_named_blocks(script) and script.param_block is None
+
+
+def runs_as_nothing(code: str) -> bool:
+    """
+    Whether `Invoke-Expression` handed *code* does nothing: the text is not empty, and holds no
+    statement, only blanks and comments. Measured on 5.1, `Invoke-Expression ' '` and
+    `Invoke-Expression '# c'` raise nothing, write nothing, leave `$Error` and `$?` as they were,
+    and the code around them goes on with its next statement. The empty text is not one of them: the
+    binder rejects it as an argument. Text whose first character past the blanks opens no comment
+    begins a statement or a parse error, so only text that may be blank is parsed at all, which a
+    whole payload would cost.
+    """
+    text = code.lstrip()
+    if not code or text and not text.startswith(('#', '<#')):
+        return False
+    script = parsed_code(code)
+    return script is not None and holds_no_statement(script)
 
 
 @functools.lru_cache(maxsize=4096)

@@ -636,9 +636,9 @@ class TestPs1RemovalGuardsAreWitnessed(TestBase):
 
     def test_that_a_statement_answers_for_the_bodies_it_runs_is_witnessed(self):
         self._assertWitnessed(
-            [_EMULATOR_EXTRA],
+            [_EMULATOR],
             patch.object(effects, '_leaves_a_block_of', lambda site, stmt, faults, kinds: False),
-            notices='test_a_call_to_a_function_that_emitted_nothing_goes_with_its_definition')
+            notices='test_iex_trampoline_function')
 
     def test_the_parameter_set_a_positional_block_lands_in_is_witnessed(self):
         self._assertWitnessed(
