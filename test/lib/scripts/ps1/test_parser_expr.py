@@ -1325,3 +1325,18 @@ class TestPs1AVariableNameMayHoldLettersOutsideAscii(TestBase):
         self.assertEqual(len(script.body), 1)
         names = [node.name for node in script.walk() if isinstance(node, Ps1Variable)]
         self.assertEqual(names, ['café'])
+
+    def test_a_number_that_is_no_decimal_digit_ends_the_name(self):
+        for character in ('²', '½', 'Ⅲ', '①'):
+            for source in (F'Write-Host $x{character}', F'Write-Host "$x{character}"'):
+                with self.subTest(source):
+                    names = [
+                        node.name for node in Ps1Parser(source).parse().walk()
+                        if isinstance(node, Ps1Variable)
+                    ]
+                    self.assertEqual(names, ['x'])
+
+    def test_a_decimal_digit_of_another_script_continues_the_name(self):
+        script = Ps1Parser('$x٣ = 1').parse()
+        names = [node.name for node in script.walk() if isinstance(node, Ps1Variable)]
+        self.assertEqual(names, ['x٣'])

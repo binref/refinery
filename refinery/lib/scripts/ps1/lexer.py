@@ -16,6 +16,7 @@ from refinery.lib.scripts.ps1.token import (
     Ps1TokenKind,
     forces_new_token,
     forces_new_token_after_number,
+    is_name_character,
     is_whitespace,
     verbatim_text_end,
 )
@@ -546,7 +547,7 @@ class Ps1Lexer:
                     self.pos += 2
                     self._skip_subexpression_content()
                     continue
-                if nc.isalnum() or nc in _VARIABLE_START_CHARS:
+                if is_name_character(nc) or nc in _VARIABLE_START_CHARS:
                     m = _VARIABLE_PATTERN.match(src, self.pos + 1)
                     if m:
                         has_expansion = True
@@ -699,7 +700,7 @@ class Ps1Lexer:
 
             if c == '$' or (c == '@' and self.pos + 1 < length and src[self.pos + 1] not in '({'):
                 nc = src[self.pos + 1] if self.pos + 1 < length else ''
-                if nc and (nc.isalnum() or nc in _VARIABLE_START_CHARS):
+                if nc and (is_name_character(nc) or nc in _VARIABLE_START_CHARS):
                     token = self._read_variable(c)
                     if self.mode == Ps1LexerMode.ARGUMENT:
                         fc = self._peek()

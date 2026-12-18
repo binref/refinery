@@ -130,12 +130,46 @@ NORMALIZE_QUOTES = str.maketrans({
     '\u201E': '"',
 })
 
-#: A variable name as 5.1 reads one: its characters are letters and digits of any script, the
-#: underscore and, after the first, the question mark. Measured, `$café` is one variable.
+
+def is_name_character(character: str) -> bool:
+    """
+    Whether 5.1 reads *character* as part of a variable name: a letter or a decimal digit of any
+    script, or the underscore. It asks `Char.IsLetterOrDigit` of each UTF-16 code unit, so a number
+    that is no decimal digit ends a name, as `²`, `½` and `Ⅲ` do, and so does a character beyond the
+    Basic Multilingual Plane, which is two code units that are neither.
+    """
+    if character == '_':
+        return True
+    return character < '\U00010000' and (character.isalpha() or character.isdecimal())
+
+
+def _name_character_class() -> str:
+    """
+    The class of a regular expression that matches what `is_name_character` accepts: Python's `\\w`,
+    which is a letter, a digit or a number of any kind and the underscore, without the numbers that
+    are no decimal digit and without every character beyond the Basic Multilingual Plane.
+    """
+    excluded: list[str] = []
+    for code in range(0x80, 0x10000):
+        character = chr(code)
+        if not character.isalnum() or is_name_character(character):
+            continue
+        if excluded and ord(excluded[-1][-1]) == code - 1:
+            excluded[-1] = F'{excluded[-1][0]}{character}'
+        else:
+            excluded.append(character)
+    spans = ''.join(span if len(span) == 1 else F'{span[0]}-{span[1]}' for span in excluded)
+    return F'[^\\W{spans}\U00010000-\U0010FFFF]'
+
+
+_NAME_CHARACTER = _name_character_class()
+
+#: A variable name as 5.1 reads one: its characters are those `is_name_character` accepts and,
+#: after the first, the question mark. Measured, `$café` is one variable.
 _VARIABLE_PATTERN_CORE = (
-    r'(?:\w+:(?!:))?'
-    r'(?:\{[^}]+\}|\w[\w?]*)'
-    r'|[$?^]'
+    F'(?:{_NAME_CHARACTER}+:(?!:))?'
+    F'(?:\\{{[^}}]+\\}}|{_NAME_CHARACTER}(?:{_NAME_CHARACTER}|\\?)*)'
+    '|[$?^]'
 )
 
 
