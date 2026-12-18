@@ -26,6 +26,7 @@ BACKTICK_ENCODE = {v: F'`{k}' for k, v in BACKTICK_ESCAPE.items()}
 SINGLE_QUOTES = frozenset("'\u2018\u2019\u201A\u201B")
 DOUBLE_QUOTES = frozenset('"\u201C\u201D\u201E')
 DASHES = frozenset('-\u2013\u2014\u2015')
+_DASH_CHARACTERS = ''.join(sorted(DASHES))
 
 #: The Unicode general categories a space, a line separator and a paragraph separator carry. Above
 #: Latin-1 these are the whole of PowerShell's whitespace rule, which asks `char.IsSeparator` and
@@ -103,6 +104,14 @@ def forces_new_token(c: str) -> bool:
     if c < '\x80':
         return c in _ASCII_FORCE_NEW_TOKEN
     return is_whitespace(c)
+
+
+def parameter_name(written: str) -> str:
+    """
+    The name a parameter written as *written* binds, lowercased and without its dash. 5.1 reads
+    each of `DASHES` as the dash, measured: `switch –regex` is `switch -regex`.
+    """
+    return written.lstrip(_DASH_CHARACTERS).lower()
 
 
 def forces_new_token_after_number(c: str) -> bool:

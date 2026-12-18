@@ -33,6 +33,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1TypeExpression,
     Ps1Variable,
 )
+from refinery.lib.scripts.ps1.token import parameter_name
 
 _OBJECT = named_type('System.Object')
 _STRING = named_type('System.String')
@@ -237,7 +238,7 @@ def _named_by(written: str, declared: Sequence[_Parameter]) -> _Parameter | None
     The declared parameter the name *written* binds: the one it spells in full, or else the one it
     is a prefix of. `None` where it spells none and is a prefix of none or of more than one.
     """
-    name = written.removeprefix('-').lower()
+    name = parameter_name(written)
     if not name:
         return None
     for parameter in declared:

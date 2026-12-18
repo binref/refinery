@@ -11,6 +11,7 @@ from refinery.lib.scripts import Block, Statement
 from refinery.lib.scripts.ps1.ast import get_command_name
 from refinery.lib.scripts.ps1.parser import Ps1Parser
 from refinery.lib.scripts.ps1.synth import Ps1Synthesizer
+from refinery.lib.scripts.ps1.token import parameter_name
 from refinery.lib.scripts.ps1.model import (
     Expression,
     Ps1ArrayExpression,
@@ -1876,7 +1877,7 @@ class TestPs1AParameterMayBeWrittenWithATypographicDash(TestBase):
         flags = [node.regex for node in script.walk() if isinstance(node, Ps1SwitchStatement)]
         self.assertEqual(flags, [True])
 
-    def test_a_parameter_written_with_any_dash_is_named_by_the_ascii_dash(self):
+    def test_a_parameter_written_with_any_dash_keeps_it_and_binds_the_name_it_spells(self):
         for dash in ('–', '—', '―'):
             with self.subTest(dash=hex(ord(dash))):
                 script = Ps1Parser(F'Get-Item {dash}Path x').parse()
@@ -1884,7 +1885,8 @@ class TestPs1AParameterMayBeWrittenWithATypographicDash(TestBase):
                     node.name for node in script.walk()
                     if isinstance(node, Ps1CommandArgument) and node.name
                 ]
-                self.assertEqual(names, ['-Path'])
+                self.assertEqual(names, [F'{dash}Path'])
+                self.assertEqual([parameter_name(name) for name in names], ['path'])
 
 
 class TestPs1ASwitchFlagMayBeAbbreviated(TestBase):

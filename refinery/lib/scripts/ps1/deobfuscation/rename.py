@@ -30,6 +30,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1StringLiteral,
     Ps1Variable,
 )
+from refinery.lib.scripts.ps1.token import parameter_name
 
 #: The qualifiers under which a reference names a variable of the session state. A name is one name
 #: under every one of them, so a rename renames it under each.
@@ -174,7 +175,7 @@ def _parameter_arguments(
                 or argument.kind is Ps1CommandArgumentKind.POSITIONAL
             ):
                 continue
-            written = argument.name.lstrip('-').lower()
+            written = parameter_name(argument.name)
             bound = {key for key in parameters if written and key.startswith(written)}
             if not bound:
                 continue

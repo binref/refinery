@@ -144,6 +144,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1Variable,
     Ps1WhileLoop,
 )
+from refinery.lib.scripts.ps1.token import parameter_name
 
 
 def _canonical_read_set(
@@ -411,7 +412,7 @@ def _is_writing_parameter(name: str) -> bool:
     as one: the match is a prefix test, not equality. An abbreviation short enough to be ambiguous
     is a runtime error in PowerShell, so rejecting it here costs nothing.
     """
-    name = name.lstrip('-').lower()
+    name = parameter_name(name)
     return bool(name) and any(parameter.startswith(name) for parameter in _WRITING_PARAMETERS)
 
 

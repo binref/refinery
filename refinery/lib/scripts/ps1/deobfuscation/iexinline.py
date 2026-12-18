@@ -76,6 +76,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1TypeExpression,
     Ps1Variable,
 )
+from refinery.lib.scripts.ps1.token import parameter_name
 
 _IEX_NAMES = frozenset({'iex', 'invoke-expression'})
 
@@ -203,7 +204,7 @@ def _is_command_switch(arg) -> bool:
         isinstance(arg, Ps1CommandArgument)
         and arg.kind == Ps1CommandArgumentKind.SWITCH
         and isinstance(arg.name, str)
-        and arg.name.lower().startswith('-c')
+        and parameter_name(arg.name).startswith('c')
     )
 
 

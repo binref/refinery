@@ -303,6 +303,15 @@ class TestPs1CallOperatorRemoval(TestPs1):
         self._assertUnchanged(source, Ps1Simplifications)
 
 
+class TestPs1AParameterWrittenWithATypographicDash(TestPs1):
+
+    def test_a_native_program_is_handed_the_parameter_as_written(self):
+        self._assertKept('cmd.exe /c echo –x')
+
+    def test_a_cmdlet_parameter_is_written_with_the_dash_it_binds_by(self):
+        self._assertDeobfuscatesTo('Get-Item –Path x', 'Get-Item -Path x')
+
+
 class TestPs1ABacktickInAQuotedCommandNameIsPartOfTheName(TestPs1):
 
     def test_a_single_quoted_name_holding_a_backtick_is_not_another_command(self):

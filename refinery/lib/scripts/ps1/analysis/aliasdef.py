@@ -28,6 +28,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1CommandArgumentKind,
     Ps1CommandInvocation,
 )
+from refinery.lib.scripts.ps1.token import parameter_name
 
 #: The command names that define an alias. `sal` and `nal` are themselves default aliases of
 #: `Set-Alias` and `New-Alias`; they are matched by spelling here because a script that has not
@@ -125,7 +126,7 @@ def extract_alias_definition(cmd: Ps1CommandInvocation) -> AliasDefinition | Non
             if awaiting is not None:
                 refuse = True
                 awaiting = None
-            parameter = arg.name.lstrip('-').lower()
+            parameter = parameter_name(arg.name)
             wanted = (
                 _NAME_PARAMS if parameter in _NAME_PARAMS else
                 _VALUE_PARAMS if parameter in _VALUE_PARAMS else None)

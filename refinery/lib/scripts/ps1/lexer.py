@@ -469,8 +469,9 @@ class Ps1Lexer:
 
     def _try_parameter(self) -> Ps1Token | None:
         """
-        The parameter a dash begins, named with the ASCII dash whichever of `DASHES` it is written
-        with: 5.1 reads them all as the one dash, measured, `switch –regex` is `switch -regex`.
+        The parameter a dash begins, written as it stands, with whichever of `DASHES` it begins:
+        a native program is handed that text, where a command or a `switch` reads the name the
+        text binds (`refinery.lib.scripts.ps1.token.parameter_name`).
         """
         src = self.source
         length = len(src)
@@ -495,7 +496,7 @@ class Ps1Lexer:
                 self.pos += 1
                 break
             self.pos += 1
-        return Ps1Token(Ps1TokenKind.PARAMETER, F'-{src[start + 1:self.pos]}', start)
+        return Ps1Token(Ps1TokenKind.PARAMETER, src[start:self.pos], start)
 
     def _read_argument_dash(self) -> Ps1Token:
         """

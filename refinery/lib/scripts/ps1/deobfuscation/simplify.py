@@ -49,7 +49,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1UnaryExpression,
     Ps1Variable,
 )
-from refinery.lib.scripts.ps1.token import _strip_backtick_noop
+from refinery.lib.scripts.ps1.token import _strip_backtick_noop, parameter_name
 from refinery.lib.scripts.win32const import DEFAULT_ENVIRONMENT_TEMPLATE
 
 _KNOWN_ENV_NAMES: dict[str, str] = {
@@ -240,7 +240,7 @@ class Ps1Simplifications(Transformer):
                 set_value(node, 'name', _strip_backtick_noop(node.name))
                 self.mark_changed()
             if self._binds_parameters_by_name(node):
-                name_lower = node.name.lower()
+                name_lower = F'-{parameter_name(node.name)}'
                 # The command's own record answers first: an exact spelling can be the alias of
                 # a longer parameter on this cmdlet — `Add-Member -Type` names `MemberType` —
                 # and the union tables below would read that spelling as the full name of a
@@ -251,11 +251,9 @@ class Ps1Simplifications(Transformer):
                 if normalized is None:
                     normalized = KNOWN_PS_SWITCHES.get(name_lower)
                 if normalized is None:
-                    bare = name_lower.lstrip('-')
-                    if bare != name_lower:
-                        canonical = ALL_PARAMETER_NAMES.get(bare)
-                        if canonical is not None:
-                            normalized = F'-{canonical}'
+                    canonical = ALL_PARAMETER_NAMES.get(parameter_name(node.name))
+                    if canonical is not None:
+                        normalized = F'-{canonical}'
                 if normalized is not None and normalized != node.name:
                     set_value(node, 'name', normalized)
                     self.mark_changed()
@@ -388,7 +386,7 @@ class Ps1Simplifications(Transformer):
         for arg in node.arguments:
             if isinstance(arg, Ps1CommandArgument):
                 if arg.kind == Ps1CommandArgumentKind.NAMED:
-                    if arg.name.lstrip('-').lower() == 'class' and isinstance(arg.value, Ps1StringLiteral):
+                    if parameter_name(arg.name) == 'class' and isinstance(arg.value, Ps1StringLiteral):
                         normalized = self._normalize_type_name(arg.value.value)
                         if normalized != arg.value.value:
                             substitute_field(arg, 'value', Ps1StringLiteral(

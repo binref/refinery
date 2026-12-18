@@ -96,6 +96,7 @@ from refinery.lib.scripts.ps1.token import (
     Ps1Token,
     Ps1TokenKind,
     _strip_backtick_noop,
+    parameter_name,
 )
 
 _T = TypeVar('_T')
@@ -1837,7 +1838,7 @@ class Ps1Parser:
         value: Expression | None = None
         with self._mode(Ps1LexerMode.ARGUMENT):
             while self._at(Ps1TokenKind.PARAMETER):
-                p = self._current.value.lower().lstrip('-').rstrip(':')
+                p = parameter_name(self._current.value).rstrip(':')
                 self._advance()
                 self._skip_newlines()
                 flag = next((name for name in _SWITCH_FLAGS if p and name.startswith(p)), None)
@@ -2373,7 +2374,7 @@ class Ps1Parser:
                 name = self._advance().value
                 self._skip_newlines()
             if self._at(Ps1TokenKind.PARAMETER):
-                param = self._current.value.lower().lstrip('-').rstrip(':')
+                param = parameter_name(self._current.value).rstrip(':')
                 self._advance()
                 self._skip_newlines()
                 if param == 'supportedcommand':

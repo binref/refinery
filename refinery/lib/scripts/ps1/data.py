@@ -26,6 +26,7 @@ from collections import defaultdict
 from refinery.lib.json import loads
 from refinery.lib.resources import datapath
 from refinery.lib.scripts.ps1.dotnet import Ps1TypeName, parse_type_name
+from refinery.lib.scripts.ps1.token import parameter_name
 
 SCHEMA_VERSION = 1
 
@@ -825,7 +826,7 @@ def abbreviated_parameter(command: str, written: str) -> str | None:
     pools = _abbreviation_pools(command)
     if pools is None:
         return None
-    written = written.lower().lstrip('-')
+    written = parameter_name(written)
     if not written:
         return None
     own, common = pools

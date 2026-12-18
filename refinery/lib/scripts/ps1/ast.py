@@ -69,6 +69,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1Variable,
     Ps1WhileLoop,
 )
+from refinery.lib.scripts.ps1.token import parameter_name
 
 
 def standalone_command_statement(cmd: Ps1CommandInvocation) -> Statement | None:
@@ -789,7 +790,7 @@ def binds_parameter(written: str, parameter: str) -> bool:
     drop such a call is refused by `refinery.lib.scripts.ps1.deobfuscation.substitution`, which
     reads `binding_fails`.
     """
-    written = written.lstrip('-').lower()
+    written = parameter_name(written)
     return bool(written) and parameter.startswith(written)
 
 
