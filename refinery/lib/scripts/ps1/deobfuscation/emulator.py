@@ -296,6 +296,24 @@ _MATCHES_NAME = 'matches'
 _ENGINE_SUPPLIED_VARIABLES = PS1_ENGINE_VARIABLES | frozenset(PS1_KNOWN_VARIABLES)
 
 
+def _equals(left: Ps1Fact, right: Ps1Fact) -> bool:
+    """
+    What `Object.Equals` answers for two values the domain holds, short of a `Decimal`: an array is
+    equal only to itself, two values of one type are equal where their values are, and a Double is
+    equal to another by its number, so the two zeros are equal and NaN is equal to NaN.
+    """
+    if left is right:
+        return True
+    if not isinstance(left, Ps1Constant) or not isinstance(right, Ps1Constant):
+        return False
+    if left.type != right.type:
+        return False
+    here, there = left.payload, right.payload
+    if isinstance(here, float) and isinstance(there, float):
+        return here == there or here != here and there != there
+    return left == right
+
+
 def _read(value: Ps1Fact) -> Ps1Fact:
     """
     What an operator, a conversion, a method and a parameter read *value* as: nothing written is
@@ -1867,12 +1885,13 @@ class _Ps1Interpreter:
         """
         What an array's `Contains` method answers: whether an element is `Equals` to the item, which
         for two values of the domain is that they have one type and one value, and for an array that
-        it is the same array. A `Decimal` is refused, because .NET calls two of them equal across
-        the places they were written with and a fact does not.
+        it is the same array. Two Doubles are equal by their value, so `0.0` and `-0.0` are, which a
+        fact tells apart, and so is NaN with itself. A `Decimal` is refused, because .NET calls two
+        of them equal across the places they were written with and a fact does not.
         """
         if any(type_of(one) == _DECIMAL for one in (*elements, item)):
             raise _Ps1InterpreterError
-        return _TRUE if any(one is item or one == item for one in elements) else _FALSE
+        return _TRUE if any(_equals(one, item) for one in elements) else _FALSE
 
     def _eval_static_invoke(self, node: Ps1InvokeMember) -> Ps1Fact:
         if not isinstance(node.object, Ps1TypeExpression):

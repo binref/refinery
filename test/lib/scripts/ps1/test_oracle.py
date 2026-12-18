@@ -348,9 +348,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "function f { $a = @(0, 0, 0); $i = 0; $a[$i] = ($i = 2); $a -join ',' }; Write-Host (f)":
         'The output writes `2,0,0` where the snippet writes `0,0,2`: an element store evaluates '
         'its right side before the index, and the emulator evaluates the index first.',
-    'function f { @(0.0).Contains(-0.0) }; Write-Host (f)':
-        'The output writes `False` where the snippet writes `True`: `Equals` calls the two zeros '
-        'equal, and the emulator compares their signs.',
     "switch (0.1d) { 0.1 { Write-Host 'A' } default { Write-Host 'B' } }":
         'The output writes `B` where the snippet writes `A`: a Decimal and a Double are compared '
         'by Python, which calls `0.1d` and `0.1` different.',

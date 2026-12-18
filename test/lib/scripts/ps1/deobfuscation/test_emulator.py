@@ -2594,6 +2594,17 @@ class TestPs1AQuotedMemberNameIsTheMemberItSpells(TestPs1):
         """)
 
 
+class TestPs1AnArrayContainsAnElementItsEqualsAccepts(TestPs1):
+
+    def test_negative_zero_is_contained_in_an_array_holding_zero(self):
+        self._assertDeobfuscatesTo("""
+            function f { @(0.0).Contains(-0.0) }
+            Write-Host (f)
+        """, """
+            Write-Host ($True)
+        """)
+
+
 class TestPs1ASessionDefaultIsNotReadAsNull(TestPs1):
 
     def test_the_default_error_view_is_not_read_as_null_before_the_script_sets_it(self):
