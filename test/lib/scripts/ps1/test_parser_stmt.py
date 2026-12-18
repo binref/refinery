@@ -1849,6 +1849,26 @@ class TestPs1AFunctionNamedForAnAliasCharacterDoesNotSwallowTheScript(TestBase):
         self.assertEqual(len(script.body), 2)
 
 
+class TestPs1AFunctionNameIsTheNameItsWordSpells(TestBase):
+
+    def _names(self, source: str) -> list[str]:
+        return [
+            node.name for node in Ps1Parser(source).parse().walk()
+            if isinstance(node, Ps1FunctionDefinition)
+        ]
+
+    def test_quotes_inside_the_word_are_not_part_of_the_name(self):
+        for source in (
+            "function Inv'oke-Th'ing { 1 }",
+            'function Inv"oke-Th"ing { 1 }',
+        ):
+            with self.subTest(source):
+                self.assertEqual(self._names(source), ['Invoke-Thing'])
+
+    def test_a_word_without_quotes_is_its_name(self):
+        self.assertEqual(self._names('function global:Get-Thing { 1 }'), ['global:Get-Thing'])
+
+
 class TestPs1ASwitchFlagMayBeAbbreviated(TestBase):
 
     def test_an_abbreviated_regex_flag_makes_the_switch_match_by_pattern(self):

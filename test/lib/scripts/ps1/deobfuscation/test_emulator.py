@@ -2689,6 +2689,34 @@ class TestPs1AnEmulatedCallRunsTheCmdletItsNameDenotes(TestPs1):
         """)
 
 
+class TestPs1AFunctionWhoseNameIsWrittenWithQuotesIsCalledByThatName(TestPs1):
+
+    def test_a_call_by_the_plain_name_runs_the_function(self):
+        self._assertDeobfuscatesTo("""
+            function Inv'oke-Th'ing { 'x' }
+            Write-Host (Invoke-Thing)
+        """, """
+            Write-Host 'x'
+        """)
+
+    def test_a_call_written_with_the_same_quotes_runs_the_function(self):
+        self._assertDeobfuscatesTo("""
+            function Inv'oke-Th'ing { 'x' }
+            Write-Host (Inv'oke-Th'ing)
+        """, """
+            Write-Host 'x'
+        """)
+
+    def test_a_function_the_script_calls_by_the_plain_name_is_kept(self):
+        self._assertDeobfuscatesTo("""
+            function Inv'oke-Th'ing { Write-Host 'x' }
+            Invoke-Thing
+        """, """
+            function Invoke-Thing { Write-Host 'x' }
+            Invoke-Thing
+        """)
+
+
 class TestPs1ASessionDefaultIsNotReadAsNull(TestPs1):
 
     def test_the_default_error_view_is_not_read_as_null_before_the_script_sets_it(self):

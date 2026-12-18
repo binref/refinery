@@ -208,6 +208,13 @@ _VARIABLE_FRAG = re.compile(
 
 _MERGING_PATTERN = re.compile(r'(\d|\*)?>&(\d)')
 
+#: The characters of a word that quote or escape a part of it rather than being part of the name.
+_NAME_QUOTING = SINGLE_QUOTES | DOUBLE_QUOTES | frozenset('`')
+
+#: A function name that prints back as the bare word it is: letters, digits and the punctuation a
+#: command name is spelled with, and nothing a word would have to quote.
+_PLAIN_NAME = re.compile(r'[\w.:-]+')
+
 #: The flags of a `switch` statement, in the order 5.1 tries them: a flag is written as any prefix
 #: of its name, and measured, `switch -r` is `switch -regex`.
 _SWITCH_FLAGS = (
@@ -1919,6 +1926,24 @@ class Ps1Parser:
         body = self._parse_block()
         return Ps1TrapStatement(offset=offset, type_name=type_name, body=body)
 
+    def _function_name(self, token: Ps1Token) -> str:
+        """
+        The name a `function` statement defines from the word *token* it is written as. Measured,
+        a name in quotes is no name at all, `function 'a b' { }` does not parse, while quotes inside
+        the word are read off it as they are off a command name: `function Inv'oke-Th'ing` defines
+        `Invoke-Thing`. The word is kept as written where what it spells is no plain word, which no
+        other spelling would print back as the same name.
+        """
+        word = token.value
+        if token.kind is not Ps1TokenKind.GENERIC_TOKEN or not any(
+            character in word for character in _NAME_QUOTING
+        ):
+            return word
+        spelled = self._parse_generic_as_string(token)
+        if isinstance(spelled, Ps1StringLiteral) and _PLAIN_NAME.fullmatch(spelled.value):
+            return spelled.value
+        return word
+
     def _parse_function_definition(self) -> Ps1FunctionDefinition:
         offset = self._current.offset
         kw = self._advance()
@@ -1927,7 +1952,7 @@ class Ps1Parser:
         with self._mode(Ps1LexerMode.ARGUMENT):
             self._skip_newlines()
             if self._current.kind not in _FUNCTION_NAME_FORBIDDEN_KINDS:
-                name = self._advance().value
+                name = self._function_name(self._advance())
         with self._mode(Ps1LexerMode.EXPRESSION):
             self._skip_newlines()
             if self._at(Ps1TokenKind.LPAREN):
