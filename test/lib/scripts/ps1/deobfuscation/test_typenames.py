@@ -565,6 +565,9 @@ class TestPs1AMemberListingIsTheOneOfTheValuesOwnType(TestPs1):
             Write-Host ($q | Get-Member)[0].Name
         """), "Write-Host 'Clone'")
 
+    def test_an_environment_name_is_not_the_automatic_variable_of_that_name(self):
+        self._assertKept('Write-Host ($env:PID | Get-Member)[0].Name')
+
     def test_a_constraint_that_converts_the_value_does_not_leave_the_type_of_the_value(self):
         for constraint in ('regex', 'uri', 'xml', 'type'):
             with self.subTest(constraint):
