@@ -468,6 +468,10 @@ class Ps1Lexer:
         return None
 
     def _try_parameter(self) -> Ps1Token | None:
+        """
+        The parameter a dash begins, named with the ASCII dash whichever of `DASHES` it is written
+        with: 5.1 reads them all as the one dash, measured, `switch –regex` is `switch -regex`.
+        """
         src = self.source
         length = len(src)
         start = self.pos
@@ -491,7 +495,7 @@ class Ps1Lexer:
                 self.pos += 1
                 break
             self.pos += 1
-        return Ps1Token(Ps1TokenKind.PARAMETER, src[start:self.pos], start)
+        return Ps1Token(Ps1TokenKind.PARAMETER, F'-{src[start + 1:self.pos]}', start)
 
     def _read_argument_dash(self) -> Ps1Token:
         """

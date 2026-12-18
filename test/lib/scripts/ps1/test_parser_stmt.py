@@ -1869,6 +1869,24 @@ class TestPs1AFunctionNameIsTheNameItsWordSpells(TestBase):
         self.assertEqual(self._names('function global:Get-Thing { 1 }'), ['global:Get-Thing'])
 
 
+class TestPs1AParameterMayBeWrittenWithATypographicDash(TestBase):
+
+    def test_a_switch_flag_written_with_an_en_dash_is_the_flag(self):
+        script = Ps1Parser("switch –regex ('abc') { 'a.c' { 1 } }").parse()
+        flags = [node.regex for node in script.walk() if isinstance(node, Ps1SwitchStatement)]
+        self.assertEqual(flags, [True])
+
+    def test_a_parameter_written_with_any_dash_is_named_by_the_ascii_dash(self):
+        for dash in ('–', '—', '―'):
+            with self.subTest(dash=hex(ord(dash))):
+                script = Ps1Parser(F'Get-Item {dash}Path x').parse()
+                names = [
+                    node.name for node in script.walk()
+                    if isinstance(node, Ps1CommandArgument) and node.name
+                ]
+                self.assertEqual(names, ['-Path'])
+
+
 class TestPs1ASwitchFlagMayBeAbbreviated(TestBase):
 
     def test_an_abbreviated_regex_flag_makes_the_switch_match_by_pattern(self):

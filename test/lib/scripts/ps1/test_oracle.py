@@ -337,9 +337,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     '$e = (1, 2, 3).GetEnumerator(); $e | Out-Null; Write-Host $e.MoveNext()':
         'The output writes `True` where the snippet writes `False`: the pipeline drains the '
         'enumerator, and it is removed as one without effect.',
-    "switch –regex ('abc') { 'a.c' { Write-Host 'hit' } default { Write-Host 'miss' } }":
-        'The output writes `miss` where the snippet writes `hit`: a flag written with a '
-        'typographic dash is dropped.',
     'function f([int]$n) { $n = $n / 2; $n }; Write-Host (f 5)':
         'The output writes `2,5` where the snippet writes `2`: a typed parameter converts every '
         'later store, and the emulator converts only the bound argument.',
