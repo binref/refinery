@@ -1033,7 +1033,6 @@ class TestPs1AFoldOverAPreferenceThatTheEnumModelDoesNotComputeYet(TestPs1):
         self.assertEqual(
             self._deobfuscate('$x = $ErrorActionPreference -eq $WarningPreference'), '$x = $True')
 
-    @opportunity
     def test_a_preference_formatted_writes_its_member_name(self):
         self.assertEqual(
             self._deobfuscate('$x = $VerbosePreference -f 1'), "$x = 'SilentlyContinue'")
