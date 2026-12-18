@@ -1233,6 +1233,15 @@ class TestPs1ABindingErrorKeepsTheVariableCommand(TestPs1):
     def test_a_value_only_switch_turned_off_reads_the_variable_object(self):
         self._assertUnchanged('Get-Variable x -ValueOnly:$false', Ps1WildcardResolution)
 
+    def test_a_variable_command_handed_the_stop_parsing_text_stays(self):
+        for source in (
+            'Set-Variable x --% a',
+            'Set-Variable x -Value --% a',
+            'Set-Item variable:x --% a',
+        ):
+            with self.subTest(source):
+                self._assertUnchanged(source, Ps1WildcardResolution)
+
     @backlog
     def test_a_lookup_of_a_name_the_script_never_sets_keeps_its_error(self):
         self._assertUnchanged('Write-Output (Get-Variable zzq -ValueOnly)', Ps1WildcardResolution)

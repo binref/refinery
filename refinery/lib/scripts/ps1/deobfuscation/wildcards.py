@@ -64,6 +64,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1ScopeModifier,
     Ps1StringLiteral,
     Ps1Variable,
+    Ps1VerbatimArgument,
 )
 from refinery.lib.scripts.ps1.patterns import is_wildcard_pattern, literal_name
 
@@ -681,14 +682,17 @@ class Ps1WildcardResolution(VariableTypeAwareTransformer):
         """
         The one value a variable write *node* assigns: the `-Value` it binds, or the one free
         argument left for it. A second free argument is a call the binder rejects, which
-        `refinery.lib.scripts.ps1.deobfuscation.substitution` refuses to fold away.
+        `refinery.lib.scripts.ps1.deobfuscation.substitution` refuses to fold away. The text after
+        the stop-parsing token is no such value: it hands the command two arguments, `--%` and the
+        text (`refinery.lib.scripts.ps1.model.Ps1VerbatimArgument`), and an assignment has no
+        spelling for either.
         """
         named = bound_argument_value(node, 'value')
-        if named is not None:
-            return named
-        if len(positionals) != 1:
-            return None
-        return positionals[0]
+        if named is None:
+            if len(positionals) != 1:
+                return None
+            named = positionals[0]
+        return None if isinstance(named, Ps1VerbatimArgument) else named
 
     def _handle_set_item_variable(
         self,
