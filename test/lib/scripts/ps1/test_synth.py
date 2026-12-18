@@ -716,6 +716,18 @@ class TestPs1AStringValueIsPrintedAsTextThatReadsBackAsIt(TestBase):
                 self.assertEqual(read, [value])
 
 
+class TestPs1ATextHoldingASurrogatePairPrintsTheCharacterItEncodes(TestBase):
+
+    def test_a_surrogate_pair_is_written_as_one_character(self):
+        pair, character = chr(0xD83D) + chr(0xDE00), chr(0x1F600)
+        for value, printed in (
+            (F'a{pair}b', F"'a{character}b'"),
+            (F'{pair}\n', F'"{character}`n"'),
+        ):
+            with self.subTest(printed.encode('unicode_escape')):
+                self.assertEqual(Ps1Synthesizer().convert(make_string_literal(value)), printed)
+
+
 class TestPs1TheTextAfterTheStopParsingTokenPrintsBackAsWritten(TestBase):
 
     def _printed(self, source: str) -> str:

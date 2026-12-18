@@ -90,6 +90,18 @@ from refinery.lib.scripts.ps1.token import (
 _ESCAPED_IN_EXPANDABLE_TEXT = DOUBLE_QUOTES | frozenset('`$')
 
 
+def _joined_pairs(value: str) -> str:
+    """
+    The text *value* holds, with each surrogate pair written as the one character it encodes. A
+    String holds UTF-16 code units, and a fold that joins two `Char` values of a pair builds the two
+    halves where the text of a script holds the character; a half that no other half completes is
+    left as it is.
+    """
+    if value.isascii():
+        return value
+    return value.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'surrogatepass')
+
+
 def expandable_text(value: str) -> str:
     """
     The text inside a double-quoted string that 5.1 reads back as `value`. A character with an
@@ -98,7 +110,7 @@ def expandable_text(value: str) -> str:
     before a typographic double quote stands for that quote.
     """
     spelled = []
-    for character in value:
+    for character in _joined_pairs(value):
         if character in _ESCAPED_IN_EXPANDABLE_TEXT:
             spelled.append(F'`{character}')
         else:
@@ -114,6 +126,7 @@ def string_spelling(value: str) -> str:
     double-quoted to spare the doubling. Inside single quotes, every quote of that class is written
     twice: measured on 5.1, a doubled quote stands for its second character, so `’’` is `’`.
     """
+    value = _joined_pairs(value)
     if any(character in BACKTICK_ENCODE for character in value):
         return F'"{expandable_text(value)}"'
     if not any(character in SINGLE_QUOTES for character in value):

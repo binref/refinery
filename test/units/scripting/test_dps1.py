@@ -54,6 +54,10 @@ class TestPs1RealWorldSmall(TestUnitBase):
         self.assertIn('$env:ComputerName', result)
         self.assertNotIn('$drive:', result)
 
+    def test_a_string_built_from_the_two_halves_of_a_surrogate_pair_is_written_as_its_character(self):
+        result = b'Write-Host ([char]55357+[char]56832)' | self.load() | bytearray
+        self.assertEqual(result, "Write-Host '\U0001f600'".encode('utf8'))
+
     def test_param_block_with_attributes(self):
         data = b'function F { [CmdletBinding()] param($x) $x }'
         result = data | self.load() | str
