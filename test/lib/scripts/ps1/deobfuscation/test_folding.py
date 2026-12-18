@@ -2781,6 +2781,22 @@ class TestPs1ARegexFoldRefusesWhatPythonReadsDifferently(TestPs1):
         self._assertDeobfuscatesTo("Write-Host ('a{,3}' -replace 'a{,3}', 'x')", "Write-Host 'x'")
 
 
+class TestPs1ARegexPythonCannotCompileIsNotFolded(TestPs1):
+
+    def test_a_repeat_count_past_what_python_holds_is_kept(self):
+        for source in (
+            "Write-Host ('aaa' -split 'a{4294967295}')",
+            "Write-Host ('aaa' -replace 'a{4294967295}', 'b')",
+            "Write-Host ('aaa' -match 'a{4294967295}')",
+        ):
+            with self.subTest(source):
+                self._assertKept(source)
+
+    def test_groups_nested_deeper_than_python_reads_are_kept(self):
+        pattern = '(' * 1000 + 'a' + ')' * 1000
+        self._assertKept(F"Write-Host ('aaa' -replace '{pattern}', 'b')")
+
+
 class TestPs1AHexDumpFoldsAsBitConverterRunsIt(TestPs1):
 
     def test_a_hex_dump_starting_at_the_end_of_the_bytes_raises(self):

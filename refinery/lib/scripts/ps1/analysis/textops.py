@@ -215,7 +215,9 @@ def dotnet_regex_pattern(pattern: str) -> str:
 
     Two more constructs read differently and are handled: a brace that is no .NET quantifier is
     escaped, since .NET matches `{,3}` as text, and a class that subtracts another raises
-    `DotnetRegexError`, which Python has no spelling of.
+    `DotnetRegexError`, which Python has no spelling of. So does a pattern Python's engine cannot
+    hold, which it reports as no `re.error`: a repeat count past its bound, `a{4294967295}`, and
+    groups nested deeper than its parser recurses.
     """
     out: list[str] = []
     i = 0
@@ -267,7 +269,12 @@ def dotnet_regex_pattern(pattern: str) -> str:
             unnamed = True
         out.append(c)
         i += 1
-    return pattern if named and unnamed else ''.join(out)
+    translated = pattern if named and unnamed else ''.join(out)
+    try:
+        re.compile(translated)
+    except (OverflowError, RecursionError) as error:
+        raise DotnetRegexError from error
+    return translated
 
 
 def dotnet_regex_replace(pattern: str, replacement: str, text: str, *, flags: int = 0) -> str:
