@@ -180,9 +180,32 @@ class TestPs1AStoreAVariableRefusesIsNotFoldedIntoItsReads(TestPs1):
 
 class TestPs1APayloadThatDoesNotParseIsNotInlined(TestPs1):
 
-    @todo
     def test_a_payload_missing_its_closing_parenthesis_stays_a_payload(self):
         self.assertIn("'$x = ('", self._deobfuscate("iex '$x = ('"))
+
+    def test_a_payload_whose_string_is_not_closed_stays_a_payload(self):
+        self._assertKept("""
+            Invoke-Expression "Write-Host 'abc"
+            Write-Host 'after'
+        """)
+
+    def test_a_payload_whose_call_is_not_closed_stays_a_payload(self):
+        self._assertKept("""
+            Invoke-Expression 'Write-Host (1'
+            Write-Host 'after'
+        """)
+
+    def test_a_payload_whose_comment_is_not_closed_stays_a_payload(self):
+        self._assertKept("""
+            Invoke-Expression '<# x'
+            Write-Host 'after'
+        """)
+
+    def test_a_payload_whose_here_string_is_not_closed_stays_a_payload(self):
+        self._assertKept("""
+            Invoke-Expression "@'`nabc"
+            Write-Host 'after'
+        """)
 
 
 class TestPs1AFoldedStringNeverBecomesCode(TestPs1):

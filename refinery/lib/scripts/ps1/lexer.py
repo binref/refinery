@@ -175,9 +175,15 @@ _VARIABLE_START_CHARS = '_?{$^'
 
 @dataclass
 class Ps1Lexer:
+    """
+    The tokenizer of PowerShell source. `ran_out` is set once a string, a here-string, a block
+    comment or a `$( )` inside a string has run to the end of the source without its close: the
+    tokens read on as if it had been closed there, while 5.1 refuses such text as incomplete.
+    """
     source: str
     pos: int = 0
     mode: Ps1LexerMode = Ps1LexerMode.ARGUMENT
+    ran_out: bool = False
 
     def _at_end(self) -> bool:
         return self.pos >= len(self.source)
@@ -223,6 +229,7 @@ class Ps1Lexer:
                 return
             self.pos += 1
         self.pos = length
+        self.ran_out = True
 
     def _try_skip_expandable(self) -> bool:
         src = self.source
@@ -253,6 +260,7 @@ class Ps1Lexer:
                     continue
                 return src[start:self.pos]
             self.pos += 1
+        self.ran_out = True
         return src[start:self.pos]
 
     def _skip_subexpression_content(self):
@@ -290,6 +298,7 @@ class Ps1Lexer:
                 self._read_string(DOUBLE_QUOTES, expandable=True)
                 continue
             self.pos += 1
+        self.ran_out = True
 
     def _skip_here_string_header(self):
         src = self.source
@@ -333,6 +342,7 @@ class Ps1Lexer:
             if expandable and self._try_skip_expandable():
                 continue
             self.pos += 1
+        self.ran_out = True
         return src[start:self.pos]
 
     def _read_variable(self, prefix: str) -> Ps1Token:

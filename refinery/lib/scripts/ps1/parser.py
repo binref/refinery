@@ -250,6 +250,18 @@ class Ps1Parser:
         self._previous_end = 0
         self._disable_comma = False
         self._argument_head = False
+        self._ran_out = False
+
+    @property
+    def incomplete(self) -> bool:
+        """
+        Whether the source ended inside a construct it never closed: a string, a here-string, a
+        block comment, or a bracket or block a rule expected to see closed. The tree reads on as if
+        each were closed where the source ends, which keeps what a truncated script holds readable,
+        while 5.1 refuses such text as incomplete and runs none of it: measured, `Invoke-Expression
+        "Write-Host 'abc"` reports `TerminatorExpectedAtEndOfString` and runs nothing.
+        """
+        return self._ran_out or self._lexer.ran_out
 
     @property
     def _current(self) -> Ps1Token:
@@ -381,6 +393,8 @@ class Ps1Parser:
     def _expect(self, kind: Ps1TokenKind) -> Ps1Token:
         if self._current.kind == kind:
             return self._advance()
+        if self._current.kind is Ps1TokenKind.EOF:
+            self._ran_out = True
         return Ps1Token(kind, '', self._current.offset)
 
     def _skip_newlines(self):
@@ -1390,11 +1404,12 @@ class Ps1Parser:
         return parts
 
     @classmethod
-    def _scan_subexpression_extent(cls, text: str, pos: int) -> int:
+    def _scan_subexpression_extent(cls, text: str, pos: int) -> tuple[int, bool]:
         """
         Given that `'$(` occurs at `pos + 2`, skip past the matching closing parenthesis while
         correctly handling nested parentheses and quoted strings. Returns the position immediately
-        after the last one.
+        after the last one, and whether that parenthesis closed the subexpression rather than the
+        text ending inside it.
         """
         length = len(text)
         depth = 1
@@ -1417,17 +1432,20 @@ class Ps1Parser:
             elif sc == ')':
                 depth -= 1
             pos += 1
-        return pos
+        return pos, depth == 0
 
     def _parse_embedded_subexpression(self, text: str, start: int) -> tuple[Ps1SubExpression, int]:
         """
         Parse a `$(...)` subexpression embedded in a string starting at position `start` (which
         points at the dollar). Returns the AST node and the position after the closing parenthesis.
         """
-        end = self._scan_subexpression_extent(text, start)
+        end, closed = self._scan_subexpression_extent(text, start)
+        if not closed:
+            self._ran_out = True
         sub_text = text[start + 2:end - 1]
         sub_parser = Ps1Parser(sub_text)
         sub_stmts = sub_parser._parse_statement_list()
+        self._ran_out = self._ran_out or sub_parser.incomplete
         return Ps1SubExpression(offset=-1, body=sub_stmts), end
 
     def _decode_dq_escapes(self, text: str) -> str:

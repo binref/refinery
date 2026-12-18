@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import functools
 
-from typing import TYPE_CHECKING, Sequence, TypeGuard
+from typing import TYPE_CHECKING, NamedTuple, Sequence, TypeGuard
 
 from refinery.lib.scripts import Node, Statement, set_value
 from refinery.lib.scripts.ps1.analysis.blocks import binds_the_pipeline_variable, reads_one_of
@@ -257,22 +257,44 @@ def reads_what_the_switch_binds(
     return False
 
 
+class Ps1Code(NamedTuple):
+    """
+    What text run as code reads as: the `script` the parser reads it as, and whether 5.1 `parses` it
+    at all. Measured, `Invoke-Expression '}{'` reports `ParseException`, and so does text that ends
+    inside a construct it never closed, `Invoke-Expression "Write-Host 'abc"`; neither runs any of
+    its statements, and the script goes on to its next one. The parser here reads on past both, so
+    the script it reads is no code that runs: one leaves a node standing for what could not be read
+    and the other closes what the text left open, which written into a script in place of the text
+    would stop the whole script from parsing or read the statements after it as part of the string.
+    """
+    script: Ps1Script
+    parses: bool
+
+
+def read_code(code: str) -> Ps1Code | None:
+    """
+    What *code* reads as when it is run as code, or `None` where the parser gives up on it. Each
+    call parses anew, because a caller writes the statements into a script.
+    """
+    try:
+        parser = Ps1Parser(code)
+        script = parser.parse()
+    except Exception:
+        return None
+    parses = not parser.incomplete and not any(
+        isinstance(node, Ps1ErrorNode) for node in script.walk())
+    return Ps1Code(script, parses)
+
+
 def parsed_code(code: str) -> Ps1Script | None:
     """
     The script that text run as code parses to, or `None` where 5.1 refuses to parse it and so
-    runs none of it: measured, `Invoke-Expression '}{'` reports `ParseException` and the script
-    goes on to its next statement. The parser here reads on past such an error and leaves a node
-    standing for what it could not read, so a script holding one is not code that runs, and its
-    statements written into the script in place of the text would stop the whole script from
-    parsing. Each call parses anew, because the caller writes the statements into a script.
+    runs none of it; see `Ps1Code`.
     """
-    try:
-        script = Ps1Parser(code).parse()
-    except Exception:
+    read = read_code(code)
+    if read is None or not read.parses:
         return None
-    if any(isinstance(node, Ps1ErrorNode) for node in script.walk()):
-        return None
-    return script
+    return read.script
 
 
 def holds_no_statement(script: Ps1Script) -> bool:

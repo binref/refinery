@@ -105,9 +105,11 @@ from refinery.lib.scripts.ps1.data import (
 )
 from refinery.lib.scripts.ps1.deobfuscation.constants import PS1_ENGINE_VARIABLES
 from refinery.lib.scripts.ps1.deobfuscation.helpers import (
+    Ps1Code,
     detect_encoding_chain,
     extract_foreach_scriptblock,
     holds_no_statement,
+    read_code,
     runs_as_nothing,
     too_large_to_write,
 )
@@ -135,7 +137,6 @@ from refinery.lib.scripts.ps1.model import (
     Ps1ContinueStatement,
     Ps1DoLoop,
     Ps1EnumDefinition,
-    Ps1ErrorNode,
     Ps1ExpandableHereString,
     Ps1ExpandableString,
     Ps1ExpressionStatement,
@@ -470,21 +471,21 @@ class InvokeExpression(Exception):
     *site* is the command that hands the code out: the `Invoke-Expression` itself, or the call of a
     function whose body handed it out in turn.
     """
-    def __init__(self, code: str, site: Node, parsed: Ps1Script | None = None):
+    def __init__(self, code: str, site: Node, parsed: Ps1Code | None = None):
         self.code = code
         self.site = site
         self._parsed = parsed
         self._parse_tried = parsed is not None
 
     @property
-    def parsed(self) -> Ps1Script | None:
+    def parsed(self) -> Ps1Code | None:
         """
-        The script the code parses to, or `None` where the parser gives up on it. The code may be a
-        whole payload, so it is parsed once, for whichever question asks first.
+        What the code reads as, or `None` where the parser gives up on it. The code may be a whole
+        payload, so it is parsed once, for whichever question asks first.
         """
         if not self._parse_tried:
             self._parse_tried = True
-            self._parsed = _parsed_hand_out(self.code)
+            self._parsed = read_code(self.code)
         return self._parsed
 
 
@@ -635,19 +636,7 @@ def _is_the_last_statement(script_block: Ps1ScriptBlock, site: Node) -> bool:
     return False
 
 
-def _parsed_hand_out(code: str) -> Ps1Script | None:
-    """
-    The script the code a function's body hands to `Invoke-Expression` parses to, or `None` where
-    the parser gives up on it.
-    """
-    from refinery.lib.scripts.ps1.parser import Ps1Parser
-    try:
-        return Ps1Parser(code).parse()
-    except Exception:
-        return None
-
-
-def _runs_nothing(parsed: Ps1Script) -> bool:
+def _runs_nothing(code: Ps1Code) -> bool:
     """
     Whether the code a function's body hands to `Invoke-Expression` runs no statement of its own,
     while the command raises an error over it: it does not parse, or it is the empty text, which
@@ -658,8 +647,7 @@ def _runs_nothing(parsed: Ps1Script) -> bool:
     block of its own by `&`, the command ends the block's statement again, and leaves `$?` set as
     the call does.
     """
-    clean = not any(isinstance(node, Ps1ErrorNode) for node in parsed.walk())
-    return not clean or holds_no_statement(parsed)
+    return not code.parses or holds_no_statement(code.script)
 
 
 class _FunctionTable(NamedTuple):
@@ -1503,7 +1491,7 @@ class _Ps1Interpreter:
         except InvokeExpression as iex:
             parsed = iex.parsed
             if parsed is None or not _runs_alike_where_the_call_stands(
-                parsed, funcdef, child._env, self._functions.live
+                parsed.script, funcdef, child._env, self._functions.live
             ):
                 raise _Ps1InterpreterError
             written: list[Ps1Fact] = []
@@ -1515,20 +1503,22 @@ class _Ps1Interpreter:
     def _resolve_iex_code(
         self,
         code: str,
-        parsed: Ps1Script,
+        parsed: Ps1Code,
         site: Ps1CommandInvocation,
     ) -> Ps1Fact:
         """
-        What the call at *site* produces when the function it calls hands *code*, which parses to
+        What the call at *site* produces when the function it calls hands *code*, which reads as
         *parsed*, to `Invoke-Expression`, which runs it where the call stands. Code that only reads
         a variable writes that variable's value, which is read in the current scope; it is a value
         the call writes and not code it runs. Any other code is handed on, now by *site*.
         """
+        body = parsed.script.body
         if (
-            len(parsed.body) == 1
-            and isinstance(parsed.body[0], Ps1ExpressionStatement)
+            parsed.parses
+            and len(body) == 1
+            and isinstance(body[0], Ps1ExpressionStatement)
         ):
-            expr = parsed.body[0].expression
+            expr = body[0].expression
             if isinstance(expr, Ps1Variable):
                 resolved = self._eval_variable(expr)
                 if text_of(resolved) is not None:
@@ -2318,7 +2308,7 @@ class Ps1FunctionEvaluator(Transformer):
             else:
                 for own_scope in (True, False):
                     if _runs_alike_where_the_call_stands(
-                        parsed, funcdef, interpreter._env, functions.live, own_scope
+                        parsed.script, funcdef, interpreter._env, functions.live, own_scope
                     ):
                         break
                 else:

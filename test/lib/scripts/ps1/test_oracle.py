@@ -346,9 +346,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "function Inv'oke-Th'ing { Write-Host 'x' }; Invoke-Thing":
         'The output reports that `Invoke-Thing` is no command where the snippet writes `x`: the '
         'definition name is read with its quotes, so no call matches it and it is removed.',
-    "Invoke-Expression \"Write-Host 'abc\"\nWrite-Host 'after'":
-        'The output raises a parse error and runs nothing where the snippet reports one and writes '
-        '`after`: the payload that does not parse is inlined with its string closed.',
     "function f { (-split '').Count }; Write-Host (f)":
         'The output writes `0` where the snippet writes `1`: the unary split of an empty text is '
         'one empty text.',
