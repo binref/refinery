@@ -343,10 +343,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
         'The output writes `2` where the snippet writes `orig`: the trap resumes after the `if`, '
         'so the loop never runs, and the trap and the failing cast are removed because a loop '
         'variable is not counted among the writes the trap skips.',
-    "'x' | Get-Variable -Name { Write-Host 'ran'; 'Host' } | Out-Null":
-        'The output is empty where the snippet writes `ran`: a block handed to a parameter that '
-        'takes pipeline input runs once per input, and the statement is removed as a lookup '
-        'without effect.',
     "$c = [char[]]('x', 'y'); $sr = [IO.StringReader]::new('ab'); $null = $sr.ReadBlock($c, 0, 2); "
     "Write-Output ($c -join '')":
         'The read is folded to `xy` where the snippet writes `ab`: `ReadBlock` fills the array it '

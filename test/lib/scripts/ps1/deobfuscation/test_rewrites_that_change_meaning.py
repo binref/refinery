@@ -235,7 +235,6 @@ class TestPs1ANumeralMovedIntoACommandArgumentPassesTheValueItHeld(TestPs1):
 
 class TestPs1ABlockACommandBindsPerInputRuns(TestPs1):
 
-    @backlog
     def test_a_block_bound_to_a_pipeline_parameter_of_a_reading_cmdlet_is_kept(self):
         output = self._deobfuscate_iterative(
             "'x' | Get-Item -Path { Start-Process calc; 'C:\\Windows' } | Out-Null")

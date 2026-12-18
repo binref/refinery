@@ -610,7 +610,9 @@ def _command_arguments_are_pure(
     Whether every non-scriptblock argument of a command is side-effect free. A cmdlet being a pure
     transform says nothing about what its operands cost to evaluate, so
     `Out-String -InputObject (Start-Process x)` is as impure as the call it is handed. Scriptblock
-    arguments are excluded because binding one does not run it; that is `_command_body_is_pure`.
+    arguments are excluded because evaluating one runs nothing; the cmdlet may run it all the same,
+    per input where it binds the block to a parameter that takes pipeline input, which
+    `_command_body_is_pure` asks.
 
     A parameter that `_is_writing_parameter` names is rejected whatever its argument evaluates to:
     the argument is a variable *name* the command writes, not a value it reads. A splatted argument
@@ -993,7 +995,7 @@ def is_side_effect_free(node, world: Ps1WorldReach) -> bool:
         # per-name rebinding the type axis never reads — so a name that passed the first is still
         # gated on the second, and narrowing either check back into the other would reopen a
         # fail-open hole with nothing in the path to catch it.
-        if name in _PURE_PIPELINE_CMDLETS:
+        if name in _PURE_PIPELINE_CMDLETS or _scriptblock_arguments(node):
             return _grant(_command_body_is_pure(node, world), node, world)
         return _grant(True, node, world)
     if isinstance(node, Ps1Pipeline):
