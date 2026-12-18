@@ -59,7 +59,12 @@ from refinery.lib.scripts.js.model import (
     strip_parens,
     wraps_return,
 )
-from refinery.lib.scripts.js.numbers import exact_integer, js_parse_int, js_string_to_number
+from refinery.lib.scripts.js.numbers import (
+    ImplementationApproximated,
+    exact_integer,
+    js_parse_int,
+    js_string_to_number,
+)
 from refinery.lib.scripts.js.values import BINARY_OPS, HostApproximated
 
 
@@ -560,18 +565,26 @@ def _eval_checksum(
             if isinstance(inner, JsStringLiteral):
                 if inner.value is None:
                     raise _EvalError
-                result = js_parse_int(inner.value, radix)
-                if result is None:
-                    raise _EvalError
-                return result
+                return _checksum_parse_int(inner.value, radix)
             if (accessor := decoder_calls.get(id(inner))) is not None:
                 assert isinstance(inner, JsCallExpression)
-                decoded = _decode_call(inner, accessor, strings)
-                if (result := js_parse_int(decoded, radix)) is None:
-                    raise _EvalError
-                return result
+                return _checksum_parse_int(_decode_call(inner, accessor, strings), radix)
             raise _EvalError
     raise _EvalError
+
+
+def _checksum_parse_int(text: str, radix: int) -> float:
+    """
+    The Number `parseInt` answers for *text* in *radix* inside a checksum, raising `_EvalError`
+    where it answers `NaN` or where the engine running the script may compute another Number.
+    """
+    try:
+        result = js_parse_int(text, radix)
+    except ImplementationApproximated:
+        raise _EvalError
+    if result is None:
+        raise _EvalError
+    return result
 
 
 def _checksum_radix(

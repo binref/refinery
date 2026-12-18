@@ -51,9 +51,25 @@ _JSON_SEPARATORS = (',', ':')
 #: the OEM code page by default, which mangles the quote characters the lexer corpus exists to test.
 #: Progress records matter because they are serialized to stderr as CLIXML and would otherwise be
 #: the bulk of what a behaviour comparison saw.
-_PREAMBLE = inspect.cleandoc("""
+#:
+#: The module path and `PATH` are cut down to what Windows ships, because they are how anything a
+#: machine installed beside it reaches a script: a listing reads every module on the module path,
+#: and a lookup by pattern finds every application on `PATH`. A runner that carries thousands of
+#: commands more and a program called `helm` then answers like a clean installation, and in the
+#: time one takes. Both are set here rather than in the environment the host starts with, because
+#: 5.1 adds its Program Files module folder to whatever module path it is started with, and the
+#: modules a runner preinstalls sit in that folder.
+_PREAMBLE = inspect.cleandoc(R"""
     [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
     $ProgressPreference = 'SilentlyContinue'
+    $env:PSModulePath = Join-Path $PSHOME 'Modules'
+    $env:PATH = @(
+        "$env:SystemRoot\System32"
+        $env:SystemRoot
+        "$env:SystemRoot\System32\Wbem"
+        "$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+        "$env:SystemRoot\System32\OpenSSH"
+    ) -join ';'
 """)
 
 _PARSE_SCRIPT = R'''
@@ -154,6 +170,10 @@ ConvertTo-Json @{
     minor    = $PSVersionTable.PSVersion.Minor
     edition  = "$($PSVersionTable.PSEdition)"
     language = "$($ExecutionContext.SessionState.LanguageMode)"
+    home     = $PSHOME
+    windows  = $env:SystemRoot
+    modules  = @(Get-Module -ListAvailable | ForEach-Object ModuleBase | Sort-Object -Unique)
+    path     = @($env:PATH -split ';')
 } -Compress
 '''
 
@@ -193,6 +213,10 @@ class HostInfo(typing.NamedTuple):
     minor: int
     edition: str
     language: str
+    home: str
+    windows: str
+    modules: tuple[str, ...]
+    path: tuple[str, ...]
 
     @property
     def usable(self) -> bool:
@@ -254,9 +278,13 @@ def host_info(timeout: float = 120.0) -> HostInfo:
     """
     What the host on `PATH` actually is. A host that is present but wrong — PowerShell 7 shadowing
     5.1, or a constrained language mode, which blocks the `ParseInput` call outright — must fail
-    loudly rather than quietly measure a different language.
+    loudly rather than quietly measure a different language. It also reports the folder of every
+    module it lists and every folder it finds programs in, as a script run by the oracle sees them.
     """
-    return HostInfo(**_decode(run(_HOST_SCRIPT, timeout)))
+    report = _decode(run(_HOST_SCRIPT, timeout))
+    report['modules'] = tuple(report['modules'])
+    report['path'] = tuple(report['path'])
+    return HostInfo(**report)
 
 
 def parse_reports(sources: typing.Sequence[str], timeout: float = 120.0) -> list[ParseReport]:

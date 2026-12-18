@@ -4,7 +4,7 @@ import unittest
 
 from inspect import cleandoc
 
-from test import lines_executed
+from test import lines_executed, opportunity
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.deobfuscation import Ps1PrefixEvaluator
@@ -153,6 +153,32 @@ class TestPs1PrefixEvaluator(TestPs1):
         self.assertEqual(self._apply(source, Ps1PrefixEvaluator), cleandoc("""
             $x = 'a'
             f $x
+        """))
+
+    @opportunity
+    def test_a_fold_ahead_of_a_handler_guarding_on_the_success_flag_lands_since_its_store_succeeds_too(self):
+        source = cleandoc("""
+            $a = 'x' + 'y'
+            $b = $a.Length
+            try {
+              if (-not $?) {
+                throw 'x'
+              }
+            } catch {
+              Write-Host 'caught'
+            }
+            f $b
+        """)
+        self.assertEqual(self._apply(source, Ps1PrefixEvaluator), cleandoc("""
+            $b = 2
+            try {
+              if (-not $?) {
+                throw 'x'
+              }
+            } catch {
+              Write-Host 'caught'
+            }
+            f $b
         """))
 
     def test_a_reader_inside_code_an_alias_of_the_script_runs_keeps_every_written_name(self):

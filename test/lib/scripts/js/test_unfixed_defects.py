@@ -5766,7 +5766,6 @@ class TestANumberTheEngineApproximatesIsNotFoldedToOneItDoesNotCompute(TestBase)
             {strict: behavior(source) for strict in (False, True)},
         )
 
-    @backlog
     def test_an_integer_of_two_to_the_53_or_more_parsed_in_a_radix_no_power_of_two(self):
         source = (
             "var k = parseInt('gf4i0vtvqr1', 33); var radix = process.argv.length * 0 + 33;"

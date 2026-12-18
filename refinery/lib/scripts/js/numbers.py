@@ -151,6 +151,23 @@ total: building the integer first would make it hostage to CPython's limit on co
 decimal string, which raises rather than returning the `Infinity` the language specifies.
 """
 
+_RADICES_READ_EXACTLY = frozenset({2, 4, 8, 10, 16, 32})
+"""
+The radices in which ECMA-262 has `parseInt` produce the integer a digit string denotes. In every
+other radix that integer may be an implementation-approximated one, and engines do approximate it
+differently from one another. Below 2^53 every approximation still lands on the exact integer,
+because every partial sum on the way to it is one a double holds exactly.
+"""
+
+_SMALLEST_APPROXIMATED = 2 ** 53
+
+
+class ImplementationApproximated(ArithmeticError):
+    """
+    Raised for a Number that ECMA-262 lets each engine approximate in its own way. What the engine
+    running a script computes for it cannot be read off the text, so no literal can stand in for it.
+    """
+
 
 def _denotes_an_infinity(digits: str, radix: int) -> bool:
     """
@@ -283,6 +300,10 @@ def js_parse_int(text: str, radix: int = 0) -> float | None:
     passes the bound, and the leading zeros are taken off ahead of the scan rather than tested for
     inside it, so a digit string of any length costs what its significant prefix costs rather than
     what it is. A zero is a digit in every radix this reads, which is what makes that legitimate.
+
+    A value of 2^53 or more in a radix outside `_RADICES_READ_EXACTLY` raises
+    `ImplementationApproximated` rather than answering the correctly rounded double: the engine
+    running the script is free to answer another one, and V8 does.
     """
     text = text.strip(TRIMMABLE_WHITESPACE)
     if not text:
@@ -301,6 +322,7 @@ def js_parse_int(text: str, radix: int = 0) -> float | None:
     significant = text.lstrip('0')
     scanned = len(significant) < len(text)
     limit = _MAX_DIGITS_IN_A_DOUBLE[radix]
+    approximating = radix not in _RADICES_READ_EXACTLY
     digits: list[str] = []
     for ch in significant:
         if '0' <= ch <= '9':
@@ -314,10 +336,15 @@ def js_parse_int(text: str, radix: int = 0) -> float | None:
         scanned = True
         digits.append(ch)
         if len(digits) > limit:
+            if approximating:
+                raise ImplementationApproximated
             return apply_sign(float('inf'), negative)
     if not scanned:
         return None
-    return apply_sign(to_js_number(int(''.join(digits) or '0', radix)), negative)
+    value = int(''.join(digits) or '0', radix)
+    if approximating and value >= _SMALLEST_APPROXIMATED:
+        raise ImplementationApproximated
+    return apply_sign(to_js_number(value), negative)
 
 
 def _significant_digits_to_string(value: float) -> str:
