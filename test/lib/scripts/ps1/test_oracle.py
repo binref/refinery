@@ -364,9 +364,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "function f { 1 }; iex 'function f { 2 }'; $a = f; Write-Host $a":
         'The output writes `1` where the snippet writes `2`: the definition the payload makes is '
         'not counted against the one the script writes.',
-    '1, 2 | % { $PSItem = 9; $_ }':
-        'The output writes `1 2` where the snippet writes `9 9`: a store to `$PSItem` is a store '
-        'to `$_`, and the emulator keeps it under another name.',
     "$x = '$y = 5' | iex; Write-Host \"[$x]\" $y":
         'The output writes `[5] 5` where the snippet writes `[] 5`: the piped payload is bound to '
         'the name bare, so the assignment it holds hands on its value.',

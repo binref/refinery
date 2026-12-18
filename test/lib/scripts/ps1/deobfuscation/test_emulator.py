@@ -2768,6 +2768,13 @@ class TestPs1AnElementStoreEvaluatesItsValueFirst(TestPs1):
         """)
 
 
+class TestPs1AStoreToPSItemIsAStoreToThePipelineVariable(TestPs1):
+
+    def test_a_block_storing_into_psitem_reads_that_value_back_through_the_underscore(self):
+        source = '1, 2 | % { $PSItem = 9; $_ }'
+        self._assertDeobfuscatesToOneOf(source, source, '9, 9')
+
+
 class TestPs1ASessionDefaultIsNotReadAsNull(TestPs1):
 
     def test_the_default_error_view_is_not_read_as_null_before_the_script_sets_it(self):

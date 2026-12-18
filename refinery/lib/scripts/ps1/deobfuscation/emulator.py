@@ -289,6 +289,16 @@ class _MatchTable(Ps1Fact):
 #: The lowercased name of the `$Matches` automatic variable in the interpreter's scope.
 _MATCHES_NAME = 'matches'
 
+
+def _variable_key(name: str) -> str:
+    """
+    The key the interpreter holds the variable *name* under: its lowercased name, where `$PSItem`
+    is the pipeline variable `$_` under a second name, measured: `1, 2 | % { $PSItem = 9; $_ }`
+    writes `9` twice.
+    """
+    key = name.lower()
+    return '_' if key == 'psitem' else key
+
 #: Every name the engine supplies a value for that an isolated body does not carry: the automatic
 #: variables, the session defaults and the known session and preference variables,
 #: `$FormatEnumerationLimit`, `$ErrorView` and the `$Maximum*Count` scalars among them. A read of one
@@ -1678,15 +1688,13 @@ class _Ps1Interpreter:
             # qualification this check sees with a scope, and a drive only ever with the `DRIVE`
             # one, so no drive needs asking after.
             raise _Ps1InterpreterError
-        name = node.name.lower()
+        name = _variable_key(node.name)
         if name == 'true':
             return _TRUE
         if name == 'false':
             return _FALSE
         if name == 'null':
             return NULL
-        if name == 'psitem':
-            name = '_'
         if self._written(name):
             return self._lookup(name)
         if name in _ENGINE_SUPPLIED_VARIABLES:
@@ -1715,7 +1723,7 @@ class _Ps1Interpreter:
             # The same refusal `_eval_variable` states of a read: a store qualified past the local
             # scope is not a store into the plain name it would land in here.
             raise _Ps1InterpreterError
-        key = node.target.name.lower()
+        key = _variable_key(node.target.name)
         value = self._eval(node.value)
         if node.operator == '=':
             self._store(key, value)
@@ -1875,11 +1883,7 @@ class _Ps1Interpreter:
             # qualified past the local scope writes the store it names, which is not the plain
             # one this would write.
             raise _Ps1InterpreterError
-        key = node.operand.name.lower()
-        if key == 'psitem':
-            # The remap `_eval_variable` performs of the read, so the store lands in the name
-            # the reads of `$_` see.
-            key = '_'
+        key = _variable_key(node.operand.name)
         current = _read(self._eval_variable(node.operand))
         if current is NULL:
             current = Ps1Constant(_INT32, 0)
@@ -2686,9 +2690,7 @@ class Ps1SubExpressionEvaluator(Transformer):
                 continue
             if not occurrence_role(descendant).observes:
                 continue
-            name = descendant.name.lower()
-            if name == 'psitem':
-                name = '_'
+            name = _variable_key(descendant.name)
             if name not in written or name in certain:
                 continue
             if self._bound_by_a_foreach_body(descendant, name):
@@ -3057,9 +3059,7 @@ def _names_read_and_written(root: Node) -> tuple[set[str], set[str]]:
             if descendant.scope not in (Ps1ScopeModifier.NONE, Ps1ScopeModifier.LOCAL):
                 continue
             role = occurrence_role(descendant)
-            name = descendant.name.lower()
-            if name == 'psitem':
-                name = '_'
+            name = _variable_key(descendant.name)
             if role.observes:
                 reads.add(name)
             if role.stores:
