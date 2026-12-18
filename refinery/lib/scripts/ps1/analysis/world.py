@@ -41,6 +41,7 @@ from refinery.lib.scripts.ps1.ast import (
     bound_argument_value,
     bound_parameter_value,
     command_name_literal,
+    declared_command_aliases,
     free_positional_values,
     get_member_name,
     is_execution_context_invoke,
@@ -919,8 +920,10 @@ def _identity_redefinitions(node) -> tuple[_IdentityRedefinition, ...]:
     every slot of one as opaque costs nothing.
     """
     if isinstance(node, Ps1FunctionDefinition):
-        return (_IdentityRedefinition(
-            normalize_command_name(node.name), _IdentityBody.VISIBLE_BLOCK),)
+        return tuple(
+            _IdentityRedefinition(normalize_command_name(name), _IdentityBody.VISIBLE_BLOCK)
+            for name in (node.name, *declared_command_aliases(node))
+        )
     if isinstance(node, Ps1CommandInvocation):
         keyword = _command_definition_keyword_redefinition(node)
         return (keyword,) if keyword is not None else _provider_path_redefinitions(node)

@@ -46,6 +46,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1ExpandableString,
     Ps1ExpressionStatement,
     Ps1ForEachLoop,
+    Ps1FunctionDefinition,
     Ps1HereString,
     Ps1IfStatement,
     Ps1IntegerLiteral,
@@ -155,6 +156,40 @@ def get_param_block(node) -> Ps1ParamBlock | None:
     if not isinstance(node, Ps1Code):
         return None
     return node.param_block
+
+
+#: The .NET attribute type names that, on a function's `param` block, bind command aliases for the
+#: function — `[Alias('q')]` and its `Attribute`-suffixed and namespace-qualified spellings. Matched
+#: after the namespace is stripped, the way .NET resolves an attribute type name.
+COMMAND_ALIAS_ATTRIBUTES = frozenset({
+    'alias',
+    'aliasattribute',
+})
+
+
+def declared_command_aliases(definition: Ps1FunctionDefinition) -> list[str]:
+    """
+    The command names a function-level `[Alias(...)]` attribute binds to the function *definition*
+    defines, the moment the definition runs. Only the attributes on the `param` block itself are
+    read: an `[Alias]` on one of the parameters names a parameter of the function, not a command.
+    """
+    block = get_param_block(definition.body)
+    if block is None:
+        return []
+    names: list[str] = []
+    for attribute in block.attributes:
+        if attribute.name.rpartition('.')[2].lower() not in COMMAND_ALIAS_ATTRIBUTES:
+            continue
+        pending: list[Node] = list(attribute.positional_args)
+        while pending:
+            argument = unwrap_parens(pending.pop(0))
+            if isinstance(argument, Ps1ArrayLiteral):
+                pending[:0] = argument.elements
+                continue
+            written = argument_text(argument)
+            if written is not None:
+                names.append(written)
+    return names
 
 
 def get_statement_owners(node: Ps1Code) -> list[Ps1Code | Block]:

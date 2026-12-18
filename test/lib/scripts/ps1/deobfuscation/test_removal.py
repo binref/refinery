@@ -1748,7 +1748,6 @@ class TestPs1ACallThatRunsCodeItIsHandedStays(TestPs1):
 
 class TestPs1ACallToANameTheScriptTakesOverStays(TestPs1):
 
-    @backlog
     def test_a_call_to_a_name_a_function_alias_attribute_binds_stays(self):
         self._assertKept(cleandoc("""
             function f { [Alias('Get-Date')] param() Write-Host 'boom' }

@@ -38,6 +38,7 @@ from refinery.lib.scripts.ps1.analysis.world import (
     runs_code_it_cannot_read,
 )
 from refinery.lib.scripts.ps1.ast import (
+    COMMAND_ALIAS_ATTRIBUTES,
     COMMAND_LOOKUP_METHODS,
     assignment_target_variables,
     get_command_name,
@@ -96,14 +97,6 @@ _IDENTITY_SCOPES = frozenset({
 #: see `refinery.lib.scripts.ps1.ast.resolve_command_name` for why that hole is the lexer's.
 _EXPORTING_COMMANDS = frozenset({
     'export-modulemember',
-})
-
-#: The .NET attribute type names that, on a function's `param` block, bind command aliases for the
-#: function — `[Alias('q')]` and its `Attribute`-suffixed and namespace-qualified spellings. Matched
-#: after the namespace is stripped, the way .NET resolves an attribute type name.
-_COMMAND_ALIAS_ATTRIBUTES = frozenset({
-    'alias',
-    'aliasattribute',
 })
 
 
@@ -660,7 +653,7 @@ def _declares_a_command_alias(definition: Ps1FunctionDefinition) -> bool:
     if block is None:
         return False
     return any(
-        attribute.name.rpartition('.')[2].lower() in _COMMAND_ALIAS_ATTRIBUTES
+        attribute.name.rpartition('.')[2].lower() in COMMAND_ALIAS_ATTRIBUTES
         for attribute in block.attributes
     )
 
