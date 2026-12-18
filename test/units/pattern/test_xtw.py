@@ -88,6 +88,16 @@ class TestXTW(TestUnitBase):
         labels = {bytes(chunk): chunk.meta['type'] for chunk in data | self.load()}
         self.assertEqual(labels, {algo: 'ALGO'})
 
+    def test_zcash_shielded_addresses_labeled_zcash(self):
+        sapling = b'zs1qqqqqqqqqqqqqqqqqqcguyvaw2vjk4sdyeg0lc970u659lvhqq7t0np6hlup5lusxle75c8v35z'
+        unified = (
+            b'u136t3z6j7492mxnffjkzs5wsrqwdzkjks4luu7nnzlfc70ztp9lzzuc3e9xvlzas62vrymdnnch3hnghquxwmfvsdu4f4jdka'
+            b'dve57c25kjrg38549nmq7ks30tapnp8ldm480ad0lqkkt3fw8sg95p66lqschwxk')
+        bad = sapling[:-1] + b'q'
+        data = b'pay to ' + sapling + b' or ' + unified + b' but not ' + bad + b' now'
+        labels = {bytes(chunk): chunk.meta['type'] for chunk in data | self.load()}
+        self.assertEqual(labels, {sapling: 'ZCASH', unified: 'ZCASH'})
+
     def test_nano_address_labeled_xno(self):
         xno = b'nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3'
         xrb = b'xrb_1111111111111111111111111111111111111111111111111111hifc8npp'

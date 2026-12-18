@@ -6,7 +6,8 @@ alphabet and length. The functions here add a second stage that verifies the int
 into each address format:
 
 - Base58Check addresses (most legacy coins) carry a four byte `SHA256` double hash checksum.
-- Bech32 and Bech32m addresses (SegWit, Cosmos, and related) carry a `BCH` code checksum.
+- Bech32 and Bech32m addresses (SegWit, Cosmos, Zcash Sapling and unified addresses, and related)
+  carry a `BCH` code checksum.
 - CashAddr addresses (Bitcoin Cash) carry a wider 40 bit `BCH` code checksum.
 - EVM addresses optionally carry an `EIP55` mixed case checksum derived from `Keccak256`.
 - Stellar addresses are Base32 encoded with a trailing `CRC16` (XMODEM) checksum.
@@ -250,6 +251,15 @@ def _litecoin_valid(data: buf) -> bool:
     return _base58check_valid(data)
 
 
+def _zcash_valid(data: buf) -> bool:
+    body = bytes(data)
+    if body[:3] == B'zs1':
+        return bech32_valid(body, B'zs')
+    if body[:2] == B'u1':
+        return bech32_valid(body, B'u')
+    return _base58check_valid(body)
+
+
 def _harmony_valid(data: buf) -> bool:
     return bech32_valid(data, B'one') or bech32_valid(data, B'bnb')
 
@@ -434,7 +444,7 @@ VALIDATORS: dict[str, Callable[[buf], bool]] = {
     'LTC'    : _litecoin_valid,
     'DOGE'   : _base58check_valid,
     'DASH'   : _base58check_valid,
-    'ZCASH'  : _base58check_valid,
+    'ZCASH'  : _zcash_valid,
     'RVN'    : _base58check_valid,
     'TRON'   : _base58check_valid,
     'NEO'    : _base58check_valid,
