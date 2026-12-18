@@ -357,15 +357,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "function f { $b = [Convert]::FromBase64String('QQ=='); $b[0] -shl 7 }; Write-Host (f)":
         'The call is folded to `8320` where the snippet writes `128`: an element of the `Byte[]` '
         'is a Byte, a shift of a Byte computes in the Byte, and the interpreter shifts an Int32.',
-    '$qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq = $args.Count; '
-    'function f { Write-Host $script:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq }; f':
-        'The output writes an empty line where the snippet writes `0`: the long name is renamed '
-        'at its store and not at the read qualified by `script:`, and the store is then removed.',
-    'function f { param($qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq) '
-    'Write-Host "[$qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq]" }; '
-    'f -qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq 5':
-        'The output writes `[]` where the snippet writes `[5]`: the parameter is renamed and the '
-        'call still names it by its old name.',
     "function g { 'one' }; function f { g }; function g { 'two' }; $r = f; Write-Host $r":
         'The call is folded to `one` where the snippet writes `two`: the interpreter keeps one '
         'body per name and runs the first, where 5.1 runs the body live at the call.',

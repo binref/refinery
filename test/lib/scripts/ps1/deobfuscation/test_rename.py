@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from inspect import cleandoc
 
-from test import todo
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.deobfuscation import Ps1VariableRenaming
@@ -67,7 +66,6 @@ class TestPs1RenameExtra(TestPs1):
 
 class TestPs1ARenamedVariableIsRenamedWhereverItIsNamed(TestPs1):
 
-    @todo
     def test_a_read_qualified_by_its_scope_is_renamed_with_the_variable(self):
         q = 'q' * 85
         self._assertDeobfuscatesTo(cleandoc(F"""
@@ -82,7 +80,6 @@ class TestPs1ARenamedVariableIsRenamedWhereverItIsNamed(TestPs1):
             f
         """))
 
-    @todo
     def test_a_parameter_is_renamed_where_a_call_names_it(self):
         q = 'q' * 85
         self._assertDeobfuscatesTo(cleandoc(F"""
@@ -95,3 +92,34 @@ class TestPs1ARenamedVariableIsRenamedWhereverItIsNamed(TestPs1):
             }
             f -var1 5
         """))
+
+
+class TestPs1AVariableNamedWhereTheRenameCannotFollowKeepsItsName(TestPs1):
+
+    def test_a_variable_a_string_names_keeps_its_name(self):
+        q = 'q' * 85
+        self._assertUnchanged(cleandoc(F"""
+            ${q} = $args.Count
+            Set-Variable -Name '{q}' -Value 2
+            Write-Host ${q}
+        """), Ps1VariableRenaming)
+
+    def test_a_parameter_a_call_of_a_computed_command_names_keeps_its_name(self):
+        q = 'q' * 85
+        self._assertUnchanged(cleandoc(F"""
+            function f {{
+              Param(${q})
+              Write-Host ${q}
+            }}
+            & $args[0] -{q} 5
+        """), Ps1VariableRenaming)
+
+    def test_a_parameter_read_back_by_its_name_keeps_its_name(self):
+        q = 'q' * 85
+        self._assertUnchanged(cleandoc(F"""
+            function f {{
+              Param(${q})
+              Write-Host $PSBoundParameters.{q}
+            }}
+            f -{q} 5
+        """), Ps1VariableRenaming)
