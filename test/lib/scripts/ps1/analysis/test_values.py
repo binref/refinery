@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+import itertools
 import weakref
 
 from test import TestBase
@@ -14,7 +15,11 @@ from refinery.lib.scripts.ps1.analysis.values import (
     Ps1Outcome,
     Ps1Throws,
     Ps1Typed,
+    apply,
+    apply_by_the_grid,
     candidate_types,
+    convert,
+    convert_by_the_grid,
     evaluate,
     resolve_expression_type,
 )
@@ -271,3 +276,69 @@ class TestPs1ACallTheFactsDescribe(TestBase):
 
     def test_a_method_named_by_a_value_is_not_covered(self):
         self._assertNotCovered('[Math]::$m(36)')
+
+
+class TestPs1TwoInt32OperandsAnswerAsTheGridAnswers(TestBase):
+
+    _VALUES = (0, 1, -1, 2, -2, 7, 90, 255, 46340, 46341, 65536, 2 ** 30, 2 ** 31 - 1, -2 ** 31)
+
+    _OPERATORS = (
+        '+',
+        '-',
+        '*',
+        '/',
+        '%',
+        '-band',
+        '-bor',
+        '-bxor',
+        '-shl',
+        '-shr',
+        '-eq',
+        '-ne',
+        '-lt',
+        '-le',
+        '-gt',
+        '-ge',
+        '-ceq',
+        '-ilt',
+        '-and',
+        '-xor',
+        '-BXOR',
+    )
+
+    def test_every_pair_answers_what_the_grid_and_its_kernel_answer(self):
+        int32 = named_type('System.Int32')
+        assert int32 is not None
+        for operator, a, b in itertools.product(self._OPERATORS, self._VALUES, self._VALUES):
+            left, right = Ps1Constant(int32, a), Ps1Constant(int32, b)
+            with self.subTest(operator=operator, left=a, right=b):
+                self.assertEqual(apply(operator, left, right), apply_by_the_grid(operator, left, right))
+
+
+class TestPs1AnIntegerConvertedAnswersAsTheGridAnswers(TestBase):
+
+    _INTEGERS = {
+        'System.SByte': (-2 ** 7, 2 ** 7 - 1),
+        'System.Byte': (0, 2 ** 8 - 1),
+        'System.Int16': (-2 ** 15, 2 ** 15 - 1),
+        'System.UInt16': (0, 2 ** 16 - 1),
+        'System.Int32': (-2 ** 31, 2 ** 31 - 1),
+        'System.UInt32': (0, 2 ** 32 - 1),
+        'System.Int64': (-2 ** 63, 2 ** 63 - 1),
+        'System.UInt64': (0, 2 ** 64 - 1),
+    }
+
+    _TARGETS = (*_INTEGERS, 'System.Char', 'System.Boolean', 'System.Double', 'System.Decimal', 'System.String')
+
+    def test_every_value_of_every_integer_type_converts_as_the_grid_converts_it(self):
+        values = sorted({bound + step for bounds in self._INTEGERS.values() for bound in bounds for step in (-1, 0, 1)})
+        for source, name in itertools.product(self._INTEGERS, self._TARGETS):
+            low, high = self._INTEGERS[source]
+            source_type, target = named_type(source), named_type(name)
+            assert source_type is not None and target is not None
+            for value in values:
+                if not low <= value <= high:
+                    continue
+                fact = Ps1Constant(source_type, value)
+                with self.subTest(source=source, target=name, value=str(value)):
+                    self.assertEqual(convert(fact, target), convert_by_the_grid(fact, target))

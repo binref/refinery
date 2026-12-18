@@ -1802,6 +1802,25 @@ def apply(
     settings: Ps1ValueSettings = DEFAULT_SETTINGS,
 ) -> Ps1Outcome:
     """
+    What `left <operator> right` produces under the caller's `settings`: what `apply_by_the_grid`
+    answers, for two `Int32` operands of the operators `_INT32_SHORTCUTS` names computed without
+    the grid (`_int32_shortcut`). An emulated decoder's loop applies little else, and reading the
+    grid is most of what each of its applications costs.
+    """
+    operator = operator.lower()
+    shortcut = _int32_shortcut(operator, left, right)
+    if shortcut is not None:
+        return shortcut
+    return apply_by_the_grid(operator, left, right, settings)
+
+
+def apply_by_the_grid(
+    operator: str,
+    left: Ps1Fact,
+    right: Ps1Fact,
+    settings: Ps1ValueSettings = DEFAULT_SETTINGS,
+) -> Ps1Outcome:
+    """
     What `left <operator> right` produces under the caller's `settings`. The *type* comes from the
     measured grid in
     `refinery.lib.scripts.ps1.data`, never from a rule written here, and the *value* from a kernel
@@ -2230,6 +2249,43 @@ def _from_enum(fact: Ps1Constant, target: Ps1TypeName) -> Ps1Outcome:
 
 
 def convert(
+    fact: Ps1Fact,
+    target: Ps1TypeName,
+    settings: Ps1ValueSettings = DEFAULT_SETTINGS,
+) -> Ps1Outcome:
+    """
+    What `[target] fact` produces under the caller's `settings`: what `convert_by_the_grid` answers,
+    for an integer converted to an integer type that holds it computed without the grid
+    (`_integer_conversion_shortcut`). An emulated decoder converts every index it reads and every
+    value it stores into a typed array, and reading the grid is most of what each costs.
+    """
+    shortcut = _integer_conversion_shortcut(fact, target)
+    if shortcut is not None:
+        return shortcut
+    return convert_by_the_grid(fact, target, settings)
+
+
+def _integer_conversion_shortcut(fact: Ps1Fact, target: Ps1TypeName) -> Ps1Outcome | None:
+    """
+    What `convert_by_the_grid` answers for a constant of an integer type converted to an integer
+    type whose range holds it, which is the same number of the target type, or `None` where the
+    conversion is not one this answers. A number outside the target's range throws, and that is
+    left to the grid.
+    """
+    if type(fact) is not Ps1Constant or type(fact.payload) is not int:
+        return None
+    bounds = _INTEGER_RANGE.get(target)
+    if bounds is None or fact.type not in _INTEGER_RANGE:
+        return None
+    low, high = bounds
+    if not low <= fact.payload <= high:
+        return None
+    if fact.type == target:
+        return Ps1Outcome(NEVER, fact)
+    return Ps1Outcome(NEVER, Ps1Constant(target, fact.payload))
+
+
+def convert_by_the_grid(
     fact: Ps1Fact,
     target: Ps1TypeName,
     settings: Ps1ValueSettings = DEFAULT_SETTINGS,
@@ -4175,6 +4231,44 @@ _COMPARISON_SPELLINGS: dict[str, _Comparison] = {
 
 #: Every spelling of the six comparison operators.
 COMPARISON_OPERATORS = frozenset(_COMPARISON_SPELLINGS)
+
+#: The operators `_int32_shortcut` answers for two `Int32` operands, each with what computes it there
+#: and whether its answer is a `Boolean` rather than an `Int32`. Over two `Int32` values the grid
+#: answers each of them so, but for an arithmetic result outside the `Int32` range, which widens.
+_INT32_SHORTCUTS: dict[str, tuple[Callable[[int, int], int | bool], bool]] = {
+    '+': (operator_module.add, False),
+    '-': (operator_module.sub, False),
+    '*': (operator_module.mul, False),
+    **{spelling: (compute, False) for spelling, compute in _BITWISE.items()},
+    **{spelling: (comparison.decides, True) for spelling, comparison in _COMPARISON_SPELLINGS.items()},
+}
+
+_INT32_LOW, _INT32_HIGH = _INTEGER_RANGE[_INT32]
+
+
+def _int32_shortcut(operator: str, left: Ps1Fact, right: Ps1Fact) -> Ps1Outcome | None:
+    """
+    What `apply_by_the_grid` answers for two `Int32` operands of an operator `_INT32_SHORTCUTS`
+    names, computed without reading the grid, or `None` where the pair is not one this answers: an
+    operand that is not an `Int32`, and an arithmetic result outside its range, which widens.
+    """
+    if type(left) is not Ps1Constant or type(right) is not Ps1Constant:
+        return None
+    if left.type != _INT32 or right.type != _INT32:
+        return None
+    a, b = left.payload, right.payload
+    if type(a) is not int or type(b) is not int:
+        return None
+    shortcut = _INT32_SHORTCUTS.get(operator)
+    if shortcut is None:
+        return None
+    compute, decides = shortcut
+    value = compute(a, b)
+    if decides:
+        return Ps1Outcome(NEVER, Ps1Constant(_BOOLEAN, value))
+    if not _INT32_LOW <= value <= _INT32_HIGH:
+        return None
+    return Ps1Outcome(NEVER, Ps1Constant(_INT32, value))
 
 
 def _compared(operator: str, left: Ps1Fact, right: Ps1Fact) -> bool | None:
