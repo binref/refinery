@@ -4,9 +4,11 @@ import unittest
 
 from inspect import cleandoc
 
+from test import lines_executed
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.deobfuscation import Ps1PrefixEvaluator
+from refinery.lib.scripts.ps1.parser import Ps1Parser
 
 
 class TestPs1PrefixEvaluator(TestPs1):
@@ -245,6 +247,18 @@ class TestPs1PrefixEvaluator(TestPs1):
         """)
         self._assertUnchanged(source, Ps1PrefixEvaluator)
 
+    def test_a_statement_that_stores_a_name_and_cannot_fold_keeps_the_value_before_it(self):
+        source = cleandoc("""
+            $x = 'a'
+            $y = 'b'
+            foreach ($i in 1, 2) {
+              $x = $i
+              f 2
+            }
+            f $x $y
+        """)
+        self._assertUnchanged(source, Ps1PrefixEvaluator)
+
     def test_a_typed_array_the_prefix_stores_stays_unspelled_through_the_snapshot(self):
         self._assertUnchanged(cleandoc("""
             $d = [byte[]](0, 0, 0)
@@ -263,6 +277,16 @@ class TestPs1PrefixEvaluator(TestPs1):
             """),
             Ps1PrefixEvaluator,
         )
+
+    def test_a_prefix_beside_an_array_costs_work_linear_in_its_statements_and_the_array_size(self):
+        def work(count: int) -> int:
+            lines = [F'$b = New-Object byte[] {count}']
+            lines.extend(F'$x{index} = {index}' for index in range(count))
+            lines.append('f $b.Length $x0')
+            ast = Ps1Parser('\n'.join(lines)).parse()
+            return lines_executed(lambda: Ps1PrefixEvaluator().visit(ast))
+
+        self.assertWorkGrowsLinearly(work, 100)
 
     def test_a_value_built_by_doubling_one_shared_container_is_measured_once_per_container(self):
         source = '\n'.join(

@@ -718,6 +718,45 @@ def _runs_alike_where_the_call_stands(
     return True
 
 
+def _rebind(env: dict[str, Ps1Fact], key: str, bound: bool, held: Ps1Fact) -> None:
+    if bound:
+        env[key] = held
+    else:
+        del env[key]
+
+
+def _refill(elements: list[Ps1Fact], index: int, held: Ps1Fact) -> None:
+    elements[index] = held
+
+
+class _StoreJournal:
+    """
+    What the stores of a run overwrote since the journal was last cleared, so that `undo` gives back
+    every variable and every array element as it stood then: a binding records the value the name
+    held, or that it held none, and an element store the value in its slot. The undo plays the
+    record back latest first, so a name stored twice gets the value from before the first store.
+    What it costs is one entry per store, where a copy of the state would cost every variable and
+    every element the run holds.
+    """
+
+    def __init__(self):
+        self._entries: list[tuple] = []
+
+    def binding(self, env: dict[str, Ps1Fact], key: str) -> None:
+        self._entries.append((_rebind, env, key, key in env, env.get(key, NULL)))
+
+    def element(self, elements: list[Ps1Fact], index: int) -> None:
+        self._entries.append((_refill, elements, index, elements[index]))
+
+    def clear(self) -> None:
+        self._entries.clear()
+
+    def undo(self) -> None:
+        for restore, *arguments in reversed(self._entries):
+            restore(*arguments)
+        self._entries.clear()
+
+
 class _Ps1Interpreter:
     """
     Runs a script block over values of `refinery.lib.scripts.ps1.analysis.values`: every operator,
@@ -737,10 +776,14 @@ class _Ps1Interpreter:
         strict_v2_may_be_in_force: bool = True,
         unset_reads_refused: Ps1NameSet = _NOTHING_UNSEEN,
         numerals: dict[int, Ps1Fact] | None = None,
+        journal: _StoreJournal | None = None,
     ):
         self.max_iterations = max_iterations
         self.max_string_len = max_string_len
         self._functions = functions
+        #: Where every store of the run records what it overwrote, for a caller that may have to
+        #: give the state back as it stood before a statement it then refuses; see `_StoreJournal`.
+        self._journal = journal
         self._parent_env: Mapping[str, Ps1Fact] | None = parent_env
         self._env: dict[str, Ps1Fact] = {}
         self._iterations = 0
@@ -783,9 +826,24 @@ class _Ps1Interpreter:
         return self._parent_env is not None and key in self._parent_env
 
     def _store(self, key: str, value: Ps1Fact):
+        if self._journal is not None:
+            self._journal.binding(self._env, key)
         self._env[key] = value
         if key == OFS_NAME:
             self._settings = None
+
+    def _unbind(self, key: str):
+        if self._journal is not None:
+            self._journal.binding(self._env, key)
+        del self._env[key]
+
+    def _roll_back(self):
+        """
+        Give back every variable and array element as it stood when the journal was last cleared.
+        """
+        if self._journal is not None:
+            self._journal.undo()
+        self._settings = None
 
     def _value_settings(self) -> Ps1ValueSettings:
         """
@@ -1085,14 +1143,14 @@ class _Ps1Interpreter:
             raise _Ps1InterpreterError
         bound = '_' in self._env
         held = self._env.get('_', NULL)
-        self._env['_'] = value
+        self._store('_', value)
         try:
             self._scan_switch_clauses(node, stream, value)
         finally:
             if bound:
-                self._env['_'] = held
+                self._store('_', held)
             else:
-                del self._env['_']
+                self._unbind('_')
 
     def _scan_switch_clauses(
         self,
@@ -1369,6 +1427,7 @@ class _Ps1Interpreter:
             strict_v2_may_be_in_force=self._strict_v2,
             unset_reads_refused=self._unset_reads_refused,
             numerals=self._numerals,
+            journal=self._journal,
         )
         try:
             return child.emit(body, bindings)
@@ -1627,10 +1686,11 @@ class _Ps1Interpreter:
             if element is None:
                 raise _Ps1InterpreterError
             stored = self._converted(value, element)
-        try:
-            array.elements[index] = stored
-        except IndexError:
+        if not -len(array.elements) <= index < len(array.elements):
             raise _Ps1InterpreterError
+        if self._journal is not None:
+            self._journal.element(array.elements, index)
+        array.elements[index] = stored
         return value
 
     def _eval_binary(self, node: Ps1BinaryExpression) -> Ps1Fact:
@@ -2747,36 +2807,32 @@ class Ps1PrefixEvaluator(Transformer):
         cache = model_cache(self, script)
         if is_a_library(script, cache.world_reach):
             return
+        journal = _StoreJournal()
         interpreter = _Ps1Interpreter(
             max_iterations=self.max_iterations,
             max_string_len=self.max_string_len,
             strict_v2_may_be_in_force=_strict_v2_may_be_in_force(cache),
             unset_reads_refused=_unset_reads_refused(script, cache),
+            journal=journal,
         )
         folded: list[Statement] = []
-        env: dict[str, Ps1Fact] = {}
         for statement in body:
             if not self._may_fold(statement):
                 break
             stream: list[Ps1Fact] = []
             try:
                 interpreter._emit_stmt(statement, stream)
-            except (
-                InvokeExpression,
-                _Ps1InterpreterError,
-                _ReturnSignal,
-                _BreakSignal,
-                _ContinueSignal,
-            ):
-                break
             except Exception:
+                interpreter._roll_back()
                 break
             if stream:
+                interpreter._roll_back()
                 break
             folded.append(statement)
-            env = _snapshot_env(interpreter._env)
+            journal.clear()
         if not folded:
             return
+        env = interpreter._env
         if _spells_a_shared_container(*env.values()):
             return
         written = set[str]()
@@ -2831,36 +2887,6 @@ class Ps1PrefixEvaluator(Transformer):
             if isinstance(descendant, (Ps1ClassDefinition, Ps1EnumDefinition)):
                 return False
         return True
-
-
-def _snapshot_env(env: Mapping[str, Ps1Fact]) -> dict[str, Ps1Fact]:
-    """
-    A snapshot of *env* no interpreter step afterwards can write into, which a fold spells its
-    stores from. A statement that mutates a container in place and then refuses stays in the
-    script and runs again, so the state its prefix leaves is the one before it, while the
-    interpreter keeps its own state for the statements after the fold. One *memo* serves the whole
-    snapshot, so two names holding one container hold one container in it too.
-    """
-    memo: dict[int, Ps1Array] = {}
-    return {name: _detached(value, memo) for name, value in env.items()}
-
-
-def _detached(value: Ps1Fact, memo: dict[int, Ps1Array]) -> Ps1Fact:
-    """
-    A copy of *value* a mutation of the interpreter's own state cannot reach, or *value* itself
-    where it is one no mutation can write: an array is copied through *memo*, which keeps the
-    aliasing the interpreter's answer carries — the sharing `_spells_a_shared_container` refuses
-    to break — and breaks a cycle the copy would otherwise follow forever. The copy keeps the type
-    of the array, so a typed array stays one.
-    """
-    if not isinstance(value, Ps1Array):
-        return value
-    found = memo.get(id(value))
-    if found is not None:
-        return found
-    copy = memo[id(value)] = Ps1Array(value.type, [])
-    copy.elements.extend(_detached(one, memo) for one in value.elements)
-    return copy
 
 
 def _spells_a_shared_container(*spelled: Ps1Fact) -> bool:
