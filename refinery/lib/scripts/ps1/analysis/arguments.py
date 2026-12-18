@@ -326,14 +326,31 @@ def written_slots(
     return Ps1WrittenSlots(slots, matched == 1)
 
 
+def describes(type_name: Ps1TypeName | None, member: str, arity: int, *, static: bool) -> bool:
+    """
+    Whether a row of the tables describes a call of *member* with *arity* arguments, so that what
+    `written_slots` answers for it is what the row claims. Where no row describes it, the `NOTHING`
+    that `written_slots` answers is the table's silence and not a claim: the member is code this
+    module has not read, and `Socket.Receive($buffer)` fills its buffer as `Stream.Read` does.
+
+    A row for the type the call is spelled on describes every arity, the ones no overload takes
+    among them, since 5.1 binds none of those. Where the type is not known, a row of that name
+    describes only the arities it was written for.
+    """
+    table = _STATIC_WRITES if static else _INSTANCE_WRITES
+    wanted = member.lower()
+    if type_name is not None:
+        return (type_name.generic_definition, wanted) in table
+    return any(name == wanted and arity in by_arity for (_, name), by_arity in table.items())
+
+
 def _across_every_type(member: str, arity: int, *, static: bool) -> Ps1WrittenSlots:
     """
     What a call of a member of this name may write where the type it is called on is unknown.
 
     Every row of that name contributes, whatever type it is written for, because nothing here rules
-    any of them out. A name no row mentions writes nothing, and that answer *is* settled: the table
-    is the whole of what is claimed to write through a slot, so a member outside it is one this says
-    does not.
+    any of them out. A name no row mentions answers `NOTHING`, since no row claims a slot for it;
+    whether that is a claim or the table's silence is what `describes` says.
     """
     wanted = member.lower()
     table = _STATIC_WRITES if static else _INSTANCE_WRITES

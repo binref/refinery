@@ -253,9 +253,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
         'told apart from it by its identity.',
     '$x = 1, 2; $y = Sort-Object -InputObject $x; Write-Output ([object]::ReferenceEquals($x, $y))':
         'The same, with the second array handed back by `Sort-Object -InputObject`.',
-    "$x = 1, 2; [AppDomain]::CurrentDomain.SetData('k', $x); "
-    "Write-Output ([object]::ReferenceEquals($x, [AppDomain]::CurrentDomain.GetData('k')))":
-        'The same, with the second array read back from the application domain\'s data.',
     '$y = 1, 2; $z = $y * 1; Write-Output ([object]::ReferenceEquals($y, $z))':
         'The same, with the second array made by `*` by a count of one, which returns its left '
         'operand.',
@@ -300,8 +297,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
         'The same, invoked by name through `ForEach-Object`.',
     '$x = 1, 2, 3; $x.get_SyncRoot()[0] = 9; Write-Output $x[0]':
         'The same, with the store made through the array `get_SyncRoot` hands back.',
-    '$x = 1, 2, 3; [Collections.ArrayList]::Adapter($x).set_Item(0, 9); Write-Output $x[0]':
-        'The same, with the store made by the `set_Item` of an adapter wrapping the array.',
     "$x = 1, 2, 3; $h = @{ k = $x }; Write-Output ($x -join (& { $h.k[0] = 9; ',' }))":
         'The left operand is replaced by a copy, so the join writes `1,2,3` where the snippet '
         'writes `9,2,3`: the right operand stores through the table after the left one named '

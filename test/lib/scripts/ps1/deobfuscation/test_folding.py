@@ -2643,6 +2643,33 @@ class TestPs1ACallFillingABufferArgumentDoesNotGetTheBuffersValue(TestPs1):
             Write-Output $b
         """))
 
+    def test_the_buffer_a_socket_receives_into_is_not_folded_to_what_it_held_before(self):
+        self._assertKept(inspect.cleandoc("""
+            $len = [byte[]](0x00, 0x00, 0x00, 0x00)
+            $c = New-Object Net.Sockets.TcpClient ('10.0.0.1', 4444)
+            $Null = $c.Client.Receive($len)
+            Write-Host ([BitConverter]::ToInt32($len, 0))
+        """))
+
+    def test_an_allocated_buffer_a_socket_receives_into_is_not_folded_to_zeros(self):
+        output = self._deobfuscate(inspect.cleandoc("""
+            $len = New-Object byte[] 4
+            $c = New-Object Net.Sockets.TcpClient ('10.0.0.1', 4444)
+            $Null = $c.Client.Receive($len)
+            Write-Host ([BitConverter]::ToInt32($len, 0))
+        """))
+        self.assertTrue(output.endswith(inspect.cleandoc("""
+            $Null = $c.Client.Receive($len)
+            Write-Host ([BitConverter]::ToInt32($len, 0))
+        """)), output)
+
+    def test_a_buffer_handed_to_a_method_no_table_describes_keeps_its_name(self):
+        self._assertKept(inspect.cleandoc("""
+            $b = [byte[]](0x00, 0x00)
+            $q.Fill($b)
+            Write-Host $b
+        """))
+
 
 class TestPs1AnArrayAddedToAnArrayAddsItsElements(TestPs1):
 

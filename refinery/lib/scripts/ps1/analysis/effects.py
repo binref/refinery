@@ -37,7 +37,12 @@ from typing import Callable, Iterator, NamedTuple, Sequence
 from refinery.lib.scripts import Block, Node, tree_root
 from refinery.lib.scripts.analysis.cfg import CfgNode, ControlFlowGraph, Projection, flood_labels
 from refinery.lib.scripts.ps1 import data
-from refinery.lib.scripts.ps1.analysis.arguments import Ps1WrittenSlots, written_slots
+from refinery.lib.scripts.ps1.analysis.arguments import (
+    Ps1WrittenSlots,
+    describes,
+    keeps_nothing,
+    written_slots,
+)
 from refinery.lib.scripts.ps1.analysis.blocks import classify_block
 from refinery.lib.scripts.ps1.analysis.callgraph import Ps1CallGraph
 from refinery.lib.scripts.ps1.analysis.dispatch import Ps1ErrorKind
@@ -59,6 +64,7 @@ from refinery.lib.scripts.ps1.analysis.session import session_of
 from refinery.lib.scripts.ps1.analysis.values import (
     candidate_types,
     is_fault_free,
+    resolve_expression_type,
 )
 from refinery.lib.scripts.ps1.analysis.worldflow import Ps1WorldReach
 from refinery.lib.scripts.ps1.ast import (
@@ -578,6 +584,46 @@ _PURE_INSTANCE_METHODS = frozenset({
     'trimend',
     'trimstart',
 })
+
+
+def may_write_what_it_is_handed(call: Ps1InvokeMember) -> bool:
+    """
+    Whether a .NET *call* is code this analysis has not read that may store through an object it
+    can reach: its receiver, an argument, or an object either of them was handed before. Measured,
+    `$c.Client.Receive($buffer)` fills the buffer as `Stream.Read` does, and no table but the one
+    `refinery.lib.scripts.ps1.analysis.arguments.describes` consults says so of a member.
+
+    A call is read where that table describes it, which is then what it writes, and where a member
+    is known to store nothing: the static surface of a type on `_PURE_STATIC_METHOD_TYPES` and the
+    members of `_PURE_STATIC_METHODS`, an instance member of `_PURE_INSTANCE_METHODS`, and a member
+    `refinery.lib.scripts.ps1.analysis.arguments.keeps_nothing` names on the type its receiver is
+    spelled as. A member whose name is computed is answered by its own refusal elsewhere.
+    """
+    member = call.member
+    if not isinstance(member, str):
+        return False
+    static = call.access is Ps1AccessKind.STATIC
+    receiver = call.object
+    if static:
+        if not isinstance(receiver, Ps1TypeExpression):
+            return True
+        resolved = data.resolve_type(receiver.name)
+        if resolved is None:
+            return True
+        if describes(resolved, member, len(call.arguments), static=True):
+            return False
+        if resolved.generic_definition in _PURE_STATIC_METHOD_TYPES:
+            return False
+        if (resolved.generic_definition, member.lower()) in _PURE_STATIC_METHODS:
+            return False
+        return not keeps_nothing(resolved, member, static=True)
+    if describes(None, member, len(call.arguments), static=False):
+        return False
+    if member.lower() in _PURE_INSTANCE_METHODS:
+        return False
+    named = None if receiver is None else resolve_expression_type(receiver)
+    return named is None or not keeps_nothing(named, member, static=False)
+
 
 _PURE_CMDLETS = _canonical_command_set({
     'get-childitem',

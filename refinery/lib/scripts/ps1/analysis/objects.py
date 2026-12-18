@@ -45,6 +45,7 @@ from refinery.lib.scripts.analysis.reaching import ReachabilityQuery
 from refinery.lib.scripts.ps1.analysis.arguments import RECEIVER
 from refinery.lib.scripts.ps1.analysis.blocks import Ps1BlockIteration
 from refinery.lib.scripts.ps1.analysis.dataflow import Ps1VariableFlow
+from refinery.lib.scripts.ps1.analysis.effects import may_write_what_it_is_handed
 from refinery.lib.scripts.ps1.analysis.handoff import (
     Ps1CallTrust,
     Ps1Handoff,
@@ -119,6 +120,15 @@ def may_change_at(value: Expression, handoff: Ps1Handoff) -> bool:
     if elements is None:
         return may_be_changed_in_place(value)
     return any((named := type_of(element)) is None or bool(named.ranks) for element in elements)
+
+
+def _runs_code_it_cannot_read(node: Node) -> bool:
+    """
+    Whether *node* runs code this analysis cannot read, which may change any object it can reach.
+    """
+    if isinstance(node, Ps1InvokeMember):
+        return may_write_what_it_is_handed(node)
+    return runs_unreadable_code(node) or runs_code_it_cannot_read(node)
 
 
 def _call_written_through(write: Node) -> Ps1InvokeMember | None:
@@ -349,17 +359,16 @@ class Ps1ObjectFlow:
     def unreadable_code(self) -> tuple[Node, ...]:
         """
         Every node of the script that runs code this analysis cannot read, in whatever scope it runs
-        that code.
+        that code: script code it cannot see, and a .NET call no table describes, which may store
+        through anything it can reach.
         """
         if self._unreadable is None:
             self._unreadable = tuple(
-                node for node in self.semantic.root.walk()
-                if runs_unreadable_code(node) or runs_code_it_cannot_read(node)
-            )
+                node for node in self.semantic.root.walk() if _runs_code_it_cannot_read(node))
         return self._unreadable
 
     def _find_changes_of(self, site: Node) -> frozenset[Node] | None:
-        if runs_unreadable_code(site) or runs_code_it_cannot_read(site):
+        if _runs_code_it_cannot_read(site):
             return None
         if isinstance(site, Ps1Variable):
             if not changes_the_object_it_names(site):

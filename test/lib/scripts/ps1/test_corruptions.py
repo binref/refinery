@@ -2646,10 +2646,6 @@ class TestPs1AStoreNoOccurrenceOfTheNameSpellsIsStillSeen(_Ps1Ledger):
         self._assertTheStoreReaches(
             '$x = 1, 2, 3; $x.get_SyncRoot()[0] = 9; Write-Output $x[0]', 9, 1)
 
-    @wontfix(
-        'no script or obfuscator wraps an array in an ArrayList adapter to store one element '
-        'through its setter'
-    )
     def test_the_setter_of_an_adapter_stores_into_the_array_it_wraps(self):
         self._assertTheStoreReaches(
             '$x = 1, 2, 3; [Collections.ArrayList]::Adapter($x).set_Item(0, 9); '
@@ -2746,10 +2742,6 @@ class TestPs1ACopyIsToldApartFromTheArrayByItsIdentity(_Ps1Ledger):
             'x',
         )
 
-    @wontfix(
-        'only a reference-identity test tells the inlined copy from the array, and no script or '
-        'obfuscator tests array identity'
-    )
     def test_the_application_domain_hands_back_the_array_it_keeps(self):
         self._assertTheIdentityIsKept(
             "$x = 1, 2; [AppDomain]::CurrentDomain.SetData('k', $x); "
