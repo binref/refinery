@@ -2700,6 +2700,20 @@ class TestPs1ACallFillingABufferArgumentDoesNotGetTheBuffersValue(TestPs1):
             Write-Host ([BitConverter]::ToString($k))
         """)
 
+    @backlog
+    def test_the_buffer_a_random_generator_held_in_a_variable_fills_is_not_folded(self):
+        self._assertDeobfuscatesTo("""
+            $k = New-Object byte[] 4
+            $r = [Security.Cryptography.RNGCryptoServiceProvider]::new()
+            $r.GetBytes($k)
+            Write-Host ([BitConverter]::ToString($k))
+        """, """
+            $k = [byte[]](0x00, 0x00, 0x00, 0x00)
+            $r = [Security.Cryptography.RNGCryptoServiceProvider]::new()
+            $r.GetBytes($k)
+            Write-Host ([BitConverter]::ToString($k))
+        """)
+
     def test_a_buffer_handed_to_a_method_no_table_describes_keeps_its_name(self):
         self._assertKept(inspect.cleandoc("""
             $b = [byte[]](0x00, 0x00)
