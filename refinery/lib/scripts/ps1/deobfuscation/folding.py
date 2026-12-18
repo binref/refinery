@@ -646,13 +646,16 @@ class Ps1ConstantFolding(Transformer):
 
     def _lacks_the_member(self, owner: Ps1TypeName, member: str, node: Ps1MemberAccess) -> bool:
         """
-        Whether a value of type *owner* has no member *member* where *node* reads it: reflection
-        lists none, and nothing that adds a member to a type, as `Update-TypeData` does, can have
-        run before the read.
+        Whether a value of type *owner* has no member *member* where *node* reads it, so that the
+        read is `$null`: reflection lists none, nothing that adds a member to a type, as
+        `Update-TypeData` does, can have run before the read, and `Set-StrictMode -Version 2`, under
+        which reading a member a value lacks raises, may not be armed.
         """
         if member_record(owner, member) is not MemberLookup.ABSENT:
             return False
-        return self._world is not None and self._world.closed_at(node)
+        if self._world is None or not self._world.closed_at(node):
+            return False
+        return not self._strict_v2_may_be_in_force(node)
 
     def _fold_shape_member(
         self,

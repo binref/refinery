@@ -362,9 +362,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
         'The output writes `[hello]` where the snippet writes `hello` and `[]`: the block runs in '
         'the caller\'s scope and rebinds the alias, and `-NoNewScope` is not read as running '
         'there, so the use after it is resolved to the old target.',
-    "Set-StrictMode -Version 2; try { Write-Host 'abc'.Foo } catch { Write-Host 'caught' }":
-        'The output writes an empty line where the snippet writes `caught`: under strict mode 2 '
-        'a missing member raises, and the fold reads it as `$null`.',
     "function f { [Alias('Get-Date')] param() Write-Host 'boom' }; $null = Get-Date":
         'The output writes nothing where the snippet writes `boom`: the alias attribute binds '
         '`Get-Date` to the function when it is defined, and the call is removed as a cmdlet call '

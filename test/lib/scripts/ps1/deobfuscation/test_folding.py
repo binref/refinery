@@ -2665,7 +2665,6 @@ class TestPs1AByteArrayIsWrittenInHex(TestPs1):
 
 class TestPs1AMissingMemberRaisesUnderStrictModeTwo(TestPs1):
 
-    @backlog
     def test_a_missing_member_is_not_folded_to_null(self):
         self._assertKept(inspect.cleandoc("""
             Set-StrictMode -Version 2
