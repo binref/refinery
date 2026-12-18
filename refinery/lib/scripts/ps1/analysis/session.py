@@ -282,7 +282,8 @@ def _may_write(
     *key* holding a value *harmless* does not clear, read the wide way: a read and a plain
     assignment of a value *harmless* clears are the only occurrences of the variable that pass; a
     write by name passes where it binds such a value; a variable written by a name nobody can read,
-    and a string that holds the name anywhere else, never pass.
+    the variable itself handed out, whose `Value` a later store may set to anything, and a string
+    that holds the name anywhere else, never pass.
     """
     if isinstance(node, Ps1Variable) and binding_key(node) == key:
         role = occurrence_role(node)
@@ -299,7 +300,11 @@ def _may_write(
     if names.unreadable:
         return True
     for reference in names.references:
-        if reference.key != key or reference.role is Ps1NameRole.READS:
+        if reference.key != key:
+            continue
+        if reference.hands_out:
+            return True
+        if reference.role is Ps1NameRole.READS:
             continue
         value = _value_written_by(reference.node)
         if value is None or not harmless(value):

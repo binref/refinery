@@ -1017,7 +1017,6 @@ class TestPs1AThrowCarriesOnWhereTheScriptMaySilenceErrors(TestPs1):
             with self.subTest(source):
                 self.assertIn("Write-Host 'in'", self._deobfuscate(source))
 
-    @backlog
     def test_the_line_after_the_throw_stays_where_the_preference_is_set_through_its_variable_object(self):
         self._assertKept(cleandoc("""
             $v = Get-Variable ErrorActionPreference
@@ -1026,7 +1025,6 @@ class TestPs1AThrowCarriesOnWhereTheScriptMaySilenceErrors(TestPs1):
             Write-Host 'after'
         """))
 
-    @backlog
     def test_the_line_after_the_throw_stays_where_the_session_api_sets_the_preference_object(self):
         self._assertKept(cleandoc("""
             $ExecutionContext.SessionState.PSVariable.Get('ErrorActionPreference').Value = 0

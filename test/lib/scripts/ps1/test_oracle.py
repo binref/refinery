@@ -357,13 +357,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "function f { $b = [Convert]::FromBase64String('QQ=='); $b[0] -shl 7 }; Write-Host (f)":
         'The call is folded to `8320` where the snippet writes `128`: an element of the `Byte[]` '
         'is a Byte, a shift of a Byte computes in the Byte, and the interpreter shifts an Int32.',
-    "$v = Get-Variable ErrorActionPreference; $v.Value = 0; throw 'x'; Write-Host 'after'":
-        'The output writes nothing where the snippet writes `after`: the preference is set to '
-        '`SilentlyContinue` through its variable object, which is not read as a write of it, so '
-        'the line after the `throw` is removed as one that never runs.',
-    "$ExecutionContext.SessionState.PSVariable.Get('ErrorActionPreference').Value = 0; throw 'x'; "
-    "Write-Host 'after'":
-        'The same, with the variable object reached through the session API.',
     '$x = $args.Count; Write-Host ((1, $x, 3)[0, 1] + (5, 6)).Count':
         'The output writes `3` where the snippet writes `4`: the array on the right is appended '
         'as one element where `+` adds its elements.',
