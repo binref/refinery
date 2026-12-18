@@ -38,7 +38,12 @@ from refinery.lib.scripts.ps1.ast import (
     stored_value,
     target_constraints,
 )
-from refinery.lib.scripts.ps1.data import VARIABLE_TYPES, resolve_type, type_is_sealed
+from refinery.lib.scripts.ps1.data import (
+    VARIABLE_TYPES,
+    is_assignable_to,
+    resolve_type,
+    type_is_sealed,
+)
 from refinery.lib.scripts.ps1.dotnet import Ps1TypeName
 from refinery.lib.scripts.ps1.model import (
     Expression,
@@ -361,7 +366,9 @@ def _assigned_type(write: Ps1Variable, flow: Ps1VariableFlow) -> Ps1TypeName | N
     written — `[string]$q = 5` leaves a String — so a sealed constraint answers even for a slot
     whose value no expression spells. A constraint a subtype can satisfy converts nothing that is
     one already: `[object]$q = 'abc'` stores the String, whose type is the stored value's own, as
-    it is where no constraint stands.
+    it is where no constraint stands. A value that is not one is converted, and what the conversion
+    builds is not named here: `[regex]$q = 'a+'` holds a Regex, and `[type]$q = 'int'` a type of
+    the runtime's own beneath the one the constraint names.
     """
     stored = stored_value(write)
     if stored is None:
@@ -373,7 +380,10 @@ def _assigned_type(write: Ps1Variable, flow: Ps1VariableFlow) -> Ps1TypeName | N
         if constrained is None or type_is_sealed(constrained):
             return constrained
         value = stored.value
-        return resolve_expression_type(value) if isinstance(value, Expression) else None
+        held = resolve_expression_type(value) if isinstance(value, Expression) else None
+        if held is None or is_assignable_to(held, constrained) is not True:
+            return None
+        return held
     if not isinstance(value := stored.value, Expression):
         return None
     return _stored_type(value, flow.semantic.binding_of(write))

@@ -565,6 +565,14 @@ class TestPs1AMemberListingIsTheOneOfTheValuesOwnType(TestPs1):
             Write-Host ($q | Get-Member)[0].Name
         """), "Write-Host 'Clone'")
 
+    def test_a_constraint_that_converts_the_value_does_not_leave_the_type_of_the_value(self):
+        for constraint in ('regex', 'uri', 'xml', 'type'):
+            with self.subTest(constraint):
+                self._assertKept(cleandoc(F"""
+                    [{constraint}]$q = 'a'
+                    Write-Host ($q | Get-Member)[0].Name
+                """))
+
 
 class TestPs1AnInvokeOfAMemberIsCalledOnlyWhereTheMemberIsAMethod(TestPs1):
 
