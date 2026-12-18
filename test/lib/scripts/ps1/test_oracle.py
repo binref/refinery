@@ -387,9 +387,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "Write-Host ([type]'Foo]Bar'); Write-Host 'after'":
         'The output does not parse where the snippet reports InvalidCastFromStringToType and '
         'writes `after`: the text is written as a type literal without checking that it is one.',
-    "$h = @{ToString = 'x'}; try { Write-Host $h.ToString.Invoke() } catch { Write-Host 'caught' }":
-        'The output writes `System.Collections.Hashtable` where the snippet writes `caught`: the '
-        'key of the table shadows the method, so `Invoke` is called on a String.',
 }
 
 

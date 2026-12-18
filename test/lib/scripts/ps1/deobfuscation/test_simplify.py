@@ -121,9 +121,9 @@ class TestPs1SimplifyExtra(TestPs1):
         self.assertIn('Set-Variable', result)
 
     def test_invoke_simplification_member(self):
-        data = '$x.ToString.Invoke()'
+        data = '[string]$x = $args[0]; $x.Trim.Invoke()'
         result = self._deobfuscate(data)
-        self.assertIn('$x.ToString()', result)
+        self.assertEqual(result, '[string]$x = $args[0]\n$x.Trim()')
 
     def test_invoke_simplification_quoted_member(self):
         data = '$x."ToString"()'

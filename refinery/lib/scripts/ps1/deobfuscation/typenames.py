@@ -59,6 +59,25 @@ from refinery.lib.scripts.ps1.model import (
 
 _OBJECT = 'System.Object'
 
+#: The types whose values may hold keys, which a member read finds before any member of the type:
+#: measured, `$h = @{ToString = 'x'}; $h.ToString` reads the key. `System.Object` stands for every
+#: value whose type is known no narrower.
+_MAY_HOLD_KEYS = frozenset(
+    resolved.generic_definition for resolved in (
+        resolve_type(name) for name in (
+            'System.Object',
+            'System.Collections.IDictionary',
+            'System.Collections.Hashtable',
+            'System.Collections.SortedList',
+            'System.Collections.Specialized.OrderedDictionary',
+            'System.Collections.Generic.Dictionary[string,object]',
+            'System.Collections.Generic.IDictionary[string,object]',
+            'System.Collections.Generic.SortedDictionary[string,object]',
+            'System.Management.Automation.PSObject',
+        )
+    ) if resolved is not None
+)
+
 
 def _accelerator_spelling(name: str) -> bool:
     """
@@ -352,13 +371,17 @@ class Ps1TypeSystemSimplifications(VariableTypeAwareTransformer):
 
     def _reads_a_method(self, receiver: Expression, name: str, access: Ps1AccessKind) -> bool:
         """
-        Whether reading the member `name` off `receiver` reads a method. A value whose type is not
-        known, or whose type does not list the member, still carries the methods of `System.Object`.
+        Whether reading the member `name` off `receiver` reads a method. A value whose type does not
+        list the member still carries the methods of `System.Object`. A value whose type is not
+        known, or may be one that holds keys (`_MAY_HOLD_KEYS`), may answer the read with a key of
+        that name instead, so it is not read as a method.
         """
         owner = member_owner_floor(receiver, access, self._type_of_variable)
         if access is Ps1AccessKind.STATIC:
             return owner is not None and _carries_the_method(owner, name, static=True)
-        if owner is None or isinstance(member_record(owner, name), MemberLookup):
+        if owner is None or owner.generic_definition in _MAY_HOLD_KEYS:
+            return False
+        if isinstance(member_record(owner, name), MemberLookup):
             owner = resolve_type(_OBJECT)
         return owner is not None and _carries_the_method(owner, name, static=False)
 

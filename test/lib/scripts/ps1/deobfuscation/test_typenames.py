@@ -557,7 +557,6 @@ class TestPs1AMemberListingIsTheOneOfTheValuesOwnType(TestPs1):
 
 class TestPs1AnInvokeOfAMemberIsCalledOnlyWhereTheMemberIsAMethod(TestPs1):
 
-    @backlog
     def test_a_dictionary_key_named_like_a_method_is_not_called(self):
         self._assertKept(cleandoc("""
             $h = @{ToString = 'x'}
