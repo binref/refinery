@@ -17,6 +17,7 @@ from refinery.lib.scripts.ps1.analysis.values import (
 )
 from refinery.lib.scripts.ps1.data import named_type, resolve_type
 from refinery.lib.scripts.ps1.deobfuscation.helpers import unwrap_single_paren
+from refinery.lib.scripts.ps1.dotnet import parse_type_name
 from refinery.lib.scripts.ps1.model import (
     Expression,
     Ps1BinaryExpression,
@@ -104,12 +105,16 @@ class Ps1TypeCasts(Transformer):
         `[type] 'X'`, the one arm here that names a type rather than producing a value of one. What
         the expression evaluates to is a `System.RuntimeType`, which the domain deliberately carries
         no element for, so what this reads out of the operand is a name and what it writes is the
-        type literal naming the same thing.
+        type literal naming the same thing. A text the type-name grammar refuses, or one holding
+        white space, names no type literal: `[type]'Foo]Bar'` raises, where `[Foo]Bar]` would be
+        read as other code.
         """
         if target != _TYPE:
             return None
         named = text_of(read(node.operand))
-        return None if named is None else Ps1TypeExpression(offset=node.offset, name=named)
+        if named is None or parse_type_name(named) is None or any(c.isspace() for c in named):
+            return None
+        return Ps1TypeExpression(offset=node.offset, name=named)
 
     def _joined_collection(self, node: Ps1CastExpression, target) -> Expression | None:
         """

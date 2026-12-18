@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from test import backlog, opportunity
+from test import opportunity
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.deobfuscation import (
@@ -345,6 +345,5 @@ class TestPs1ACharIsCarriedAsACharAndWrittenAsACast(TestPs1):
 
 class TestPs1ATypeCastOfTextIsWrittenAsATypeOnlyWhereTheTextNamesOne(TestPs1):
 
-    @backlog
     def test_text_that_reads_as_no_type_name_stays_a_cast(self):
         self._assertKept("Write-Host ([type]'Foo]Bar')\nWrite-Host 'after'")

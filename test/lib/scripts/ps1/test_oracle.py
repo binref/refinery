@@ -384,9 +384,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
         'The output does not write `boom`: the function drive is written through '
         '`$variable:ExecutionContext`, which is not read as a takeover of the name, so the call '
         'is removed as a cmdlet call without effect.',
-    "Write-Host ([type]'Foo]Bar'); Write-Host 'after'":
-        'The output does not parse where the snippet reports InvalidCastFromStringToType and '
-        'writes `after`: the text is written as a type literal without checking that it is one.',
 }
 
 
