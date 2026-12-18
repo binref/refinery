@@ -1647,4 +1647,8 @@ NOT_YET_SIMPLIFIED: frozenset[str] = frozenset({
     'function f { [object[]]$a = 1, 2; [Array]::Reverse(@($a)); Write-Output $a }; f',
     'function f { [void]$input; $input | ForEach-Object { Write-Host "seen:$_" } }; 1, 2 | f',
     "trap { continue }; zzq0000=5; Write-Host 'after'",
+    '$b = 0, 0; $p = [Runtime.InteropServices.Marshal]::AllocHGlobal(2); '
+    '[Runtime.InteropServices.Marshal]::WriteByte($p, 0, 7); '
+    '[Runtime.InteropServices.Marshal]::Copy($p, $b, 0, 2); '
+    '[Runtime.InteropServices.Marshal]::FreeHGlobal($p); Write-Output $b[0]',
 })

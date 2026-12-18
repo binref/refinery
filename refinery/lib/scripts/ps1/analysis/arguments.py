@@ -145,6 +145,7 @@ _STATIC_WRITES = _floored({
     ('buffer', 'blockcopy')         : {5: (2,)},
     ('buffer', 'setbyte')           : {3: (0,)},
     ('convert', 'tobase64chararray'): {5: (3,), 6: (3,)},
+    ('runtime.interopservices.marshal', 'copy'): {4: (1,)},
 }, static=True)
 
 #: What each call on a *value* writes through. `SetValue` writes the array it is called on, which is
@@ -177,7 +178,9 @@ _INSTANCE_WRITES = _floored({
     ('collections.arraylist', 'sort')   : {0: (RECEIVER,), 1: (RECEIVER,), 3: (RECEIVER,)},
     ('collections.bitarray', 'set')     : {2: (RECEIVER,)},
     ('io.stream', 'read')               : {3: (0,)},
+    ('io.textreader', 'readblock')      : {3: (0,)},
     ('random', 'nextbytes')             : {1: (0,)},
+    ('security.cryptography.randomnumbergenerator', 'getnonzerobytes'): {1: (0,)},
     ('security.cryptography.icryptotransform', 'transformblock'): {5: (3,)},
     ('string', 'copyto')                : {4: (1,)},
     ('text.encoding', 'getbytes')       : {1: (), 3: (), 4: (), 5: (3,)},

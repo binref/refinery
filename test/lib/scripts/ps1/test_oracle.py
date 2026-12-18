@@ -343,10 +343,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
         'The output writes `2` where the snippet writes `orig`: the trap resumes after the `if`, '
         'so the loop never runs, and the trap and the failing cast are removed because a loop '
         'variable is not counted among the writes the trap skips.',
-    "$c = [char[]]('x', 'y'); $sr = [IO.StringReader]::new('ab'); $null = $sr.ReadBlock($c, 0, 2); "
-    "Write-Output ($c -join '')":
-        'The read is folded to `xy` where the snippet writes `ab`: `ReadBlock` fills the array it '
-        'is handed, and it is not among the calls that are read as writing their argument.',
     "function f { $p = 'a,b' -split ','; $p[0] = 5; $p[0] + 1 }; Write-Host (f)":
         'The call is folded to `6` where the snippet writes `51`: `-split` hands out a '
         '`String[]`, so the store converts 5 to text, and the interpreter keeps the number.',

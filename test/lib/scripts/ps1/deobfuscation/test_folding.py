@@ -2600,17 +2600,14 @@ class TestPs1ACallFillingABufferArgumentDoesNotGetTheBuffersValue(TestPs1):
         self.assertEqual(
             self._deobfuscate(source), "Write-Output ([Text.Encoding]::ASCII.GetBytes('ab'))")
 
-    @backlog
     def test_the_buffer_a_reader_fills_is_not_folded_to_what_it_held_before(self):
-        output = self._deobfuscate_iterative(inspect.cleandoc("""
-            $c = [char[]]('x', 'y')
+        self._assertKept(inspect.cleandoc("""
+            $c = [char[]]'xy'
             $sr = [IO.StringReader]::new('ab')
-            $null = $sr.ReadBlock($c, 0, 2)
-            Write-Output ($c -join '')
+            $Null = $sr.ReadBlock($c, 0, 2)
+            Write-Output ($c -Join '')
         """))
-        self.assertNotIn("'xy'", output)
 
-    @backlog
     def test_the_buffer_a_random_generator_fills_is_not_folded_to_what_it_held_before(self):
         self._assertKept(inspect.cleandoc("""
             $b = [byte[]](0, 0)
