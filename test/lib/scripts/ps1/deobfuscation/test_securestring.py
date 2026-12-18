@@ -61,3 +61,11 @@ class TestPs1ASecureStringIsDecryptedOnlyUnderItsOwnKey(TestPs1):
         self._assertUnchanged(
             F"Write-Host ('{_PW_UNDER_KEY_1_TO_16}' | ConvertTo-SecureString -Key (2..17))",
             Ps1SecureStringDecryptor)
+
+    def test_a_secure_string_handed_to_a_function_the_script_names_after_the_cmdlet_stays_encrypted(self):
+        self._assertUnchanged(cleandoc(F"""
+            function ConvertTo-SecureString {{
+              $input
+            }}
+            Write-Host ('{_PW_UNDER_KEY_1_TO_16}' | ConvertTo-SecureString -Key (1..16))
+        """), Ps1SecureStringDecryptor)

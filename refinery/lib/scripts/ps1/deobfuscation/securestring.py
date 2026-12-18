@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from refinery.lib import securestring
 from refinery.lib.scripts import Transformer
+from refinery.lib.scripts.ps1.analysis.cache import model_cache
 from refinery.lib.scripts.ps1.analysis.values import collect_byte_array, make_string_literal
 from refinery.lib.scripts.ps1.ast import resolve_command_name
 from refinery.lib.scripts.ps1.deobfuscation.substitution import substitute_list
@@ -86,7 +87,8 @@ class Ps1SecureStringDecryptor(Transformer):
         ConvertTo-SecureString '<plaintext>' -AsPlainText -Force
 
     The value stays a SecureString, which is what the script hands on: a credential refuses a
-    String in its place.
+    String in its place. A call that may run something else under the cmdlet's name, such as a
+    function the script defines, is left as it is.
     """
 
     def visit_Ps1Pipeline(self, node: Ps1Pipeline):
@@ -112,7 +114,7 @@ class Ps1SecureStringDecryptor(Transformer):
                 k += 1
                 continue
             plaintext = _plaintext(lhs.expression.value, key)
-            if plaintext is None:
+            if plaintext is None or not model_cache(self, node).world_reach.may_trust_invocation(cmd):
                 k += 1
                 continue
             call = Ps1CommandInvocation(
