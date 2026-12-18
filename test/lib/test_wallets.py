@@ -144,6 +144,17 @@ class TestWalletValidation(TestBase):
         self.assertTrue(validate('ALGO', addr))
         self.assertFalse(validate('ALGO', addr[:-1] + b'A'))
 
+    def test_validate_zcash_shielded(self):
+        sapling = b'zs1qqqqqqqqqqqqqqqqqqcguyvaw2vjk4sdyeg0lc970u659lvhqq7t0np6hlup5lusxle75c8v35z'
+        unified = (
+            b'u136t3z6j7492mxnffjkzs5wsrqwdzkjks4luu7nnzlfc70ztp9lzzuc3e9xvlzas62vrymdnnch3hnghquxwmfvsdu4f4jdka'
+            b'dve57c25kjrg38549nmq7ks30tapnp8ldm480ad0lqkkt3fw8sg95p66lqschwxk')
+        self.assertTrue(validate('ZCASH', sapling))
+        self.assertTrue(validate('ZCASH', unified))
+        self.assertTrue(validate('ZCASH', b't1dhxHAe1HVemR312nwKDBYJpzK6RYh8UM4'))
+        self.assertFalse(validate('ZCASH', sapling[:-1] + b'q'))
+        self.assertFalse(validate('ZCASH', unified[:-1] + b'q'))
+
     def test_validate_nano(self):
         addr = b'nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3'
         self.assertTrue(validate('XNO', addr))

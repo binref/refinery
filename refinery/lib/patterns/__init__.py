@@ -690,7 +690,7 @@ class wallets(_PatternEnum):
     XNO = pattern("(?:nano|xrb)_[13][13-9a-km-uw-z]{59}")
     XRP = pattern("r[0-9a-zA-Z]{24,34}|X[1-9A-HJ-NP-Za-km-z]{46}")
     XTZ = pattern("(?:tz[123]|KT1)[1-9A-HJ-NP-Za-km-z]{33}")
-    ZCASH = pattern("(t[13][1-9A-HJ-NP-Za-km-z]{33}|z[cs][1-9A-HJ-NP-Za-km-z]{76,93}|u[1-9A-HJ-NP-Za-km-z]{100,1000})")
+    ZCASH = pattern("(t[13][1-9A-HJ-NP-Za-km-z]{33}|zc[1-9A-HJ-NP-Za-km-z]{76,93}|zs1[0ac-hj-np-z2-9]{75}|u1[0ac-hj-np-z2-9]{100,1000})")
 
 
 class indicators(_PatternEnum):
