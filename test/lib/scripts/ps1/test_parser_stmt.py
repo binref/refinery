@@ -2004,3 +2004,8 @@ class TestPs1ACarriageReturnOnItsOwnEndsALine(TestBase):
         self.assertEqual(
             Ps1Synthesizer().convert(Ps1Parser("# c\rWrite-Host 'x'").parse()),
             "Write-Host 'x'")
+
+    def test_a_backtick_before_a_carriage_return_continues_the_line(self):
+        self.assertEqual(
+            Ps1Synthesizer().convert(Ps1Parser("$x = 'a' + `\r'b'\rWrite-Host $x").parse()),
+            "$x = 'a' + 'b'\nWrite-Host $x")

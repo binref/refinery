@@ -205,10 +205,10 @@ class Ps1Lexer:
             c = src[self.pos]
             if is_whitespace(c):
                 self.pos += 1
-            elif c == '`' and self.pos + 1 < length and src[self.pos + 1] == '\n':
-                self.pos += 2
             elif c == '`' and self.pos + 2 < length and src[self.pos + 1:self.pos + 3] == '\r\n':
                 self.pos += 3
+            elif c == '`' and self.pos + 1 < length and src[self.pos + 1] in '\r\n':
+                self.pos += 2
             else:
                 break
         return self.pos > start

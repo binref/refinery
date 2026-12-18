@@ -355,9 +355,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "Invoke-Expression (Invoke-Expression '[int]''a'''); Write-Host $Error.Count":
         'The output writes `1` where the snippet writes `2`: the payload of the outer call is '
         'written bare, so the second error, the outer call refusing `$null`, is lost.',
-    "$x = 'a' + `\r'b'\rWrite-Host $x":
-        'The output writes `a`, a carriage return and `b` where the snippet writes `ab`: a '
-        'backtick before a lone carriage return continues the line.',
     'Set-Alias step Write-Host; 1..3 | ForEach-Object { step $_; Set-Alias step Write-Output }':
         'The output writes all three numbers to the host where the snippet writes the second and '
         'third to the output: the block rebinds the alias for the next object.',
