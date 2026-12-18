@@ -364,7 +364,8 @@ class Ps1ObjectFlow:
         """
         if self._unreadable is None:
             self._unreadable = tuple(
-                node for node in self.semantic.root.walk() if _runs_code_it_cannot_read(node))
+                node for node in self.semantic.root.walk() if _runs_code_it_cannot_read(node)
+            )
         return self._unreadable
 
     def _find_changes_of(self, site: Node) -> frozenset[Node] | None:

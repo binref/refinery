@@ -256,9 +256,8 @@ class _Nothing(Ps1Fact):
     What a statement, a call or a pipeline that wrote nothing evaluates to, which 5.1 keeps apart
     from `$null`: measured, after `function g { }; $x = g`, `@($x).Count` is 0 where
     `@($null).Count` is 1, a pipeline and a `foreach` over `$x` run no pass, and a bare `$x` writes
-    nothing. An
-    assignment keeps it as it is; an operator, a conversion and a parameter bound to it read it as
-    `$null`, and so does an element of a comma list. It has no spelling.
+    nothing. An assignment keeps it as it is; an operator, a conversion and a parameter bound to it
+    read it as `$null`, and so does an element of a comma list. It has no spelling.
     """
 
     __slots__ = ()
@@ -383,14 +382,13 @@ def _spelled(value: Ps1Fact) -> Expression | None:
     The expression that spells a computed value, or `None` where nothing does. A value leaves the
     interpreter as the one it holds at that moment
     (`refinery.lib.scripts.ps1.analysis.values.frozen`) and only where the fact it is reads back
-    from the spelling `render` writes, so a spelling that
-    would fold out as a different value refuses rather than installs. A `Decimal` whose places a
-    numeral standing in for it would lose is refused (`survives_being_written`), and so is a value
-    nested deeper than `_MAX_INTERPRETER_NESTING`. Nothing written has no spelling: measured,
-    `@(g).Count` is 0 for a body that writes nothing and 1 for `@($null)`. An array the value
-    reaches by more than one route is refused too (`_spells_a_shared_container`), and so is a
-    collection too large for any pass to write
-    (`refinery.lib.scripts.ps1.deobfuscation.helpers.too_large_to_write`).
+    from the spelling `render` writes, so a spelling that would fold out as a different value
+    refuses rather than installs. A `Decimal` whose places a numeral standing in for it would lose
+    is refused (`survives_being_written`), and so is a value nested deeper than
+    `_MAX_INTERPRETER_NESTING`. Nothing written has no spelling: measured, `@(g).Count` is 0 for a
+    body that writes nothing and 1 for `@($null)`. An array the value reaches by more than one
+    route is refused too (`_spells_a_shared_container`), and so is a collection too large for any
+    pass to write (`refinery.lib.scripts.ps1.deobfuscation.helpers.too_large_to_write`).
     """
     if value is _NOTHING or _deeper_than_the_nesting_bound(value) or too_large_to_write(value):
         return None
@@ -3265,7 +3263,9 @@ class Ps1ForEachPipeline(Transformer):
             return None
         cache = model_cache(self, node)
         script_block = extract_foreach_scriptblock(
-            cmd_elem.expression, cache.closed_world.shadowed_names)
+            cmd_elem.expression,
+            cache.closed_world.shadowed_names,
+        )
         if script_block is None:
             return None
         if self._has_free_variables(script_block):

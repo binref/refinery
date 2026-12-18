@@ -281,9 +281,8 @@ def read_code(code: str) -> Ps1Code | None:
         script = parser.parse()
     except Exception:
         return None
-    parses = not parser.incomplete and not any(
-        isinstance(node, Ps1ErrorNode) for node in script.walk())
-    return Ps1Code(script, parses)
+    unreadable = any(isinstance(node, Ps1ErrorNode) for node in script.walk())
+    return Ps1Code(script, not parser.incomplete and not unreadable)
 
 
 def parsed_code(code: str) -> Ps1Script | None:

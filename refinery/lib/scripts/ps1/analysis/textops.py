@@ -383,8 +383,13 @@ def apply_string_method(
     elif nargs == 1:
         if method == 'contains':
             return args[0] in s
-        if method in _COMPARED_BY_THE_CULTURE and not (
-            _is_printable_ascii(s) and isinstance(args[0], str) and _is_printable_ascii(args[0])
+        if (
+            method in _COMPARED_BY_THE_CULTURE
+            and not (
+                _is_printable_ascii(s)
+                and isinstance(args[0], str)
+                and _is_printable_ascii(args[0])
+            )
         ):
             raise StringMethodError
         if method == 'startswith':
