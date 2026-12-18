@@ -1124,6 +1124,17 @@ class TestPs1ANumeralHoldsNothingBesideItsSpelling(TestBase):
         self.assertEqual(literal.value, 16)
 
 
+class TestPs1AnArgumentOfMoreDigitsThanPythonConvertsIsStillRead(TestBase):
+
+    def test_a_digit_run_past_the_integer_conversion_limit_reads_back_as_written(self):
+        for source in (
+            F'Write-Host {"1" * 4301}',
+            F'Write-Host ({"1" * 4301})',
+        ):
+            with self.subTest(source[:12]):
+                self.assertEqual(Ps1Synthesizer().convert(Ps1Parser(source).parse()), source)
+
+
 class TestPs1AnOperatorTouchingAValueNamesAMemberOfIt(TestBase):
     """
     A `.` written against a value that has just been read names a member of it even where a digit

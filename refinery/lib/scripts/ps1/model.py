@@ -130,13 +130,16 @@ def numeral_is_its_own_text(numeral: Ps1IntegerLiteral | Ps1RealLiteral) -> bool
     integer, with no sign, leading zero, separator or suffix. Only such a numeral reads as the same
     value where a command's argument is read, which keeps the text of a numeral as its text, and
     where an expression is read; `16` is both, where `0x10`, `016`, `16L` and `1.5` differ.
+
+    The digits are read as text: they are their value's own text exactly where no zero leads them,
+    and Python refuses to convert a run of more than 4300 digits to an integer at all.
     """
     raw = numeral.raw
     return (
         isinstance(numeral, Ps1IntegerLiteral)
         and raw.isascii()
         and raw.isdigit()
-        and str(int(raw)) == raw
+        and (raw == '0' or not raw.startswith('0'))
     )
 
 
