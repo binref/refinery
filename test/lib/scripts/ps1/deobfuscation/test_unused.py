@@ -2527,7 +2527,6 @@ class TestPs1AFunctionTheCommandIntrinsicsMayRunStays(TestPs1):
             Invoke-It
         """))
 
-    @backlog
     def test_a_function_a_block_the_parser_api_built_from_data_may_call_stays(self):
         self._assertKept(cleandoc("""
             function Payload { Write-Host 'boom' }

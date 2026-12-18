@@ -592,9 +592,16 @@ def is_scriptblock_create(expr: Expression) -> bool:
 def may_create_a_scriptblock(expr: Expression) -> bool:
     """
     Whether `expr` may be a `[scriptblock]::Create(...)` call: `is_scriptblock_create`, or a static
-    call on the type whose member name cannot be read, `[scriptblock]::($m)($s)`.
+    call on the type whose member name cannot be read, `[scriptblock]::($m)($s)`. A `GetScriptBlock`
+    call on any receiver makes one as well: it compiles the syntax tree the parser API read from
+    text, as `[Parser]::ParseInput($s, [ref]$t, [ref]$e).GetScriptBlock()` does.
     """
-    return _is_scriptblock_type_call(expr) and member_may_be(expr.member, _SCRIPTBLOCK_CREATE)
+    if _is_scriptblock_type_call(expr) and member_may_be(expr.member, _SCRIPTBLOCK_CREATE):
+        return True
+    if not isinstance(expr, Ps1InvokeMember) or expr.access is not Ps1AccessKind.INSTANCE:
+        return False
+    method = get_member_name(expr.member)
+    return method is not None and method.lower() == 'getscriptblock'
 
 
 _SCRIPTBLOCK_INVOKE_METHODS = frozenset({

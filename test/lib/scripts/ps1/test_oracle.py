@@ -366,11 +366,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     '$e = (1, 2, 3).GetEnumerator(); $e | Out-Null; Write-Host $e.MoveNext()':
         'The output writes `True` where the snippet writes `False`: the pipeline drains the '
         'enumerator, and it is removed as one without effect.',
-    "function Payload { Write-Host 'boom' }; $sb = [System.Management.Automation.Language.Parser]::ParseInput("
-    "@('Payload')[(Get-Random -Maximum 1)], [ref]$null, [ref]$null).GetScriptBlock(); 1 | ForEach-Object -Process $sb":
-        'The output reports CommandNotFound where the snippet writes `boom`: a block the parser '
-        'API builds from data and `ForEach-Object` runs is not read as running code, so the '
-        'function it calls is removed.',
     "$variable:ExecutionContext.InvokeProvider.Item.Set('function:Get-Date', 'Write-Host boom'); $null = Get-Date":
         'The output does not write `boom`: the function drive is written through '
         '`$variable:ExecutionContext`, which is not read as a takeover of the name, so the call '
