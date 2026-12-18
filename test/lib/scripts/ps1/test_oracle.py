@@ -370,9 +370,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "Invoke-Expression (Invoke-Expression '[int]''a'''); Write-Host $Error.Count":
         'The output writes `1` where the snippet writes `2`: the payload of the outer call is '
         'written bare, so the second error, the outer call refusing `$null`, is lost.',
-    "& 'Wri`te-Host' 'x'":
-        'The output writes `x` where the snippet reports that no command has that name: a '
-        'backtick in a quoted name is a character of it, and the name is stripped of it.',
     "$x = 'a' + `\r'b'\rWrite-Host $x":
         'The output writes `a`, a carriage return and `b` where the snippet writes `ab`: a '
         'backtick before a lone carriage return continues the line.',

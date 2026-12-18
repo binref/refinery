@@ -357,14 +357,6 @@ class Ps1Simplifications(Transformer):
         if node.name is not old_name:
             self.mark_changed()
         if node.name and isinstance(node.name, Ps1StringLiteral):
-            if '`' in node.name.value:
-                stripped = _strip_backtick_noop(node.name.value)
-                substitute_field(node, 'name', Ps1StringLiteral(
-                    offset=node.name.offset,
-                    value=stripped,
-                    raw=stripped,
-                ))
-                self.mark_changed()
             if is_bare_command_name(node.name.value) and node.name.raw != node.name.value:
                 substitute_field(node, 'name', Ps1StringLiteral(
                     offset=node.name.offset,

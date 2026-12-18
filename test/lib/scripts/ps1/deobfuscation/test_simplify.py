@@ -300,6 +300,12 @@ class TestPs1CallOperatorRemoval(TestPs1):
         self._assertUnchanged(source, Ps1Simplifications)
 
 
+class TestPs1ABacktickInAQuotedCommandNameIsPartOfTheName(TestPs1):
+
+    def test_a_single_quoted_name_holding_a_backtick_is_not_another_command(self):
+        self._assertKept("& 'Wri`te-Host' 'x'")
+
+
 class TestPs1ACommandNameNestedTooDeepToParseStaysQuoted(TestPs1):
 
     def test_a_folded_name_of_four_hundred_brackets_is_written_behind_the_call_operator(self):
