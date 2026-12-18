@@ -950,19 +950,6 @@ def _seed_env_from_preamble(
     return env
 
 
-def _merge_next_state(
-    true_next: _StateKey | None,
-    false_next: _StateKey | None,
-) -> _StateKey | None:
-    if true_next == false_next:
-        return true_next
-    if true_next is None:
-        return false_next
-    if false_next is None:
-        return true_next
-    return true_next
-
-
 def _try_unroll_loop(
     states: dict[_StateKey, _StateBlock],
     entry: _StateKey,
@@ -979,7 +966,9 @@ def _try_unroll_loop(
     if successful, or `None` if the loop cannot be fully resolved. The statements end with what the
     header and the branch it leaves by run, and *next_state* is the state that branch leads to, or
     `None` where it ends the machine. A loop test the simulation cannot decide, on any iteration
-    including the first, refuses the unrolling: running the body once would be a guess.
+    including the first, refuses the unrolling: running the body once would be a guess. So does a
+    branch the simulation cannot decide whose two arms lead to different states: what one arm
+    reaches next, the code after the loop among it, would follow the other arm as well.
     """
     block = states[header]
     if not isinstance(block.transition, _ConditionalTransition):
@@ -1117,7 +1106,12 @@ def _try_unroll_loop(
                     return None
                 true_arm_body, true_next = true_arm_result
                 false_arm_body, false_next = false_arm_result
+                if true_next != false_next:
+                    return None
                 iteration_stmts.append(_build_if(t.condition, true_arm_body, false_arm_body))
+                if true_next is None:
+                    result.extend(iteration_stmts)
+                    return (result, internal_vars, None)
                 for key in set(env.keys()) | set(true_env.keys()) | set(false_env.keys()):
                     tv = true_env.get(key)
                     fv = false_env.get(key)
@@ -1125,7 +1119,7 @@ def _try_unroll_loop(
                         env[key] = tv
                     else:
                         env.pop(key, None)
-                current = _merge_next_state(true_next, false_next)
+                current = true_next
                 continue
             return None
 
@@ -1158,7 +1152,8 @@ def _recover_structure(
 
             (statements, next_state)
 
-        where next_state is the stop state or `None`.
+        where next_state is the stop state or `None`. A branch whose two arms lead to different
+        states is refused, since the statements after the `if` would follow both arms.
         """
         result: list[Statement] = []
         current: _StateKey | None = start
@@ -1212,10 +1207,12 @@ def _recover_structure(
                     return None
                 true_stmts, true_next = true_result
                 false_stmts, false_next = false_result
+                if true_next != false_next:
+                    return None
                 true_stmts = list(transition.true_prefix) + true_stmts
                 false_stmts = list(transition.false_prefix) + false_stmts
                 result.append(_build_if(transition.condition, true_stmts, false_stmts))
-                current = _merge_next_state(true_next, false_next)
+                current = true_next
                 continue
         return (result, None)
 

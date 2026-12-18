@@ -571,6 +571,39 @@ class TestPs1DeflatteningKeepsWhatTheMachineDoesAfterALoop(TestPs1):
         self.assertIn("'run payload'", output)
 
 
+class TestPs1DeflatteningRunsWhatFollowsALoopOnlyOnTheWaysThatReachIt(TestPs1):
+
+    def test_a_loop_body_that_may_leave_through_the_state_after_the_loop_is_kept(self):
+        self._assertKept("""
+            $x = Read-Host
+            $s = 1
+            while ($s -ne 0) {
+              switch ($s) {
+                1 { $c = 1; $s = 2 }
+                2 { if ($c -eq 1) { $s = 3 } else { $s = 5 } }
+                3 { Write-Host 'body'; if ($x -eq 5) { $s = 4 } else { $c = 0; $s = 5 } }
+                4 { $c = 0; $s = 2 }
+                5 { Write-Host 'after'; $s = 0 }
+              }
+            }
+        """)
+
+    def test_a_branch_that_leaves_the_machine_does_not_run_what_the_other_branch_reaches(self):
+        self._assertKept("""
+            $x = Read-Host
+            $y = Read-Host
+            $s = 1
+            while ($s -ne 0) {
+              switch ($s) {
+                1 { if ($x -eq 5) { $s = 2 } else { $s = 3 } }
+                2 { Write-Host 'two'; $s = 4 }
+                3 { Write-Host 'three'; if ($y -eq 1) { $s = 4 } else { $s = 0 } }
+                4 { Write-Host 'four'; $s = 0 }
+              }
+            }
+        """)
+
+
 class TestPs1DeflatteningDecidesOnlyAConditionWhoseValueItHolds(TestPs1):
 
     def test_a_condition_reading_a_local_name_the_machine_does_not_hold_is_not_decided(self):
