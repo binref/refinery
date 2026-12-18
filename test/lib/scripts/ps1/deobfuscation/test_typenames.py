@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from inspect import cleandoc
 
-from test import opportunity, wontfix
+from test import backlog, opportunity, wontfix
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.deobfuscation import Ps1TypeSystemSimplifications
@@ -75,6 +75,19 @@ class TestPs1TypeSystemSimplifications(TestPs1):
         self.assertEqual(
             self._apply("Write-Output ('ab' | Get-Member)[3].Name", Ps1TypeSystemSimplifications),
             "Write-Output 'CopyTo'",
+        )
+
+    def test_get_member_rebound_by_an_alias_is_not_listed(self):
+        self.assertEqual(
+            self._deobfuscate("Set-Alias Get-Member Write-Output; Write-Host ('ab' | Get-Member)[3].Name"),
+            "Write-Host ('ab' | Write-Output)[3].Name",
+        )
+
+    @backlog
+    def test_get_member_rebound_by_an_alias_with_a_computed_name_is_not_listed(self):
+        self.assertEqual(
+            self._deobfuscate("Set-Alias ('Get-'+'Member') Write-Output; Write-Host ('ab' | Get-Member)[3].Name"),
+            "Write-Host ('ab' | Write-Output)[3].Name",
         )
 
     @wontfix('no script reads Name from a quoted method name, which always yields nothing on 5.1')
