@@ -1198,11 +1198,15 @@ class _Ps1Interpreter:
         ends the switch and a `continue` the clause scan for the value — with the one value this
         runs for, the switch — where a label names a loop outside it instead, the signal passes on.
         The scan reads the value as `$_`, and the engine restores what the name held once the scan
-        ends, measured, clause writes included, so this binds it for the scan alone.
+        ends, measured, clause writes included, so this binds it for the scan alone. An input that
+        writes nothing is no value at all and runs no clause, its `default` among them: measured,
+        `switch (g) { default { 'd' } }` writes nothing where `g` writes nothing.
         """
         if node.regex or node.wildcard or node.file:
             raise _Ps1InterpreterError
-        value = self._value(node.value)
+        value = self._eval(node.value)
+        if value is _NOTHING:
+            return
         if elements_of(value) is not None:
             raise _Ps1InterpreterError
         bound = '_' in self._env

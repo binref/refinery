@@ -2745,6 +2745,18 @@ class TestPs1AReturnInsideASubexpressionIsNotEmulated(TestPs1):
         """)
 
 
+class TestPs1ASwitchOverNothingWrittenRunsNoClause(TestPs1):
+
+    def test_a_switch_over_a_call_that_writes_nothing_runs_not_even_its_default(self):
+        source = """
+            function g { }
+            function f { switch (g) { default { 'd' } } }
+            $r = f
+            Write-Host "[$r]"
+        """
+        self._assertDeobfuscatesToOneOf(source, source, "Write-Host '[]'")
+
+
 class TestPs1ASessionDefaultIsNotReadAsNull(TestPs1):
 
     def test_the_default_error_view_is_not_read_as_null_before_the_script_sets_it(self):
