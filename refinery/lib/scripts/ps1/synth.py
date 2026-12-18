@@ -8,7 +8,7 @@ import io
 
 from collections.abc import Callable
 
-from refinery.lib.scripts import Block, Node, Synthesizer
+from refinery.lib.scripts import Block, Node, Synthesizer, canonical
 from refinery.lib.scripts.ps1 import precedence
 from refinery.lib.scripts.ps1.lexer import Ps1LexerMode, reads_as_one_numeral
 from refinery.lib.scripts.ps1.model import (
@@ -78,6 +78,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1WhileLoop,
     numeral_is_its_own_text,
 )
+from refinery.lib.scripts.ps1.parser import Ps1Parser
 from refinery.lib.scripts.ps1.token import (
     BACKTICK_ENCODE,
     DOUBLE_QUOTES,
@@ -190,6 +191,40 @@ def _ends_elsewhere_as_a_word(node: Expression) -> bool:
     """
     raw = _numeral_spelling(node)
     return raw is not None and not reads_as_one_numeral(raw, '', Ps1LexerMode.ARGUMENT)
+
+
+def _prints_as_a_bare_word(name: Expression) -> bool:
+    """
+    Whether a command name prints as the bare word it was read from, which is the one spelling that
+    names a command without a call operator: `Ps1Synthesizer.visit_Ps1StringLiteral` writes such a
+    word as it stands in the slot of a command name and spells everything else.
+    """
+    return isinstance(name, Ps1StringLiteral) and name.is_bare_word and '\n' not in (name.raw or '')
+
+
+def _the_word_it_was_read_from(name: Expression) -> str | None:
+    """
+    The bare word an expandable command name was read from, where that word still reads back as the
+    name: `C:\\Users\\"$env:USERNAME"\\x.exe` is one word that expands, and it is the only spelling
+    of the name that keeps it a command without a call operator. The parser keeps the text of the
+    word, and a pass that rewrote a part of the name leaves that text behind, which the reading
+    back then refuses.
+    """
+    if not isinstance(name, Ps1ExpandableString):
+        return None
+    word = name.raw
+    if not word or word[0] in SINGLE_QUOTES or word[0] in DOUBLE_QUOTES or '\n' in word:
+        return None
+    script = Ps1Parser(word).parse()
+    commands = [node for node in script.walk() if isinstance(node, Ps1CommandInvocation)]
+    if len(script.body) != 1 or len(commands) != 1:
+        return None
+    command, = commands
+    if command.arguments or command.invocation_operator or command.redirections:
+        return None
+    if command.name is None or canonical(command.name) != canonical(name):
+        return None
+    return word
 
 
 def _takes_its_spelling_for_its_text(node: Expression) -> bool:
@@ -528,10 +563,26 @@ class Ps1Synthesizer(Synthesizer):
         self._write(')')
 
     def visit_Ps1CommandInvocation(self, node: Ps1CommandInvocation):
-        if node.invocation_operator:
-            self._write(node.invocation_operator)
+        """
+        A statement that begins with anything but a bare word is read as an expression, so a
+        command whose name is written without a call operator has to print as a bare word. An
+        expandable name prints as the word it was read from (`_the_word_it_was_read_from`), and
+        any other name that would print in quotes is written behind the call operator, which calls
+        what the bare word did.
+        """
+        operator = node.invocation_operator
+        word = None
+        if not operator and node.name is not None and not _prints_as_a_bare_word(node.name):
+            word = _the_word_it_was_read_from(node.name)
+            if word is None:
+                operator = '&'
+        if operator:
+            self._write(operator)
             self._write(' ')
-        if node.name:
+        if word is not None:
+            with self._reading(Ps1LexerMode.ARGUMENT):
+                self._write(word)
+        elif node.name:
             # `& 'i' + 'ex'` invokes `i` and then concatenates, so a computed command name needs
             # brackets for the invocation operator to reach the whole expression.
             self._emit_word(node.name, precedence.ATOM)

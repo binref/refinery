@@ -14,6 +14,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1CastExpression,
     Ps1CommandArgument,
     Ps1CommandInvocation,
+    Ps1ExpandableString,
     Ps1ExpressionStatement,
     Ps1IndexExpression,
     Ps1IntegerLiteral,
@@ -754,3 +755,31 @@ class TestPs1TheTextAfterTheStopParsingTokenPrintsBackAsWritten(TestBase):
     def test_the_token_with_nothing_after_it_prints_back_alone(self):
         source = 'Write-Output --%'
         self.assertEqual(self._printed(source), source)
+
+
+class TestPs1ACommandNamePrintedInQuotesIsCalled(TestBase):
+
+    def _printed(self, source: str) -> str:
+        return Ps1Synthesizer().convert(Ps1Parser(source).parse())
+
+    def test_a_word_printed_as_written_needs_no_call_operator(self):
+        for source in (
+            'W\'rite-Outpu\'t x',
+            'Write-Output x',
+            'C:\\Windows\\x.exe /q',
+            'C:\\Users\\"$env:USERNAME"\\AppData\\x.exe /q',
+            '.\\a"$x".exe',
+        ):
+            with self.subTest(source):
+                self.assertEqual(self._printed(source), source)
+
+    def test_an_expanding_name_its_word_no_longer_spells_is_written_behind_the_call_operator(self):
+        name = Ps1ExpandableString(
+            parts=[
+                Ps1StringLiteral(value='C:\\'),
+                Ps1Variable(name='y'),
+                Ps1StringLiteral(value='\\x.exe'),
+            ],
+            raw='C:\\"$x"\\x.exe',
+        )
+        self.assertEqual(Ps1Synthesizer().convert(Ps1CommandInvocation(name=name)), '& "C:\\${y}\\x.exe"')
