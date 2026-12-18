@@ -23,7 +23,7 @@ from refinery.lib.scripts import (
 from refinery.lib.scripts.ps1.analysis.binding import Ps1Binding, bind_arguments
 from refinery.lib.scripts.ps1.analysis.blocks import reads_one_of, runs_alike_in_the_scope_around_it
 from refinery.lib.scripts.ps1.analysis.cache import Ps1ModelCache, model_cache
-from refinery.lib.scripts.ps1.analysis.commands import CommandKind, Ps1CommandModel
+from refinery.lib.scripts.ps1.analysis.commands import CommandKind, Denotation, Ps1CommandModel
 from refinery.lib.scripts.ps1.analysis.effects import (
     is_a_library,
     opens_a_redirection_target,
@@ -664,19 +664,63 @@ def _runs_nothing(parsed: Ps1Script) -> bool:
 
 class _FunctionTable(NamedTuple):
     """
-    The functions a run may call by name. `live` holds the definition each name denotes where the
+    The commands a run may call by name. `live` holds the definition each name denotes where the
     run began, for the names whose definition there this can tell. `defined` holds every name the
     script defines: a call of one that `live` lacks is refused, because the name may denote a
     definition of the script there, and reading it as the cmdlet the name would otherwise run
-    guesses. `runs_a_function` says of a call in the tree whether its name denotes a function there
-    at all, which an alias of the same name outranks.
+    guesses. `denotes` answers, for a call standing in the tree the table was built for, what the
+    script's command model says its name denotes there, and `None` for any other call.
     """
     live: Mapping[str, Ps1FunctionDefinition]
     defined: frozenset[str]
-    runs_a_function: Callable[[Ps1CommandInvocation], bool]
+    denotes: Callable[[Ps1CommandInvocation], Denotation | None]
+
+    def runs_a_function(self, call: Ps1CommandInvocation) -> bool:
+        """
+        Whether the name of *call* denotes a function where it stands, which an alias of the same
+        name outranks.
+        """
+        denotation = self.denotes(call)
+        return denotation is not None and denotation.kind is CommandKind.FUNCTION
+
+    def runs_the_cmdlet(self, call: Ps1CommandInvocation) -> str | None:
+        """
+        The lowercased name of the cmdlet *call* runs, by its own name or through an alias, or
+        `None` where it runs something else or this cannot tell. A name is the command it denotes
+        and not the one its spelling suggests: `Set-Alias iex Write-Output` makes `iex` write its
+        argument, and `New-Obj-ect` is no command at all.
+        """
+        denotation = self.denotes(call)
+        if denotation is None or denotation.target is None:
+            return None
+        if denotation.kind not in (CommandKind.ALIAS, CommandKind.CMDLET):
+            return None
+        cmdlet = denotation.target.lower()
+        return None if normalize_command_name(cmdlet) in self.defined else cmdlet
 
 
-_NO_FUNCTIONS = _FunctionTable({}, frozenset(), lambda _: False)
+def _denotations(
+    commands: Ps1CommandModel | None,
+    script: Node | None,
+) -> Callable[[Ps1CommandInvocation], Denotation | None]:
+    """
+    What a call standing in *script* denotes by the command model *commands* of that script, and
+    `None` for a call standing anywhere else.
+    """
+    if commands is None or script is None:
+        return lambda _: None
+    return lambda call: commands.denotation(call) if tree_root(call) is script else None
+
+
+def _no_functions(cache: Ps1ModelCache, script: Node) -> _FunctionTable:
+    """
+    The table of a run that may call no function of the script but reads the names of the commands
+    it calls by the command model of *script*.
+    """
+    return _FunctionTable({}, frozenset(), _denotations(cache.commands, script))
+
+
+_NO_FUNCTIONS = _FunctionTable({}, frozenset(), _denotations(None, None))
 
 
 def _runs_alike_where_the_call_stands(
@@ -1394,10 +1438,10 @@ class _Ps1Interpreter:
         key = normalize_command_name(name)
         if key in self._functions.defined:
             return self._eval_user_function_call(node, key)
-        builtin = name.lower().replace('-', '')
-        if builtin in ('iex', 'invokeexpression'):
+        cmdlet = self._functions.runs_the_cmdlet(node)
+        if cmdlet == 'invoke-expression':
             return self._eval_iex(node)
-        if builtin == 'newobject':
+        if cmdlet == 'new-object':
             return self._eval_new_object(node)
         raise _Ps1InterpreterError
 
@@ -2179,17 +2223,10 @@ class Ps1FunctionEvaluator(Transformer):
             before = [d for d in definitions if order[id(d)] < order[id(statement)]]
             if before:
                 live[key] = before[-1]
-        commands = self._commands
-        script = self._script
         return _FunctionTable(
             live,
             frozenset(self._definitions),
-            lambda call: (
-                commands is not None
-                and script is not None
-                and tree_root(call) is script
-                and commands.denotation(call).kind is CommandKind.FUNCTION
-            ),
+            _denotations(self._commands, self._script),
         )
 
     def _statement_running(self, site: Node) -> Node | None:
@@ -2479,6 +2516,7 @@ class Ps1SubExpressionEvaluator(Transformer):
         self._strict_v2 = True
         self._unset_reads_refused = _NOTHING_UNSEEN
         self._write_sites: dict[str, list[Node]] = {}
+        self._commands = _NO_FUNCTIONS
 
     def visit(self, node: Node):
         if self._entry or not isinstance(node, Ps1Script):
@@ -2487,6 +2525,7 @@ class Ps1SubExpressionEvaluator(Transformer):
         try:
             cache = model_cache(self, node)
             self._model = cache.model
+            self._commands = _no_functions(cache, node)
             # The same readers `Ps1PrefixEvaluator` guards its stores against: code the tree runs
             # as data — an `iex` payload spelled out or hidden behind an alias of the script's own —
             # reads a name no occurrence stands for, and the splice that installs it runs after
@@ -2510,6 +2549,7 @@ class Ps1SubExpressionEvaluator(Transformer):
             self._strict_v2 = True
             self._unset_reads_refused = _NOTHING_UNSEEN
             self._write_sites = {}
+            self._commands = _NO_FUNCTIONS
 
     def visit_Ps1SubExpression(self, node: Ps1SubExpression):
         self.generic_visit(node)
@@ -2728,6 +2768,7 @@ class Ps1SubExpressionEvaluator(Transformer):
         interpreter = _Ps1Interpreter(
             max_iterations=self.max_iterations,
             max_string_len=self.max_string_len,
+            functions=self._commands,
             strict_v2_may_be_in_force=self._strict_v2,
             unset_reads_refused=Ps1NameSet(refused.every_name, refused.names | bound_elsewhere),
         )
@@ -2831,6 +2872,7 @@ class Ps1PrefixEvaluator(Transformer):
         interpreter = _Ps1Interpreter(
             max_iterations=self.max_iterations,
             max_string_len=self.max_string_len,
+            functions=_no_functions(cache, script),
             strict_v2_may_be_in_force=_strict_v2_may_be_in_force(cache),
             unset_reads_refused=_unset_reads_refused(script, cache),
             journal=journal,
@@ -3203,14 +3245,15 @@ class Ps1ForEachPipeline(Transformer):
             return None
         if cmd_elem.expression is None:
             return None
-        shadowed = model_cache(self, node).closed_world.shadowed_names
-        script_block = extract_foreach_scriptblock(cmd_elem.expression, shadowed)
+        cache = model_cache(self, node)
+        script_block = extract_foreach_scriptblock(
+            cmd_elem.expression, cache.closed_world.shadowed_names)
         if script_block is None:
             return None
         if self._has_free_variables(script_block):
             return None
         results: list[Ps1Fact] = []
-        interpreter = _Ps1Interpreter()
+        interpreter = _Ps1Interpreter(functions=_no_functions(cache, tree_root(node)))
         for item in items:
             try:
                 results.extend(interpreter.emit(script_block, {'_': _thawed(item)}))

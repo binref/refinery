@@ -2650,6 +2650,45 @@ class TestPs1AnEmptySubexpressionIsNullWhereOneThatWritesNothingIsNothing(TestPs
         """)
 
 
+class TestPs1AnEmulatedCallRunsTheCmdletItsNameDenotes(TestPs1):
+
+    def test_a_function_named_like_a_cmdlet_runs_inside_a_pipeline_block(self):
+        self._assertDeobfuscatesToOneOf("""
+            function New-Object { 'mine' }
+            $r = 1 | ForEach-Object { New-Object byte[] 2 }
+            Write-Host $r.Count
+        """, """
+            function New-Object { 'mine' }
+            $r = 1 | ForEach-Object { New-Object byte[] 2 }
+            Write-Host $r.Count
+        """, """
+            Write-Host 1
+        """)
+
+    def test_a_name_that_only_looks_like_a_cmdlet_once_its_dashes_are_dropped_is_no_cmdlet(self):
+        for name in ('New-Obj-ect', 'NewObject'):
+            with self.subTest(name):
+                self._assertKept(F"""
+                    $b = {name} byte[] 3
+                    Write-Host $b.Count
+                """)
+
+    def test_an_alias_the_script_rebinds_runs_what_it_is_bound_to(self):
+        self._assertKept("""
+            Set-Alias iex Write-Output -Force
+            function f { iex $args[0] }
+            f 'Write-Host 1'
+        """)
+
+    @wontfix('no script rebinds iex to a command that writes its text; an analyst does that')
+    def test_a_literal_payload_an_alias_the_script_rebinds_is_handed_is_not_inlined(self):
+        self._assertKept("""
+            Set-Alias iex Write-Output -Force
+            function f { iex 'Write-Host 1' }
+            f
+        """)
+
+
 class TestPs1ASessionDefaultIsNotReadAsNull(TestPs1):
 
     def test_the_default_error_view_is_not_read_as_null_before_the_script_sets_it(self):

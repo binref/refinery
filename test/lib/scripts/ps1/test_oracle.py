@@ -349,9 +349,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "Invoke-Expression \"Write-Host 'abc\"\nWrite-Host 'after'":
         'The output raises a parse error and runs nothing where the snippet reports one and writes '
         '`after`: the payload that does not parse is inlined with its string closed.',
-    "function New-Object { 'mine' }; $r = 1 | ForEach-Object { New-Object byte[] 2 }; Write-Host $r.Count":
-        'The output writes `2` where the snippet writes `1`: the block calls the function the '
-        'script defines, and the emulator runs the cmdlet of that name.',
     "function f { (-split '').Count }; Write-Host (f)":
         'The output writes `0` where the snippet writes `1`: the unary split of an empty text is '
         'one empty text.',
