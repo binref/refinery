@@ -337,9 +337,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     '$e = (1, 2, 3).GetEnumerator(); $e | Out-Null; Write-Host $e.MoveNext()':
         'The output writes `True` where the snippet writes `False`: the pipeline drains the '
         'enumerator, and it is removed as one without effect.',
-    "$s = [string]::Join('-', @($null, 'b', 'c')); Write-Host \"[$s]\"":
-        'The output writes `[-b-c]` where the snippet writes `[]`: .NET Framework joins nothing '
-        'where the first element is `$null`.',
     "Write-Host ('Stra' + [char]0xDF + 'e').StartsWith('Strasse')":
         'The output writes `False` where the snippet writes `True`: `StartsWith` compares by the '
         'culture, which calls `ß` and `ss` equal.',

@@ -24,6 +24,7 @@ from refinery.lib.scripts.ps1.analysis.textops import (
     format_text,
     reads_alike_from_the_right,
     split_operator,
+    string_static,
 )
 from refinery.lib.scripts.ps1.analysis.values import (
     CONVERT_PATTERN,
@@ -913,29 +914,8 @@ class Ps1ConstantFolding(Transformer):
                     if decoded_str is None:
                         return None
                     return make_string_literal(decoded_str)
-        if is_static_type_call(node, 'system.string'):
-            if lower == 'concat' and len(node.arguments) >= 1:
-                parts: list[str] = []
-                for arg in node.arguments:
-                    if (sv := coerced_text(read(arg))) is None:
-                        break
-                    parts.append(sv)
-                else:
-                    return make_string_literal(''.join(parts))
-            if lower == 'join' and len(node.arguments) >= 2:
-                separator = coerced_text(read(node.arguments[0]))
-                if separator is not None:
-                    joined: list[str] = []
-                    for arg in node.arguments[1:]:
-                        if (sv := coerced_text(read(arg))) is None:
-                            break
-                        joined.append(sv)
-                    else:
-                        return make_string_literal(separator.join(joined))
-                    if len(node.arguments) == 2:
-                        args = collect_texts(node.arguments[1])
-                        if args is not None:
-                            return make_string_literal(separator.join(args))
+        if is_static_type_call(node, 'system.string') and lower in ('concat', 'join'):
+            return render(string_static(lower, [read(arg) for arg in node.arguments]))
         if _is_static_regex_call(node) and lower == 'replace':
             return self._handle_regex_replace(node)
         if is_static_type_call(node, 'system.bitconverter') and lower == 'tostring':

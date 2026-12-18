@@ -1048,7 +1048,10 @@ def _culture_free_texts(facts: Sequence[Ps1Fact]) -> list[str] | None:
 
 def string_static(method: str, args: Sequence[Ps1Fact]) -> Ps1Fact:
     """
-    What the static method *method* of `System.String` produces for *args*.
+    What the static method *method* of `System.String` produces for *args*. The `Join` of objects
+    joins nothing where its first object is `$null`, a .NET Framework rule its `Join` of strings does
+    not share: measured, `[string]::Join('-', @($null, 'b', 'c'))` is the empty text, where the
+    same values as a `String[]` join to `-b-c`.
     """
     method = method.lower()
     if method == 'isnullorempty' and len(args) == 1:
@@ -1061,9 +1064,16 @@ def string_static(method: str, args: Sequence[Ps1Fact]) -> Ps1Fact:
     if method == 'join' and len(args) >= 2:
         separator = _culture_free_text(args[0])
         elements = elements_of(args[1]) if len(args) == 2 else None
-        texts = _culture_free_texts(args[1:] if elements is None else elements)
+        values = args[1:] if elements is None else elements
+        texts = _culture_free_texts(values)
         if separator is None or texts is None:
             return UNKNOWN
+        if values[0] is NULL:
+            if elements is None:
+                return UNKNOWN if len(args) == 2 else _string('')
+            kind = type_of(args[1])
+            if kind is None or array_element(kind) != named_type('System.String'):
+                return _string('')
         return _string(separator.join(texts))
     if method == 'format' and args:
         template = text_of(args[0])

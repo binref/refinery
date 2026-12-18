@@ -2811,6 +2811,22 @@ class TestPs1ATextOperationFollowsTheFramework(TestPs1):
             Write-Host 'a|b'
         """)
 
+    def test_a_join_of_objects_whose_first_is_null_is_empty(self):
+        self._assertDeobfuscatesTo("""
+            $s = [string]::Join('-', @($null, 'b', 'c'))
+            Write-Host "[$s]"
+        """, """
+            Write-Host '[]'
+        """)
+
+    def test_a_join_of_strings_whose_first_is_null_joins_the_rest(self):
+        self._assertDeobfuscatesTo("""
+            $s = [string]::Join('-', [string[]]@($null, 'b', 'c'))
+            Write-Host "[$s]"
+        """, """
+            Write-Host '[-b-c]'
+        """)
+
 
 class TestPs1ASessionDefaultIsNotReadAsNull(TestPs1):
 
