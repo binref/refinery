@@ -357,18 +357,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "function f { $b = [Convert]::FromBase64String('QQ=='); $b[0] -shl 7 }; Write-Host (f)":
         'The call is folded to `8320` where the snippet writes `128`: an element of the `Byte[]` '
         'is a Byte, a shift of a Byte computes in the Byte, and the interpreter shifts an Int32.',
-    "$ic = $ExecutionContext.InvokeCommand; function Payload { Write-Host 'boom' }; "
-    "$null = $ic.InvokeScript(@('Payload')[(Get-Random -Maximum 1)])":
-        'The output reports CommandNotFound where the snippet writes `boom`: `InvokeScript` on a '
-        'held command intrinsics object is not read as running code, so the function it runs by '
-        'name is removed.',
-    "$ic = $ExecutionContext.InvokeCommand; function Payload { 'boom' }; "
-    "Write-Host $ic.ExpandString('$(Payload)')":
-        'The same with `ExpandString`, whose subexpression calls the function.',
-    'function Invoke-It { [CmdletBinding()] param() '
-    "$null = $PSCmdlet.InvokeCommand.InvokeScript(@('Payload')[(Get-Random -Maximum 1)]) }; "
-    "function Payload { Write-Host 'boom' }; Invoke-It":
-        'The same with the command intrinsics of an advanced function, `$PSCmdlet.InvokeCommand`.',
     'Write-Output ~abc | ForEach-Object { "[$_]" }':
         'The output writes `[~]` and `[abc]` where the snippet writes `[~abc]`: a bare word that '
         'starts with a character the lexer does not list is read as that character alone.',

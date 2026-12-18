@@ -623,13 +623,20 @@ def is_execution_context_invoke(expr: Expression) -> bool:
     The chain is followed to whatever it is rooted in rather than being pinned to one depth:
     `$ExecutionContext.SessionState.InvokeCommand` reaches the same
     `CommandInvocationIntrinsics` object as `$ExecutionContext.InvokeCommand`, so accepting only the
-    shorter spelling would leave the longer one reading as an ordinary member call.
+    shorter spelling would leave the longer one reading as an ordinary member call. An advanced
+    function's `$PSCmdlet.InvokeCommand` is that object as well.
+
+    The object may also be held — `$ic = $ExecutionContext.InvokeCommand; $ic.InvokeScript($c)` —
+    where no chain leads back to it. So a call of one of `CODE_RUNNING_INTRINSICS` counts on any
+    receiver: no other object a script reaches has a method of those names that runs nothing.
     """
     if not (isinstance(expr, Ps1InvokeMember) and expr.access is Ps1AccessKind.INSTANCE):
         return False
     method = get_member_name(expr.member)
     if method is not None and method.lower() in COMMAND_LOOKUP_METHODS:
         return False
+    if method is not None and method.lower() in CODE_RUNNING_INTRINSICS:
+        return True
     middle = expr.object
     if not isinstance(middle, Ps1MemberAccess):
         return False
@@ -638,8 +645,22 @@ def is_execution_context_invoke(expr: Expression) -> bool:
     receiver = middle.object
     while isinstance(receiver, Ps1MemberAccess):
         receiver = receiver.object
-    return isinstance(receiver, Ps1Variable) and receiver.name.lower() == 'executioncontext'
+    return isinstance(receiver, Ps1Variable) and receiver.name.lower() in _INTRINSICS_HOLDERS
 
+
+#: The automatic variables a chain of members reaches `CommandInvocationIntrinsics` from, lowercased.
+_INTRINSICS_HOLDERS = frozenset({
+    'executioncontext',
+    'pscmdlet',
+})
+
+#: The methods of `CommandInvocationIntrinsics` that run or compile code handed to them as text,
+#: lowercased.
+CODE_RUNNING_INTRINSICS = frozenset({
+    'expandstring',
+    'invokescript',
+    'newscriptblock',
+})
 
 #: The methods of `CommandInvocationIntrinsics` that look a command up by a name or a pattern and
 #: hand back what they find, lowercased.
