@@ -120,11 +120,23 @@ class Ps1Simplifications(Transformer):
         return None
 
     def visit_Ps1ParenExpression(self, node: Ps1ParenExpression):
+        """
+        A literal in parentheses, written bare; except as the one element an array cast converts,
+        `[byte[]](0x80)`, which keeps the parentheses every longer array of the type is written
+        with, so that it reads as the list of elements it is.
+        """
         self.generic_visit(node)
         inner = node.expression
-        if isinstance(inner, (Ps1StringLiteral, Ps1HereString, Ps1IntegerLiteral, Ps1RealLiteral, Ps1TypeExpression)):
-            return inner
-        return None
+        if not isinstance(inner, (Ps1StringLiteral, Ps1HereString, Ps1IntegerLiteral, Ps1RealLiteral, Ps1TypeExpression)):
+            return None
+        parent = node.parent
+        if (
+            isinstance(parent, Ps1CastExpression)
+            and parent.operand is node
+            and parent.type_name.endswith('[]')
+        ):
+            return None
+        return inner
 
     def visit_Ps1SubExpression(self, node: Ps1SubExpression):
         """

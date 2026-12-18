@@ -567,7 +567,7 @@ class TestPs1SubExpressionEvaluator(TestPs1):
             $b.Length)
             $b -is [byte[]]
         """), Ps1SubExpressionEvaluator), cleandoc("""
-            $b = [byte[]](0, 0)
+            $b = [byte[]](0x00, 0x00)
             $len = $(2)
             $b -is [byte[]]
         """))
@@ -578,7 +578,7 @@ class TestPs1SubExpressionEvaluator(TestPs1):
             $b.Length)
             $b -is [byte[]]
         """), Ps1SubExpressionEvaluator), cleandoc("""
-            $b = [byte[]](104, 105)
+            $b = [byte[]](0x68, 0x69)
             $len = $(2)
             $b -is [byte[]]
         """))

@@ -58,7 +58,12 @@ from refinery.lib.scripts.ps1.analysis.model import (
     written_slots_of,
 )
 from refinery.lib.scripts.ps1.analysis.opaque import runs_unreadable_code
-from refinery.lib.scripts.ps1.analysis.values import read, type_of, unwrap_to_array_literal
+from refinery.lib.scripts.ps1.analysis.values import (
+    elements_of,
+    read,
+    type_of,
+    unwrap_to_array_literal,
+)
 from refinery.lib.scripts.ps1.analysis.world import runs_code_it_cannot_read
 from refinery.lib.scripts.ps1.ast import (
     assignment_of,
@@ -100,14 +105,18 @@ def may_change_at(value: Expression, handoff: Ps1Handoff) -> bool:
     """
     Whether a store can change what a hand-off keeps of *value*: the object itself, or only the
     objects inside it where the hand-off keeps `PARTS` of it. The elements of `1, 2, 3` are numbers,
-    so taking them apart hands on nothing a store can reach.
+    so taking them apart hands on nothing a store can reach, and neither do those of the byte array
+    `[byte[]](0x01, 0x02)` the value domain reads out of the cast.
     """
     if handoff is not Ps1Handoff.PARTS:
         return may_be_changed_in_place(value)
     array = unwrap_to_array_literal(value)
-    if array is None:
+    if array is not None:
+        return any(may_be_changed_in_place(element) for element in array.elements)
+    elements = elements_of(read(value))
+    if elements is None:
         return may_be_changed_in_place(value)
-    return any(may_be_changed_in_place(element) for element in array.elements)
+    return any((named := type_of(element)) is None or bool(named.ranks) for element in elements)
 
 
 def _call_written_through(write: Node) -> Ps1InvokeMember | None:

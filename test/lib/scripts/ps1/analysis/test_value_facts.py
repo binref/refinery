@@ -1867,12 +1867,12 @@ class TestPs1ValueSpelling(unittest.TestCase):
     def test_an_array_of_one_element_type_is_written_as_the_cast_that_builds_it(self):
         for spelling, element in (
             ('[int[]](0, 0)', 'System.Int32'),
-            ('[byte[]](104, 105)', 'System.Byte'),
+            ('[byte[]](0x68, 0x69)', 'System.Byte'),
             ('[uint64[]](18446744073709551615, 0)', 'System.UInt64'),
             ('[long[]](-9223372036854775808, 1)', 'System.Int64'),
             ("[string[]]('a', 'b')", 'System.String'),
             ("[char[]]'hi'", 'System.Char'),
-            ('[int[]](,7)', 'System.Int32'),
+            ('[int[]](7)', 'System.Int32'),
             ('[int[]]@()', 'System.Int32'),
         ):
             with self.subTest(spelling):

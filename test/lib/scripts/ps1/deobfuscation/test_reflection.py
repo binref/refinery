@@ -52,7 +52,7 @@ class TestPs1ReflectionMembers(TestPs1):
             self._deobfuscate(
                 "$x = [Convert].GetMethod('FromBase64String', [type[]]@([string]))"
                 ".Invoke($Null, @('aGk='))"),
-            '$x = @(0x68, 0x69)',
+            '$x = [byte[]](0x68, 0x69)',
         )
 
     def test_a_zero_argument_call_folds_to_the_direct_method(self):
@@ -215,7 +215,7 @@ class TestPs1ReflectionMembers(TestPs1):
             self._deobfuscate(
                 "$x = [Convert].GetMethod('FromBase64String', [type[]]@([string]))"
                 ".Invoke($Null, @(''))"),
-            '$x = @()',
+            '$x = [byte[]]@()',
         )
 
     def test_a_type_array_matching_an_instance_overload_is_left_standing(self):

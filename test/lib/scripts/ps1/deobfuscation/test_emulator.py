@@ -4,7 +4,7 @@ import functools
 
 from inspect import cleandoc
 
-from test import backlog, opportunity, todo, wontfix
+from test import backlog, opportunity, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
@@ -2113,7 +2113,6 @@ class TestPs1AStoreIntoATypedArrayConvertsTheValueToItsElementType(TestPs1):
         """))
         self.assertNotIn('72105', output)
 
-    @todo
     def test_a_number_stored_into_the_result_of_a_split_is_text(self):
         output = self._deobfuscate_iterative(
             "function f { $p = 'a,b' -split ','; $p[0] = 5; $p[0] + 1 }; Write-Host (f)"
@@ -2184,7 +2183,7 @@ class TestPs1AnArrayOfOneElementTypeIsWrittenAsTheCastThatBuildsIt(TestPs1):
         output = self._deobfuscate_iterative(
             'function f { ,(New-Object byte[] 2) }; $x = f; $x[1] = Get-Random; Write-Host $x'
         )
-        self.assertEqual(output, '$x = [byte[]](0, 0)\n$x[1] = Get-Random\nWrite-Host $x')
+        self.assertEqual(output, '$x = [byte[]](0x00, 0x00)\n$x[1] = Get-Random\nWrite-Host $x')
 
     def test_a_store_into_an_array_a_call_returned_converts_to_its_element_type(self):
         output = self._deobfuscate_iterative(
@@ -2202,7 +2201,6 @@ class TestPs1AnArrayOfOneElementTypeIsWrittenAsTheCastThatBuildsIt(TestPs1):
 
 class TestPs1AShiftOfAByteComputesInTheByte(TestPs1):
 
-    @todo
     def test_an_element_of_a_decoded_byte_array_shifted_by_seven_wraps_at_eight_bits(self):
         output = self._deobfuscate_iterative(
             "function f { $b = [Convert]::FromBase64String('QQ=='); $b[0] -shl 7 }; Write-Host (f)"

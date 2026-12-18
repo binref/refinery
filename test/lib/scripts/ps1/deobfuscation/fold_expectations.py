@@ -987,7 +987,10 @@ SIMPLIFIED: dict[str, Expectation] = {
     "Write-Output (1 + [char]65); Write-Output (1 + 'A')":
         Simplified(keeps=('Write-Output',), gains=('Write-Output 66',), lacks=('[char]65',)),
     "Write-Output ('a,b' -split [char]44); Write-Output ('a,b' -split ',')":
-        Simplified(gains=("Write-Output ('a', 'b')", "Write-Output ('a', 'b')"), lacks=('-split',)),
+        Simplified(
+            gains=("Write-Output ([string[]]('a', 'b'))", "Write-Output ([string[]]('a', 'b'))"),
+            lacks=('-split',),
+        ),
     '$c = [char]65; foreach ($e in $c) { Write-Output $e }':
         Simplified(keeps=('[char]65', 'Write-Output'), lacks=('$c',)),
     'Write-Output ((5).PSTypeNames)':
@@ -1134,7 +1137,7 @@ SIMPLIFIED: dict[str, Expectation] = {
                 '$k[$i % $k.Length]',
                 'Write-Host "out=$($out ',
             ),
-            gains=('[byte[]](0, 0, 0)',),
+            gains=('[byte[]](0x00, 0x00, 0x00)',),
             lacks=('New-Object',),
         ),
     "trap { continue }; if ((Get-Date).Year -gt 2000) { $v = [int]'a'; Write-Host 't' }; "

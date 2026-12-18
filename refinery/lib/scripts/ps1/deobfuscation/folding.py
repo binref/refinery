@@ -16,12 +16,13 @@ from refinery.lib.scripts.ps1.analysis.textops import (
     DotnetRegexError,
     StringMethodError,
     apply_string_method,
+    convert_method,
     dotnet_decoded,
-    dotnet_from_base64,
     dotnet_regex_pattern,
     dotnet_regex_replace,
     format_text,
     reads_alike_from_the_right,
+    split_operator,
 )
 from refinery.lib.scripts.ps1.analysis.values import (
     CONVERT_PATTERN,
@@ -79,7 +80,6 @@ from refinery.lib.scripts.ps1.deobfuscation.substitution import (
 from refinery.lib.scripts.ps1.dotnet import Ps1TypeName
 from refinery.lib.scripts.ps1.model import (
     Expression,
-    Ps1ArrayExpression,
     Ps1ArrayLiteral,
     Ps1BinaryExpression,
     Ps1CastExpression,
@@ -969,17 +969,7 @@ class Ps1ConstantFolding(Transformer):
         self, node: Ps1InvokeMember, lower: str,
     ) -> Expression | None:
         if lower == 'frombase64string' and len(node.arguments) == 1:
-            b64_str = coerced_text(read(node.arguments[0]))
-            decoded = None if b64_str is None else dotnet_from_base64(b64_str)
-            if decoded is not None:
-                if not decoded:
-                    return Ps1ArrayExpression(body=[])
-                elements: list[Expression] = [
-                    Ps1IntegerLiteral(raw=F'0x{b:02X}') for b in decoded
-                ]
-                array = Ps1ArrayLiteral(elements=elements)
-                return Ps1ArrayExpression(
-                    body=[Ps1ExpressionStatement(expression=array)])
+            return render(convert_method(lower, [read(node.arguments[0])]))
         target = self._CONVERT_INT_METHODS.get(lower)
         if target is not None:
             return self._fold_convert_int(node, target)
@@ -1300,18 +1290,11 @@ class Ps1ConstantFolding(Transformer):
     def _handle_binary_split(
         self, node: Ps1BinaryExpression, op: str,
     ) -> Expression | None:
-        pattern_str = coerced_text(read(node.right))
-        if pattern_str is None:
+        """
+        `-split`, as the value domain splits, written as the `String[]` it builds: measured, a store
+        into an element of the result converts what is stored to text, which an array written
+        without its type would not, so `$p[0] = 5; $p[0] + 1` is `51`.
+        """
+        if node.left is None or node.right is None:
             return None
-        inputs = collect_texts(node.left)
-        if inputs is None:
-            return None
-        flags = re.IGNORECASE if op != '-csplit' else 0
-        try:
-            parts: list[str] = []
-            for s in inputs:
-                parts.extend(part for part in re.split(pattern_str, s, flags=flags) if part is not None)
-        except re.error:
-            return None
-        elements: list[Expression] = [make_string_literal(p) for p in parts]
-        return Ps1ArrayLiteral(elements=elements)
+        return render(split_operator(read(node.left), read(node.right), op == '-csplit'))

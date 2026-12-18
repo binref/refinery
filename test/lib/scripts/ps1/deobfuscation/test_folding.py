@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import backlog, opportunity, todo
+from test import backlog, opportunity
 from test.lib.scripts import a_program
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
@@ -174,7 +174,6 @@ class TestPS1StringReplace(TestPs1):
 
 class TestPs1AByteArrayDecodedFromBase64KeepsItsElementType(TestPs1):
 
-    @todo
     def test_a_decoded_byte_shifted_by_seven_wraps_at_eight_bits(self):
         output = self._deobfuscate_iterative(
             "$b = [Convert]::FromBase64String('QQ=='); Write-Host ($b[0] -shl 7)"
@@ -912,25 +911,12 @@ class TestPs1FoldingExtra(TestPs1):
         self.assertIn('gcm', result)
 
     def test_b64convert(self):
-        data = '[System.Convert]::FromBase64String("AQID")'
-        result = self._deobfuscate(data)
-        self.assertIn('0x01', result)
-        self.assertIn('0x02', result)
-        self.assertIn('0x03', result)
-
-    def test_b64convert_unqualified(self):
-        data = '[Convert]::FromBase64String("AQID")'
-        result = self._deobfuscate(data)
-        self.assertIn('0x01', result)
-        self.assertIn('0x02', result)
-        self.assertIn('0x03', result)
+        self.assertEqual(
+            self._deobfuscate('[System.Convert]::FromBase64String("AQID")'), '[byte[]](0x01, 0x02, 0x03)')
 
     def test_b64convert_parenthesized_type(self):
-        data = '([Convert])::FromBase64String("AQID")'
-        result = self._deobfuscate(data)
-        self.assertIn('0x01', result)
-        self.assertIn('0x02', result)
-        self.assertIn('0x03', result)
+        self.assertEqual(
+            self._deobfuscate('([Convert])::FromBase64String("AQID")'), '[byte[]](0x01, 0x02, 0x03)')
 
     def test_encoding_utf8(self):
         data = '[System.Text.Encoding]::UTF8.GetString(@(72, 101, 108, 108, 111))'
@@ -1631,7 +1617,7 @@ class TestPs1AnOperatorConvertsEveryOperandToText(TestPs1):
 
     def test_a_char_separator_splits_at_the_character_it_holds(self):
         self.assertEqual(
-            self._apply("$x = 'a,b' -split [char]44", Ps1ConstantFolding), "$x = 'a', 'b'")
+            self._apply("$x = 'a,b' -split [char]44", Ps1ConstantFolding), "$x = [string[]]('a', 'b')")
 
     def test_a_char_on_the_left_of_a_replacement_is_the_text_it_writes(self):
         self.assertEqual(
@@ -2610,7 +2596,7 @@ class TestPs1ACallFillingABufferArgumentDoesNotGetTheBuffersValue(TestPs1):
 
     def test_the_buffer_a_random_generator_fills_is_not_folded_to_what_it_held_before(self):
         self._assertKept(inspect.cleandoc("""
-            $b = [byte[]](0, 0)
+            $b = [byte[]](0x00, 0x00)
             $r = [Security.Cryptography.RNGCryptoServiceProvider]::new()
             $r.GetNonZeroBytes($b)
             Write-Output $b
@@ -2633,27 +2619,25 @@ class TestPs1AnEncodingIsReadOnlyWhereItsTextIsFixed(TestPs1):
 
     def test_a_name_the_encoding_class_lacks_reads_null(self):
         self._assertKept(inspect.cleandoc("""
-            Write-Host ([Text.Encoding]::UTF16.GetString([byte[]](65, 0)))
+            Write-Host ([Text.Encoding]::UTF16.GetString([byte[]](0x41, 0x00)))
             Write-Host 'after'
         """))
 
     def test_an_encoding_newer_than_the_dotnet_framework_reads_null(self):
         self._assertKept(inspect.cleandoc("""
-            Write-Host ([Text.Encoding]::Latin1.GetString([byte[]](72, 105)))
+            Write-Host ([Text.Encoding]::Latin1.GetString([byte[]](0x48, 0x69)))
             Write-Host 'after'
         """))
 
     def test_the_default_encoding_decodes_a_byte_above_ascii_by_the_host_code_page(self):
-        self._assertKept('Write-Host ([Text.Encoding]::Default.GetString([byte[]](,128)))')
+        self._assertKept('Write-Host ([Text.Encoding]::Default.GetString([byte[]](0x80)))')
 
 
 class TestPs1AByteArrayIsWrittenInHex(TestPs1):
 
-    @todo
     def test_a_byte_array_of_one_element(self):
         self._assertDeobfuscatesTo('Write-Host ([byte[]](,128))', 'Write-Host ([byte[]](0x80))')
 
-    @todo
     def test_the_bytes_of_a_base64_string(self):
         self._assertDeobfuscatesTo(
             "Write-Host ([Convert]::FromBase64String('gIE='))",
@@ -2733,7 +2717,7 @@ class TestPs1AHexDumpFoldsAsBitConverterRunsIt(TestPs1):
 
     def test_a_hex_dump_starting_at_the_end_of_the_bytes_raises(self):
         self._assertKept(inspect.cleandoc("""
-            Write-Host ([BitConverter]::ToString([byte[]](1, 2), 2, 0))
+            Write-Host ([BitConverter]::ToString([byte[]](0x01, 0x02), 2, 0))
             Write-Host 'after'
         """))
 
@@ -2968,7 +2952,7 @@ class TestPs1ARegexFoldCompletesWhereAGroupOrAMatchIsMissing(TestPs1):
     def test_a_split_leaves_out_a_group_that_takes_no_part(self):
         self.assertEqual(
             self._deobfuscate_iterative("Write-Output ('a1b' -split '(1)|(2)')"),
-            "Write-Output ('a', '1', 'b')")
+            "Write-Output ([string[]]('a', '1', 'b'))")
 
     def test_the_value_of_a_search_with_no_match_is_null(self):
         self.assertEqual(

@@ -4599,9 +4599,13 @@ def _rendered_typed_array(fact: Ps1Constant) -> Expression | None:
     of three.
 
     An integer element is written as the decimal numeral of its value, which the cast converts back
-    without loss for the reason `_CAST_SPELLING` gives. An element that is not a value of the
-    element type has no spelling here: a cast converts what it is handed, so a `$null` among
-    Strings would be read back as whatever the conversion makes of it, which is a different array.
+    without loss for the reason `_CAST_SPELLING` gives, and a byte as two hexadecimal digits, the
+    spelling the owner chose for a byte array: `[byte[]](0x4D, 0x5A)`. One element is written
+    without the comma that would make it an array: the cast wraps one value into the array of one,
+    measured for `[byte[]]72`, so `[byte[]](0x80)` reads as plainly as the longer arrays do. An
+    element that is not a value of the element type has no spelling here: a cast converts what it
+    is handed, so a `$null` among Strings would be read back as whatever the conversion makes of
+    it, which is a different array.
     """
     element = typing.cast(Ps1TypeName, array_element(fact.type))
     payloads: list = []
@@ -4619,10 +4623,14 @@ def _rendered_typed_array(fact: Ps1Constant) -> Expression | None:
     else:
         if not all(isinstance(one, int) and not isinstance(one, bool) for one in payloads):
             return None
-        spelled = [Ps1IntegerLiteral(raw=str(one)) for one in payloads]
+        numeral = '0x{:02X}' if element == _BYTE else '{}'
+        spelled = [Ps1IntegerLiteral(raw=numeral.format(one)) for one in payloads]
     if not spelled:
         return Ps1CastExpression(type_name=type_name, operand=Ps1ArrayExpression(body=[]))
-    operand = Ps1ParenExpression(expression=Ps1ArrayLiteral(elements=spelled))
+    if len(spelled) == 1:
+        operand = Ps1ParenExpression(expression=spelled[0])
+    else:
+        operand = Ps1ParenExpression(expression=Ps1ArrayLiteral(elements=spelled))
     return Ps1CastExpression(type_name=type_name, operand=operand)
 
 

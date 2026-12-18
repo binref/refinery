@@ -343,12 +343,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
         'The output writes `2` where the snippet writes `orig`: the trap resumes after the `if`, '
         'so the loop never runs, and the trap and the failing cast are removed because a loop '
         'variable is not counted among the writes the trap skips.',
-    "function f { $p = 'a,b' -split ','; $p[0] = 5; $p[0] + 1 }; Write-Host (f)":
-        'The call is folded to `6` where the snippet writes `51`: `-split` hands out a '
-        '`String[]`, so the store converts 5 to text, and the interpreter keeps the number.',
-    "function f { $b = [Convert]::FromBase64String('QQ=='); $b[0] -shl 7 }; Write-Host (f)":
-        'The call is folded to `8320` where the snippet writes `128`: an element of the `Byte[]` '
-        'is a Byte, a shift of a Byte computes in the Byte, and the interpreter shifts an Int32.',
     "Set-Alias zz Write-Output; $sb = [scriptblock]::Create(@('Set-Alias zz Write-Host')[(Get-Random -Maximum 1)]); "
     "Invoke-Command -NoNewScope -ScriptBlock $sb; $v = zz 'hello'; Write-Host \"[$v]\"":
         'The output writes `[hello]` where the snippet writes `hello` and `[]`: the block runs in '
@@ -5177,12 +5171,6 @@ CALL_FACT_WITNESSES: dict[tuple[str, str], tuple[str, ...]] = {
 #: inside a body it folds leaves as the Char it produced rather than the one-character String it
 #: spells, and the row that carried it behaves like its snippet.
 TYPE_DEFECTS: dict[str, str] = {
-    "$t = [Convert].GetMethod('FromBase64String', [type[]]@([string]))"
-    ".Invoke($Null, @('aGk=')); Write-Output (,$t); Write-Output $t":
-        'The method answers a Byte[], and the constant the fold writes for it spells its elements '
-        'as the Int32 literals a numeral is, so the values and everything they print agree and the '
-        'recorded type of each item does not. The same spelling the fold produces is what the '
-        'direct call folds to, so the divergence is the renderer\'s and not the fold\'s.',
     "$a = New-Object byte[] '0b10'; $t = $a.Count; Write-Output (,$t); Write-Output $t":
         'The constructor rejects the numeral a based literal is on 5.1 and writes the error the '
         'transcript starts with, and the value the row measures after it is the zero of an empty '
@@ -5193,25 +5181,9 @@ TYPE_DEFECTS: dict[str, str] = {
         'transcript starts with, and the value the row measures after it is the zero of an empty '
         'array. The interpreter reads the numeral the base its spelling states, so the fold answers '
         'the eight elements it counts and the error record alone is the difference.',
-    "$a = 'a,b' -split ','; $a[0] = 5; $t = $a[0]; Write-Output (,$t); Write-Output ($t + 1)":
-        '`-split` hands out a `String[]`, so the store converts 5 to the String `5` and the '
-        'addition concatenates to `51`. The interpreter keeps the Int32, and the fold writes 5 '
-        'and 6.',
-    "$a = 'a,b' -split ','; $a[0] = $null; $t = $a[0]; Write-Output (,$t); Write-Output ($null -eq $t)":
-        'The store into the `String[]` converts `$null` to the empty String, which is not `$null`. '
-        'The interpreter stores `$null`, and the fold writes `$Null` and `$True`.',
-    "$a = 'a,b' -split ','; Write-Output (,$a)":
-        'The fold spells the `String[]` the operator hands out as an array literal, which is an '
-        '`Object[]`: the values agree and the recorded type of the array does not.',
     "$a = 'a,b'.Split(','); Write-Output (,$a)":
-        'The same spelling, of the `String[]` the method hands out.',
-    "$a = [Convert]::FromBase64String('aGk='); Write-Output (,$a)":
-        'The same spelling, of the `Byte[]` the method hands out: its elements are written as '
-        'Int32 numerals and the array as an `Object[]`.',
-    "$b = [Convert]::FromBase64String('QQ=='); $t = $b[0] -shl 7; Write-Output (,$t); Write-Output $t":
-        'The element is a Byte, and a shift of a Byte computes in the Byte, so 65 shifted by 7 is '
-        '128. The fold spells the elements of the array as Int32 numerals, so the shift is one of '
-        'an Int32 and the output writes 8320.',
+        'The fold spells the `String[]` the method hands out as an array literal, which is an '
+        '`Object[]`: the values agree and the recorded type of the array does not.',
 }
 
 #: Which words 5.1 read as a command name, for each script whose corruption entry turns on where a
@@ -5629,6 +5601,7 @@ UNREWRITTEN_SNIPPETS: frozenset[str] = frozenset({
     'Write-Host --% a $b; Write-Host c',
     "Write-Host ([regex]::Replace('abc', '(b)', '[$1]', 4))",
     "Write-Host ([regex]::Replace('ab', 'a|ab', 'x', 'RightToLeft'))",
+    'Write-Host ([Text.Encoding]::Default.GetString([byte[]](0x80)))',
 })
 
 

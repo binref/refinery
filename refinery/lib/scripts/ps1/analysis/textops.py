@@ -590,11 +590,18 @@ def split_operator(subject: Ps1Fact, right: Ps1Fact, case_sensitive: bool) -> Ps
     What `subject -split right` produces: the `String[]` of the parts the delimiter pattern
     separates, and the text of each group the pattern captures between them; a group that takes no
     part in a match is left out, measured: `'ab' -split '(x)?b'` is `a` and the empty String. A
-    collection on the left splits each of its elements, which this does not compute.
+    collection on the left splits each of its elements in turn, and the parts of all of them make
+    the one array.
     """
-    text = coerced_text(subject)
+    elements = elements_of(subject)
+    texts: list[str] = []
+    for one in (subject,) if elements is None else elements:
+        text = coerced_text(one)
+        if text is None:
+            return UNKNOWN
+        texts.append(text)
     arguments = _split_arguments(right)
-    if text is None or arguments is None:
+    if arguments is None:
         return UNKNOWN
     delimiter, count = arguments
     pattern = coerced_text(delimiter)
@@ -602,10 +609,13 @@ def split_operator(subject: Ps1Fact, right: Ps1Fact, case_sensitive: bool) -> Ps
         return UNKNOWN
     flags = 0 if case_sensitive else re.IGNORECASE
     try:
-        parts = re.split(dotnet_regex_pattern(pattern), text, maxsplit=count, flags=flags)
-        return _strings([part for part in parts if part is not None])
+        compiled = re.compile(dotnet_regex_pattern(pattern), flags)
     except (re.error, DotnetRegexError):
         return UNKNOWN
+    parts: list[str | None] = []
+    for text in texts:
+        parts.extend(part for part in compiled.split(text, maxsplit=count) if part is not None)
+    return _strings(parts)
 
 
 def split_unary(subject: Ps1Fact) -> Ps1Fact:

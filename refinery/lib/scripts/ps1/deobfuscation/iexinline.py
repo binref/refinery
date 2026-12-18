@@ -358,6 +358,8 @@ def _try_evaluate(
         tn = normalize_dotnet_type_name(expr.type_name)
         if tn == 'io.memorystream':
             return _try_evaluate(expr.operand, bindings, shadowed)
+        if tn == 'byte[]':
+            return collect_byte_array(expr)
 
     if isinstance(expr, Ps1CommandInvocation):
         result = extract_new_object(expr)
