@@ -300,6 +300,12 @@ class TestPs1CallOperatorRemoval(TestPs1):
         self._assertUnchanged(source, Ps1Simplifications)
 
 
+class TestPs1ACommandNameNestedTooDeepToParseStaysQuoted(TestPs1):
+
+    def test_a_folded_name_of_four_hundred_brackets_is_written_behind_the_call_operator(self):
+        self._assertDeobfuscatesTo("& ('(' * 400) 'x'", F"& '{'(' * 400}' 'x'")
+
+
 class TestPs1SimplifyModuleDependencies(TestPs1):
 
     def test_the_simplify_module_does_not_reference_builtin_command_tables(self):

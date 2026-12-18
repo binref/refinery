@@ -306,11 +306,15 @@ def is_bare_command_name(name: str) -> bool:
     one command of exactly that name, with no argument, operator or redirection. The question is
     put to the parser rather than restated as a set of characters, because a set misses what the
     reader does with them: a typographic quote opens a string, a `#` at the start opens a comment,
-    and a keyword starts a statement.
+    and a keyword starts a statement. A name nested too deep for the parser to read is not one
+    either; the quoted spelling holds every name.
     """
     if not name:
         return False
-    script = Ps1Parser(name).parse()
+    try:
+        script = Ps1Parser(name).parse()
+    except RecursionError:
+        return False
     commands = [node for node in script.walk() if isinstance(node, Ps1CommandInvocation)]
     if len(script.body) != 1 or len(commands) != 1:
         return False
