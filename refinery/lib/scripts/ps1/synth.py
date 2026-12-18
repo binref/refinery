@@ -221,14 +221,17 @@ def _the_word_it_was_read_from(name: Expression) -> str | None:
     name: `C:\\Users\\"$env:USERNAME"\\x.exe` is one word that expands, and it is the only spelling
     of the name that keeps it a command without a call operator. The parser keeps the text of the
     word, and a pass that rewrote a part of the name leaves that text behind, which the reading
-    back then refuses.
+    back then refuses, as it refuses a word nested too deep to read again.
     """
     if not isinstance(name, Ps1ExpandableString):
         return None
     word = name.raw
     if not word or word[0] in SINGLE_QUOTES or word[0] in DOUBLE_QUOTES or '\n' in word:
         return None
-    script = Ps1Parser(word).parse()
+    try:
+        script = Ps1Parser(word).parse()
+    except RecursionError:
+        return None
     commands = [node for node in script.walk() if isinstance(node, Ps1CommandInvocation)]
     if len(script.body) != 1 or len(commands) != 1:
         return None
