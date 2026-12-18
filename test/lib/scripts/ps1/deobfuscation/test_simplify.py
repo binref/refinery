@@ -123,7 +123,10 @@ class TestPs1SimplifyExtra(TestPs1):
     def test_invoke_simplification_member(self):
         data = '[string]$x = $args[0]; $x.Trim.Invoke()'
         result = self._deobfuscate(data)
-        self.assertEqual(result, '[string]$x = $args[0]\n$x.Trim()')
+        self.assertEqual(result, inspect.cleandoc("""
+            [string]$x = $args[0]
+            $x.Trim()
+        """))
 
     def test_invoke_simplification_quoted_member(self):
         data = '$x."ToString"()'

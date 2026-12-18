@@ -114,9 +114,9 @@ def bind_arguments(
     Refused besides: a name no declared parameter takes, which a plain function hands to `$args`
     together with the value after it and an advanced one rejects or binds to a common parameter; a
     parameter bound twice; a switch, whose value no fact holds; a parameter named `$args`, which the
-    leftover arguments are bound to as well; a splat; a dynamic parameter block;
-    a default this cannot read; a mandatory parameter left unbound; and every attribute but a bare
-    `CmdletBinding` and a `Parameter` carrying only the flags in `_PARAMETER_FLAGS`.
+    leftover arguments are bound to as well; a splat; a dynamic parameter block; a default this
+    cannot read; a mandatory parameter left unbound; and every attribute but a bare `CmdletBinding`
+    and a `Parameter` carrying only the flags in `_PARAMETER_FLAGS`.
     """
     if body.dynamicparam_block is not None:
         return None

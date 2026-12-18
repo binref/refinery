@@ -152,9 +152,10 @@ def _pristine_type(var: Ps1Variable) -> Ps1TypeName | None:
     """
     The type an automatic or preference variable holds in a session nothing has changed, which is
     what a name the script writes no binding of holds. A name the script stores into holds what the
-    store left, whatever the session gave it first: `$ErrorView = Get-Item .` holds a `DirectoryInfo`
-    and no longer the String it started as. Only the bare name is the session's variable: a name
-    under a qualifier is another store, `$env:PID` an environment variable and no process number.
+    store left, whatever the session gave it first: `$ErrorView = Get-Item .` holds a
+    `DirectoryInfo` and no longer the String it started as. Only the bare name is the session's
+    variable: a name under a qualifier is another store, `$env:PID` an environment variable and no
+    process number.
     """
     if var.scope is not Ps1ScopeModifier.NONE:
         return None

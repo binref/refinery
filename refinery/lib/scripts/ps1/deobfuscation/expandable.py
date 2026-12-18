@@ -1,19 +1,17 @@
 """
-Hoist void subexpressions out of expandable strings, replacing the expandable
-string with a plain string literal of its text parts. The hoisted statements
-are inserted before the parent statement preserving their side effects. Only
-operates on expandable strings where ALL subexpressions are void-producing
-(assignments only — a command inside `$( ... )` contributes its output to the
+Hoist void subexpressions out of expandable strings, replacing the expandable string with a plain
+string literal of its text parts. The hoisted statements are inserted before the parent statement
+preserving their side effects. Only operates on expandable strings where ALL subexpressions are
+void-producing (assignments only — a command inside `$( ... )` contributes its output to the
 string, so it is never hoisted).
 
-Safety constraint: only a string that its statement evaluates exactly once
-whenever the statement runs is hoisted; one in a script block, a body, a
-condition of a compound statement or an operand a `-and` or `-or` may skip is
-left alone. Only a string that nothing but constants is evaluated before is
-hoisted, since its assignments were going to run first anyway. One evaluated
-after anything else stays where it is: whatever its statement evaluates after it
-may read what it assigns, a function called there included, as may the
-statement's own assignment, so neither side of the statement is its place.
+Safety constraint: only a string that its statement evaluates exactly once whenever the statement
+runs is hoisted; one in a script block, a body, a condition of a compound statement or an operand a
+`-and` or `-or` may skip is left alone. Only a string that nothing but constants is evaluated before
+is hoisted, since its assignments were going to run first anyway. One evaluated after anything else
+stays where it is: whatever its statement evaluates after it may read what it assigns, a function
+called there included, as may the statement's own assignment, so neither side of the statement is
+its place.
 """
 from __future__ import annotations
 
@@ -210,7 +208,8 @@ class Ps1ExpandableStringHoist(Transformer):
             ):
                 continue
             literal = make_string_literal(''.join(
-                part.value for part in node.parts if isinstance(part, Ps1StringLiteral)))
+                part.value for part in node.parts if isinstance(part, Ps1StringLiteral)
+            ))
             moved: list[Statement] = [statement for sub in subs for statement in sub.body]
             if moved and not (_runs_once_with(node, stmt) and self._runs_first(node, stmt, rewritten)):
                 continue

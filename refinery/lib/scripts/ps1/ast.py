@@ -690,7 +690,8 @@ def is_execution_context_invoke(expr: Expression) -> bool:
     return isinstance(receiver, Ps1Variable) and receiver.name.lower() in _INTRINSICS_HOLDERS
 
 
-#: The automatic variables a chain of members reaches `CommandInvocationIntrinsics` from, lowercased.
+#: The automatic variables a chain of members reaches `CommandInvocationIntrinsics` from, in lower
+#: case.
 _INTRINSICS_HOLDERS = frozenset({
     'executioncontext',
     'pscmdlet',

@@ -116,9 +116,9 @@ def expandable_text(value: str) -> str:
     """
     The text inside a double-quoted string that 5.1 reads back as `value`. A character with an
     escape of its own is written as that escape, and every character the string would otherwise
-    read as a quote, an escape or an expansion is preceded by a backtick: measured on 5.1, a backtick
-    before a typographic double quote stands for that quote. A half of a surrogate pair that stands
-    alone is written as the subexpression that casts its code to a `Char`.
+    read as a quote, an escape or an expansion is preceded by a backtick: measured on 5.1, a
+    backtick before a typographic double quote stands for that quote. A half of a surrogate pair
+    that stands alone is written as the subexpression that casts its code to a `Char`.
     """
     spelled = []
     for character in _joined_pairs(value):

@@ -1166,9 +1166,11 @@ class Ps1CommandModel:
             graph, use = located
             here = self._placed_in(name, graph)
             rebinding = [
-                site for site in self._rebinding_sites_in(name, graph) if site is not use]
-            if not here.candidates and any(
-                id(use) in self._reach.reachable(site, forward=True) for site in rebinding
+                site for site in self._rebinding_sites_in(name, graph) if site is not use
+            ]
+            if (
+                not here.candidates
+                and any(id(use) in self._reach.reachable(site, forward=True) for site in rebinding)
             ):
                 return _Binding(None, True)
             if here.candidates:

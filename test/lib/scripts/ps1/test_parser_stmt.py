@@ -1961,7 +1961,10 @@ class TestPs1TheStopParsingTokenHandsTheRestOfTheLineToTheCommand(TestBase):
         self.assertNotIn('ForEach-Object', names)
 
     def test_a_newline_ends_the_text(self):
-        script = Ps1Parser('Write-Output --% a # $c\nWrite-Output $z').parse()
+        script = Ps1Parser(inspect.cleandoc("""
+            Write-Output --% a # $c
+            Write-Output $z
+        """)).parse()
         self.assertEqual(len(script.body), 2)
         self.assertEqual(
             [node.name for node in script.walk() if isinstance(node, Ps1Variable)],

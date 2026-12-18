@@ -574,10 +574,10 @@ class Ps1IexInlining(Transformer):
     def _inline_statements(self, node):
         """
         Put the code each statement of a body runs in its place, the statements of one body landing
-        together as one edit of it (`substitute_statements`): an edit of a body costs the whole body,
-        and a loader is often one long body of calls that run code. A refused substitution is not
-        counted as a change: `refinery.lib.scripts.ps1.deobfuscation.deobfuscate` runs its passes to
-        a fixpoint, so a pass that reports a change it did not make never converges.
+        together as one edit of it (`substitute_statements`): an edit of a body costs the whole
+        body, and a loader is often one long body of calls that run code. A refused substitution is
+        not counted as a change: `refinery.lib.scripts.ps1.deobfuscation.deobfuscate` runs its
+        passes to a fixpoint, so a pass that reports a change it did not make never converges.
         """
         for container in list(node.walk()):
             body = get_body(container)
@@ -681,8 +681,13 @@ class Ps1IexInlining(Transformer):
         if parsed is None or len(parsed) != 1:
             return None
         stmt, = parsed
-        if isinstance(stmt, Ps1ExpressionStatement) and stmt.expression is not None and (
-            is_fault_free(stmt.expression) or _is_the_code_of_a_call_running_code(node, shadowed)
+        if (
+            isinstance(stmt, Ps1ExpressionStatement)
+            and stmt.expression is not None
+            and (
+                is_fault_free(stmt.expression)
+                or _is_the_code_of_a_call_running_code(node, shadowed)
+            )
         ):
             return stmt.expression
         return Ps1SubExpression(body=[stmt])

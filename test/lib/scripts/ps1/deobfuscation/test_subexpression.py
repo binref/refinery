@@ -419,21 +419,38 @@ class TestPs1SubExpressionEvaluator(TestPs1):
         )
 
     def test_a_name_nothing_assigns_is_left_alone_under_strict_where_unreadable_code_runs(self):
-        output = self._deobfuscate("iex $c\nWrite-Output $($q + 'x')", trust_eval=False)
+        output = self._deobfuscate(cleandoc("""
+            iex $c
+            Write-Output $($q + 'x')
+        """), trust_eval=False)
         self.assertIn('$q', output)
 
     def test_a_parameter_the_script_declares_is_not_read_as_null(self):
         for source in [
-            "param($b)\nWrite-Output $($b + 'x')",
-            "param($b)\nfunction f { $b + 'x' }\nWrite-Output (f)",
-            "param($b)\n$x = $b + 'x'\nWrite-Output $x",
+            cleandoc("""
+                param($b)
+                Write-Output $($b + 'x')
+            """),
+            cleandoc("""
+                param($b)
+                function f { $b + 'x' }
+                Write-Output (f)
+            """),
+            cleandoc("""
+                param($b)
+                $x = $b + 'x'
+                Write-Output $x
+            """),
         ]:
             for trust_eval in (False, True):
                 with self.subTest(source=source, trust_eval=trust_eval):
                     self.assertIn('$b', self._deobfuscate(source, trust_eval=trust_eval))
 
     def test_a_name_nothing_assigns_reads_as_null_where_eval_is_trusted(self):
-        output = self._deobfuscate("iex $c\nWrite-Output $($q + 'x')", trust_eval=True)
+        output = self._deobfuscate(cleandoc("""
+            iex $c
+            Write-Output $($q + 'x')
+        """), trust_eval=True)
         self.assertNotIn('$q', output)
 
     def test_a_body_emitting_nothing_stays(self):

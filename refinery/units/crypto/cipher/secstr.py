@@ -14,9 +14,8 @@ from refinery.units import Arg, Unit
 class secstr(Unit):
     """
     Implements the AES-based encryption scheme used by the PowerShell commands
-    `ConvertFrom-SecureString` and `ConvertTo-SecureString`. The protected
-    string is output as UTF-8 text, and the input is read as UTF-8 text when
-    encrypting.
+    `ConvertFrom-SecureString` and `ConvertTo-SecureString`. The protected string is output as
+    UTF-8 text, and the input is read as UTF-8 text when encrypting.
     """
 
     @classmethod

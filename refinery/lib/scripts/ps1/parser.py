@@ -1106,8 +1106,10 @@ class Ps1Parser:
                     offset=tok.offset, text=tok.value, message='comma operator without operand')
             return Ps1ArrayLiteral(offset=tok.offset, elements=[operand])
 
-        if tok.kind in (Ps1TokenKind.INCREMENT, Ps1TokenKind.DECREMENT, Ps1TokenKind.EXCLAIM) or (
-            tok.kind == Ps1TokenKind.OPERATOR and tok.value in ('-not', '-bnot', '-split', '-csplit', '-isplit', '-join')
+        if (
+            tok.kind in (Ps1TokenKind.INCREMENT, Ps1TokenKind.DECREMENT, Ps1TokenKind.EXCLAIM)
+            or tok.kind == Ps1TokenKind.OPERATOR
+            and tok.value in ('-not', '-bnot', '-split', '-csplit', '-isplit', '-join')
         ):
             op = self._advance()
             self._skip_newlines()
@@ -1949,8 +1951,9 @@ class Ps1Parser:
         other spelling would print back as the same name.
         """
         word = token.value
-        if token.kind is not Ps1TokenKind.GENERIC_TOKEN or not any(
-            character in word for character in _NAME_QUOTING
+        if (
+            token.kind is not Ps1TokenKind.GENERIC_TOKEN
+            or not any(character in word for character in _NAME_QUOTING)
         ):
             return word
         spelled = self._parse_generic_as_string(token)

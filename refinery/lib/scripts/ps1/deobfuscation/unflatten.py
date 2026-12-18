@@ -520,10 +520,13 @@ def _extract_state_machine(
         side_effects, transition = result
         if not guard.admits(side_effects):
             return None
-        if isinstance(transition, _ConditionalTransition) and not (
-            guard.admits(transition.true_prefix)
-            and guard.admits(transition.false_prefix)
-            and guard.admits_condition(transition.condition)
+        if (
+            isinstance(transition, _ConditionalTransition)
+            and not (
+                guard.admits(transition.true_prefix)
+                and guard.admits(transition.false_prefix)
+                and guard.admits_condition(transition.condition)
+            )
         ):
             return None
         states[state_id] = _StateBlock(
@@ -538,8 +541,9 @@ def _extract_state_machine(
         reached.update(block.transition.successors)
     if not _dispatches_by_equality(reached, match.switch.case_sensitive):
         return None
-    if (match.switch.regex or match.switch.wildcard) and not _patterns_match_by_value(
-        match.switch, states, is_exit,
+    if (
+        (match.switch.regex or match.switch.wildcard)
+        and not _patterns_match_by_value(match.switch, states, is_exit)
     ):
         return None
     return states
@@ -1483,11 +1487,15 @@ class Ps1ControlFlowDeflattening(Transformer):
             recovered, hidden = outcome
             recovered = [s for s in recovered if _is_state_assignment(s, name, scope) is None]
             simulated = {var_name for var_name, _ in hidden} - {name}
-            if any(
-                self._read_outside_the_machine(
-                    reads, i, init_index, var_name, Ps1ScopeModifier.NONE, body, parent)
-                for var_name in simulated
-            ) or _may_read(recovered, simulated | {name}, cache.call_graph, reads.bodies):
+            if (
+                any(
+                    self._read_outside_the_machine(
+                        reads, i, init_index, var_name, Ps1ScopeModifier.NONE, body, parent,
+                    )
+                    for var_name in simulated
+                )
+                or _may_read(recovered, simulated | {name}, cache.call_graph, reads.bodies)
+            ):
                 i += 1
                 continue
             # Statements that sit between the state initialization and the dispatcher loop are

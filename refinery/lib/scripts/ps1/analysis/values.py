@@ -1822,11 +1822,10 @@ def apply_by_the_grid(
 ) -> Ps1Outcome:
     """
     What `left <operator> right` produces under the caller's `settings`. The *type* comes from the
-    measured grid in
-    `refinery.lib.scripts.ps1.data`, never from a rule written here, and the *value* from a kernel
-    that is checked against it: a computed value whose type is not one the grid recorded for that
-    cell is refused rather than reported, because the grid is what a host did and the kernel is only
-    what we believe.
+    measured grid in `refinery.lib.scripts.ps1.data`, never from a rule written here, and the
+    *value* from a kernel that is checked against it: a computed value whose type is not one the
+    grid recorded for that cell is refused rather than reported, because the grid is what a host did
+    and the kernel is only what we believe.
 
     A cell that recorded a throw stops the kernel being consulted, unless every way that cell can
     throw is one the kernel checks for itself — see `_throws_are_modelled`. Without that exception a
@@ -2323,8 +2322,8 @@ def convert_by_the_grid(
 
     An array cast to the type it already has is that array as it stands, measured: a store through
     `[byte[]]$a` is a store into `$a`. An array of another integer width or of Strings is built the
-    way a `byte[]` is, each element converted on its own: measured, `[int[]]` builds an `Int32[]` and
-    a store into one converts what it is given as `[int]` does.
+    way a `byte[]` is, each element converted on its own: measured, `[int[]]` builds an `Int32[]`
+    and a store into one converts what it is given as `[int]` does.
     """
     if _is_array(fact) and type_of(fact) == target:
         return Ps1Outcome(NEVER, fact)
@@ -3666,10 +3665,10 @@ def _concatenated(left: Ps1Constant, right: Ps1Fact, settings: Ps1ValueSettings)
 def _joined(elements: typing.Sequence[Ps1Fact], separator: str | None) -> str | None:
     """
     The text a collection is written as where it becomes a String: each element as a cast of it to
-    `String` writes it, `$null` as nothing, with `separator` between two of them. Measured: `[string]
-    @(1, 2)` is `1 2` with nothing written to `$OFS` and `1,2` under `$OFS = ','`, while `[string]@(1)`
-    is `1` and `[string]@()` is empty whatever `$OFS` holds. An element that is itself a collection
-    is refused, because how 5.1 writes one inside another was never measured.
+    `String` writes it, `$null` as nothing, with `separator` between two of them. Measured:
+    `[string]@(1, 2)` is `1 2` with nothing written to `$OFS` and `1,2` under `$OFS = ','`, while
+    `[string]@(1)` is `1` and `[string]@()` is empty whatever `$OFS` holds. An element that is
+    itself a collection is refused, because how 5.1 writes one inside another was never measured.
     """
     texts: list[str] = []
     for one in elements:
@@ -4232,9 +4231,10 @@ _COMPARISON_SPELLINGS: dict[str, _Comparison] = {
 #: Every spelling of the six comparison operators.
 COMPARISON_OPERATORS = frozenset(_COMPARISON_SPELLINGS)
 
-#: The operators `_int32_shortcut` answers for two `Int32` operands, each with what computes it there
-#: and whether its answer is a `Boolean` rather than an `Int32`. Over two `Int32` values the grid
-#: answers each of them so, but for an arithmetic result outside the `Int32` range, which widens.
+#: The operators `_int32_shortcut` answers for two `Int32` operands, each with what computes it
+#: there and whether its answer is a `Boolean` rather than an `Int32`. Over two `Int32` values the
+#: grid answers each of them so, but for an arithmetic result outside the `Int32` range, which
+#: widens.
 _INT32_SHORTCUTS: dict[str, tuple[Callable[[int, int], int | bool], bool]] = {
     '+': (operator_module.add, False),
     '-': (operator_module.sub, False),
@@ -4544,7 +4544,8 @@ _ARRAY_CAST_SPELLING = {
 #: for exactly these — so neither can grow without the other and `read(render(fact)) == fact`
 #: cannot quietly stop holding.
 _SPELLED_BY_A_CAST = frozenset(_CAST_SPELLING) | {_CHAR} | _FOLDABLE_ENUMS | frozenset(
-    element._replace(ranks=(1,)) for element in _ARRAY_CAST_SPELLING)
+    element._replace(ranks=(1,)) for element in _ARRAY_CAST_SPELLING
+)
 
 
 def render(fact: Ps1Fact) -> Expression | None:

@@ -2183,7 +2183,11 @@ class TestPs1AnArrayOfOneElementTypeIsWrittenAsTheCastThatBuildsIt(TestPs1):
         output = self._deobfuscate_iterative(
             'function f { ,(New-Object byte[] 2) }; $x = f; $x[1] = Get-Random; Write-Host $x'
         )
-        self.assertEqual(output, '$x = [byte[]](0x00, 0x00)\n$x[1] = Get-Random\nWrite-Host $x')
+        self.assertEqual(output, cleandoc("""
+            $x = [byte[]](0x00, 0x00)
+            $x[1] = Get-Random
+            Write-Host $x
+        """))
 
     def test_a_store_into_an_array_a_call_returned_converts_to_its_element_type(self):
         output = self._deobfuscate_iterative(
@@ -2303,7 +2307,7 @@ class TestPs1AnArgumentBindsTheParameterTheHostBindsItTo(TestPs1):
         self.assertEqual(output, "Write-Host 'ax|y'")
 
     def test_a_numeral_written_as_an_argument_binds_its_spelling_to_a_string_parameter(self):
-        output = self._deobfuscate_iterative("function g([string]$s) { $s }; Write-Host (g 0x10)")
+        output = self._deobfuscate_iterative('function g([string]$s) { $s }; Write-Host (g 0x10)')
         self.assertEqual(output, "Write-Host '0x10'")
 
     def test_a_numeral_written_as_an_argument_binds_its_value_to_an_untyped_parameter(self):
@@ -2311,7 +2315,7 @@ class TestPs1AnArgumentBindsTheParameterTheHostBindsItTo(TestPs1):
         self.assertEqual(output, "Write-Host '[16]'")
 
     def test_a_parameter_name_binds_whatever_its_case(self):
-        output = self._deobfuscate_iterative("function g($a, $b) { \"$a|$b\" }; Write-Host (g -A 1 2)")
+        output = self._deobfuscate_iterative('function g($a, $b) { "$a|$b" }; Write-Host (g -A 1 2)')
         self.assertEqual(output, "Write-Host '1|2'")
 
 
@@ -2497,7 +2501,10 @@ class TestPs1AnEmulatedCallAnswersForTheArgumentsAndTheDefinitionItIsGiven(TestP
 
     def test_two_calls_with_different_arguments_fold_to_different_values(self):
         output = self._deobfuscate_iterative('function f($a) { $a + 1 }; Write-Host (f 1); Write-Host (f 2)')
-        self.assertEqual(output, 'Write-Host 2\nWrite-Host 3')
+        self.assertEqual(output, cleandoc("""
+            Write-Host 2
+            Write-Host 3
+        """))
 
     def test_a_call_after_its_function_is_redefined_answers_for_the_new_definition(self):
         output = self._deobfuscate_iterative('function f { 1 }; Write-Host (f); function f { 2 }; Write-Host (f)')

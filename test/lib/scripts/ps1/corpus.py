@@ -1234,23 +1234,23 @@ BEHAVIOURS: tuple[str, ...] = (
     #: host does with a name no parameter has.
     "function g($a, $b) { $a + $b }; Write-Host (g -b:'x' 'y')",
     "function g($a, $b) { $a + $b }; Write-Host (g -b 'x' 'y')",
-    "function g($a, $b) { \"$a|$b\" }; Write-Host (g -A 1 2)",
+    'function g($a, $b) { "$a|$b" }; Write-Host (g -A 1 2)',
     "function g([switch]$v, $a) { \"$v|$a\" }; Write-Host (g -v 'x')",
     "function g([switch]$v, $a) { \"$v|$a\" }; Write-Host (g -v:$false 'x')",
     "function g([switch]$v) { \"$v|$args\" }; Write-Host (g 'x')",
     "function g($bar) { \"v$bar\" }; Write-Host (g -b 'x')",
     "function g($bar, $baz) { \"v$bar\" }; Write-Host (g -ba 'x')",
     "function g($a) { \"a$a\" }; Write-Host (g -zzz 'x')",
-    "function g($a) { \"$a|$($args.Count)\" }; Write-Host (g -a 1 -b 2)",
+    'function g($a) { "$a|$($args.Count)" }; Write-Host (g -a 1 -b 2)',
     "function g($a) { \"a$a|$args\" }; Write-Host (g 'x' 'y')",
     "function g { [CmdletBinding()] param($a) \"a$a\" }; Write-Host (g 'x' 'y')",
-    "function g($a) { \"[$a]\" }; Write-Host (g -a)",
-    "function g([string]$s) { $s + 1 }; Write-Host (g 5)",
+    'function g($a) { "[$a]" }; Write-Host (g -a)',
+    'function g([string]$s) { $s + 1 }; Write-Host (g 5)',
     "function g([int]$k) { $k + 1 }; Write-Host (g 'abc')",
     "function g([int]$a = '5') { $a + 1 }; Write-Host (g)",
-    "function g($a) { \"$($args.Count)|$($null -eq $args)\" }; Write-Host (g 1)",
-    "function g { \"$($args.Count)|$($null -eq $args)|$($args.GetType().Name)\" }; Write-Host (g)",
-    "function g { [CmdletBinding()] param($a, $b) \"$a|$b|$($args.Count)|$($null -eq $args)\" }; "
+    'function g($a) { "$($args.Count)|$($null -eq $args)" }; Write-Host (g 1)',
+    'function g { "$($args.Count)|$($null -eq $args)|$($args.GetType().Name)" }; Write-Host (g)',
+    'function g { [CmdletBinding()] param($a, $b) "$a|$b|$($args.Count)|$($null -eq $args)" }; '
     'Write-Host (g 1 2)',
     "function g { param([Parameter(Mandatory)] $a) \"[$a]\" }; Write-Host (g 'x')",
     "function g { [CmdletBinding()] param($eval) \"[$eval]\" }; Write-Host (g -e 'x')",
@@ -1283,12 +1283,12 @@ BEHAVIOURS: tuple[str, ...] = (
     #: What each spelling of a number is read as where it stands as a command argument.
     "function t { foreach ($a in $args) { Write-Output ($a.GetType().Name + ':' + $a) } }; "
     't 16 0x10 1.5 1e3 16L 1kb -5 0x10L 1d 07 .5 5. 0xFFFFFFFF 2147483648 -0x10 1.5e2',
-    "function g([string]$s) { $s }; Write-Host (g 0x10)",
+    'function g([string]$s) { $s }; Write-Host (g 0x10)',
     'function g($a) { "[$a]" }; Write-Host (g 0x10)',
     'function g($a) { $a + 1 }; Write-Host (g 0xFFFFFFFF)',
     'function g([byte]$k, [int]$i, [long]$l, [double]$d, [char]$c, [decimal]$m, [string[]]$t) { '
-    "\"$($k.GetType().Name)=$k $($i.GetType().Name)=$i $($l.GetType().Name)=$l "
-    "$($d.GetType().Name)=$d $([int]$c) $($m.GetType().Name)=$m $($t.GetType().Name)=$t\" }; "
+    '"$($k.GetType().Name)=$k $($i.GetType().Name)=$i $($l.GetType().Name)=$l '
+    '$($d.GetType().Name)=$d $([int]$c) $($m.GetType().Name)=$m $($t.GetType().Name)=$t" }; '
     'Write-Host (g 0x20 0x20 0x20 0x20 0x41 0x20 0x20)',
     #: A function the script also reaches other than by calling it: through the function drive,
     #: which may bind it a second body, or through a lookup of the command table.
@@ -1325,7 +1325,7 @@ BEHAVIOURS: tuple[str, ...] = (
     #: A call to a function whose other calls are folded, where it stands piped into or in the body
     #: of a function that stays.
     "function F { Write-Output 'H' }; $y = F; 'x' | F",
-    "function F($a) { Write-Output \"x$a\" }; function G { F (Get-Random -Maximum 1) }; "
+    'function F($a) { Write-Output "x$a" }; function G { F (Get-Random -Maximum 1) }; '
     'Write-Host (F 1); G',
     #: The stop-parsing token hands a cmdlet or a function two arguments, `--%` and the rest of the
     #: line as written, up to a `|` outside double quotes; a line that ends in it is followed by a
@@ -1389,7 +1389,7 @@ BEHAVIOURS: tuple[str, ...] = (
     "Write-Host 'abc'.Substring(1, -1); Write-Host 'after'",
     "Write-Host 'abc'.Remove(3); Write-Host 'after'",
     "Write-Host 'a b'.Split('').Count",
-    "$a = 1\r$b = 2\rWrite-Host $a $b",
+    '$a = 1\r$b = 2\rWrite-Host $a $b',
     "# c\rWrite-Host 'x'",
     "function Get-ChildItem { [CmdletBinding()] param($Pathx) Write-Host \"fn:$Pathx\" }; gci -Pa 'v'",
     "Write-Error 'e' -ErrorAction SilentlyContinue; Set-Alias zzq Write-Host; $s = ${variable:?}; zzq $s",

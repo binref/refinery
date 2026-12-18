@@ -346,4 +346,7 @@ class TestPs1ACharIsCarriedAsACharAndWrittenAsACast(TestPs1):
 class TestPs1ATypeCastOfTextIsWrittenAsATypeOnlyWhereTheTextNamesOne(TestPs1):
 
     def test_text_that_reads_as_no_type_name_stays_a_cast(self):
-        self._assertKept("Write-Host ([type]'Foo]Bar')\nWrite-Host 'after'")
+        self._assertKept("""
+            Write-Host ([type]'Foo]Bar')
+            Write-Host 'after'
+        """)

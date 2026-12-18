@@ -434,8 +434,10 @@ class Ps1ModelCache(ModelCacheBase):
         store for want of a reader counts the end of such a script as a read of every one of them,
         and a store a later one overwrites before any read is still dead.
         """
-        return self._lazy('_caller_reads_the_script_scope', lambda: is_a_library(
-            self.root, self.world_reach))
+        return self._lazy(
+            '_caller_reads_the_script_scope',
+            lambda: is_a_library(self.root, self.world_reach),
+        )
 
     @property
     def names_may_be_removed(self) -> Ps1NameSet:

@@ -548,7 +548,11 @@ class TestPs1AnErrorInCodeRunForAValueEndsOnlyTheCommandThatRunsIt(TestPs1):
     def test_a_value_made_by_code_that_may_fail_is_written_in_a_subexpression(self):
         self.assertEqual(
             self._apply("$x = 5; $x = Invoke-Expression '[int]''a'''", Ps1IexInlining),
-            "$x = 5\n$x = $([int]'a')")
+            inspect.cleandoc("""
+                $x = 5
+                $x = $([int]'a')
+            """),
+        )
 
     def test_the_code_of_another_call_running_code_is_written_as_that_value(self):
         self.assertEqual(
@@ -574,7 +578,11 @@ class TestPs1AGzipPayloadIsReadAsItsStreamReaderReadsIt(TestPs1):
             'Invoke-Expression (New-Object IO.StreamReader((New-Object IO.Compression.GZipStream((New-Object '
             "IO.MemoryStream(,[Convert]::FromBase64String('H4sIAAAAAAAEAAtnKGLIZChhSGXQZfBgyGcoBrIVGDKAYgD/LG9HGgAAAA=='))), "
             '[IO.Compression.CompressionMode]::Decompress)), $e)).ReadToEnd()',
-            '$Null = [Text.Encoding]::Unicode\nWrite-Host hi')
+            inspect.cleandoc("""
+                $Null = [Text.Encoding]::Unicode
+                Write-Host hi
+            """),
+        )
 
     def test_a_stream_opened_to_compress_is_not_read_as_a_payload(self):
         self._assertUnchanged(
@@ -588,8 +596,16 @@ class TestPs1ManyPayloadsAreInlinedInOnePass(TestPs1):
 
     def test_every_payload_of_a_script_is_inlined_in_one_pass(self):
         self.assertEqual(
-            self._apply("iex 'Write-Host 0'\niex 'Write-Host 1'\niex 'Write-Host 2'", Ps1IexInlining),
-            'Write-Host 0\nWrite-Host 1\nWrite-Host 2',
+            self._apply(inspect.cleandoc("""
+                iex 'Write-Host 0'
+                iex 'Write-Host 1'
+                iex 'Write-Host 2'
+            """), Ps1IexInlining),
+            inspect.cleandoc("""
+                Write-Host 0
+                Write-Host 1
+                Write-Host 2
+            """),
         )
 
     def test_inlining_every_payload_of_a_script_costs_work_linear_in_their_number(self):

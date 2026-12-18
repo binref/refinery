@@ -582,11 +582,12 @@ class Ps1VariableFlow:
             if self._between.any_between(graph, graph.entry, use, kills):
                 return Ps1ObservedWrite.UNKNOWN
             return Ps1ObservedWrite.NOTHING
-        if self.unknowns(binding) & (
+        hidden = (
             Ps1FlowUnknown.READ_THROUGH_USING
             | Ps1FlowUnknown.SHADOWS_A_WIDER_SCOPE
             | Ps1FlowUnknown.HIDDEN_FROM_A_READER
-        ):
+        )
+        if self.unknowns(binding) & hidden:
             return Ps1ObservedWrite.UNKNOWN
         writes = self._writes_of(binding)
         if writes is None or writes.graph is not graph:

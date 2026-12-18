@@ -254,8 +254,9 @@ _STRING_OPERATORS: dict[str, tuple[str, bool, bool]] = {
 class _Nothing(Ps1Fact):
     """
     What a statement, a call or a pipeline that wrote nothing evaluates to, which 5.1 keeps apart
-    from `$null`: measured, after `function g { }; $x = g`, `@($x).Count` is 0 where `@($null).Count`
-    is 1, a pipeline and a `foreach` over `$x` run no pass, and a bare `$x` writes nothing. An
+    from `$null`: measured, after `function g { }; $x = g`, `@($x).Count` is 0 where
+    `@($null).Count` is 1, a pipeline and a `foreach` over `$x` run no pass, and a bare `$x` writes
+    nothing. An
     assignment keeps it as it is; an operator, a conversion and a parameter bound to it read it as
     `$null`, and so does an element of a comma list. It has no spelling.
     """
@@ -299,11 +300,12 @@ def _variable_key(name: str) -> str:
     key = name.lower()
     return '_' if key == 'psitem' else key
 
+
 #: Every name the engine supplies a value for that an isolated body does not carry: the automatic
 #: variables, the session defaults and the known session and preference variables,
-#: `$FormatEnumerationLimit`, `$ErrorView` and the `$Maximum*Count` scalars among them. A read of one
-#: before the emulated body writes it is refused rather than answered `$null`, since `$null` is not
-#: what the host holds — measured, 5.1 reads `$FormatEnumerationLimit` as `4`, so
+#: `$FormatEnumerationLimit`, `$ErrorView` and the `$Maximum*Count` scalars among them. A read of
+#: one before the emulated body writes it is refused rather than answered `$null`, since `$null` is
+#: not what the host holds — measured, 5.1 reads `$FormatEnumerationLimit` as `4`, so
 #: `$FormatEnumerationLimit + 1` is `5` and not `1`, and `'x' + $ErrorView` is `xNormalView`.
 _ENGINE_SUPPLIED_VARIABLES = PS1_ENGINE_VARIABLES | frozenset(PS1_KNOWN_VARIABLES)
 
@@ -379,8 +381,9 @@ def _collapse(stream: list[Ps1Fact]) -> Ps1Fact:
 def _spelled(value: Ps1Fact) -> Expression | None:
     """
     The expression that spells a computed value, or `None` where nothing does. A value leaves the
-    interpreter as the one it holds at that moment (`refinery.lib.scripts.ps1.analysis.values.frozen`)
-    and only where the fact it is reads back from the spelling `render` writes, so a spelling that
+    interpreter as the one it holds at that moment
+    (`refinery.lib.scripts.ps1.analysis.values.frozen`) and only where the fact it is reads back
+    from the spelling `render` writes, so a spelling that
     would fold out as a different value refuses rather than installs. A `Decimal` whose places a
     numeral standing in for it would lose is refused (`survives_being_written`), and so is a value
     nested deeper than `_MAX_INTERPRETER_NESTING`. Nothing written has no spelling: measured,
@@ -612,7 +615,8 @@ def _runs_a_payload_it_can_read(script: Ps1Script, cache: Ps1ModelCache) -> bool
         pipeline = None if element is None else element.parent
         if isinstance(element, Ps1PipelineElement) and isinstance(pipeline, Ps1Pipeline):
             position = next(
-                index for index, one in enumerate(pipeline.elements) if one is element)
+                index for index, one in enumerate(pipeline.elements) if one is element
+            )
             if position > 0:
                 handed.append(pipeline.elements[position - 1].expression)
         if any(text_of(read(one)) is not None for one in handed):
@@ -996,10 +1000,10 @@ class _Ps1Interpreter:
 
     def _captured(self, stmts: list) -> list[Ps1Fact]:
         """
-        What a capture, a `$( )` or a `@( )`, collects from the statements it holds. A `return` among
-        them is refused: measured, `function fq { 'a'; $x = $(return 'b'); 'c' }` writes `a b`, as
-        the return leaves the function and hands what the capture holds to the function's own
-        stream, which is no value of the expression the capture stands in.
+        What a capture, a `$( )` or a `@( )`, collects from the statements it holds. A `return`
+        among them is refused: measured, `function fq { 'a'; $x = $(return 'b'); 'c' }` writes
+        `a b`, as the return leaves the function and hands what the capture holds to the function's
+        own stream, which is no value of the expression the capture stands in.
         """
         stream: list[Ps1Fact] = []
         try:

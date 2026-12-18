@@ -210,8 +210,8 @@ def dotnet_regex_pattern(pattern: str) -> str:
     and the named ones after, while Python numbers strictly by position. A numeric token — a `\1`
     backreference or a `$1` in the replacement — would then resolve to a different group than 5.1
     reads, so `'ab' -replace '(?<n>a)(b)', '$1'` is `b` on the host and would fold to `a`. Returning
-    the pattern unchanged leaves the `(?<name>` for Python's engine to reject. A pattern whose groups
-    are all named, or all unnamed, numbers alike in both and is translated.
+    the pattern unchanged leaves the `(?<name>` for Python's engine to reject. A pattern whose
+    groups are all named, or all unnamed, numbers alike in both and is translated.
 
     Two more constructs read differently and are handled: a brace that is no .NET quantifier is
     escaped, since .NET matches `{,3}` as text, and a class that subtracts another raises
@@ -328,9 +328,9 @@ class StringMethodError(Exception):
     pass
 
 
-#: The characters `Char.IsWhiteSpace` answers for on .NET Framework, which is what `Trim` removes and
-#: what `Split` separates at when it is handed no separator. Python's own notion of white space adds
-#: the four information separators U+001C to U+001F, which .NET keeps.
+#: The characters `Char.IsWhiteSpace` answers for on .NET Framework, which is what `Trim` removes
+#: and what `Split` separates at when it is handed no separator. Python's own notion of white space
+#: adds the four information separators U+001C to U+001F, which .NET keeps.
 DOTNET_WHITE_SPACE = (
     '\t\n\v\f\r \x85\xa0            '
     '    　'
@@ -799,7 +799,10 @@ def match_operator(
         return None
     try:
         found = re.search(
-            dotnet_regex_pattern(expression), text, flags=0 if case_sensitive else re.IGNORECASE)
+            dotnet_regex_pattern(expression),
+            text,
+            flags=0 if case_sensitive else re.IGNORECASE,
+        )
     except (re.error, DotnetRegexError):
         return None
     if found is None:
@@ -1004,9 +1007,9 @@ def dotnet_decoded(encoding: str, octets: bytes) -> str | None:
         return None
 
 
-#: The byte order marks a `System.IO.StreamReader` looks for at the start of a stream it was not told
-#: to take as written, each with the codec it then reads the rest in. The UTF-32 mark is tested before
-#: the UTF-16 one it begins with, as the reader does.
+#: The byte order marks a `System.IO.StreamReader` looks for at the start of a stream it was not
+#: told to take as written, each with the codec it then reads the rest in. The UTF-32 mark is tested
+#: before the UTF-16 one it begins with, as the reader does.
 _BYTE_ORDER_MARKS = (
     (codecs.BOM_UTF32_LE, 'utf-32-le'),
     (codecs.BOM_UTF32_BE, 'utf-32-be'),
@@ -1018,11 +1021,11 @@ _BYTE_ORDER_MARKS = (
 
 def stream_reader_text(octets: bytes, encoding: str = 'utf8') -> str | None:
     """
-    What `ReadToEnd` of a `System.IO.StreamReader` built over a stream of *octets* returns, where the
-    reader was handed the encoding `[Text.Encoding]::<encoding>` or none (UTF-8). Both constructors
-    detect a byte order mark: a stream that opens with one is read in the encoding it marks, whatever
-    the reader was handed, and the mark is not part of the text. Measured, a gzip payload holding
-    `Write-Host hi` behind a UTF-8 mark runs as `Write-Host hi`.
+    What `ReadToEnd` of a `System.IO.StreamReader` built over a stream of *octets* returns, where
+    the reader was handed the encoding `[Text.Encoding]::<encoding>` or none (UTF-8). Both
+    constructors detect a byte order mark: a stream that opens with one is read in the encoding it
+    marks, whatever the reader was handed, and the mark is not part of the text. Measured, a gzip
+    payload holding `Write-Host hi` behind a UTF-8 mark runs as `Write-Host hi`.
     """
     for mark, codec in _BYTE_ORDER_MARKS:
         if octets.startswith(mark):
