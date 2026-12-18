@@ -5,7 +5,7 @@ import unittest
 
 from typing import TypeVar
 
-from test import TestBase, backlog
+from test import TestBase
 
 from refinery.lib.scripts import Block, Statement
 from refinery.lib.scripts.ps1.ast import get_command_name
@@ -1938,7 +1938,6 @@ class TestPs1ABareWordMayStartWithAnyCharacterThatStartsNoOtherToken(TestBase):
 
 class TestPs1ACarriageReturnOnItsOwnEndsALine(TestBase):
 
-    @backlog
     def test_a_comment_ends_at_a_carriage_return(self):
         self.assertEqual(
             Ps1Synthesizer().convert(Ps1Parser("# c\rWrite-Host 'x'").parse()),

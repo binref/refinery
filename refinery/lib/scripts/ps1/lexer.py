@@ -209,7 +209,7 @@ class Ps1Lexer:
     def _read_line_comment(self) -> None:
         src = self.source
         length = len(src)
-        while self.pos < length and src[self.pos] != '\n':
+        while self.pos < length and src[self.pos] not in '\r\n':
             self.pos += 1
 
     def _read_block_comment(self) -> None:
@@ -654,9 +654,9 @@ class Ps1Lexer:
             if c == '\r' and self.pos + 1 < length and src[self.pos + 1] == '\n':
                 self.pos += 2
                 return Ps1Token(Ps1TokenKind.NEWLINE, '\r\n', start)
-            if c == '\n':
+            if c in '\r\n':
                 self.pos += 1
-                return Ps1Token(Ps1TokenKind.NEWLINE, '\n', start)
+                return Ps1Token(Ps1TokenKind.NEWLINE, c, start)
 
             c2 = src[self.pos:self.pos + 2]
             if len(c2) == 2:

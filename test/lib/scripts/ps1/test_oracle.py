@@ -348,9 +348,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
         'The output writes `[hello]` where the snippet writes `hello` and `[]`: the block runs in '
         'the caller\'s scope and rebinds the alias, and `-NoNewScope` is not read as running '
         'there, so the use after it is resolved to the old target.',
-    "# c\rWrite-Host 'x'":
-        'The output is empty where the snippet writes `x`: a lone carriage return ends a line, and '
-        'the lexer reads the rest of the script as the comment.',
     "Write-Error 'e' -ErrorAction SilentlyContinue; Set-Alias zzq Write-Host; $s = ${variable:?}; zzq $s":
         'The output writes `False` where the snippet writes `True`: `${variable:?}` reads the '
         'success of the `Set-Alias`, which is removed, so it reads that of the `Write-Error`.',
