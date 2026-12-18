@@ -2781,6 +2781,10 @@ class TestPs1AStoreToPSItemIsAStoreToThePipelineVariable(TestPs1):
         source = '1, 2 | % { $PSItem = 9; $_ }'
         self._assertDeobfuscatesToOneOf(source, source, '9, 9')
 
+    def test_a_foreach_over_psitem_inside_a_block_reads_its_own_elements(self):
+        source = "'x', 'y' | % { foreach ($PSItem in 'a', 'b') { $PSItem } }"
+        self._assertDeobfuscatesToOneOf(source, source, "'a', 'b', 'a', 'b'")
+
 
 class TestPs1ACompoundAssignmentReadsWhatAPlainReadWould(TestPs1):
 

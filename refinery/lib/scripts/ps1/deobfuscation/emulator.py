@@ -1139,7 +1139,7 @@ class _Ps1Interpreter:
             # A header bound to a qualified name writes the scope the qualifier names, which the
             # plain key this stores under is not.
             raise _Ps1InterpreterError
-        key = node.variable.name.lower()
+        key = _variable_key(node.variable.name)
         iterable = self._eval(node.iterable)
         if iterable is NULL:
             raise _Ps1InterpreterError
@@ -1770,7 +1770,7 @@ class _Ps1Interpreter:
         if node.operator != '=':
             raise _Ps1InterpreterError
         value = self._value(node.value)
-        array = self._lookup(target.object.name.lower())
+        array = self._lookup(_variable_key(target.object.name))
         if not isinstance(array, Ps1Array):
             raise _Ps1InterpreterError
         index = self._index(self._value(target.index))
