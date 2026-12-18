@@ -11,10 +11,7 @@ from refinery.lib.scripts import Node, Statement, set_value
 from refinery.lib.scripts.ps1.analysis.blocks import binds_the_pipeline_variable, reads_one_of
 from refinery.lib.scripts.ps1.analysis.values import (
     Ps1Fact,
-    coerced_text,
-    collect_facts,
     elements_of,
-    integer_of,
     make_string_literal,
 )
 from refinery.lib.scripts.ps1.ast import (
@@ -86,29 +83,6 @@ def store_dropped_to_value(rhs: Expression) -> Ps1ExpressionStatement:
     discard = Ps1AssignmentExpression(
         target=Ps1Variable(name='Null'), operator='=', value=rhs)
     return Ps1ExpressionStatement(expression=discard)
-
-
-def collect_format_arguments(node: Expression) -> list[str | int] | None:
-    """
-    The values a `-f` operator's right-hand side hands to the format string, each as the number it
-    names or else as the text it coerces to. The number is what a numeric specifier needs — `'{0:X}'
-    -f 255` is `FF` and the digits of the text would not be — and everything else contributes what
-    `[string]` of it produces, which is what every other string operator does with an operand.
-    """
-    facts = collect_facts(node)
-    if facts is None:
-        return None
-    arguments: list[str | int] = []
-    for fact in facts:
-        number = integer_of(fact)
-        if number is not None:
-            arguments.append(number)
-            continue
-        text = coerced_text(fact)
-        if text is None:
-            return None
-        arguments.append(text)
-    return arguments
 
 
 def unwrap_single_paren(node: Expression) -> Expression:

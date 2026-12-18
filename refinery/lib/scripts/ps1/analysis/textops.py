@@ -170,6 +170,27 @@ def _character_class_end(pattern: str, start: int) -> int:
     return min(j + 1, n)
 
 
+def _subtracts_a_class(pattern: str, start: int, end: int) -> bool:
+    """
+    Whether the character class `pattern[start:end]` holds a `-[`, which .NET reads as the start of
+    a class it subtracts — `[a-z-[aeiou]]` is the consonants — and Python as two literal characters.
+    """
+    j = start + 1
+    while j < end - 1:
+        if pattern[j] == '\\':
+            j += 2
+            continue
+        if pattern.startswith('-[', j):
+            return True
+        j += 1
+    return False
+
+
+#: A brace .NET reads as a quantifier. Every other brace is a literal character to .NET, where
+#: Python reads `{,3}` as a quantifier as well.
+_DOTNET_QUANTIFIER = re.compile(r'\{\d+(?:,\d*)?\}')
+
+
 def dotnet_regex_pattern(pattern: str) -> str:
     """
     Rewrite a .NET regular expression into the one Python's `re` compiles, in the single place the
@@ -190,6 +211,10 @@ def dotnet_regex_pattern(pattern: str) -> str:
     reads, so `'ab' -replace '(?<n>a)(b)', '$1'` is `b` on the host and would fold to `a`. Returning
     the pattern unchanged leaves the `(?<name>` for Python's engine to reject. A pattern whose groups
     are all named, or all unnamed, numbers alike in both and is translated.
+
+    Two more constructs read differently and are handled: a brace that is no .NET quantifier is
+    escaped, since .NET matches `{,3}` as text, and a class that subtracts another raises
+    `DotnetRegexError`, which Python has no spelling of.
     """
     out: list[str] = []
     i = 0
@@ -212,8 +237,14 @@ def dotnet_regex_pattern(pattern: str) -> str:
             continue
         if c == '[':
             end = _character_class_end(pattern, i)
+            if _subtracts_a_class(pattern, i, end):
+                raise DotnetRegexError
             out.append(pattern[i:end])
             i = end
+            continue
+        if c == '{' and not _DOTNET_QUANTIFIER.match(pattern, i):
+            out.append('\\{')
+            i += 1
             continue
         if pattern.startswith('(?<', i) and i + 3 < n and pattern[i + 3] not in '=!':
             end = pattern.find('>', i + 3)
@@ -241,9 +272,9 @@ def dotnet_regex_pattern(pattern: str) -> str:
 def dotnet_regex_replace(pattern: str, replacement: str, text: str, *, flags: int = 0) -> str:
     """
     Replace every match of `pattern` in `text` with the .NET-style `replacement`, honoring .NET
-    substitution tokens and .NET's spelling of a named group (see `dotnet_regex_pattern`).
-    Replace-all is direction independent, so the regex `RightToLeft` option does not change the
-    result here.
+    substitution tokens and .NET's spelling of a named group (see `dotnet_regex_pattern`). The
+    matches are found from the left; a caller handed `RightToLeft` asks `reads_alike_from_the_right`
+    first, since `[regex]::Replace('ab', 'a|ab', 'x', 'RightToLeft')` finds `ab` and writes `x`.
     """
     return re.sub(
         dotnet_regex_pattern(pattern),
@@ -251,6 +282,22 @@ def dotnet_regex_replace(pattern: str, replacement: str, text: str, *, flags: in
         text,
         flags=flags,
     )
+
+
+#: A pattern that matches exactly one character wherever it matches: the dot, one character class,
+#: one escape, or one character that is no metacharacter.
+_ONE_CHARACTER = re.compile(r'\.|\[(?:\\.|[^\]\\])+\]|\\[^\dbBAzZGkpP]|[^\\^$.|?*+()\[\]{}]', re.DOTALL)
+
+
+def reads_alike_from_the_right(pattern: str) -> bool:
+    """
+    Whether matching the .NET pattern *pattern* with `RightToLeft` finds the matches it finds from
+    the left, in reverse order: so where it matches one character wherever it matches, as `.` does
+    when a script reverses a text with `[regex]::Matches($s, '.', 'RightToLeft')`. Any other
+    pattern may match other text from the right — `a|ab` matches `ab` in `ab` from the right and
+    `a` from the left.
+    """
+    return _ONE_CHARACTER.fullmatch(pattern) is not None
 
 
 def dotnet_from_base64(text: str) -> bytes | None:
@@ -273,6 +320,15 @@ class StringMethodError(Exception):
     pass
 
 
+#: The characters `Char.IsWhiteSpace` answers for on .NET Framework, which is what `Trim` removes and
+#: what `Split` separates at when it is handed no separator. Python's own notion of white space adds
+#: the four information separators U+001C to U+001F, which .NET keeps.
+DOTNET_WHITE_SPACE = (
+    '\t\n\v\f\r \x85\xa0            '
+    '    　'
+)
+
+
 def apply_string_method(
     s: str,
     method: str,
@@ -280,7 +336,9 @@ def apply_string_method(
 ) -> str | int | bool | list[str]:
     """
     Apply a .NET System.String instance method to a Python string with already-coerced
-    arguments. Raises StringMethodError for unknown methods or invalid arguments.
+    arguments. Raises StringMethodError for unknown methods, for invalid arguments, where .NET
+    raises, and where the answer depends on the culture of the host: a case change of text outside
+    ASCII, which .NET maps one character to one and by the rules of that culture.
     """
     def _offset(k: int):
         offset = args[k]
@@ -290,16 +348,16 @@ def apply_string_method(
     if (nargs := len(args)) == 0:
         if method == 'tostring':
             return s
-        if method == 'tolower':
-            return s.lower()
-        if method == 'toupper':
-            return s.upper()
+        if method in ('tolower', 'toupper'):
+            if not s.isascii():
+                raise StringMethodError
+            return s.lower() if method == 'tolower' else s.upper()
         if method == 'trim':
-            return s.strip()
+            return s.strip(DOTNET_WHITE_SPACE)
         if method == 'trimstart':
-            return s.lstrip()
+            return s.lstrip(DOTNET_WHITE_SPACE)
         if method == 'trimend':
-            return s.rstrip()
+            return s.rstrip(DOTNET_WHITE_SPACE)
     elif nargs == 1:
         if method == 'contains':
             return args[0] in s
@@ -310,15 +368,19 @@ def apply_string_method(
         if method == 'indexof':
             return s.find(args[0])
         if method == 'split':
-            if not (sep := args[0]):
-                return [s]
-            return re.split(F'[{re.escape(sep)}]', s)
+            separators = args[0] or DOTNET_WHITE_SPACE
+            return re.split(F'[{re.escape(separators)}]', s)
         if method == 'substring':
             return s[_offset(0):]
         if method == 'remove':
-            return s[:_offset(0)]
+            offset = _offset(0)
+            if offset == len(s):
+                raise StringMethodError
+            return s[:offset]
     elif nargs == 2:
         if method == 'replace':
+            if args[0] == '':
+                raise StringMethodError
             return s.replace(*args)
         if method == 'substring':
             offset, length = args
@@ -326,6 +388,7 @@ def apply_string_method(
                 not isinstance(offset, int)
                 or not isinstance(length, int)
                 or offset < 0
+                or length < 0
                 or offset + length > len(s)
             ):
                 raise StringMethodError
@@ -339,6 +402,7 @@ def apply_string_method(
                 not isinstance(offset, int)
                 or not isinstance(count, int)
                 or offset < 0
+                or count < 0
                 or offset + count > len(s)
             ):
                 raise StringMethodError
@@ -346,73 +410,94 @@ def apply_string_method(
     raise StringMethodError
 
 
-def _apply_dotnet_format(value: str | int, spec: str) -> str | None:
+#: The width in bits of each integer type a numeric format specifier writes, which is where `X`
+#: wraps a negative value: `'{0:X}' -f -1` is `FFFFFFFF` and `'{0:X}' -f -1L` is sixteen digits.
+_INTEGER_FORMAT_WIDTHS: dict[Ps1TypeName, int] = {
+    named_type('System.Byte')  : 8,
+    named_type('System.SByte') : 8,
+    named_type('System.Int16') : 16,
+    named_type('System.UInt16'): 16,
+    named_type('System.Int32') : 32,
+    named_type('System.UInt32'): 32,
+    named_type('System.Int64') : 64,
+    named_type('System.UInt64'): 64,
+}
+
+#: The types whose values ignore a format specifier: they do not implement `IFormattable`, so .NET
+#: writes their text whatever the item asks for, and `'{0:X}' -f '255'` is `255`.
+_UNFORMATTABLE = frozenset({
+    named_type('System.String'),
+    named_type('System.Char'),
+    named_type('System.Boolean'),
+})
+
+
+def _formatted_item(fact: Ps1Fact, spec: str | None) -> str | None:
     """
-    Apply a .NET composite format specifier to a single value. Supports `X`/`x` (hex), `D`/`d`
-    (decimal), and `N`/`n` (number). Precision width is honored for zero-padding or digit count.
-    Returns `None` when the specifier is not recognized or inapplicable.
+    The text one format item writes for *fact* under the specifier *spec*, or `None` where .NET
+    raises or the text depends on the culture of the host. An integer is written in decimal, and
+    under `X` in hexadecimal at the width of its type or under `D` with its sign, each padded with
+    zeros to the precision the specifier gives. A String, a Char and a Boolean ignore the
+    specifier, and `$null` is the empty text. Any other value — a Double, whose text follows the
+    culture of the host — and any other specifier are not answered.
     """
+    if fact is NULL:
+        return ''
+    kind = type_of(fact)
+    if kind in _UNFORMATTABLE:
+        return coerced_text(fact)
+    width = _INTEGER_FORMAT_WIDTHS.get(kind) if kind is not None else None
+    number = integer_of(fact) if width is not None else None
+    if number is None or width is None:
+        return None
     if not spec:
-        return str(value)
-    code = spec[0]
-    width_str = spec[1:]
-    width = int(width_str) if width_str.isdigit() else 0
-    code_upper = code.upper()
-    if code_upper not in ('X', 'D', 'N'):
+        return str(number)
+    code, precision = spec[0], spec[1:]
+    if precision and not precision.isdigit():
         return None
-    try:
-        number = int(value)
-    except (ValueError, TypeError):
-        return None
-    if code_upper == 'X':
-        if number < 0:
-            number &= 0xFFFFFFFF
-        raw = format(number, 'X' if code.isupper() else 'x')
-        return raw.zfill(width) if width else raw
-    if code_upper == 'D':
-        negative = number < 0
-        digits = str(abs(number))
-        if width:
-            digits = digits.zfill(width)
-        return F'-{digits}' if negative else digits
-    decimal_places = width if width else 2
-    return format(number, F',.{decimal_places}f')
+    digits = int(precision or 0)
+    if code in 'Xx':
+        return format(number & ((1 << width) - 1), code).zfill(digits)
+    if code in 'Dd':
+        text = str(abs(number)).zfill(digits)
+        return F'-{text}' if number < 0 else text
+    return None
 
 
-def apply_format_string(fmt: str, args: list[str | int]) -> str | None:
+def format_text(template: str, arguments: Sequence[Ps1Fact]) -> str | None:
     """
-    Apply a PowerShell-style format string to a list of arguments. Each argument can be a string
-    or an integer. Format specifiers like `{0:X2}` and alignment like `{0,10}` are supported.
-    Returns the formatted string, or `None` on index/value errors.
+    What .NET's composite formatting writes for *template* over *arguments*, as the `-f` operator
+    and `[string]::Format` apply it, or `None` where it raises or where this does not answer an
+    item (see `_formatted_item`). A brace outside a format item that is not doubled raises a
+    `FormatException`, and so does an item whose index names no argument.
     """
-    try:
-        def replacer(m: re.Match) -> str:
-            full = m.group(0)
-            if full == '{{':
-                return '{'
-            if full == '}}':
-                return '}'
-            idx = int(m.group(1))
-            value = args[idx]
-            spec = m.group(3)
-            if spec:
-                formatted = _apply_dotnet_format(value, spec)
-                if formatted is None:
-                    raise ValueError(F'unsupported format specifier: {spec}')
-                result = formatted
-            else:
-                result = str(value)
-            align_str = m.group(2)
-            if align_str:
-                align_width = int(align_str)
-                if align_width < 0:
-                    result = result.ljust(-align_width)
-                else:
-                    result = result.rjust(align_width)
-            return result
-        return FORMAT_PATTERN.sub(replacer, fmt)
-    except (IndexError, ValueError):
+    out: list[str] = []
+    cursor = 0
+    for match in FORMAT_PATTERN.finditer(template):
+        between = template[cursor:match.start()]
+        if '{' in between or '}' in between:
+            return None
+        out.append(between)
+        cursor = match.end()
+        whole = match.group(0)
+        if whole in ('{{', '}}'):
+            out.append(whole[0])
+            continue
+        index = int(match.group(1))
+        if index >= len(arguments):
+            return None
+        text = _formatted_item(arguments[index], match.group(3))
+        if text is None:
+            return None
+        if alignment := match.group(2):
+            width = int(alignment)
+            text = text.ljust(-width) if width < 0 else text.rjust(width)
+        out.append(text)
+    rest = template[cursor:]
+    if '{' in rest or '}' in rest:
         return None
+    out.append(rest)
+    return ''.join(out)
 
 
 _STRING = named_type('System.String')
@@ -519,7 +604,7 @@ def split_operator(subject: Ps1Fact, right: Ps1Fact, case_sensitive: bool) -> Ps
     try:
         parts = re.split(dotnet_regex_pattern(pattern), text, maxsplit=count, flags=flags)
         return _strings([part for part in parts if part is not None])
-    except re.error:
+    except (re.error, DotnetRegexError):
         return UNKNOWN
 
 
@@ -608,8 +693,9 @@ def match_operator(
     if text is None or expression is None:
         return None
     try:
-        found = re.search(expression, text, flags=0 if case_sensitive else re.IGNORECASE)
-    except re.error:
+        found = re.search(
+            dotnet_regex_pattern(expression), text, flags=0 if case_sensitive else re.IGNORECASE)
+    except (re.error, DotnetRegexError):
         return None
     if found is None:
         return False, {}
@@ -892,15 +978,18 @@ def string_static(method: str, args: Sequence[Ps1Fact]) -> Ps1Fact:
         if separator is None or texts is None:
             return UNKNOWN
         return _string(separator.join(texts))
+    if method == 'format' and args:
+        template = text_of(args[0])
+        values = args[1:]
+        if len(values) == 1 and (elements := elements_of(values[0])) is not None:
+            values = elements
+        formatted = None if template is None else format_text(template, values)
+        return UNKNOWN if formatted is None else _string(formatted)
     texts = _culture_free_texts(args)
     if not texts:
         return UNKNOWN
     if method == 'concat':
         return _string(''.join(texts))
-    if method == 'format':
-        template, *values = texts
-        formatted = apply_format_string(template, list(values))
-        return UNKNOWN if formatted is None else _string(formatted)
     return UNKNOWN
 
 

@@ -2671,15 +2671,12 @@ class TestPs1AMissingMemberRaisesUnderStrictModeTwo(TestPs1):
 
 class TestPs1AFormatFoldsAsDotNetFormatsTheArgument(TestPs1):
 
-    @backlog
     def test_a_numeric_specifier_leaves_a_string_argument_as_it_is(self):
         self._assertDeobfuscatesTo("Write-Host ('{0:X}' -f '255')", "Write-Host '255'")
 
-    @backlog
     def test_a_hex_specifier_writes_an_int64_at_its_own_width(self):
         self._assertDeobfuscatesTo("Write-Host ('{0:X}' -f -1L)", "Write-Host 'FFFFFFFFFFFFFFFF'")
 
-    @backlog
     def test_a_brace_outside_an_item_raises(self):
         self._assertKept(inspect.cleandoc("""
             Write-Host ('a{b' -f 1)
@@ -2689,62 +2686,51 @@ class TestPs1AFormatFoldsAsDotNetFormatsTheArgument(TestPs1):
 
 class TestPs1AStringMethodFoldsAsDotNetRunsIt(TestPs1):
 
-    @backlog
     def test_a_culture_dependent_case_change_of_text_outside_ascii_is_not_folded(self):
         self._assertKept("Write-Host 'straße'.ToUpper().Length")
 
-    @backlog
     def test_trim_removes_only_what_dotnet_counts_as_white_space(self):
         self._assertDeobfuscatesTo("Write-Host ([char]0x1C + 'abc').Trim().Length", 'Write-Host 4')
 
-    @backlog
     def test_a_replace_of_the_empty_string_raises(self):
         self._assertKept(inspect.cleandoc("""
             Write-Host 'abc'.Replace('', 'x')
             Write-Host 'after'
         """))
 
-    @backlog
     def test_a_substring_of_negative_length_raises(self):
         self._assertKept(inspect.cleandoc("""
             Write-Host 'abc'.Substring(1, -1)
             Write-Host 'after'
         """))
 
-    @backlog
     def test_a_remove_from_the_end_of_the_text_raises(self):
         self._assertKept(inspect.cleandoc("""
             Write-Host 'abc'.Remove(3)
             Write-Host 'after'
         """))
 
-    @backlog
     def test_a_split_on_no_separator_splits_on_white_space(self):
         self._assertDeobfuscatesTo("Write-Host 'a b'.Split('').Count", 'Write-Host 2')
 
 
 class TestPs1ARegexFoldRefusesWhatPythonReadsDifferently(TestPs1):
 
-    @backlog
     def test_an_option_bit_the_fold_does_not_know_is_not_ignored(self):
         self._assertKept("Write-Host ([regex]::Replace('abc', '(b)', '[$1]', 4))")
 
-    @backlog
     def test_right_to_left_matching_of_an_alternation_is_not_reversed_left_to_right_matching(self):
         self._assertKept("Write-Host ([regex]::Replace('ab', 'a|ab', 'x', 'RightToLeft'))")
 
-    @backlog
     def test_a_class_subtraction_is_not_read_as_a_class(self):
         self._assertKept("Write-Host ('abc' -replace '[a-z-[aeiou]]', 'x')")
 
-    @backlog
     def test_a_brace_without_a_lower_bound_is_not_read_as_a_quantifier(self):
-        self._assertKept("Write-Host ('a{,3}' -replace 'a{,3}', 'x')")
+        self._assertDeobfuscatesTo("Write-Host ('a{,3}' -replace 'a{,3}', 'x')", "Write-Host 'x'")
 
 
 class TestPs1AHexDumpFoldsAsBitConverterRunsIt(TestPs1):
 
-    @backlog
     def test_a_hex_dump_starting_at_the_end_of_the_bytes_raises(self):
         self._assertKept(inspect.cleandoc("""
             Write-Host ([BitConverter]::ToString([byte[]](1, 2), 2, 0))

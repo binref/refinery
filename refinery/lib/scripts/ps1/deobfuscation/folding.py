@@ -15,11 +15,13 @@ from refinery.lib.scripts.ps1.analysis.model import Ps1SemanticModel
 from refinery.lib.scripts.ps1.analysis.textops import (
     DotnetRegexError,
     StringMethodError,
-    apply_format_string,
     apply_string_method,
     dotnet_decoded,
     dotnet_from_base64,
+    dotnet_regex_pattern,
     dotnet_regex_replace,
+    format_text,
+    reads_alike_from_the_right,
 )
 from refinery.lib.scripts.ps1.analysis.values import (
     CONVERT_PATTERN,
@@ -31,6 +33,7 @@ from refinery.lib.scripts.ps1.analysis.values import (
     apply_unary,
     coerced_text,
     collect_byte_array,
+    collect_facts,
     collect_integers,
     collect_texts,
     convert,
@@ -62,7 +65,6 @@ from refinery.lib.scripts.ps1.data import (
 )
 from refinery.lib.scripts.ps1.deobfuscation.constants import PS1_ENV_CONSTANTS
 from refinery.lib.scripts.ps1.deobfuscation.helpers import (
-    collect_format_arguments,
     detect_encoding_chain,
     extract_foreach_scriptblock,
     is_pipeline_item,
@@ -100,6 +102,7 @@ from refinery.lib.scripts.ps1.model import (
 from refinery.lib.scripts.ps1.options import environment_is_preserved
 
 _REGEX_OPTION_FLAGS: dict[str, int] = {
+    'compiled'                : 0,
     'ignorecase'              : re.IGNORECASE,
     'multiline'               : re.MULTILINE,
     'singleline'              : re.DOTALL,
@@ -110,11 +113,16 @@ _REGEX_OPTION_FLAGS: dict[str, int] = {
 _REGEX_OPTION_INT: dict[int, int] = {
     1  : re.IGNORECASE,
     2  : re.MULTILINE,
+    8  : 0,
     16 : re.DOTALL,
     32 : re.VERBOSE,
 }
 
 _RIGHT_TO_LEFT = 64
+
+#: The bits of a `RegexOptions` value the folds read. Any other changes what a pattern matches in a
+#: way Python cannot follow — 4 is `ExplicitCapture`, under which `(b)` captures nothing.
+_REGEX_OPTION_BITS_READ = sum(_REGEX_OPTION_INT) | _RIGHT_TO_LEFT
 _MAX_STRING_EXPAND = 0x1000
 _MAX_RANGES_EXPAND = 15
 
@@ -185,7 +193,7 @@ def _parse_regex_options(fact: Ps1Fact) -> tuple[int, bool] | None:
             flags |= flag
         return flags, right_to_left
     value = integer_of(fact)
-    if value is None:
+    if value is None or value & ~_REGEX_OPTION_BITS_READ:
         return None
     flags = 0
     for bit, flag in _REGEX_OPTION_INT.items():
@@ -214,9 +222,11 @@ def _iter_regex_matches(node: Ps1InvokeMember) -> Iterator[str] | None:
         flags, right_to_left = options
     else:
         flags, right_to_left = 0, False
+    if right_to_left and not reads_alike_from_the_right(pattern):
+        return None
     try:
-        matches = [m[0] for m in re.finditer(pattern, input, flags)]
-    except re.error:
+        matches = [m[0] for m in re.finditer(dotnet_regex_pattern(pattern), input, flags)]
+    except (re.error, DotnetRegexError):
         return None
     if right_to_left:
         matches.reverse()
@@ -1038,24 +1048,31 @@ class Ps1ConstantFolding(Transformer):
 
     @staticmethod
     def _try_fold_bitconverter_tostring(node: Ps1InvokeMember) -> Expression | None:
+        """
+        `[BitConverter]::ToString(bytes[, start[, length]])`. .NET Framework raises for a start
+        index past the last byte unless it is zero, so a dump starting at the end of two bytes
+        raises where one of no bytes starting at zero is the empty text.
+        """
         if not node.arguments:
             return None
         data = collect_byte_array(node.arguments[0])
         if data is None:
             return None
         offset = 0
-        length = len(data)
         if len(node.arguments) >= 2:
             n = integer_of(read(node.arguments[1]))
             if n is None:
                 return None
             offset = n
+        length = len(data) - offset
         if len(node.arguments) >= 3:
             n = integer_of(read(node.arguments[2]))
             if n is None:
                 return None
             length = n
-        if offset < 0 or length < 0 or offset + length > len(data):
+        if offset < 0 or (offset > 0 and offset >= len(data)):
+            return None
+        if length < 0 or offset + length > len(data):
             return None
         segment = data[offset:offset + length]
         return make_string_literal('-'.join(F'{b:02X}' for b in segment))
@@ -1073,7 +1090,9 @@ class Ps1ConstantFolding(Transformer):
             opts = _parse_regex_options(read(node.arguments[3]))
             if opts is None:
                 return None
-            flags, _ = opts
+            flags, right_to_left = opts
+            if right_to_left and not reads_alike_from_the_right(pattern_str):
+                return None
         try:
             result = dotnet_regex_replace(pattern_str, replacement_str, input_str, flags=flags)
         except (re.error, DotnetRegexError):
@@ -1188,13 +1207,11 @@ class Ps1ConstantFolding(Transformer):
         return self._bool_literal(verdict if op == '-is' else not verdict)
 
     def _handle_format(self, node: Ps1BinaryExpression) -> Expression | None:
-        fmt_str = text_of(read(node.left))
-        if fmt_str is None or node.right is None:
+        template = coerced_text(read(node.left))
+        arguments = collect_facts(node.right)
+        if template is None or arguments is None:
             return None
-        args = collect_format_arguments(node.right)
-        if args is None:
-            return None
-        result = apply_format_string(fmt_str, args)
+        result = format_text(template, arguments)
         if result is None:
             return None
         return make_string_literal(result)

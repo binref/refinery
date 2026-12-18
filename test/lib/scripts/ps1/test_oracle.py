@@ -354,32 +354,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
         'The output writes `[hello]` where the snippet writes `hello` and `[]`: the block runs in '
         'the caller\'s scope and rebinds the alias, and `-NoNewScope` is not read as running '
         'there, so the use after it is resolved to the old target.',
-    "Write-Host ('{0:X}' -f '255')":
-        'The output writes `FF` where the snippet writes `255`: .NET applies no numeric format to '
-        'a String, and the fold converts it to a number.',
-    "Write-Host ('{0:X}' -f -1L)":
-        'The output writes `FFFFFFFF` where the snippet writes `FFFFFFFFFFFFFFFF`: the fold masks '
-        'every negative number to 32 bits.',
-    "Write-Host ('a{b' -f 1); Write-Host 'after'":
-        'The output writes `a{b` where the snippet reports FormatError: a brace outside a format '
-        'item raises, and the fold keeps it as text.',
-    "Write-Host ('stra' + [char]0xDF + 'e').ToUpper().Length":
-        'The output writes `7` where the snippet writes `6`: .NET maps case one character to one, '
-        'and the fold maps `ß` to `SS`.',
-    "Write-Host ([char]0x1C + 'abc').Trim().Length":
-        'The output writes `3` where the snippet writes `4`: U+001C is no white space to .NET, and '
-        'the fold trims it.',
-    "Write-Host 'abc'.Replace('', 'x'); Write-Host 'after'":
-        'The output writes `xaxbxcx` where the snippet reports ArgumentException: .NET refuses an '
-        'empty text to replace.',
-    "Write-Host 'abc'.Substring(1, -1); Write-Host 'after'":
-        'The output writes an empty line where the snippet reports ArgumentOutOfRangeException.',
-    "Write-Host 'abc'.Remove(3); Write-Host 'after'":
-        'The output writes `abc` where the snippet reports ArgumentOutOfRangeException: .NET '
-        'Framework refuses to remove from the end of the text.',
-    "Write-Host 'a b'.Split('').Count":
-        'The output writes `1` where the snippet writes `2`: an empty separator splits on white '
-        'space in .NET.',
     "# c\rWrite-Host 'x'":
         'The output is empty where the snippet writes `x`: a lone carriage return ends a line, and '
         'the lexer reads the rest of the script as the comment.',
@@ -390,21 +364,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "Write-Output ($null -ne $ExecutionContext.InvokeCommand.GetCommand('zzq', 'Alias'))":
         'The output writes `False` where the snippet writes `True`: the alias is looked up by the '
         'command intrinsics, which is not read as a lookup, so its definition is removed.',
-    "Write-Host ([regex]::Replace('abc', '(b)', '[$1]', 4))":
-        'The output writes `a[b]c` where the snippet writes `a[$1]c`: option 4 is '
-        '`ExplicitCapture`, under which `(b)` captures nothing, and the fold ignores the bit.',
-    "Write-Host ([regex]::Replace('ab', 'a|ab', 'x', 'RightToLeft'))":
-        'The output writes `xb` where the snippet writes `x`: matching from the right finds `ab`, '
-        'and the fold reverses the matches found from the left.',
-    "Write-Host ('abc' -replace '[a-z-[aeiou]]', 'x')":
-        'The output writes `abc` where the snippet writes `axx`: .NET reads a class subtraction, '
-        'and Python reads another class.',
-    "Write-Host ('a{,3}' -replace 'a{,3}', 'x')":
-        'The output writes `xx{x,x3x}x` where the snippet writes `x`: .NET reads `{,3}` as text, '
-        'and Python as a quantifier.',
-    "Write-Host ([BitConverter]::ToString([byte[]](1, 2), 2, 0)); Write-Host 'after'":
-        'The output writes an empty line where the snippet reports ArgumentOutOfRangeException: '
-        'a start index at the end of the bytes raises.',
     '$ErrorView = Get-Item .; Write-Host ($ErrorView | Get-Member)[0].Name':
         'The output writes `Clone` where the snippet writes `LinkType`: the variable is typed as '
         'the String a pristine session holds in it, not as what the script stores.',
@@ -5668,6 +5627,8 @@ UNREWRITTEN_SNIPPETS: frozenset[str] = frozenset({
     "Write-Host ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('SGVs!bG8=')))",
     "[Text.Encoding]::ASCII.GetString([byte[]](80, 300))",
     'Write-Host --% a $b; Write-Host c',
+    "Write-Host ([regex]::Replace('abc', '(b)', '[$1]', 4))",
+    "Write-Host ([regex]::Replace('ab', 'a|ab', 'x', 'RightToLeft'))",
 })
 
 
