@@ -2651,6 +2651,17 @@ class TestPs1AnEncodingIsReadOnlyWhereItsTextIsFixed(TestPs1):
         self._assertKept('Write-Host ([Text.Encoding]::Default.GetString([byte[]](,128)))')
 
 
+class TestPs1AByteArrayIsWrittenInHexInsideAnArraySubexpression(TestPs1):
+
+    @todo
+    def test_a_byte_array_of_one_element(self):
+        self._assertDeobfuscatesTo('Write-Host ([byte[]](,128))', 'Write-Host ([byte[]]@(0x80))')
+
+    @todo
+    def test_a_byte_array_of_two_elements(self):
+        self._assertDeobfuscatesTo('Write-Host ([byte[]](128, 129))', 'Write-Host ([byte[]]@(0x80, 0x81))')
+
+
 class TestPs1AMissingMemberRaisesUnderStrictModeTwo(TestPs1):
 
     @backlog
