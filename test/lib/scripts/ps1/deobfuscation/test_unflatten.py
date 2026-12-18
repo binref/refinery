@@ -571,6 +571,24 @@ class TestPs1DeflatteningKeepsWhatTheMachineDoesAfterALoop(TestPs1):
         self.assertIn("'run payload'", output)
 
 
+class TestPs1DeflatteningDecidesOnlyAConditionWhoseValueItHolds(TestPs1):
+
+    def test_a_condition_that_stores_is_not_decided_without_its_store(self):
+        self._assertKept("""
+            $s = 1
+            while ($s -ne 0) {
+              switch ($s) {
+                1 { $f = 1; $s = 2 }
+                2 { if ($f -eq 1) { $s = 6 } else { $s = 0 } }
+                6 { $k = 0; $s = 3 }
+                3 { if ($k++ -ge 0) { $s = 5 } else { $s = 5 } }
+                5 { if ($k -eq 1) { Write-Host 'one'; $f = 0; $s = 4 } else { Write-Host 'zero'; $f = 0; $s = 4 } }
+                4 { $s = 2 }
+              }
+            }
+        """)
+
+
 class TestPs1DeflatteningComparesValuesAsTheHostDoes(TestPs1):
 
     def test_a_string_is_equal_to_its_spelling_in_another_case(self):

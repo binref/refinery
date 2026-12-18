@@ -3259,8 +3259,12 @@ class Ps1ForEachPipeline(Transformer):
 def evaluate_truthy(condition: Expression, bindings: Mapping[str, Ps1Fact]) -> bool | None:
     """
     The truth a PowerShell condition has where each name of *bindings* holds its value, or `None`
-    where it cannot be evaluated.
+    where it cannot be evaluated. A condition that stores into a variable is not evaluated: the run
+    that would hold the store ends here, and a caller deciding the condition by the answer drops
+    the condition with it. The `$Matches` a match operator fills is not counted as such a store.
     """
+    if _names_read_and_written(condition)[1] - {_MATCHES_NAME}:
+        return None
     try:
         interp = _Ps1Interpreter(max_iterations=100)
         interp._env = {name: _thawed(value) for name, value in bindings.items()}
