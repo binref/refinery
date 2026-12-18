@@ -331,6 +331,52 @@ class TestReachingDefinition(TestBase):
         self.assertIsNone(self._observed(edges, [('taken', 't'), ('other', 'f')], 'u'))
         self.assertIsNone(self._observed(edges, [('other', 'f'), ('taken', 't')], 'u'))
 
+    def _observed_on_entry(
+        self,
+        edges: dict[str, list[str]],
+        definitions: Sequence[tuple[str, str]],
+        use: str,
+        kills: Iterable[str] = (),
+    ) -> str | None:
+        graph, named = graph_from_edges(edges)
+        query = ReachabilityQuery(dominators_of(graph), Projection.MAY)
+        order = query.order(graph, [(label, named[name]) for label, name in definitions])
+        return order.reaching(named[use], [id(named[name]) for name in kills], on_entry=True)
+
+    def test_on_entry_a_definition_sharing_the_use_s_node_has_not_run_yet(self):
+        self.assertEqual(self._observed_on_entry(STRAIGHT, [('first', 'a'), ('here', 'c')], 'c'), 'first')
+
+    def test_on_entry_a_definition_sharing_the_use_s_node_that_a_cycle_carries_back_stands_between(self):
+        self.assertIsNone(self._observed_on_entry(LOOP, [('before', 'a'), ('here', 'b')], 'b'))
+
+    def test_on_entry_a_kill_sharing_the_use_s_node_still_stands_between(self):
+        self.assertIsNone(
+            self._observed_on_entry(STRAIGHT, [('first', 'a'), ('here', 'c')], 'c', kills=['c']))
+
+    def test_on_entry_the_answer_is_the_one_without_the_definitions_at_the_use_unless_a_cycle_returns(self):
+        shapes = (STRAIGHT, BRANCH, LOOP, FORK, NESTED_LOOPS, BACK_TO_ENTRY, ISLANDS, *DOMINANCE_SHAPES.values())
+        for edges in shapes:
+            graph, named = graph_from_edges(edges)
+            query = ReachabilityQuery(dominators_of(graph), Projection.MAY)
+            nodes = list(named.items())
+            for size in (1, 2, 3):
+                for chosen in itertools.combinations(nodes, size):
+                    definitions = [(name, node) for name, node in chosen]
+                    for (kill_name, kill), (_, use) in itertools.product([(None, None), *nodes], nodes):
+                        kills = [] if kill is None else [id(kill)]
+                        before = [(name, node) for name, node in definitions if node is not use]
+                        returns = id(use) in flood(
+                            list(Projection.MAY.successors(use)), forward=True, projection=Projection.MAY)
+                        if returns and len(before) < len(definitions):
+                            expected = None
+                        else:
+                            expected = self._scanned(graph, use, before, kills)
+                        with self.subTest(edges=edges, definitions=[name for name, _ in chosen], kill=kill_name):
+                            self.assertEqual(
+                                query.order(graph, definitions).reaching(use, kills, on_entry=True),
+                                expected,
+                            )
+
     @staticmethod
     def _dominates(graph: ControlFlowGraph, a: CfgNode, b: CfgNode) -> bool:
         reached = flood([graph.entry], forward=True, projection=Projection.MAY)

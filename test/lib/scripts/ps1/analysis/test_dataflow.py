@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, backlog, opportunity
+from test import TestBase, backlog, lines_executed, opportunity
 
 from refinery.lib.scripts.analysis.cycles import CycleModel
 from refinery.lib.scripts.ps1.analysis.blocks import build_block_model
@@ -202,6 +202,29 @@ class TestPs1VariableFlow(TestBase):
         self.assertIn(
             self._observed("$x = @('a', 'b'); & { $x[0] = 'z' }; Write-Host $x"), (None, 1)
         )
+
+
+class TestPs1AStringBuiltOneStatementAtATime(TestBase):
+
+    @staticmethod
+    def _chain(count: int):
+        source = '\n'.join(["$x = ''", *(F"$x = $x + 'a{index}'" for index in range(count))])
+        tree, _, flow = _models(source)
+        occurrences = [node for node in _in_source_order(tree) if isinstance(node, Ps1Variable)]
+        writes = [node for node in occurrences if is_write_occurrence(node)]
+        reads = [node for node in occurrences if not is_write_occurrence(node)]
+        return flow, writes, reads
+
+    def test_each_read_observes_the_write_of_the_statement_before_it(self):
+        flow, writes, reads = self._chain(3)
+        self.assertEqual([flow.reaching_definition(read) for read in reads], writes[:3])
+
+    def test_asking_every_read_costs_work_linear_in_the_number_of_statements(self):
+        def work(count: int) -> int:
+            flow, _, reads = self._chain(count)
+            return lines_executed(lambda: [flow.reaching_definition(read) for read in reads])
+
+        self.assertWorkGrowsLinearly(work, 100)
 
 
 class TestPs1EveryWriteThatMayGiveAReadItsObject(TestPs1VariableFlow):

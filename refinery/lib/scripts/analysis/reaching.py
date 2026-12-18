@@ -399,10 +399,19 @@ class DefinitionOrder(Generic[_D]):
         self._parent = parent
         self._doubled = doubled
 
-    def reaching(self, use: CfgNode, kills: Iterable[int] = ()) -> _D | None:
+    def reaching(self, use: CfgNode, kills: Iterable[int] = (), *, on_entry: bool = False) -> _D | None:
         """
         The `ReachabilityQuery.reaching_definition` answer for *use*: the one definition whose value
         is observed there, or `None` when no single one is.
+
+        With *on_entry*, the answer is the value standing as *use* is entered, before what *use*
+        defines itself has run: the caller knows that the language orders the definitions placed at
+        *use* after the read it asks for, as `$s = $s + 'a'` stores after it reads. Those are then
+        neither the answer nor between it and *use*, except where a cycle carries one of them back
+        around to *use*, which is then entered again after it ran. A kill placed at *use* still
+        stands between: the caller lists only kills that may run before the read. Leaving those
+        definitions out of the list instead answers the same, at the cost of an order built anew for
+        every such use.
         """
         interval = self._tree.interval(use)
         if interval is None:
@@ -422,6 +431,11 @@ class DefinitionOrder(Generic[_D]):
         if blocking is None:
             blocking = self._blocking[kills] = self._nodes | kills
         left_out = None if id(nearest_node) in kills else nearest_node
-        if self._query.any_between(self._graph, nearest_node, use, blocking, excluding=left_out):
-            return None
+        if on_entry and id(use) in self._held and id(use) not in kills:
+            targets = self._query._projection.predecessors(use)
+        else:
+            targets = (use,)
+        for target in targets:
+            if self._query.any_between(self._graph, nearest_node, target, blocking, excluding=left_out):
+                return None
         return nearest

@@ -91,7 +91,7 @@ from refinery.lib.scripts.analysis.cfg import (
 )
 from refinery.lib.scripts.analysis.cycles import CycleModel
 from refinery.lib.scripts.analysis.dominance import DominatorModel
-from refinery.lib.scripts.analysis.reaching import ReachabilityQuery
+from refinery.lib.scripts.analysis.reaching import DefinitionOrder, ReachabilityQuery
 from refinery.lib.scripts.ps1.analysis.blocks import Ps1BlockModel, Ps1BlockReach
 from refinery.lib.scripts.ps1.analysis.model import (
     NARROWER_QUALIFIERS,
@@ -167,16 +167,93 @@ class Ps1FlowUnknown(enum.Flag):
     WRITTEN_THROUGH_ITS_VARIABLE = enum.auto()
 
 
+def _defines_the_value(write: Occurrence) -> bool:
+    """
+    Every write is a definition for `Ps1VariableFlow.reaching_definition`.
+    """
+    return True
+
+
+def _gives_the_object(write: Occurrence) -> bool:
+    """
+    The writes that rebind the name, which `Ps1VariableFlow.writes_reaching` asks for.
+    """
+    return not write.role.through and not write.may_define
+
+
+class _BindingWrites:
+    """
+    The writes of one binding placed in the graph that holds them, kept for as long as the model
+    lives, since the graphs do not change under it. A read asks only about the writes its own
+    statement holds (`at`), and every read of the binding shares one definition list and one
+    ordering of it per kind of definition, so that asking each of many reads costs no more per read
+    than the writes its own statement holds: the chain `$s = $s + 'a'` that string obfuscation
+    builds is one write and one read per statement.
+    """
+
+    def __init__(self, binding: Binding, graph: ControlFlowGraph, placed: dict[int, CfgNode]):
+        self.graph = graph
+        #: The node of `graph` that evaluates each write, by the id of the write's node.
+        self.placed = placed
+        #: The writes each node of `graph` evaluates, by the id of that node.
+        self.at: dict[int, list[Occurrence]] = {}
+        for write in binding.writes:
+            self.at.setdefault(id(placed[id(write.node)]), []).append(write)
+        self._binding = binding
+        self._definitions: dict[Callable[[Occurrence], bool], list[tuple[Node, CfgNode]]] = {}
+        self._orders: dict[Callable[[Occurrence], bool], DefinitionOrder[Node]] = {}
+
+    @classmethod
+    def placed_by(cls, flow: ControlFlowModel, binding: Binding) -> _BindingWrites | None:
+        """
+        The writes of *binding* as *flow* places them, or `None` where a write is placed in no graph
+        or two writes in different ones, which `Ps1VariableFlow.unknowns` refuses as well.
+        """
+        graph: ControlFlowGraph | None = None
+        placed: dict[int, CfgNode] = {}
+        for write in binding.writes:
+            located = flow.locate(write.node)
+            if located is None or graph is not None and located[0] is not graph:
+                return None
+            graph, placed[id(write.node)] = located
+        if graph is None:
+            return None
+        return cls(binding, graph, placed)
+
+    def definitions(self, defines: Callable[[Occurrence], bool]) -> list[tuple[Node, CfgNode]]:
+        """
+        The writes *defines* keeps, each paired with the node that evaluates it.
+        """
+        found = self._definitions.get(defines)
+        if found is None:
+            found = self._definitions[defines] = [
+                (write.node, self.placed[id(write.node)])
+                for write in self._binding.writes if defines(write)
+            ]
+        return found
+
+    def order(self, query: ReachabilityQuery, defines: Callable[[Occurrence], bool]) -> DefinitionOrder[Node]:
+        """
+        The writes *defines* keeps, ordered for the reaching question asked at each read.
+        """
+        found = self._orders.get(defines)
+        if found is None:
+            found = self._orders[defines] = query.order(self.graph, self.definitions(defines))
+        return found
+
+
 class _Selection(typing.NamedTuple):
     """
-    What `Ps1VariableFlow._selection` hands the questions it is shared by.
+    What `Ps1VariableFlow._selection` hands the questions it is shared by: the read's binding, its
+    writes, the point the read is evaluated at, whether every write of the read's own statement
+    stores only after the read (`on_entry`), and the points that may change the value without
+    defining it.
     """
     binding: Binding
-    graph: ControlFlowGraph
+    writes: _BindingWrites
     use: CfgNode
-    definitions: list[tuple[Node, CfgNode]]
+    on_entry: bool
     kills: frozenset[int]
-    placed: dict[int, CfgNode]
 
 
 class Ps1ObservedWrite(enum.Enum):
@@ -225,7 +302,7 @@ class Ps1VariableFlow:
         self._blocks_by_owner: dict[int, list[Ps1ScriptBlock]] = {}
         self._deferred_writes: dict[tuple[str, int], bool] = {}
         self._alias_holds: dict[tuple[int, int], bool] = {}
-        self._placements: dict[int, tuple[ControlFlowGraph, dict[int, CfgNode]]] = {}
+        self._writes: dict[int, _BindingWrites | None] = {}
         self._can_fail = can_fail
 
     def reaching_definition(self, read: Ps1Variable) -> Ps1Variable | None:
@@ -250,19 +327,20 @@ class Ps1VariableFlow:
         A write in the right operand of a `-and` or `-or` is one more: the operator may skip it, and
         the graphs place it at the statement as if it always ran.
         """
-        selection = self._selection(read, lambda write: True)
+        selection = self._selection(read, _defines_the_value)
         if selection is None:
             return None
-        found = self._between.reaching_definition(
-            selection.graph, selection.use, selection.definitions, selection.kills)
+        writes = selection.writes
+        order = writes.order(self._between, _defines_the_value)
+        found = order.reaching(selection.use, selection.kills, on_entry=selection.on_entry)
         if found is None or may_be_skipped_by_a_short_circuit(found):
             return None
-        definition = selection.placed[id(found)]
-        if not self._observes_completed_store(selection.graph, definition, selection.use):
+        definition = writes.placed[id(found)]
+        if not self._observes_completed_store(writes.graph, definition, selection.use):
             return None
-        if self._store_may_be_refused(selection.binding, selection.graph, definition):
+        if self._store_may_be_refused(selection.binding, writes.graph, definition):
             return None
-        if not self._shared_write_names_a_value(selection.binding, found, selection.graph):
+        if not self._shared_write_names_a_value(writes, found):
             return None
         return found
 
@@ -289,20 +367,21 @@ class Ps1VariableFlow:
         `reaching_definition` makes, the same unknowns, kills and completed-store rule, so the two
         cannot disagree about which writes stand at a read.
         """
-        selection = self._selection(
-            read, lambda write: not write.role.through and not write.may_define)
+        selection = self._selection(read, _gives_the_object)
         if selection is None:
             return None
-        found = self._between.reaching_definitions(
-            selection.graph, selection.use, selection.definitions, selection.kills)
+        writes = selection.writes
+        use = selection.use
+        definitions = writes.definitions(_gives_the_object)
+        if selection.on_entry:
+            definitions = [entry for entry in definitions if entry[1] is not use]
+        found = self._between.reaching_definitions(writes.graph, use, definitions, selection.kills)
         if found is None:
             return None
         for write in found:
             if may_be_skipped_by_a_short_circuit(write):
                 return None
-            if not self._observes_completed_store(
-                selection.graph, selection.placed[id(write)], selection.use
-            ):
+            if not self._observes_completed_store(writes.graph, writes.placed[id(write)], use):
                 return None
         return found
 
@@ -312,10 +391,16 @@ class Ps1VariableFlow:
         defines: Callable[[Occurrence], bool],
     ) -> _Selection | None:
         """
-        What a question about the writes *read* observes is asked over: its binding, the graph that
-        holds its writes, the point the read is evaluated at there, the writes *defines* keeps as
-        definitions with their points, and the points that may change the value without defining
-        it. `None` where the question has no answer at all.
+        What a question about the writes *read* observes is asked over: its binding, its writes, the
+        point the read is evaluated at in the graph that holds them, whether the writes *defines*
+        keeps at that point all store only after the read, and the points that may change the value
+        without defining it. `None` where the question has no answer at all.
+
+        Only the writes of the read's own statement are ordered against it (`_stores_after`): every
+        other write is placed at another point, which the graph orders. Where all of them store
+        after the read, the question is asked as the statement is entered. Where one may store
+        before it, the statement holds a definition the graph cannot order against the read, and
+        the question is asked as of the statement, where that definition refuses an answer.
 
         **A read answers only where it reaches its binding at run time.** A bare name is looked up
         through the scopes standing around the read when it runs, and a function body runs inside
@@ -335,34 +420,30 @@ class Ps1VariableFlow:
             return None
         if not self._reaches_its_binding(read, binding):
             return None
-        graph, points = self._placements_of(binding)
+        writes = self._writes_of(binding)
+        if writes is None:
+            return None
+        graph = writes.graph
         use = self.position_of(read, graph)
         if use is None:
             return None
-        definitions = [
-            (write.node, points[id(write.node)]) for write in binding.writes
-            if defines(write) and not self._stores_after(use, read, write.node)
-        ]
+        here = [write for write in writes.at.get(id(use), ()) if defines(write)]
+        on_entry = bool(here) and all(self._stores_after(use, read, write.node) for write in here)
         kills = (
             self._block_kills(graph, binding.name)
             | self._unattributable_kills(graph, read, use)
         )
-        return _Selection(binding, graph, use, definitions, kills, points)
+        return _Selection(binding, writes, use, on_entry, kills)
 
-    def _placements_of(self, binding: Binding) -> tuple[ControlFlowGraph, dict[int, CfgNode]]:
+    def _writes_of(self, binding: Binding) -> _BindingWrites | None:
         """
-        The graph that holds the writes of *binding* and the node of it that evaluates each write,
-        by the id of the write's node. The graphs are fixed for as long as this model lives, so the
-        writes are placed once per binding rather than once per question asked of a read of it;
-        `unknowns` has already refused a binding with a write no graph places.
+        The writes of *binding* placed in their graph, kept per binding for as long as this model
+        lives, since the graphs are fixed for that long.
         """
-        found = self._placements.get(id(binding))
-        if found is None:
-            placed = {id(write.node): self.flow.locate(write.node) for write in binding.writes}
-            graph = placed[id(binding.writes[0].node)][0]
-            points = {key: where[1] for key, where in placed.items()}
-            found = self._placements[id(binding)] = graph, points
-        return found
+        key = id(binding)
+        if key not in self._writes:
+            self._writes[key] = _BindingWrites.placed_by(self.flow, binding)
+        return self._writes[key]
 
     def _reaches_its_binding(self, read: Ps1Variable, binding: Binding) -> bool:
         """
@@ -382,22 +463,18 @@ class Ps1VariableFlow:
             scope = scope.parent
         return scope is binding.scope
 
-    def _shared_write_names_a_value(
-        self,
-        binding: Binding,
-        found: Node,
-        graph: ControlFlowGraph,
-    ) -> bool:
+    def _shared_write_names_a_value(self, writes: _BindingWrites, found: Node) -> bool:
         """
-        Whether a value may be read out of the write standing at *found*: either it is spelled on
-        *binding*'s own name, or it was shared in and every definition it came through still holds.
+        Whether a value may be read out of the write standing at *found*, one of *writes*: either it
+        is spelled on the binding's own name, or it was shared in and every definition it came
+        through still holds. Only the writes placed where *found* is can stand at it.
 
         The two orderings this stands between — a read of an occurrence and a read of a point —
         ask the same question, so it is asked once here rather than spelled twice.
         """
         return all(
-            self._alias_holds_at(write, graph)
-            for write in binding.writes
+            self._alias_holds_at(write, writes.graph)
+            for write in writes.at[id(writes.placed[id(found)])]
             if write.may_define and write.node is found
         )
 
@@ -499,32 +576,35 @@ class Ps1VariableFlow:
         if located is None or located[0] is not graph:
             return Ps1ObservedWrite.UNKNOWN
         use = located[1]
-        placed: dict[int, CfgNode] = {}
-        definitions: list[tuple[Node, CfgNode]] = []
-        binding = self.semantic.root_scope.bindings.get(key)
-        if binding is not None:
-            if self.unknowns(binding) & (
-                Ps1FlowUnknown.READ_THROUGH_USING
-                | Ps1FlowUnknown.SHADOWS_A_WIDER_SCOPE
-                | Ps1FlowUnknown.HIDDEN_FROM_A_READER
-            ):
-                return Ps1ObservedWrite.UNKNOWN
-            for write in binding.writes:
-                where = self.flow.locate(write.node)
-                if where is None or where[0] is not graph:
-                    return Ps1ObservedWrite.UNKNOWN
-                placed[id(write.node)] = where[1]
-                if not self._stores_after(use, site, write.node):
-                    definitions.append((write.node, where[1]))
         kills = self._block_kills(graph, key) | self._unattributable_kills(graph, site, use)
-        found = self._between.reaching_definition(graph, use, definitions, kills)
-        if found is not None:
-            if not self._observes_completed_store(graph, placed[id(found)], use):
+        binding = self.semantic.root_scope.bindings.get(key)
+        if binding is None or not binding.writes:
+            if self._between.any_between(graph, graph.entry, use, kills):
                 return Ps1ObservedWrite.UNKNOWN
-            if binding is not None and not self._shared_write_names_a_value(binding, found, graph):
+            return Ps1ObservedWrite.NOTHING
+        if self.unknowns(binding) & (
+            Ps1FlowUnknown.READ_THROUGH_USING
+            | Ps1FlowUnknown.SHADOWS_A_WIDER_SCOPE
+            | Ps1FlowUnknown.HIDDEN_FROM_A_READER
+        ):
+            return Ps1ObservedWrite.UNKNOWN
+        writes = self._writes_of(binding)
+        if writes is None or writes.graph is not graph:
+            return Ps1ObservedWrite.UNKNOWN
+        here = writes.at.get(id(use), ())
+        on_entry = bool(here) and all(self._stores_after(use, site, write.node) for write in here)
+        order = writes.order(self._between, _defines_the_value)
+        found = order.reaching(use, kills, on_entry=on_entry)
+        if found is not None:
+            if not self._observes_completed_store(graph, writes.placed[id(found)], use):
+                return Ps1ObservedWrite.UNKNOWN
+            if not self._shared_write_names_a_value(writes, found):
                 return Ps1ObservedWrite.UNKNOWN
             return found
-        blocking = kills | frozenset(id(node) for _, node in definitions)
+        if on_entry:
+            blocking = kills | (frozenset(writes.at) - {id(use)})
+        else:
+            blocking = kills | frozenset(writes.at)
         if self._between.any_between(graph, graph.entry, use, blocking):
             return Ps1ObservedWrite.UNKNOWN
         return Ps1ObservedWrite.NOTHING
@@ -1130,13 +1210,17 @@ class Ps1VariableFlow:
         Where *grant* holds, a statement the flow was told cannot fail completes on every run that
         reaches it, so every use it reaches observes the store; a caller asking whether a use may
         see the store at all, rather than whether it certainly does, asks without it.
+
+        A path that leaves *definition* by a throw is one that reaches *use* in the set
+        `refinery.lib.scripts.analysis.cfg.ControlFlowGraph.reached_after_a_throw` answers, so that
+        set alone decides it. The set of nodes reached by completing is most of the graph, and every
+        definition asked about would otherwise cost a walk over it.
         """
         can_fail = self._can_fail
         element = definition.element
         if grant and can_fail is not None and element is not None and not can_fail(element):
             return True
-        completed, thrown = graph.exit_reach(definition)
-        return id(use) in completed and id(use) not in thrown
+        return id(use) not in graph.reached_after_a_throw(definition)
 
 
 #: The qualifiers that name a scope wider than the one a script's own statements write. A bare write
