@@ -1403,13 +1403,15 @@ def _is_a_session_holder(node: Node | None) -> TypeGuard[Ps1Variable]:
     )
 
 
-#: The scopes under which a variable reference reads a variable rather than a provider item.
+#: The qualifiers under which a variable reference reads a variable rather than an item of another
+#: provider: `$variable:ExecutionContext` is the variable `$ExecutionContext` read off its drive.
 _VARIABLE_SCOPES = frozenset({
     Ps1ScopeModifier.GLOBAL,
     Ps1ScopeModifier.LOCAL,
     Ps1ScopeModifier.NONE,
     Ps1ScopeModifier.PRIVATE,
     Ps1ScopeModifier.SCRIPT,
+    Ps1ScopeModifier.VARIABLE,
 })
 
 

@@ -366,10 +366,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     '$e = (1, 2, 3).GetEnumerator(); $e | Out-Null; Write-Host $e.MoveNext()':
         'The output writes `True` where the snippet writes `False`: the pipeline drains the '
         'enumerator, and it is removed as one without effect.',
-    "$variable:ExecutionContext.InvokeProvider.Item.Set('function:Get-Date', 'Write-Host boom'); $null = Get-Date":
-        'The output does not write `boom`: the function drive is written through '
-        '`$variable:ExecutionContext`, which is not read as a takeover of the name, so the call '
-        'is removed as a cmdlet call without effect.',
 }
 
 

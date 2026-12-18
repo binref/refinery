@@ -1754,7 +1754,6 @@ class TestPs1ACallToANameTheScriptTakesOverStays(TestPs1):
             $Null = Get-Date
         """))
 
-    @backlog
     def test_a_call_to_a_name_the_function_drive_rebinds_through_the_variable_drive_stays(self):
         self._assertKept(cleandoc("""
             $variable:ExecutionContext.InvokeProvider.Item.Set('function:Get-Date', 'Write-Host boom')
