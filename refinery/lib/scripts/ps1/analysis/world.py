@@ -1086,7 +1086,11 @@ def _opens_world(node, redefined: tuple[_IdentityRedefinition, ...]) -> WorldRol
     if isinstance(node, Ps1CommandInvocation):
         return _command_opens_world(node)
     if isinstance(node, Ps1InvokeMember):
-        if _is_type_accelerator_mutation(node) or _is_psobject_member_mutation(node):
+        if (
+            _is_type_accelerator_mutation(node)
+            or _is_psobject_member_mutation(node)
+            or _loads_an_assembly(node)
+        ):
             return WorldRole.MUTATION
         if (
             may_create_a_scriptblock(node)
@@ -1643,6 +1647,40 @@ def _is_type_accelerator_mutation(node: Ps1InvokeMember) -> bool:
 
 
 _MEMBER_MUTATORS = frozenset({'add', 'remove'})
+
+#: The static methods of `System.Reflection.Assembly` that load an assembly whose types a script may
+#: name afterwards, lowercased. The reflection-only loads are left out: nothing runs their types.
+_ASSEMBLY_LOADERS = frozenset({
+    'load',
+    'loadfile',
+    'loadfrom',
+    'loadwithpartialname',
+    'unsafeloadfrom',
+})
+
+
+def _loads_an_assembly(node: Ps1InvokeMember) -> bool:
+    """
+    Whether `node` loads an assembly into the session, through a loader of `[Reflection.Assembly]`
+    or through `[AppDomain]::CurrentDomain.Load`. That is a type-system change as `Add-Type` is: a
+    type the assembly defines may take a name the collected metadata describes — `[Math]` resolves
+    to a `Math` it declares in no namespace — and a script loads one to call into it.
+    """
+    obj = node.object
+    if node.access is Ps1AccessKind.STATIC:
+        return (
+            isinstance(obj, Ps1TypeExpression)
+            and normalize_dotnet_type_name(obj.name) == 'reflection.assembly'
+            and member_may_be(node.member, _ASSEMBLY_LOADERS)
+        )
+    return (
+        member_may_be(node.member, frozenset({'load'}))
+        and isinstance(obj, Ps1MemberAccess)
+        and obj.access is Ps1AccessKind.STATIC
+        and isinstance(obj.object, Ps1TypeExpression)
+        and normalize_dotnet_type_name(obj.object.name) == 'appdomain'
+        and member_may_be(obj.member, frozenset({'currentdomain'}))
+    )
 
 
 def _is_psobject_member_mutation(node: Ps1InvokeMember) -> bool:

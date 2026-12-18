@@ -1760,3 +1760,18 @@ class TestPs1ACallToANameTheScriptTakesOverStays(TestPs1):
             $variable:ExecutionContext.InvokeProvider.Item.Set('function:Get-Date', 'Write-Host boom')
             $Null = Get-Date
         """))
+
+
+class TestPs1ACallBelowAnAssemblyLoadStays(TestPs1):
+
+    def test_a_call_to_a_type_name_a_loaded_assembly_may_define_stays(self):
+        for load in (
+            '[void][Reflection.Assembly]::Load([Convert]::FromBase64String($args[0]))',
+            '[void][Reflection.Assembly]::LoadFrom($args[0])',
+            '[void][AppDomain]::CurrentDomain.Load([Convert]::FromBase64String($args[0]))',
+        ):
+            with self.subTest(load):
+                self._assertKept(cleandoc(F"""
+                    {load}
+                    $Null = [Math]::Abs(1)
+                """))
