@@ -979,11 +979,25 @@ class _Ps1Interpreter:
         PowerShell assembles a function/scriptblock result: a statement that writes nothing
         contributes nothing, every other statement contributes what it writes, and the
         accumulated output collapses to nothing, one object, or an array of them.
+
+        The list is a capture; see `_captured`.
+        """
+        return _collapse(self._captured(stmts))
+
+    def _captured(self, stmts: list) -> list[Ps1Fact]:
+        """
+        What a capture, a `$( )` or a `@( )`, collects from the statements it holds. A `return` among
+        them is refused: measured, `function fq { 'a'; $x = $(return 'b'); 'c' }` writes `a b`, as
+        the return leaves the function and hands what the capture holds to the function's own
+        stream, which is no value of the expression the capture stands in.
         """
         stream: list[Ps1Fact] = []
-        for stmt in stmts:
-            self._emit_stmt(stmt, stream)
-        return _collapse(stream)
+        try:
+            for stmt in stmts:
+                self._emit_stmt(stmt, stream)
+        except _ReturnSignal as signal:
+            raise _Ps1InterpreterError from signal
+        return stream
 
     @staticmethod
     def _append(stream: list[Ps1Fact], value: Ps1Fact):
@@ -1647,10 +1661,7 @@ class _Ps1Interpreter:
             if elements_of(handed) is None:
                 raise _Ps1InterpreterError
             return handed
-        results: list[Ps1Fact] = []
-        for stmt in expr.body:
-            self._emit_stmt(stmt, results)
-        return self._built(Ps1Array(_OBJECT_ARRAY, results))
+        return self._built(Ps1Array(_OBJECT_ARRAY, self._captured(expr.body)))
 
     def _eval_variable(self, node: Ps1Variable) -> Ps1Fact:
         if node.scope not in (Ps1ScopeModifier.NONE, Ps1ScopeModifier.LOCAL):
@@ -3331,5 +3342,5 @@ def evaluate_truthy(condition: Expression, bindings: Mapping[str, Ps1Fact]) -> b
         interp = _Ps1Interpreter(max_iterations=100)
         interp._env = {name: _thawed(value) for name, value in bindings.items()}
         return interp._truthy(interp._eval(condition))
-    except (_Ps1InterpreterError, InvokeExpression, _BreakSignal, _ContinueSignal):
+    except (_Ps1InterpreterError, InvokeExpression, _BreakSignal, _ContinueSignal, _ReturnSignal):
         return None

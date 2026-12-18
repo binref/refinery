@@ -2717,6 +2717,34 @@ class TestPs1AFunctionWhoseNameIsWrittenWithQuotesIsCalledByThatName(TestPs1):
         """)
 
 
+class TestPs1AReturnInsideASubexpressionIsNotEmulated(TestPs1):
+
+    def test_a_function_returning_from_inside_a_subexpression_is_not_folded(self):
+        self._assertKept("""
+            function fq { 'a'; $x = $(return 'b'); 'c' }
+            $v = fq
+            Write-Host $v
+        """)
+
+    def test_a_function_returning_from_inside_an_array_expression_is_not_folded(self):
+        self._assertKept("""
+            function fq { 'a'; $x = @(return 'b'); 'c' }
+            $v = fq
+            Write-Host $v
+        """)
+
+    def test_a_loop_condition_returning_from_inside_a_subexpression_is_not_decided(self):
+        self._assertKept("""
+            $s = 1
+            while ($s -ne $(return 0)) {
+              switch ($s) {
+                1 { Write-Host 'a'; $s = 2 }
+                2 { Write-Host 'b'; $s = 0 }
+              }
+            }
+        """)
+
+
 class TestPs1ASessionDefaultIsNotReadAsNull(TestPs1):
 
     def test_the_default_error_view_is_not_read_as_null_before_the_script_sets_it(self):
