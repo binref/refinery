@@ -2757,6 +2757,17 @@ class TestPs1ASwitchOverNothingWrittenRunsNoClause(TestPs1):
         self._assertDeobfuscatesToOneOf(source, source, "Write-Host '[]'")
 
 
+class TestPs1AnElementStoreEvaluatesItsValueFirst(TestPs1):
+
+    def test_an_index_the_stored_value_changes_is_read_after_the_value(self):
+        self._assertDeobfuscatesTo("""
+            function f { $a = @(0, 0, 0); $i = 0; $a[$i] = ($i = 2); $a -join ',' }
+            Write-Host (f)
+        """, """
+            Write-Host '0,0,2'
+        """)
+
+
 class TestPs1ASessionDefaultIsNotReadAsNull(TestPs1):
 
     def test_the_default_error_view_is_not_read_as_null_before_the_script_sets_it(self):

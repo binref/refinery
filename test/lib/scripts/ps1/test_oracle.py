@@ -337,9 +337,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     '$e = (1, 2, 3).GetEnumerator(); $e | Out-Null; Write-Host $e.MoveNext()':
         'The output writes `True` where the snippet writes `False`: the pipeline drains the '
         'enumerator, and it is removed as one without effect.',
-    "function f { $a = @(0, 0, 0); $i = 0; $a[$i] = ($i = 2); $a -join ',' }; Write-Host (f)":
-        'The output writes `2,0,0` where the snippet writes `0,0,2`: an element store evaluates '
-        'its right side before the index, and the emulator evaluates the index first.',
     "function f { (-split '').Count }; Write-Host (f)":
         'The output writes `0` where the snippet writes `1`: the unary split of an empty text is '
         'one empty text.',

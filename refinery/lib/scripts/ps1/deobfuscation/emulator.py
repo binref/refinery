@@ -1737,7 +1737,8 @@ class _Ps1Interpreter:
         array of one element type converts it the way a cast to that type does — measured, an
         `Int32[]` given `'5'` holds the Int32 5, a `Char[]` given 72 the Char `H` and a `String[]`
         given `$null` the empty String. A conversion that may throw ends the run: 5.1 reports the
-        error and leaves the element as it was.
+        error and leaves the element as it was. The value is evaluated before the place it is stored
+        into: measured, `$a[$i] = ($i = 2)` stores into the element at 2.
         """
         target = node.target
         if not isinstance(target, Ps1IndexExpression):
@@ -1748,11 +1749,11 @@ class _Ps1Interpreter:
             raise _Ps1InterpreterError
         if node.operator != '=':
             raise _Ps1InterpreterError
+        value = self._value(node.value)
         array = self._lookup(target.object.name.lower())
         if not isinstance(array, Ps1Array):
             raise _Ps1InterpreterError
         index = self._index(self._value(target.index))
-        value = self._value(node.value)
         if array.type == _OBJECT_ARRAY:
             stored = value
         else:
