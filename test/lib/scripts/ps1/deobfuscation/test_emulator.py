@@ -2793,6 +2793,25 @@ class TestPs1ACompoundAssignmentReadsWhatAPlainReadWould(TestPs1):
         """)
 
 
+class TestPs1ATextOperationFollowsTheFramework(TestPs1):
+
+    def test_the_unary_split_of_empty_text_is_one_empty_text(self):
+        self._assertDeobfuscatesTo("""
+            function f { (-split '').Count }
+            Write-Host (f)
+        """, """
+            Write-Host 1
+        """)
+
+    def test_the_unary_split_drops_the_white_space_around_the_text(self):
+        self._assertDeobfuscatesTo("""
+            function f { (-split '  a  b ') -join '|' }
+            Write-Host (f)
+        """, """
+            Write-Host 'a|b'
+        """)
+
+
 class TestPs1ASessionDefaultIsNotReadAsNull(TestPs1):
 
     def test_the_default_error_view_is_not_read_as_null_before_the_script_sets_it(self):

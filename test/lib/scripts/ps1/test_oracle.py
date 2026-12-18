@@ -337,9 +337,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     '$e = (1, 2, 3).GetEnumerator(); $e | Out-Null; Write-Host $e.MoveNext()':
         'The output writes `True` where the snippet writes `False`: the pipeline drains the '
         'enumerator, and it is removed as one without effect.',
-    "function f { (-split '').Count }; Write-Host (f)":
-        'The output writes `0` where the snippet writes `1`: the unary split of an empty text is '
-        'one empty text.',
     "$s = [string]::Join('-', @($null, 'b', 'c')); Write-Host \"[$s]\"":
         'The output writes `[-b-c]` where the snippet writes `[]`: .NET Framework joins nothing '
         'where the first element is `$null`.',

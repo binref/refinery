@@ -689,14 +689,20 @@ def split_operator(subject: Ps1Fact, right: Ps1Fact, case_sensitive: bool) -> Ps
     return _strings(parts)
 
 
+#: A run of what `Char.IsWhiteSpace` answers for, which is what the `\s+` of a .NET pattern matches.
+_DOTNET_WHITE_SPACE_RUN = re.compile(F'[{re.escape(DOTNET_WHITE_SPACE)}]+')
+
+
 def split_unary(subject: Ps1Fact) -> Ps1Fact:
     """
-    What `-split subject` produces: the `String[]` of the runs of text between whitespace.
+    What `-split subject` produces: the `String[]` of the runs of text between whitespace. 5.1
+    trims the text and splits what is left at every run of white space, so a text that is empty or
+    white space alone is one empty part, measured: `(-split '').Count` is 1.
     """
     text = coerced_text(subject)
     if text is None:
         return UNKNOWN
-    return _strings([part for part in re.split(r'\s+', text) if part])
+    return _strings(_DOTNET_WHITE_SPACE_RUN.split(text.strip(DOTNET_WHITE_SPACE)))
 
 
 def join_operator(
