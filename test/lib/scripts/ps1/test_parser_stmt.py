@@ -5,7 +5,7 @@ import unittest
 
 from typing import TypeVar
 
-from test import TestBase, backlog, todo
+from test import TestBase, backlog
 
 from refinery.lib.scripts import Block, Statement
 from refinery.lib.scripts.ps1.ast import get_command_name
@@ -1926,7 +1926,6 @@ class TestPs1TheStopParsingTokenHandsTheRestOfTheLineToTheCommand(TestBase):
 
 class TestPs1ABareWordMayStartWithAnyCharacterThatStartsNoOtherToken(TestBase):
 
-    @todo
     def test_a_word_starting_with_a_symbol_is_one_argument(self):
         self.assertEqual(
             [

@@ -783,6 +783,11 @@ class Ps1Lexer:
                 if token.value:
                     return self._keyword_or_token(token)
 
+            if self.mode == Ps1LexerMode.ARGUMENT:
+                token = self._read_generic_token()
+                if token.value:
+                    return token
+
             self.pos += 1
             return Ps1Token(Ps1TokenKind.GENERIC_TOKEN, c, start)
 

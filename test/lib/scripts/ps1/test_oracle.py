@@ -357,13 +357,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "function f { $b = [Convert]::FromBase64String('QQ=='); $b[0] -shl 7 }; Write-Host (f)":
         'The call is folded to `8320` where the snippet writes `128`: an element of the `Byte[]` '
         'is a Byte, a shift of a Byte computes in the Byte, and the interpreter shifts an Int32.',
-    'Write-Output ~abc | ForEach-Object { "[$_]" }':
-        'The output writes `[~]` and `[abc]` where the snippet writes `[~abc]`: a bare word that '
-        'starts with a character the lexer does not list is read as that character alone.',
-    'Write-Output ^http | ForEach-Object { "[$_]" }':
-        'The same with `^`.',
-    'Write-Output €100 | ForEach-Object { "[$_]" }':
-        'The same with `€`.',
     "Set-Alias zz Write-Output; $sb = [scriptblock]::Create(@('Set-Alias zz Write-Host')[(Get-Random -Maximum 1)]); "
     "Invoke-Command -NoNewScope -ScriptBlock $sb; $v = zz 'hello'; Write-Host \"[$v]\"":
         'The output writes `[hello]` where the snippet writes `hello` and `[]`: the block runs in '
