@@ -2305,8 +2305,17 @@ class _Writes(NamedTuple):
 def _writes_at(node: Node) -> _Writes:
     """
     What *node* itself writes, its descendants left out: the per-node rule `_skipped_writes` folds
-    over a statement and `_names_written_under` folds over every skipped statement of a graph.
+    over a statement and `_names_written_under` folds over every skipped statement of a graph. A
+    `foreach` writes its loop variable, and a function definition the command table, which no read
+    of a name is matched against.
     """
+    if isinstance(node, Ps1ForEachLoop):
+        variable = node.variable
+        if isinstance(variable, Ps1Variable) and _is_plain_local(variable):
+            return _Writes(False, (variable.name.lower(),))
+        return _Writes(True, ())
+    if isinstance(node, Ps1FunctionDefinition):
+        return _Writes(True, ())
     if isinstance(node, Ps1AssignmentExpression):
         if not assignment_target_is_all_variables(node.target):
             return _Writes(True, ())

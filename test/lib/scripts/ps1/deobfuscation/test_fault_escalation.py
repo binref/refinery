@@ -1582,7 +1582,6 @@ class TestPs1AThrowInsideAnUninvokedBlockLeavesTheTrapBesideItRemovable(_Ps1Faul
 
 class TestPs1ATrapThatResumesPastALoopKeepsTheValueBeforeIt(TestPs1):
 
-    @backlog
     def test_a_loop_variable_the_resumed_trap_skips_keeps_its_earlier_value(self):
         output = self._deobfuscate_iterative(inspect.cleandoc("""
             trap { continue }

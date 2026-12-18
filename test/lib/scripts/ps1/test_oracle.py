@@ -339,10 +339,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
         'The output writes `b` where the snippet reports VariableNotWritable and writes `a`: the '
         'store into the read-only variable fails, and the read is folded to the value it failed '
         'to store.',
-    "trap { continue }; $v = 'orig'; if ($Host) { $null = [int]'x'; foreach ($v in 1, 2) { } }; Write-Host $v":
-        'The output writes `2` where the snippet writes `orig`: the trap resumes after the `if`, '
-        'so the loop never runs, and the trap and the failing cast are removed because a loop '
-        'variable is not counted among the writes the trap skips.',
     "$l = [Lazy[object]]::new([Func[object]]{ Write-Host 'made'; 1 }); "
     '$l | Select-Object -ExpandProperty Value | Out-Null':
         'The output writes nothing where the snippet writes `made`: reading `Value` runs the '
