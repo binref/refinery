@@ -11,7 +11,9 @@ from __future__ import annotations
 import gzip
 import zlib
 
-from refinery.lib.scripts import Expression, Node, Transformer
+from typing import Iterable
+
+from refinery.lib.scripts import Expression, Node, Statement, Transformer
 from refinery.lib.scripts.ps1.analysis.blocks import (
     CALL_BOUND_VARIABLES,
     PROVENANCE_VARIABLES,
@@ -21,6 +23,7 @@ from refinery.lib.scripts.ps1.analysis.blocks import (
 from refinery.lib.scripts.ps1.analysis.cache import model_cache
 from refinery.lib.scripts.ps1.analysis.textops import dotnet_from_base64, stream_reader_text
 from refinery.lib.scripts.ps1.analysis.values import collect_byte_array, integer_of, is_fault_free, read
+from refinery.lib.scripts.ps1.analysis.world import names_taken_over
 from refinery.lib.scripts.ps1.ast import (
     encoding_property,
     extract_new_object,
@@ -46,7 +49,7 @@ from refinery.lib.scripts.ps1.deobfuscation.substitution import (
     carried_redirections,
     substitute,
     substitute_field,
-    substitute_statement,
+    substitute_statements,
 )
 from refinery.lib.scripts.ps1.model import (
     Ps1AccessKind,
@@ -507,11 +510,30 @@ class Ps1IexInlining(Transformer):
     - `[scriptblock]::Create('CODE')`
     """
 
+    def __init__(self):
+        super().__init__()
+        self._shadowed: frozenset[str] = frozenset()
+
     def visit(self, node):
+        """
+        The whole-run set of command names the script has taken over is measured once here and
+        widened by the names each payload this walk puts into the script takes over
+        (`refinery.lib.scripts.ps1.analysis.world.names_taken_over`), which is the set a measurement
+        of the script would find after the payload: an `Invoke-Expression` this walk has inlined
+        can install a `function ForEach-Object`, and a decode pipeline read later in the same walk
+        must see it or it inlines what 5.1 never runs. Measuring the script again after every
+        inline instead costs the whole script per payload. A payload taking the place of the call
+        removes no name: the set may keep a name only the call's text spelled, which refuses more.
+        """
+        self._shadowed = model_cache(self, node).closed_world.shadowed_names
         self._inline_statements(node)
         self._inline_expressions(node)
         self._delete_code_that_runs_as_nothing(node)
         return None
+
+    def _took_in(self, code: Iterable[Node]) -> None:
+        for part in code:
+            self._shadowed |= names_taken_over(part)
 
     def _delete_code_that_runs_as_nothing(self, node):
         """
@@ -533,10 +555,9 @@ class Ps1IexInlining(Transformer):
                     continue
                 if carried_redirections(statement):
                     continue
-                shadowed = self._shadowed_at(statement)
-                code = self._try_extract_iex_string(statement, shadowed)
+                code = self._try_extract_iex_string(statement, self._shadowed)
                 if code is None:
-                    code = self._try_extract_piped_iex_string(statement, shadowed)
+                    code = self._try_extract_piped_iex_string(statement, self._shadowed)
                 if code is None or not runs_as_nothing(code):
                     continue
                 if plans is None:
@@ -550,68 +571,56 @@ class Ps1IexInlining(Transformer):
         if plans is not None and plans.commit():
             self.mark_changed()
 
-    def _shadowed_at(self, node) -> frozenset[str]:
-        """
-        The whole-run set of command names the script has taken over, read fresh at *node* rather
-        than snapshotted once for the pass. An `Invoke-Expression` this pass has already inlined can
-        install a `function ForEach-Object`, and a decode pipeline folded later in the same pass
-        must see it or it inlines what 5.1 never runs — the folding and emulator recognizers read
-        the set at the fold point for this reason too. See `extract_foreach_scriptblock`.
-        """
-        return model_cache(self, node).closed_world.shadowed_names
-
     def _inline_statements(self, node):
+        """
+        Put the code each statement of a body runs in its place, the statements of one body landing
+        together as one edit of it (`substitute_statements`): an edit of a body costs the whole body,
+        and a loader is often one long body of calls that run code. A refused substitution is not
+        counted as a change: `refinery.lib.scripts.ps1.deobfuscation.deobfuscate` runs its passes to
+        a fixpoint, so a pass that reports a change it did not make never converges.
+        """
         for container in list(node.walk()):
             body = get_body(container)
             if body is None:
                 continue
-            i = 0
-            while i < len(body):
-                statement = body[i]
+            spliced: list[tuple[Statement, list[Statement]]] = []
+            for statement in list(body):
                 parsed = self._try_resolve_inline(statement)
-                installed = None
-                if parsed is not None:
-                    installed = self._install(container, statement, parsed)
-                if installed is None:
-                    i += 1
+                if parsed is None:
                     continue
+                assignment = self._assignment_of(statement)
+                if assignment is None:
+                    spliced.append((statement, parsed))
+                    self._took_in(parsed)
+                elif self._bind(assignment, parsed):
+                    self._took_in(parsed)
+                    self.mark_changed()
+            if spliced and substitute_statements(container, spliced):
                 self.mark_changed()
-                i += installed
 
     @staticmethod
-    def _install(container, stmt, parsed: list) -> int | None:
-        """
-        Put the parsed code where `stmt` stands and report how many statements now sit in its place,
-        or `None` when nothing was installed.
-
-        When the statement assigns the (piped) `Invoke-Expression` result to a target, the
-        assignment is kept and the inlined expression bound to it. Resolved code that is not a
-        single expression cannot be bound to one, so the statement is left untouched rather than the
-        assignment target silently discarded.
-
-        A refused substitution is reported the same way as nothing to install, and the caller must
-        not advance the mutation counter for it:
-        `refinery.lib.scripts.ps1.deobfuscation.deobfuscate` runs its passes to a fixpoint, so a
-        pass that reports a change it did not make never converges.
-        """
-        if (
-            isinstance(stmt, Ps1ExpressionStatement)
-            and isinstance(assignment := stmt.expression, Ps1AssignmentExpression)
-        ):
-            if len(parsed) != 1:
-                return None
-            inlined = parsed[0]
-            if not isinstance(inlined, Ps1ExpressionStatement) or inlined.expression is None:
-                return None
-            if not substitute_field(assignment, 'value', inlined.expression):
-                return None
-            return 1
-        if not substitute_statement(container, stmt, parsed):
+    def _assignment_of(statement: Statement) -> Ps1AssignmentExpression | None:
+        if not isinstance(statement, Ps1ExpressionStatement):
             return None
-        return len(parsed)
+        expression = statement.expression
+        return expression if isinstance(expression, Ps1AssignmentExpression) else None
+
+    @staticmethod
+    def _bind(assignment: Ps1AssignmentExpression, parsed: list[Statement]) -> bool:
+        """
+        Bind the code an assignment's (piped) `Invoke-Expression` runs to the assignment's target,
+        reporting whether it landed. Code that is not a single expression cannot be bound to one, so
+        the statement is left untouched rather than the target silently discarded.
+        """
+        if len(parsed) != 1:
+            return False
+        inlined = parsed[0]
+        if not isinstance(inlined, Ps1ExpressionStatement) or inlined.expression is None:
+            return False
+        return substitute_field(assignment, 'value', inlined.expression)
 
     def _try_resolve_inline(self, stmt) -> list | None:
-        shadowed = self._shadowed_at(stmt)
+        shadowed = self._shadowed
         code = self._try_extract_iex_string(stmt, shadowed)
         if code is None:
             code = self._try_extract_piped_iex_string(stmt, shadowed)
@@ -638,6 +647,7 @@ class Ps1IexInlining(Transformer):
                 continue
             if not substitute(expr, replacement):
                 continue
+            self._took_in((replacement,))
             self.mark_changed()
 
     def _try_inline_expression(self, node: Ps1CommandInvocation) -> Expression | None:
@@ -652,16 +662,15 @@ class Ps1IexInlining(Transformer):
         is the code of another `Invoke-Expression`, which `_is_the_code_of_a_call_running_code`
         explains.
         """
+        shadowed = self._shadowed
         sb_arg = _try_extract_scriptblock_create_from_statement(node)
         if sb_arg is not None:
-            shadowed = self._shadowed_at(node)
             code = _resolve_to_string(sb_arg, shadowed)
             parsed = None if code is None else self._try_parse_in_a_scope_of_its_own(code)
         else:
             name = get_command_name(node)
             if name is None or name.lower() not in _IEX_NAMES:
                 return None
-            shadowed = self._shadowed_at(node)
             if not _runs_the_command_it_names(node, shadowed):
                 return None
             val = _extract_iex_value(node)
@@ -699,7 +708,7 @@ class Ps1IexInlining(Transformer):
             return None
         if sb_arg is None:
             return None
-        code = _resolve_to_string(sb_arg, self._shadowed_at(node))
+        code = _resolve_to_string(sb_arg, self._shadowed)
         if code is None:
             return None
         parsed = self._try_parse_in_a_scope_of_its_own(code)

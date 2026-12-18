@@ -42,6 +42,7 @@ from refinery.lib.scripts.ps1.analysis.environment import takes_a_read_the_envir
 from refinery.lib.scripts.ps1.ast import binding_fails
 from refinery.lib.scripts.ps1.deobfuscation.removal import (
     land,
+    land_together,
     raisers_a_splice_moves,
     rescopes_a_handler,
 )
@@ -243,6 +244,28 @@ def substitute_statement(
     if not may_substitute_statement(container, statement, replacement, moved):
         return False
     return land(container, 'body', statement, replacement)
+
+
+def substitute_statements(
+    container: Node,
+    substitutions: Iterable[tuple[Statement, list[Statement]]],
+) -> list[tuple[Statement, list[Statement]]]:
+    """
+    `substitute_statement` for several statements of `container.body` at once, returning the ones
+    that landed. Each is asked `may_substitute_statement` against the body as it stands, and the
+    ones it grants land together as one edit of the body
+    (`refinery.lib.scripts.ps1.deobfuscation.removal.land_together`): an edit of a body costs the
+    whole body, so a pass that puts code in place of statement after statement of one long body
+    would otherwise pay for it at every one. No grant can depend on another: the body's own `trap`
+    set is what a grant reads of it, and a replacement carrying a `trap` is refused.
+    """
+    granted = [
+        (statement, replacement) for statement, replacement in substitutions
+        if may_substitute_statement(container, statement, replacement)
+    ]
+    if not granted or not land_together(container, 'body', granted):
+        return []
+    return granted
 
 
 def may_substitute_statement(

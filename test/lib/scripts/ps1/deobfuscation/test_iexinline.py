@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import inspect
 
-from test import backlog, opportunity, todo, wontfix
+from test import backlog, lines_executed, opportunity, todo, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.deobfuscation import Ps1IexInlining
+from refinery.lib.scripts.ps1.parser import Ps1Parser
 
 
 class TestPs1InvokeScriptInlining(TestPs1):
@@ -581,6 +582,34 @@ class TestPs1AGzipPayloadIsReadAsItsStreamReaderReadsIt(TestPs1):
             "IO.MemoryStream (,[Convert]::FromBase64String('H4sIAAAAAAAEAAsvyixJ1fXILy5RyMgEAAUDLmYNAAAA'))), "
             "[IO.Compression.CompressionMode]::Compress)))).ReadToEnd()\nWrite-Host 'after'",
             Ps1IexInlining)
+
+
+class TestPs1ManyPayloadsAreInlinedInOnePass(TestPs1):
+
+    def test_every_payload_of_a_script_is_inlined_in_one_pass(self):
+        self.assertEqual(
+            self._apply("iex 'Write-Host 0'\niex 'Write-Host 1'\niex 'Write-Host 2'", Ps1IexInlining),
+            'Write-Host 0\nWrite-Host 1\nWrite-Host 2',
+        )
+
+    def test_inlining_every_payload_of_a_script_costs_work_linear_in_their_number(self):
+        def work(count: int) -> int:
+            ast = Ps1Parser('\n'.join(F"iex 'Write-Host {index}'" for index in range(count))).parse()
+            return lines_executed(lambda: Ps1IexInlining().visit(ast))
+
+        self.assertWorkGrowsLinearly(work, 25)
+
+    def test_a_payload_that_takes_over_the_command_stops_the_inlining_of_the_calls_after_it(self):
+        source = inspect.cleandoc("""
+            Invoke-Expression 'function Invoke-Expression { Write-Host x }'
+            Invoke-Expression 'Write-Host b'
+        """)
+        self.assertEqual(self._apply(source, Ps1IexInlining), inspect.cleandoc("""
+            function Invoke-Expression {
+              Write-Host x
+            }
+            Invoke-Expression 'Write-Host b'
+        """))
 
 
 class TestPs1APayloadThatWritesNothingGivesAnAssignmentNothing(TestPs1):

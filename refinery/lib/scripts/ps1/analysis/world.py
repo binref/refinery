@@ -603,6 +603,16 @@ def measure_world(root: Ps1Script, options: object | None = None) -> Ps1WorldMea
     )
 
 
+def names_taken_over(root: Node) -> frozenset[str]:
+    """
+    The command names the code under *root* redefines, as `measure_world` collects them into
+    `Ps1TypeWorld.shadowed_names`. The whole-run set is the union of these over every node of the
+    script, so a pass that puts code into the script widens the set it measured by the names of the
+    code it put there, rather than measuring the whole script again.
+    """
+    return frozenset(record.name for node in root.walk() for record in _identity_redefinitions(node))
+
+
 class Ps1TypeWorld:
     """
     The verdict of `build_closed_world`: whether the running script leaves the .NET type system and

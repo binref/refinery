@@ -115,6 +115,21 @@ def land(parent: Node, attr: str, statement: Statement, replacement: Sequence[St
     return _install(parent, attr, [_Proposal(statement, list(replacement))])
 
 
+def land_together(
+    parent: Node,
+    attr: str,
+    substitutions: Sequence[tuple[Statement, Sequence[Statement]]],
+) -> bool:
+    """
+    `land` for several statements of the list `parent.<attr>` at once, as one edit of the list, and
+    report whether it moved. An edit of a list costs the whole list, so a pass that puts code in
+    place of many statements of one long list lands them together rather than one at a time.
+    """
+    return _install(parent, attr, [
+        _Proposal(statement, list(replacement)) for statement, replacement in substitutions
+    ])
+
+
 def _fits_a_field(proposal: _Proposal) -> Node | None:
     """
     The single node a direct field can take from `proposal`, or `None` when the proposal cannot be
