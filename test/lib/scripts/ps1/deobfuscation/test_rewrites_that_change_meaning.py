@@ -429,6 +429,13 @@ class TestPs1AStoreThatFailsOrDoesNotRunLeavesTheValue(TestPs1):
         self._assertKept("$OFS = '-'; $false -and ($OFS = '+'); Write-Output ([string]@(1, 2))")
 
 
+class TestPs1ARoundingKeepsTheSignOfZero(TestPs1):
+
+    @wontfix('no script tells negative zero from zero, which only a division by it shows')
+    def test_rounding_a_small_negative_number_is_negative_zero(self):
+        self._assertKept('Write-Host (1 / [Math]::Round(-0.4))')
+
+
 class TestPs1AReplacementReadsTheLastGroupOfThePattern(TestPs1):
 
     @wontfix('no script or obfuscator writes the last-group token into a replacement')
