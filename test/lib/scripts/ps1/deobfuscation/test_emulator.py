@@ -2849,6 +2849,24 @@ class TestPs1ATextOperationFollowsTheFramework(TestPs1):
             Write-Host '[-b-c]'
         """)
 
+    def test_a_join_of_an_empty_array_is_empty(self):
+        for array in ('@()', '[string[]]@()'):
+            with self.subTest(array):
+                self._assertDeobfuscatesTo(F"""
+                    $s = [string]::Join('-', {array})
+                    Write-Host "[$s]"
+                """, """
+                    Write-Host '[]'
+                """)
+
+    def test_a_join_of_an_empty_array_a_function_returns_is_empty(self):
+        self._assertDeobfuscatesTo("""
+            function f { [string]::Join('-', @()) }
+            Write-Host "[$(f)]"
+        """, """
+            Write-Host '[]'
+        """)
+
 
 class TestPs1ASessionDefaultIsNotReadAsNull(TestPs1):
 

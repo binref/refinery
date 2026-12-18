@@ -1094,7 +1094,7 @@ def string_static(
         texts = _culture_free_texts(values)
         if separator is None or texts is None:
             return UNKNOWN
-        if values[0] is NULL:
+        if values and values[0] is NULL:
             if elements is None:
                 return UNKNOWN if len(args) == 2 else _string('')
             kind = type_of(args[1])
