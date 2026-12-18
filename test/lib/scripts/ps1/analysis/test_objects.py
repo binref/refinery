@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest.mock
 
-from test import TestBase
+from test import TestBase, lines_executed
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.ps1.analysis.cache import Ps1ModelCache
@@ -250,6 +250,40 @@ class TestPs1TheObjectANameHoldsIsFollowedOncePerRead(TestBase):
         ) as asked:
             self.assertIsNotNone(objects.allocations_at(_occurrences(tree, F'a{length}')[-1]))
         self.assertLessEqual(asked.call_count, 2 * length + 1)
+
+
+class TestPs1ManyObjectsEachChangedOnce(TestBase):
+
+    @staticmethod
+    def _changed_then_read(count: int) -> str:
+        lines = []
+        for index in range(count):
+            lines.append(F'$a{index} = 1, 2, 3')
+            lines.append(F'$a{index}[0] = {index}')
+            lines.append(F'Write-Host $a{index}[1]')
+        return '\n'.join(lines)
+
+    def test_no_change_follows_the_read_of_any_of_them(self):
+        tree, objects = _objects(self._changed_then_read(3))
+        self.assertEqual(
+            [objects.change_may_follow(_occurrences(tree, F'a{index}')[-1]) for index in range(3)],
+            [False, False, False],
+        )
+
+    def test_a_change_made_after_the_read_of_one_of_them_follows_that_read_alone(self):
+        tree, objects = _objects(self._changed_then_read(3) + '\n$a1[2] = 9')
+        self.assertEqual(
+            [objects.change_may_follow(_occurrences(tree, F'a{index}')[2]) for index in range(3)],
+            [False, True, False],
+        )
+
+    def test_asking_whether_a_change_follows_each_read_costs_work_linear_in_their_number(self):
+        def work(count: int) -> int:
+            tree, objects = _objects(self._changed_then_read(count))
+            reads = [_occurrences(tree, F'a{index}')[-1] for index in range(count)]
+            return lines_executed(lambda: [objects.change_may_follow(read) for read in reads])
+
+        self.assertWorkGrowsLinearly(work, 100)
 
 
 class TestPs1AnAutomaticVariableHoldsWhatTheEngineGaveIt(TestBase):

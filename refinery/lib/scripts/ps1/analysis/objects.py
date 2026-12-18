@@ -37,6 +37,8 @@ stored block.
 """
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from refinery.lib.scripts import Expression, Node
 from refinery.lib.scripts.analysis.cfg import CfgNode, ControlFlowGraph, Projection
 from refinery.lib.scripts.analysis.reaching import ReachabilityQuery
@@ -149,6 +151,7 @@ class Ps1ObjectFlow:
         self._changed: dict[int, frozenset[Node] | None] = {}
         self._unreadable: tuple[Node, ...] | None = None
         self._every: tuple[Node, ...] | None = None
+        self._filed: tuple[list[int], dict[int, list[int]]] | None = None
 
     def a_copy_may_stand_for(self, read: Ps1Variable, value: Expression) -> bool:
         """
@@ -220,14 +223,15 @@ class Ps1ObjectFlow:
         exposure = self._exposure_before(binding, read, graph, target)
         if exposure is Ps1Handoff.NOWHERE:
             return exposure
-        held = self.allocations_at(read)
         written_through = _call_written_through(write)
+        every = self._every_change()
+        placements = self._placements_in(graph)
         kills: set[int] = set()
-        for change, here in zip(self._every_change(), self._placements_in(graph)):
+        for index in self._changes_reaching(self.allocations_at(read)):
+            change = every[index]
             if change is write or change is written_through:
                 continue
-            if not self._may_reach(change, held):
-                continue
+            here = placements[index]
             if here is None:
                 return exposure
             if here is target and variables.runs_after(graph, target, read, change):
@@ -250,31 +254,49 @@ class Ps1ObjectFlow:
         change no graph on the way places may follow anything. So does every change a graph places
         where that graph's body may run again: the `ForEach-Object` body that stores through a
         table before it reads runs that store after the read for the next object.
+
+        Only the changes that may reach the object are ordered (`_changes_reaching`), and the floods
+        that order them are taken only where there is one: most objects a script reads are changed
+        by nothing after they are made, and a flood per read costs the script per read.
         """
-        levels = [
-            (
-                self._between.reachable(here, forward=True),
-                self._placements_in(graph),
-                self._may_run_again(graph),
-            )
-            for graph, here in self.variables.positions_on_the_way_out(read)
-        ]
-        if not levels:
+        positions = list(self.variables.positions_on_the_way_out(read))
+        if not positions:
             return True
-        held = self.allocations_at(read)
-        for index, change in enumerate(self._every_change()):
-            if not self._may_reach(change, held):
-                continue
-            for after, placements, again in levels:
+        changes = self._changes_reaching(self.allocations_at(read))
+        if not changes:
+            return False
+        levels = [
+            (graph, here, self._placements_in(graph), self._may_run_again(graph))
+            for graph, here in positions
+        ]
+        for index in changes:
+            for graph, here, placements, again in levels:
                 placed = placements[index]
                 if placed is None:
                     continue
-                if again or id(placed) in after:
+                if again or self._reached_from(graph, here, placed):
                     return True
                 break
             else:
                 return True
         return False
+
+    def _reached_from(self, graph: ControlFlowGraph, here: CfgNode, placed: CfgNode) -> bool:
+        """
+        Whether *placed* is reachable from *here* in *graph*, *here* itself included. The numbers of
+        the graph's condensation fall along every edge, so a node numbered above *here* is never
+        reached from it and one in the same component always is; only a node numbered below it is
+        looked up in the flood from *here*, which is taken only then.
+        """
+        condensation = graph.condensation(Projection.MAY)
+        source = condensation.number_of(here)
+        target = condensation.number_of(placed)
+        if source is not None and target is not None:
+            if target > source:
+                return False
+            if target == source:
+                return True
+        return id(placed) in self._between.reachable(here, forward=True)
 
     def _may_run_again(self, graph: ControlFlowGraph) -> bool:
         """
@@ -361,14 +383,40 @@ class Ps1ObjectFlow:
             return self._allocations_behind([], filled)
         return None
 
-    def _may_reach(self, change: Node, held: frozenset[Node] | None) -> bool:
+    def _changes_reaching(self, held: frozenset[Node] | None) -> Collection[int]:
         """
-        Whether *change* may change an object made where one of *held* was evaluated.
+        The positions in `_every_change` of the changes that may change an object made where one of
+        *held* was evaluated: every change where *held* is unknown, and otherwise those that may
+        change any object and those that change an object made at one of *held*. The changes are
+        filed by what they change once (`_filed_changes`), so a read asks about the changes of its
+        own objects rather than about every change of the script.
         """
         if held is None:
-            return True
-        changed = self.changes_of(change)
-        return changed is None or not changed.isdisjoint(held)
+            return range(len(self._every_change()))
+        anything, by_allocation = self._filed_changes()
+        found = set(anything)
+        for allocation in held:
+            found.update(by_allocation.get(id(allocation), ()))
+        return found
+
+    def _filed_changes(self) -> tuple[list[int], dict[int, list[int]]]:
+        """
+        The positions in `_every_change` of the changes that may change any object (`changes_of`
+        answers `None`), and of those that change the objects made at each allocation, by the id of
+        the allocation.
+        """
+        if self._filed is None:
+            anything: list[int] = []
+            by_allocation: dict[int, list[int]] = {}
+            for index, change in enumerate(self._every_change()):
+                changed = self.changes_of(change)
+                if changed is None:
+                    anything.append(index)
+                    continue
+                for allocation in changed:
+                    by_allocation.setdefault(id(allocation), []).append(index)
+            self._filed = anything, by_allocation
+        return self._filed
 
     def _allocations_behind(
         self,
@@ -495,14 +543,17 @@ class Ps1ObjectFlow:
         evaluated at *target* of *graph*. A hand-off this cannot place may have run at any time, and
         *read* hands its own value on only after it has been read, unless its statement repeats.
         """
-        earlier = self._between.reachable(target, forward=False)
+        earlier: frozenset[int] | None = None
         found = Ps1Handoff.NOWHERE
         for node, handoff in self._hand_offs_of(binding):
             if node is read and self._evaluated_once_at(graph, target, read):
                 continue
             here = self.variables.position_of(node, graph)
-            if here is not None and id(here) not in earlier:
-                continue
+            if here is not None:
+                if earlier is None:
+                    earlier = self._between.reachable(target, forward=False)
+                if id(here) not in earlier:
+                    continue
             found = found.widest(handoff)
         return found
 
