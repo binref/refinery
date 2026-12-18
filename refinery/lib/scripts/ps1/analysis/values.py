@@ -330,9 +330,7 @@ def resolve_expression_type(
             return _OBJECT_ARRAY
     if isinstance(expr, Ps1Variable):
         if type_of_variable is not None:
-            named = type_of_variable(expr)
-            if named is not None:
-                return named
+            return type_of_variable(expr)
         declared = VARIABLE_TYPES.get(expr.name.lower())
         return None if declared is None else resolve_type(declared)
     if isinstance(expr, Ps1TypeExpression):

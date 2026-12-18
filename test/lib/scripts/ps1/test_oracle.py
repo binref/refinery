@@ -358,12 +358,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "Write-Output ($null -ne $ExecutionContext.InvokeCommand.GetCommand('zzq', 'Alias'))":
         'The output writes `False` where the snippet writes `True`: the alias is looked up by the '
         'command intrinsics, which is not read as a lookup, so its definition is removed.',
-    '$ErrorView = Get-Item .; Write-Host ($ErrorView | Get-Member)[0].Name':
-        'The output writes `Clone` where the snippet writes `LinkType`: the variable is typed as '
-        'the String a pristine session holds in it, not as what the script stores.',
-    "[object]$q = 'abc'; Write-Host ($q | Get-Member)[0].Name":
-        'The output writes `Equals` where the snippet writes `Clone`: a constraint to `[object]` '
-        'is taken as the type of the value, which stays a String.',
     "$cmp = [Collections.Generic.Comparer[int]]::Create([Comparison[int]]{ param($a, $b) Write-Host 'cmp'; 0 }); "
     '$null = [Array]::BinarySearch(@(1, 2, 3), 2, $cmp)':
         'The output writes nothing where the snippet writes `cmp`: the search calls the comparer, '

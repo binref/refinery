@@ -38,7 +38,7 @@ from refinery.lib.scripts.ps1.ast import (
     stored_value,
     target_constraints,
 )
-from refinery.lib.scripts.ps1.data import resolve_type
+from refinery.lib.scripts.ps1.data import VARIABLE_TYPES, resolve_type, type_is_sealed
 from refinery.lib.scripts.ps1.dotnet import Ps1TypeName
 from refinery.lib.scripts.ps1.model import (
     Expression,
@@ -122,6 +122,9 @@ def _type_at(
     flow: Ps1VariableFlow,
     chased: frozenset[int],
 ) -> Ps1TypeName | None:
+    binding = flow.semantic.binding_of(var)
+    if binding is None or not binding.writes:
+        return _pristine_type(var)
     observed = _observed_write(var, flow)
     if observed is None:
         return None
@@ -138,6 +141,17 @@ def _type_at(
         if not _stores_through(write.node)
     }
     return named.pop() if len(named) == 1 else None
+
+
+def _pristine_type(var: Ps1Variable) -> Ps1TypeName | None:
+    """
+    The type an automatic or preference variable holds in a session nothing has changed, which is
+    what a name the script writes no binding of holds. A name the script stores into holds what the
+    store left, whatever the session gave it first: `$ErrorView = Get-Item .` holds a `DirectoryInfo`
+    and no longer the String it started as.
+    """
+    declared = VARIABLE_TYPES.get(var.name.lower())
+    return None if declared is None else resolve_type(declared)
 
 
 def non_null_type_at(
@@ -344,8 +358,10 @@ def _assigned_type(write: Ps1Variable, flow: Ps1VariableFlow) -> Ps1TypeName | N
 
     What the assignment stores is `refinery.lib.scripts.ps1.ast.stored_value`'s to say. A cast on
     the target is a type constraint, and PowerShell converts to it rather than storing what was
-    written — `[string]$q = 5` leaves a String — so the constraint answers even for a slot whose
-    value no expression spells. Otherwise the type is the stored value's own.
+    written — `[string]$q = 5` leaves a String — so a sealed constraint answers even for a slot
+    whose value no expression spells. A constraint a subtype can satisfy converts nothing that is
+    one already: `[object]$q = 'abc'` stores the String, whose type is the stored value's own, as
+    it is where no constraint stands.
     """
     stored = stored_value(write)
     if stored is None:
@@ -353,7 +369,11 @@ def _assigned_type(write: Ps1Variable, flow: Ps1VariableFlow) -> Ps1TypeName | N
     if write.scope is Ps1ScopeModifier.ENV:
         return _env_store_type(write, stored)
     if stored.constraint is not None:
-        return resolve_type(stored.constraint)
+        constrained = resolve_type(stored.constraint)
+        if constrained is None or type_is_sealed(constrained):
+            return constrained
+        value = stored.value
+        return resolve_expression_type(value) if isinstance(value, Expression) else None
     if not isinstance(value := stored.value, Expression):
         return None
     return _stored_type(value, flow.semantic.binding_of(write))
