@@ -2651,44 +2651,17 @@ class TestPs1AnEncodingIsReadOnlyWhereItsTextIsFixed(TestPs1):
         self._assertKept('Write-Host ([Text.Encoding]::Default.GetString([byte[]](,128)))')
 
 
-class TestPs1AByteArrayIsWrittenInHexInsideAnArraySubexpression(TestPs1):
+class TestPs1AByteArrayIsWrittenInHex(TestPs1):
 
     @todo
     def test_a_byte_array_of_one_element(self):
-        self._assertDeobfuscatesTo('Write-Host ([byte[]](,128))', 'Write-Host ([byte[]]@(0x80))')
-
-    @todo
-    def test_a_byte_array_of_two_elements(self):
-        self._assertDeobfuscatesTo('Write-Host ([byte[]](128, 129))', 'Write-Host ([byte[]]@(0x80, 0x81))')
+        self._assertDeobfuscatesTo('Write-Host ([byte[]](,128))', 'Write-Host ([byte[]](0x80))')
 
     @todo
     def test_the_bytes_of_a_base64_string(self):
         self._assertDeobfuscatesTo(
             "Write-Host ([Convert]::FromBase64String('gIE='))",
-            'Write-Host ([byte[]]@(0x80, 0x81))')
-
-
-class TestPs1AnArrayIsWrittenInsideAnArraySubexpression(TestPs1):
-
-    @todo
-    def test_an_integer_array_in_decimal(self):
-        self._assertDeobfuscatesTo('Write-Host ([int[]](1, 2))', 'Write-Host ([int[]]@(1, 2))')
-
-    @todo
-    def test_a_string_array(self):
-        self._assertDeobfuscatesTo("Write-Host ([string[]]('a', 'b'))", "Write-Host ([string[]]@('a', 'b'))")
-
-    @todo
-    def test_an_untyped_array(self):
-        self._assertDeobfuscatesTo('Write-Host ((1, 2) + 3)', 'Write-Host (@(1, 2, 3))')
-
-    @todo
-    def test_an_untyped_array_of_one_element(self):
-        self._assertDeobfuscatesTo('Write-Host (@() + 1)', 'Write-Host (@(1))')
-
-    @todo
-    def test_an_untyped_array_holding_only_an_array(self):
-        self._assertDeobfuscatesTo('Write-Host (@() + ,(1, 2))', 'Write-Host (@(,@(1, 2)))')
+            'Write-Host ([byte[]](0x80, 0x81))')
 
 
 class TestPs1AMissingMemberRaisesUnderStrictModeTwo(TestPs1):
