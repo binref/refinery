@@ -429,6 +429,24 @@ class TestPs1AStoreThatFailsOrDoesNotRunLeavesTheValue(TestPs1):
         self._assertKept("$OFS = '-'; $false -and ($OFS = '+'); Write-Output ([string]@(1, 2))")
 
 
+class TestPs1AStringIsCountedInUtf16CodeUnits(TestPs1):
+
+    @backlog
+    def test_a_character_beyond_the_basic_plane_counts_two(self):
+        self._assertDeobfuscatesToOneOf(
+            "Write-Host ('\U0001F600').Length",
+            "Write-Host ('\U0001F600').Length",
+            'Write-Host 2',
+        )
+
+
+class TestPs1AFormatItemWithABraceInItsSpecifierRaises(TestPs1):
+
+    @wontfix('no script writes a single brace inside the format specifier of an item')
+    def test_a_specifier_holding_an_opening_brace_is_not_folded(self):
+        self._assertKept("Write-Host ('{0:a{b}' -f 'x')")
+
+
 class TestPs1ARoundingKeepsTheSignOfZero(TestPs1):
 
     @wontfix('no script tells negative zero from zero, which only a division by it shows')
