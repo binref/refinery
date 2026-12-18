@@ -337,6 +337,18 @@ DOTNET_WHITE_SPACE = (
 )
 
 
+#: The searches .NET Framework runs by the culture of the host where they are handed a string.
+_COMPARED_BY_THE_CULTURE = frozenset({'startswith', 'endswith', 'indexof'})
+
+
+def _is_printable_ascii(text: str) -> bool:
+    """
+    Whether every character of *text* is printable ASCII, among which a comparison by the culture
+    agrees with one by code point: none of them is ignored and none is spelled by two others.
+    """
+    return all(' ' <= character <= '~' for character in text)
+
+
 def apply_string_method(
     s: str,
     method: str,
@@ -346,7 +358,9 @@ def apply_string_method(
     Apply a .NET System.String instance method to a Python string with already-coerced
     arguments. Raises StringMethodError for unknown methods, for invalid arguments, where .NET
     raises, and where the answer depends on the culture of the host: a case change of text outside
-    ASCII, which .NET maps one character to one and by the rules of that culture.
+    ASCII, which .NET maps one character to one and by the rules of that culture, and a search
+    by `StartsWith`, `EndsWith` or `IndexOf` among anything but printable ASCII, which .NET
+    Framework compares by the culture: measured, `'Straße'.StartsWith('Strasse')` is true.
     """
     def _offset(k: int):
         offset = args[k]
@@ -369,6 +383,10 @@ def apply_string_method(
     elif nargs == 1:
         if method == 'contains':
             return args[0] in s
+        if method in _COMPARED_BY_THE_CULTURE and not (
+            _is_printable_ascii(s) and isinstance(args[0], str) and _is_printable_ascii(args[0])
+        ):
+            raise StringMethodError
         if method == 'startswith':
             return s.startswith(args[0])
         if method == 'endswith':

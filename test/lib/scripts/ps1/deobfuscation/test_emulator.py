@@ -2819,6 +2819,15 @@ class TestPs1ATextOperationFollowsTheFramework(TestPs1):
             Write-Host '[]'
         """)
 
+    def test_a_prefix_test_beyond_ascii_is_not_decided(self):
+        self._assertDeobfuscatesTo(
+            "Write-Host ('Stra' + [char]0xDF + 'e').StartsWith('Strasse')",
+            "Write-Host 'Straße'.StartsWith('Strasse')",
+        )
+
+    def test_a_prefix_test_of_printable_ascii_is_decided(self):
+        self._assertDeobfuscatesTo("Write-Host 'Strasse'.StartsWith('Stra')", 'Write-Host $True')
+
     def test_a_join_of_strings_whose_first_is_null_joins_the_rest(self):
         self._assertDeobfuscatesTo("""
             $s = [string]::Join('-', [string[]]@($null, 'b', 'c'))

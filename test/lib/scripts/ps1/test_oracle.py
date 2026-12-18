@@ -337,9 +337,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     '$e = (1, 2, 3).GetEnumerator(); $e | Out-Null; Write-Host $e.MoveNext()':
         'The output writes `True` where the snippet writes `False`: the pipeline drains the '
         'enumerator, and it is removed as one without effect.',
-    "Write-Host ('Stra' + [char]0xDF + 'e').StartsWith('Strasse')":
-        'The output writes `False` where the snippet writes `True`: `StartsWith` compares by the '
-        'culture, which calls `ß` and `ss` equal.',
     '$h = @"\na""b\n"@\nWrite-Host $h.Length':
         'The output writes `3` where the snippet writes `4`: a doubled quote in a here-string is '
         'two quotes, and the parser reads it as one.',
