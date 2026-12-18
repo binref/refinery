@@ -357,15 +357,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "function f { $b = [Convert]::FromBase64String('QQ=='); $b[0] -shl 7 }; Write-Host (f)":
         'The call is folded to `8320` where the snippet writes `128`: an element of the `Byte[]` '
         'is a Byte, a shift of a Byte computes in the Byte, and the interpreter shifts an Int32.',
-    "function g { 'one' }; function f { g }; function g { 'two' }; $r = f; Write-Host $r":
-        'The call is folded to `one` where the snippet writes `two`: the interpreter keeps one '
-        'body per name and runs the first, where 5.1 runs the body live at the call.',
-    "Set-Alias g Write-Output; function g { 'x' }; function b { g 'y' }; Write-Host (b)":
-        'The call is folded to `x` where the snippet writes `y`: the interpreter runs the function '
-        'by its name, where the alias of that name outranks it.',
-    "function New-Object { 'mine' }; function f { New-Object byte[] 2 }; Write-Host (f)":
-        'The call is folded to `0 0` where the snippet writes `mine`: the interpreter runs its own '
-        '`New-Object` by name, where the script function of that name outranks the cmdlet.',
     "$v = Get-Variable ErrorActionPreference; $v.Value = 0; throw 'x'; Write-Host 'after'":
         'The output writes nothing where the snippet writes `after`: the preference is set to '
         '`SilentlyContinue` through its variable object, which is not read as a write of it, so '

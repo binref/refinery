@@ -2547,7 +2547,6 @@ class TestPs1AFunctionTheScriptLooksUpByNameStays(TestPs1):
 
 class TestPs1ACommandAnEmulatedBodyRunsIsTheOneItsNameDenotesAtTheCall(TestPs1):
 
-    @todo
     def test_a_function_redefined_before_the_call_runs_its_later_body(self):
         self._assertDeobfuscatesTo(cleandoc("""
             function g { 'one' }
@@ -2557,7 +2556,7 @@ class TestPs1ACommandAnEmulatedBodyRunsIsTheOneItsNameDenotesAtTheCall(TestPs1):
             Write-Host $r
         """), "Write-Host 'two'")
 
-    @backlog
+    @opportunity
     def test_an_alias_outranks_a_function_of_the_same_name(self):
         self._assertDeobfuscatesTo(cleandoc("""
             Set-Alias g Write-Output
@@ -2566,7 +2565,6 @@ class TestPs1ACommandAnEmulatedBodyRunsIsTheOneItsNameDenotesAtTheCall(TestPs1):
             Write-Host (b)
         """), "Write-Host 'y'")
 
-    @backlog
     def test_a_script_function_named_like_a_cmdlet_runs_in_its_place(self):
         self._assertDeobfuscatesTo(cleandoc("""
             function New-Object { 'mine' }

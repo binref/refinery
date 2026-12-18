@@ -4,7 +4,7 @@ Evaluate user-defined PowerShell functions called with constant arguments.
 from __future__ import annotations
 
 from collections import ChainMap, defaultdict
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, NamedTuple, NoReturn
 
 if TYPE_CHECKING:
     from typing import Any, Callable, Hashable, Iterable, Mapping, Sequence
@@ -644,6 +644,23 @@ def _runs_nothing(parsed: Ps1Script) -> bool:
     return not clean or holds_no_statement(parsed)
 
 
+class _FunctionTable(NamedTuple):
+    """
+    The functions a run may call by name. `live` holds the definition each name denotes where the
+    run began, for the names whose definition there this can tell. `defined` holds every name the
+    script defines: a call of one that `live` lacks is refused, because the name may denote a
+    definition of the script there, and reading it as the cmdlet the name would otherwise run
+    guesses. `runs_a_function` says of a call in the tree whether its name denotes a function there
+    at all, which an alias of the same name outranks.
+    """
+    live: Mapping[str, Ps1FunctionDefinition]
+    defined: frozenset[str]
+    runs_a_function: Callable[[Ps1CommandInvocation], bool]
+
+
+_NO_FUNCTIONS = _FunctionTable({}, frozenset(), lambda _: False)
+
+
 def _runs_alike_where_the_call_stands(
     parsed: Ps1Script,
     function: Ps1FunctionDefinition,
@@ -714,7 +731,7 @@ class _Ps1Interpreter:
         self,
         max_iterations: int = _MAX_INTERPRETER_ITERATIONS,
         max_string_len: int = _MAX_INTERPRETER_STRING_LEN,
-        functions: Mapping[str, Ps1FunctionDefinition] | None = None,
+        functions: _FunctionTable = _NO_FUNCTIONS,
         parent_env: Mapping[str, Ps1Fact] | None = None,
         depth: int = 0,
         strict_v2_may_be_in_force: bool = True,
@@ -723,7 +740,7 @@ class _Ps1Interpreter:
     ):
         self.max_iterations = max_iterations
         self.max_string_len = max_string_len
-        self._functions: Mapping[str, Ps1FunctionDefinition] = functions or {}
+        self._functions = functions
         self._parent_env: Mapping[str, Ps1Fact] | None = parent_env
         self._env: dict[str, Ps1Fact] = {}
         self._iterations = 0
@@ -1291,13 +1308,15 @@ class _Ps1Interpreter:
         name = get_command_name(node)
         if name is None:
             raise _Ps1InterpreterError
-        name = name.lower()
-        builtin = name.replace('-', '')
+        key = normalize_command_name(name)
+        if key in self._functions.defined:
+            return self._eval_user_function_call(node, key)
+        builtin = name.lower().replace('-', '')
         if builtin in ('iex', 'invokeexpression'):
             return self._eval_iex(node)
         if builtin == 'newobject':
             return self._eval_new_object(node)
-        return self._eval_user_function_call(node, name)
+        raise _Ps1InterpreterError
 
     def _eval_iex(self, node: Ps1CommandInvocation) -> list[Ps1Fact]:
         """
@@ -1315,9 +1334,9 @@ class _Ps1Interpreter:
             return []
         raise InvokeExpression(code, node)
 
-    def _eval_user_function_call(self, node: Ps1CommandInvocation, cmd: str) -> list[Ps1Fact]:
-        funcdef = self._functions.get(cmd)
-        if funcdef is None:
+    def _eval_user_function_call(self, node: Ps1CommandInvocation, key: str) -> list[Ps1Fact]:
+        funcdef = self._functions.live.get(key)
+        if funcdef is None or not self._functions.runs_a_function(node):
             raise _Ps1InterpreterError
         self._tick()
         if node.invocation_operator == '.':
@@ -1356,7 +1375,7 @@ class _Ps1Interpreter:
         except InvokeExpression as iex:
             parsed = iex.parsed
             if parsed is None or not _runs_alike_where_the_call_stands(
-                parsed, funcdef, child._env, self._functions
+                parsed, funcdef, child._env, self._functions.live
             ):
                 raise _Ps1InterpreterError
             written: list[Ps1Fact] = []
@@ -1975,8 +1994,12 @@ class Ps1FunctionEvaluator(Transformer):
         self.max_iterations = max_iterations
         self.max_string_len = max_string_len
         self._functions: dict[str, Ps1FunctionDefinition] = {}
+        self._definitions: dict[str, list[Ps1FunctionDefinition]] = {}
+        self._script: Ps1Script | None = None
+        self._statement_order: dict[int, int] = {}
         self._resolved: set[str] = set()
         self._ambiguous: set[str] = set()
+        self._rebound: set[str] = set()
         self._unreached: frozenset[str] = frozenset()
         self._commands: Ps1CommandModel | None = None
         self._strict_v2 = True
@@ -1991,11 +2014,16 @@ class Ps1FunctionEvaluator(Transformer):
         self._entry = True
         try:
             self._functions.clear()
+            self._definitions.clear()
             self._resolved.clear()
             self._ambiguous.clear()
             self._collect_functions(node)
             if not self._functions:
                 return None
+            self._script = node if isinstance(node, Ps1Script) else None
+            self._statement_order = {} if self._script is None else {
+                id(statement): index for index, statement in enumerate(self._script.body)
+            }
             # Read before the fold rather than after it: folding a call into its value can neither
             # create nor destroy an `Export-ModuleMember` invocation, and asking afterwards drops
             # the whole shared model on the mutation counter to rebuild it for one boolean.
@@ -2004,7 +2032,8 @@ class Ps1FunctionEvaluator(Transformer):
             exports = graph.exports_a_name
             # An assignment into the `function:` namespace is one more definition of the name, so
             # the name is as ambiguous as one with two `function` statements.
-            self._ambiguous.update(key for key in self._functions if graph.rebinds(key))
+            self._rebound = {key for key in self._functions if graph.rebinds(key)}
+            self._ambiguous.update(self._rebound)
             self._commands = cache.commands
             self._strict_v2 = _strict_v2_may_be_in_force(cache)
             self._unset_reads_refused = _unset_reads_refused(
@@ -2030,21 +2059,74 @@ class Ps1FunctionEvaluator(Transformer):
             self._entry = False
 
     def _collect_functions(self, root):
-        for node in root.walk():
+        for node in root.walk_in_order():
             if isinstance(node, Ps1FunctionDefinition):
-                if node.is_filter:
-                    continue
                 if not node.name:
                     continue
-                if node.body is None:
-                    continue
                 key = normalize_command_name(node.name)
-                # A name with more than one definition is not foldable: which body a call reaches
-                # depends on the order and scope in which the definitions run, which this pass does
-                # not model.
+                self._definitions.setdefault(key, []).append(node)
+                if node.is_filter or node.body is None:
+                    self._ambiguous.add(key)
+                    continue
+                # A name with more than one definition is not foldable everywhere: which body a call
+                # reaches depends on the order and scope in which the definitions run, which only
+                # `_functions_at` reads, and only where the script's own body orders them.
                 if key in self._functions:
                     self._ambiguous.add(key)
                 self._functions[key] = node
+
+    def _functions_at(self, site: Node) -> _FunctionTable:
+        """
+        The functions a run that *site* starts may call. A name with one definition denotes it,
+        unless a call to the name may run before it. A name with several denotes the last of them
+        that runs before *site*, where every one is a statement of the script's own body and *site*
+        runs as part of a later statement of that body: those run in the order they are written,
+        and nothing in between defines the name again. A filter, a definition with no body and an
+        assignment into the `function:` namespace leave a name no call may run.
+        """
+        statement = self._statement_running(site)
+        live: dict[str, Ps1FunctionDefinition] = {}
+        for key, definitions in self._definitions.items():
+            if key in self._rebound or any(d.is_filter or d.body is None for d in definitions):
+                continue
+            if len(definitions) == 1:
+                if key not in self._unreached:
+                    live[key] = definitions[0]
+                continue
+            if statement is None:
+                continue
+            order = self._statement_order
+            if not all(id(definition) in order for definition in definitions):
+                continue
+            before = [d for d in definitions if order[id(d)] < order[id(statement)]]
+            if before:
+                live[key] = before[-1]
+        commands = self._commands
+        script = self._script
+        return _FunctionTable(
+            live,
+            frozenset(self._definitions),
+            lambda call: (
+                commands is not None
+                and script is not None
+                and tree_root(call) is script
+                and commands.denotation(call).kind is CommandKind.FUNCTION
+            ),
+        )
+
+    def _statement_running(self, site: Node) -> Node | None:
+        """
+        The statement of the script's own body that runs *site* while it runs, or `None` where
+        *site* stands in the body of a function or a script block, which runs when it is called.
+        """
+        if self._script is None:
+            return None
+        cursor = site
+        while cursor.parent is not self._script:
+            if isinstance(cursor, Ps1ScriptBlock) or cursor.parent is None:
+                return None
+            cursor = cursor.parent
+        return cursor if id(cursor) in self._statement_order else None
 
     def visit_Ps1FunctionDefinition(self, node: Ps1FunctionDefinition):
         return None
@@ -2063,8 +2145,9 @@ class Ps1FunctionEvaluator(Transformer):
         if name_str is None:
             return None
         key = normalize_command_name(name_str)
-        funcdef = self._functions.get(key)
-        if funcdef is None or key in self._ambiguous or key in self._unreached:
+        functions = self._functions_at(node)
+        funcdef = functions.live.get(key)
+        if funcdef is None:
             return None
         if carried_redirections(node) or node.invocation_operator == '.':
             # What this pass installs is an expression and an expression carries no redirections. A
@@ -2089,7 +2172,11 @@ class Ps1FunctionEvaluator(Transformer):
             return None
         answers = self._answers()
         handed = (tuple(sorted(binding.parameters.items())), binding.remaining)
-        call = (key, handed, stands_in_a_stream(node))
+        live = tuple(sorted(
+            (name, self._definitions[name].index(definition))
+            for name, definition in functions.live.items()
+        ))
+        call = (key, handed, stands_in_a_stream(node), live)
         if call in answers:
             remembered = answers[call]
             if remembered is None:
@@ -2099,7 +2186,7 @@ class Ps1FunctionEvaluator(Transformer):
         interpreter = _Ps1Interpreter(
             max_iterations=self.max_iterations,
             max_string_len=self.max_string_len,
-            functions=self._functions,
+            functions=functions,
             strict_v2_may_be_in_force=self._strict_v2,
             unset_reads_refused=self._unset_reads_refused,
         )
@@ -2114,7 +2201,7 @@ class Ps1FunctionEvaluator(Transformer):
             else:
                 for own_scope in (True, False):
                     if _runs_alike_where_the_call_stands(
-                        parsed, funcdef, interpreter._env, self._functions, own_scope
+                        parsed, funcdef, interpreter._env, functions.live, own_scope
                     ):
                         break
                 else:
@@ -2138,9 +2225,14 @@ class Ps1FunctionEvaluator(Transformer):
         once per walk and only where a call is about to be run.
         """
         if self._remembered is None:
+            commands = self._commands
             definitions = tuple(
-                (name, canonical(definition))
-                for name, definition in sorted(self._functions.items(), key=lambda item: item[0])
+                (
+                    name,
+                    tuple(canonical(definition) for definition in written),
+                    commands is not None and bool(commands.alias_definitions(name)),
+                )
+                for name, written in sorted(self._definitions.items(), key=lambda item: item[0])
             )
             self._remembered = self._memory.answers((
                 definitions,
