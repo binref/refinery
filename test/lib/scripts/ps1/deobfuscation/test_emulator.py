@@ -2611,6 +2611,17 @@ class TestPs1ASwitchDoesNotDecideADecimalAgainstADouble(TestPs1):
         self._assertKept("switch (0.1d) { 0.1 { Write-Host 'A' } default { Write-Host 'B' } }")
 
 
+class TestPs1ATrapBodyRunsAtTheErrorAndNotWhereItIsWritten(TestPs1):
+
+    def test_a_trap_body_calls_the_definition_standing_when_the_error_is_raised(self):
+        self._assertKept("""
+            function Get-Key { 'old' }
+            trap { $k = Get-Key; Write-Host $k; continue }
+            function Get-Key { 'new' }
+            throw 'boom'
+        """)
+
+
 class TestPs1ASessionDefaultIsNotReadAsNull(TestPs1):
 
     def test_the_default_error_view_is_not_read_as_null_before_the_script_sets_it(self):

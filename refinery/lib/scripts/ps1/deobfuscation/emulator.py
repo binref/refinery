@@ -159,6 +159,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1StringLiteral,
     Ps1SubExpression,
     Ps1SwitchStatement,
+    Ps1TrapStatement,
     Ps1TypeExpression,
     Ps1UnaryExpression,
     Ps1Variable,
@@ -2187,16 +2188,18 @@ class Ps1FunctionEvaluator(Transformer):
     def _statement_running(self, site: Node) -> Node | None:
         """
         The statement of the script's own body that runs *site* while it runs, or `None` where
-        *site* stands in the body of a function or a script block, which runs when it is called.
+        *site* stands in the body of a function or a script block, which runs when it is called, or
+        in the body of a `trap`, which runs when an error is raised below it.
         """
         if self._script is None:
             return None
         cursor = site
-        while cursor.parent is not self._script:
-            if isinstance(cursor, Ps1ScriptBlock) or cursor.parent is None:
+        while True:
+            if isinstance(cursor, (Ps1ScriptBlock, Ps1TrapStatement)) or cursor.parent is None:
                 return None
+            if cursor.parent is self._script:
+                return cursor if id(cursor) in self._statement_order else None
             cursor = cursor.parent
-        return cursor if id(cursor) in self._statement_order else None
 
     def visit_Ps1FunctionDefinition(self, node: Ps1FunctionDefinition):
         return None

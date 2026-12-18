@@ -348,10 +348,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "function f { $a = @(0, 0, 0); $i = 0; $a[$i] = ($i = 2); $a -join ',' }; Write-Host (f)":
         'The output writes `2,0,0` where the snippet writes `0,0,2`: an element store evaluates '
         'its right side before the index, and the emulator evaluates the index first.',
-    "function Get-Key { 'old' }; trap { $k = Get-Key; Write-Host $k; continue }; "
-    "function Get-Key { 'new' }; throw 'boom'":
-        'The output writes `old` where the snippet writes `new`: the trap body runs at the error, '
-        'after the second definition, and is folded as if it ran where it is written.',
     "function Inv'oke-Th'ing { Write-Host 'x' }; Invoke-Thing":
         'The output reports that `Invoke-Thing` is no command where the snippet writes `x`: the '
         'definition name is read with its quotes, so no call matches it and it is removed.',
