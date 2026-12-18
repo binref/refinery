@@ -1890,6 +1890,30 @@ class TestPs1AnEmptyHereStringEndsAtItsClosingLine(TestBase):
         self.assertEqual(values, [''])
 
 
+class TestPs1AQuoteInAnExpandableHereStringIsText(TestBase):
+
+    def test_a_doubled_quote_in_a_here_string_is_two_quotes(self):
+        script = Ps1Parser(inspect.cleandoc("""
+            $h = @"
+            a""b
+            "@
+        """)).parse()
+        values = [node.value for node in script.walk() if isinstance(node, Ps1HereString)]
+        self.assertEqual(values, ['a""b'])
+
+    def test_a_doubled_quote_beside_an_expansion_in_a_here_string_is_two_quotes(self):
+        script = Ps1Parser(inspect.cleandoc("""
+            $h = @"
+            "value": ""$x""
+            "@
+        """)).parse()
+        texts = [
+            node.value for node in script.walk()
+            if isinstance(node, Ps1StringLiteral) and node.parent is not None
+        ]
+        self.assertEqual(sorted(texts), ['""', '"value": ""'])
+
+
 class TestPs1TheStopParsingTokenHandsTheRestOfTheLineToTheCommand(TestBase):
 
     def test_a_semicolon_and_a_variable_after_the_token_are_text_of_the_command(self):

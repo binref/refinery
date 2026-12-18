@@ -337,9 +337,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     '$e = (1, 2, 3).GetEnumerator(); $e | Out-Null; Write-Host $e.MoveNext()':
         'The output writes `True` where the snippet writes `False`: the pipeline drains the '
         'enumerator, and it is removed as one without effect.',
-    '$h = @"\na""b\n"@\nWrite-Host $h.Length':
-        'The output writes `3` where the snippet writes `4`: a doubled quote in a here-string is '
-        'two quotes, and the parser reads it as one.',
     "switch –regex ('abc') { 'a.c' { Write-Host 'hit' } default { Write-Host 'miss' } }":
         'The output writes `miss` where the snippet writes `hit`: a flag written with a '
         'typographic dash is dropped.',

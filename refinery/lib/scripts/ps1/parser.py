@@ -1298,7 +1298,11 @@ class Ps1Parser:
             return self._make_variable_from_text(m.group()), m.end()
         return None, pos
 
-    def _split_expandable_string(self, text: str) -> list[Expression]:
+    def _split_expandable_string(self, text: str, here_string: bool = False) -> list[Expression]:
+        """
+        The literal and expanded parts of the text between the quotes of a double-quoted string,
+        or of an expandable here-string where *here_string* is set; see `_decode_dq_escapes`.
+        """
         parts: list[Expression] = []
         pos = 0
         length = len(text)
@@ -1307,7 +1311,7 @@ class Ps1Parser:
         def flush_text():
             if buf:
                 raw_text = ''.join(buf)
-                decoded = self._decode_dq_escapes(raw_text)
+                decoded = self._decode_dq_escapes(raw_text, here_string)
                 parts.append(Ps1StringLiteral(offset=-1, value=decoded, raw=raw_text))
                 buf.clear()
 
@@ -1455,7 +1459,12 @@ class Ps1Parser:
         self._ran_out = self._ran_out or sub_parser.incomplete
         return Ps1SubExpression(offset=-1, body=sub_stmts), end
 
-    def _decode_dq_escapes(self, text: str) -> str:
+    def _decode_dq_escapes(self, text: str, here_string: bool = False) -> str:
+        """
+        The text a literal part of a double-quoted string holds: each backtick escape read, and each
+        doubled quote read as one, except in a here-string, whose quotes are text, measured: `a""b`
+        between `@"` and `"@` is four characters.
+        """
         result: list[str] = []
         i = 0
         length = len(text)
@@ -1464,7 +1473,12 @@ class Ps1Parser:
             if c == '`' and i + 1 < length:
                 decoded, i = _decode_backtick(text, i)
                 result.append(decoded)
-            elif c in DOUBLE_QUOTES and i + 1 < length and text[i + 1] in DOUBLE_QUOTES:
+            elif (
+                not here_string
+                and c in DOUBLE_QUOTES
+                and i + 1 < length
+                and text[i + 1] in DOUBLE_QUOTES
+            ):
                 result.append(text[i + 1])
                 i += 2
             else:
@@ -1524,7 +1538,7 @@ class Ps1Parser:
             return Ps1HereString(
                 offset=tok.offset, value=inner, raw=raw)
         inner = self._strip_here_string(raw, '@"', '"@')
-        parts = self._split_expandable_string(inner)
+        parts = self._split_expandable_string(inner, here_string=True)
         if len(parts) == 1 and isinstance(parts[0], Ps1StringLiteral):
             return Ps1HereString(
                 offset=tok.offset, value=parts[0].value, raw=raw)
