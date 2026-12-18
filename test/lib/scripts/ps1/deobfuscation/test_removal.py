@@ -1723,7 +1723,6 @@ class TestPs1ARemovalPlanJudgesWithTheModelsOfItsVerdicts(TestPs1):
 
 class TestPs1ACallThatRunsCodeItIsHandedStays(TestPs1):
 
-    @backlog
     def test_a_search_handed_a_comparer_built_from_a_block_stays(self):
         self._assertKept(cleandoc("""
             $cmp = [Collections.Generic.Comparer[int]]::Create([Comparison[int]]{ param($a, $b) Write-Host 'cmp'; 0 })

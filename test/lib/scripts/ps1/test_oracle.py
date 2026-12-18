@@ -355,10 +355,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "Write-Output ($null -ne $ExecutionContext.InvokeCommand.GetCommand('zzq', 'Alias'))":
         'The output writes `False` where the snippet writes `True`: the alias is looked up by the '
         'command intrinsics, which is not read as a lookup, so its definition is removed.',
-    "$cmp = [Collections.Generic.Comparer[int]]::Create([Comparison[int]]{ param($a, $b) Write-Host 'cmp'; 0 }); "
-    '$null = [Array]::BinarySearch(@(1, 2, 3), 2, $cmp)':
-        'The output writes nothing where the snippet writes `cmp`: the search calls the comparer, '
-        'which runs the block, and the call is removed as one without effect.',
     "$l = [Lazy[object]]::new([Func[object]]{ Write-Host 'made'; 1 }); "
     '$l | Select-Object -ExpandProperty Value | Out-Null':
         'The output writes nothing where the snippet writes `made`: reading `Value` runs the '

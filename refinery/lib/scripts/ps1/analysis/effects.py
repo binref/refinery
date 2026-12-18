@@ -478,6 +478,46 @@ def _is_writable_reference(node) -> bool:
     return is_reference_cast(node) and _denotes_shared_storage(node.operand)
 
 
+#: The parameter types, by their name without namespace or generic arity, through which a .NET
+#: method calls back into an object it is handed: a comparer, a delegate, a converter. Built from a
+#: script block, any of these runs it, so a call handed one runs code of the script's.
+_CALLED_BACK_PARAMETER_TYPES = frozenset({
+    'action',
+    'comparison',
+    'converter',
+    'delegate',
+    'func',
+    'icomparer',
+    'iequalitycomparer',
+    'ihashcodeprovider',
+    'multicastdelegate',
+    'predicate',
+})
+
+
+def _hands_over_code(
+    resolved: Ps1TypeName,
+    member: str,
+    arguments: Sequence[Expression],
+) -> bool:
+    """
+    Whether a static call of *member* on *resolved* with *arguments* may hand the callee an object
+    it calls back: an overload of that arity takes one of `_CALLED_BACK_PARAMETER_TYPES` at a
+    position the call fills with anything but `$null`. Measured, `[Array]::BinarySearch` handed a
+    comparer made from a block runs the block.
+    """
+    for overload in data.static_overloads(resolved, member):
+        parameters = overload.get('parameters') or ()
+        if len(parameters) != len(arguments):
+            continue
+        for parameter, argument in zip(parameters, arguments):
+            spelled = str(parameter.get('type') or '')
+            base = spelled.partition('[')[0].partition('`')[0].rpartition('.')[2].lower()
+            if base in _CALLED_BACK_PARAMETER_TYPES and not is_builtin_variable(argument, {'null'}):
+                return True
+    return False
+
+
 def _writes_through_out_parameter(
     type_name: str,
     member: str,
@@ -945,6 +985,8 @@ def is_side_effect_free(node, world: Ps1WorldReach) -> bool:
                         # delete a statement that writes an error record and stops the pipeline.
                         return False
                     if _writes_through_out_parameter(obj.name, member, node.arguments):
+                        return False
+                    if _hands_over_code(resolved, member, node.arguments):
                         return False
                     if type_key in _PURE_STATIC_METHOD_TYPES:
                         return _grant(True, node, world)
