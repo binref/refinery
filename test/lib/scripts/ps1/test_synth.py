@@ -728,6 +728,15 @@ class TestPs1ATextHoldingASurrogatePairPrintsTheCharacterItEncodes(TestBase):
             with self.subTest(printed.encode('unicode_escape')):
                 self.assertEqual(Ps1Synthesizer().convert(make_string_literal(value)), printed)
 
+    def test_a_half_no_other_half_completes_is_written_as_the_character_it_is(self):
+        for value, printed in (
+            (F'a{chr(0xDE00)}', '"a$([char]56832)"'),
+            (F'{chr(0xDE00)}{chr(0xD83D)}', '"$([char]56832)$([char]55357)"'),
+            (F'{chr(0xD83D)}$', '"$([char]55357)`$"'),
+        ):
+            with self.subTest(printed):
+                self.assertEqual(Ps1Synthesizer().convert(make_string_literal(value)), printed)
+
 
 class TestPs1TheTextAfterTheStopParsingTokenPrintsBackAsWritten(TestBase):
 

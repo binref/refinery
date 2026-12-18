@@ -103,17 +103,29 @@ def _joined_pairs(value: str) -> str:
     return value.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'surrogatepass')
 
 
+def _is_a_lone_half(character: str) -> bool:
+    """
+    Whether *character* is half of a surrogate pair, which no text of a script can hold: the
+    encodings a script is read in spell a pair only as the character it encodes, so a half that
+    `_joined_pairs` left standing alone is a `Char` that only an expression can write.
+    """
+    return '\uD800' <= character <= '\uDFFF'
+
+
 def expandable_text(value: str) -> str:
     """
     The text inside a double-quoted string that 5.1 reads back as `value`. A character with an
     escape of its own is written as that escape, and every character the string would otherwise
     read as a quote, an escape or an expansion is preceded by a backtick: measured on 5.1, a backtick
-    before a typographic double quote stands for that quote.
+    before a typographic double quote stands for that quote. A half of a surrogate pair that stands
+    alone is written as the subexpression that casts its code to a `Char`.
     """
     spelled = []
     for character in _joined_pairs(value):
         if character in _ESCAPED_IN_EXPANDABLE_TEXT:
             spelled.append(F'`{character}')
+        elif _is_a_lone_half(character):
+            spelled.append(F'$([char]{ord(character)})')
         else:
             spelled.append(BACKTICK_ENCODE.get(character, character))
     return ''.join(spelled)
@@ -121,14 +133,15 @@ def expandable_text(value: str) -> str:
 
 def string_spelling(value: str) -> str:
     """
-    The quoted text 5.1 reads back as `value`. A value holding a character that only an escape can
-    write, a line break among them, is double-quoted. Any other value is single-quoted, unless it
-    holds a single quote of either class and nothing a double-quoted string has to escape, which is
-    double-quoted to spare the doubling. Inside single quotes, every quote of that class is written
-    twice: measured on 5.1, a doubled quote stands for its second character, so `’’` is `’`.
+    The quoted text 5.1 reads back as `value`. A value holding a character that only an escape or
+    an expression can write, a line break or a lone half of a surrogate pair among them, is
+    double-quoted. Any other value is single-quoted, unless it holds a single quote of either class
+    and nothing a double-quoted string has to escape, which is double-quoted to spare the doubling.
+    Inside single quotes, every quote of that class is written twice: measured on 5.1, a doubled
+    quote stands for its second character, so `’’` is `’`.
     """
     value = _joined_pairs(value)
-    if any(character in BACKTICK_ENCODE for character in value):
+    if any(character in BACKTICK_ENCODE or _is_a_lone_half(character) for character in value):
         return F'"{expandable_text(value)}"'
     if not any(character in SINGLE_QUOTES for character in value):
         return F"'{value}'"

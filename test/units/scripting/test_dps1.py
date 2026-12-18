@@ -58,6 +58,10 @@ class TestPs1RealWorldSmall(TestUnitBase):
         result = b'Write-Host ([char]55357+[char]56832)' | self.load() | bytearray
         self.assertEqual(result, "Write-Host '\U0001f600'".encode('utf8'))
 
+    def test_a_string_holding_halves_of_surrogate_pairs_in_the_wrong_order_is_written_out(self):
+        result = b'Write-Host ([char]56832+[char]55357)' | self.load() | bytearray
+        self.assertEqual(result, b'Write-Host "$([char]56832)$([char]55357)"')
+
     def test_param_block_with_attributes(self):
         data = b'function F { [CmdletBinding()] param($x) $x }'
         result = data | self.load() | str
