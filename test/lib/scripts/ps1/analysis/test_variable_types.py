@@ -347,7 +347,6 @@ class TestPs1AReadInsideATrapBodyCarriesTheWritesThatCompletedBeforeTheThrow(Tes
             $q = New-Object Net.WebClient
         """)))
 
-    @opportunity
     def test_a_write_the_trap_body_performs_itself_types_the_read_below_it(self):
         self.assertEqual(self._type_at(cleandoc("""
             trap {

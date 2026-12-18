@@ -103,7 +103,10 @@ def type_at(var: Ps1Variable, flow: Ps1VariableFlow) -> Ps1TypeName | None:
     leaves `$q` naming the object it named before. Counting it in the set instead makes it
     contribute the refusal it is and takes the whole agreement down with it, which costs the member
     spellings inside a `$( ... )` — where the graphs hold the writes and the read as one point, so
-    the second rule is the only one answering at all.
+    the second rule is the only one answering at all. For the same reason, where the ordering names
+    no single write because a store through reaches the read as well, the writes that gave the read
+    its object (`refinery.lib.scripts.ps1.analysis.dataflow.Ps1VariableFlow.writes_reaching`) answer
+    first: `$sb.Append($x)` in a loop leaves `$sb` the builder the loop started with.
     """
     return _type_at(var, flow, frozenset())
 
@@ -136,6 +139,11 @@ def _type_at(
     binding, write = observed
     if write is not None:
         return _installed_by(write, flow, chased)
+    givers = flow.writes_reaching(var)
+    if givers:
+        given = {_established_by(giver, flow) for giver in givers}
+        if len(given) == 1:
+            return given.pop()
     if flow.unknowns(binding) & Ps1FlowUnknown.WRITES_IN_SEVERAL_BODIES:
         return None
     if flow.foreign_write_before(var) or not flow.written_before(var):

@@ -280,5 +280,27 @@ class TestPs1ReflectionMembers(TestPs1):
         )
 
 
+class TestPs1ATextABuilderFilledInALoopBecomesIsStillAString(TestPs1):
+
+    def test_a_reflected_call_on_the_text_of_a_builder_appended_to_in_a_loop_is_a_call(self):
+        self._assertDeobfuscatesTo("""
+            $d = New-Object Text.StringBuilder
+            while ($x = $r.ReadLine()) { [void]$d.Append($x) }
+            $d = $d.ToString()
+            if ($d) {
+              $b = [System.Convert].GetMethod('FromBase64String', [type[]]@([string])).Invoke($Null, @($d))
+              Write-Host $b
+            }
+        """, """
+            $d = New-Object Text.StringBuilder
+            while ($x = $r.ReadLine()) { [void]$d.Append($x) }
+            $d = $d.ToString()
+            if ($d) {
+              $b = [System.Convert]::FromBase64String($d)
+              Write-Host $b
+            }
+        """)
+
+
 if __name__ == '__main__':
     unittest.main()
