@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, backlog, opportunity, wontfix
+from test import TestBase, backlog, lines_executed, opportunity, wontfix
 
 from refinery.lib.scripts import Node, _remove_from_parent
 from refinery.lib.scripts.ps1.analysis.aliasdef import AliasDefinition, extract_alias_definition
@@ -1292,6 +1292,42 @@ class TestPs1IntrospectedNames(TestBase):
 
     def test_a_command_this_cannot_identify_is_not_read_as_a_reader(self):
         self.assertEqual(_introspected('Some-Unknown-Command zzq'), frozenset())
+
+
+class TestPs1AnAliasReboundManyTimes(TestBase):
+
+    @staticmethod
+    def _rebinds(count: int) -> Ps1Script:
+        lines = []
+        for index in range(count):
+            lines.append(F"Set-Alias zzq Write-{'Host' if index % 2 else 'Output'}")
+            lines.append(F'zzq {index}')
+        return _script('\n'.join(lines))
+
+    def test_each_use_denotes_the_binding_just_above_it(self):
+        tree = self._rebinds(3)
+        commands = Ps1ModelCache(tree).commands
+        uses = [
+            node for node in tree.walk()
+            if isinstance(node, Ps1CommandInvocation) and get_command_name(node) == 'zzq'
+        ]
+        self.assertEqual([commands.denotation(use) for use in uses], [
+            Denotation(CommandKind.ALIAS, 'Write-Output'),
+            Denotation(CommandKind.ALIAS, 'Write-Host'),
+            Denotation(CommandKind.ALIAS, 'Write-Output'),
+        ])
+
+    def test_building_the_model_costs_work_linear_in_the_number_of_rebinds(self):
+        def work(count: int) -> int:
+            cache = Ps1ModelCache(self._rebinds(count))
+            cache.control_flow
+            cache.dominance
+            cache.blocks
+            cache.call_graph
+            cache.closed_world
+            return lines_executed(lambda: cache.commands)
+
+        self.assertWorkGrowsLinearly(work, 100)
 
 
 class TestPs1UnreadAliasBindings(TestBase):

@@ -100,7 +100,7 @@ from refinery.lib.scripts.analysis.cfg import (
     Projection,
 )
 from refinery.lib.scripts.analysis.dominance import DominatorModel
-from refinery.lib.scripts.analysis.reaching import ReachabilityQuery
+from refinery.lib.scripts.analysis.reaching import DefinitionOrder, ReachabilityQuery
 from refinery.lib.scripts.ps1.analysis.aliasdef import (
     ALIAS_DEFINING_COMMANDS,
     AliasDefinition,
@@ -416,6 +416,22 @@ class _Resolution(NamedTuple):
     unread_binding: bool
 
 
+class _PlacedDefinitions(NamedTuple):
+    """
+    The definitions of one alias name that one graph places, kept per name and graph for as long as
+    the model lives: every use of the name in that graph is asked against the same ones, and a chain
+    of rebinds is as many definitions as uses. `placed` pairs each with its node, `order` is their
+    ordering for the reaching question (`refinery.lib.scripts.analysis.reaching.DefinitionOrder`),
+    `rerun` holds those written in the script's own `process` block, and `locking` is the ordering
+    of the ones that may leave the name read-only (`AliasDefinition.refuse`), where there are any.
+    """
+    placed: dict[int, CfgNode]
+    candidates: list[tuple[AliasDefinition, CfgNode]]
+    order: DefinitionOrder[AliasDefinition]
+    rerun: list[AliasDefinition]
+    locking: DefinitionOrder[AliasDefinition] | None
+
+
 def _stands_alone(at: CfgNode, definition: AliasDefinition) -> bool:
     """
     Whether the statement standing at *at* evaluates nothing beside *definition*, so that a claim
@@ -497,6 +513,7 @@ class Ps1CommandModel:
         self._binders_run_unordered = any(reach.unordered for reach in self._binder_reach)
         self._sites_by_graph: dict[int, list[CfgNode]] = {}
         self._rebinding_sites: dict[str, dict[int, list[CfgNode]]] = {}
+        self._placed_definitions: dict[tuple[str, int], _PlacedDefinitions] = {}
         self._memo: dict[int, _Resolution] = {}
         self._roles: dict[int, WorldRole] = {}
         self._introspected: frozenset[str] | None = None
@@ -1147,32 +1164,24 @@ class Ps1CommandModel:
         located = self._flow.locate(invocation)
         while located is not None:
             graph, use = located
-            candidates = [
-                (definition, placed[1])
-                for definition in definitions
-                if (placed := self._flow.locate(definition.node)) is not None
-                and placed[0] is graph
-            ]
+            here = self._placed_in(name, graph)
             rebinding = [
                 site for site in self._rebinding_sites_in(name, graph) if site is not use]
-            if not candidates and any(
+            if not here.candidates and any(
                 id(use) in self._reach.reachable(site, forward=True) for site in rebinding
             ):
                 return _Binding(None, True)
-            if candidates:
+            if here.candidates:
                 kills = [id(site) for site in self._binder_sites_in(graph) if site is not use]
                 kills.extend(id(site) for site in rebinding)
-                reaching = self._reach.reaching_definition(graph, use, candidates, kills)
-                if any(
-                    definition is not reaching and self._in_the_process_block(definition.node)
-                    for definition, _ in candidates
-                ):
+                reaching = here.order.reaching(use, kills)
+                if any(definition is not reaching for definition in here.rerun):
                     return _Binding(None, True)
                 if reaching is not None:
-                    at = next(node for definition, node in candidates if definition is reaching)
+                    at = here.placed[id(reaching)]
                     if not self._binding_has_taken(graph, at, use, reaching):
                         return _Binding(None, True)
-                    if self._rebind_may_be_refused(graph, use, reaching, candidates, kills):
+                    if self._rebind_may_be_refused(use, reaching, here, kills):
                         return _Binding(None, True)
                     return _Binding(reaching, False)
                 if (
@@ -1294,12 +1303,34 @@ class Ps1CommandModel:
             self._stop_in_force = a_stop_may_be_in_force(self._root)
         return not self._stop_in_force
 
+    def _placed_in(self, name: str, graph: ControlFlowGraph) -> _PlacedDefinitions:
+        """
+        The definitions of `name` that `graph` places, as `_PlacedDefinitions` keeps them.
+        """
+        key = (name, id(graph))
+        found = self._placed_definitions.get(key)
+        if found is None:
+            candidates = [
+                (definition, located[1])
+                for definition in self._alias_defs.get(name, ())
+                if (located := self._flow.locate(definition.node)) is not None
+                and located[0] is graph
+            ]
+            locking = [(definition, node) for definition, node in candidates if definition.refuse]
+            found = self._placed_definitions[key] = _PlacedDefinitions(
+                {id(definition): node for definition, node in candidates},
+                candidates,
+                self._reach.order(graph, candidates),
+                [definition for definition, _ in candidates if self._in_the_process_block(definition.node)],
+                self._reach.order(graph, locking) if locking else None,
+            )
+        return found
+
     def _rebind_may_be_refused(
         self,
-        graph: ControlFlowGraph,
         use: CfgNode,
         reaching: AliasDefinition,
-        candidates: Sequence[tuple[AliasDefinition, CfgNode]],
+        here: _PlacedDefinitions,
         kills: Sequence[int],
     ) -> bool:
         """
@@ -1325,10 +1356,9 @@ class Ps1CommandModel:
         """
         if reaching.refuse or not self._cannot_raise(reaching):
             return False
-        locking = [(definition, node) for definition, node in candidates if definition.refuse]
-        if not locking:
+        if here.locking is None:
             return False
-        return self._reach.reaching_definition(graph, use, locking, kills) is not None
+        return here.locking.reaching(use, kills) is not None
 
     def _binder_sites_in(self, graph: ControlFlowGraph) -> list[CfgNode]:
         found = self._sites_by_graph.get(id(graph))
