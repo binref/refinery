@@ -40,6 +40,7 @@ from test.lib.scripts.ps1.oracle import (
     echo,
     host_info,
     parse_reports,
+    refused_by_the_scan,
     windows_powershell,
 )
 
@@ -5281,6 +5282,44 @@ class Ps1OracleTest(TestBase):
     def download_sample(self, *args, **kwargs):
         raise AssertionError('a test that can reach a PowerShell host may not load a sample')
 
+    def _refused_by_the_scan(
+        self,
+        rows: Sequence[str],
+        measured: dict[str, tuple[str, ...]],
+        after: dict[str, tuple[str, ...]],
+    ) -> set[str]:
+        """
+        The rows whose own text or whose output the host's antimalware scan refused to run, each
+        reported as a skipped sub-test: what the scan refuses is its signature set, so neither
+        transcript says what the row or its output does, and the row is left out of both sides of
+        the comparison.
+        """
+        refused = {
+            row for row in rows
+            if refused_by_the_scan(measured[row]) or refused_by_the_scan(after[row])
+        }
+        for row in sorted(refused):
+            with self.subTest(refused_by_the_scan=row):
+                self.skipTest('the host antimalware scan refused to run the row or its output')
+        return refused
+
+
+class TestPs1TheOracleTellsARefusalOfTheScanFromWhatAScriptDoes(TestBase):
+
+    def test_the_transcript_of_a_script_the_scan_refused_is_a_refusal(self):
+        self.assertTrue(refused_by_the_scan(('THROW\tScriptContainedMaliciousContent',)))
+
+    def test_transcripts_of_scripts_that_ran_are_no_refusal(self):
+        for transcript in (
+            ('ERROR\tInvokeMethodOnNull\tSystem.Management.Automation.RuntimeException', 'INFO\tafter'),
+            ('OUT\tSystem.Byte[]\t65', 'OUT\tSystem.Byte\t65'),
+            ('INFO\tScriptContainedMaliciousContent',),
+            ('THROW\tParseException',),
+            (),
+        ):
+            with self.subTest(transcript=transcript):
+                self.assertFalse(refused_by_the_scan(transcript))
+
 
 class TestPs1OracleIsAvailableOnWindows(TestBase):
 
@@ -5536,13 +5575,15 @@ class TestPs1DeobfuscationPreservesBehaviour(Ps1OracleTest):
             self.assertEqual({claim: measured[claim] for claim in corpus.CLAIMS}, CLAIM_TRANSCRIPTS)
         deobfuscated = rewritten_by(self.ldu('dps1', strict=True), snippets)
         rewritten = [snippet for snippet in snippets if deobfuscated(snippet) != snippet]
+        after = dict(zip(rewritten, behaviours(rewritten, deobfuscated)))
+        refused = self._refused_by_the_scan(rewritten, measured, after)
         changed = sorted(
-            snippet
-            for snippet, after in zip(rewritten, behaviours(rewritten, deobfuscated))
-            if after != measured[snippet]
+            snippet for snippet in rewritten
+            if snippet not in refused and after[snippet] != measured[snippet]
         )
         with self.subTest(law='the output behaves like the input'):
-            self.assertEqual(changed, sorted({**BEHAVIOUR_DEFECTS, **BEHAVIOUR_DIVERGENCES}))
+            self.assertEqual(
+                changed, sorted({**BEHAVIOUR_DEFECTS, **BEHAVIOUR_DIVERGENCES}.keys() - refused))
 
     def test_every_behaviour_defect_is_a_snippet_that_is_run(self):
         self.assertEqual(sorted(set(BEHAVIOUR_DEFECTS) - corpus.executable()), [])
@@ -5580,14 +5621,15 @@ class TestPs1DeobfuscationPreservesTheEnvironmentInterface(Ps1OracleTest):
         measured = what_each_snippet_writes()
         deobfuscated = rewritten_by(self.ldu('dps1', strict=True, env=True), snippets)
         rewritten = [snippet for snippet in snippets if deobfuscated(snippet) != snippet]
+        after = dict(zip(rewritten, behaviours(rewritten, deobfuscated)))
+        refused = self._refused_by_the_scan(rewritten, measured, after)
         changed = sorted(
-            snippet
-            for snippet, after in zip(rewritten, behaviours(rewritten, deobfuscated))
-            if after != measured[snippet]
+            snippet for snippet in rewritten
+            if snippet not in refused and after[snippet] != measured[snippet]
         )
         expected = (
             set(BEHAVIOUR_DEFECTS) | set(BEHAVIOUR_DIVERGENCES)
-        ) - PRESERVED_ENVIRONMENT_HEALS
+        ) - PRESERVED_ENVIRONMENT_HEALS - refused
         self.assertEqual(changed, sorted(expected))
 
     def test_every_healed_environment_defect_is_a_defect_of_the_folding_model(self):
@@ -5698,12 +5740,14 @@ class TestPs1DeobfuscationPreservesValueTypes(Ps1OracleTest):
         with self.subTest(law='every belief about a value type is what powershell does'):
             self.assertEqual(measured, TYPE_TRANSCRIPTS)
         rewrite = rewritten_by(self.ldu('dps1', strict=True), rows)
+        after = dict(zip(rows, behaviours(rows, rewrite)))
+        refused = self._refused_by_the_scan(rows, measured, after)
         changed = sorted(
-            row for row, after in zip(rows, behaviours(rows, rewrite))
-            if after != measured[row]
+            row for row in rows
+            if row not in refused and after[row] != measured[row]
         )
         with self.subTest(law='the output behaves like the row'):
-            self.assertEqual(changed, sorted(TYPE_DEFECTS))
+            self.assertEqual(changed, sorted(set(TYPE_DEFECTS) - refused))
 
     def test_every_type_defect_is_a_row_that_is_run(self):
         self.assertEqual(sorted(set(TYPE_DEFECTS) - set(corpus.TYPES)), [])

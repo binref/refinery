@@ -352,6 +352,25 @@ def behaviours(
         return list(pool.map(lambda snippet: behaviour(snippet, rewrite, timeout), snippets))
 
 
+#: The `FullyQualifiedErrorId` 5.1 reports where the host's antimalware scan refuses a script: it
+#: runs none of it, and the transcript is that one terminating error.
+SCAN_REFUSAL = 'ScriptContainedMaliciousContent'
+
+
+def refused_by_the_scan(transcript: typing.Sequence[str]) -> bool:
+    """
+    Whether *transcript* is the one the host writes where its antimalware scan refused to run the
+    script: an error or a terminating error the scan reports. Which texts the scan refuses is the
+    host's signature set and nothing a script or its deobfuscation decides, so such a transcript
+    says nothing about what the script does.
+    """
+    for line in transcript:
+        kind, _, rest = line.partition('\t')
+        if kind in ('THROW', 'ERROR') and rest.split('\t', 1)[0].startswith(SCAN_REFUSAL):
+            return True
+    return False
+
+
 def echo(sources: typing.Sequence[str], timeout: float = 120.0) -> list[str]:
     """
     What the host received. Nothing here is executed or parsed; this exists so that a transport
