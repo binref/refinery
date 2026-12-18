@@ -17,7 +17,14 @@ from __future__ import annotations
 
 from typing import Iterator, NamedTuple
 
-from refinery.lib.scripts import Block, Node, Statement, Transformer, is_attached
+from refinery.lib.scripts import (
+    Block,
+    Node,
+    Statement,
+    Transformer,
+    attached_since,
+    tree_version,
+)
 from refinery.lib.scripts.ps1.analysis.values import UNKNOWN, evaluate, make_string_literal
 from refinery.lib.scripts.ps1.ast import (
     get_body,
@@ -100,10 +107,16 @@ class Ps1ExpandableStringHoist(Transformer):
         rewrites a string takes the subexpressions of that string out of the tree while their
         statements move before it: a listed body that no longer stands in the tree is skipped,
         since its statements are the moved ones, which the next round reads where they now stand.
+        Whether a body still stands is asked only once this visit has edited the tree, and then of
+        the nodes an edit wrote since (`attached_since`), so a script of many bodies is not climbed
+        and scanned once for each of them.
         """
+        epoch = tree_version(node)
         for container in list(node.walk()):
             body = get_body(container)
-            if body is None or not is_attached(container):
+            if body is None:
+                continue
+            if tree_version(node) != epoch and not attached_since(container, epoch):
                 continue
             i = 0
             while i < len(body):
