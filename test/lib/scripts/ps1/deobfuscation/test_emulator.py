@@ -2569,3 +2569,26 @@ class TestPs1ACommandAnEmulatedBodyRunsIsTheOneItsNameDenotesAtTheCall(TestPs1):
             function f { New-Object byte[] 2 }
             Write-Host (f)
         """), "Write-Host 'mine'")
+
+
+class TestPs1AQuotedMemberNameIsTheMemberItSpells(TestPs1):
+
+    def test_a_member_spelled_like_a_length_minus_a_number_is_not_that_difference(self):
+        self._assertKept("""
+            function f {
+              $a = 'abc'
+              $a.'Length-1'
+            }
+            $x = f
+            Write-Host $x
+        """)
+
+    def test_a_member_spelled_with_a_superscript_digit_is_read_without_failing(self):
+        self._assertKept("""
+            function f {
+              $a = 'abc'
+              $a.'Length-²'
+            }
+            $x = f
+            Write-Host $x
+        """)

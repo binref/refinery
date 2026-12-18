@@ -65,7 +65,6 @@ from refinery.lib.scripts.ps1.analysis.values import (
     convert_as,
     elements_of,
     frozen,
-    integer_at,
     integer_of,
     invariant_text,
     is_value,
@@ -1819,17 +1818,9 @@ class _Ps1Interpreter:
         member = get_member_name(node.member)
         if member is None:
             raise _Ps1InterpreterError
-        name = member.lower()
-        result = self._property(obj, name)
+        result = self._property(obj, member.lower())
         if result is not None:
             return result
-        # The parser reads `$obj.Length-1` as the member `Length-1`.
-        for sign in '+-':
-            prop, found, offset = name.partition(sign)
-            if found and offset.isdigit() and prop.isidentifier():
-                base = self._property(obj, prop)
-                if base is not None:
-                    return self._applied(sign, base, self._answer(integer_at(_INT32, int(offset))))
         raise _Ps1InterpreterError
 
     def _property(self, obj: Ps1Fact, name: str) -> Ps1Fact | None:
