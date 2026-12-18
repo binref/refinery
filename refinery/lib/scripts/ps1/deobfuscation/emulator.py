@@ -97,7 +97,6 @@ from refinery.lib.scripts.ps1.ast import (
     writes_nothing_as_a_statement,
 )
 from refinery.lib.scripts.ps1.data import (
-    PS1_AUTOMATIC_VARIABLES,
     PS1_KNOWN_VARIABLES,
     SIMPLE_IDENTIFIER,
     is_type,
@@ -289,11 +288,12 @@ class _MatchTable(Ps1Fact):
 _MATCHES_NAME = 'matches'
 
 #: Every name the engine supplies a value for that an isolated body does not carry: the automatic
-#: variables and the known session and preference variables, `$FormatEnumerationLimit` and the
-#: `$Maximum*Count` scalars among them. A read of one before the emulated body writes it is refused
-#: rather than answered `$null`, since `$null` is not what the host holds — measured, 5.1 reads
-#: `$FormatEnumerationLimit` as `4`, so `$FormatEnumerationLimit + 1` is `5` and not `1`.
-_ENGINE_SUPPLIED_VARIABLES = PS1_AUTOMATIC_VARIABLES | frozenset(PS1_KNOWN_VARIABLES)
+#: variables, the session defaults and the known session and preference variables,
+#: `$FormatEnumerationLimit`, `$ErrorView` and the `$Maximum*Count` scalars among them. A read of one
+#: before the emulated body writes it is refused rather than answered `$null`, since `$null` is not
+#: what the host holds — measured, 5.1 reads `$FormatEnumerationLimit` as `4`, so
+#: `$FormatEnumerationLimit + 1` is `5` and not `1`, and `'x' + $ErrorView` is `xNormalView`.
+_ENGINE_SUPPLIED_VARIABLES = PS1_ENGINE_VARIABLES | frozenset(PS1_KNOWN_VARIABLES)
 
 
 def _read(value: Ps1Fact) -> Ps1Fact:

@@ -348,9 +348,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "function f { $a = @(0, 0, 0); $i = 0; $a[$i] = ($i = 2); $a -join ',' }; Write-Host (f)":
         'The output writes `2,0,0` where the snippet writes `0,0,2`: an element store evaluates '
         'its right side before the index, and the emulator evaluates the index first.',
-    "$s = 'x' + $ErrorView; Write-Host $s; $ErrorView = 'CategoryView'; Write-Host $ErrorView":
-        'The output writes `x` where the snippet writes `xNormalView`: the session default of '
-        '`$ErrorView` is read as `$null`.',
     'function f { @(0.0).Contains(-0.0) }; Write-Host (f)':
         'The output writes `False` where the snippet writes `True`: `Equals` calls the two zeros '
         'equal, and the emulator compares their signs.',

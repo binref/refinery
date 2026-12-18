@@ -2592,3 +2592,28 @@ class TestPs1AQuotedMemberNameIsTheMemberItSpells(TestPs1):
             $x = f
             Write-Host $x
         """)
+
+
+class TestPs1ASessionDefaultIsNotReadAsNull(TestPs1):
+
+    def test_the_default_error_view_is_not_read_as_null_before_the_script_sets_it(self):
+        self._assertDeobfuscatesTo("""
+            $s = 'x' + $ErrorView
+            Write-Host $s
+            $ErrorView = 'CategoryView'
+            Write-Host $ErrorView
+        """, """
+            $s = "x${ErrorView}"
+            Write-Host $s
+            $ErrorView = 'CategoryView'
+            Write-Host $ErrorView
+        """)
+
+    def test_the_default_error_view_is_not_read_as_null_in_a_function(self):
+        self._assertDeobfuscatesTo("""
+            function f { 'x' + $ErrorView }
+            Write-Host (f)
+        """, """
+            function f { "x${ErrorView}" }
+            Write-Host (f)
+        """)
