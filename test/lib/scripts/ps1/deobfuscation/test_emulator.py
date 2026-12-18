@@ -2605,6 +2605,12 @@ class TestPs1AnArrayContainsAnElementItsEqualsAccepts(TestPs1):
         """)
 
 
+class TestPs1ASwitchDoesNotDecideADecimalAgainstADouble(TestPs1):
+
+    def test_a_decimal_switch_value_against_a_double_clause_is_not_decided(self):
+        self._assertKept("switch (0.1d) { 0.1 { Write-Host 'A' } default { Write-Host 'B' } }")
+
+
 class TestPs1ASessionDefaultIsNotReadAsNull(TestPs1):
 
     def test_the_default_error_view_is_not_read_as_null_before_the_script_sets_it(self):

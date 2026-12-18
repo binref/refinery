@@ -4469,9 +4469,15 @@ def switch_matches(value: Ps1Fact, condition: Ps1Fact, case_sensitive: bool = Fa
     `-eq` direction gives: `'True'` matches `$true`, `'007'` does not match `7`, `5` does not match
     `'005'`, and `$null` matches only `''`. A text either side carries beyond ASCII is a collation
     there and not a reading of code points, and the two agree only where both operands are ASCII.
+    A Decimal beside a Double is not decided: one of them is converted to the other's type first,
+    measured `0.1d` matches `0.1`, and Python compares the two exactly, as `_numeric_pair` refuses
+    to as well.
     """
     numbers = [_switch_number(one) for one in (value, condition)]
     if numbers[0] is not None and numbers[1] is not None:
+        kinds = {type(number) for number in numbers}
+        if decimal.Decimal in kinds and float in kinds:
+            return None
         return numbers[0] == numbers[1]
     left, right = _switch_text(value), _switch_text(condition)
     if left is None or right is None or not left.isascii() or not right.isascii():
