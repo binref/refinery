@@ -5644,6 +5644,8 @@ UNREWRITTEN_SNIPPETS: frozenset[str] = frozenset({
     "Write-Host ([regex]::Replace('abc', '(b)', '[$1]', 4))",
     "Write-Host ([regex]::Replace('ab', 'a|ab', 'x', 'RightToLeft'))",
     'Write-Host ([Text.Encoding]::Default.GetString([byte[]](0x80)))',
+    "& 'Wri`te-Host' 'x'",
+    "Invoke-Expression \"Write-Host 'abc\"\nWrite-Host 'after'",
 })
 
 
