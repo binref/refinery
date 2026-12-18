@@ -617,11 +617,11 @@ def may_write_what_it_is_handed(call: Ps1InvokeMember) -> bool:
         if (resolved.generic_definition, member.lower()) in _PURE_STATIC_METHODS:
             return False
         return not keeps_nothing(resolved, member, static=True)
-    if describes(None, member, len(call.arguments), static=False):
+    named = None if receiver is None else resolve_expression_type(receiver)
+    if describes(named, member, len(call.arguments), static=False):
         return False
     if member.lower() in _PURE_INSTANCE_METHODS:
         return False
-    named = None if receiver is None else resolve_expression_type(receiver)
     return named is None or not keeps_nothing(named, member, static=False)
 
 

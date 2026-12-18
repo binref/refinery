@@ -2663,6 +2663,43 @@ class TestPs1ACallFillingABufferArgumentDoesNotGetTheBuffersValue(TestPs1):
             Write-Host ([BitConverter]::ToInt32($len, 0))
         """)), output)
 
+    def test_an_array_a_collection_keeps_folds_across_calls_that_store_into_no_argument(self):
+        for setup, between, also in (
+            ((), "$t = $q.Replace('a', 'b')", ' $t'),
+            (('$sb = New-Object Text.StringBuilder',), "[void]$sb.Append('x')", ' $sb'),
+            (('$h = @{}',), "$h.Add('a', 1)", ' $h.Count'),
+            ((), '$t = $e.GetString($u)', ' $t'),
+            ((), '$t = (Read-Host).ToUpper()', ' $t'),
+        ):
+            with self.subTest(between):
+                source = '\n'.join((
+                    *setup,
+                    '$k = [byte[]](72, 105)',
+                    '$l = New-Object Collections.ArrayList',
+                    '[void]$l.Add($k)',
+                    between,
+                    F'Write-Host ([Text.Encoding]::ASCII.GetString($k)){also}',
+                ))
+                expected = '\n'.join((
+                    *setup,
+                    '$l = New-Object Collections.ArrayList',
+                    '[void]$l.Add([byte[]](0x48, 0x69))',
+                    between,
+                    F"Write-Host 'Hi'{also}",
+                ))
+                self._assertDeobfuscatesTo(source, expected)
+
+    def test_the_buffer_a_random_generator_spelled_by_its_type_fills_is_not_folded(self):
+        self._assertDeobfuscatesTo("""
+            $k = New-Object byte[] 4
+            (New-Object Security.Cryptography.RNGCryptoServiceProvider).GetBytes($k)
+            Write-Host ([BitConverter]::ToString($k))
+        """, """
+            $k = [byte[]](0x00, 0x00, 0x00, 0x00)
+            (New-Object Security.Cryptography.RNGCryptoServiceProvider).GetBytes($k)
+            Write-Host ([BitConverter]::ToString($k))
+        """)
+
     def test_a_buffer_handed_to_a_method_no_table_describes_keeps_its_name(self):
         self._assertKept(inspect.cleandoc("""
             $b = [byte[]](0x00, 0x00)

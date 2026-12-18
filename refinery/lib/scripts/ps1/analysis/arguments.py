@@ -169,22 +169,36 @@ _STATIC_WRITES = _floored({
 #: slot, cannot be told apart without a receiver type, and a row for that member would refuse the
 #: single most-folded call in an obfuscated script. It is left out deliberately, and it is the one
 #: written slot this module knows of and does not answer — see `written_slots`.
+#:
+#: A member no row describes may write anything it reaches
+#: (`refinery.lib.scripts.ps1.analysis.effects.may_write_what_it_is_handed`), so the members a
+#: script calls between storing an array and reading it back are described here even where they
+#: write nothing they are handed: a collection or a builder that grows writes its receiver alone,
+#: and `String.Replace` and `Encoding.GetString` write nothing at all.
 _INSTANCE_WRITES = _floored({
     ('array', 'copyto')                 : {2: (0,)},
     ('array', 'setvalue')               : {2: (RECEIVER,), 3: (RECEIVER,), 4: (RECEIVER,)},
+    ('collections.arraylist', 'add')    : {1: (RECEIVER,)},
+    ('collections.arraylist', 'addrange'): {1: (RECEIVER,)},
+    ('collections.arraylist', 'insert') : {2: (RECEIVER,)},
     ('collections.arraylist', 'clear')  : {0: (RECEIVER,)},
     ('collections.arraylist', 'copyto') : {1: (0,), 2: (0,), 4: (1,)},
     ('collections.arraylist', 'reverse'): {0: (RECEIVER,), 2: (RECEIVER,)},
     ('collections.arraylist', 'sort')   : {0: (RECEIVER,), 1: (RECEIVER,), 3: (RECEIVER,)},
     ('collections.bitarray', 'set')     : {2: (RECEIVER,)},
+    ('hashtable', 'add')                : {2: (RECEIVER,)},
     ('io.stream', 'read')               : {3: (0,)},
     ('io.textreader', 'readblock')      : {3: (0,)},
     ('random', 'nextbytes')             : {1: (0,)},
     ('security.cryptography.randomnumbergenerator', 'getnonzerobytes'): {1: (0,)},
     ('security.cryptography.icryptotransform', 'transformblock'): {5: (3,)},
     ('string', 'copyto')                : {4: (1,)},
+    ('string', 'replace')               : {2: ()},
     ('text.encoding', 'getbytes')       : {1: (), 3: (), 4: (), 5: (3,)},
     ('text.encoding', 'getchars')       : {1: (), 3: (), 4: (), 5: (3,)},
+    ('text.encoding', 'getstring')      : {1: (), 2: (), 3: ()},
+    ('text.stringbuilder', 'append')    : {1: (RECEIVER,), 2: (RECEIVER,), 3: (RECEIVER,)},
+    ('text.stringbuilder', 'appendline'): {0: (RECEIVER,), 1: (RECEIVER,)},
 }, static=False)
 
 
@@ -333,15 +347,22 @@ def describes(type_name: Ps1TypeName | None, member: str, arity: int, *, static:
     that `written_slots` answers is the table's silence and not a claim: the member is code this
     module has not read, and `Socket.Receive($buffer)` fills its buffer as `Stream.Read` does.
 
-    A row for the type the call is spelled on describes every arity, the ones no overload takes
-    among them, since 5.1 binds none of those. Where the type is not known, a row of that name
-    describes only the arities it was written for.
+    A row for the type a static call is spelled on describes every arity, the ones no overload takes
+    among them, since 5.1 binds none of those. A call on a value is described by a row of that name
+    for the arity it was written for, and where the type of the value is known, only by a row for a
+    type the value is one of: `Encoding.GetBytes($s)` writes nothing, where the `GetBytes($buffer)`
+    of a random number generator fills its buffer.
     """
     table = _STATIC_WRITES if static else _INSTANCE_WRITES
     wanted = member.lower()
-    if type_name is not None:
+    if type_name is not None and static:
         return (type_name.generic_definition, wanted) in table
-    return any(name == wanted and arity in by_arity for (_, name), by_arity in table.items())
+    return any(
+        name == wanted
+        and arity in by_arity
+        and (type_name is None or data.is_assignable_to(type_name, declared) is True)
+        for (declared, name), by_arity in table.items()
+    )
 
 
 def _across_every_type(member: str, arity: int, *, static: bool) -> Ps1WrittenSlots:
