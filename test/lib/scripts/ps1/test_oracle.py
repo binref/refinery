@@ -409,14 +409,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
         'The output writes `[hello]` where the snippet writes `hello` and `[]`: the block runs in '
         'the caller\'s scope and rebinds the alias, and `-NoNewScope` is not read as running '
         'there, so the use after it is resolved to the old target.',
-    "Write-Host ([Text.Encoding]::UTF16.GetString([byte[]](65, 0))); Write-Host 'after'":
-        'The output writes `A` where the snippet reports InvokeMethodOnNull: .NET has no '
-        '`Encoding.UTF16`, and the fold decodes any name Python knows.',
-    "Write-Host ([Text.Encoding]::Latin1.GetString([byte[]](72, 105))); Write-Host 'after'":
-        'The same with `Latin1`, which .NET Framework does not have.',
-    'Write-Host ([Text.Encoding]::Default.GetString([byte[]](0x80)))':
-        'The output writes U+0080 where the snippet writes `€`: `Default` is the host\'s ANSI code '
-        'page, and the fold decodes it as Latin-1.',
     "Set-StrictMode -Version 2; try { Write-Host 'abc'.Foo } catch { Write-Host 'caught' }":
         'The output writes an empty line where the snippet writes `caught`: under strict mode 2 '
         'a missing member raises, and the fold reads it as `$null`.',
@@ -507,22 +499,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "$h = @{ToString = 'x'}; try { Write-Host $h.ToString.Invoke() } catch { Write-Host 'caught' }":
         'The output writes `System.Collections.Hashtable` where the snippet writes `caught`: the '
         'key of the table shadows the method, so `Invoke` is called on a String.',
-    'iex (New-Object IO.StreamReader((New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(,'
-    "[Convert]::FromBase64String('H4sIAAAAAAAEAHu/e394UWZJqq5HfnGJQkYmAK/hUkwQAAAA'))), "
-    '[IO.Compression.CompressionMode]::Decompress)))).ReadToEnd()':
-        'The output reports CommandNotFound where the snippet writes `hi`: the reader strips the '
-        'byte order mark, and the inlined code keeps it as a command name.',
-    '$e = [Text.Encoding]::Unicode; '
-    'iex (New-Object IO.StreamReader((New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(,'
-    "[Convert]::FromBase64String('H4sIAAAAAAAEAAtnKGLIZChhSGXQZfBgyGcoBrIVGDKAYgD/LG9HGgAAAA=='))), "
-    '[IO.Compression.CompressionMode]::Decompress)), $e)).ReadToEnd()':
-        'The output reports CommandNotFound where the snippet writes `hi`: the encoding held in '
-        'the variable is not read, and the payload is decoded as UTF-8.',
-    'iex (New-Object IO.StreamReader((New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(,'
-    "[Convert]::FromBase64String('H4sIAAAAAAAEAAsvyixJ1fXILy5RyMgEAAUDLmYNAAAA'))), "
-    "[IO.Compression.CompressionMode]::Compress)))).ReadToEnd(); Write-Host 'after'":
-        'The output writes `hi` where the snippet reports ConstructorInvokedThrowException: a '
-        'stream opened to compress cannot be read, and the inlining decompresses it anyway.',
     "$s = '76492d1116743f0423413b16050a5345MgB8AEwAcwB1AE0AdABUAEgATwA1ADMARwA4AG8AbQBvADUAMgBsAGYAZgBo"
     'AEEAPQA9AHwAOAA1AGEAZQBiAGYANQA5ADAAOQBhADkANgAxADkAMgBjADUAZgBmADUANgA0ADkAZABmADEAMQBiAGYAZABmAA'
     "==' | ConvertTo-SecureString -Key (1..16); $c = New-Object PSCredential('u', $s); "

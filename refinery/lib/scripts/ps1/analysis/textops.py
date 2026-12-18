@@ -15,6 +15,7 @@ the caller's question.
 from __future__ import annotations
 
 import base64
+import codecs
 import decimal
 import math
 import re
@@ -42,7 +43,7 @@ from refinery.lib.scripts.ps1.analysis.values import (
     type_of,
 )
 from refinery.lib.scripts.ps1.data import (
-    ENCODING_MAP,
+    DOTNET_ENCODINGS,
     FORMAT_PATTERN,
     named_type,
     resolve_type,
@@ -795,19 +796,62 @@ def _octets(fact: Ps1Fact) -> bytes | None:
     return bytes(octets)
 
 
+def dotnet_decoded(encoding: str, octets: bytes) -> str | None:
+    """
+    The text `GetString` of the encoding `[Text.Encoding]::<encoding>` makes of *octets*, or `None`
+    where that is not known here: a name `refinery.lib.scripts.ps1.data.DOTNET_ENCODINGS` does not
+    hold is no encoding at all on the host, and a byte sequence the encoding does not decode is
+    refused, because .NET writes a replacement character there where Python raises, and which one
+    it writes is not something this computes.
+    """
+    codec = DOTNET_ENCODINGS.get(encoding.lower())
+    if codec is None:
+        return None
+    try:
+        return octets.decode(codec)
+    except UnicodeDecodeError:
+        return None
+
+
+#: The byte order marks a `System.IO.StreamReader` looks for at the start of a stream it was not told
+#: to take as written, each with the codec it then reads the rest in. The UTF-32 mark is tested before
+#: the UTF-16 one it begins with, as the reader does.
+_BYTE_ORDER_MARKS = (
+    (codecs.BOM_UTF32_LE, 'utf-32-le'),
+    (codecs.BOM_UTF32_BE, 'utf-32-be'),
+    (codecs.BOM_UTF8, 'utf-8'),
+    (codecs.BOM_UTF16_LE, 'utf-16-le'),
+    (codecs.BOM_UTF16_BE, 'utf-16-be'),
+)
+
+
+def stream_reader_text(octets: bytes, encoding: str = 'utf8') -> str | None:
+    """
+    What `ReadToEnd` of a `System.IO.StreamReader` built over a stream of *octets* returns, where the
+    reader was handed the encoding `[Text.Encoding]::<encoding>` or none (UTF-8). Both constructors
+    detect a byte order mark: a stream that opens with one is read in the encoding it marks, whatever
+    the reader was handed, and the mark is not part of the text. Measured, a gzip payload holding
+    `Write-Host hi` behind a UTF-8 mark runs as `Write-Host hi`.
+    """
+    for mark, codec in _BYTE_ORDER_MARKS:
+        if octets.startswith(mark):
+            try:
+                return octets[len(mark):].decode(codec)
+            except UnicodeDecodeError:
+                return None
+    return dotnet_decoded(encoding, octets)
+
+
 def decoded_text(items: Ps1Fact, encoding: str) -> Ps1Fact:
     """
-    What `GetString` of the named .NET encoding produces from a collection of bytes. A byte
-    sequence the encoding does not decode is refused: .NET writes a replacement character there
-    where Python raises, and which one it writes is not something this computes.
+    What `GetString` of the named .NET encoding produces from a collection of bytes, through
+    `dotnet_decoded`.
     """
     octets = _octets(items)
     if octets is None:
         return UNKNOWN
-    try:
-        return _string(octets.decode(ENCODING_MAP.get(encoding.lower(), encoding.lower())))
-    except (UnicodeDecodeError, LookupError):
-        return UNKNOWN
+    text = dotnet_decoded(encoding, octets)
+    return UNKNOWN if text is None else _string(text)
 
 
 def _culture_free_text(fact: Ps1Fact) -> str | None:

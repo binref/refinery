@@ -62,6 +62,7 @@ from refinery.lib.scripts.ps1.analysis.values import read, type_of, unwrap_to_ar
 from refinery.lib.scripts.ps1.analysis.world import runs_code_it_cannot_read
 from refinery.lib.scripts.ps1.ast import (
     assignment_of,
+    encoding_property,
     is_builtin_variable,
     is_reference_cast,
     stored_value,
@@ -84,9 +85,12 @@ def may_be_changed_in_place(value: Expression) -> bool:
     all — `$s[0] = 'x'` on a String raises rather than writing — so a copy of one is the object.
     An array is not, and neither is a value the domain declines to name: the list of objects a store
     can reach is not one this can finish, so anything it cannot read is answered `True`. A type
-    literal is the `System.Type` it spells, which holds nothing a store can reach.
+    literal is the `System.Type` it spells, which holds nothing a store can reach, and an encoding
+    `System.Text.Encoding` names by a static property is the read-only object the property hands
+    out to every caller.
     """
-    if isinstance(unwrap_parens(value), Ps1TypeExpression):
+    unwrapped = unwrap_parens(value)
+    if isinstance(unwrapped, Ps1TypeExpression) or encoding_property(unwrapped) is not None:
         return False
     named = type_of(read(value))
     return named is None or bool(named.ranks)

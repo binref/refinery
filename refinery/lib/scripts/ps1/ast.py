@@ -18,6 +18,7 @@ from typing import Callable, Iterator, NamedTuple, TypeGuard
 from refinery.lib.scripts import Block, Node, Statement, owning_field
 from refinery.lib.scripts.ps1.data import (
     BUILTIN_VARIABLES,
+    DOTNET_ENCODINGS,
     KNOWN_ALIAS,
     KNOWN_CMDLETS,
     PROGRAM_NAMES,
@@ -445,6 +446,26 @@ def get_member_name(member: str | Expression) -> str | None:
     if isinstance(member, Ps1StringLiteral):
         return member.value
     return None
+
+
+def encoding_property(node: Node | None) -> str | None:
+    """
+    The lowercase name of the encoding *node* reads, where it is `[Text.Encoding]::X` for a static
+    property `refinery.lib.scripts.ps1.data.DOTNET_ENCODINGS` holds, and `None` for anything else:
+    another name reads `$null` on the host.
+    """
+    if not isinstance(node, Ps1MemberAccess):
+        return None
+    if node.access != Ps1AccessKind.STATIC:
+        return None
+    if not isinstance(node.object, Ps1TypeExpression):
+        return None
+    if not is_type(node.object.name, 'System.Text.Encoding'):
+        return None
+    name = get_member_name(node.member)
+    if name is None or name.lower() not in DOTNET_ENCODINGS:
+        return None
+    return name.lower()
 
 
 def extract_positional_values(

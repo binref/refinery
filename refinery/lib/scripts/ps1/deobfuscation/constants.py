@@ -54,6 +54,7 @@ from refinery.lib.scripts.ps1.analysis.variable_types import (
 from refinery.lib.scripts.ps1.analysis.world import runs_code_supplied_as_data
 from refinery.lib.scripts.ps1.ast import (
     assignment_of,
+    encoding_property,
     get_member_name,
     stored_value,
     unwrap_assignment_target,
@@ -345,12 +346,15 @@ def _constant_value_key(node: Node) -> tuple | None:
 
     A type literal is not a value the domain names — `[int]` as a value is a `System.RuntimeType` —
     and it is keyed here by the name it writes, because the inliner only ever compares one of these
-    against another.
-
+    against another. An encoding `System.Text.Encoding` names by a static property is keyed by that
+    name for the same reason: the property hands out one object for the life of the process, which
+    no script can change, so a read of the variable that holds it is a read of the property.
     """
     node = unwrap_parens(node)
     if isinstance(node, Ps1TypeExpression):
         return ('type', node.name)
+    if (encoding := encoding_property(node)) is not None:
+        return ('encoding', encoding)
     fact = read(node)
     return None if fact is UNKNOWN else ('value', fact)
 

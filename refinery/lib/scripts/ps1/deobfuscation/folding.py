@@ -3,7 +3,6 @@ PowerShell constant folding transforms.
 """
 from __future__ import annotations
 
-import codecs
 import re
 
 from typing import Iterator, NamedTuple, TypeGuard
@@ -18,6 +17,7 @@ from refinery.lib.scripts.ps1.analysis.textops import (
     StringMethodError,
     apply_format_string,
     apply_string_method,
+    dotnet_decoded,
     dotnet_from_base64,
     dotnet_regex_replace,
 )
@@ -51,7 +51,6 @@ from refinery.lib.scripts.ps1.analysis.values import (
 from refinery.lib.scripts.ps1.analysis.worldflow import Ps1WorldReach
 from refinery.lib.scripts.ps1.ast import get_member_name, unwrap_parens
 from refinery.lib.scripts.ps1.data import (
-    ENCODING_MAP,
     SHAPE_MEMBERS,
     MemberLookup,
     instance_overloads,
@@ -896,15 +895,8 @@ class Ps1ConstantFolding(Transformer):
             if len(node.arguments) == 1:
                 raw_bytes = collect_byte_array(node.arguments[0])
                 if raw_bytes is not None:
-                    encoding = ENCODING_MAP.get(
-                        encoding_name.lower(), encoding_name)
-                    try:
-                        codecs.lookup(encoding)
-                    except LookupError:
-                        encoding = 'utf-8'
-                    try:
-                        decoded_str = raw_bytes.decode(encoding)
-                    except Exception:
+                    decoded_str = dotnet_decoded(encoding_name, raw_bytes)
+                    if decoded_str is None:
                         return None
                     return make_string_literal(decoded_str)
         if is_static_type_call(node, 'system.string'):

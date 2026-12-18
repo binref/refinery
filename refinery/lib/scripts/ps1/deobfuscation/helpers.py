@@ -18,6 +18,7 @@ from refinery.lib.scripts.ps1.analysis.values import (
     make_string_literal,
 )
 from refinery.lib.scripts.ps1.ast import (
+    encoding_property,
     get_command_name,
     get_member_name,
     get_named_blocks,
@@ -39,7 +40,6 @@ from refinery.lib.scripts.ps1.model import (
     Ps1ExpressionStatement,
     Ps1HereString,
     Ps1InvokeMember,
-    Ps1MemberAccess,
     Ps1ParenExpression,
     Ps1ScopeModifier,
     Ps1Script,
@@ -148,23 +148,13 @@ def is_static_type_call(node: Ps1InvokeMember, canonical: str) -> bool:
 
 def detect_encoding_chain(node: Ps1InvokeMember) -> str | None:
     """
-    If *node* is `[Text.Encoding]::X.GetString(args)`, return the encoding member name (e.g.
-    `'UTF8'`).  Otherwise return `None`.
+    If *node* is `[Text.Encoding]::X.GetString(args)`, return the encoding name
+    `refinery.lib.scripts.ps1.ast.encoding_property` reads. Otherwise return `None`.
     """
     member = get_member_name(node.member)
     if member is None or member.lower() != 'getstring':
         return None
-    obj = node.object
-    if not isinstance(obj, Ps1MemberAccess):
-        return None
-    if obj.access != Ps1AccessKind.STATIC:
-        return None
-    if not isinstance(obj.object, Ps1TypeExpression):
-        return None
-    if not is_type(obj.object.name, 'System.Text.Encoding'):
-        return None
-    enc_name = get_member_name(obj.member)
-    return enc_name
+    return encoding_property(node.object)
 
 
 def extract_foreach_scriptblock(

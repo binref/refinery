@@ -1020,10 +1020,16 @@ GET_COMMAND_ALIASES = frozenset({'get-command', 'gcm'})
 
 FOREACH_ALIASES = frozenset({'%', 'foreach', 'foreach-object'})
 
-ENCODING_MAP = {
+#: The encodings `System.Text.Encoding` has a static property for on .NET Framework, by the
+#: lowercase property name, each with the Python codec that decodes as it does. Any other name is no
+#: property there and reads `$null` (measured: `UTF16` and `Latin1` raise `InvokeMethodOnNull` at
+#: `GetString`). `Default` is the host's ANSI code page, which agrees with ASCII below 0x80 and with
+#: no one code page above it (measured: byte 0x80 is `€` on a cp1252 host), so its codec is the
+#: ASCII one that refuses every byte above.
+DOTNET_ENCODINGS: dict[str, str] = {
     'ascii'            : 'ascii',            # noqa
     'bigendianunicode' : 'utf-16-be',        # noqa
-    'default'          : 'latin-1',          # noqa
+    'default'          : 'ascii',            # noqa
     'unicode'          : 'utf-16-le',        # noqa
     'utf7'             : 'utf-7',            # noqa
     'utf8'             : 'utf-8',            # noqa

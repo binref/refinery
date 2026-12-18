@@ -2635,23 +2635,20 @@ class TestPs1AnArrayAddedToAnArrayAddsItsElements(TestPs1):
 
 class TestPs1AnEncodingIsReadOnlyWhereItsTextIsFixed(TestPs1):
 
-    @backlog
     def test_a_name_the_encoding_class_lacks_reads_null(self):
         self._assertKept(inspect.cleandoc("""
             Write-Host ([Text.Encoding]::UTF16.GetString([byte[]](65, 0)))
             Write-Host 'after'
         """))
 
-    @backlog
     def test_an_encoding_newer_than_the_dotnet_framework_reads_null(self):
         self._assertKept(inspect.cleandoc("""
             Write-Host ([Text.Encoding]::Latin1.GetString([byte[]](72, 105)))
             Write-Host 'after'
         """))
 
-    @backlog
     def test_the_default_encoding_decodes_a_byte_above_ascii_by_the_host_code_page(self):
-        self._assertKept('Write-Host ([Text.Encoding]::Default.GetString([byte[]](0x80)))')
+        self._assertKept('Write-Host ([Text.Encoding]::Default.GetString([byte[]](,128)))')
 
 
 class TestPs1AMissingMemberRaisesUnderStrictModeTwo(TestPs1):

@@ -19,20 +19,23 @@ from refinery.lib.scripts.ps1.analysis.blocks import (
     runs_alike_in_the_scope_around_it,
 )
 from refinery.lib.scripts.ps1.analysis.cache import model_cache
-from refinery.lib.scripts.ps1.analysis.textops import dotnet_from_base64
-from refinery.lib.scripts.ps1.analysis.values import collect_byte_array, is_fault_free
+from refinery.lib.scripts.ps1.analysis.textops import dotnet_from_base64, stream_reader_text
+from refinery.lib.scripts.ps1.analysis.values import collect_byte_array, integer_of, is_fault_free, read
 from refinery.lib.scripts.ps1.ast import (
+    encoding_property,
     extract_new_object,
     get_body,
     get_command_name,
+    get_member_name,
     get_named_blocks,
     is_scriptblock_create,
     is_using_statement,
     normalize_dotnet_type_name,
     resolve_command_name,
     string_value,
+    unwrap_parens,
 )
-from refinery.lib.scripts.ps1.data import ENCODING_MAP, is_type
+from refinery.lib.scripts.ps1.data import is_type
 from refinery.lib.scripts.ps1.deobfuscation.helpers import (
     extract_foreach_scriptblock,
     parsed_code,
@@ -255,21 +258,26 @@ def _try_extract_scriptblock_create_arg(expr: Expression) -> Expression | None:
     return expr.arguments[0]
 
 
-def _resolve_encoding(expr: Expression) -> str | None:
+def _opens_to_decompress(mode: Expression) -> bool:
     """
-    Resolve `[Text.Encoding]::ASCII` and similar to a Python codec name.
+    Whether *mode*, the second argument of a `DeflateStream` or `GZipStream`, opens the stream to
+    decompress: `[IO.Compression.CompressionMode]::Decompress`, its name as text, or its value `0`.
+    A stream opened to compress cannot be read, and the read raises on the host.
     """
-    if not isinstance(expr, Ps1MemberAccess):
-        return None
-    if expr.access != Ps1AccessKind.STATIC:
-        return None
-    if not isinstance(expr.object, Ps1TypeExpression):
-        return None
-    if not is_type(expr.object.name, 'System.Text.Encoding'):
-        return None
-    if not isinstance(expr.member, str):
-        return None
-    return ENCODING_MAP.get(expr.member.lower())
+    if isinstance(mode, Ps1ParenExpression) and mode.expression is not None:
+        return _opens_to_decompress(mode.expression)
+    if (
+        isinstance(mode, Ps1MemberAccess)
+        and mode.access == Ps1AccessKind.STATIC
+        and isinstance(mode.object, Ps1TypeExpression)
+        and is_type(mode.object.name, 'System.IO.Compression.CompressionMode')
+    ):
+        name = get_member_name(mode.member)
+        return name is not None and name.lower() == 'decompress'
+    text = string_value(mode)
+    if text is not None:
+        return text.strip().lower() == 'decompress'
+    return integer_of(read(mode)) == 0
 
 
 def _try_evaluate(
@@ -361,35 +369,28 @@ def _try_evaluate(
         if tn == 'io.memorystream' and len(ctor_args) >= 1:
             return _try_evaluate(ctor_args[0], bindings, shadowed)
 
-        if tn == 'io.compression.deflatestream' and len(ctor_args) >= 1:
+        if tn in ('io.compression.deflatestream', 'io.compression.gzipstream'):
+            if len(ctor_args) not in (2, 3) or not _opens_to_decompress(ctor_args[1]):
+                return None
             data = _try_evaluate(ctor_args[0], bindings, shadowed)
             if isinstance(data, bytes):
                 try:
+                    if tn == 'io.compression.gzipstream':
+                        return gzip.decompress(data)
                     return zlib.decompress(data, -15)
                 except Exception:
                     return None
 
-        if tn == 'io.compression.gzipstream' and len(ctor_args) >= 1:
-            data = _try_evaluate(ctor_args[0], bindings, shadowed)
-            if isinstance(data, bytes):
-                try:
-                    return gzip.decompress(data)
-                except Exception:
-                    return None
-
-        if tn == 'io.streamreader' and len(ctor_args) >= 1:
+        if tn == 'io.streamreader' and len(ctor_args) in (1, 2):
             data = _try_evaluate(ctor_args[0], bindings, shadowed)
             if not isinstance(data, bytes):
                 return None
-            codec = 'utf-8'
-            if len(ctor_args) >= 2:
-                resolved = _resolve_encoding(ctor_args[1])
-                if resolved is not None:
-                    codec = resolved
-            try:
-                return data.decode(codec)
-            except Exception:
+            if len(ctor_args) == 1:
+                return stream_reader_text(data)
+            encoding = encoding_property(unwrap_parens(ctor_args[1]))
+            if encoding is None:
                 return None
+            return stream_reader_text(data, encoding)
 
     if isinstance(expr, Ps1Pipeline):
         return _try_evaluate_pipeline(expr, bindings, shadowed)
