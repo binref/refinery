@@ -348,13 +348,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
         'The output writes `[hello]` where the snippet writes `hello` and `[]`: the block runs in '
         'the caller\'s scope and rebinds the alias, and `-NoNewScope` is not read as running '
         'there, so the use after it is resolved to the old target.',
-    "Write-Error 'e' -ErrorAction SilentlyContinue; Set-Alias zzq Write-Host; $s = ${variable:?}; zzq $s":
-        'The output writes `False` where the snippet writes `True`: `${variable:?}` reads the '
-        'success of the `Set-Alias`, which is removed, so it reads that of the `Write-Error`.',
-    "Set-Alias zzq Write-Host; zzq 'a'; "
-    "Write-Output ($null -ne $ExecutionContext.InvokeCommand.GetCommand('zzq', 'Alias'))":
-        'The output writes `False` where the snippet writes `True`: the alias is looked up by the '
-        'command intrinsics, which is not read as a lookup, so its definition is removed.',
     "$l = [Lazy[object]]::new([Func[object]]{ Write-Host 'made'; 1 }); "
     '$l | Select-Object -ExpandProperty Value | Out-Null':
         'The output writes nothing where the snippet writes `made`: reading `Value` runs the '

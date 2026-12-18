@@ -120,8 +120,10 @@ from refinery.lib.scripts.ps1.analysis.world import (
     touches_identity_provider,
 )
 from refinery.lib.scripts.ps1.ast import (
+    COMMAND_LOOKUP_METHODS,
     consumes_a_value,
     get_command_name,
+    get_member_name,
     has_wildcard,
     implicit_get_retry,
     is_opaque_dispatch,
@@ -136,10 +138,12 @@ from refinery.lib.scripts.ps1.data import (
     module_qualified_command,
 )
 from refinery.lib.scripts.ps1.model import (
+    Ps1AccessKind,
     Ps1CommandArgument,
     Ps1CommandArgumentKind,
     Ps1CommandInvocation,
     Ps1HereString,
+    Ps1InvokeMember,
     Ps1ScopeModifier,
     Ps1Script,
     Ps1ScriptBlock,
@@ -221,6 +225,23 @@ _READ_NAME_PARAMETER = 'Name'
 #: so removing one is visible to any read of it.
 _SUCCESS_VARIABLE = '?'
 
+#: The qualifiers under which a read of `_SUCCESS_VARIABLE` reads the flag a command sets:
+#: `${variable:?}` is the same variable read off its drive.
+_SUCCESS_SCOPES = frozenset({
+    Ps1ScopeModifier.NONE,
+    Ps1ScopeModifier.LOCAL,
+    Ps1ScopeModifier.VARIABLE,
+})
+
+
+def _reads_the_success_flag(node: Node) -> bool:
+    return (
+        isinstance(node, Ps1Variable)
+        and node.scope in _SUCCESS_SCOPES
+        and node.name == _SUCCESS_VARIABLE
+    )
+
+
 #: The automatic variables a terminating error writes and a handler does not clear, beside `$?`.
 #: `$LASTEXITCODE` is not among them: measured on 5.1, a caught `CommandNotFoundException`
 #: leaves it at whatever the last native program put there.
@@ -265,6 +286,31 @@ _SET_ALIAS = 'set-alias'
 #: The block reaches that make a script block a value first and code second, so that its statements
 #: are read out as text whether or not anything ever runs them.
 _HELD_BLOCK_REACH = frozenset({Ps1BlockReach.STORED, Ps1BlockReach.UNKNOWN})
+
+
+#: What `_looked_up_by_the_intrinsics` answers for a lookup whose name this cannot read.
+_EVERY_NAME = ''
+
+
+def _looked_up_by_the_intrinsics(call: Ps1InvokeMember) -> str | None:
+    """
+    The lowercased command name a lookup method of the command intrinsics is handed, as
+    `$ExecutionContext.InvokeCommand.GetCommand('zzq', 'Alias')` hands it `zzq`; `_EVERY_NAME` for
+    a lookup handed a name this cannot read or a pattern, and `None` for a call that is no lookup.
+    The receiver is not asked for: the intrinsics may be held in a variable, and a method of one of
+    these names on any other object only keeps a definition.
+    """
+    if call.access is not Ps1AccessKind.INSTANCE:
+        return None
+    method = get_member_name(call.member)
+    if method is None or method.lower() not in COMMAND_LOOKUP_METHODS:
+        return None
+    if not call.arguments:
+        return _EVERY_NAME
+    name = string_value(call.arguments[0])
+    if name is None or has_wildcard(name):
+        return _EVERY_NAME
+    return normalize_command_name(name)
 
 
 def _read_name_arguments(cmd: Ps1CommandInvocation, command: str) -> frozenset[str] | None:
@@ -647,6 +693,13 @@ class Ps1CommandModel:
                 if node.scope is Ps1ScopeModifier.ALIAS:
                     names.add(node.name.lower())
                 continue
+            if isinstance(node, Ps1InvokeMember):
+                looked_up = _looked_up_by_the_intrinsics(node)
+                if looked_up is _EVERY_NAME:
+                    return None
+                if looked_up is not None:
+                    names.add(looked_up)
+                continue
             if not isinstance(node, Ps1CommandInvocation):
                 continue
             resolution = self._resolution(node)
@@ -685,12 +738,7 @@ class Ps1CommandModel:
         return self._reads_success
 
     def _collect_reads_command_success(self) -> bool:
-        return any(
-            isinstance(node, Ps1Variable)
-            and node.scope is Ps1ScopeModifier.NONE
-            and node.name == _SUCCESS_VARIABLE
-            for node in self._root.walk()
-        )
+        return any(_reads_the_success_flag(node) for node in self._root.walk())
 
     def function_drive_reads(self) -> frozenset[str]:
         """
@@ -815,7 +863,7 @@ class Ps1CommandModel:
             if isinstance(node, Ps1Variable):
                 if node.name.lower() in _ERROR_RECORD_VARIABLES:
                     persistent.add(node)
-                elif node.scope is Ps1ScopeModifier.NONE and node.name == _SUCCESS_VARIABLE:
+                elif _reads_the_success_flag(node):
                     success.add(node)
             elif isinstance(node, Ps1CommandInvocation):
                 for reference in named_references(node):

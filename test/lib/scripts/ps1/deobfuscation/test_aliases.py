@@ -811,7 +811,6 @@ class TestPs1ABlockInvokeCommandRunsWithoutANewScopeMayRebindAnAlias(TestPs1):
 
 class TestPs1AnAliasDefinitionTheScriptObservesStays(TestPs1):
 
-    @backlog
     def test_a_definition_whose_success_is_read_through_the_variable_drive_stays(self):
         self._assertDeobfuscatesTo(cleandoc("""
             Write-Error 'e' -ErrorAction SilentlyContinue
@@ -825,7 +824,6 @@ class TestPs1AnAliasDefinitionTheScriptObservesStays(TestPs1):
             Write-Host $s
         """))
 
-    @backlog
     def test_a_definition_the_command_intrinsics_look_up_stays(self):
         self._assertDeobfuscatesTo(cleandoc("""
             Set-Alias zzq Write-Host
