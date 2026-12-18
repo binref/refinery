@@ -499,17 +499,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "$h = @{ToString = 'x'}; try { Write-Host $h.ToString.Invoke() } catch { Write-Host 'caught' }":
         'The output writes `System.Collections.Hashtable` where the snippet writes `caught`: the '
         'key of the table shadows the method, so `Invoke` is called on a String.',
-    "$s = '76492d1116743f0423413b16050a5345MgB8AEwAcwB1AE0AdABUAEgATwA1ADMARwA4AG8AbQBvADUAMgBsAGYAZgBo"
-    'AEEAPQA9AHwAOAA1AGEAZQBiAGYANQA5ADAAOQBhADkANgAxADkAMgBjADUAZgBmADUANgA0ADkAZABmADEAMQBiAGYAZABmAA'
-    "==' | ConvertTo-SecureString -Key (1..16); $c = New-Object PSCredential('u', $s); "
-    'Write-Host $c.GetNetworkCredential().Password':
-        'The output reports ConstructorInvokedThrowException where the snippet writes `pw`: the '
-        'SecureString is replaced by the String it decrypts to, which the credential refuses.',
-    "$s = '76492d1116743f0423413b16050a5345MgB8AFUATwB2AG4ASAAyADEAZwBJADkAawBkADIAcQB4ADYAQwAxACsAawBG"
-    'AFEAPQA9AHwAYgBlAGYAMAA3ADcANAA4ADUAZgAxAGIAOABlAGUANQAyADIANwBhAGYAMAA0AGMAYQAwADIAOQA1ADMAYgBhAA'
-    "==' | ConvertTo-SecureString -Key (1..16); $c = New-Object PSCredential('u', $s); "
-    'Write-Host $c.GetNetworkCredential().Password':
-        'The same, and the plaintext `PwЖ1` is decrypted as `1`.',
 }
 
 

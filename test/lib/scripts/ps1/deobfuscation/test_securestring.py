@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from inspect import cleandoc
 
-from test import todo
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
+from refinery.lib.scripts.ps1.deobfuscation import Ps1SecureStringDecryptor
 from refinery.lib.scripts.ps1.deobfuscation.securestring import _find_key_argument
 from refinery.lib.scripts.ps1.model import Ps1CommandInvocation
 from refinery.lib.scripts.ps1.parser import Ps1Parser
@@ -32,7 +32,6 @@ class TestPs1SecureString(TestPs1):
 
 class TestPs1ADecryptedSecureStringStaysASecureString(TestPs1):
 
-    @todo
     def test_a_decrypted_password_is_written_as_the_secure_string_it_was(self):
         self._assertDeobfuscatesTo(cleandoc(F"""
             $s = '{_PW_UNDER_KEY_1_TO_16}' | ConvertTo-SecureString -Key (1..16)
@@ -44,7 +43,6 @@ class TestPs1ADecryptedSecureStringStaysASecureString(TestPs1):
             Write-Host $c.GetNetworkCredential().Password
         """))
 
-    @todo
     def test_a_password_with_a_letter_outside_latin_1_is_decrypted_whole(self):
         self._assertDeobfuscatesTo(cleandoc(F"""
             $s = '{_PW_ZHE_1_UNDER_KEY_1_TO_16}' | ConvertTo-SecureString -Key (1..16)
@@ -55,3 +53,11 @@ class TestPs1ADecryptedSecureStringStaysASecureString(TestPs1):
             $c = New-Object PSCredential ('u', $s)
             Write-Host $c.GetNetworkCredential().Password
         """))
+
+
+class TestPs1ASecureStringIsDecryptedOnlyUnderItsOwnKey(TestPs1):
+
+    def test_a_secure_string_handed_another_key_stays_encrypted(self):
+        self._assertUnchanged(
+            F"Write-Host ('{_PW_UNDER_KEY_1_TO_16}' | ConvertTo-SecureString -Key (2..17))",
+            Ps1SecureStringDecryptor)

@@ -6,6 +6,7 @@ from Cryptodome.Cipher import AES
 from Cryptodome.Random import urandom
 from Cryptodome.Util.Padding import pad, unpad
 
+from refinery.lib.securestring import HEADER, VERSION, export_fields
 from refinery.lib.types import Param, buf
 from refinery.units import Arg, Unit
 
@@ -22,17 +23,8 @@ class secstr(Unit):
             raw = base64.b64decode(data[:64])
         except Exception:
             return None
-        if raw[:24] == cls._MAGIC:
+        if raw[:len(HEADER)] == HEADER:
             return True
-
-    # This is a magic header value used for PowerShell secure strings.
-    _MAGIC = bytes((
-        0xEF, 0xAE, 0x3D, 0xD9, 0xDD, 0x75, 0xD7, 0xAE, 0xF8, 0xDD, 0xFD, 0x38,
-        0xDB, 0x7E, 0x35, 0xDD, 0xBD, 0x7A, 0xD3, 0x9D, 0x1A, 0xE7, 0x7E, 0x39))
-
-    # Secure strings include a decimal number formatted as a string directly
-    # following the header. Presumably, this is the PowerShell version.
-    _PSVER = 2
 
     def __init__(
         self, key: Param[buf, Arg(
@@ -65,15 +57,13 @@ class secstr(Unit):
         data = cipher.encrypt(pad(data, block_size=0x10))
         data = base64.b16encode(data).lower().decode('ascii')
         ivec = base64.b64encode(ivec).decode('ascii')
-        data = '|'.join(('%d' % self._PSVER, ivec, data)).encode('utf-16LE')
-        return base64.b64encode(self._MAGIC + data)
+        data = '|'.join((VERSION, ivec, data)).encode('utf-16LE')
+        return base64.b64encode(HEADER + data)
 
     def process(self, data):
-        head, ivec, data = base64.b64decode(data).split(b'|\0')
+        head, ivec, data = export_fields(data)
         self.log_info('head:', head.hex())
-        ivec = base64.b64decode(ivec.decode('utf-16LE'))
         self.log_info('ivec:', ivec.hex())
-        data = base64.b16decode(data.decode('utf-16LE'), casefold=True)
         if len(data) % 0x10 != 0:
             self.log_info('data not block-aligned, padding with zeros')
             data += B'\0' * (0x10 - len(data) % 0x10)

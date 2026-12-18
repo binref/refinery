@@ -3,9 +3,10 @@ PowerShell SecureString decryption transformer.
 """
 from __future__ import annotations
 
+from refinery.lib import securestring
 from refinery.lib.scripts import Transformer
 from refinery.lib.scripts.ps1.analysis.values import collect_byte_array, make_string_literal
-from refinery.lib.scripts.ps1.ast import get_command_name
+from refinery.lib.scripts.ps1.ast import resolve_command_name
 from refinery.lib.scripts.ps1.deobfuscation.substitution import substitute_list
 from refinery.lib.scripts.ps1.model import (
     Ps1CommandArgument,
@@ -59,7 +60,34 @@ def _find_key_argument(cmd: Ps1CommandInvocation) -> bytes | None:
     return None
 
 
+def _plaintext(exported: str, key: bytes) -> str | None:
+    """
+    The string `refinery.lib.securestring.decrypt` reads from `exported`, where a string literal
+    can hold it: a lone surrogate is a code unit a SecureString may hold but the script text this
+    deobfuscator writes cannot spell.
+    """
+    try:
+        plaintext = securestring.decrypt(exported, key)
+    except ValueError:
+        return None
+    if any(0xD800 <= ord(character) <= 0xDFFF for character in plaintext):
+        return None
+    return plaintext
+
+
 class Ps1SecureStringDecryptor(Transformer):
+    """
+    Decrypts a SecureString that a script reads from text it holds, under a key it spells:
+
+        '<exported>' | ConvertTo-SecureString -Key <key>
+
+    becomes the call that builds the same SecureString from the text a reader can see:
+
+        ConvertTo-SecureString '<plaintext>' -AsPlainText -Force
+
+    The value stays a SecureString, which is what the script hands on: a credential refuses a
+    String in its place.
+    """
 
     def visit_Ps1Pipeline(self, node: Ps1Pipeline):
         self.generic_visit(node)
@@ -72,33 +100,32 @@ class Ps1SecureStringDecryptor(Transformer):
             if not isinstance(lhs.expression, Ps1StringLiteral):
                 k += 1
                 continue
-            if not isinstance(rhs.expression, Ps1CommandInvocation):
-                k += 1
-                continue
             cmd = rhs.expression
-            cmd_name = get_command_name(cmd)
-            if cmd_name is None or cmd_name.lower() != 'convertto-securestring':
+            if not isinstance(cmd, Ps1CommandInvocation):
                 k += 1
                 continue
-            ciphertext = lhs.expression.value
+            if resolve_command_name(cmd) != 'convertto-securestring':
+                k += 1
+                continue
             key = _find_key_argument(cmd)
             if key is None:
                 k += 1
                 continue
-            try:
-                from refinery.units.crypto.cipher.secstr import secstr
-                unit = secstr(key=key)
-                decrypted = unit(ciphertext.encode('utf-8'))
-                plaintext = bytes(decrypted).decode('utf-8')
-            except Exception:
+            plaintext = _plaintext(lhs.expression.value, key)
+            if plaintext is None:
                 k += 1
                 continue
-            replacement = make_string_literal(plaintext)
-            new_element = Ps1PipelineElement(expression=replacement)
-            replacement.parent = new_element
-            if not substitute_list(
-                node, 'elements', node.elements[:k] + [new_element] + node.elements[k + 2:]
-            ):
+            call = Ps1CommandInvocation(
+                name=cmd.name,
+                invocation_operator=cmd.invocation_operator,
+                arguments=[
+                    Ps1CommandArgument(kind=Ps1CommandArgumentKind.POSITIONAL, value=make_string_literal(plaintext)),
+                    Ps1CommandArgument(kind=Ps1CommandArgumentKind.SWITCH, name='-AsPlainText'),
+                    Ps1CommandArgument(kind=Ps1CommandArgumentKind.SWITCH, name='-Force'),
+                ],
+            )
+            elements = [*node.elements[:k], Ps1PipelineElement(expression=call), *node.elements[k + 2:]]
+            if not substitute_list(node, 'elements', elements):
                 k += 1
                 continue
             self.mark_changed()
