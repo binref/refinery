@@ -177,3 +177,16 @@ class TestPs1AnAssignmentInsideAStringIsNeverDropped(TestPs1):
             Write-Host $x $y
         """))
         self.assertRegex(output, r'\$x\s*=')
+
+    def test_an_assignment_in_a_string_inside_the_subexpression_of_another_is_hoisted_too(self):
+        self.assertEqual(self._apply(inspect.cleandoc("""
+            $y = Read-Host
+            $z = "$($a = "$($b = $y)in")out"
+            Write-Host $a $b $z
+        """), Ps1ExpandableStringHoist, Ps1ExpandableStringHoist), inspect.cleandoc("""
+            $y = Read-Host
+            $b = $y
+            $a = 'in'
+            $z = 'out'
+            Write-Host $a $b $z
+        """))

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from typing import Iterator, NamedTuple
 
-from refinery.lib.scripts import Block, Node, Statement, Transformer
+from refinery.lib.scripts import Block, Node, Statement, Transformer, is_attached
 from refinery.lib.scripts.ps1.analysis.values import UNKNOWN, evaluate, make_string_literal
 from refinery.lib.scripts.ps1.ast import (
     get_body,
@@ -97,9 +97,15 @@ class _Rewrite(NamedTuple):
 class Ps1ExpandableStringHoist(Transformer):
 
     def visit(self, node):
+        """
+        Hoist out of every body the tree holds. A body is listed before the edits, and an edit that
+        rewrites a string takes the subexpressions of that string out of the tree while their
+        statements move before it: a listed body that no longer stands in the tree is skipped,
+        since its statements are the moved ones, which the next round reads where they now stand.
+        """
         for container in list(node.walk()):
             body = get_body(container)
-            if body is None:
+            if body is None or not is_attached(container):
                 continue
             i = 0
             while i < len(body):
