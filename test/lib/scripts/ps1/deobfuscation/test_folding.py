@@ -2622,7 +2622,6 @@ class TestPs1ACallFillingABufferArgumentDoesNotGetTheBuffersValue(TestPs1):
 
 class TestPs1AnArrayAddedToAnArrayAddsItsElements(TestPs1):
 
-    @todo
     def test_an_array_added_to_a_slice_adds_its_elements_one_by_one(self):
         self._assertDeobfuscatesTo(inspect.cleandoc("""
             $x = $args.Count

@@ -357,9 +357,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "function f { $b = [Convert]::FromBase64String('QQ=='); $b[0] -shl 7 }; Write-Host (f)":
         'The call is folded to `8320` where the snippet writes `128`: an element of the `Byte[]` '
         'is a Byte, a shift of a Byte computes in the Byte, and the interpreter shifts an Int32.',
-    '$x = $args.Count; Write-Host ((1, $x, 3)[0, 1] + (5, 6)).Count':
-        'The output writes `3` where the snippet writes `4`: the array on the right is appended '
-        'as one element where `+` adds its elements.',
     "$ic = $ExecutionContext.InvokeCommand; function Payload { Write-Host 'boom' }; "
     "$null = $ic.InvokeScript(@('Payload')[(Get-Random -Maximum 1)])":
         'The output reports CommandNotFound where the snippet writes `boom`: `InvokeScript` on a '

@@ -34,6 +34,7 @@ from refinery.lib.scripts.ps1.analysis.values import (
     collect_integers,
     collect_texts,
     convert,
+    elements_of,
     integer_at,
     integer_of,
     integer_of_digits,
@@ -1235,14 +1236,20 @@ class Ps1ConstantFolding(Transformer):
         """
         A constant appended to a literal collection, which keeps the value's own type rather than
         its text: measured, `@(1, 2) + [char]65` is a three-element array whose last element reports
-        `System.Char`.
+        `System.Char`. An array on the right is appended element by element, as the value domain
+        adds two arrays: `(1, 2) + (5, 6)` has four elements, not three.
         """
         if not isinstance(node.left, Ps1ArrayLiteral) or node.right is None:
             return None
-        appended = render(read(node.right))
-        if appended is None:
-            return None
-        return Ps1ArrayLiteral(elements=[*node.left.elements, appended])
+        right = read(node.right)
+        tail = elements_of(right)
+        appended: list[Expression] = []
+        for element in (right,) if tail is None else tail:
+            spelled = render(element)
+            if spelled is None:
+                return None
+            appended.append(spelled)
+        return Ps1ArrayLiteral(elements=[*node.left.elements, *appended])
 
     def _handle_binary_join(self, node: Ps1BinaryExpression) -> Expression | None:
         separator = coerced_text(read(node.right))
