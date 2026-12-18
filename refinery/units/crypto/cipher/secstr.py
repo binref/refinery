@@ -14,7 +14,9 @@ from refinery.units import Arg, Unit
 class secstr(Unit):
     """
     Implements the AES-based encryption scheme used by the PowerShell commands
-    `ConvertFrom-SecureString` and `ConvertTo-SecureString`.
+    `ConvertFrom-SecureString` and `ConvertTo-SecureString`. The protected
+    string is output as UTF-8 text, and the input is read as UTF-8 text when
+    encrypting.
     """
 
     @classmethod
@@ -53,7 +55,7 @@ class secstr(Unit):
         if len(ivec) != 0x10:
             raise ValueError(self._IVERR)
         cipher = AES.new(self.key, AES.MODE_CBC, ivec)
-        data = data.decode('latin-1').encode('utf-16LE')
+        data = data.decode(self.codec).encode('utf-16LE')
         data = cipher.encrypt(pad(data, block_size=0x10))
         data = base64.b16encode(data).lower().decode('ascii')
         ivec = base64.b64encode(ivec).decode('ascii')
@@ -73,12 +75,9 @@ class secstr(Unit):
             data = unpad(data, block_size=0x10)
         except Exception:
             self.log_warn('decrypted data does not have PKCS7 padding')
-        for p in range(0x10):
-            try:
-                return data[-p:].decode('utf-16LE').encode('latin-1')
-            except UnicodeDecodeError:
-                pass
-            except UnicodeEncodeError:
-                pass
-        self.log_warn('result is not a padded unicode string, key is likely wrong')
-        return data
+        try:
+            text = data.decode('utf-16LE')
+        except UnicodeDecodeError:
+            self.log_warn('result is not a padded unicode string, key is likely wrong')
+            return data
+        return text.encode(self.codec)
