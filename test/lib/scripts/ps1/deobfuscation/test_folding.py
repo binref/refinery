@@ -749,6 +749,29 @@ class TestPs1AFormatItemTheFrameworkReadsDifferentlyIsNotFolded(TestPs1):
         self._assertKept(F"Write-Host ('{{{'1' * 4301}}}' -f 'x')")
 
 
+class TestPs1OnlyAnArrayOfReferencesIsTheListOfFormatArguments(TestPs1):
+
+    def test_an_integer_array_is_one_format_argument(self):
+        self._assertKept("Write-Host ('{0}|{1}' -f [int[]](1, 2))")
+
+    def test_a_character_array_is_one_format_argument(self):
+        self._assertKept("Write-Host ('{0}' -f [char[]]'ab')")
+
+    def test_an_integer_array_handed_to_string_format_is_one_argument(self):
+        self._assertKept("""
+            function f {
+              [string]::Format('{0}', [int[]](1, 2))
+            }
+            Write-Host (f)
+        """)
+
+    def test_a_string_array_is_the_list_of_format_arguments(self):
+        self._assertDeobfuscatesTo(
+            "Write-Host ('{0}|{1}' -f [string[]]('a', 'b'))",
+            "Write-Host 'a|b'",
+        )
+
+
 class TestPs1BitConverterFolding(TestPs1):
 
     def test_tostring_basic(self):

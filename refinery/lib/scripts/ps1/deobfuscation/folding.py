@@ -20,6 +20,7 @@ from refinery.lib.scripts.ps1.analysis.textops import (
     dotnet_decoded,
     dotnet_regex_pattern,
     dotnet_regex_replace,
+    format_arguments,
     format_text,
     reads_alike_from_the_right,
     split_operator,
@@ -34,7 +35,6 @@ from refinery.lib.scripts.ps1.analysis.values import (
     apply_unary,
     coerced_text,
     collect_byte_array,
-    collect_facts,
     collect_integers,
     collect_texts,
     convert,
@@ -1198,7 +1198,7 @@ class Ps1ConstantFolding(Transformer):
 
     def _handle_format(self, node: Ps1BinaryExpression) -> Expression | None:
         template = coerced_text(read(node.left))
-        arguments = collect_facts(node.right)
+        arguments = format_arguments(read(node.right))
         if template is None or arguments is None:
             return None
         result = format_text(template, arguments)

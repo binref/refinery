@@ -31,6 +31,7 @@ from refinery.lib.scripts.ps1.analysis.values import (
     Ps1Constant,
     Ps1Fact,
     Ps1ValueSettings,
+    array_element,
     coerced_text,
     convert,
     elements_of,
@@ -497,6 +498,30 @@ def _formatted_item(fact: Ps1Fact, spec: str | None) -> str | None:
         text = str(abs(number)).zfill(digits)
         return F'-{text}' if number < 0 else text
     return None
+
+
+#: The element types of the arrays .NET hands composite formatting as its `object[]` of arguments:
+#: an array of references is one by array covariance, where an array of a value type is not.
+_FORMAT_ARGUMENT_LISTS = frozenset({
+    named_type('System.Object'),
+    named_type('System.String'),
+})
+
+
+def format_arguments(fact: Ps1Fact) -> list[Ps1Fact] | None:
+    """
+    The arguments composite formatting reads where the one value *fact* is given for them, as the
+    right operand of `-f` or the second argument of `[string]::Format`: the elements of an array of
+    references, which is the `object[]` the formatter takes, and otherwise *fact* itself as the one
+    argument, an `Int32[]` or a `Char[]` included. `None` where nothing is known of the value.
+    """
+    if fact is UNKNOWN:
+        return None
+    elements = elements_of(fact)
+    kind = type_of(fact)
+    if elements is None or kind is None or array_element(kind) not in _FORMAT_ARGUMENT_LISTS:
+        return [fact]
+    return list(elements)
 
 
 def format_text(template: str, arguments: Sequence[Ps1Fact]) -> str | None:
@@ -1029,10 +1054,10 @@ def string_static(method: str, args: Sequence[Ps1Fact]) -> Ps1Fact:
         return _string(separator.join(texts))
     if method == 'format' and args:
         template = text_of(args[0])
-        values = args[1:]
-        if len(values) == 1 and (elements := elements_of(values[0])) is not None:
-            values = elements
-        formatted = None if template is None else format_text(template, values)
+        values: Sequence[Ps1Fact] | None = args[1:]
+        if len(args) == 2:
+            values = format_arguments(args[1])
+        formatted = None if template is None or values is None else format_text(template, values)
         return UNKNOWN if formatted is None else _string(formatted)
     texts = _culture_free_texts(args)
     if not texts:
