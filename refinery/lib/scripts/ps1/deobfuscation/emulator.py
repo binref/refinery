@@ -1337,6 +1337,13 @@ class _Ps1Interpreter:
         return self._built(array)
 
     def _eval_subexpression(self, expr: Ps1SubExpression) -> Ps1Fact:
+        """
+        The value of a `$( )`. Measured, one that holds no statement is `$null`, an object a body
+        writes and `@( )` counts, where one whose statements write nothing is nothing written:
+        `@($())` has one element and `@($($x = 1))` none.
+        """
+        if not expr.body:
+            return NULL
         return self._exec_statements(expr.body)
 
     def _eval_pipeline_element(self, expr: Ps1PipelineElement) -> Ps1Fact:

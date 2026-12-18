@@ -2622,6 +2622,34 @@ class TestPs1ATrapBodyRunsAtTheErrorAndNotWhereItIsWritten(TestPs1):
         """)
 
 
+class TestPs1AnEmptySubexpressionIsNullWhereOneThatWritesNothingIsNothing(TestPs1):
+
+    def test_an_empty_subexpression_a_function_writes_is_one_more_object(self):
+        self._assertDeobfuscatesTo("""
+            function g { 'abc'; $() }
+            function f { $r = g; $r.Length }
+            Write-Host (f)
+        """, """
+            Write-Host 2
+        """)
+
+    def test_an_empty_subexpression_collected_into_an_array_is_one_element(self):
+        self._assertDeobfuscatesTo("""
+            function f { @($()).Count }
+            Write-Host (f)
+        """, """
+            Write-Host 1
+        """)
+
+    def test_a_subexpression_whose_statements_write_nothing_is_no_element(self):
+        self._assertDeobfuscatesTo("""
+            function f { @($($x = 1)).Count }
+            Write-Host (f)
+        """, """
+            Write-Host 0
+        """)
+
+
 class TestPs1ASessionDefaultIsNotReadAsNull(TestPs1):
 
     def test_the_default_error_view_is_not_read_as_null_before_the_script_sets_it(self):

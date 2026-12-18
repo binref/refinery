@@ -337,11 +337,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     '$e = (1, 2, 3).GetEnumerator(); $e | Out-Null; Write-Host $e.MoveNext()':
         'The output writes `True` where the snippet writes `False`: the pipeline drains the '
         'enumerator, and it is removed as one without effect.',
-    "function g { 'abc'; $() }; function f { $r = g; $r.Length }; Write-Host (f)":
-        'The output writes `3` where the snippet writes `2`: an empty `$( )` is `$null`, one '
-        'object, and the emulator reads it as nothing written.',
-    'function f { @($()).Count }; Write-Host (f)':
-        'The same, counted: the output writes `0` where the snippet writes `1`.',
     "function g { }; function f { switch (g) { default { 'd' } } }; $r = f; Write-Host \"[$r]\"":
         'The output writes `[d]` where the snippet writes `[]`: a `switch` over nothing written '
         'runs no clause, and the emulator runs one for `$null`.',

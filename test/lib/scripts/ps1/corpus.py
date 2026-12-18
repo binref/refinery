@@ -1440,6 +1440,8 @@ BEHAVIOURS: tuple[str, ...] = (
     'Write-Host $c.GetNetworkCredential().Password',
     "function g { 'abc'; $() }; function f { $r = g; $r.Length }; Write-Host (f)",
     'function f { @($()).Count }; Write-Host (f)',
+    "function g { 'abc'; $($x = 1) }; function f { $r = g; $r.Length }; Write-Host (f)",
+    'function f { @($($x = 1)).Count }; Write-Host (f)',
     'function f { ($i++) }; $x = f; Write-Host ($x -eq $null)',
     "function g { }; function f { switch (g) { default { 'd' } } }; $r = f; Write-Host \"[$r]\"",
     "function f { $a = @(0, 0, 0); $i = 0; $a[$i] = ($i = 2); $a -join ',' }; Write-Host (f)",
