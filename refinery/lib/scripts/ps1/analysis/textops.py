@@ -1064,12 +1064,17 @@ def _culture_free_texts(facts: Sequence[Ps1Fact]) -> list[str] | None:
     return texts
 
 
-def string_static(method: str, args: Sequence[Ps1Fact]) -> Ps1Fact:
+def string_static(
+    method: str,
+    args: Sequence[Ps1Fact],
+    settings: Ps1ValueSettings = DEFAULT_SETTINGS,
+) -> Ps1Fact:
     """
-    What the static method *method* of `System.String` produces for *args*. The `Join` of objects
-    joins nothing where its first object is `$null`, a .NET Framework rule its `Join` of strings does
-    not share: measured, `[string]::Join('-', @($null, 'b', 'c'))` is the empty text, where the
-    same values as a `String[]` join to `-b-c`.
+    What the static method *method* of `System.String` produces for *args*, where the text it
+    builds is no longer than *settings* allows. The `Join` of objects joins nothing where its first
+    object is `$null`, a .NET Framework rule its `Join` of strings does not share: measured,
+    `[string]::Join('-', @($null, 'b', 'c'))` is the empty text, where the same values as a
+    `String[]` join to `-b-c`.
     """
     method = method.lower()
     if method == 'isnullorempty' and len(args) == 1:
@@ -1092,6 +1097,8 @@ def string_static(method: str, args: Sequence[Ps1Fact]) -> Ps1Fact:
             kind = type_of(args[1])
             if kind is None or array_element(kind) != named_type('System.String'):
                 return _string('')
+        if sum(map(len, texts)) + len(separator) * max(len(texts) - 1, 0) > settings.max_size:
+            return UNKNOWN
         return _string(separator.join(texts))
     if method == 'format' and args:
         template = text_of(args[0])
@@ -1099,11 +1106,15 @@ def string_static(method: str, args: Sequence[Ps1Fact]) -> Ps1Fact:
         if len(args) == 2:
             values = format_arguments(args[1])
         formatted = None if template is None or values is None else format_text(template, values)
-        return UNKNOWN if formatted is None else _string(formatted)
+        if formatted is None or len(formatted) > settings.max_size:
+            return UNKNOWN
+        return _string(formatted)
     texts = _culture_free_texts(args)
     if not texts:
         return UNKNOWN
     if method == 'concat':
+        if sum(map(len, texts)) > settings.max_size:
+            return UNKNOWN
         return _string(''.join(texts))
     return UNKNOWN
 

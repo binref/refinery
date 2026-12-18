@@ -1974,7 +1974,7 @@ class _Ps1Interpreter:
         if is_type(type_name, 'System.Convert'):
             return self._answer(convert_method(member, args))
         if is_type(type_name, 'System.String'):
-            return self._answer(string_static(member, args))
+            return self._answer(string_static(member, args, self._value_settings()))
         if is_type(type_name, 'System.Math'):
             return self._answer(math_method(member, args))
         raise _Ps1InterpreterError

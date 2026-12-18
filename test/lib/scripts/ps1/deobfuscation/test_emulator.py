@@ -2828,6 +2828,12 @@ class TestPs1ATextOperationFollowsTheFramework(TestPs1):
     def test_a_prefix_test_of_printable_ascii_is_decided(self):
         self._assertDeobfuscatesTo("Write-Host 'Strasse'.StartsWith('Stra')", 'Write-Host $True')
 
+    def test_a_static_join_longer_than_the_run_allows_is_not_built(self):
+        self._assertKept("""
+            function f { ([string]::Join(('x' * 600000), @(1, 2, 3))).Length }
+            Write-Host (f)
+        """)
+
     def test_a_join_of_strings_whose_first_is_null_joins_the_rest(self):
         self._assertDeobfuscatesTo("""
             $s = [string]::Join('-', [string[]]@($null, 'b', 'c'))
