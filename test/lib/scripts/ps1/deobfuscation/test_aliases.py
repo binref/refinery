@@ -798,7 +798,6 @@ class TestPs1AModuleQualifiedSetAliasRebindsTheAlias(TestPs1):
 
 class TestPs1ABlockInvokeCommandRunsWithoutANewScopeMayRebindAnAlias(TestPs1):
 
-    @backlog
     def test_a_use_after_the_block_is_not_resolved_past_it(self):
         self._assertKept(cleandoc("""
             Set-Alias zz Write-Output

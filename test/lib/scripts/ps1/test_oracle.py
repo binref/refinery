@@ -343,11 +343,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
         'The output writes `2` where the snippet writes `orig`: the trap resumes after the `if`, '
         'so the loop never runs, and the trap and the failing cast are removed because a loop '
         'variable is not counted among the writes the trap skips.',
-    "Set-Alias zz Write-Output; $sb = [scriptblock]::Create(@('Set-Alias zz Write-Host')[(Get-Random -Maximum 1)]); "
-    "Invoke-Command -NoNewScope -ScriptBlock $sb; $v = zz 'hello'; Write-Host \"[$v]\"":
-        'The output writes `[hello]` where the snippet writes `hello` and `[]`: the block runs in '
-        'the caller\'s scope and rebinds the alias, and `-NoNewScope` is not read as running '
-        'there, so the use after it is resolved to the old target.',
     "$l = [Lazy[object]]::new([Func[object]]{ Write-Host 'made'; 1 }); "
     '$l | Select-Object -ExpandProperty Value | Out-Null':
         'The output writes nothing where the snippet writes `made`: reading `Value` runs the '

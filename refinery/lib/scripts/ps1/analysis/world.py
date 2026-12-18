@@ -57,6 +57,7 @@ from refinery.lib.scripts.ps1.ast import (
     resolve_command_spelling,
     resolved_command_names,
     string_value,
+    switch_setting,
     unwrap_assignment_target,
     unwrap_parens,
 )
@@ -1255,8 +1256,9 @@ def runs_code_in_the_calling_scope(cmd: Ps1CommandInvocation, resolved: str | No
     `Invoke-Expression` and dot-sourcing run their code where they stand — measured on 5.1,
     `Invoke-Expression 'Set-Alias zzq Get-Date'` leaves `zzq` bound to `Get-Date` afterwards — so
     what they run may rebind any name. `Start-Job` and `Start-ThreadJob` run in another runspace,
-    `Invoke-Command` opens a child scope, and a script file invoked with `&` or as a bareword gets a
-    child scope too: a binding any of them performs is gone before the next statement here.
+    `Invoke-Command` opens a child scope unless it is told `-NoNewScope`, and a script file invoked
+    with `&` or as a bareword gets a child scope too: a binding any of them performs is gone before
+    the next statement here.
 
     The dot-source test is the operator rather than the file, which is the opposite of
     `runs_another_script_file`'s reason for existing: there the file is opaque however it is called,
@@ -1268,7 +1270,10 @@ def runs_code_in_the_calling_scope(cmd: Ps1CommandInvocation, resolved: str | No
         return True
     if resolved is None:
         return False
-    return normalize_command_name(resolved.rpartition('\\')[2]) in _CALLER_SCOPE_LEAKS
+    name = normalize_command_name(resolved.rpartition('\\')[2])
+    if name in _CALLER_SCOPE_LEAKS:
+        return True
+    return name == 'invoke-command' and switch_setting(cmd, 'nonewscope') is not False
 
 
 def may_touch_identity_provider(cmd: Ps1CommandInvocation) -> bool:
