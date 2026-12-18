@@ -2775,6 +2775,24 @@ class TestPs1AStoreToPSItemIsAStoreToThePipelineVariable(TestPs1):
         self._assertDeobfuscatesToOneOf(source, source, '9, 9')
 
 
+class TestPs1ACompoundAssignmentReadsWhatAPlainReadWould(TestPs1):
+
+    def test_a_script_parameter_added_to_is_not_read_as_null(self):
+        self._assertKept("""
+            param($x)
+            $x += 1
+            Write-Host $x
+        """)
+
+    def test_an_accumulator_the_script_never_set_still_starts_from_null(self):
+        self._assertDeobfuscatesTo("""
+            function f { foreach ($c in 'a', 'b') { $r += $c }; $r }
+            Write-Host (f)
+        """, """
+            Write-Host 'ab'
+        """)
+
+
 class TestPs1ASessionDefaultIsNotReadAsNull(TestPs1):
 
     def test_the_default_error_view_is_not_read_as_null_before_the_script_sets_it(self):

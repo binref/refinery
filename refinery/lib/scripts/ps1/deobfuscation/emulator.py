@@ -1697,6 +1697,13 @@ class _Ps1Interpreter:
             return NULL
         if self._written(name):
             return self._lookup(name)
+        return self._unwritten(name)
+
+    def _unwritten(self, name: str) -> Ps1Fact:
+        """
+        What a read of the variable *name* the emulated code has not written answers, or the end
+        of the run where the host may hold a value for it.
+        """
         if name in _ENGINE_SUPPLIED_VARIABLES:
             # An engine-supplied variable holds state this body does not carry: the pipeline item
             # of the caller, `$args` of a call that supplied none, the `$Matches` an earlier match
@@ -1733,8 +1740,9 @@ class _Ps1Interpreter:
             raise _Ps1InterpreterError
         # A compound assignment reads only the local scope (verified): a `$x += v` against a
         # variable that exists only in an enclosing scope starts from $null, unlike a plain read
-        # of `$x`. Do NOT look through the scope chain here.
-        current = _read(self._env.get(key, NULL))
+        # of `$x`. Do NOT look through the scope chain here. A name the run has not written is
+        # read as an unwritten read is, so a script parameter is not `$null` to `$x += 1`.
+        current = _read(self._env[key] if key in self._env else self._unwritten(key))
         updated = self._applied(operator, current, _read(value))
         self._store(key, updated)
         return updated
