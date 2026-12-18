@@ -257,13 +257,26 @@ class Ps1VariableFlow:
             selection.graph, selection.use, selection.definitions, selection.kills)
         if found is None or may_be_skipped_by_a_short_circuit(found):
             return None
-        if not self._observes_completed_store(
-            selection.graph, selection.placed[id(found)], selection.use
-        ):
+        definition = selection.placed[id(found)]
+        if not self._observes_completed_store(selection.graph, definition, selection.use):
+            return None
+        if self._store_may_be_refused(selection.binding, selection.graph, definition):
             return None
         if not self._shared_write_names_a_value(selection.binding, found, selection.graph):
             return None
         return found
+
+    def _store_may_be_refused(self, binding: Binding, graph: ControlFlowGraph, definition: CfgNode) -> bool:
+        """
+        Whether the store at *definition* may be refused by the name itself where nothing handles
+        the refusal, so that the run steps over it to the next statement with the name holding what
+        it held: a name the script may make read-only, as `Set-Variable x 'a' -Option ReadOnly`
+        does, refuses a later `$x = 'b'`, and 5.1 reports the error and carries on with `$x` holding
+        `a`. Where a handler takes the error, `_observes_completed_store` answers instead.
+        """
+        if binding.name not in self.semantic.variables_given_options:
+            return False
+        return not graph.reached_after_a_throw(definition)
 
     def writes_reaching(self, read: Ps1Variable) -> list[Node] | None:
         """

@@ -335,10 +335,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     "Get-Item -Filter x | Out-Null; Write-Output 'after'":
         'The lookup is removed where the snippet writes `MissingMandatoryParameter` before it '
         'runs: its output is discarded, and a removal does not ask whether the binder rejects it.',
-    "Set-Variable x 'a' -Option ReadOnly; $x = 'b'; Write-Host $x":
-        'The output writes `b` where the snippet reports VariableNotWritable and writes `a`: the '
-        'store into the read-only variable fails, and the read is folded to the value it failed '
-        'to store.',
     "$l = [Lazy[object]]::new([Func[object]]{ Write-Host 'made'; 1 }); "
     '$l | Select-Object -ExpandProperty Value | Out-Null':
         'The output writes nothing where the snippet writes `made`: reading `Value` runs the '

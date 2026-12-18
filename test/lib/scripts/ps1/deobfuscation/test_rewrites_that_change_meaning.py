@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from inspect import cleandoc
 
-from test import backlog, blocker, lines_executed, todo, wontfix
+from test import blocker, lines_executed, todo, wontfix
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.ast import argument_text, get_command_name
@@ -170,7 +170,6 @@ class TestPs1AStoreAVariableRefusesIsNotFoldedIntoItsReads(TestPs1):
         """))
         self.assertNotIn("Write-Host 'a'", output)
 
-    @backlog
     def test_a_store_into_a_read_only_variable_outside_any_handler_is_not_folded(self):
         output = self._deobfuscate_iterative(cleandoc("""
             Set-Variable x 'a' -Option ReadOnly

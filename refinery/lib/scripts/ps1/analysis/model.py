@@ -866,6 +866,7 @@ class Ps1SemanticModel:
         self._addresses_unreadable_names = False
         self._removed: set[str] = set()
         self._constrained: set[str] = set()
+        self._given_options: set[str] = set()
         self._doubts_every_scope = False
         self._doubt_sources: list[Node] = []
         self._populate(self.root_scope)
@@ -1089,6 +1090,18 @@ class Ps1SemanticModel:
         return Ps1NameSet(self._addresses_unreadable_names, frozenset(self._constrained))
 
     @property
+    def variables_given_options(self) -> frozenset[str]:
+        """
+        The names a variable command writes with options of its own, or hands out as the variable
+        itself, whose `Options` a store may then set: those a script may make read-only or constant,
+        so that a later plain store to one is refused whatever it stores, as
+        `Set-Variable x 'a' -Option ReadOnly` refuses `$x = 'b'`. A narrower set than
+        `variables_constrained`, which holds every typed target and parameter as well, whose stores
+        fail only for a value that does not convert.
+        """
+        return frozenset(self._given_options)
+
+    @property
     def writes_unreadable_names(self) -> bool:
         """
         Whether any scope here carries a write whose name nobody can read — every scope's
@@ -1150,6 +1163,7 @@ class Ps1SemanticModel:
                 self._removed.add(reference.key)
             if reference.hands_out or reference.constrains:
                 self._constrained.add(reference.key)
+                self._given_options.add(reference.key)
 
     @staticmethod
     def _scriptblock_kind(node: Ps1ScriptBlock) -> ScopeKind:
