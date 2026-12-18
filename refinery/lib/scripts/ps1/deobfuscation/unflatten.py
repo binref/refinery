@@ -139,20 +139,27 @@ class _DispatcherMatch:
 
 
 def _var_key(node: Ps1Variable) -> _VarKey:
-    return (node.name.lower(), node.scope)
+    """
+    The key a variable is simulated under: its name and its scope qualifier, where `local:` names
+    the variable the bare name does in the scope the machine runs in, as the emulator reads it.
+    """
+    scope = node.scope
+    if scope is Ps1ScopeModifier.LOCAL:
+        scope = Ps1ScopeModifier.NONE
+    return (node.name.lower(), scope)
 
 
 def _collect_variables(node: Node) -> set[_VarKey]:
     """
-    Collect all distinct variable keys referenced in an expression tree.
+    Collect all distinct variable keys referenced in an expression tree, a qualified one among them:
+    a condition that reads a variable the simulation does not hold under its key is no condition the
+    simulation decides.
     """
     result: set[_VarKey] = set()
     for child in node.walk():
         if isinstance(child, Ps1Variable):
-            if child.scope != Ps1ScopeModifier.NONE:
-                continue
             lower = child.name.lower()
-            if lower in ('true', 'false', 'null'):
+            if child.scope is Ps1ScopeModifier.NONE and lower in ('true', 'false', 'null'):
                 continue
             result.add(_var_key(child))
     return result
@@ -278,12 +285,11 @@ def _match_dispatcher(loop: Ps1WhileLoop) -> _DispatcherMatch | None:
     switch_val = switch.value
     if not isinstance(switch_val, Ps1Variable):
         return None
-    var_name = switch_val.name.lower()
-    var_scope = switch_val.scope
+    state_key = _var_key(switch_val)
+    var_name, var_scope = state_key
     cond_vars = _collect_variables(cond)
     if not cond_vars:
         return None
-    state_key = (var_name, var_scope)
     if state_key not in cond_vars:
         return None
     if len(cond_vars) > 1:

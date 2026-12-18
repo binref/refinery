@@ -573,6 +573,24 @@ class TestPs1DeflatteningKeepsWhatTheMachineDoesAfterALoop(TestPs1):
 
 class TestPs1DeflatteningDecidesOnlyAConditionWhoseValueItHolds(TestPs1):
 
+    def test_a_condition_reading_a_local_name_the_machine_does_not_hold_is_not_decided(self):
+        self._assertDeobfuscatesTo("""
+            $i = [int]$args[0]
+            $s = 1
+            while ($s -ne 0) {
+              switch ($s) {
+                1 { if ($local:i -lt 3) { $s = 2 } else { $s = 0 } }
+                2 { Write-Host body; $i = 5; $s = 1 }
+              }
+            }
+        """, """
+            $i = [int]$args[0]
+            while ($local:i -lt 3) {
+              Write-Host body
+              $i = 5
+            }
+        """)
+
     def test_a_condition_that_stores_is_not_decided_without_its_store(self):
         self._assertKept("""
             $s = 1
