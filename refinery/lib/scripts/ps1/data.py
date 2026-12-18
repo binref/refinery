@@ -1159,7 +1159,9 @@ PS1_KNOWN_VARIABLES: dict[str, str] = {
     ]
 }
 
-FORMAT_PATTERN = re.compile(r'\{\{|\}\}|\{(\d+)(?:,(-?\d+))?(?::([^}]+))?\}')
+#: A format item of .NET composite formatting, or a doubled brace. The digits are ASCII, as the .NET
+#: reader takes no other: `{٣}` is a `FormatException` and not the fourth argument.
+FORMAT_PATTERN = re.compile(r'\{\{|\}\}|\{([0-9]+)(?:,(-?[0-9]+))?(?::([^}]+))?\}')
 
 
 def resolve_type(name: str | Ps1TypeName) -> Ps1TypeName | None:

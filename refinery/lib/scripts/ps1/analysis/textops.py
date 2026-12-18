@@ -431,6 +431,41 @@ _UNFORMATTABLE = frozenset({
     named_type('System.Boolean'),
 })
 
+#: Where .NET Framework's composite format reader stops reading the digits of an index or an
+#: alignment: a digit written after the number has reached it is a `FormatException`.
+_COMPOSITE_NUMBER_STOP = 1_000_000
+
+
+def _composite_number(digits: str) -> int | None:
+    """
+    The index or alignment *digits* write in a format item, read the way .NET Framework's composite
+    format reader reads them, or `None` where it raises: it stops at `_COMPOSITE_NUMBER_STOP`, so a
+    digit after that point is no part of the item, while leading zeros only keep the number at zero.
+    """
+    value = 0
+    for digit in digits:
+        if value >= _COMPOSITE_NUMBER_STOP:
+            return None
+        value = value * 10 + ord(digit) - 0x30
+    return value
+
+
+def _standard_precision(written: str) -> int | None:
+    """
+    The precision .NET Framework reads off what follows the letter of a standard numeric format
+    specifier, or `None` where it reads the specifier as a custom format: a precision is ASCII
+    digits, and reading them stops once the number reaches ten, so `D100` and `X²` are no standard
+    specifiers while `D99` and `D0010` are.
+    """
+    value = 0
+    for position, digit in enumerate(written):
+        if not '0' <= digit <= '9':
+            return None
+        value = value * 10 + ord(digit) - 0x30
+        if value >= 10:
+            return value if position == len(written) - 1 else None
+    return value
+
 
 def _formatted_item(fact: Ps1Fact, spec: str | None) -> str | None:
     """
@@ -452,10 +487,10 @@ def _formatted_item(fact: Ps1Fact, spec: str | None) -> str | None:
         return None
     if not spec:
         return str(number)
-    code, precision = spec[0], spec[1:]
-    if precision and not precision.isdigit():
+    code = spec[0]
+    digits = _standard_precision(spec[1:])
+    if digits is None:
         return None
-    digits = int(precision or 0)
     if code in 'Xx':
         return format(number & ((1 << width) - 1), code).zfill(digits)
     if code in 'Dd':
@@ -469,7 +504,9 @@ def format_text(template: str, arguments: Sequence[Ps1Fact]) -> str | None:
     What .NET's composite formatting writes for *template* over *arguments*, as the `-f` operator
     and `[string]::Format` apply it, or `None` where it raises or where this does not answer an
     item (see `_formatted_item`). A brace outside a format item that is not doubled raises a
-    `FormatException`, and so does an item whose index names no argument.
+    `FormatException`, and so does an item whose index names no argument. An index or an alignment
+    is read as `_composite_number` reads it, and a padding of `_COMPOSITE_NUMBER_STOP` or more
+    characters is not built.
     """
     out: list[str] = []
     cursor = 0
@@ -483,15 +520,17 @@ def format_text(template: str, arguments: Sequence[Ps1Fact]) -> str | None:
         if whole in ('{{', '}}'):
             out.append(whole[0])
             continue
-        index = int(match.group(1))
-        if index >= len(arguments):
+        index = _composite_number(match.group(1))
+        if index is None or index >= len(arguments):
             return None
         text = _formatted_item(arguments[index], match.group(3))
         if text is None:
             return None
         if alignment := match.group(2):
-            width = int(alignment)
-            text = text.ljust(-width) if width < 0 else text.rjust(width)
+            width = _composite_number(alignment.lstrip('-'))
+            if width is None or width >= _COMPOSITE_NUMBER_STOP:
+                return None
+            text = text.ljust(width) if alignment.startswith('-') else text.rjust(width)
         out.append(text)
     rest = template[cursor:]
     if '{' in rest or '}' in rest:

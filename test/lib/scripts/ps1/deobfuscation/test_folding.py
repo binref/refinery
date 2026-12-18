@@ -731,6 +731,24 @@ class TestPs1FormatStringSpecifiers(TestPs1):
         self.assertIn('4869', result)
 
 
+class TestPs1AFormatItemTheFrameworkReadsDifferentlyIsNotFolded(TestPs1):
+
+    def test_a_precision_written_with_a_superscript_digit_is_kept(self):
+        self._assertKept("Write-Host ('{0:X²}' -f 255)")
+
+    def test_a_precision_of_three_digits_is_kept(self):
+        self._assertKept("Write-Host ('{0:D100}' -f 5)")
+
+    def test_an_alignment_of_eight_digits_is_kept(self):
+        self._assertKept("Write-Host ('{0,10000000}' -f 'x').Length")
+
+    def test_an_index_written_with_a_digit_from_another_script_is_kept(self):
+        self._assertKept("Write-Host ('{٣}' -f 1, 2, 3, 4)")
+
+    def test_an_index_of_more_digits_than_python_converts_is_kept(self):
+        self._assertKept(F"Write-Host ('{{{'1' * 4301}}}' -f 'x')")
+
+
 class TestPs1BitConverterFolding(TestPs1):
 
     def test_tostring_basic(self):
