@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from inspect import cleandoc
 
-from test import blocker, lines_executed, todo, wontfix
+from test import backlog, blocker, lines_executed, todo, wontfix
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.ast import argument_text, get_command_name
@@ -266,3 +266,152 @@ class TestPs1TheTextAfterTheStopParsingTokenIsHandedOnAsWritten(TestPs1):
         output = self._deobfuscate_iterative(
             "$y = 'q'; icacls.exe C:\\x /grant --% Users:(CI)(OI)F $y")
         self.assertIn('icacls.exe C:\\x /grant --% Users:(CI)(OI)F $y', output.splitlines())
+
+
+class TestPs1AFunctionAPayloadCallsIsKept(TestPs1):
+
+    @todo
+    def test_a_decoder_the_decoded_payload_calls_again_is_kept_or_run_for_it(self):
+        self._assertDeobfuscatesToOneOf("""
+            function dec($b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
+            iex (dec 'V3JpdGUtSG9zdCAoZGVjICdhR2s9Jyk=')
+        """, """
+            Write-Host 'hi'
+        """, """
+            function dec($b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
+            Write-Host (dec 'aGk=')
+        """)
+
+    @todo
+    def test_a_script_that_only_defines_and_stores_keeps_the_functions_a_caller_runs(self):
+        self._assertDeobfuscatesToOneOf("""
+            function Get-Key { 'k' + 'ey' }
+            $Key = Get-Key
+        """, """
+            function Get-Key { 'key' }
+            $Key = Get-Key
+        """, """
+            function Get-Key { 'key' }
+            $Key = 'key'
+        """)
+
+
+class TestPs1ATypedParameterConvertsEveryStore(TestPs1):
+
+    @backlog
+    def test_a_division_stored_into_an_integer_parameter_is_an_integer(self):
+        self._assertDeobfuscatesToOneOf(
+            'function f([int]$n) { $n = $n / 2; $n }; Write-Host (f 5)',
+            'function f([int]$n) { $n = $n / 2; $n }; Write-Host (f 5)',
+            'Write-Host 2',
+        )
+
+
+class TestPs1ACallUnderAForeachOrAReturnHandsOnTheArrayItWrites(TestPs1):
+
+    @backlog
+    def test_foreach_over_a_call_writing_one_array_runs_once(self):
+        self._assertDeobfuscatesToOneOf(
+            'function f { ,(1, 2) }; $n = 0; foreach ($x in f) { $n++ }; Write-Host $n',
+            'function f { ,(1, 2) }; $n = 0; foreach ($x in f) { $n++ }; Write-Host $n',
+            'Write-Host 1',
+        )
+
+    @wontfix('no script collects the output of a block that returns a call writing one array')
+    def test_a_block_returning_a_call_writing_one_array_writes_that_array(self):
+        self._assertDeobfuscatesToOneOf(
+            'function g { ,(1, 2) }; $t = @(& { return g }); Write-Host $t.Count',
+            'function g { ,(1, 2) }; $t = @(& { return g }); Write-Host $t.Count',
+            'Write-Host 1',
+        )
+
+
+class TestPs1AFunctionDefinedAnotherWayRebindsTheName(TestPs1):
+
+    @backlog
+    def test_set_item_onto_the_function_drive_rebinds_the_name(self):
+        self._assertKept("function K { 'a' }; Set-Item function:K { 'b' }; Write-Host (K)")
+
+    @backlog
+    def test_a_definition_a_payload_makes_rebinds_the_name(self):
+        self._assertDeobfuscatesToOneOf(
+            "function f { 1 }; iex 'function f { 2 }'; $a = f; Write-Host $a",
+            "function f { 1 }; iex 'function f { 2 }'; $a = f; Write-Host $a",
+            'Write-Host 2',
+        )
+
+    @wontfix('no script takes over ForEach-Object in a payload and then pipes into it')
+    def test_a_payload_taking_over_a_pipeline_command_is_read_before_the_pipeline_folds(self):
+        source = cleandoc("""
+            iex 'function ForEach-Object { "hijack" }'
+            iex ('V3JpdGUtSG9zdCAx' | % { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_)) })
+        """)
+        self.assertNotEqual(self._deobfuscate(source), 'Write-Host 1')
+
+
+class TestPs1APipedPayloadHandsOnWhatItWrites(TestPs1):
+
+    @backlog
+    def test_a_piped_assignment_payload_hands_on_nothing(self):
+        self._assertDeobfuscatesToOneOf(
+            "$x = '$y = 5' | iex; Write-Host \"[$x]\" $y",
+            "$x = '$y = 5' | iex; Write-Host \"[$x]\" $y",
+            "Write-Host '[]' 5",
+        )
+
+    @wontfix('only the count of error records differs, and no script reads it after a nested call')
+    def test_the_payload_of_a_payload_keeps_the_error_the_outer_call_raises(self):
+        self._assertKept("Invoke-Expression (Invoke-Expression '[int]''a'''); Write-Host $Error.Count")
+
+
+class TestPs1AnAliasIsRebound(TestPs1):
+
+    @wontfix('no script rebinds an alias inside a pipeline block after calling it there')
+    def test_a_block_rebinding_the_alias_it_called_changes_the_next_object(self):
+        self._assertKept(
+            'Set-Alias step Write-Host; 1..3 | ForEach-Object { step $_; Set-Alias step Write-Output }')
+
+    @wontfix('no script rebinds an alias in the scope of its caller from a child block')
+    def test_a_child_block_rebinding_the_alias_of_its_caller(self):
+        self._assertKept('Set-Alias zzq Write-Output; & { Set-Alias zzq Write-Host -Scope 1 }; zzq 1')
+
+    @wontfix('no script reads the success flag by name through Get-Variable')
+    def test_a_read_of_the_success_flag_by_name_keeps_the_alias_definition_that_sets_it(self):
+        self._assertKept(
+            "Write-Error 'e' -ErrorAction SilentlyContinue; Set-Alias zzq Write-Host; "
+            "$s = Get-Variable '?' -ValueOnly; zzq $s"
+        )
+
+    @wontfix('no script splats NoNewScope into Invoke-Command')
+    def test_a_splatted_switch_runs_the_block_in_the_scope_of_its_caller(self):
+        self._assertKept(
+            'Set-Alias zzq Write-Host; $p = @{ NoNewScope = $true }; '
+            "Invoke-Command @p -ScriptBlock { Set-Alias zzq Write-Output }; zzq 'x'"
+        )
+
+
+class TestPs1AStoreThatFailsOrDoesNotRunLeavesTheValue(TestPs1):
+
+    @wontfix('no script makes a variable constant under a computed name and then assigns it')
+    def test_a_constant_named_by_a_computed_name_refuses_the_store(self):
+        self._assertKept(
+            "Set-Variable -Name ('{1}{0}' -f 'b', 'a') -Value 'x' -Option Constant; $ab = 'y'; Write-Host $ab")
+
+    @wontfix('no script makes the separator variable read-only and then assigns it')
+    def test_a_read_only_separator_keeps_its_value(self):
+        self._assertKept("Set-Variable OFS '-' -Option ReadOnly; $OFS = '+'; Write-Output ([string]@(1, 2))")
+
+    @wontfix('no script assigns the separator variable in an operand that does not run')
+    def test_a_separator_stored_in_an_operand_that_does_not_run_is_not_read(self):
+        self._assertKept("$OFS = '-'; $false -and ($OFS = '+'); Write-Output ([string]@(1, 2))")
+
+
+class TestPs1AReplacementReadsTheLastGroupOfThePattern(TestPs1):
+
+    @wontfix('no script or obfuscator writes the last-group token into a replacement')
+    def test_the_last_group_token_names_the_last_group_whether_or_not_it_took_part(self):
+        self._assertDeobfuscatesToOneOf(
+            "Write-Host ('ab' -replace '(a)|(b)', '[$+]')",
+            "Write-Host ('ab' -replace '(a)|(b)', '[$+]')",
+            "Write-Host '[][b]'",
+        )

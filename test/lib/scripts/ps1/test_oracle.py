@@ -337,6 +337,119 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     '$e = (1, 2, 3).GetEnumerator(); $e | Out-Null; Write-Host $e.MoveNext()':
         'The output writes `True` where the snippet writes `False`: the pipeline drains the '
         'enumerator, and it is removed as one without effect.',
+    "function g { 'abc'; $() }; function f { $r = g; $r.Length }; Write-Host (f)":
+        'The output writes `3` where the snippet writes `2`: an empty `$( )` is `$null`, one '
+        'object, and the emulator reads it as nothing written.',
+    'function f { @($()).Count }; Write-Host (f)':
+        'The same, counted: the output writes `0` where the snippet writes `1`.',
+    "function g { }; function f { switch (g) { default { 'd' } } }; $r = f; Write-Host \"[$r]\"":
+        'The output writes `[d]` where the snippet writes `[]`: a `switch` over nothing written '
+        'runs no clause, and the emulator runs one for `$null`.',
+    "function f { $a = @(0, 0, 0); $i = 0; $a[$i] = ($i = 2); $a -join ',' }; Write-Host (f)":
+        'The output writes `2,0,0` where the snippet writes `0,0,2`: an element store evaluates '
+        'its right side before the index, and the emulator evaluates the index first.',
+    "$s = 'x' + $ErrorView; Write-Host $s; $ErrorView = 'CategoryView'; Write-Host $ErrorView":
+        'The output writes `x` where the snippet writes `xNormalView`: the session default of '
+        '`$ErrorView` is read as `$null`.',
+    'function f { @(0.0).Contains(-0.0) }; Write-Host (f)':
+        'The output writes `False` where the snippet writes `True`: `Equals` calls the two zeros '
+        'equal, and the emulator compares their signs.',
+    "switch (0.1d) { 0.1 { Write-Host 'A' } default { Write-Host 'B' } }":
+        'The output writes `B` where the snippet writes `A`: a Decimal and a Double are compared '
+        'by Python, which calls `0.1d` and `0.1` different.',
+    "function Get-Key { 'old' }; trap { $k = Get-Key; Write-Host $k; continue }; "
+    "function Get-Key { 'new' }; throw 'boom'":
+        'The output writes `old` where the snippet writes `new`: the trap body runs at the error, '
+        'after the second definition, and is folded as if it ran where it is written.',
+    "function Inv'oke-Th'ing { Write-Host 'x' }; Invoke-Thing":
+        'The output reports that `Invoke-Thing` is no command where the snippet writes `x`: the '
+        'definition name is read with its quotes, so no call matches it and it is removed.',
+    "Invoke-Expression \"Write-Host 'abc\"\nWrite-Host 'after'":
+        'The output raises a parse error and runs nothing where the snippet reports one and writes '
+        '`after`: the payload that does not parse is inlined with its string closed.',
+    "function New-Object { 'mine' }; $r = 1 | ForEach-Object { New-Object byte[] 2 }; Write-Host $r.Count":
+        'The output writes `2` where the snippet writes `1`: the block calls the function the '
+        'script defines, and the emulator runs the cmdlet of that name.',
+    "function f { (-split '').Count }; Write-Host (f)":
+        'The output writes `0` where the snippet writes `1`: the unary split of an empty text is '
+        'one empty text.',
+    "$s = [string]::Join('-', @($null, 'b', 'c')); Write-Host \"[$s]\"":
+        'The output writes `[-b-c]` where the snippet writes `[]`: .NET Framework joins nothing '
+        'where the first element is `$null`.',
+    "Write-Host ('Stra' + [char]0xDF + 'e').StartsWith('Strasse')":
+        'The output writes `False` where the snippet writes `True`: `StartsWith` compares by the '
+        'culture, which calls `ß` and `ss` equal.',
+    '$h = @"\na""b\n"@\nWrite-Host $h.Length':
+        'The output writes `3` where the snippet writes `4`: a doubled quote in a here-string is '
+        'two quotes, and the parser reads it as one.',
+    "switch –regex ('abc') { 'a.c' { Write-Host 'hit' } default { Write-Host 'miss' } }":
+        'The output writes `miss` where the snippet writes `hit`: a flag written with a '
+        'typographic dash is dropped.',
+    "function fq { 'a'; $x = $(return 'b'); 'c' }; $v = fq; Write-Host $v":
+        'The output writes `b` where the snippet writes `a b`: a `return` inside `$( )` is read as '
+        'handing back the subexpression\'s own output as the whole result.',
+    'function f([int]$n) { $n = $n / 2; $n }; Write-Host (f 5)':
+        'The output writes `2,5` where the snippet writes `2`: a typed parameter converts every '
+        'later store, and the emulator converts only the bound argument.',
+    'function f { ,(1, 2) }; $n = 0; foreach ($x in f) { $n++ }; Write-Host $n':
+        'The output writes `2` where the snippet writes `1`: `foreach` over a call iterates the '
+        'one array the call writes, and the emulator unrolls it.',
+    "function K { 'a' }; Set-Item function:K { 'b' }; Write-Host (K)":
+        'The output writes `a` where the snippet writes `b`: `Set-Item function:K` rebinds the '
+        'name and is not read as a definition.',
+    "function f { 1 }; iex 'function f { 2 }'; $a = f; Write-Host $a":
+        'The output writes `1` where the snippet writes `2`: the definition the payload makes is '
+        'not counted against the one the script writes.',
+    '1, 2 | % { $PSItem = 9; $_ }':
+        'The output writes `1 2` where the snippet writes `9 9`: a store to `$PSItem` is a store '
+        'to `$_`, and the emulator keeps it under another name.',
+    "$x = '$y = 5' | iex; Write-Host \"[$x]\" $y":
+        'The output writes `[5] 5` where the snippet writes `[] 5`: the piped payload is bound to '
+        'the name bare, so the assignment it holds hands on its value.',
+    "Invoke-Expression (Invoke-Expression '[int]''a'''); Write-Host $Error.Count":
+        'The output writes `1` where the snippet writes `2`: the payload of the outer call is '
+        'written bare, so the second error, the outer call refusing `$null`, is lost.',
+    "& 'Wri`te-Host' 'x'":
+        'The output writes `x` where the snippet reports that no command has that name: a '
+        'backtick in a quoted name is a character of it, and the name is stripped of it.',
+    "$x = 'a' + `\r'b'\rWrite-Host $x":
+        'The output writes `a`, a carriage return and `b` where the snippet writes `ab`: a '
+        'backtick before a lone carriage return continues the line.',
+    'Set-Alias step Write-Host; 1..3 | ForEach-Object { step $_; Set-Alias step Write-Output }':
+        'The output writes all three numbers to the host where the snippet writes the second and '
+        'third to the output: the block rebinds the alias for the next object.',
+    'Set-Alias zzq Write-Output; & { Set-Alias zzq Write-Host -Scope 1 }; zzq 1':
+        'The output writes `1` to the output where the snippet writes it to the host: the block '
+        'rebinds the alias in the scope of its caller.',
+    "Write-Error 'e' -ErrorAction SilentlyContinue; Set-Alias zzq Write-Host; "
+    "$s = Get-Variable '?' -ValueOnly; zzq $s":
+        'The output writes `False` where the snippet writes `True`: the success flag is read by '
+        'name, and the `Set-Alias` that sets it is removed.',
+    'Set-Alias zzq Write-Host; $p = @{ NoNewScope = $true }; '
+    "Invoke-Command @p -ScriptBlock { Set-Alias zzq Write-Output }; zzq 'x'":
+        'The output writes `x` to the host where the snippet writes it to the output: the splat '
+        'runs the block in the caller\'s scope.',
+    "Set-Variable -Name ('{1}{0}' -f 'b', 'a') -Value 'x' -Option Constant; $ab = 'y'; Write-Host $ab":
+        'The output writes `y` where the snippet writes `x`: the constant is named by a computed '
+        'name, and the store that fails on it is read as succeeding.',
+    "Set-Variable OFS '-' -Option ReadOnly; $OFS = '+'; Write-Output ([string]@(1, 2))":
+        'The output writes `1+2` where the snippet writes `1-2`: the separator a conversion reads '
+        'is taken from a store that fails.',
+    "$OFS = '-'; $false -and ($OFS = '+'); Write-Output ([string]@(1, 2))":
+        'The same, with a store that does not run.',
+    "function f { 'x' }; $a = f; iex 'f'; Write-Host $a":
+        'The output reports that `f` is no command where the snippet writes `x`: the payload calls '
+        'the function, and its definition is removed as uncalled.',
+    "iex 'function ForEach-Object { \"hijack\" }'; "
+    "iex ('V3JpdGUtSG9zdCAx' | % { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_)) })":
+        'The output writes `1` where the snippet reports that no command has the name the hijacking '
+        'function hands on: the pipeline is folded before the payload that takes over `%` is read.',
+    "Write-Host ('ab' -replace '(a)|(b)', '[$+]')":
+        'The output writes `[a][b]` where the snippet writes `[][b]`: `$+` is the last group of '
+        'the pattern, and Python reads it as the last group that matched.',
+    'function g { ,(1, 2) }; $t = @(& { return g }); Write-Host $t.Count':
+        'The output writes `2` where the snippet writes `1`: a call under `return` hands on the '
+        'one array it writes, and the inlined value is unrolled.',
 }
 
 

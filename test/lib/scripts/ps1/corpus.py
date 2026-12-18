@@ -1438,6 +1438,52 @@ BEHAVIOURS: tuple[str, ...] = (
     'AFEAPQA9AHwAYgBlAGYAMAA3ADcANAA4ADUAZgAxAGIAOABlAGUANQAyADIANwBhAGYAMAA0AGMAYQAwADIAOQA1ADMAYgBhAA'
     "==' | ConvertTo-SecureString -Key (1..16); $c = New-Object PSCredential('u', $s); "
     'Write-Host $c.GetNetworkCredential().Password',
+    "function g { 'abc'; $() }; function f { $r = g; $r.Length }; Write-Host (f)",
+    'function f { @($()).Count }; Write-Host (f)',
+    'function f { ($i++) }; $x = f; Write-Host ($x -eq $null)',
+    "function g { }; function f { switch (g) { default { 'd' } } }; $r = f; Write-Host \"[$r]\"",
+    "function f { $a = @(0, 0, 0); $i = 0; $a[$i] = ($i = 2); $a -join ',' }; Write-Host (f)",
+    "$s = 'x' + $ErrorView; Write-Host $s; $ErrorView = 'CategoryView'; Write-Host $ErrorView",
+    'function f { @(0.0).Contains(-0.0) }; Write-Host (f)',
+    "switch (0.1d) { 0.1 { Write-Host 'A' } default { Write-Host 'B' } }",
+    "function Get-Key { 'old' }; trap { $k = Get-Key; Write-Host $k; continue }; "
+    "function Get-Key { 'new' }; throw 'boom'",
+    "function Inv'oke-Th'ing { Write-Host 'x' }; Invoke-Thing",
+    "Invoke-Expression \"Write-Host 'abc\"\nWrite-Host 'after'",
+    "$s = [char]56832 + 'a'; $h = @{ k = $s }; Write-Host ([int]$h.k[0]) $h.k.Length",
+    "function New-Object { 'mine' }; $r = 1 | ForEach-Object { New-Object byte[] 2 }; Write-Host $r.Count",
+    "function f { (-split '').Count }; Write-Host (f)",
+    "$s = [string]::Join('-', @($null, 'b', 'c')); Write-Host \"[$s]\"",
+    "Write-Host ('Stra' + [char]0xDF + 'e').StartsWith('Strasse')",
+    '$h = @"\na""b\n"@\nWrite-Host $h.Length',
+    "switch –regex ('abc') { 'a.c' { Write-Host 'hit' } default { Write-Host 'miss' } }",
+    "function fq { 'a'; $x = $(return 'b'); 'c' }; $v = fq; Write-Host $v",
+    'function f([int]$n) { $n = $n / 2; $n }; Write-Host (f 5)',
+    'function f { ,(1, 2) }; $n = 0; foreach ($x in f) { $n++ }; Write-Host $n',
+    "function K { 'a' }; Set-Item function:K { 'b' }; Write-Host (K)",
+    "function f { 1 }; iex 'function f { 2 }'; $a = f; Write-Host $a",
+    '1, 2 | % { $PSItem = 9; $_ }',
+    'Set-StrictMode -Version Latest; Function F ([String]$s) { For ($i = 1; $i -lt $s.Length - 1; $i += 2) '
+    "{ $r += $s.Substring($i, 1) }; $r }; $x = F 'HaEbLcLdOeX'; Write-Output $x",
+    "$x = '$y = 5' | iex; Write-Host \"[$x]\" $y",
+    "Invoke-Expression (Invoke-Expression '[int]''a'''); Write-Host $Error.Count",
+    "& 'Wri`te-Host' 'x'",
+    "$x = 'a' + `\r'b'\rWrite-Host $x",
+    'Set-Alias step Write-Host; 1..3 | ForEach-Object { step $_; Set-Alias step Write-Output }',
+    'Set-Alias zzq Write-Output; & { Set-Alias zzq Write-Host -Scope 1 }; zzq 1',
+    "Write-Error 'e' -ErrorAction SilentlyContinue; Set-Alias zzq Write-Host; "
+    "$s = Get-Variable '?' -ValueOnly; zzq $s",
+    'Set-Alias zzq Write-Host; $p = @{ NoNewScope = $true }; '
+    "Invoke-Command @p -ScriptBlock { Set-Alias zzq Write-Output }; zzq 'x'",
+    "Set-Variable -Name ('{1}{0}' -f 'b', 'a') -Value 'x' -Option Constant; $ab = 'y'; Write-Host $ab",
+    "Set-Variable OFS '-' -Option ReadOnly; $OFS = '+'; Write-Output ([string]@(1, 2))",
+    "$OFS = '-'; $false -and ($OFS = '+'); Write-Output ([string]@(1, 2))",
+    "function f { 'x' }; $a = f; iex 'f'; Write-Host $a",
+    "iex 'function ForEach-Object { \"hijack\" }'; "
+    "iex ('V3JpdGUtSG9zdCAx' | % { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_)) })",
+    "Write-Host ('ab' -replace '(a)|(b)', '[$+]')",
+    "Write-Host ('aaa' -split 'a{4294967295}')",
+    'function g { ,(1, 2) }; $t = @(& { return g }); Write-Host $t.Count',
 )
 
 
