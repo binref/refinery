@@ -141,7 +141,7 @@ class TestAttachedSinceAnEpoch(TestBase):
 
 class TestTheSearchForEdits(TestBase):
 
-    @backlog
+    @todo
     def test_finding_an_edit_in_a_long_list_costs_nothing_for_the_items_no_edit_reached(self):
         def work(count: int) -> int:
             items: list[Node] = [_Leaf(name=F'n{k}') for k in range(count)]

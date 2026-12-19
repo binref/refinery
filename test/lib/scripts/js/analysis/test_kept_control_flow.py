@@ -6,7 +6,7 @@ import weakref
 from typing import Callable
 from unittest import mock
 
-from test import TestBase, lines_executed, opportunity
+from test import TestBase, lines_executed, todo
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 from test.lib.scripts.writecheck import TreeWrittenDirectly
 
@@ -445,7 +445,7 @@ class TestTheCostOfKeepingGraphs(KeptAnalysisTest):
 
         self.assertWorkGrowsLinearly(work, 100)
 
-    @opportunity
+    @todo
     def test_the_work_besides_the_edited_graph_does_not_grow_with_the_functions_no_edit_touched(self):
         def work(count: int) -> int:
             ast = self._functions(count)
