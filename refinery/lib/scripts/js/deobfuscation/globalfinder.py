@@ -23,7 +23,7 @@ from __future__ import annotations
 from functools import partial
 from typing import Sequence
 
-from refinery.lib.scripts import Node, _replace_in_parent
+from refinery.lib.scripts import Node, _replace_in_parent, is_attached
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import EffectModel
@@ -38,8 +38,10 @@ from refinery.lib.scripts.js.analysis.model import (
 )
 from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
-from refinery.lib.scripts.js.deobfuscation.helpers import names_this_realms_global_object
-from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
+from refinery.lib.scripts.js.deobfuscation.helpers import (
+    BatchedUnitTransformer,
+    names_this_realms_global_object,
+)
 from refinery.lib.scripts.js.model import (
     JsArrayExpression,
     JsArrowFunctionExpression,
@@ -83,21 +85,33 @@ from refinery.lib.scripts.js.model import (
 _CLOSURE_NODES = (JsFunctionExpression, JsArrowFunctionExpression)
 
 
-class JsGlobalFinderInlining(UnitTransformer):
+class JsGlobalFinderInlining(BatchedUnitTransformer[JsCallExpression]):
     """
     Replace each call to a recognized global-object-finder function with the identifier `globalThis`.
     See the module documentation for the recognition criteria and the trust they rest on.
 
-    The pass looks at one unit of the semantic model at a time
-    (`refinery.lib.scripts.js.deobfuscation.unitpass`) and decides about a finder in the look at
-    it, as one walk over the program judged each function once: a function a name holds where it
-    stands (`_binding_naming`), read off the code it stands in, whose shape is that of a finder
-    (`_may_be_a_finder`), read off its own code and that of the functions nested in it, and whose
-    name is called with no argument outside it, read off the references of the name
+    The pass looks at one unit of the semantic model at a time and decides in a batch
+    (`refinery.lib.scripts.js.deobfuscation.helpers.BatchedUnitTransformer`): it decides about a
+    finder in the look at it, as one walk over the program judged each function once. A function a
+    name holds where it stands (`_binding_naming`), read off the code it stands in, whose shape is
+    that of a finder (`_may_be_a_finder`), read off its own code and that of the functions nested
+    in it, and whose names are called with no argument outside it, read off the references of each
     (`_bare_calls_outside`), is judged reading the whole program
     (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`), with the
-    calls it replaces (`_calls_of_a_finder`). The run sweeps again after every sweep that replaced
-    one: a function returning the call of a finder is a finder once that call reads `globalThis`.
+    calls it replaces (`_calls_of_a_finder`). The names of a function declared in a block are its
+    own and the `var` each copy Annex B makes of it writes (`_names_holding`), through which the
+    code after the block calls it. The calls are replaced once the last look of the sweep ends,
+    and the run sweeps again after every sweep that replaced one: a function returning the call of
+    a finder is a finder once that call reads `globalThis`.
+
+    A decision reads whether the names of a finder hold it where its calls run, and whether
+    `globalThis` reaches the host there. A replacement puts `globalThis` where the call of a finder
+    stood, which answers the same object, so the program computes what it computed before and every
+    decision of the sweep stays valid on the tree the sweep leaves. The models of that tree may say
+    less than those of the tree the sweep started on: where the call handed what it answered to a
+    call, `globalThis` now visibly hands the global object on, and the names of every other finder
+    at the top read as written through it. Deciding every finder of a sweep before the first
+    replacement lands keeps that from refusing the calls of the finders judged after it.
     """
 
     self_converging = True
@@ -129,13 +143,23 @@ class JsGlobalFinderInlining(UnitTransformer):
         binding = model.reading_the_code_around(unit, partial(_binding_naming_where_it_stands, model, unit))
         if binding is None or not _may_be_a_finder(unit, model):
             return
-        calls = model.reading_the_references_of(binding, partial(_bare_calls_outside, model, binding, unit))
-        if not calls:
+        called = [
+            (name, calls)
+            for name in _names_holding(model, binding, unit)
+            if (calls := model.reading_the_references_of(name, partial(_bare_calls_outside, model, name, unit)))
+        ]
+        if not called:
             return
-        for call in model.reading_the_whole_program(partial(_calls_of_a_finder, unit, binding, calls, cache)):
-            if _replace_in_parent(call, JsIdentifier(name='globalThis')):
-                self.mark_changed()
-                self._replaced = True
+        for call in model.reading_the_whole_program(partial(_calls_of_a_finder, unit, called, cache)):
+            self._submit(call)
+
+    def _apply_plan(self, plan: JsCallExpression) -> None:
+        """
+        Replace the call of a finder *plan* by `globalThis`, where the tree still holds it.
+        """
+        if is_attached(plan) and _replace_in_parent(plan, JsIdentifier(name='globalThis')):
+            self.mark_changed()
+            self._replaced = True
 
 
 def _may_be_a_finder(function: Node, model: SemanticModel) -> bool:
@@ -172,24 +196,36 @@ def _bare_calls_outside(model: SemanticModel, binding: Binding, function: Node) 
 
 def _calls_of_a_finder(
     function: Node,
-    binding: Binding,
-    calls: list[JsCallExpression],
+    called: list[tuple[Binding, list[JsCallExpression]]],
     cache: ModelCache,
 ) -> list[JsCallExpression]:
     """
-    Where *function* is a finder (`_is_finder`) that *binding* holds as its one value, every call
-    of *calls*, the calls of its name that pass no argument outside it, that runs where the name
-    holds it and from where `globalThis` reaches the host; no call otherwise. The judgment asks the
-    effect and flow models and reads the names the function reads where they are declared and the
-    functions they hold, so it reads the whole program.
+    Where *function* is a finder (`_is_finder`), every call of *called*, which pairs each name
+    holding it with the calls of that name that pass no argument outside it, made through a name
+    that holds the function as its one value, that runs where the name holds it and from where
+    `globalThis` reaches the host; no call otherwise. The judgment asks the effect and flow models
+    and reads the names the function reads where they are declared and the functions they hold, so
+    it reads the whole program.
     """
     model = cache.model
-    if model.singular_value(binding) is not function or not _is_finder(function, model, cache.effects, cache.dominance):
+    held = [calls for binding, calls in called if model.singular_value(binding) is function]
+    if not held or not _is_finder(function, model, cache.effects, cache.dominance):
         return []
     return [
-        call for call in calls
+        call for calls in held for call in calls
         if cache.dominance.callee_established_before(call) and model.bare_name_reaches_the_host('globalThis', call)
     ]
+
+
+def _names_holding(model: SemanticModel, binding: Binding, function: Node) -> list[Binding]:
+    """
+    The names that may hold *function*, whose name where it stands is *binding*: *binding*, and,
+    for a function declared in a block, the `var` each copy Annex B makes of it where the
+    declaration runs writes
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.annex_b_copies_of`).
+    """
+    copies = model.annex_b_copies_of(binding) if isinstance(function, JsFunctionDeclaration) else ()
+    return [binding, *(copy.var for copy in copies if copy.declaration is function)]
 
 
 def _binding_naming(model: SemanticModel, function: Node) -> Binding | None:

@@ -40,6 +40,20 @@ class TestStringArray(TestJsDeobfuscator):
         r"eturn _0x581e61;};return _0x2fc0();}console[_0xe6abe5(0xa8)](msg);"
     )
 
+    _ANOTHER_DEFAULT_PRESET = (
+        r"var a0_0x2c3e37=a0_0x49d0;(function(_0x22f723,_0x2ae067){var _0x44e1b5=a0_0x49d0,_0x233725=_0x22f723"
+        r"();while(!![]){try{var _0x42191d=-parseInt(_0x44e1b5(0x118))/0x1*(parseInt(_0x44e1b5(0x115))/0x2)+-p"
+        r"arseInt(_0x44e1b5(0x114))/0x3+-parseInt(_0x44e1b5(0x10f))/0x4+parseInt(_0x44e1b5(0x112))/0x5*(parseI"
+        r"nt(_0x44e1b5(0x110))/0x6)+-parseInt(_0x44e1b5(0x113))/0x7+-parseInt(_0x44e1b5(0x111))/0x8+parseInt(_"
+        r"0x44e1b5(0x117))/0x9;if(_0x42191d===_0x2ae067)break;else _0x233725['push'](_0x233725['shift']());}ca"
+        r"tch(_0x26885e){_0x233725['push'](_0x233725['shift']());}}}(a0_0x5e20,0x76d77));function a0_0x5e20(){"
+        r"var _0xebcd2e=['6187984HjEGYX','3025955lELTMk','5609527CXgeZA','2102268YTUxUr','393990qBBLKs','other"
+        r"\x20text','28457280NRcwqd','4jVcUTN','log','866964rjPxvH','6EHpCtJ'];a0_0x5e20=function(){return _0x"
+        r"ebcd2e;};return a0_0x5e20();}var note=a0_0x2c3e37(0x116);function a0_0x49d0(_0x1d9b53,_0x12948e){_0x"
+        r"1d9b53=_0x1d9b53-0x10e;var _0x5e2043=a0_0x5e20();var _0x49d07b=_0x5e2043[_0x1d9b53];return _0x49d07b"
+        r";}console[a0_0x2c3e37(0x10e)](note);"
+    )
+
     @classmethod
     def _default_preset(cls, accessor: str = '_0xe6abe5') -> str:
         source = cls._DEFAULT_PRESET_BODY
@@ -399,11 +413,6 @@ class TestStringArray(TestJsDeobfuscator):
         )
         self.assertEqual(expected, result)
 
-    @classmethod
-    def _another_default_preset(cls) -> str:
-        renamed = cls._default_preset().replace('_0x', '_0y').replace('msg', 'note')
-        return renamed.replace('test\\x20string', 'other\\x20text')
-
     def test_two_string_arrays_in_one_scope_are_both_resolved(self):
         self.assertEqual(
             inspect.cleandoc(
@@ -412,18 +421,18 @@ class TestStringArray(TestJsDeobfuscator):
                 console.log('other text');
                 """
             ),
-            self._deobfuscate(self._default_preset() + self._another_default_preset()),
+            self._deobfuscate(self._default_preset() + self._ANOTHER_DEFAULT_PRESET),
         )
 
     def test_a_second_string_array_in_one_scope_is_resolved_beside_a_first_that_stays(self):
         first = self._default_preset() + 'function g(x){return _0xe6abe5(x);}unknown(g);'
         self.assertEqual(
             F"{self._deobfuscate(first)}\nconsole.log('other text');",
-            self._deobfuscate(first + self._another_default_preset()),
+            self._deobfuscate(first + self._ANOTHER_DEFAULT_PRESET),
         )
 
     def test_a_later_run_resolves_a_call_of_the_first_of_two_arrays_in_one_scope_once_its_checksum_changed(self):
-        ast = JsParser(self._default_preset() + 'console.log(_0xe6abe5(K));' + self._another_default_preset()).parse()
+        ast = JsParser(F'{self._default_preset()}console.log(_0xe6abe5(K));{self._ANOTHER_DEFAULT_PRESET}').parse()
         JsStringArrayResolver().visit(ast)
         for node in list(ast.walk()):
             if isinstance(node, JsIdentifier) and node.name == 'K':

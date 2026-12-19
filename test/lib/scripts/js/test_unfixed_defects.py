@@ -95,9 +95,11 @@ from test.lib.scripts.js.text import with_words
 
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
+from refinery.lib.scripts.js.deobfuscation.globalfinder import JsGlobalFinderInlining
 from refinery.lib.scripts.js.model import static_string
 from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
+from refinery.lib.scripts.js.synth import JsSynthesizer
 
 
 @requires_node
@@ -448,6 +450,39 @@ class TestAGlobalObjectReturnedAsAFunctionsThisKeepsTheWritesReadThroughIt(TestB
             },
             {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
         )
+
+
+class TestAGlobalObjectAFinderAnswersKeepsTheWritesMadeThroughIt(TestBase):
+
+    @todo
+    def test_the_call_of_a_finder_another_finders_answer_rewrites_before_it_runs_stays(self):
+        ast = JsParser(inspect.cleandoc('''
+            function f2() { return globalThis; }
+            function f1() { return globalThis; }
+            function use(g) { g.f2 = function () { return 7; }; }
+            var a = f1();
+            use(a);
+            var b = f2();
+            console.log(b);
+        ''')).parse()
+        JsGlobalFinderInlining().visit(ast)
+        self.assertEqual(JsSynthesizer().convert(ast), inspect.cleandoc('''
+            function f2() {
+              return globalThis;
+            }
+            function f1() {
+              return globalThis;
+            }
+            function use(g) {
+              g.f2 = function() {
+                return 7;
+              };
+            }
+            var a = globalThis;
+            use(a);
+            var b = f2();
+            console.log(b);
+        '''))
 
 
 A_DEGENERATE_FINDER_THAT_THROWS_A_TYPEERROR = {

@@ -162,43 +162,55 @@ class TestALaterRunOfEachSmallerPass(TestBase):
     def test_an_edit_in_one_function_costs_it_nothing_for_another_function_however_large(self):
         for row in _DECLINED:
             with self.subTest(row.transformer.__name__, code=row.code(0)):
-                self.assertWorkDoesNotGrow(lambda size: lines_of_a_later_run(
-                    F'var big = function () {{ {_declined(row, size)} }}; big(); {A_SMALL_FUNCTION} console.log(small());',
-                    making_small_return_zero,
-                    row.transformer,
-                ), 10)
+                self.assertWorkDoesNotGrow(
+                    lambda size: lines_of_a_later_run(
+                        F'var big = function () {{ {_declined(row, size)} }}; big(); {A_SMALL_FUNCTION} console.log(small());',
+                        making_small_return_zero,
+                        row.transformer,
+                    ),
+                    10,
+                )
 
     @skipped_without_pin
     def test_an_edit_in_one_function_costs_the_pass_itself_nothing_for_the_statements_at_the_top(self):
         for row in _DECLINED:
             with self.subTest(row.transformer.__name__, code=row.code(0)):
-                self.assertWorkDoesNotGrow(lambda size: lines_of_a_later_run(
-                    F'{_declined(row, size)} {A_SMALL_FUNCTION} console.log(small());',
-                    making_small_return_zero,
-                    row.transformer,
-                    row.module,
-                ), 10)
+                self.assertWorkDoesNotGrow(
+                    lambda size: lines_of_a_later_run(
+                        F'{_declined(row, size)} {A_SMALL_FUNCTION} console.log(small());',
+                        making_small_return_zero,
+                        row.transformer,
+                        row.module,
+                    ),
+                    10,
+                )
 
     @skipped_without_pin
     def test_an_edit_in_a_function_costs_the_pass_itself_nothing_for_the_function_around_it(self):
         for row in _DECLINED:
             with self.subTest(row.transformer.__name__, code=row.code(0)):
-                self.assertWorkDoesNotGrow(lambda size: lines_of_a_later_run(
-                    F'var big = function () {{ {A_SMALL_FUNCTION} {_declined(row, size)} }}; big();',
-                    making_small_return_zero,
-                    row.transformer,
-                    row.module,
-                ), 10)
+                self.assertWorkDoesNotGrow(
+                    lambda size: lines_of_a_later_run(
+                        F'var big = function () {{ {A_SMALL_FUNCTION} {_declined(row, size)} }}; big();',
+                        making_small_return_zero,
+                        row.transformer,
+                        row.module,
+                    ),
+                    10,
+                )
 
     @skipped_without_pin
     def test_an_edit_at_the_top_costs_it_nothing_for_a_function_no_edit_touched_however_large(self):
         for row in _DECLINED:
             with self.subTest(row.transformer.__name__, code=row.code(0)):
-                self.assertWorkDoesNotGrow(lambda size: lines_of_a_later_run(
-                    F'var big = function () {{ {_declined(row, size)} }}; big(); use(0);',
-                    lambda ast: lambda: top_statement_replaced(ast, 2, 'use(1);'),
-                    row.transformer,
-                ), 10)
+                self.assertWorkDoesNotGrow(
+                    lambda size: lines_of_a_later_run(
+                        F'var big = function () {{ {_declined(row, size)} }}; big(); use(0);',
+                        lambda ast: lambda: top_statement_replaced(ast, 2, 'use(1);'),
+                        row.transformer,
+                    ),
+                    10,
+                )
 
 
 class TestALaterRunOfGlobalFinderInlining(TestBase):

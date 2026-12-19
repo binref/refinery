@@ -45,7 +45,13 @@ from functools import partial
 from itertools import chain
 from typing import Callable, Iterator, NamedTuple
 
-from refinery.lib.scripts import Node, _remove_from_parent, _replace_in_parent, is_attached, tree_version
+from refinery.lib.scripts import (
+    Node,
+    _remove_from_parent,
+    _replace_in_parent,
+    is_attached,
+    tree_version,
+)
 from refinery.lib.scripts.js.analysis.cache import model_cache
 from refinery.lib.scripts.js.analysis.completion import reaches_script_completion
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
@@ -760,7 +766,8 @@ class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
             alone = [
                 statement for statement, hashed, subject in lone
                 if model.reading_the_whole_program(
-                    partial(effects.function_conversion_untouched, subject, (hashed.subject,)))
+                    partial(effects.function_conversion_untouched, subject, (hashed.subject,))
+                )
             ]
         if folds or alone:
             self._submit(_Folds(program, folds, decided, alone, statics))

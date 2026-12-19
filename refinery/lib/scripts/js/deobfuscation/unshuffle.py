@@ -188,7 +188,7 @@ def _rotated_array(call: JsCallExpression) -> tuple[JsArrayExpression, int] | No
     """
     The array literal *call* hands a rotation and the positions it rotates it by, read off the call
     alone: two arguments, an array of at least ten literals and a number of positions between one
-    and its length, and a callee that is a name.
+    and its length.
     """
     if len(call.arguments) != 2:
         return None
@@ -198,7 +198,7 @@ def _rotated_array(call: JsCallExpression) -> tuple[JsArrayExpression, int] | No
     shift = exact_integer(shift_arg.value)
     if shift is None or shift <= 0 or shift >= len(array.elements):
         return None
-    if not _is_all_literal_array(array) or not isinstance(call.callee, JsIdentifier):
+    if not _is_all_literal_array(array):
         return None
     return array, shift
 
@@ -217,13 +217,20 @@ def _rotates_when_called(cache: ModelCache, call: JsCallExpression) -> bool:
     """
     Whether the rotation *call* reaches holds its function when the call runs
     (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.callee_established_before`), and
-    `push` and `shift` are the methods of arrays the language has: the array prototype owns both,
-    and the program writes nothing on it
-    (`refinery.lib.scripts.js.analysis.effects.EffectModel.prototype_name_unwritten`). Code the
-    model cannot read is not asked about: every script the obfuscator writes reads the global
-    object through a reflective surface of its own.
+    the methods it calls on the array it hands over are the language's there: the array prototype
+    owns `push` and `shift`, and the program writes neither key on it
+    (`refinery.lib.scripts.js.analysis.effects.EffectModel.global_key_written`), while a write of
+    another key, such as a polyfill of `indexOf`, changes no rotation. An accessor for an index on
+    a prototype, which `push` would call instead of filling the slot `shift` emptied, is not asked
+    about: no obfuscator installs one, and the scripts it writes hold `Object` in a name of their
+    own, so the keys written on it cannot be bounded. Code the model cannot read is not asked about
+    either: every script the obfuscator writes reads the global object through a reflective surface
+    of its own.
     """
-    return cache.dominance.callee_established_before(call) and cache.effects.prototype_name_unwritten(list)
+    effects = cache.effects
+    return cache.dominance.callee_established_before(call) and not any(
+        effects.global_key_written('Array', key) for key in ('push', 'shift')
+    )
 
 
 class JsArrayUnshuffle(BatchedUnitTransformer[_Unrotation]):
@@ -250,9 +257,10 @@ class JsArrayUnshuffle(BatchedUnitTransformer[_Unrotation]):
         cache = model_cache(self, program)
         model = cache.model
         for call in self.code_of(unit):
-            if not isinstance(call, JsCallExpression) or (rotated := _rotated_array(call)) is None:
+            if not isinstance(call, JsCallExpression) or not isinstance(callee := call.callee, JsIdentifier):
                 continue
-            assert isinstance(callee := call.callee, JsIdentifier)
+            if (rotated := _rotated_array(call)) is None:
+                continue
             target = cache.effects.function_of(model.resolve(callee))
             if not isinstance(target, JsFunctionDeclaration):
                 continue

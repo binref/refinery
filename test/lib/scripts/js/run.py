@@ -6,9 +6,8 @@ process of its own that is stopped after a deadline. `deobfuscate_with_only` mak
 library over a tree with a pipeline of nothing but the passes it is given, among which
 `editing_once` makes one edit; `lines_of_a_first_run` counts the work of one such call,
 `lines_of_a_later_run` the work of the run after such an edit, such as `making_small_return_zero`
-makes in `A_SMALL_FUNCTION`, and
-`a_later_run_and_one_from_scratch` gives what that run writes beside what a call on the edited text
-writes.
+makes in `A_SMALL_FUNCTION`, and `a_later_run_and_one_from_scratch` gives what that run writes
+beside what a call on the edited text writes.
 """
 from __future__ import annotations
 
@@ -152,10 +151,11 @@ class DeobfuscationFailed(Exception):
     pass
 
 
-def deobfuscate_within(source: str, seconds: float) -> str | None:
+def deobfuscate_within(source: str, seconds: float, *, without_asserts: bool = False) -> str | None:
     root = Path(__file__).resolve().parents[4]
+    flags = ['-O'] if without_asserts else []
     with subprocess.Popen(
-        [sys.executable, '-c', _DEOBFUSCATE_IN_CHILD, str(root)],
+        [sys.executable, *flags, '-c', _DEOBFUSCATE_IN_CHILD, str(root)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

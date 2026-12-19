@@ -21,6 +21,7 @@ from test.lib.scripts.js.differential import (
 )
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.run import deobfuscate_for_node, deobfuscate_source, folded
+from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.options import ExecutionModel
@@ -1252,3 +1253,32 @@ class TestTheFileTheObfuscationWrote(TestBase):
     @opportunity
     def test_the_file_with_moved_declarations_and_locks_declares_its_counter_with_its_value(self):
         self.assertEqual(self._deobfuscated(), MOVED_DECLARATIONS_AND_LOCKS_DEOBFUSCATED)
+
+
+class TestTheLookAtAFunctionWithAParameterNoCallPassesUnderTheChecks(KeptAnalysisTest):
+
+    def test_makes_the_parameter_a_declaration_beside_a_class_with_a_static_block(self):
+        self.assertEqual(
+            deobfuscate_source(inspect.cleandoc('''
+                function u(a, b) {
+                  if (!b) { b = function () { return 1; }; }
+                  class K { static { var c = 2; } }
+                  return a(b) + K;
+                }
+                use(u(use));
+            ''')),
+            inspect.cleandoc('''
+                function u(a) {
+                  function b() {
+                    return 1;
+                  }
+                  class K {
+                    static {
+                      var c = 2;
+                    }
+                  }
+                  return a(b) + K;
+                }
+                use(u(use));
+            '''),
+        )

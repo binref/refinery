@@ -1147,6 +1147,33 @@ class TestStringConcealing(TestJsDeobfuscator):
         """)
         self.assertEqual(self._run_transformers(goal), self._run_transformer(source, JsBase91StringDecoder))
 
+    def test_a_table_the_accessors_of_two_decoders_share_goes_once_every_call_of_both_is_decoded(self):
+        source = HEAD + a_program(F"""
+            {decoder('dec')}
+            {accessor('acc', 'cache', 'dec')}
+            var out = [];
+            out[acc(10)]('x');
+            console[acc(12)](out);
+            function inner() {{
+              var cache2 = {{}};
+              {decoder('dec')}
+              {accessor('acc', 'cache2', 'dec')}
+              console[acc(12)]('y');
+            }}
+            inner();
+        """)
+        goal = a_program(F"""
+            {TEXT_DECODER}
+            var out = [];
+            out['push']('x');
+            console['log'](out);
+            function inner() {{
+              console['log']('y');
+            }}
+            inner();
+        """)
+        self.assertEqual(self._run_transformers(goal), self._run_transformer(source, JsBase91StringDecoder))
+
     def test_assignment_table_removed_even_if_not_var(self):
         source = '\n'.join([
             TEXT_DECODER,

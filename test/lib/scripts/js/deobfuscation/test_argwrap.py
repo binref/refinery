@@ -76,7 +76,7 @@ class TestStackUnwrapper(TestJsDeobfuscator):
             self._wrapper('w2') + self._wrapper('w1'),
         ):
             with self.subTest(declarations=declarations):
-                self.assertEqual(self._deobfuscate(declarations + 'w1(w2(x = 1), y = 2); g(x, y);'), goal)
+                self.assertEqual(self._deobfuscate(F'{declarations}w1(w2(x = 1), y = 2); g(x, y);'), goal)
 
     def test_nested_in_function_body(self):
         source = self._wrapper() + 'function outer() { wr(x = 1, y = 2); return x + y; } outer();'

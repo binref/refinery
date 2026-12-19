@@ -474,6 +474,20 @@ class TestAnEditThatAChangeElsewhereMadePossible(TestBase):
             '''),
         )
 
+    def test_a_rest_array_is_unpacked_once_the_function_a_slot_holds_no_longer_reads_this(self):
+        self.assertEqual(
+            deobfuscate_source(inspect.cleandoc('''
+                var c = false;
+                var f = function (...s) {
+                  s.length = 1;
+                  s[1] = function () { if (c) { return this.length; } return 7; };
+                  return s[1]() + s[0];
+                };
+                console.log(f(5));
+            ''')),
+            'console.log(12);',
+        )
+
     def test_a_namespace_is_flattened_once_the_binding_of_the_same_name_in_a_function_reading_it_went(self):
         self.assertEqual(
             deobfuscate_source(inspect.cleandoc('''

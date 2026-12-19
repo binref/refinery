@@ -9,9 +9,8 @@ wrappers and substitutes each call site with the inlined return expression.
 from __future__ import annotations
 
 from collections import Counter
-from typing import NamedTuple
-
 from functools import partial
+from typing import NamedTuple
 
 from refinery.lib.scripts import Node, _replace_in_parent, is_attached
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
@@ -159,12 +158,7 @@ class JsCallWrapperInliner(BatchedUnitTransformer[_Inline]):
         if is_attached(plan.call) and _replace_in_parent(plan.call, plan.replacement):
             self.mark_changed()
 
-    def _inlined(
-        self,
-        call: JsCallExpression,
-        cache: ModelCache,
-        judged: _Judged,
-    ) -> Node | None:
+    def _inlined(self, call: JsCallExpression, cache: ModelCache, judged: _Judged) -> Node | None:
         """
         The expression *call* is replaced by, a copy of what the wrapper it reaches forwards to with
         the arguments of the call in place of the parameters, or `None` where the call is left.

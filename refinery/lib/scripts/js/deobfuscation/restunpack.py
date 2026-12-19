@@ -169,14 +169,15 @@ def _collect_accesses_simple(
         if index is not None and index < param_count:
             return None
         for member in accesses[key]:
-            if is_member_write_target(member) and not _stores_a_function_reading_no_receiver(member):
+            if is_member_write_target(member) and not _stores_a_function_reading_no_receiver(model, member):
                 return None
     return accesses
 
 
-def _stores_a_function_reading_no_receiver(member: JsMemberExpression) -> bool:
+def _stores_a_function_reading_no_receiver(model: SemanticModel, member: JsMemberExpression) -> bool:
     """
-    Whether the write to *member* is a plain assignment of a function that reads no receiver.
+    Whether the write to *member* is a plain assignment of a function that reads no receiver, which
+    reads the code of that function.
     """
     store = enclosing_operator(member)
     if not isinstance(store, JsAssignmentExpression) or store.operator != '=':
@@ -184,7 +185,9 @@ def _stores_a_function_reading_no_receiver(member: JsMemberExpression) -> bool:
     if strip_parens(store.left) is not member:
         return False
     value = strip_parens(store.right)
-    return isinstance(value, FUNCTION_NODES) and not references_receiver_this(value)
+    if not isinstance(value, FUNCTION_NODES):
+        return False
+    return not model.reading_the_code_below(value, partial(references_receiver_this, value))
 
 
 def _truncated_before_every_access(

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import backlog, opportunity
+from test import backlog, opportunity, skipped_without_batching
 from test.lib.scripts.guard import guarding
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import before_and_after
@@ -11,6 +11,8 @@ from test.lib.scripts.js.node.oracle import requires_node
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.globalfinder import JsGlobalFinderInlining
 from refinery.lib.scripts.js.options import DeobfuscationOptions
+from refinery.lib.scripts.js.parser import JsParser
+from refinery.lib.scripts.js.synth import JsSynthesizer
 
 
 class TestGlobalFinderInlining(TestJsDeobfuscator):
@@ -66,6 +68,43 @@ class TestGlobalFinderInlining(TestJsDeobfuscator):
               return globalThis;
             }
             globalThis.alert(1);
+            '''
+        ))
+
+    def test_a_call_of_a_finder_declared_in_a_block_that_always_runs_becomes_globalthis_after_the_block(self):
+        sources = (
+            '{ function g() { return globalThis; } } var x = g();',
+            'try { function g() { return globalThis; } } catch (e) {} var x = g();',
+        )
+        for source in sources:
+            with self.subTest(source):
+                self.assertEqual(
+                    self._find(source),
+                    JsSynthesizer().convert(JsParser(source.replace('var x = g();', 'var x = globalThis;')).parse()),
+                )
+
+    @skipped_without_batching
+    def test_the_calls_of_two_finders_become_globalthis_where_the_first_one_is_handed_to_a_call(self):
+        source = inspect.cleandoc(
+            '''
+            function f1() { return globalThis; }
+            function f2() { return globalThis; }
+            var a = f1();
+            var b = f2();
+            use(a, b);
+            '''
+        )
+        self.assertEqual(self._find(source), inspect.cleandoc(
+            '''
+            function f1() {
+              return globalThis;
+            }
+            function f2() {
+              return globalThis;
+            }
+            var a = globalThis;
+            var b = globalThis;
+            use(a, b);
             '''
         ))
 

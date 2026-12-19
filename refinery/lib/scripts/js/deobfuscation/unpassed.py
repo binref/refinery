@@ -252,7 +252,7 @@ def _locals(function: JsFunctionNode, cache: ModelCache) -> list[_Local] | None:
     model = cache.model
     if not model.reached_only_by_shown_calls(function, own_keys=True):
         return None
-    declared = _names_declared_in_the_body(function)
+    declared = model.reading_the_code_below(function, partial(_names_declared_in_the_body, function))
     found: list[_Local] = []
     for parameter in reversed(function.params):
         default = None
@@ -284,13 +284,10 @@ def _locals(function: JsFunctionNode, cache: ModelCache) -> list[_Local] | None:
     if not any(local.store is not None for local in found):
         return None
     kept = function.params[:len(function.params) - len(found)]
-    if kept and model.reading_the_code_below(function, partial(
-        arguments_aliasing_changes,
-        function,
-        function.params,
-        kept,
-        strict=strict_at(body),
-    )):
+    if not kept:
+        return found
+    changes = partial(arguments_aliasing_changes, function, function.params, kept, strict=strict_at(body))
+    if model.reading_the_code_below(function, changes):
         return None
     return found
 

@@ -22,8 +22,8 @@ def _first_runs(program: Callable[[int], str], transformer: type[Transformer], *
     return lambda count: lines_of_a_first_run(program(count), transformer, *modules)
 
 
-def _guarded_functions(count: int) -> str:
-    return '\n'.join((NEW_HELPERS, *(inspect.cleandoc(
+def _guarded_function(k: int) -> str:
+    return inspect.cleandoc(
         F"""
         function c{k}() {{
           {DOUBLE}
@@ -35,7 +35,11 @@ def _guarded_functions(count: int) -> str:
         }}
         console.log(c{k}());
         """
-    ) for k in range(count))))
+    )
+
+
+def _guarded_functions(count: int) -> str:
+    return '\n'.join((NEW_HELPERS, *(_guarded_function(k) for k in range(count))))
 
 
 def _wrappers_among_other_functions(count: int) -> str:

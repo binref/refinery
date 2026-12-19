@@ -27,7 +27,13 @@ from __future__ import annotations
 from functools import partial
 from typing import Callable, Iterable, Iterator, NamedTuple
 
-from refinery.lib.scripts import Node, Statement, _remove_from_parent, _replace_in_parent, is_attached
+from refinery.lib.scripts import (
+    Node,
+    Statement,
+    _remove_from_parent,
+    _replace_in_parent,
+    is_attached,
+)
 from refinery.lib.scripts.js.analysis.cache import model_cache
 from refinery.lib.scripts.js.analysis.completion import reaches_script_completion
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
@@ -817,11 +823,12 @@ def _machinery_to_remove(
 
 class _Decoding(NamedTuple):
     """
-    What the decision on one decoder found: every call of an accessor over it with the string it
-    returns, and the machinery nothing names once those are replaced.
+    What the decision on one decoder of the script *root* found: the accessors over it, and every
+    call of one with the string it returns.
     """
+    root: JsScript
+    accessors: list[_Accessor]
     replacements: list[tuple[JsCallExpression, str]]
-    doomed: list[Node]
 
 
 class JsBase91StringDecoder(BatchedUnitTransformer[_Decoding]):
@@ -831,14 +838,16 @@ class JsBase91StringDecoder(BatchedUnitTransformer[_Decoding]):
 
     The pass looks at one unit of the semantic model at a time and decides in a batch
     (`refinery.lib.scripts.js.deobfuscation.helpers.BatchedUnitTransformer`): it decides about the
-    machinery of a decoder in the look at the decoder. A function of one parameter whose own code
+    accessors of a decoder in the look at the decoder. A function of one parameter whose own code
     holds a base91 alphabet (`_may_be_a_decoder`) is decided reading the whole program
     (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`), with the
-    accessors over it, the calls of these that it replaces and the machinery it removes; any other
-    unit is decided reading its own code. The replacements and removals are made once the last look
-    of the sweep ends. Each decision replaces the calls of its own accessors and removes what
-    nothing names but code it replaces, so a definition the accessors of two decoders share stays
-    while the other decision still reads it on the tree it decided on.
+    accessors over it and the calls of these that it replaces; any other unit is decided reading
+    its own code. Once the last look of the sweep ends, the machinery nothing names once every call
+    of the batch is replaced is decided over all its decisions, on the tree they read, before the
+    first edit (`_machinery_to_remove`), as one decision over every decoder did: a table or cache
+    the accessors of several decoders share goes where all of their calls do. The replacements and
+    removals are made after that. With batching off, the decisions of the looks before made their
+    edits before a look decides, and its removal reads them off the tree.
     """
 
     asks = True
@@ -853,15 +862,28 @@ class JsBase91StringDecoder(BatchedUnitTransformer[_Decoding]):
         if (decoding := model_cache(self, program).model.reading_the_whole_program(partial(self._decided, unit, program))):
             self._submit(decoding)
 
-    def _apply_plan(self, plan: _Decoding) -> None:
+    def _apply_plans(self) -> None:
         """
-        Replace the calls of *plan* that the tree still holds by their strings, and remove the
-        machinery of *plan* that it still holds.
+        Decide the machinery nothing names once every call the batch holds is replaced, on the tree
+        its decisions read, then replace the calls the tree still holds by their strings, remove
+        the machinery it still holds, and hold no decision.
         """
+        plans, self._plans = self._plans, []
+        if not plans:
+            return
+        root = plans[0].root
+        replacements = [replacement for plan in plans for replacement in plan.replacements]
+        doomed = _machinery_to_remove(
+            model_cache(self, root).model,
+            [accessor for plan in plans for accessor in plan.accessors],
+            [call for call, _ in replacements],
+            root,
+            preserves_script_return(self.options),
+        )
         changed = False
-        for call, decoded in plan.replacements:
+        for call, decoded in replacements:
             changed = _replace_in_parent(call, make_string_literal(decoded)) or changed
-        for definition in plan.doomed:
+        for definition in doomed:
             if not is_attached(definition):
                 continue
             if isinstance(definition, JsVariableDeclarator):
@@ -874,8 +896,8 @@ class JsBase91StringDecoder(BatchedUnitTransformer[_Decoding]):
 
     def _decided(self, function: JsFunctionNode, root: JsScript) -> _Decoding | None:
         """
-        The calls of every accessor over the decoder *function* is, with the strings they return,
-        and the machinery nothing names once they are replaced; `None` where no call is replaced.
+        The accessors over the decoder *function* is and the calls of every one of them, with the
+        strings they return; `None` where no call is replaced.
         """
         cache = model_cache(self, root)
         model = cache.model
@@ -901,9 +923,7 @@ class JsBase91StringDecoder(BatchedUnitTransformer[_Decoding]):
             replacements.extend(_decoded_calls(cache.dominance, accessor))
         if not replacements:
             return None
-        replaced: list[Node] = [call for call, _ in replacements]
-        doomed = _machinery_to_remove(model, accessors, replaced, root, preserves_script_return(self.options))
-        return _Decoding(replacements, list(doomed))
+        return _Decoding(root, accessors, replacements)
 
 
 def _may_be_a_decoder(function: JsFunctionNode, code: Iterable[Node]) -> bool:

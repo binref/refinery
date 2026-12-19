@@ -292,7 +292,7 @@ class TestRemoveSelfDefendingStructural(TestJsDeobfuscator):
     def test_a_guard_whose_call_answers_a_value_the_program_reads_stays_and_the_deobfuscation_ends(self):
         source = (
             self._FACTORY
-            + "var r = a(this, function() { console.log = function() {}; })();"
+            + 'var r = a(this, function() { console.log = function() {}; })();'
             + " console.log('done', r);"
         )
         self.assertEqual(
