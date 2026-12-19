@@ -63,6 +63,21 @@ class TestStackUnwrapper(TestJsDeobfuscator):
             """
         ))
 
+    def test_a_wrapper_call_inside_another_becomes_statements_whichever_wrapper_is_declared_first(self):
+        goal = inspect.cleandoc(
+            """
+            x = 1;
+            y = 2;
+            g(x, y);
+            """
+        )
+        for declarations in (
+            self._wrapper('w1') + self._wrapper('w2'),
+            self._wrapper('w2') + self._wrapper('w1'),
+        ):
+            with self.subTest(declarations=declarations):
+                self.assertEqual(self._deobfuscate(declarations + 'w1(w2(x = 1), y = 2); g(x, y);'), goal)
+
     def test_nested_in_function_body(self):
         source = self._wrapper() + 'function outer() { wr(x = 1, y = 2); return x + y; } outer();'
         self.assertEqual(

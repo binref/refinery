@@ -9,6 +9,7 @@ from typing import Callable
 
 from test import (
     TestBase,
+    backlog,
     lines_executed,
     skipped_without_batching,
     skipped_without_pin,
@@ -16,12 +17,13 @@ from test import (
 )
 from test.lib.scripts.guard import HeldModelRead, guarding
 from test.lib.scripts.js.analysis.jsgen import generate
+from test.lib.scripts.js.deobfuscation.test_lzstrings import COMPRESSED_AND_SCRAMBLED_SHA256
 from test.lib.scripts.js.deobfuscation.cff_programs import (
     PROTOTYPE_KEPT_IN_A_SLOT_BEFORE_A_SIBLING_READS_IT_CFF,
     PROTOTYPE_WRITTEN_THROUGH_A_NAME_FROM_OUTSIDE_BEFORE_A_SIBLING_READS_IT_CFF,
     RECOVERED_FUNCTION_DECLARING_A_NAME_A_SIBLING_DECLARES_CFF,
 )
-from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.run import deobfuscate_source, folded
 from test.lib.scripts.keptcheck import KeptAnalysisTest, checks
 
 import refinery.lib.scripts.js.analysis.cache as cache_module
@@ -760,6 +762,7 @@ class TestWrapperInliningWorkGrowsLinearlyWithTheSites(TestBase):
         )
 
     @skipped_without_pin
+    @skipped_without_batching
     def test_call_sites(self):
         self.assertWorkGrowsLinearly(_work_of(JsCallWrapperInliner, self._sites), 8)
 
@@ -1263,6 +1266,18 @@ class TestPinnedAndUnpinnedRunsAgree(KeptAnalysisTest):
         for index, source in enumerate(_CORPUS):
             with self.subTest(sample=index):
                 self.assertEqual(deobfuscate_source(source), self._unpinned(source))
+
+
+class TestAnUnpinnedRunOfTheFileTheObfuscationCompressedAndScrambled(KeptAnalysisTest):
+
+    @backlog
+    def test_reads_no_model_of_an_older_tree(self):
+        source = self.download_sample(COMPRESSED_AND_SCRAMBLED_SHA256)
+        with _without_the_pin():
+            try:
+                folded(source, strict=False, commonjs=True, environment='node')
+            except HeldModelRead as read:
+                self.fail(F'a model of an older tree was read: {read}')
 
 
 class TestAnUnpinnedRunApplyingEachPlanAsItIsDecided(KeptAnalysisTest):

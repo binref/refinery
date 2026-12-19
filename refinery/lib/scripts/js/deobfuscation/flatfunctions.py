@@ -63,6 +63,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from functools import partial
 from typing import Iterator, NamedTuple
 
 from refinery.lib.scripts import (
@@ -88,8 +89,9 @@ from refinery.lib.scripts.js.analysis.model import (
     references_new_target,
     walk_receiver_scope,
 )
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    ScriptLevelTransformer,
+    BatchedUnitTransformer,
     references_receiver_this,
 )
 from refinery.lib.scripts.js.deobfuscation.nameproxy import NameProxy
@@ -1086,31 +1088,130 @@ def _forwarded_through_a_table(
     return _TableForwarded(wrapper, element, target, parameters, moved_directive)
 
 
-class JsFunctionUnflattening(ScriptLevelTransformer):
+def _may_forward(function: JsFunctionDeclaration | JsFunctionExpression) -> bool:
+    """
+    Whether the code of *function* has the shape of a wrapper or forwarder the pass reads, read off
+    its own code: no generator, and a body that returns the call of a name, or of the `apply` of an
+    element of a table. A wrapper (`_read`) takes one rest parameter and declares a `var` before it
+    returns the call of a name with two names. A forwarder takes no parameters and only returns a
+    call: of a name, handing on `arguments` spread (`_forwarded`), or of `T[k].apply`, handing on
+    its receiver and the list of a name and `arguments` (`_table_forwarding`).
+    """
+    body = function.body
+    if body is None or function.generator:
+        return False
+    statements = body.body[len(directive_prologue(body)):]
+    if not statements or not isinstance(last := statements[-1], JsReturnStatement):
+        return False
+    if not isinstance(call := strip_parens(last.argument), JsCallExpression):
+        return False
+    callee = strip_parens(call.callee)
+    arguments = call.arguments
+    if len(statements) == 2:
+        params = function.params
+        return (
+            len(params) == 1
+            and isinstance(params[0], JsRestElement)
+            and isinstance(statements[0], JsVariableDeclaration)
+            and isinstance(callee, JsIdentifier)
+            and len(arguments) == 2
+            and all(isinstance(argument, JsIdentifier) for argument in arguments)
+        )
+    if len(statements) != 1 or function.params:
+        return False
+    if len(arguments) == 1:
+        return isinstance(callee, JsIdentifier) and _spreads_arguments(arguments[0])
+    return (
+        len(arguments) == 2
+        and isinstance(arguments[0], JsThisExpression)
+        and isinstance(callee, JsMemberExpression)
+        and static_property_key(callee) == 'apply'
+        and isinstance(element := strip_parens(callee.object), JsMemberExpression)
+        and isinstance(element.property, JsNumericLiteral)
+        and isinstance(handed := arguments[1], JsArrayExpression)
+        and len(handed.elements) == 2
+        and isinstance(handed.elements[0], JsIdentifier)
+        and _names_arguments(handed.elements[1])
+    )
+
+
+def _spreads_arguments(node: Node | None) -> bool:
+    """
+    Whether *node* hands on `arguments` spread.
+    """
+    return isinstance(node, JsSpreadElement) and _names_arguments(node.argument)
+
+
+def _names_arguments(node: Node | None) -> bool:
+    """
+    Whether *node* is the name `arguments`.
+    """
+    return isinstance(node, JsIdentifier) and node.name == 'arguments'
+
+
+class JsFunctionUnflattening(BatchedUnitTransformer[_Restoration]):
     """
     Put the body of a flattened function back into its wrapper.
+
+    The pass looks at one unit of the semantic model at a time and decides in a batch
+    (`refinery.lib.scripts.js.deobfuscation.helpers.BatchedUnitTransformer`): the look at a function
+    whose own code has the shape of a wrapper (`_may_forward`) decides its restoration reading the
+    whole program
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`), and any
+    other function is decided reading its code alone. Once the last look of the sweep ends, the
+    restorations apply that keep apart from each other (`_apart`): one whose wrapper or flat
+    function holds or lies inside what an earlier one moves waits for the next run, whose looks
+    the whole program they read makes due. The statements at the top that held a moved flat
+    function go with it.
     """
 
-    def _process_script(self, node: JsScript) -> None:
-        cache = model_cache(self, node)
-        plans: list[_Restoration] = []
-        with cache.pinned():
-            for function in node.walk():
-                if not isinstance(function, (JsFunctionDeclaration, JsFunctionExpression)):
-                    continue
-                plan = _plan(function, node, cache)
-                if plan is None:
-                    plan = _forwarded(function, node, cache)
-                if plan is None:
-                    plan = _forwarded_through_a_table(function, cache)
-                if plan is not None:
-                    plans.append(plan)
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+    looks_at = (JsFunctionDeclaration, JsFunctionExpression)
+
+    def __init__(self):
+        super().__init__()
+        self._root: JsScript | None = None
+
+    def look(self, program: Node, unit: Node) -> None:
+        if not isinstance(program, JsScript) or not isinstance(unit, (JsFunctionDeclaration, JsFunctionExpression)):
+            return
+        if not _may_forward(unit):
+            return
+        self._root = program
+        cache = model_cache(self, program)
+        if (plan := cache.model.reading_the_whole_program(partial(_restoration, unit, program, cache))) is not None:
+            self._submit(plan)
+
+    def _apply_plans(self) -> None:
+        """
+        Apply the restorations of the batch that keep apart from each other (`_apart`), and remove
+        the statements at the top that held the flat functions they moved.
+        """
+        plans, self._plans = self._plans, []
         taken = _apart(plans)
-        if not taken:
+        if not taken or (root := self._root) is None:
             return
         for plan in taken:
             plan.apply()
         moved = {id(plan.holder) for plan in taken}
-        kept = [statement for statement in node.body if id(statement) not in moved]
-        set_child_list(node, 'body', kept)
+        set_child_list(root, 'body', [statement for statement in root.body if id(statement) not in moved])
         self.mark_changed()
+
+
+def _restoration(
+    function: JsFunctionDeclaration | JsFunctionExpression,
+    root: JsScript,
+    cache: ModelCache,
+) -> _Restoration | None:
+    """
+    The restoration of the wrapper *function* the pass makes: a merge with its flat function
+    (`_plan`), a forwarder taking its flat function (`_forwarded`), or one taking the function an
+    element of an array declares (`_forwarded_through_a_table`), or `None`.
+    """
+    plan = _plan(function, root, cache)
+    if plan is None:
+        plan = _forwarded(function, root, cache)
+    if plan is None:
+        plan = _forwarded_through_a_table(function, cache)
+    return plan

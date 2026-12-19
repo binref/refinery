@@ -173,6 +173,33 @@ class TestVariableDemasking(_UnpackingTest):
             self._demask(source),
         )
 
+    def test_a_nested_function_reading_the_rest_array_around_it_reads_the_outer_parameter_after_both_are_unpacked(self):
+        source = inspect.cleandoc(
+            """
+            var outer = function(...s) {
+              s.length = 1;
+              s.x = function(...t) { t.length = 1; t.a = t[0] + s[0]; return t.a; };
+              return s.x(2);
+            };
+            """
+        )
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                var outer = function(p1) {
+                  var v1;
+                  v1 = function(p0) {
+                    var v0;
+                    v0 = p0 + p1;
+                    return v0;
+                  };
+                  return v1(2);
+                };
+                """
+            ),
+            self._demask(source),
+        )
+
     def test_frame_qualified_missing_accesses_skipped(self):
         self.assertEqual(
             inspect.cleandoc(

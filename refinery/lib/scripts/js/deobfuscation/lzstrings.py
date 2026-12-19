@@ -22,14 +22,17 @@ is also subject to the terms and conditions of that license, which is included i
 """
 from __future__ import annotations
 
+from functools import partial
+from typing import NamedTuple
 from weakref import WeakKeyDictionary
 
 from refinery.lib.lzstring import decompress_from_utf16
-from refinery.lib.scripts import Node, _replace_in_parent
+from refinery.lib.scripts import Node, _replace_in_parent, is_attached
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
-from refinery.lib.scripts.js.analysis.model import enclosing_function
+from refinery.lib.scripts.js.analysis.model import Binding, enclosing_function
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    ScriptLevelTransformer,
+    BatchedUnitTransformer,
     access_key,
     make_string_literal,
 )
@@ -166,18 +169,17 @@ def _is_the_library(cache: ModelCache, function: JsFunctionExpression | JsArrowF
 def _library_call(cache: ModelCache, call: JsCallExpression) -> JsStringLiteral | None:
     """
     The string literal *call* decompresses when it is `L.decompressFromUTF16("...")` and `L` holds
-    the object the library's function returns, unchanged where *call* runs: the function is a build
-    of the library (`_is_the_library`) and reads `String` and `Math` as globals; its value is a call
-    of that function made where it is written; the name is established before *call*; no code
-    touches the object it holds but a call of one of the object's own methods, which read the object
-    and never write it, and a store no code observes
+    the object the library's function returns, unchanged where *call* runs: the name holds a build
+    of the library (`_build_of_the_library`); the name is established before *call*; no code
+    touches the object it holds but a call of one of the object's own methods, which read the
+    object and never write it, and a store no code observes
     (`refinery.lib.scripts.js.analysis.effects.EffectModel.binding_is_immutable_container`); and the
     built-ins the library reads, `String.fromCharCode` when it is built and `Math.pow` and the
     methods of strings and arrays when it decompresses, are those of the language at both points
-    (`refinery.lib.scripts.js.analysis.cache.ModelCache.trust_at`).
+    (`_built_ins_trusted`). A call of the shape decided further reads the whole program
+    (`_in_place`).
     """
     model = cache.model
-    effects = cache.effects
     callee = strip_parens(call.callee)
     if not isinstance(callee, JsMemberExpression) or access_key(callee) != 'decompressFromUTF16':
         return None
@@ -189,34 +191,90 @@ def _library_call(cache: ModelCache, call: JsCallExpression) -> JsStringLiteral 
         return None
     if (binding := model.resolve(name)) is None or model.reflection_can_reach(binding):
         return None
-    built = strip_parens(model.singular_value(binding))
+    if not model.reading_the_whole_program(partial(_in_place, cache, binding, call)):
+        return None
+    return argument
+
+
+def _in_place(cache: ModelCache, binding: Binding, call: JsCallExpression) -> bool:
+    """
+    Whether *binding* holds the object a build of the library returns (`_build_of_the_library`),
+    unchanged where *call* runs, and the built-ins the library reads are those of the language where
+    it is built and at *call* (`_built_ins_trusted`).
+    """
+    if (built := _build_of_the_library(cache, binding)) is None:
+        return False
+    if not cache.dominance.binding_established_before(binding, call):
+        return False
+    if not cache.effects.binding_is_immutable_container(binding, inert_methods=_METHODS):
+        return False
+    return _built_ins_trusted(cache, built) and _built_ins_trusted(cache, call)
+
+
+def _build_of_the_library(cache: ModelCache, binding: Binding) -> JsCallExpression | None:
+    """
+    The one value *binding* holds where it is a call, made where it is written, of a build of the
+    library (`_is_the_library`) that reads `String` and `Math` as globals, or `None`.
+    """
+    built = strip_parens(cache.model.singular_value(binding))
     if not isinstance(built, JsCallExpression) or built.arguments:
         return None
     if not isinstance(function := strip_parens(built.callee), (JsFunctionExpression, JsArrowFunctionExpression)):
         return None
+    if not _is_the_library_reading_globals(cache, function):
+        return None
+    return built
+
+
+def _is_the_library_reading_globals(cache: ModelCache, function: JsFunctionExpression | JsArrowFunctionExpression) -> bool:
+    """
+    Whether *function* is a build of the library (`_is_the_library`) in which `String` and `Math`
+    resolve to no binding.
+    """
     if not _is_the_library(cache, function):
-        return None
-    for node in function.walk():
-        if isinstance(node, JsIdentifier) and node.name in ('String', 'Math') and model.resolve(node) is not None:
-            return None
-    if not cache.dominance.binding_established_before(binding, call):
-        return None
-    if not effects.binding_is_immutable_container(binding, inert_methods=_METHODS):
-        return None
-    for anchor in (built, call):
-        trust = cache.trust_at(anchor)
-        if not trust.intrinsic_name('String') or not trust.intrinsic_name('Math'):
-            return None
-        if not trust.prototype(str) or not trust.prototype(list) or not trust.chain(list):
-            return None
-    return argument
+        return False
+    model = cache.model
+    return not any(
+        isinstance(node, JsIdentifier) and node.name in ('String', 'Math') and model.resolve(node) is not None
+        for node in function.walk()
+    )
 
 
-class JsLZStringDecoder(ScriptLevelTransformer):
+def _built_ins_trusted(cache: ModelCache, anchor: Node) -> bool:
+    """
+    Whether the built-ins the library reads, `String`, `Math`, and the prototypes and chain of
+    strings and arrays, are those of the language at *anchor*
+    (`refinery.lib.scripts.js.analysis.cache.ModelCache.trust_at`).
+    """
+    trust = cache.trust_at(anchor)
+    if not trust.intrinsic_name('String') or not trust.intrinsic_name('Math'):
+        return False
+    return trust.prototype(str) and trust.prototype(list) and trust.chain(list)
+
+
+class _Decompression(NamedTuple):
+    """
+    A call a look decided to replace, and the literal of the string it returns.
+    """
+    call: JsCallExpression
+    replacement: Node
+
+
+class JsLZStringDecoder(BatchedUnitTransformer[_Decompression]):
     """
     Replace every call decompressing a string literal with the lz-string library this module
     describes by the string it returns.
+
+    The pass looks at one unit of the semantic model at a time and decides in a batch
+    (`refinery.lib.scripts.js.deobfuscation.helpers.BatchedUnitTransformer`): the look at a unit
+    decides about every call of its code (`_library_call`), every decision of a sweep reads the tree
+    the sweep started on, and the calls are replaced once its last look ends. A replacement puts a
+    literal in the place of one call, which writes nothing and reads nothing, so no decision of the
+    sweep about another call is changed by it.
     """
+
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
 
     @staticmethod
     def read_input(models: ModelCache) -> None:
@@ -227,10 +285,11 @@ class JsLZStringDecoder(ScriptLevelTransformer):
         if models not in _WRITTEN:
             _WRITTEN[models] = _library_builds(models)
 
-    def _process_script(self, node: JsScript):
-        cache = model_cache(self, node)
-        replacements: list[tuple[Node, Node]] = []
-        for call in node.walk():
+    def look(self, program: Node, unit: Node) -> None:
+        if not isinstance(program, JsScript):
+            return
+        cache = model_cache(self, program)
+        for call in self.code_of(unit):
             if not isinstance(call, JsCallExpression):
                 continue
             if (argument := _library_call(cache, call)) is None or argument.value is None:
@@ -240,9 +299,11 @@ class JsLZStringDecoder(ScriptLevelTransformer):
             except ValueError:
                 continue
             replacement = JsNullLiteral() if decompressed is None else make_string_literal(decompressed)
-            replacements.append((call, replacement))
-        if not replacements:
-            return
-        for call, replacement in replacements:
-            _replace_in_parent(call, replacement)
-        self.mark_changed()
+            self._submit(_Decompression(call, replacement))
+
+    def _apply_plan(self, plan: _Decompression) -> None:
+        """
+        Replace the call of *plan* where the tree still holds it.
+        """
+        if is_attached(plan.call) and _replace_in_parent(plan.call, plan.replacement):
+            self.mark_changed()

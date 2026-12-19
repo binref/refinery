@@ -17,9 +17,10 @@ a copy from the parameter the recovery gives the function.
 """
 from __future__ import annotations
 
+from functools import partial
 from typing import NamedTuple
 
-from refinery.lib.scripts import Node, _remove_from_parent, _replace_in_parent
+from refinery.lib.scripts import Node, _remove_from_parent, _replace_in_parent, is_attached
 from refinery.lib.scripts.js.analysis.cache import model_cache
 from refinery.lib.scripts.js.analysis.model import (
     FUNCTION_NODES,
@@ -29,9 +30,11 @@ from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
     pattern_identifiers,
     references_own_arguments,
+    strict_at,
 )
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    ScriptLevelTransformer,
+    BatchedUnitTransformer,
     remove_declarator,
     spelled_by_a_shorthand,
 )
@@ -48,7 +51,7 @@ from refinery.lib.scripts.js.model import (
     JsVariableDeclaration,
     JsVariableDeclarator,
 )
-from refinery.lib.scripts.js.strict import directive_prologue, strict_mode_at
+from refinery.lib.scripts.js.strict import directive_prologue
 
 
 class _Copy(NamedTuple):
@@ -138,7 +141,7 @@ def _copies_a_parameter(
     return (
         source is not None
         and source.kind is BindingKind.PARAM
-        and any(id(declaration) in params for declaration in source.declarations)
+        and any(id(declaration) in params for declaration in model.declarations_of(source))
         and local is not None
         and local.kind is BindingKind.VAR
         and local.scope is body_scope
@@ -152,9 +155,9 @@ def _is_sole_access(binding: Binding | None, reference: Node, model: SemanticMod
     """
     return (
         binding is not None
-        and [*binding.reads, *binding.writes] == [reference]
-        and not binding.dynamic_refs
-        and not binding.indefinite_writes
+        and model.references(binding) == [reference]
+        and not model.dynamic_references(binding)
+        and not model.indefinite_writes_of(binding)
         and not binding.exported
         and not model.reflection_can_reach(binding)
     )
@@ -200,20 +203,25 @@ def _coalescible(function: JsFunctionNode, model: SemanticModel) -> list[_Copy]:
     sloppy body that reads its own `arguments` sees the parameters through it, and moving an
     argument from one name to another would change what a write through either one reaches.
     """
-    if not strict_mode_at(function) and references_own_arguments(function):
+    entry = _entry_copies(function, model)
+    if not entry:
+        return []
+    spelled = model.reading_the_code_below(function, partial(_names_in_the_parameter_list, function))
+    if not strict_at(function) and references_own_arguments(function):
         return []
     params = _parameters(function)
-    spelled = _names_in_the_parameter_list(function)
     copies: list[_Copy] = []
-    for assignment in _entry_copies(function, model):
+    for assignment in entry:
         left = assignment.left
         right = assignment.right
         assert isinstance(left, JsIdentifier) and isinstance(right, JsIdentifier)
         source = model.resolve(right)
+        if source is None:
+            continue
+        sources = model.declarations_of(source)
         if (
-            source is None
-            or len(source.declarations) != 1
-            or id(source.declarations[0]) not in params
+            len(sources) != 1
+            or id(sources[0]) not in params
             or not _is_sole_access(source, right, model)
         ):
             continue
@@ -221,21 +229,23 @@ def _coalescible(function: JsFunctionNode, model: SemanticModel) -> list[_Copy]:
         if (
             local is None
             or local.name in spelled
-            or not local.reads
+            or not local.is_read
             or model.singular_value(local) is not right
-            or local.dynamic_refs
+            or model.dynamic_references(local)
             or local.exported
             or model.reflection_can_reach(local)
-            or not all(map(_declared_in_a_statement, local.declarations))
         ):
+            continue
+        declarations = model.declarations_of(local)
+        if not all(map(_declared_in_a_statement, declarations)):
             continue
         spelled.add(local.name)
         declarators = [
             declarator
-            for declaration in local.declarations
+            for declaration in declarations
             if isinstance(declarator := declaration.parent, JsVariableDeclarator)
         ]
-        copies.append(_Copy(assignment, params[id(source.declarations[0])], local.name, declarators))
+        copies.append(_Copy(assignment, params[id(sources[0])], local.name, declarators))
     return copies
 
 
@@ -253,20 +263,43 @@ def _drop(assignment: JsAssignmentExpression) -> None:
     _remove_from_parent(parent)
 
 
-class JsParameterCopyCoalescing(ScriptLevelTransformer):
+class JsParameterCopyCoalescing(BatchedUnitTransformer[_Copy]):
     """
     Give a parameter the name of the local its function copies it to on entry, and drop the copy.
+
+    The pass looks at one unit of the semantic model at a time and decides in a batch
+    (`refinery.lib.scripts.js.deobfuscation.helpers.BatchedUnitTransformer`): the look at a function
+    decides about the copies that open its body (`_coalescible`), every decision of a sweep reads
+    the tree the sweep started on, and the copies are coalesced once its last look ends. A
+    function opening with a copy is judged by its code and the code of the functions nested in it,
+    which decides whether it reads its own `arguments` and which names its parameter list spells.
+
+    A decision reads the parameter and the local it names, their declarations and references, the
+    value the local holds and whether reflection reaches either. A coalescing edits only its own
+    function: one parameter takes the name of the local, whose declarators and copy go. No decision
+    about another function reads any of these, so a decision valid on the tree the sweep started on
+    is valid on the tree it leaves.
     """
 
-    def _process_script(self, node: JsScript) -> None:
-        model = model_cache(self, node).model
-        decided: list[_Copy] = []
-        for function in node.walk():
-            if isinstance(function, FUNCTION_NODES):
-                decided.extend(_coalescible(function, model))
-        for copy in decided:
-            for declarator in copy.declarators:
-                remove_declarator(declarator)
-            _replace_in_parent(copy.param, JsIdentifier(name=copy.name))
-            _drop(copy.assignment)
-            self.mark_changed()
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+    looks_at = FUNCTION_NODES
+
+    def look(self, program: Node, unit: Node) -> None:
+        if not isinstance(program, JsScript) or not isinstance(unit, FUNCTION_NODES):
+            return
+        model = model_cache(self, program).model
+        for copy in _coalescible(unit, model):
+            self._submit(copy)
+
+    def _apply_plan(self, plan: _Copy) -> None:
+        """
+        Coalesce the copy of *plan*, where the tree still holds its copy and its parameter.
+        """
+        if not is_attached(plan.assignment) or not is_attached(plan.param):
+            return
+        for declarator in plan.declarators:
+            remove_declarator(declarator)
+        _replace_in_parent(plan.param, JsIdentifier(name=plan.name))
+        _drop(plan.assignment)
+        self.mark_changed()

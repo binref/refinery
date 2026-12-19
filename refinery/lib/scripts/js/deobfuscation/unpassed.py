@@ -23,17 +23,20 @@ end the list go, since the position of every other one is what a call passes to 
 """
 from __future__ import annotations
 
+from functools import partial
 from typing import NamedTuple
 
-from refinery.lib.scripts import Expression, Node, Statement, set_child_list
+from refinery.lib.scripts import Expression, Node, Statement, is_attached, set_child_list
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
     arguments_aliasing_changes,
     pattern_identifiers,
+    strict_at,
 )
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    ScriptLevelTransformer,
+    BatchedUnitTransformer,
     is_literal,
     walk_scope,
 )
@@ -65,7 +68,7 @@ from refinery.lib.scripts.js.model import (
     JsVarKind,
     sole_statement,
 )
-from refinery.lib.scripts.js.strict import directive_prologue, strict_mode_at
+from refinery.lib.scripts.js.strict import directive_prologue
 
 
 def _made_of_literals(node: Node | None) -> bool:
@@ -174,7 +177,7 @@ def _function_store(statement: Statement, binding: Binding, cache: ModelCache) -
         or not isinstance(target := store.left, JsIdentifier)
         or not isinstance(function := store.right, JsFunctionExpression)
         or function.id is not None
-        or binding.writes != (target,)
+        or model.writes_of(binding) != (target,)
     ):
         return None
     return _Store(statement, read, function)
@@ -274,47 +277,73 @@ def _locals(function: JsFunctionNode, cache: ModelCache) -> list[_Local] | None:
             stores = (_function_store(statement, binding, cache) for statement in candidates)
             stored = next((store for store in stores if store is not None), None)
         if stored is not None:
-            reads = [read for read in binding.reads if read is not stored.test]
+            reads = [read for read in model.reads_of(binding) if read is not stored.test]
             if not all(cache.dominance.runs_before(stored.statement, read) for read in reads):
                 break
         found.append(_Local(name.name, default, stored))
     if not any(local.store is not None for local in found):
         return None
     kept = function.params[:len(function.params) - len(found)]
-    if (
-        kept
-        and arguments_aliasing_changes(function, function.params, kept, strict=strict_mode_at(body))
-    ):
+    if kept and model.reading_the_code_below(function, partial(
+        arguments_aliasing_changes,
+        function,
+        function.params,
+        kept,
+        strict=strict_at(body),
+    )):
         return None
     return found
 
 
-class JsUnpassedParameters(ScriptLevelTransformer):
+class _Unpassed(NamedTuple):
+    """
+    A function a look decided to give back the declarations of its body, and the parameters that
+    become them (`_locals`).
+    """
+    function: JsFunctionNode
+    found: list[_Local]
+
+
+class JsUnpassedParameters(BatchedUnitTransformer[_Unpassed]):
     """
     Make the parameters no call passes that end a parameter list the declarations of the body they
     were moved out of.
+
+    The pass looks at one unit of the semantic model at a time and decides in a batch
+    (`refinery.lib.scripts.js.deobfuscation.helpers.BatchedUnitTransformer`): the look at a function
+    decides which of its parameters become declarations (`_locals`), every decision of a sweep reads
+    the tree the sweep started on, and the declarations are made once its last look ends. An edit
+    changes only the parameter list and the body of its own function, and no other decision reads
+    them: a function whose calls are all shown keeps them all shown when another function loses a
+    parameter no call passes.
     """
 
-    def _process_script(self, node: JsScript) -> None:
-        cache = model_cache(self, node)
-        edits: list[tuple[JsFunctionNode, list[_Local]]] = []
-        with cache.pinned():
-            for function in node.walk():
-                if not isinstance(function, FUNCTION_NODES) or not function.params:
-                    continue
-                if (found := _locals(function, cache)) is not None:
-                    edits.append((function, found))
-        for function, found in edits:
-            body = function.body
-            assert isinstance(body, JsBlockStatement)
-            set_child_list(function, 'params', function.params[:len(function.params) - len(found)])
-            statements = list(body.body)
-            prologue = len(directive_prologue(body))
-            placed = [local.declaration() for local in reversed(found) if local.store is None]
-            for local in found:
-                if local.store is not None:
-                    statements[statements.index(local.store.statement)] = local.declaration()
-            statements[prologue:prologue] = placed
-            set_child_list(body, 'body', statements)
-        if edits:
-            self.mark_changed()
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+    looks_at = FUNCTION_NODES
+
+    def look(self, program: Node, unit: Node) -> None:
+        if not isinstance(program, JsScript) or not isinstance(unit, FUNCTION_NODES) or not unit.params:
+            return
+        if (found := _locals(unit, model_cache(self, program))) is not None:
+            self._submit(_Unpassed(unit, found))
+
+    def _apply_plan(self, plan: _Unpassed) -> None:
+        """
+        Make the parameters of *plan* declarations of the body of its function, where the tree still
+        holds the function.
+        """
+        function, found = plan
+        body = function.body
+        if not is_attached(function) or not isinstance(body, JsBlockStatement):
+            return
+        set_child_list(function, 'params', function.params[:len(function.params) - len(found)])
+        statements = list(body.body)
+        prologue = len(directive_prologue(body))
+        placed = [local.declaration() for local in reversed(found) if local.store is None]
+        for local in found:
+            if local.store is not None:
+                statements[statements.index(local.store.statement)] = local.declaration()
+        statements[prologue:prologue] = placed
+        set_child_list(body, 'body', statements)
+        self.mark_changed()

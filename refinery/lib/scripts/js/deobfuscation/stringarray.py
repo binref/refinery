@@ -24,18 +24,22 @@ from refinery.lib.scripts import (
 )
 from refinery.lib.scripts.js.analysis.cache import model_cache
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    ScopeProcessingTransformer,
+    get_body,
     make_string_literal,
     nothing_still_names,
     remove_declarator,
+    scope_decided_at,
     string_value,
 )
+from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
     JsArrayExpression,
     JsAssignmentExpression,
     JsBinaryExpression,
+    JsBlockStatement,
     JsBreakStatement,
     JsCallExpression,
     JsExpressionStatement,
@@ -53,7 +57,6 @@ from refinery.lib.scripts.js.model import (
     JsVariableDeclaration,
     JsVariableDeclarator,
     JsWhileStatement,
-    Statement,
     is_generator_function,
     sole_statement,
     strip_parens,
@@ -106,9 +109,9 @@ def _answers_a_wrapper(node: Node | None) -> bool:
     return isinstance(node, FUNCTION_NODES) and wraps_return(node)
 
 
-def _find_array_function(body: Sequence[Node]) -> ArrayFunction | None:
+def _array_function(statement: Node) -> ArrayFunction | None:
     """
-    Detect the array-holder function pattern:
+    The array-holder function *statement* declares, when it has the pattern
 
         function NAME() {
           var x = ['str0', 'str1', ...];
@@ -116,45 +119,57 @@ def _find_array_function(body: Sequence[Node]) -> ArrayFunction | None:
           return NAME();
         }
 
-    Returns (node, function_name, initial_string_list) or None.
+    read off its code alone, or `None` where *statement* declares no such function.
     """
-    for statement in body:
-        if not isinstance(statement, JsFunctionDeclaration):
-            continue
-        if wraps_return(statement):
-            continue
-        if statement.id is None or statement.body is None:
-            continue
-        name = statement.id.name
-        statements = statement.body.body
-        if len(statements) < 2:
-            continue
-        array_literal: list[str] | None = None
-        has_self_reassignment = False
-        for s in statements:
-            if isinstance(s, JsVariableDeclaration):
-                for decl in s.declarations:
-                    if (
-                        isinstance(decl, JsVariableDeclarator)
-                        and isinstance(decl.init, JsArrayExpression)
-                    ):
-                        elements = []
-                        for element in decl.init.elements:
-                            if (sv := string_value(element)) is None:
-                                break
-                            elements.append(sv)
-                        else:
-                            if elements:
-                                array_literal = elements
-            elif (
-                isinstance(s, JsExpressionStatement)
-                and isinstance(assign := s.expression, JsAssignmentExpression)
-                and isinstance(assign.left, JsIdentifier)
-                and assign.left.name == name
-            ):
-                has_self_reassignment = not _answers_a_wrapper(assign.right)
-        if array_literal is not None and has_self_reassignment:
-            return ArrayFunction(statement, name, array_literal)
+    if not isinstance(statement, JsFunctionDeclaration) or wraps_return(statement):
+        return None
+    if statement.id is None or statement.body is None:
+        return None
+    name = statement.id.name
+    statements = statement.body.body
+    if len(statements) < 2:
+        return None
+    array_literal: list[str] | None = None
+    has_self_reassignment = False
+    for s in statements:
+        if isinstance(s, JsVariableDeclaration):
+            for decl in s.declarations:
+                if (
+                    isinstance(decl, JsVariableDeclarator)
+                    and isinstance(decl.init, JsArrayExpression)
+                ):
+                    elements = []
+                    for element in decl.init.elements:
+                        if (sv := string_value(element)) is None:
+                            break
+                        elements.append(sv)
+                    else:
+                        if elements:
+                            array_literal = elements
+        elif (
+            isinstance(s, JsExpressionStatement)
+            and isinstance(assign := s.expression, JsAssignmentExpression)
+            and isinstance(assign.left, JsIdentifier)
+            and assign.left.name == name
+        ):
+            has_self_reassignment = not _answers_a_wrapper(assign.right)
+    if array_literal is not None and has_self_reassignment:
+        return ArrayFunction(statement, name, array_literal)
+    return None
+
+
+def _scope_holding(declaration: JsFunctionDeclaration) -> Node | None:
+    """
+    The scope whose body holds *declaration* as one of its statements: the script, or the block
+    body of a function (`refinery.lib.scripts.js.deobfuscation.helpers.scope_decided_at`), or `None`
+    where another statement list holds it.
+    """
+    parent = declaration.parent
+    if isinstance(parent, JsScript):
+        return parent
+    if isinstance(parent, JsBlockStatement) and (function := parent.parent) is not None:
+        if scope_decided_at(function) is parent:
+            return parent
     return None
 
 
@@ -390,8 +405,7 @@ def _array_order_is_literal(
     rotation has to reach the array function before it can reorder the array, so a reference
     anywhere else is a hand this resolver cannot see the moves of.
     """
-    binding = model.binding_of(array.node.id)
-    if binding is None:
+    if (name := array.node.id) is None or (binding := model.binding_of(name)) is None:
         return False
     if binding.exported or binding.reachable_through_a_handed_object:
         return False
@@ -939,19 +953,35 @@ def _accessor_signature(accessors: Sequence[AccessorFunction]) -> list[tuple[str
 _CACHE_ATTR = '_stringarray_cache'
 
 
-class JsStringArrayResolver(ScopeProcessingTransformer):
+class JsStringArrayResolver(UnitTransformer):
+    """
+    Resolve every call of an accessor of a string array to the string it returns, and remove the
+    array, its accessors and its rotation where nothing else names them.
 
-    def __init__(self):
-        super().__init__()
-        self._root: JsScript | None = None
+    The pass looks at one unit of the semantic model at a time
+    (`refinery.lib.scripts.js.deobfuscation.unitpass`) and decides about a string array in the
+    look at the function holding it, a function declaration standing in the body of a scope
+    (`refinery.lib.scripts.js.deobfuscation.helpers.scope_decided_at`). A function whose code does
+    not have the shape of the array holder (`_array_function`) is decided reading that code alone;
+    the accessors, decoders and rotation it finds in the body of the scope, the resolution and its
+    edits read the whole program
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`).
+    """
 
-    def visit_JsScript(self, node: JsScript):
-        self._root = node
-        return super().visit_JsScript(node)
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+    looks_at = (JsFunctionDeclaration,)
+
+    def look(self, program: Node, unit: Node) -> None:
+        if not isinstance(program, JsScript) or not isinstance(unit, JsFunctionDeclaration):
+            return
+        model = model_cache(self, program).model
+        array = model.reading_the_code_below(unit, functools.partial(_array_function, unit))
+        if array is not None:
+            model.reading_the_whole_program(functools.partial(self._resolve, program, array))
 
     def _strings_in_read_order(
         self,
-        scope: Node,
         model: SemanticModel,
         array: ArrayFunction,
         accessors: Sequence[AccessorFunction],
@@ -961,18 +991,19 @@ class JsStringArrayResolver(ScopeProcessingTransformer):
         """
         The string table in the order the accessors read it, or `None` when that order cannot be
         established. A rotation reorders the table until a checksum matches, so a found one is
-        simulated and its result cached on the scope — a later pass may simplify the checksum
-        expression into something this resolver can no longer read. The checksum reads the table
-        through the calls in it that *decoders* says reach an accessor. Where no rotation is found,
-        the literal already spells the order the accessors read, unless the model can name a hand
-        that reaches the array besides them.
+        simulated and its result cached on the function holding the array — a later pass may
+        simplify the checksum expression into something this resolver can no longer read, and a
+        scope may hold more than one array. The checksum reads the table through the calls in it
+        that *decoders* says reach an accessor. Where no rotation is found, the literal already
+        spells the order the accessors read, unless the model can name a hand that reaches the
+        array besides them.
         """
         if rotation is None:
             if not _array_order_is_literal(model, array, accessors):
                 return None
             return array.strings
         signature = _accessor_signature(accessors)
-        cache: _CachedResolution | None = getattr(scope, _CACHE_ATTR, None)
+        cache: _CachedResolution | None = getattr(array.node, _CACHE_ATTR, None)
         if cache is not None and cache.accessors == signature:
             return cache.resolved
         checksum = _extract_checksum_expression(rotation.body, rotation.target_param)
@@ -985,26 +1016,31 @@ class JsStringArrayResolver(ScopeProcessingTransformer):
         resolved = _simulate_rotation(array.strings, checksum, decoder_calls, rotation.target)
         if resolved is None:
             return None
-        set_stash(scope, _CACHE_ATTR, _CachedResolution(resolved, signature))
+        set_stash(array.node, _CACHE_ATTR, _CachedResolution(resolved, signature))
         return resolved
 
-    def _process_scope_body(self, scope: Node, body: list[Statement]) -> None:
-        array = _find_array_function(body)
-        if array is None:
+    def _resolve(self, root: JsScript, array: ArrayFunction) -> None:
+        """
+        Resolve the accessor calls of the string array *array* holds, in the scope whose body holds
+        its function, and remove what nothing names any longer.
+        """
+        if (scope := _scope_holding(array.node)) is None:
             return
-        assert self._root is not None
-        model = model_cache(self, self._root).model
+        body = get_body(scope)
+        if body is None:
+            return
+        model = model_cache(self, root).model
         accessors = _find_all_accessor_functions(model, body, array.name)
         if not accessors:
             return
         decoders = _find_decoders(model, scope, accessors)
         rotation = _find_rotation_iife(body, array.name)
-        resolved = self._strings_in_read_order(scope, model, array, accessors, decoders, rotation)
+        resolved = self._strings_in_read_order(model, array, accessors, decoders, rotation)
         if resolved is None:
             return
         infrastructure = _infrastructure_nodes(array, accessors, rotation, decoders)
         replaced = _replace_accessor_calls(scope, model, decoders, resolved, infrastructure)
-        if nothing_still_names(model_cache(self, self._root).model, infrastructure):
+        if nothing_still_names(model_cache(self, root).model, infrastructure):
             _remove_infrastructure(infrastructure)
             self.mark_changed()
         elif replaced > 0:

@@ -24,9 +24,10 @@ nothing names it any longer.
 """
 from __future__ import annotations
 
-from typing import Callable, Iterator, NamedTuple
+from functools import partial
+from typing import Callable, Iterable, Iterator, NamedTuple
 
-from refinery.lib.scripts import Node, Statement, _remove_from_parent, _replace_in_parent
+from refinery.lib.scripts import Node, Statement, _remove_from_parent, _replace_in_parent, is_attached
 from refinery.lib.scripts.js.analysis.cache import model_cache
 from refinery.lib.scripts.js.analysis.completion import reaches_script_completion
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
@@ -38,8 +39,9 @@ from refinery.lib.scripts.js.analysis.model import (
     enclosing_operator,
     statement_list_of,
 )
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    ScriptLevelTransformer,
+    BatchedUnitTransformer,
     coerces_uninterceptably,
     denoted_value,
     integer_literal,
@@ -312,20 +314,33 @@ def _definition(function: JsFunctionNode) -> Node | None:
     return None
 
 
-def _held_functions(model: SemanticModel, root: Node) -> Iterator[_Held]:
+def _held_function(model: SemanticModel, function: JsFunctionNode) -> _Held | None:
     """
-    Every function that each name invoking it holds as its only value.
+    The function *function* as the names invoking it hold it, where each holds it as its only value.
     """
-    for node in root.walk():
-        if not isinstance(node, FUNCTION_NODES):
-            continue
-        names = model.function_names(node)
-        if names is None or not all(
-            len(binding.declarations) == 1 and strip_parens(model.singular_value(binding)) is node
-            for binding in names.bindings
-        ):
-            continue
-        yield _Held(names, node, _definition(node))
+    names = model.function_names(function)
+    if names is None or not all(
+        len(binding.declarations) == 1 and strip_parens(model.singular_value(binding)) is function
+        for binding in names.bindings
+    ):
+        return None
+    return _Held(names, function, _definition(function))
+
+
+def _functions_calling(model: SemanticModel, decoder: _Held) -> Iterator[JsFunctionNode]:
+    """
+    Every function holding a read of a name of *decoder*, each once: the functions that may be
+    accessors over it.
+    """
+    seen: set[int] = set()
+    for binding in decoder.names.bindings:
+        for read in binding.reads:
+            function = read.parent
+            while function is not None and not isinstance(function, FUNCTION_NODES):
+                function = function.parent
+            if function is not None and function is not decoder.function and id(function) not in seen:
+                seen.add(id(function))
+                yield function
 
 
 def _declared_outside(model: SemanticModel, function: Node, callee: Node | None) -> bool:
@@ -800,28 +815,80 @@ def _machinery_to_remove(
     return list(removed.values())
 
 
-class JsBase91StringDecoder(ScriptLevelTransformer):
+class _Decoding(NamedTuple):
+    """
+    What the decision on one decoder found: every call of an accessor over it with the string it
+    returns, and the machinery nothing names once those are replaced.
+    """
+    replacements: list[tuple[JsCallExpression, str]]
+    doomed: list[Node]
+
+
+class JsBase91StringDecoder(BatchedUnitTransformer[_Decoding]):
     """
     Replace every call of a base91 string accessor the module describes by the string it returns,
     and remove the machinery nothing names any longer.
+
+    The pass looks at one unit of the semantic model at a time and decides in a batch
+    (`refinery.lib.scripts.js.deobfuscation.helpers.BatchedUnitTransformer`): it decides about the
+    machinery of a decoder in the look at the decoder. A function of one parameter whose own code
+    holds a base91 alphabet (`_may_be_a_decoder`) is decided reading the whole program
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`), with the
+    accessors over it, the calls of these that it replaces and the machinery it removes; any other
+    unit is decided reading its own code. The replacements and removals are made once the last look
+    of the sweep ends. Each decision replaces the calls of its own accessors and removes what
+    nothing names but code it replaces, so a definition the accessors of two decoders share stays
+    while the other decision still reads it on the tree it decided on.
     """
 
-    def _process_script(self, node: JsScript):
-        cache = model_cache(self, node)
-        model = cache.model
-        held = list(_held_functions(model, node))
-        decoders: dict[int, _Decoder] = {}
-        for item in held:
-            if (decoder := _decoder(model, item)) is not None:
-                decoders.update((id(name), decoder) for name in item.names.bindings)
-        if not decoders:
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+    looks_at = FUNCTION_NODES
+
+    def look(self, program: Node, unit: Node) -> None:
+        if not isinstance(program, JsScript) or not isinstance(unit, FUNCTION_NODES):
             return
+        if not _may_be_a_decoder(unit, self.code_of(unit)):
+            return
+        if (decoding := model_cache(self, program).model.reading_the_whole_program(partial(self._decided, unit, program))):
+            self._submit(decoding)
+
+    def _apply_plan(self, plan: _Decoding) -> None:
+        """
+        Replace the calls of *plan* that the tree still holds by their strings, and remove the
+        machinery of *plan* that it still holds.
+        """
+        changed = False
+        for call, decoded in plan.replacements:
+            changed = _replace_in_parent(call, make_string_literal(decoded)) or changed
+        for definition in plan.doomed:
+            if not is_attached(definition):
+                continue
+            if isinstance(definition, JsVariableDeclarator):
+                remove_declarator(definition)
+            else:
+                _remove_from_parent(definition)
+            changed = True
+        if changed:
+            self.mark_changed()
+
+    def _decided(self, function: JsFunctionNode, root: JsScript) -> _Decoding | None:
+        """
+        The calls of every accessor over the decoder *function* is, with the strings they return,
+        and the machinery nothing names once they are replaced; `None` where no call is replaced.
+        """
+        cache = model_cache(self, root)
+        model = cache.model
+        held = _held_function(model, function)
+        if held is None or (decoder := _decoder(model, held)) is None:
+            return None
+        decoders = {id(name): decoder for name in held.names.bindings}
         accessors: list[_Accessor] = []
         tables: dict[tuple[int, int], _Table | None] = {}
         confined: dict[int, bool] = {}
         replacements: list[tuple[JsCallExpression, str]] = []
-        for item in held:
-            if id(item.names.own) in decoders:
+        for candidate in _functions_calling(model, held):
+            if (item := _held_function(model, candidate)) is None:
                 continue
             if (accessor := _accessor(cache.effects, item, decoders, tables)) is None:
                 continue
@@ -833,17 +900,21 @@ class JsBase91StringDecoder(ScriptLevelTransformer):
                     continue
             replacements.extend(_decoded_calls(cache.dominance, accessor))
         if not replacements:
-            return
+            return None
         replaced: list[Node] = [call for call, _ in replacements]
-        doomed = _machinery_to_remove(model, accessors, replaced, node, preserves_script_return(self.options))
-        for call, decoded in replacements:
-            _replace_in_parent(call, make_string_literal(decoded))
-        for definition in doomed:
-            if isinstance(definition, JsVariableDeclarator):
-                remove_declarator(definition)
-            else:
-                _remove_from_parent(definition)
-        self.mark_changed()
+        doomed = _machinery_to_remove(model, accessors, replaced, root, preserves_script_return(self.options))
+        return _Decoding(replacements, list(doomed))
+
+
+def _may_be_a_decoder(function: JsFunctionNode, code: Iterable[Node]) -> bool:
+    """
+    Whether *function*, whose own code *code* gives, has one parameter and holds a string literal
+    that is a base91 alphabet, which every decoder does (`_decoder`).
+    """
+    return len(function.params) == 1 and any(
+        isinstance(node, JsStringLiteral) and node.value is not None and _is_base91_alphabet(node.value)
+        for node in code
+    )
 
 
 def _index_call(
@@ -993,34 +1064,41 @@ def _decoys(effects: EffectModel, function: JsFunctionNode) -> _Decoys | None:
     return _Decoys(decoys, calls)
 
 
-class JsBase91AccessorDecoys(ScriptLevelTransformer):
+class JsBase91AccessorDecoys(BatchedUnitTransformer[_Decoys]):
     """
     Remove the decoy branches of a defaulted base91 accessor that no call runs, and write each call
     of it through `call` or `apply` as a plain call.
+
+    The pass looks at one unit of the semantic model at a time and decides in a batch
+    (`refinery.lib.scripts.js.deobfuscation.helpers.BatchedUnitTransformer`): the look at a function
+    expression or arrow of five parameters decides about its decoys and its calls reading the whole
+    program (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`), and
+    the edits land once the last look of the sweep ends. An edit removes a decoy of its own
+    accessor, which no call runs, or writes one of its calls plainly, which calls what it called:
+    no other accessor, its names or its calls change.
     """
 
-    def _process_script(self, node: JsScript):
-        candidates = [
-            function for function in node.walk()
-            if isinstance(function, (JsArrowFunctionExpression, JsFunctionExpression))
-            and len(function.params) == 5
-        ]
-        if not candidates:
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+    looks_at = (JsArrowFunctionExpression, JsFunctionExpression)
+
+    def look(self, program: Node, unit: Node) -> None:
+        if not isinstance(program, JsScript):
             return
-        effects = model_cache(self, node).effects
-        found: list[_Decoys] = []
-        for function in candidates:
-            if (decoys := _decoys(effects, function)) is not None:
-                found.append(decoys)
-        if not found:
+        if not isinstance(unit, (JsArrowFunctionExpression, JsFunctionExpression)) or len(unit.params) != 5:
             return
-        for item in found:
-            for statement in item.decoys:
+        effects = model_cache(self, program).effects
+        if (decoys := effects.model.reading_the_whole_program(partial(_decoys, effects, unit))) is not None:
+            self._submit(decoys)
+
+    def _apply_plan(self, plan: _Decoys) -> None:
+        """
+        Remove the decoys of *plan* and write its calls plainly, where the tree still holds them.
+        """
+        for statement in plan.decoys:
+            if is_attached(statement):
                 _remove_from_parent(statement)
-            for call, callee, argument in item.calls:
-                plain = JsCallExpression(
-                    callee=JsIdentifier(name=callee.name),
-                    arguments=[argument],
-                )
-                _replace_in_parent(call, plain)
+        for call, callee, argument in plan.calls:
+            if is_attached(call):
+                _replace_in_parent(call, JsCallExpression(callee=JsIdentifier(name=callee.name), arguments=[argument]))
         self.mark_changed()

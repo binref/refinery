@@ -95,6 +95,11 @@ class _Recording(UnitTransformer):
         return [unit for unit, _ in self.seen]
 
 
+class _RecordingFunctionDeclarations(_Recording):
+
+    looks_at = (JsFunctionDeclaration,)
+
+
 class _RecordingThroughADispatchOfItsOwn(_Recording):
 
     def visit(self, node: Node) -> Node | None:
@@ -173,6 +178,11 @@ class TestTheLooksOfASweep(TestBase):
         declaration, outer, call = ast.body
         arrow = next(node for node in ast.walk() if isinstance(node, JsArrowFunctionExpression))
         self.assertEqual(swept.looked_at, [declaration, _named(ast, 'inner'), arrow, outer, call, ast])
+
+    def test_of_a_pass_naming_the_kinds_of_unit_it_looks_at_come_only_at_units_of_those_kinds(self):
+        source = 'var top = 1; function outer() { function inner() {} var arrow = () => 1; } console.log(top);'
+        ast, swept = self._swept(_RecordingFunctionDeclarations, source)
+        self.assertEqual(swept.looked_at, [_named(ast, 'inner'), _named(ast, 'outer')])
 
     def test_of_a_pass_that_walks_visit_the_nodes_in_the_order_one_walk_of_the_whole_program_visits_them(self):
         ast = _parsed(_EVERY_KIND_OF_UNIT)
@@ -325,6 +335,12 @@ class TestTheDeclarationOfAUnitPass(TestBase):
             class _StoppingAtBlocks(UnitTransformer):
                 reach = Reach.NESTED
                 nested_stops = (JsBlockStatement,)
+
+    def test_naming_the_kinds_of_unit_it_looks_at_while_it_walks_is_refused_where_the_pass_is_defined(self):
+        with self.assertRaises(TypeError):
+            class _WalkingToFunctionDeclarationsOnly(UnitTransformer):
+                walks = True
+                looks_at = (JsFunctionDeclaration,)
 
     def test_reading_nested_units_down_to_the_functions_is_accepted(self):
         try:

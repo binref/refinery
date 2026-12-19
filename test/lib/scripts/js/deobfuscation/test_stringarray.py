@@ -9,14 +9,16 @@ from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import each_program_still_prints
 from test.lib.scripts.js.run import deobfuscate_source
 
+from refinery.lib.scripts import _replace_in_parent
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.deobfuscation.stringarray import (
     Encoding,
     JsStringArrayResolver,
+    _array_function,
     _detect_encoding,
     _find_all_accessor_functions,
-    _find_array_function,
 )
+from refinery.lib.scripts.js.model import JsIdentifier, JsNumericLiteral
 from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
@@ -397,6 +399,51 @@ class TestStringArray(TestJsDeobfuscator):
         )
         self.assertEqual(expected, result)
 
+    @classmethod
+    def _another_default_preset(cls) -> str:
+        renamed = cls._default_preset().replace('_0x', '_0y').replace('msg', 'note')
+        return renamed.replace('test\\x20string', 'other\\x20text')
+
+    def test_two_string_arrays_in_one_scope_are_both_resolved(self):
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                console.log('test string');
+                console.log('other text');
+                """
+            ),
+            self._deobfuscate(self._default_preset() + self._another_default_preset()),
+        )
+
+    def test_a_second_string_array_in_one_scope_is_resolved_beside_a_first_that_stays(self):
+        first = self._default_preset() + 'function g(x){return _0xe6abe5(x);}unknown(g);'
+        self.assertEqual(
+            F"{self._deobfuscate(first)}\nconsole.log('other text');",
+            self._deobfuscate(first + self._another_default_preset()),
+        )
+
+    def test_a_later_run_resolves_a_call_of_the_first_of_two_arrays_in_one_scope_once_its_checksum_changed(self):
+        ast = JsParser(self._default_preset() + 'console.log(_0xe6abe5(K));' + self._another_default_preset()).parse()
+        JsStringArrayResolver().visit(ast)
+        for node in list(ast.walk()):
+            if isinstance(node, JsIdentifier) and node.name == 'K':
+                _replace_in_parent(node, JsNumericLiteral(value=0xac, raw='0xac'))
+            elif isinstance(node, JsNumericLiteral) and node.value == 0x827c2:
+                _replace_in_parent(node, JsNumericLiteral(value=0x827c3, raw='0x827c3'))
+        JsStringArrayResolver().visit(ast)
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                var msg = 'test string';
+                console['log'](msg);
+                console.log('test string');
+                var note = 'other text';
+                console['log'](note);
+                """
+            ),
+            JsSynthesizer().convert(ast),
+        )
+
     def test_string_array_inline_if_checksum(self):
         source = (
             r"var _0xe6abe5=_0x1b07;(function(_0x13a108,_0x20b5f6){var _0x2bca43=_0x1b07,_0x36965a=_0x13a108();whi"
@@ -460,7 +507,7 @@ class TestStringArray(TestJsDeobfuscator):
             r"\x4f']=u;N['\x6f\x76\x46\x70\x6f\x4a']=!![];}return R;};return N(B,I);}"
         )
         ast = JsParser(source).parse()
-        arr = _find_array_function(ast.body)
+        arr = _array_function(ast.body[0])
         self.assertIsNotNone(arr)
         accs = _find_all_accessor_functions(build_semantic_model(ast), ast.body, arr.name)
         self.assertEqual(len(accs), 1)
@@ -477,7 +524,7 @@ class TestStringArray(TestJsDeobfuscator):
             r"0123456789+/=';return C;};N['decode']=u;N['init']=!![];}return R;};return N(B,I);}"
         )
         ast = JsParser(source).parse()
-        arr = _find_array_function(ast.body)
+        arr = _array_function(ast.body[0])
         self.assertIsNotNone(arr)
         accs = _find_all_accessor_functions(build_semantic_model(ast), ast.body, arr.name)
         self.assertEqual(len(accs), 1)

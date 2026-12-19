@@ -102,7 +102,9 @@ class UnitTransformer(Transformer):
     own looks: it reads the root of such a unit, as the code around the unit holds it, and nothing
     below the root, so a look reads a unit nested in its unit only where no root of such a kind
     stands between them. The records of the pass give it its looks (*looks*); a pass that has none
-    looks at every unit.
+    looks at every unit. A pass that decides only in the looks at units of some kinds names them
+    (*looks_at*), and its sweeps open no look at a unit of another kind; a pass that walks looks at
+    every unit its walk reaches, and names none.
 
     A pass *walks* where a decision it makes in one unit may rest on what an edit it made in another
     unit showed it in the same run, as a pass holding its models across its edits renews them after
@@ -117,7 +119,13 @@ class UnitTransformer(Transformer):
     units: ClassVar[UnitRule]
     reach: ClassVar[Reach] = Reach(0)
     nested_stops: ClassVar[tuple[type[Node], ...]] = ()
+    looks_at: ClassVar[tuple[type[Node], ...]] = ()
     walks: ClassVar[bool] = False
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if cls.walks and cls.looks_at:
+            raise TypeError(F'{cls.__name__} walks and names the kinds of unit it looks at')
 
     def __init__(self):
         super().__init__()
@@ -184,15 +192,16 @@ class UnitTransformer(Transformer):
     def look_at_each(self, program: Node, due: Sequence[Node]) -> None:
         """
         Look at every unit of *due*, the units of *program* due in this sweep, in that order, each
-        in its block (`looking`), where it is still due (`still_due`), but at none an earlier look
-        of the sweep removed, and, where the pass walks, at none an earlier look looked at where its
-        visit reached the root (`walk_reaches`); the walk starts at the program. A sweep made inside
-        a look, of a program the pass parsed apart, leaves the units the sweep around it has yet to
-        look at as they were.
+        in its block (`looking`), where it is still due (`still_due`), but at none of a kind the
+        pass does not look at (`looks_at`), at none an earlier look of the sweep removed, and, where
+        the pass walks, at none an earlier look looked at where its visit reached the root
+        (`walk_reaches`); the walk starts at the program. A sweep made inside a look, of a program
+        the pass parsed apart, leaves the units the sweep around it has yet to look at as they were.
         """
         epoch = tree_version(program)
         around = self._in_place, self._walk, self._swept
         walks = self.walks
+        looks_at = self.looks_at
         self._in_place = set(due) if walks else set()
         self._walk = due if walks and isinstance(due, UnitWalk) else None
         self._swept = (program, epoch)
@@ -202,6 +211,8 @@ class UnitTransformer(Transformer):
             for unit in due:
                 if walks:
                     self.walk_reaches(program, unit, epoch)
+                    continue
+                if looks_at and not isinstance(unit, looks_at):
                     continue
                 if tree_version(program) != epoch and not attached_since(unit, epoch):
                     continue

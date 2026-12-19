@@ -4,11 +4,13 @@ Unwrap a function the whole script exists to call once.
 A one-shot wrapper is a function declaration at the script's top level whose only reference is a
 bare statement, at that same top level, invoking it. The body is the payload; the declaration and
 the invocation are the machinery. This pass moves the body to the invocation and deletes both in
-one edit, one wrapper per pass invocation, so the pipeline re-runs it while any wrapper remains.
+one edit.
 """
 from __future__ import annotations
 
-from refinery.lib.scripts import set_body, set_value
+from functools import partial
+
+from refinery.lib.scripts import Node, set_body, set_value
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.completion import reaches_script_completion
 from refinery.lib.scripts.js.analysis.model import (
@@ -17,18 +19,19 @@ from refinery.lib.scripts.js.analysis.model import (
     own_arguments_binding,
     references_new_target,
 )
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    ScriptLevelTransformer,
     body_returns_undefined,
     host_landing_names,
     inlined_declarations_safe,
     nothing_still_names,
     preserve_script_end_value,
     references_receiver_this,
-    rename_binding,
+    rename_bindings,
     sanitize_inlined_body,
     walk_scope,
 )
+from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
     JsCallExpression,
     JsExpressionStatement,
@@ -41,26 +44,36 @@ from refinery.lib.scripts.js.options import preserves_script_return
 from refinery.lib.scripts.js.strict import declares_use_strict
 
 
-class JsSingleUseFunctionInliner(ScriptLevelTransformer):
+class JsSingleUseFunctionInliner(UnitTransformer):
     """
     Move the body of a top-level function the script invokes exactly once to that invocation. A
     plain call at statement position discards the completion value, so the move keeps every
     observable the body produces; what it changes is only where the body's own bindings live, and
     the move is admitted exactly where that changes nothing a name can tell.
+
+    The pass looks at one unit of the semantic model at a time
+    (`refinery.lib.scripts.js.deobfuscation.unitpass`) and decides about a function declared at the
+    top in the look at its declaration: one that takes no parameters and whose name is read once
+    and written nowhere is decided reading the whole program
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`), and the
+    move is made in that look, its last step, so no model answer is read after the rewrite.
     """
 
-    def _process_script(self, node: JsScript) -> None:
-        """
-        Unwrap at most one wrapper per pass, holding the models pinned: the loop stops at the
-        first edit, so no model answer is read after the rewrite it would describe.
-        """
-        cache = model_cache(self, node)
-        with cache.pinned():
-            for statement in node.body:
-                if not isinstance(statement, JsFunctionDeclaration):
-                    continue
-                if self._unwrap(statement, node, cache):
-                    return
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+    looks_at = (JsFunctionDeclaration,)
+
+    def look(self, program: Node, unit: Node) -> None:
+        if not isinstance(program, JsScript) or not isinstance(unit, JsFunctionDeclaration) or unit.parent is not program:
+            return
+        if unit.id is None or unit.body is None or unit.params or unit.generator or unit.is_async:
+            return
+        cache = model_cache(self, program)
+        model = cache.model
+        binding = model.binding_of(unit.id)
+        if binding is None or len(model.reads_of(binding)) != 1 or model.writes_of(binding):
+            return
+        model.reading_the_whole_program(partial(self._unwrap, unit, program, cache))
 
     def _unwrap(self, declaration: JsFunctionDeclaration, root: JsScript, cache: ModelCache) -> bool:
         """
@@ -167,8 +180,7 @@ class JsSingleUseFunctionInliner(ScriptLevelTransformer):
                 returns_undefined=body_returns_undefined(body.body),
                 reaches_completion=reaches_script_completion(statement, root),
             )
-        for binding, name in renamed.items():
-            rename_binding(binding, name)
+        rename_bindings(renamed)
         self._replace_invocation_with_body(root, declaration, statement, statements)
         self.mark_changed()
         return True

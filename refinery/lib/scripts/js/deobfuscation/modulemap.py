@@ -40,6 +40,7 @@ decided before the first edit, and a map any of whose entries cannot move stays 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Callable, Iterator, NamedTuple
 
 from refinery.lib.crypto.murmur import mmh32
@@ -51,10 +52,11 @@ from refinery.lib.scripts.js.analysis.model import (
     enclosing_operator,
     is_invocation_target,
     is_member_write_target,
+    strict_at,
 )
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.analysis.tampering import denotes_function_intrinsic
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    ScriptLevelTransformer,
     fresh_name,
     remove_declarator,
 )
@@ -63,6 +65,7 @@ from refinery.lib.scripts.js.deobfuscation.interpreter import (
     registered_builtin,
 )
 from refinery.lib.scripts.js.deobfuscation.reflection import _parse_construction_function
+from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,
     JsBinaryExpression,
@@ -90,11 +93,10 @@ from refinery.lib.scripts.js.model import (
     JsVariableDeclaration,
     JsVariableDeclarator,
     JsVarKind,
-    JsWithStatement,
     object_sets_prototype,
     strip_parens,
 )
-from refinery.lib.scripts.js.strict import declares_use_strict, directive_prologue
+from refinery.lib.scripts.js.strict import directive_prologue
 
 if TYPE_CHECKING:
     from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
@@ -306,6 +308,27 @@ def _fixed(model: SemanticModel, name: Node | None) -> Binding | None:
     return binding
 
 
+def _decoded_somewhere(model: SemanticModel, binding: Binding) -> bool:
+    """
+    Whether some reference of the map *binding* is read under a computed key and handed to a codec
+    (`_CODECS`) as its one argument, as every construction of an entry does
+    (`JsModuleMapUnwrapper._site`).
+    """
+    for reference in model.references(binding):
+        read = enclosing_operator(reference)
+        if not isinstance(read, JsMemberExpression) or not read.computed or strip_parens(read.object) is not reference:
+            continue
+        decode = enclosing_operator(read)
+        if (
+            isinstance(decode, JsCallExpression)
+            and len(decode.arguments) == 1
+            and isinstance(codec := strip_parens(decode.callee), JsIdentifier)
+            and codec.name in _CODECS
+        ):
+            return True
+    return False
+
+
 def _held_once(model: SemanticModel, binding: Binding) -> JsObjectExpression | None:
     """
     The object literal *binding* holds for good: it is declared once with it, no reference writes
@@ -326,19 +349,40 @@ def _held_once(model: SemanticModel, binding: Binding) -> JsObjectExpression | N
     return literal
 
 
-class JsModuleMapUnwrapper(ScriptLevelTransformer):
+class JsModuleMapUnwrapper(UnitTransformer):
     """
     Write every entry of a map of encoded function sources as a function at the top of the script,
     where the only thing the program does with the map is build its entries behind a test that the
     key is the map's own, and rewrite each such construction into a call of the entry. Where any of
     that cannot be done without changing what the program computes, the map stays whole.
+
+    The pass looks at one unit of the semantic model at a time
+    (`refinery.lib.scripts.js.deobfuscation.unitpass`) and decides about a map in the look at the
+    unit holding its declaration: a declaration of one name whose value is an object of strings is
+    decided reading the whole program
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`), and the
+    rewrite of the map, its constructions and the top of the script is made in that look, where some
+    reference of the map is decoded for a construction (`_decoded_somewhere`), which is read off the
+    references of the map and the code around them. A look unwraps one map at most. The run looks
+    at no unit of a file whose top holds no place for a function a construction builds
+    (`_writes_at_the_top`).
     """
 
-    def _process_script(self, node: JsScript) -> None:
-        cache = model_cache(self, node)
-        if not self._writes_at_the_top(cache.model, node):
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+
+    def run(self, program: Node) -> None:
+        """
+        One sweep, where a function written at the top of *program* runs as one the constructions
+        of a map build (`_writes_at_the_top`), and none otherwise.
+        """
+        if isinstance(program, JsScript) and self._writes_at_the_top(model_cache(self, program).model, program):
+            self.sweep(program)
+
+    def look(self, program: Node, unit: Node) -> None:
+        if not isinstance(program, JsScript):
             return
-        for statement in list(node.walk()):
+        for statement in list(self.code_of(unit)):
             if not isinstance(statement, JsVariableDeclaration) or len(statement.declarations) != 1:
                 continue
             declarator = statement.declarations[0]
@@ -352,7 +396,12 @@ class JsModuleMapUnwrapper(ScriptLevelTransformer):
                 for prop in table.properties
             ):
                 continue
-            if self._unwrap(node, declarator.id, table):
+            model = model_cache(self, program).model
+            if (binding := model.binding_of(declarator.id)) is None:
+                continue
+            if not model.reading_the_references_of(binding, partial(_decoded_somewhere, model, binding)):
+                continue
+            if model.reading_the_whole_program(partial(self._unwrap, program, declarator.id, table)):
                 return
 
     @staticmethod
@@ -360,11 +409,12 @@ class JsModuleMapUnwrapper(ScriptLevelTransformer):
         """
         Whether a function written at the top of *root* has the global scope as its scope and runs
         as sloppy code, as one a `Function` construction builds does: the file is a classic
-        script, whose top level is the global scope, and its text does not make it strict. The
-        scope of a CommonJS file is the function its host wraps around the text, and an ES module
-        is strict code with a scope of its own, so neither has such a place.
+        script, whose top level is the global scope, and its text does not make it strict
+        (`refinery.lib.scripts.js.analysis.model.strict_at`). The scope of a CommonJS file is the
+        function its host wraps around the text, and an ES module is strict code with a scope of its
+        own, so neither has such a place.
         """
-        return model.file_kind is FileKind.script and not declares_use_strict(root)
+        return model.file_kind is FileKind.script and not strict_at(root)
 
     def _unwrap(self, root: JsScript, name: JsIdentifier, table: JsObjectExpression) -> bool:
         """
@@ -592,11 +642,11 @@ class JsModuleMapUnwrapper(ScriptLevelTransformer):
         """
         model = cache.model
         effects = cache.effects
-        if _FUNCTION in effects.intrinsic_writes.names:
+        if effects.intrinsic_writes.name_written(_FUNCTION):
             return False
         if effects.global_key_written(_OBJECT, _PROTO):
             return False
-        if any(isinstance(node, JsWithStatement) for node in model.root.walk()):
+        if model.holds_a_with_statement():
             return False
         callees = {id(strip_parens(site.construction.callee)) for site in sites}
         if any(id(site) not in callees for site in model.opaque_reflection_sites()):

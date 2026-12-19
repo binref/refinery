@@ -14,9 +14,10 @@ first one with a default, a rest element or a hole:
 """
 from __future__ import annotations
 
+from functools import partial
 from typing import Collection, Iterator, NamedTuple, Sequence
 
-from refinery.lib.scripts import Expression, Node, set_child_list
+from refinery.lib.scripts import Expression, Node, is_attached, set_child_list
 from refinery.lib.scripts.js.analysis.cache import model_cache
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
@@ -26,9 +27,11 @@ from refinery.lib.scripts.js.analysis.model import (
     observes_arguments_aliasing,
     pattern_binds_unread_names,
     pattern_identifiers,
+    strict_at,
 )
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    ScriptLevelTransformer,
+    BatchedUnitTransformer,
     walk_scope,
 )
 from refinery.lib.scripts.js.model import (
@@ -47,7 +50,7 @@ from refinery.lib.scripts.js.model import (
     JsYieldExpression,
     is_generator_function,
 )
-from refinery.lib.scripts.js.strict import declares_use_strict, strict_mode_at
+from refinery.lib.scripts.js.strict import declares_use_strict
 
 
 class ParameterList(NamedTuple):
@@ -122,7 +125,7 @@ def parameter_list(
     plain = all(isinstance(element, JsIdentifier) for element in elements)
     keeps_rest = (
         (length is None or length == counted)
-        and aliases_arguments(elements, strict=strict_mode_at(function))
+        and aliases_arguments(elements, strict=strict_at(function))
         and observes_arguments_aliasing(function)
     )
     if length is None:
@@ -236,36 +239,54 @@ def unpacking_moves_into_parameters(
     return True
 
 
-class JsRestPatternParameters(ScriptLevelTransformer):
+class _Rewritten(NamedTuple):
+    """
+    A function a look decided to give the parameter list *parameters* in place of its own.
+    """
+    function: JsFunctionNode
+    parameters: ParameterList
+
+
+class JsRestPatternParameters(BatchedUnitTransformer[_Rewritten]):
     """
     Write `function f(...[a, b])` as `function f(a, b)` wherever nothing can read its `length`: the
     elements of a rest pattern that ends the parameter list become parameters of their own as far
     as `parameter_list` allows.
+
+    The pass looks at one unit of the semantic model at a time and decides in a batch
+    (`refinery.lib.scripts.js.deobfuscation.helpers.BatchedUnitTransformer`): the look at a function
+    whose list ends in a rest pattern decides its list, reading every way to the function
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.reached_only_by_shown_calls`) and its
+    code, and the lists are written once the last look of the sweep ends. A list binds the names it
+    bound and only its `length` changes, which nothing reads, so no other decision changes.
     """
 
-    def _process_script(self, node: JsScript) -> None:
-        cache = model_cache(self, node)
-        model = cache.model
-        edits: list[tuple[JsFunctionNode, ParameterList]] = []
-        with cache.pinned():
-            for function in node.walk():
-                if not isinstance(function, FUNCTION_NODES):
-                    continue
-                params = function.params
-                if (
-                    not params
-                    or not isinstance(rest := params[-1], JsRestElement)
-                    or not isinstance(inner := rest.argument, JsArrayPattern)
-                ):
-                    continue
-                if not model.reached_only_by_shown_calls(function):
-                    continue
-                leading = len(params) - 1
-                decided = parameter_list([*params[:leading], *inner.elements], function, None)
-                if decided is None or len(decided.head) <= leading:
-                    continue
-                edits.append((function, decided))
-        for function, decided in edits:
-            set_child_list(function, 'params', decided.build())
-        if edits:
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+    looks_at = FUNCTION_NODES
+
+    def look(self, program: Node, unit: Node) -> None:
+        if not isinstance(program, JsScript) or not isinstance(unit, FUNCTION_NODES):
+            return
+        params = unit.params
+        if (
+            not params
+            or not isinstance(rest := params[-1], JsRestElement)
+            or not isinstance(inner := rest.argument, JsArrayPattern)
+        ):
+            return
+        model = model_cache(self, program).model
+        if not model.reached_only_by_shown_calls(unit):
+            return
+        leading = len(params) - 1
+        decided = model.reading_the_code_below(unit, partial(parameter_list, [*params[:leading], *inner.elements], unit, None))
+        if decided is not None and len(decided.head) > leading:
+            self._submit(_Rewritten(unit, decided))
+
+    def _apply_plan(self, plan: _Rewritten) -> None:
+        """
+        Give the function of *plan* its list, where the tree still holds the function.
+        """
+        if is_attached(plan.function):
+            set_child_list(plan.function, 'params', plan.parameters.build())
             self.mark_changed()

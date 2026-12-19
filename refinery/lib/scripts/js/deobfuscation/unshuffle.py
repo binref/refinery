@@ -11,11 +11,13 @@ unrotated array literal.
 """
 from __future__ import annotations
 
+from functools import partial
+from typing import NamedTuple
+
 from refinery.lib.scripts import Node, _replace_in_parent
-from refinery.lib.scripts.js.deobfuscation.helpers import (
-    ScriptLevelTransformer,
-    is_literal,
-)
+from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
+from refinery.lib.scripts.js.analysis.reads import ReadKind
+from refinery.lib.scripts.js.deobfuscation.helpers import BatchedUnitTransformer, is_literal
 from refinery.lib.scripts.js.model import (
     JsArrayExpression,
     JsAssignmentExpression,
@@ -182,48 +184,88 @@ def _unrotate(elements: list, shift: int) -> list:
     return elements[shift:] + elements[:shift]
 
 
-def _find_rotation_functions(root: JsScript) -> set[str]:
-    names: set[str] = set()
-    for node in root.walk():
-        if isinstance(node, JsFunctionDeclaration) and node.id is not None:
-            if _is_push_shift_rotation(node):
-                names.add(node.id.name)
-    return names
+def _rotated_array(call: JsCallExpression) -> tuple[JsArrayExpression, int] | None:
+    """
+    The array literal *call* hands a rotation and the positions it rotates it by, read off the call
+    alone: two arguments, an array of at least ten literals and a number of positions between one
+    and its length, and a callee that is a name.
+    """
+    if len(call.arguments) != 2:
+        return None
+    array, shift_arg = call.arguments
+    if not isinstance(array, JsArrayExpression) or not isinstance(shift_arg, JsNumericLiteral):
+        return None
+    shift = exact_integer(shift_arg.value)
+    if shift is None or shift <= 0 or shift >= len(array.elements):
+        return None
+    if not _is_all_literal_array(array) or not isinstance(call.callee, JsIdentifier):
+        return None
+    return array, shift
 
 
-class JsArrayUnshuffle(ScriptLevelTransformer):
+class _Unrotation(NamedTuple):
+    """
+    A call of a rotation decided to be replaced, with the array literal it hands the rotation and
+    the positions it rotates it by.
+    """
+    call: JsCallExpression
+    array: JsArrayExpression
+    shift: int
+
+
+def _rotates_when_called(cache: ModelCache, call: JsCallExpression) -> bool:
+    """
+    Whether the rotation *call* reaches holds its function when the call runs
+    (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.callee_established_before`), and
+    `push` and `shift` are the methods of arrays the language has: the array prototype owns both,
+    and the program writes nothing on it
+    (`refinery.lib.scripts.js.analysis.effects.EffectModel.prototype_name_unwritten`). Code the
+    model cannot read is not asked about: every script the obfuscator writes reads the global
+    object through a reflective surface of its own.
+    """
+    return cache.dominance.callee_established_before(call) and cache.effects.prototype_name_unwritten(list)
+
+
+class JsArrayUnshuffle(BatchedUnitTransformer[_Unrotation]):
     """
     Resolve array rotation calls where a function rotates an array by N positions using
     `push`/`shift`. Detects rotation functions structurally and replaces call sites with the
     statically un-rotated array literal.
+
+    The pass looks at one unit of the semantic model at a time and decides in a batch
+    (`refinery.lib.scripts.js.deobfuscation.helpers.BatchedUnitTransformer`): it decides about
+    every call of its unit's code that hands an array of literals and a number to a name
+    (`_rotated_array`) where the name holds one function declaration, judged a rotation by its code
+    (`_is_push_shift_rotation`). Whether that function rotates when the call runs reads the whole
+    program (`_rotates_when_called`). The calls are replaced once the last look of the sweep ends;
+    no decision reads another call.
     """
 
-    def _process_script(self, node: JsScript):
-        rotation_names = _find_rotation_functions(node)
-        count = 0
-        for call in node.walk():
-            if not isinstance(call, JsCallExpression):
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+
+    def look(self, program: Node, unit: Node) -> None:
+        if not isinstance(program, JsScript):
+            return
+        cache = model_cache(self, program)
+        model = cache.model
+        for call in self.code_of(unit):
+            if not isinstance(call, JsCallExpression) or (rotated := _rotated_array(call)) is None:
                 continue
-            if len(call.arguments) != 2:
+            assert isinstance(callee := call.callee, JsIdentifier)
+            target = cache.effects.function_of(model.resolve(callee))
+            if not isinstance(target, JsFunctionDeclaration):
                 continue
-            arr_arg = call.arguments[0]
-            shift_arg = call.arguments[1]
-            if not isinstance(arr_arg, JsArrayExpression):
+            if not model.reading_the_code_below(target, partial(_is_push_shift_rotation, target)):
                 continue
-            if not isinstance(shift_arg, JsNumericLiteral):
-                continue
-            shift = exact_integer(shift_arg.value)
-            if shift is None or shift <= 0 or shift >= len(arr_arg.elements):
-                continue
-            if not _is_all_literal_array(arr_arg):
-                continue
-            if not isinstance(call.callee, JsIdentifier):
-                continue
-            if call.callee.name not in rotation_names:
-                continue
-            unrotated = _unrotate(arr_arg.elements, shift)
-            replacement = JsArrayExpression(elements=unrotated)
-            _replace_in_parent(call, replacement)
-            count += 1
-        if count > 0:
+            if model.reading_the_whole_program(partial(_rotates_when_called, cache, call)):
+                self._submit(_Unrotation(call, *rotated))
+
+    def _apply_plan(self, plan: _Unrotation) -> None:
+        """
+        Replace the call of *plan* by the array it hands the rotation, unrotated, where the tree
+        still holds the call.
+        """
+        replacement = JsArrayExpression(elements=_unrotate(plan.array.elements, plan.shift))
+        if _replace_in_parent(plan.call, replacement):
             self.mark_changed()

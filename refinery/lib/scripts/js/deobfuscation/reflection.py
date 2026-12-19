@@ -78,7 +78,7 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     preserve_script_end_value,
     references_receiver_this,
     remove_declarator,
-    rename_binding,
+    rename_bindings,
     replace_with_value,
     rewrite_receiver_this_to_global,
     sanitize_inlined_body,
@@ -2571,8 +2571,7 @@ class JsReflectionInlining(PinnedUnitTransformer):
             renamed = landing
         for read, text in global_reads:
             _replace_in_parent(read, _indirect_eval_of(text))
-        for binding, name in renamed.items():
-            rename_binding(binding, name)
+        rename_bindings(renamed)
         self._spliced_names.add(renamed.get(binding, binding.name) for binding in declarations)
         self._spliced_names.add(_body_written_free_names(body_model, parsed))
         return parsed

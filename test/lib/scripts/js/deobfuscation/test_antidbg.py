@@ -289,6 +289,38 @@ class TestRemoveSelfDefendingStructural(TestJsDeobfuscator):
     def test_empty_payload_guard_leaves_nothing(self):
         self.assertEqual(self._deobfuscate(self._FACTORY + "a(this, function() {})();"), '')
 
+    def test_a_guard_whose_call_answers_a_value_the_program_reads_stays_and_the_deobfuscation_ends(self):
+        source = (
+            self._FACTORY
+            + "var r = a(this, function() { console.log = function() {}; })();"
+            + " console.log('done', r);"
+        )
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                var a = function() {
+                  var b = true;
+                  return function(c, d) {
+                    var e = b ? function() {
+                      if (d) {
+                        var f = d.apply(c, arguments);
+                        d = null;
+                        return f;
+                      }
+                    } : function() {};
+                    b = false;
+                    return e;
+                  };
+                }();
+                var r = a(this, function() {
+                  console.log = function() {};
+                })();
+                console.log('done', r);
+                """
+            ),
+            self._deobfuscate(source),
+        )
+
     def test_stored_guard_self_referencing_payload_is_removed(self):
         source = (
             self._FACTORY

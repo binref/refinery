@@ -4,8 +4,9 @@ Run the deobfuscator over a hand-written program and return the text it writes:
 repeats that call until nothing changes, and `deobfuscate_within` calls the library in a
 process of its own that is stopped after a deadline. `deobfuscate_with_only` makes one call of the
 library over a tree with a pipeline of nothing but the passes it is given, among which
-`editing_once` makes one edit; `lines_of_a_later_run` counts the work of the run after such an edit,
-such as `making_small_return_zero` makes in `A_SMALL_FUNCTION`, and
+`editing_once` makes one edit; `lines_of_a_first_run` counts the work of one such call,
+`lines_of_a_later_run` the work of the run after such an edit, such as `making_small_return_zero`
+makes in `A_SMALL_FUNCTION`, and
 `a_later_run_and_one_from_scratch` gives what that run writes beside what a call on the edited text
 writes.
 """
@@ -171,6 +172,21 @@ def deobfuscate_within(source: str, seconds: float) -> str | None:
     if child.returncode != 0:
         raise DeobfuscationFailed(err.decode('utf-8', 'replace'))
     return out.decode('utf-8')
+
+
+def lines_of_a_first_run(source: str, transformer: type[Transformer], *modules: ModuleType) -> int:
+    """
+    How many lines of *modules*, of every module of refinery where none is given, one call of the
+    library with a pipeline of *transformer* alone runs on *source*, with no check of the test suite
+    on (`test.lines_executed`), after a call on another parse of it imported what the call needs.
+    """
+    def call() -> int:
+        ast = JsParser(source).parse()
+        return lines_executed(lambda: deobfuscate_with_only(ast, transformer), *modules)
+
+    with checks(on=False):
+        call()
+        return call()
 
 
 def lines_of_a_later_run(

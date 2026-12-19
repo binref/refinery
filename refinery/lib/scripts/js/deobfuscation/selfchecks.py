@@ -41,10 +41,11 @@ from __future__ import annotations
 
 import re
 
+from functools import partial
 from itertools import chain
 from typing import Callable, Iterator, NamedTuple
 
-from refinery.lib.scripts import Node, _remove_from_parent, _replace_in_parent
+from refinery.lib.scripts import Node, _remove_from_parent, _replace_in_parent, is_attached, tree_version
 from refinery.lib.scripts.js.analysis.cache import model_cache
 from refinery.lib.scripts.js.analysis.completion import reaches_script_completion
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
@@ -59,9 +60,10 @@ from refinery.lib.scripts.js.analysis.model import (
     statement_list_of,
     walk_receiver_scope,
 )
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     FUNCTION_MEMBERS,
-    ScriptLevelTransformer,
+    BatchedUnitTransformer,
     integer_literal,
     remove_declarator,
     walk_scope,
@@ -453,6 +455,143 @@ def cyrb53(text: str, seed: int) -> int:
     return 4294967296 * (2097151 & h2) + (h1 & 0xFFFFFFFF)
 
 
+class _LineBreakShape(NamedTuple):
+    """
+    The parts of a line-break check read off its code alone: the name whose text it tests, what the
+    test is called on, and the declarator of the constant that holds the `RegExp` where the check
+    keeps it in one.
+    """
+    subject: JsIdentifier
+    receiver: Node
+    declarator: JsVariableDeclarator | None
+
+
+def _line_break_shape(check: JsFunctionNode) -> _LineBreakShape | None:
+    """
+    The shape of a line-break check, read off the code of *check* alone: it has no parameters, its
+    call answers what its body returns rather than a promise or a generator for it, and its body
+    constructs `RegExp` from a line break and returns what its `test` answers for a name, through a
+    constant or directly.
+    """
+    if check.params or wraps_return(check):
+        return None
+    body = statement_list_of(check)
+    if not body or len(body) > 2:
+        return None
+    last = body[-1]
+    if not isinstance(last, JsReturnStatement):
+        return None
+    test = strip_parens(last.argument)
+    if not isinstance(test, JsCallExpression) or test.optional or len(test.arguments) != 1:
+        return None
+    method = strip_parens(test.callee)
+    if not isinstance(method, JsMemberExpression) or method.optional or static_property_key(method) != 'test':
+        return None
+    subject = strip_parens(test.arguments[0])
+    if not isinstance(subject, JsIdentifier):
+        return None
+    if (receiver := strip_parens(method.object)) is None:
+        return None
+    construction = receiver
+    declarator = None
+    if len(body) == 2:
+        first = body[0]
+        if not isinstance(first, JsVariableDeclaration) or len(first.declarations) != 1:
+            return None
+        declarator = first.declarations[0]
+        if not isinstance(receiver, JsIdentifier) or not isinstance(declarator, JsVariableDeclarator):
+            return None
+        if not isinstance(declarator.id, JsIdentifier):
+            return None
+        construction = strip_parens(declarator.init)
+    if not isinstance(construction, JsNewExpression) or len(construction.arguments) != 1:
+        return None
+    if static_string(construction.arguments[0]) != '\n':
+        return None
+    return _LineBreakShape(subject, receiver, declarator)
+
+
+def _hash_call_shape(expression: Node | None) -> JsCallExpression | None:
+    """
+    The call *expression* makes where it has the shape of a hash call or of a hash kept in a
+    property of a function (`JsSelfCheckFolding._hash_call`, `_HelperRecognizer.hashed`), read off
+    its code alone: a call of a name with two arguments, by itself or as the value
+    `F.P || (F.P = call)` stores, whose first argument is a name or the call of a name with a name,
+    and whose second is an integer.
+    """
+    expression = strip_parens(expression)
+    if isinstance(expression, JsLogicalExpression) and expression.operator == '||':
+        store = strip_parens(expression.right)
+        if not isinstance(store, JsAssignmentExpression):
+            return None
+        expression = strip_parens(store.right)
+    if (
+        not isinstance(expression, JsCallExpression)
+        or not isinstance(strip_parens(expression.callee), JsIdentifier)
+        or len(expression.arguments) != 2
+        or integer_literal(expression.arguments[1]) is None
+    ):
+        return None
+    subject = strip_parens(expression.arguments[0])
+    if isinstance(subject, JsIdentifier):
+        return expression
+    if (
+        isinstance(subject, JsCallExpression)
+        and isinstance(strip_parens(subject.callee), JsIdentifier)
+        and len(subject.arguments) == 1
+        and isinstance(strip_parens(subject.arguments[0]), JsIdentifier)
+    ):
+        return expression
+    return None
+
+
+def _may_be_a_hash_call(model: SemanticModel, expression: Node | None) -> bool:
+    """
+    Whether *expression* has the shape of a hash call (`_hash_call_shape`) whose callee is a name
+    holding a function declaration, as the name of every hash helper does
+    (`_HelperRecognizer.hashed`).
+    """
+    if (call := _hash_call_shape(expression)) is None:
+        return False
+    callee = strip_parens(call.callee)
+    assert isinstance(callee, JsIdentifier)
+    return isinstance(model.singular_value(model.resolve(callee)), JsFunctionDeclaration)
+
+
+def _may_be_a_hash_guard(model: SemanticModel, guard: JsIfStatement) -> bool:
+    """
+    Whether the test of *guard* compares a name to an integer, the name is read there alone, written
+    nowhere and declared once by a declarator whose value may be a hash call
+    (`_may_be_a_hash_call`): the shape of a hash guard, read off the code of *guard* and the values
+    of the name it compares.
+    """
+    test = strip_parens(guard.test)
+    if not isinstance(test, JsBinaryExpression) or test.operator not in ('==', '==='):
+        return False
+    name = strip_parens(test.left)
+    if not isinstance(name, JsIdentifier) or integer_literal(test.right) is None:
+        return False
+    binding = model.resolve(name)
+    if (
+        binding is None
+        or model.reads_of(binding) != (name,)
+        or model.writes_of(binding)
+        or model.dynamic_references(binding)
+        or len(model.declarations_of(binding)) != 1
+    ):
+        return False
+    return model.reading_the_values_of(binding, partial(_declared_holding_a_hash_call, model, binding))
+
+
+def _declared_holding_a_hash_call(model: SemanticModel, binding: Binding) -> bool:
+    """
+    Whether the one declaration of *binding* is a declarator whose value may be a hash call
+    (`_may_be_a_hash_call`).
+    """
+    declarator = model.declarations_of(binding)[0].parent
+    return isinstance(declarator, JsVariableDeclarator) and _may_be_a_hash_call(model, declarator.init)
+
+
 def _regexp_statics_observable(model: SemanticModel, root: JsScript) -> bool:
     """
     Whether the program may read the match statics of `RegExp`, such as `RegExp.$1`, which the
@@ -504,60 +643,164 @@ def _helper_names(model: SemanticModel, function: Node, found: dict[int, Binding
             _helper_names(model, value, found)
 
 
-class JsSelfCheckFolding(ScriptLevelTransformer):
+class _Folds(NamedTuple):
+    """
+    What a look decided to fold: the sites that become `true` or `false`, the declarators of the
+    hashes its guards compare, the statements of the hash calls that stand alone and go, and whether
+    the program may read the match statics a hash helper sets.
+    """
+    root: JsScript
+    folds: list[tuple[Node, bool]]
+    decided: list[tuple[JsVariableDeclarator, _Hashed]]
+    alone: list[JsExpressionStatement]
+    statics: bool
+
+
+class _SharedByTheLooks:
+    """
+    What the looks of the pass share while they decide on one version of the tree of *program*: the
+    hash helpers recognized (`_HelperRecognizer`), and whether the program may read the match
+    statics of `RegExp` (`_regexp_statics_observable`), worked out when a look first asks. Each look
+    still notes the reads its decision rests on, as it asks.
+    """
+
+    def __init__(self, program: JsScript, model: SemanticModel, effects: EffectModel):
+        self._program = program
+        self._version = tree_version(program)
+        self._model = model
+        self._statics: bool | None = None
+        self.recognizer = _HelperRecognizer(model, effects)
+
+    def describes(self, program: JsScript) -> bool:
+        """
+        Whether these shares describe *program* as it stands.
+        """
+        return program is self._program and tree_version(program) == self._version
+
+    def regexp_statics_observable(self) -> bool:
+        """
+        Whether the program may read the match statics of `RegExp` (`_regexp_statics_observable`).
+        """
+        if (statics := self._statics) is None:
+            statics = self._statics = _regexp_statics_observable(self._model, self._program)
+        return statics
+
+
+class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
     """
     Fold every line-break check and hash guard the module describes whose answer the input text
     decides: the call of a line-break check becomes `false`, and the test of a hash guard becomes
     `true`. Every other shape is left as it is.
+
+    The pass looks at one unit of the semantic model at a time and decides in a batch
+    (`refinery.lib.scripts.js.deobfuscation.helpers.BatchedUnitTransformer`): the look at a function
+    whose own code has the shape of a line-break check (`_line_break_shape`) decides about its
+    calls, and the look at a unit decides about every `if` of its code whose test compares a name
+    holding a hash call (`_may_be_a_hash_guard`) and every statement of its code that may make one
+    (`_may_be_a_hash_call`). Each of these reads the whole program
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`), and the
+    shapes are read off the code of the unit and the values of the names it compares. The looks
+    that decide on one tree share the hash helpers recognized and whether the program may read the
+    match statics of `RegExp` (`_SharedByTheLooks`), as one walk over the program did. The folds
+    land once the last look of the sweep ends: a fold puts a literal where a call or a test stood,
+    a hash the guard decided goes or keeps its call as a statement, and a lone hash call goes; none
+    of these is a site, a helper or a function another decision of the sweep reads.
     """
 
-    def _process_script(self, node: JsScript):
-        cache = model_cache(self, node)
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+
+    def __init__(self):
+        super().__init__()
+        self._shared: _SharedByTheLooks | None = None
+
+    def look(self, program: Node, unit: Node) -> None:
+        if not isinstance(program, JsScript):
+            return
+        check = unit if isinstance(unit, FUNCTION_NODES) and _line_break_shape(unit) is not None else None
+        guards: list[JsIfStatement] = []
+        statements: list[JsExpressionStatement] = []
+        for node in self.code_of(unit):
+            if isinstance(node, JsIfStatement):
+                guards.append(node)
+            elif isinstance(node, JsExpressionStatement) and _hash_call_shape(node.expression) is not None:
+                statements.append(node)
+        if check is None and not guards and not statements:
+            return
+        cache = model_cache(self, program)
         model = cache.model
+        guards = [guard for guard in guards if _may_be_a_hash_guard(model, guard)]
+        statements = [statement for statement in statements if _may_be_a_hash_call(model, statement.expression)]
+        if check is None and not guards and not statements:
+            return
         effects = cache.effects
         dominance = cache.dominance
         folds: list[tuple[Node, bool]] = []
-        for function in node.walk():
-            if isinstance(function, FUNCTION_NODES):
-                calls = self._line_break_checks(model, effects, dominance, function)
-                folds.extend((call, False) for call in calls)
-        recognizer = _HelperRecognizer(model, effects)
+        if check is not None:
+            calls = model.reading_the_whole_program(partial(self._line_break_checks, model, effects, dominance, check))
+            folds.extend((call, False) for call in calls)
+        shared = self._shared_by_the_looks(program, model, effects)
+        recognizer = shared.recognizer
         decided: list[tuple[JsVariableDeclarator, _Hashed]] = []
         lone: list[tuple[JsExpressionStatement, _Hashed, JsFunctionNode]] = []
-        for statement in node.walk():
-            if isinstance(statement, JsIfStatement):
-                found = self._decided_hash(model, effects, dominance, recognizer, statement)
-                if found is not None and statement.test is not None:
-                    folds.append((statement.test, True))
-                    decided.append(found)
-            elif isinstance(statement, JsExpressionStatement):
-                found = self._lone_hash_call(model, effects, dominance, recognizer, statement, node)
-                if found is not None:
-                    lone.append((statement, *found))
-        statics = bool(decided or lone) and _regexp_statics_observable(model, node)
+        for guard in guards:
+            found = model.reading_the_whole_program(partial(self._decided_hash, model, effects, dominance, recognizer, guard))
+            if found is not None and guard.test is not None:
+                folds.append((guard.test, True))
+                decided.append(found)
+        for statement in statements:
+            hashed = model.reading_the_whole_program(
+                partial(self._lone_hash_call, model, effects, dominance, recognizer, statement, program)
+            )
+            if hashed is not None:
+                lone.append((statement, *hashed))
+        statics = bool(decided or lone) and model.reading_the_whole_program(shared.regexp_statics_observable)
         alone: list[JsExpressionStatement] = []
         if not statics:
             alone = [
                 statement for statement, hashed, subject in lone
-                if effects.function_conversion_untouched(subject, (hashed.subject,))
+                if model.reading_the_whole_program(
+                    partial(effects.function_conversion_untouched, subject, (hashed.subject,)))
             ]
-        if not folds and not alone:
-            return
-        for site, value in folds:
-            _replace_in_parent(site, JsBooleanLiteral(value=value))
+        if folds or alone:
+            self._submit(_Folds(program, folds, decided, alone, statics))
+
+    def _shared_by_the_looks(self, program: JsScript, model: SemanticModel, effects: EffectModel) -> _SharedByTheLooks:
+        """
+        What the looks deciding on the tree as it stands share (`_SharedByTheLooks`): the shares of
+        the last look where the tree did not move since, and new ones otherwise.
+        """
+        shared = self._shared
+        if shared is None or not shared.describes(program):
+            shared = self._shared = _SharedByTheLooks(program, model, effects)
+        return shared
+
+    def _apply_plan(self, plan: _Folds) -> None:
+        """
+        Make the folds of *plan* where the tree still holds their sites: the sites become literals,
+        a hash a guard decided goes where the program reads no match statics and no helper carries
+        an inserted statement, and keeps its call as a statement otherwise, and the lone hash calls
+        go.
+        """
+        for site, value in plan.folds:
+            if is_attached(site):
+                _replace_in_parent(site, JsBooleanLiteral(value=value))
         keeps_the_end_value = preserves_script_return(self.options)
-        for declarator, hashed in decided:
+        for declarator, hashed in plan.decided:
+            if not is_attached(declarator):
+                continue
             declaration = declarator.parent
-            if not statics and not hashed.carries:
+            if not plan.statics and not hashed.carries:
                 remove_declarator(declarator)
             elif (
                 declaration is not None
                 and declarator.init is not None
-                and not (keeps_the_end_value and reaches_script_completion(declaration, node))
+                and not (keeps_the_end_value and reaches_script_completion(declaration, plan.root))
             ):
                 _replace_in_parent(declaration, JsExpressionStatement(expression=declarator.init))
-        for statement in alone:
-            _remove_from_parent(statement)
+        for statement in plan.alone:
+            if is_attached(statement):
+                _remove_from_parent(statement)
         self.mark_changed()
 
     def _line_break_checks(
@@ -606,49 +849,28 @@ class JsSelfCheckFolding(ScriptLevelTransformer):
     @staticmethod
     def _line_break_subject(model: SemanticModel, effects: EffectModel, check: JsFunctionNode) -> JsIdentifier | None:
         """
-        The name whose text *check* tests for a line break: *check* has no parameters, its call
-        answers what its body returns rather than a promise or a generator for it, and its body
-        constructs `RegExp` from a line break and returns what its `test` answers for that name,
-        through a constant or directly.
+        The name whose text *check* tests for a line break: *check* has the shape of a line-break
+        check (`_line_break_shape`), and the `RegExp` it constructs is the built-in, held by a
+        constant the test alone reads where the check keeps it in one.
         """
-        if check.params or wraps_return(check):
+        shape = _line_break_shape(check)
+        if shape is None:
             return None
-        body = statement_list_of(check)
-        if not body or len(body) > 2:
-            return None
-        last = body[-1]
-        if not isinstance(last, JsReturnStatement):
-            return None
-        test = strip_parens(last.argument)
-        if not isinstance(test, JsCallExpression) or test.optional or len(test.arguments) != 1:
-            return None
-        method = strip_parens(test.callee)
-        if not isinstance(method, JsMemberExpression) or method.optional or static_property_key(method) != 'test':
-            return None
-        subject = strip_parens(test.arguments[0])
-        if not isinstance(subject, JsIdentifier):
-            return None
-        receiver = strip_parens(method.object)
-        if len(body) == 2:
-            first = body[0]
-            if not isinstance(first, JsVariableDeclaration) or len(first.declarations) != 1:
-                return None
-            declarator = first.declarations[0]
-            if not isinstance(receiver, JsIdentifier) or not isinstance(declarator.id, JsIdentifier):
+        construction = shape.receiver
+        if (declarator := shape.declarator) is not None:
+            if not isinstance(receiver := shape.receiver, JsIdentifier) or not isinstance(name := declarator.id, JsIdentifier):
                 return None
             binding = model.resolve(receiver)
-            if binding is None or binding is not model.binding_of(declarator.id) or len(binding.reads) != 1:
+            if binding is None or binding is not model.binding_of(name) or len(binding.reads) != 1:
                 return None
             if model.singular_value(binding) is not declarator.init:
                 return None
-            receiver = strip_parens(declarator.init)
-        if not isinstance(receiver, JsNewExpression) or len(receiver.arguments) != 1:
+            construction = strip_parens(declarator.init)
+        if not isinstance(construction, JsNewExpression):
             return None
-        if effects.trusted_intrinsic(receiver.callee) != 'RegExp':
+        if effects.trusted_intrinsic(construction.callee) != 'RegExp':
             return None
-        if static_string(receiver.arguments[0]) != '\n':
-            return None
-        return subject
+        return shape.subject
 
     def _decided_hash(
         self,

@@ -1497,18 +1497,18 @@ PUT_BACK: dict[str, str] = {
         """
             function host(n) {
               for (var x = 0; x < n; x++) {}
-              function WA(...AA) {
-                var OA = {};
-                return FA(AA, OA);
+              function WA() {
+                function WB(...AB) {
+                  var OB = {};
+                  return FB(AB, OB);
+                }
+                return WB();
               }
               return WA() + ' ' + x;
             }
             console.log(host(3));
-            function FA([], OA) {
-              function WB() {
-                return typeof x;
-              }
-              return WB();
+            function FB([], OB) {
+              return typeof x;
             }
         """
     ),
@@ -1554,18 +1554,18 @@ PUT_BACK: dict[str, str] = {
     'two merges in one pass, the second flat function holding the first wrapper (wrapper first)': inspect.cleandoc(
         """
             var t = process.argv.length, z = process.argv.length, w = process.argv.length;
-            var b = function t(...A) {
-              var O = { get k2() {
-                return w;
-              } };
-              return fB(A, O);
-            };
-            function fB([y], O) {
-              function a(x) {
-                return z + x + typeof t;
-              }
-              return a(y) + O.k2;
+            function fA([x], O) {
+              return O.k1 + x + typeof t;
             }
+            var b = function t(y) {
+              function a(...A) {
+                var O = { get k1() {
+                  return z;
+                } };
+                return fA(A, O);
+              }
+              return a(y) + w;
+            };
             console.log(b(1));
         """
     ),

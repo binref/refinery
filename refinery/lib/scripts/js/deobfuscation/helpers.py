@@ -171,6 +171,7 @@ from refinery.lib.scripts.js.values import (
 from refinery.lib.scripts.unitpass import Reach
 
 _Plan = TypeVar('_Plan')
+_Node = TypeVar('_Node', bound=Node)
 
 SIMPLE_IDENTIFIER = re.compile(r'^[a-zA-Z_$][a-zA-Z_$0-9]*$')
 
@@ -2313,7 +2314,7 @@ def spelled_by_a_shorthand(name: JsIdentifier) -> bool:
 def binding_renamable(binding: Binding, model: SemanticModel) -> bool:
     """
     Whether *binding*, a binding of *model*, can take another name by respelling the identifiers
-    the model records for it (`rename_binding`), with nothing that tells the two names apart.
+    the model records for it (`rename_bindings`), with nothing that tells the two names apart.
 
     No code names it at run time from its own scope, as a direct `eval` or a `with` body would go
     on naming the old one
@@ -2363,16 +2364,31 @@ def binding_renamable(binding: Binding, model: SemanticModel) -> bool:
     )
 
 
-def rename_binding(binding: Binding, name: str) -> None:
+def rename_bindings(renamed: Mapping[Binding, str]) -> None:
     """
-    Give *binding*, which `binding_renamable` admits, the name *name*: every identifier declaring
-    it and every reference to it is respelled, and a shorthand property `{ a }` reading it is
-    written out in full, `{ a: name }`, so that its key stays.
+    Give each binding of *renamed*, which `binding_renamable` admits, the name it maps to: every
+    identifier declaring it and every reference to it is respelled, and a shorthand property `{ a }`
+    reading it is written out in full, `{ a: name }`, so that its key stays. The identifiers of
+    every binding are read off its model before the first is respelled, so no list of a binding is
+    read of a tree an earlier respelling moved.
     """
-    for declaration in binding.declarations:
+    spellings = [
+        (name, binding.declarations, (*binding.reads, *binding.writes, *binding.indefinite_writes))
+        for binding, name in renamed.items()
+    ]
+    for name, declarations, references in spellings:
+        _respell(declarations, references, name)
+
+
+def _respell(declarations: Iterable[Node], references: Iterable[Node], name: str) -> None:
+    """
+    Give the identifiers of *declarations* and *references*, those of one binding, the name *name*
+    (`rename_bindings`).
+    """
+    for declaration in declarations:
         set_value(declaration, 'name', name)
     respelled: set[int] = set()
-    for reference in (*binding.reads, *binding.writes, *binding.indefinite_writes):
+    for reference in references:
         if id(reference) in respelled:
             continue
         respelled.add(id(reference))
@@ -2822,15 +2838,23 @@ def _the_calls_that_reach(
 
 def declares_a_self_disabling_wrapper(node: JsFunctionDeclaration) -> bool:
     """
-    Whether *node* declares a self-disabling wrapper (`_is_expression_wrapper`) standing where the
-    whole of it can be read (`_stands_as_a_statement_of_a_function_or_the_script`), whose call
-    answers neither a promise nor a generator object: the shape, asked before any model is read.
+    Whether *node* declares a self-disabling wrapper standing where the whole of it can be read
+    (`_stands_as_a_statement_of_a_function_or_the_script`), with the code of one
+    (`has_the_code_of_a_self_disabling_wrapper`): the shape, asked before any model is read.
     """
     return (
-        not wraps_return(node)
-        and _stands_as_a_statement_of_a_function_or_the_script(node)
-        and _is_expression_wrapper(node)
+        _stands_as_a_statement_of_a_function_or_the_script(node)
+        and has_the_code_of_a_self_disabling_wrapper(node)
     )
+
+
+def has_the_code_of_a_self_disabling_wrapper(node: JsFunctionDeclaration) -> bool:
+    """
+    Whether the code of *node* is that of a self-disabling wrapper (`_is_expression_wrapper`) whose
+    call answers neither a promise nor a generator object, read off the code at and below *node*
+    alone.
+    """
+    return not wraps_return(node) and _is_expression_wrapper(node)
 
 
 def self_disabling_wrapper_calls(
@@ -3098,6 +3122,22 @@ def _declared_identifiers(node: Node) -> Iterator[JsIdentifier]:
         yield from pattern_identifiers(node.param)
 
 
+def outermost_first(nodes: Iterable[_Node]) -> list[_Node]:
+    """
+    The nodes of *nodes* in an order in which each comes before every node of them below it, as a
+    walk from the top meets them: an edit of an outer one lands before the edits of the nodes it
+    holds, which it may move.
+    """
+    def depth(node: Node) -> int:
+        count = 0
+        cursor = node.parent
+        while cursor is not None:
+            count += 1
+            cursor = cursor.parent
+        return count
+    return sorted(nodes, key=depth)
+
+
 def scope_decided_at(node: Node) -> Node | None:
     """
     The scope a scope pass decides for at *node*: the script for the script, the body of a function
@@ -3109,40 +3149,6 @@ def scope_decided_at(node: Node) -> Node | None:
     if isinstance(node, FUNCTION_NODES) and isinstance(body := node.body, JsBlockStatement):
         return body
     return None
-
-
-class ScopeProcessingTransformer(Transformer):
-    """
-    Base for transforms that process at function-scope boundaries: it visits the whole program and
-    processes every scope (`scope_decided_at`) once the scopes nested in it are processed, the
-    script last. Subclasses may override either `_process_scope` or `_process_scope_body`.
-    """
-
-    def _visit_and_process(self, node: Node):
-        self.generic_visit(node)
-        if (scope := scope_decided_at(node)) is not None:
-            self._process_scope(scope)
-        return None
-
-    def visit_JsScript(self, node: JsScript):
-        return self._visit_and_process(node)
-
-    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
-        return self._visit_and_process(node)
-
-    def visit_JsFunctionExpression(self, node: JsFunctionExpression):
-        return self._visit_and_process(node)
-
-    def visit_JsArrowFunctionExpression(self, node: JsArrowFunctionExpression):
-        return self._visit_and_process(node)
-
-    def _process_scope(self, scope: Node) -> None:
-        body = get_body(scope)
-        if body is not None:
-            self._process_scope_body(scope, body)
-
-    def _process_scope_body(self, scope: Node, body: list) -> None:
-        raise NotImplementedError
 
 
 class BatchedTransformer(Transformer):
@@ -3347,13 +3353,12 @@ class ScopePlanBatch(PlanBatch[_Plan]):
 class ScopeUnitTransformer(UnitTransformer):
     """
     A scope pass that looks at one unit of the semantic model at a time
-    (`refinery.lib.scripts.js.deobfuscation.unitpass`). Its scopes are those a
-    `ScopeProcessingTransformer` processes (`scope_decided_at`): the look at the program decides for
-    the script, the look at a function whose body is a block for that body, and a look at any other
-    unit decides nothing, its code belonging to the scope around it. A look reads the units nested
-    in its unit down to the functions, each the unit of a scope of its own (`nested_stops`), and the
-    looks come in the order of looks, a scope after the scopes nested in it, the order in which
-    `ScopeProcessingTransformer` processes them.
+    (`refinery.lib.scripts.js.deobfuscation.unitpass`). Its scopes are those `scope_decided_at`
+    names: the look at the program decides for the script, the look at a function whose body is a
+    block for that body, and a look at any other unit decides nothing, its code belonging to the
+    scope around it. A look reads the units nested in its unit down to the functions, each the unit
+    of a scope of its own (`nested_stops`), and the looks come in the order of looks, a scope after
+    the scopes nested in it.
     """
 
     reach = Reach.NESTED
@@ -3468,20 +3473,3 @@ class PinnedUnitTransformer(PinnedTransformer, UnitTransformer):
         outdated them: a pass may renew after any edit, unless it tells otherwise.
         """
         return True
-
-
-class ScriptLevelTransformer(Transformer):
-    """
-    Base for transforms that process the entire script manually rather than using the recursive
-    visitor. Subclasses override `_process_script`.
-    """
-
-    def visit_JsScript(self, node: JsScript):
-        self._process_script(node)
-        return None
-
-    def generic_visit(self, node: Node):
-        pass
-
-    def _process_script(self, node: JsScript) -> None:
-        raise NotImplementedError

@@ -20,10 +20,11 @@ global-object alias — so only a function that does nothing but compute the glo
 """
 from __future__ import annotations
 
+from functools import partial
 from typing import Sequence
 
 from refinery.lib.scripts import Node, _replace_in_parent
-from refinery.lib.scripts.js.analysis.cache import model_cache
+from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import EffectModel
 from refinery.lib.scripts.js.analysis.evaluation import walk_run
@@ -33,11 +34,12 @@ from refinery.lib.scripts.js.analysis.model import (
     GLOBAL_OBJECT_ALIASES,
     Binding,
     SemanticModel,
+    enclosing_operator,
 )
-from refinery.lib.scripts.js.deobfuscation.helpers import (
-    ScriptLevelTransformer,
-    names_this_realms_global_object,
-)
+from refinery.lib.scripts.js.analysis.reads import ReadKind
+from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
+from refinery.lib.scripts.js.deobfuscation.helpers import names_this_realms_global_object
+from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
     JsArrayExpression,
     JsArrowFunctionExpression,
@@ -81,81 +83,186 @@ from refinery.lib.scripts.js.model import (
 _CLOSURE_NODES = (JsFunctionExpression, JsArrowFunctionExpression)
 
 
-class JsGlobalFinderInlining(ScriptLevelTransformer):
+class JsGlobalFinderInlining(UnitTransformer):
     """
     Replace each call to a recognized global-object-finder function with the identifier `globalThis`.
     See the module documentation for the recognition criteria and the trust they rest on.
+
+    The pass looks at one unit of the semantic model at a time
+    (`refinery.lib.scripts.js.deobfuscation.unitpass`) and decides about a finder in the look at
+    it, as one walk over the program judged each function once: a function a name holds where it
+    stands (`_binding_naming`), read off the code it stands in, whose shape is that of a finder
+    (`_may_be_a_finder`), read off its own code and that of the functions nested in it, and whose
+    name is called with no argument outside it, read off the references of the name
+    (`_bare_calls_outside`), is judged reading the whole program
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`), with the
+    calls it replaces (`_calls_of_a_finder`). The run sweeps again after every sweep that replaced
+    one: a function returning the call of a finder is a finder once that call reads `globalThis`.
     """
 
     self_converging = True
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+    looks_at = FUNCTION_NODES
 
-    def _process_script(self, node: JsScript) -> None:
+    def __init__(self):
+        super().__init__()
+        self._replaced = False
+
+    def run(self, program: Node) -> None:
         """
-        Replace the calls of every finder, and look again after every round that replaced one: a
-        function returning the call of a finder is a finder once that call reads `globalThis`.
+        Sweep until a sweep replaces no call.
         """
-        while calls := self._finder_calls(node):
-            replaced = False
-            for call in calls:
-                if _replace_in_parent(call, JsIdentifier(name='globalThis')):
-                    self.mark_changed()
-                    replaced = True
-            if not replaced:
+        if not isinstance(program, JsScript):
+            return
+        while True:
+            self._replaced = False
+            self.sweep(program)
+            if not self._replaced:
                 return
 
-    def _finder_calls(self, node: JsScript) -> list[JsCallExpression]:
-        """
-        The calls in *node* of a recognized finder that are replaced by `globalThis`.
-        """
-        cache = model_cache(self, node)
+    def look(self, program: Node, unit: Node) -> None:
+        if not isinstance(program, JsScript) or not isinstance(unit, FUNCTION_NODES):
+            return
+        cache = model_cache(self, program)
         model = cache.model
-        finders = _collect_finders(node, model, cache.effects, cache.dominance)
-        if not finders:
-            return []
-        finder_ids = {id(f) for f in finders}
-        effects = cache.effects
-        dominance = cache.dominance
-        found: list[JsCallExpression] = []
-        for call in node.walk():
-            if not isinstance(call, JsCallExpression) or call.arguments:
-                continue
-            callee = strip_parens(call.callee)
-            if not isinstance(callee, JsIdentifier):
-                continue
-            target = effects.function_of(model.resolve(callee))
-            if target is None or id(target) not in finder_ids or _within(call, target):
-                continue
-            if not dominance.callee_established_before(call):
-                continue
-            if not model.bare_name_reaches_the_host('globalThis', call):
-                continue
-            found.append(call)
-        return found
+        binding = model.reading_the_code_around(unit, partial(_binding_naming_where_it_stands, model, unit))
+        if binding is None or not _may_be_a_finder(unit, model):
+            return
+        calls = model.reading_the_references_of(binding, partial(_bare_calls_outside, model, binding, unit))
+        if not calls:
+            return
+        for call in model.reading_the_whole_program(partial(_calls_of_a_finder, unit, binding, calls, cache)):
+            if _replace_in_parent(call, JsIdentifier(name='globalThis')):
+                self.mark_changed()
+                self._replaced = True
 
 
-def _collect_finders(
-    root: JsScript,
-    model: SemanticModel,
-    effects: EffectModel,
-    dominance: DominanceModel,
-) -> list[Node]:
-    finders: list[Node] = []
-    for node in root.walk():
-        if not isinstance(node, FUNCTION_NODES):
-            continue
-        parent = node.parent
-        named = (
-            (isinstance(node, JsFunctionDeclaration) and node.id is not None)
-            or (isinstance(parent, JsVariableDeclarator) and parent.init is node)
-            or (
-                isinstance(parent, JsAssignmentExpression)
-                and parent.operator == '='
-                and parent.right is node
-            )
-        )
-        if named and _is_finder(node, model, effects, dominance):
-            finders.append(node)
-    return finders
+def _may_be_a_finder(function: Node, model: SemanticModel) -> bool:
+    """
+    Whether *function* has the shape of a finder (`_is_finder`): every `return` of its own code
+    hands a value that may be the global object (`_returns_what_may_be_the_global_object`), which
+    is read off that code alone, and it references a global-object alias and constructs nothing,
+    which is read off its code and the code of the functions nested in it
+    (`_references_an_alias_and_constructs_nothing`).
+    """
+    return (
+        model.reading_the_code_of(function, partial(_returns_what_may_be_the_global_object, function))
+        and model.reading_the_code_below(function, partial(_references_an_alias_and_constructs_nothing, function, model))
+    )
+
+
+def _bare_calls_outside(model: SemanticModel, binding: Binding, function: Node) -> list[JsCallExpression]:
+    """
+    Every call of a reference of *binding* that passes no argument and stands outside *function*,
+    read off the references of *binding* and the code around them.
+    """
+    calls: list[JsCallExpression] = []
+    for reference in model.references(binding):
+        call = enclosing_operator(reference)
+        if (
+            isinstance(call, JsCallExpression)
+            and strip_parens(call.callee) is reference
+            and not call.arguments
+            and not _within(call, function)
+        ):
+            calls.append(call)
+    return calls
+
+
+def _calls_of_a_finder(
+    function: Node,
+    binding: Binding,
+    calls: list[JsCallExpression],
+    cache: ModelCache,
+) -> list[JsCallExpression]:
+    """
+    Where *function* is a finder (`_is_finder`) that *binding* holds as its one value, every call
+    of *calls*, the calls of its name that pass no argument outside it, that runs where the name
+    holds it and from where `globalThis` reaches the host; no call otherwise. The judgment asks the
+    effect and flow models and reads the names the function reads where they are declared and the
+    functions they hold, so it reads the whole program.
+    """
+    model = cache.model
+    if model.singular_value(binding) is not function or not _is_finder(function, model, cache.effects, cache.dominance):
+        return []
+    return [
+        call for call in calls
+        if cache.dominance.callee_established_before(call) and model.bare_name_reaches_the_host('globalThis', call)
+    ]
+
+
+def _binding_naming(model: SemanticModel, function: Node) -> Binding | None:
+    """
+    The binding of the name that holds *function* where it stands: the name a declaration declares,
+    the name a declarator gives it as its value, or the name a plain assignment stores it in.
+    """
+    parent = function.parent
+    if isinstance(function, JsFunctionDeclaration) and function.id is not None:
+        return model.binding_of(function.id)
+    if isinstance(parent, JsVariableDeclarator) and parent.init is function and isinstance(parent.id, JsIdentifier):
+        return model.binding_of(parent.id)
+    if (
+        isinstance(parent, JsAssignmentExpression)
+        and parent.operator == '='
+        and parent.right is function
+        and isinstance(name := strip_parens(parent.left), JsIdentifier)
+    ):
+        return model.resolve(name)
+    return None
+
+
+def _binding_naming_where_it_stands(model: SemanticModel, function: Node) -> Binding | None:
+    """
+    The binding of the name that holds *function* where it stands (`_binding_naming`), read off the
+    code it stands in.
+    """
+    if (parent := function.parent) is None:
+        return None
+    return model.reading_the_code_around(parent, partial(_binding_naming, model, function))
+
+
+def _returns_what_may_be_the_global_object(function: Node) -> bool:
+    """
+    Whether the body of *function*, short of the units nested in it, holds a `return`, and every
+    one hands a value that may be the global object (`_may_be_global_valued`).
+    """
+    body = getattr(function, 'body', None)
+    if not isinstance(body, Node):
+        return False
+    returns = [
+        node for node in body.walk_short_of(MODEL_UNITS.nested_kinds, MODEL_UNITS.is_unit)
+        if isinstance(node, JsReturnStatement)
+    ]
+    return bool(returns) and all(_may_be_global_valued(node.argument) for node in returns)
+
+
+def _may_be_global_valued(expression: Node | None) -> bool:
+    """
+    Whether *expression* has a shape `_is_global_valued` may find to answer the global object, read
+    off its code: `this`, a name, a call, or a choice between values of which one has such a shape.
+    """
+    expression = strip_parens(expression)
+    if isinstance(expression, (JsThisExpression, JsIdentifier, JsCallExpression)):
+        return True
+    if isinstance(expression, JsLogicalExpression):
+        return _may_be_global_valued(expression.left) or _may_be_global_valued(expression.right)
+    if isinstance(expression, JsConditionalExpression):
+        return _may_be_global_valued(expression.consequent) or _may_be_global_valued(expression.alternate)
+    return False
+
+
+def _references_an_alias_and_constructs_nothing(function: Node, model: SemanticModel) -> bool:
+    """
+    Whether the code of *function* or of a function nested in it references a global-object alias,
+    and none of it constructs anything with `new`.
+    """
+    alias = False
+    for node in function.walk():
+        if isinstance(node, JsNewExpression):
+            return False
+        alias = alias or _is_global_alias(node, model)
+    return alias
 
 
 def _is_finder(
@@ -287,7 +394,7 @@ def _callee_closures(callee: Node | None, func: Node, model: SemanticModel) -> l
     if isinstance(callee, _CLOSURE_NODES):
         return [callee]
     if isinstance(callee, JsIdentifier):
-        return _function_declarations(model.resolve(callee))
+        return _function_declarations(model.resolve(callee), model)
     if isinstance(callee, JsMemberExpression):
         base = strip_parens(callee.object)
         if isinstance(base, JsIdentifier):
@@ -351,7 +458,7 @@ def _sole_value(binding: Binding | None, func: Node, model: SemanticModel) -> No
     if binding is None:
         return None
     values: list[Node] = []
-    for decl in binding.declarations:
+    for decl in model.declarations_of(binding):
         parent = decl.parent
         if (
             isinstance(parent, JsVariableDeclarator)
@@ -368,7 +475,7 @@ def _sole_value(binding: Binding | None, func: Node, model: SemanticModel) -> No
             and model.resolve(node.left) is binding
         ):
             values.append(node.right)
-    for write in binding.writes:
+    for write in model.writes_of(binding):
         if isinstance(write, JsIdentifier) and model.stores_elsewhere(write):
             return None
     return values[0] if len(values) == 1 else None
@@ -593,10 +700,10 @@ def _is_global_alias(node: Node, model: SemanticModel) -> bool:
     return scope is not None and model.lookup(node.name, scope) is None
 
 
-def _function_declarations(binding: Binding | None) -> list[Node]:
+def _function_declarations(binding: Binding | None, model: SemanticModel) -> list[Node]:
     if binding is None:
         return []
-    return [decl.parent for decl in binding.declarations if isinstance(decl.parent, FUNCTION_NODES)]
+    return [decl.parent for decl in model.declarations_of(binding) if isinstance(decl.parent, FUNCTION_NODES)]
 
 
 def _within(node: Node, ancestor: Node) -> bool:

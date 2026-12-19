@@ -9,20 +9,22 @@ from __future__ import annotations
 import base64
 import hashlib
 
+from functools import partial
 from typing import NamedTuple, Sequence
 
 from refinery.lib.fast.scramble import decrypt_round as _decrypt_round
 from refinery.lib.scripts import Node, _remove_from_parent, _replace_in_parent
 from refinery.lib.scripts.js.analysis.cache import model_cache
 from refinery.lib.scripts.js.analysis.model import SemanticModel
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    ScriptLevelTransformer,
     access_key,
     make_string_literal,
     names_this_realms_global_object,
     nothing_still_names,
     remove_declarator,
 )
+from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,
     JsCallExpression,
@@ -236,17 +238,39 @@ class _InstanceInfo(NamedTuple):
     rounds: int
 
 
-class JsScrambleStringDecoder(ScriptLevelTransformer):
+class JsScrambleStringDecoder(UnitTransformer):
     """
     Detects Scramble cipher infrastructure, decrypts all encoded strings in Python, and replaces
     call sites with the decoded string literals.
+
+    The pass looks at one unit of the semantic model at a time
+    (`refinery.lib.scripts.js.deobfuscation.unitpass`) and decides about a cipher in the look at the
+    declaration of its class at the top of the script: a class judged a Scramble class by its code
+    (`_is_scramble_class`) has its instance, its decoding functions, the calls they decode and the
+    infrastructure decided and rewritten reading the whole program
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`).
     """
 
-    def _process_script(self, node: JsScript) -> None:
-        body = node.body
-        class_node = self._find_scramble_class(body)
-        if class_node is None or class_node.id is None:
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+    looks_at = (JsClassDeclaration,)
+
+    def look(self, program: Node, unit: Node) -> None:
+        if not isinstance(program, JsScript) or not isinstance(unit, JsClassDeclaration) or unit.parent is not program:
             return
+        if not isinstance(unit.id, JsIdentifier):
+            return
+        model = model_cache(self, program).model
+        if model.reading_the_code_below(unit, partial(_is_scramble_class, unit)):
+            model.reading_the_whole_program(partial(self._decode_with, unit, program))
+
+    def _decode_with(self, class_node: JsClassDeclaration, node: JsScript) -> None:
+        """
+        Decode every call of a decoding function of the cipher an instance of *class_node* holds,
+        and remove the infrastructure.
+        """
+        assert isinstance(class_node.id, JsIdentifier)
+        body = node.body
         instance = self._find_instance(body, class_node.id.name, class_node)
         if instance is None:
             return
@@ -265,17 +289,6 @@ class JsScrambleStringDecoder(ScriptLevelTransformer):
             return
         self.mark_changed()
         self._remove_infrastructure(node, body, class_node, instance, decode_names)
-
-    def _find_scramble_class(self, body: Sequence[Node]) -> JsClassDeclaration | None:
-        for stmt in body:
-            if (
-                isinstance(stmt, JsClassDeclaration)
-                and _is_scramble_class(stmt)
-                and stmt.id is not None
-                and isinstance(stmt.id, JsIdentifier)
-            ):
-                return stmt
-        return None
 
     def _find_instance(
         self, body: Sequence[Node], class_name: str, class_node: JsClassDeclaration,

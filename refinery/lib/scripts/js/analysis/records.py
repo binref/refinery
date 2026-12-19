@@ -386,7 +386,7 @@ def _answered(
     one it reaches, from what its members hold directly and the facts of the bindings outside it
     they take a value from. The answer of a source outside *bindings* is the one *fact* holds.
     """
-    asked = set(bindings)
+    asked = dict.fromkeys(bindings)
     sources = fact.sources
     answers: dict[Binding, _Fact] = {}
 
@@ -464,12 +464,12 @@ def _carry(
             for source in sources:
                 held.setdefault(source, []).append(binding)
     _rehold(fact.holders, released, held)
-    asked = set(changed)
+    asked = dict.fromkeys(changed)
     pending = list(changed)
     while pending:
         for holder in fact.holders.get(pending.pop(), ()):
             if holder not in asked:
-                asked.add(holder)
+                asked[holder] = None
                 pending.append(holder)
                 direct[holder] = carrier.direct(model, holder, searched)[0]
     for binding, answer in _answered(fact, carrier, asked, direct).items():

@@ -1116,6 +1116,37 @@ class TestStringConcealing(TestJsDeobfuscator):
             result,
         )
 
+    def test_a_decoder_whose_calls_are_all_decoded_loses_its_machinery_beside_one_keeping_a_call(self):
+        source = HEAD + a_program(F"""
+            {decoder('dec')}
+            {accessor('acc', 'cache', 'dec')}
+            var out = [];
+            out[acc(10)]('x');
+            console[acc(12)](out);
+            function inner(k) {{
+              var cache2 = {{}};
+              {decoder('dec')}
+              {accessor('acc', 'cache2', 'dec')}
+              console[acc(12)](acc(k));
+            }}
+            inner(11);
+        """)
+        goal = a_program(F"""
+            var table = {TABLE};
+            {TEXT_DECODER}
+            var out = [];
+            out['push']('x');
+            console['log'](out);
+            function inner(k) {{
+              var cache2 = {{}};
+              {decoder('dec')}
+              {accessor('acc', 'cache2', 'dec')}
+              console['log'](acc(k));
+            }}
+            inner(11);
+        """)
+        self.assertEqual(self._run_transformers(goal), self._run_transformer(source, JsBase91StringDecoder))
+
     def test_assignment_table_removed_even_if_not_var(self):
         source = '\n'.join([
             TEXT_DECODER,

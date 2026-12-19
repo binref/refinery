@@ -20,6 +20,41 @@ A_CHAIN_OF_WRAPPERS = (
 
 class TestCallWrapperInliner(TestJsDeobfuscator):
 
+    def test_wrappers_sharing_a_name_are_each_inlined_at_their_own_calls(self):
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                function f() {
+                  function w(a) {
+                    return g(a, 1);
+                  }
+                  return g(2, 1);
+                }
+                function h() {
+                  function w(a) {
+                    return g(a, 3);
+                  }
+                  return g(4, 3);
+                }
+                """
+            ),
+            self._run_transformer(
+                inspect.cleandoc(
+                    """
+                    function f() {
+                      function w(a) { return g(a, 1); }
+                      return w(2);
+                    }
+                    function h() {
+                      function w(a) { return g(a, 3); }
+                      return w(4);
+                    }
+                    """
+                ),
+                JsCallWrapperInliner,
+            ),
+        )
+
     def test_self_forwarding_wrapper_not_inlined(self):
         ast = JsParser('function W(a) { return W(a); } W(1);').parse()
         t = JsCallWrapperInliner()

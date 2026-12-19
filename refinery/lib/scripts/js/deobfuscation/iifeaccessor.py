@@ -35,12 +35,14 @@ is where a `var`, a `let` or a `const` there puts its name.
 """
 from __future__ import annotations
 
+from functools import partial
 from typing import Iterable, Iterator, NamedTuple
 
 from refinery.lib.scripts import (
     Node,
     _clone_node,
     _replace_in_parent,
+    is_attached,
 )
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.model import (
@@ -51,8 +53,9 @@ from refinery.lib.scripts.js.analysis.model import (
     enclosing_operator,
     hoists_its_functions,
 )
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    ScriptLevelTransformer,
+    BatchedUnitTransformer,
     extract_identifier_params,
     is_literal,
     references_receiver_this,
@@ -386,34 +389,47 @@ def _closed_over_containers_stay_unchanged(
     return True
 
 
-class JsIIFEAccessorPromoter(ScriptLevelTransformer):
+class JsIIFEAccessorPromoter(BatchedUnitTransformer[_Pattern]):
     """
     Detect accessor variables built from an IIFE that closes over literal lookup tables, and
     rewrite each one into a plain named function declaration so that the function evaluator can
     fold its call sites.
+
+    The pass looks at one unit of the semantic model at a time and decides in a batch
+    (`refinery.lib.scripts.js.deobfuscation.helpers.BatchedUnitTransformer`): the look at a unit
+    decides about every declarator of its code whose value is the call of a function expression
+    passing nothing, reading the code of that function and of the accessor it returns, and every
+    accessor decided against the tree the sweep started on is promoted once its last look ends. A
+    promotion replaces its own declaration by a function made of copies of what the function it
+    called holds: no other decision reads it, and a promotion inside the function another one
+    copies is carried along with the copy.
     """
 
-    def _process_script(self, node: JsScript) -> None:
-        """
-        Every accessor is decided against the tree the pass entered on and promoted afterwards, so
-        no decision reads models of a tree an earlier promotion already changed.
-        """
-        cache = model_cache(self, node)
-        promotions: list[_Pattern] = []
-        for declarator in list(node.walk()):
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+
+    def look(self, program: Node, unit: Node) -> None:
+        if not isinstance(program, JsScript):
+            return
+        cache = model_cache(self, program)
+        for declarator in self.code_of(unit):
             if not isinstance(declarator, JsVariableDeclarator):
                 continue
-            pattern = _detect(declarator)
-            if pattern is None:
+            init = strip_parens(declarator.init)
+            if not isinstance(init, JsCallExpression) or init.arguments:
                 continue
-            closure_names = _closure_names(pattern.closure_decls)
-            if not _is_safe_to_promote(pattern.inner_func, closure_names):
+            if not isinstance(callee := strip_parens(init.callee), (JsFunctionExpression, JsArrowFunctionExpression)):
                 continue
-            if not _closed_over_containers_stay_unchanged(cache, pattern.closure_decls):
-                continue
-            promotions.append(pattern)
-        for pattern in promotions:
-            self._promote(pattern)
+            pattern = cache.model.reading_the_code_below(callee, partial(_promotable, declarator, cache))
+            if pattern is not None:
+                self._submit(pattern)
+
+    def _apply_plan(self, plan: _Pattern) -> None:
+        """
+        Promote the accessor of *plan*, where the tree still holds its declaration.
+        """
+        if is_attached(plan.declaration):
+            self._promote(plan)
 
     def _promote(self, pattern: _Pattern) -> None:
         """
@@ -449,3 +465,19 @@ class JsIIFEAccessorPromoter(ScriptLevelTransformer):
         )
         _replace_in_parent(pattern.declaration, new_func)
         self.mark_changed()
+
+
+def _promotable(declarator: JsVariableDeclarator, cache: ModelCache) -> _Pattern | None:
+    """
+    The accessor *declarator* builds from an IIFE (`_detect`), where it may be promoted: the
+    accessor reads its captured names safely (`_is_safe_to_promote`) and every list or object the
+    IIFE builds stays as it was (`_closed_over_containers_stay_unchanged`).
+    """
+    pattern = _detect(declarator)
+    if pattern is None:
+        return None
+    if not _is_safe_to_promote(pattern.inner_func, _closure_names(pattern.closure_decls)):
+        return None
+    if not _closed_over_containers_stay_unchanged(cache, pattern.closure_decls):
+        return None
+    return pattern

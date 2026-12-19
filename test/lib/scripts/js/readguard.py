@@ -102,7 +102,7 @@ from typing import Generator, Iterable
 from test.lib.scripts import guard
 
 from refinery.lib import scripts
-from refinery.lib.scripts import Node
+from refinery.lib.scripts import Node, tree_root
 from refinery.lib.scripts.analysis.cfg import CfgNode, ControlFlowGraph, ElementLocator
 from refinery.lib.scripts.analysis.units import covering_unit
 from refinery.lib.scripts.js.analysis import reads
@@ -581,6 +581,18 @@ def _graph_holds(owner: Node, script: Node, node: Node, name: str) -> bool:
     return node is owner or _run_of(node, script) is owner
 
 
+def _program_of(part: _Part) -> Node:
+    """
+    The program *part* is computed in: the root of the tree holding its unit, or the root of its
+    model where it is computed for no unit. A look a unit pass makes after an earlier look of its
+    sweep edited the tree is computed under the model the sweep started with, which describes an
+    older version of the tree than the one the look reads; its program is the same node.
+    """
+    if part.unit is None:
+        return part.model.root
+    return tree_root(part.unit)
+
+
 def _run_asked_of(element: Node) -> Node:
     """
     The owner of the run evaluating *element*, whose graph a question to the locator of the graphs
@@ -589,7 +601,7 @@ def _run_asked_of(element: Node) -> Node:
     _inside[0] += 1
     _unchecked[0] += 1
     try:
-        return _run_of(element, _part().model.root)
+        return _run_of(element, _program_of(_part()))
     finally:
         _unchecked[0] -= 1
         _inside[0] -= 1

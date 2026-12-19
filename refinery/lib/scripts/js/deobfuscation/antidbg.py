@@ -29,13 +29,17 @@ Both detectors feed the same shared removal executor.
 """
 from __future__ import annotations
 
-from refinery.lib.scripts import _remove_from_parent
+from functools import partial
+
+from refinery.lib.scripts import Node, _remove_from_parent, is_attached
 from refinery.lib.scripts.js.analysis.cache import model_cache
+from refinery.lib.scripts.js.analysis.model import SemanticModel
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    ScriptLevelTransformer,
     binding_has_references,
     remove_declarator,
 )
+from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
     JsAssignmentExpression,
@@ -267,18 +271,40 @@ def _discardable_guard_invocations(model, binding, declarator) -> list[JsCallExp
     return calls if calls else None
 
 
-class JsRemoveSelfDefending(ScriptLevelTransformer):
+class JsRemoveSelfDefending(UnitTransformer):
     """
     Detect and remove the self-defending factory+guard pattern, keyed both by the ReDoS
     signature string and by the structural run-once `apply`-payload template.
+
+    The pass looks at one unit of the semantic model at a time
+    (`refinery.lib.scripts.js.deobfuscation.unitpass`) and decides about every string literal of its
+    unit's code that carries the ReDoS signature, and every call of its code that hands a global
+    receiver and a payload function carrying an anti-analysis marker to a function: the payload is
+    read by its code. The guard, its invocations and the factory are then decided and removed
+    reading the whole program
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`), where they
+    stand; the factory goes with the last guard that references it.
     """
 
-    def _process_script(self, node: JsScript):
-        for literal in list(node.walk()):
-            if isinstance(literal, JsStringLiteral) and literal.value is not None:
-                if _REDOS_SIGNATURE in literal.value:
-                    self._remove_redos(literal, node)
-        self._remove_structural(node)
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+
+    def look(self, program: Node, unit: Node) -> None:
+        if not isinstance(program, JsScript):
+            return
+        candidates = [
+            node for node in self.code_of(unit)
+            if isinstance(node, JsStringLiteral) and node.value is not None and _REDOS_SIGNATURE in node.value
+            or isinstance(node, JsCallExpression) and _hands_over_a_payload(node)
+        ]
+        for node in candidates:
+            if not is_attached(node):
+                continue
+            model = model_cache(self, program).model
+            if isinstance(node, JsStringLiteral):
+                model.reading_the_whole_program(partial(self._remove_redos, node, program))
+            elif isinstance(node, JsCallExpression) and _the_payload_carries_a_marker(model, node):
+                model.reading_the_whole_program(partial(self._remove_structural, node, program))
 
     def _remove_redos(self, redos_literal: JsStringLiteral, root: JsScript) -> None:
         guard_decl = redos_literal.parent
@@ -335,49 +361,38 @@ class JsRemoveSelfDefending(ScriptLevelTransformer):
                             remove_declarator(d)
         self.mark_changed()
 
-    def _remove_structural(self, root: JsScript) -> None:
+    def _remove_structural(self, node: JsCallExpression, root: JsScript) -> None:
+        """
+        Remove the guard *node* is, a call of the self-defending factory handing it a global
+        receiver and a payload carrying an anti-analysis marker, with its invocations, and the
+        factory where nothing references it any longer.
+        """
         model = model_cache(self, root).model
-        immediate_guards: list[JsCallExpression] = []
-        stored_guards: list[tuple[JsVariableDeclarator, list[JsCallExpression]]] = []
-        factory_names: set[str] = set()
-
-        for node in list(root.walk()):
-            if not isinstance(node, JsCallExpression) or len(node.arguments) < 2:
-                continue
-            if not _is_global_receiver(node.arguments[0]):
-                continue
-            fn = model.target_function_of_call(node)
-            if fn is None or not _matches_self_defending_factory(model, fn):
-                continue
-            if not _payload_carries_anti_analysis_marker(node.arguments[1]):
-                continue
-            callee = strip_parens(node.callee)
-            if isinstance(callee, JsIdentifier):
-                factory_names.add(callee.name)
-            parent = node.parent
-            while isinstance(parent, JsParenthesizedExpression):
-                parent = parent.parent
-            if isinstance(parent, JsCallExpression) and strip_parens(parent.callee) is node:
-                immediate_guards.append(parent)
-            elif isinstance(parent, JsVariableDeclarator) and isinstance(parent.id, JsIdentifier):
-                binding = model.declarator_store_binding(parent.id)
-                calls = _discardable_guard_invocations(model, binding, parent)
-                if calls is not None:
-                    stored_guards.append((parent, calls))
-
-        if not immediate_guards and not stored_guards:
+        fn = model.target_function_of_call(node)
+        if fn is None or not _matches_self_defending_factory(model, fn):
             return
-
-        for guard_call in immediate_guards:
-            unit = _removal_unit(guard_call)
-            if value_is_discarded(unit):
-                _remove_expr(unit)
-
-        for declarator, calls in stored_guards:
+        factory_names: set[str] = set()
+        callee = strip_parens(node.callee)
+        if isinstance(callee, JsIdentifier):
+            factory_names.add(callee.name)
+        parent = node.parent
+        while isinstance(parent, JsParenthesizedExpression):
+            parent = parent.parent
+        if isinstance(parent, JsCallExpression) and strip_parens(parent.callee) is node:
+            unit = _removal_unit(parent)
+            if not value_is_discarded(unit):
+                return
+            _remove_expr(unit)
+        elif isinstance(parent, JsVariableDeclarator) and isinstance(parent.id, JsIdentifier):
+            binding = model.declarator_store_binding(parent.id)
+            calls = _discardable_guard_invocations(model, binding, parent)
+            if calls is None:
+                return
             for call in calls:
                 _remove_expr(call)
-            remove_declarator(declarator)
-
+            remove_declarator(parent)
+        else:
+            return
         model = model_cache(self, root).model
         for binding in list(model.root_scope.bindings.values()):
             if binding.name not in factory_names:
@@ -387,5 +402,26 @@ class JsRemoveSelfDefending(ScriptLevelTransformer):
                     d = decl_site.parent
                     if isinstance(d, JsVariableDeclarator):
                         remove_declarator(d)
-
         self.mark_changed()
+
+
+def _hands_over_a_payload(call: JsCallExpression) -> bool:
+    """
+    Whether *call* hands a global receiver and a payload function to the function it calls, the
+    shape of a guard, read off the call alone.
+    """
+    return (
+        len(call.arguments) >= 2
+        and _is_global_receiver(call.arguments[0])
+        and isinstance(strip_parens(call.arguments[1]), FUNCTION_NODES)
+    )
+
+
+def _the_payload_carries_a_marker(model: SemanticModel, call: JsCallExpression) -> bool:
+    """
+    Whether the payload function *call* hands over (`_hands_over_a_payload`) carries an
+    anti-analysis marker (`_payload_carries_anti_analysis_marker`), read by its code.
+    """
+    if not isinstance(payload := strip_parens(call.arguments[1]), FUNCTION_NODES):
+        return False
+    return model.reading_the_code_below(payload, partial(_payload_carries_anti_analysis_marker, payload))

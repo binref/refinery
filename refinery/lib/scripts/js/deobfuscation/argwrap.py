@@ -11,10 +11,12 @@ the template matcher asks too.
 """
 from __future__ import annotations
 
+from functools import partial
 from typing import NamedTuple
 
 from refinery.lib.scripts import (
     Expression,
+    Node,
     _remove_from_parent,
     _replace_in_parent,
     owning_list,
@@ -22,9 +24,12 @@ from refinery.lib.scripts import (
 )
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.completion import reaches_script_completion
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    ScriptLevelTransformer,
+    BatchedUnitTransformer,
     declares_a_self_disabling_wrapper,
+    has_the_code_of_a_self_disabling_wrapper,
+    outermost_first,
     self_disabling_wrapper_calls,
 )
 from refinery.lib.scripts.js.model import (
@@ -42,58 +47,61 @@ from refinery.lib.scripts.js.options import preserves_script_return
 
 class _Wrapper(NamedTuple):
     """
-    A self-disabling wrapper declaration and every call that reaches it.
+    A self-disabling wrapper declaration of *program* and every call that reaches it.
 
     The calls are the nodes themselves rather than a question asked again later, because the
     rewrite moves them: the declaration goes exactly when every one of them was expanded, and that
     is a question about the calls this list named before anything moved. The list is never empty, so
     that answer is never one no call was asked for.
     """
+    program: JsScript
     declaration: JsFunctionDeclaration
     calls: list[JsCallExpression]
 
 
-def _admitted_wrappers(cache: ModelCache, root: JsScript) -> list[_Wrapper]:
+def _admitted_wrapper(cache: ModelCache, program: JsScript, node: JsFunctionDeclaration) -> _Wrapper | None:
     """
-    The self-disabling wrappers of *root* the pass may expand, each with the calls that reach it.
+    The self-disabling wrapper *node* declares, with the calls that reach it, where the pass may
+    expand them, and `None` otherwise.
 
     A wrapper whose call answers a promise or a generator object is refused: expanding one call site
     takes the body that disables the wrapper with it, so a call left standing beside an expanded one
-    answers a promise where the input answered `undefined`. This is decided per declaration and no
-    longer poisons a plain wrapper elsewhere that happens to answer to the same name.
-
-    The shape question is asked before the model is read, so a file carrying no wrapper at all never
-    pays for one being built.
+    answers a promise where the input answered `undefined`. This is decided per declaration and
+    poisons no plain wrapper elsewhere that happens to answer to the same name.
     """
-    shaped = [
-        node for node in root.walk()
-        if isinstance(node, JsFunctionDeclaration) and declares_a_self_disabling_wrapper(node)
-    ]
-    if not shaped:
-        return []
-    model = cache.model
-    wrappers: list[_Wrapper] = []
-    for node in shaped:
-        assert node.id is not None
-        binding = model.binding_of(node.id)
-        if binding is None:
-            continue
-        calls = self_disabling_wrapper_calls(model, binding)
-        if not calls:
-            continue
-        wrappers.append(_Wrapper(node, calls))
-    return wrappers
+    if not declares_a_self_disabling_wrapper(node):
+        return None
+    assert node.id is not None
+    if (binding := cache.model.binding_of(node.id)) is None:
+        return None
+    if not (calls := self_disabling_wrapper_calls(cache.model, binding)):
+        return None
+    return _Wrapper(program, node, calls)
 
 
-class JsAssignmentsAsFunctionArgs(ScriptLevelTransformer):
+class JsAssignmentsAsFunctionArgs(BatchedUnitTransformer[_Wrapper]):
     """
     Detect self-disabling wrapper functions and expand the call sites that reach one: a call in
     statement position becomes the individual argument statements, and a call embedded in a larger
     expression becomes the equivalent comma sequence in place, so evaluation order is preserved.
 
-    Which wrapper a call site reaches, and which of them may be expanded at all, is decided by
-    `_admitted_wrappers` before the first call is rewritten.
+    The pass looks at one unit of the semantic model at a time and decides in a batch
+    (`refinery.lib.scripts.js.deobfuscation.helpers.BatchedUnitTransformer`): it decides about a
+    wrapper in the look at its declaration. A function whose code does not have the shape of a
+    wrapper
+    (`refinery.lib.scripts.js.deobfuscation.helpers.has_the_code_of_a_self_disabling_wrapper`) is
+    decided reading that code alone; which calls reach a wrapper and whether it may be expanded at
+    all read the whole program
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`). The calls
+    are expanded once the last look of the sweep ends, the outermost first whichever wrapper each
+    reaches, as one walk over the program expanded them: a call standing in an argument of another
+    becomes a statement of its own once that one is expanded. Where a call is expanded is decided
+    when it is, and no decision of the sweep reads the calls of another wrapper.
     """
+
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+    looks_at = (JsFunctionDeclaration,)
 
     @staticmethod
     def _sequence_lowering(arguments: list[Expression]) -> Expression:
@@ -136,20 +144,31 @@ class JsAssignmentsAsFunctionArgs(ScriptLevelTransformer):
             return True
         return _replace_in_parent(call, self._sequence_lowering(call.arguments))
 
-    def _process_script(self, node: JsScript):
-        wrappers = _admitted_wrappers(model_cache(self, node), node)
-        if not wrappers:
+    def look(self, program: Node, unit: Node) -> None:
+        if not isinstance(program, JsScript) or not isinstance(unit, JsFunctionDeclaration):
             return
-        reached = {id(call) for wrapper in wrappers for call in wrapper.calls}
-        expanded: set[int] = set()
-        for ast_node in list(node.walk()):
-            if not isinstance(ast_node, JsCallExpression) or id(ast_node) not in reached:
+        cache = model_cache(self, program)
+        model = cache.model
+        if not model.reading_the_code_below(unit, partial(has_the_code_of_a_self_disabling_wrapper, unit)):
+            return
+        if (wrapper := model.reading_the_whole_program(partial(_admitted_wrapper, cache, program, unit))) is not None:
+            self._submit(wrapper)
+
+    def _apply_plans(self) -> None:
+        """
+        Expand the calls of every wrapper the batch holds, the outermost call first whichever
+        wrapper it reaches, remove each declaration whose calls were all expanded, and hold none.
+        """
+        plans, self._plans = self._plans, []
+        wrapper_of = {call: wrapper for wrapper in plans for call in wrapper.calls}
+        expanded: dict[JsFunctionDeclaration, list[bool]] = {wrapper.declaration: [] for wrapper in plans}
+        for call in outermost_first(wrapper_of):
+            wrapper = wrapper_of[call]
+            expanded[wrapper.declaration].append(self._expand(call, wrapper.program))
+        for wrapper in plans:
+            done = expanded[wrapper.declaration]
+            if not any(done):
                 continue
-            if self._expand(ast_node, node):
-                expanded.add(id(ast_node))
-        if not expanded:
-            return
-        self.mark_changed()
-        for wrapper in wrappers:
-            if all(id(call) in expanded for call in wrapper.calls):
+            self.mark_changed()
+            if all(done):
                 _remove_from_parent(wrapper.declaration)

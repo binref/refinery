@@ -61,6 +61,7 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     make_string_literal,
     make_undefined_expression,
     name_off_the_host,
+    outermost_first,
     property_key,
     references_receiver_this,
     remove_declarator,
@@ -778,15 +779,6 @@ def _is_object_create_null(node: Node, effects: EffectModel) -> bool:
     return not effects.global_key_written('Object', 'create')
 
 
-def _depth(node: Node) -> int:
-    depth = 0
-    cursor: Node | None = node
-    while cursor is not None:
-        depth += 1
-        cursor = cursor.parent
-    return depth
-
-
 def _a_hole_reads_undefined(cache: ModelCache) -> bool:
     """
     Whether a payload position written with no element in it reads `undefined`, which is what
@@ -1016,8 +1008,10 @@ class JsDispatcherUnwrapper(UnitTransformer):
                 and declaration.parent.id is declaration
                 and model.binding_of(declaration) is dispatcher.helper
             ]
-        for dispatch in sorted(dispatches, key=lambda dispatch: _depth(dispatch.node)):
-            _replace_in_parent(dispatch.node, dispatch.replacement(names[dispatch.key]))
+        by_node = {dispatch.node: dispatch for dispatch in dispatches}
+        for node in outermost_first(by_node):
+            dispatch = by_node[node]
+            _replace_in_parent(node, dispatch.replacement(names[dispatch.key]))
         stores = ListRemoval()
         for dispatch in dispatches:
             if dispatch.store is not None:

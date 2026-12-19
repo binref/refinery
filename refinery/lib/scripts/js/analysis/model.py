@@ -4705,6 +4705,14 @@ class SemanticModel:
         """
         return tuple(binding.writes)
 
+    @read_path(ReadKind.VALUES, subject='binding')
+    def indefinite_writes_of(self, binding: Binding) -> tuple[ReferenceNode, ...]:
+        """
+        Every access that writes *binding* where what it stores is decided only at run time
+        (`Binding.indefinite_writes`).
+        """
+        return tuple(binding.indefinite_writes)
+
     @read_path(ReadKind.RESOLUTION, subject='binding')
     def declarations_of(self, binding: Binding) -> tuple[JsIdentifier, ...]:
         """
@@ -5675,6 +5683,7 @@ class SemanticModel:
                 passed.append(argument)
         return passed, complete
 
+    @read_path(ReadKind.CALLS)
     def parameter_never_passed(self, binding: Binding, *, own_keys: bool = False) -> bool:
         """
         Whether the function of the parameter *binding* is called, and no call can pass an argument
@@ -5824,6 +5833,7 @@ class SemanticModel:
         calls, complete = self._calls_shown(function)
         return [call.node for call in calls] if complete else None
 
+    @read_path(ReadKind.CALLS)
     def reached_only_by_shown_calls(self, function: JsFunctionNode, *, own_keys: bool = False) -> bool:
         """
         Whether every way to *function* is a call the text shows or a test of its names

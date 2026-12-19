@@ -11,10 +11,11 @@ replaces indexed accesses with fresh named identifiers.
 """
 from __future__ import annotations
 
+from functools import partial
 from typing import NamedTuple
 
-from refinery.lib.scripts import BodyEdit, Node, _replace_in_parent, set_child_list
-from refinery.lib.scripts.js.analysis.cache import model_cache
+from refinery.lib.scripts import BodyEdit, Node, _replace_in_parent, is_attached, set_child_list
+from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
@@ -22,8 +23,9 @@ from refinery.lib.scripts.js.analysis.model import (
     enclosing_operator,
     is_member_write_target,
 )
+from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    ScriptLevelTransformer,
+    BatchedUnitTransformer,
     insert_after_prologue,
     is_receiver_binding_call,
     numeric_value,
@@ -237,15 +239,6 @@ def _extract_access_key(node: JsMemberExpression) -> str | None:
     return None if key == 'length' else key
 
 
-def _mentioned_names(node: Node) -> set[str]:
-    """
-    Every identifier name the subtree mentions. A name this pass introduces has to avoid all of them
-    and not only the declared ones: one that matches a local the body declares shadows it, and one
-    that matches a name the body reads from an enclosing scope captures it.
-    """
-    return {child.name for child in node.walk() if isinstance(child, JsIdentifier)}
-
-
 class _StackNames(NamedTuple):
     """
     The identifier every stack key is rewritten to, together with the parameter list the function is
@@ -336,54 +329,96 @@ class _Unpacking(NamedTuple):
     accesses: dict[str, list[JsMemberExpression]]
 
 
-class JsRestArrayUnpacking(ScriptLevelTransformer):
+class JsRestArrayUnpacking(BatchedUnitTransformer[_Unpacking]):
     """
     Unpack rest-param arrays back into named identifiers. Detects functions where all parameters
     and locals are packed into a single rest parameter accessed by index, and replaces indexed
     accesses with fresh named variables.
 
-    Every function is decided on the models of the tree the pass starts on, and the unpackings are
-    made after all decisions. One unpacking edits only its own function: its parameters, the
-    accesses of its own rest array, its truncation and the locals it declares. No decision on
-    another function reads any of these, so deciding all of them first decides each as it would
-    be decided after the unpackings before it. The fresh names are chosen when a function is
-    unpacked, against the tree as it is then, since an unpacking of the function around it writes
-    names into its body.
+    The pass looks at one unit of the semantic model at a time and decides in a batch
+    (`refinery.lib.scripts.js.deobfuscation.helpers.BatchedUnitTransformer`): the look at a function
+    decides its unpacking, reading the references of its rest array and the code around each, those
+    in the functions nested in it included, and the unpackings are made once the last look of the
+    sweep ends, in the order of the looks, a function after the functions nested in it, as they are
+    made without the batch. One unpacking edits only its own function: its parameters, the accesses
+    of its own rest array, its truncation and the locals it declares. No decision on another
+    function reads any of these, so deciding all of them first decides each as it would be decided
+    after the unpackings before it. The fresh names are chosen when a function is unpacked, against
+    the tree as it is then (`_names_to_avoid`).
     """
 
-    def _process_script(self, node: JsScript) -> None:
-        cache = model_cache(self, node)
-        model = cache.model
-        dominance = cache.dominance
-        decided = [
-            unpacking for fn_node in node.walk()
-            if isinstance(fn_node, (JsFunctionExpression, JsFunctionDeclaration))
-            and (unpacking := self._decide(fn_node, model, dominance)) is not None
-        ]
-        count = sum(self._unpack(unpacking) for unpacking in decided)
-        if count > 0:
+    asks = True
+    kinds = frozenset({ReadKind.RESOLUTION})
+    looks_at = (JsFunctionExpression, JsFunctionDeclaration)
+
+    def __init__(self):
+        super().__init__()
+        self._minted: dict[Node, frozenset[str]] = {}
+
+    def _open_batch(self) -> None:
+        """
+        Start a batch that holds no plan, in a sweep that has unpacked no function.
+        """
+        super()._open_batch()
+        self._minted.clear()
+
+    def _names_to_avoid(self, body: Node, accesses: dict[str, list[JsMemberExpression]]) -> set[str]:
+        """
+        The names a name minted for the function of *body* has to differ from: every identifier
+        name *body* mentions, and not only the declared ones, since a name matching a local the body
+        declares shadows it and one matching a name the body reads from an enclosing scope captures
+        it. The exception are the names minted by a function nested in it that the sweep unpacked,
+        where they stand inside that function and it holds none of the *accesses* the minted names
+        replace: there they name that function's own parameters and locals, which it minted apart
+        from every name it mentioned, and a name minted around it only shadows them. So a function
+        around another takes the names it takes whichever of the two is unpacked first.
+        """
+        minted = self._minted
+        holding: set[Node] = set()
+        for nodes in accesses.values():
+            for node in nodes:
+                cursor = node.parent
+                while cursor is not None and cursor is not body:
+                    if cursor in minted:
+                        holding.add(cursor)
+                    cursor = cursor.parent
+        taken: set[str] = set()
+        stack: list[tuple[Node, frozenset[str]]] = [(body, frozenset())]
+        while stack:
+            node, own = stack.pop()
+            if (names := minted.get(node)) is not None and node not in holding:
+                own = own | names
+            if isinstance(node, JsIdentifier) and node.name not in own:
+                taken.add(node.name)
+            stack.extend((child, own) for child in node.children())
+        return taken
+
+    def look(self, program: Node, unit: Node) -> None:
+        if not isinstance(program, JsScript) or not isinstance(unit, (JsFunctionExpression, JsFunctionDeclaration)):
+            return
+        cache = model_cache(self, program)
+        if (unpacking := self._decide(unit, cache)) is not None:
+            self._submit(unpacking)
+
+    def _apply_plan(self, plan: _Unpacking) -> None:
+        """
+        Make the unpacking of *plan* where the tree still holds its function and its truncation.
+        """
+        if is_attached(plan.fn) and is_attached(plan.length_access) and self._unpack(plan):
             self.mark_changed()
 
     def _decide(
         self,
         fn: JsFunctionExpression | JsFunctionDeclaration,
-        model: SemanticModel,
-        dominance: DominanceModel,
+        cache: ModelCache,
     ) -> _Unpacking | None:
+        model = cache.model
         if len(fn.params) != 1:
             return None
         param = fn.params[0]
         if not isinstance(param, JsRestElement):
             return None
         if not isinstance(param.argument, JsIdentifier):
-            return None
-        binding = model.binding_of(param.argument)
-        if (
-            binding is None
-            or any(site is not param.argument and site is not fn.id for site in binding.declarations)
-            or binding.dynamic_refs
-            or model.reflection_can_reach(binding)
-        ):
             return None
         rest_name = param.argument.name
         if fn.body is None or not isinstance(fn.body, JsBlockStatement):
@@ -393,12 +428,23 @@ class JsRestArrayUnpacking(ScriptLevelTransformer):
         result = _extract_truncation(fn.body.body, rest_name)
         if result is None:
             return None
+        binding = model.binding_of(param.argument)
+        if (
+            binding is None
+            or any(site is not param.argument and site is not fn.id for site in model.declarations_of(binding))
+            or model.dynamic_references(binding)
+            or model.reflection_can_reach(binding)
+        ):
+            return None
         param_count, length_access = result
         stack = length_access.object
         if not isinstance(stack, JsIdentifier) or model.resolve(stack) is not binding:
             return None
-        accesses = _collect_accesses_simple(model, binding, length_access, param_count)
-        if accesses is None or not _truncated_before_every_access(dominance, length_access, accesses):
+        accesses = model.reading_the_references_of(
+            binding,
+            partial(_collect_accesses_simple, model, binding, length_access, param_count),
+        )
+        if accesses is None or not _truncated_before_every_access(cache.dominance, length_access, accesses):
             return None
         if param_count > 0 and not any(str(i) in accesses for i in range(param_count)):
             return None
@@ -411,11 +457,12 @@ class JsRestArrayUnpacking(ScriptLevelTransformer):
             _remove_truncation(fn.body, length_access)
             set_child_list(fn, 'params', [])
             return True
-        taken = _mentioned_names(fn.body)
+        taken = self._names_to_avoid(fn.body, accesses)
         names = _generate_names(param_count, set(accesses.keys()), taken)
         parameters = parameter_list([JsIdentifier(name=name) for name in names.params], fn, None)
         if parameters is None:
             return False
+        self._minted[fn] = frozenset((*names.params, *names.local_names))
         for key, nodes in accesses.items():
             name = names.of_key[key]
             for access_node in nodes:
