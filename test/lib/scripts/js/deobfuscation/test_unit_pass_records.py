@@ -2616,9 +2616,11 @@ class TestTheLooksOfAUnitPass(TestBase):
             _statement_replaced(ast, 'y', 'use(1);', 'use(10);')
             _statement_replaced(ast, 'n', 'use(2);', 'use(20);')
             try:
-                _disagreement_with_a_run_sparing_none(ast, pass_type)
+                disagreement = _disagreement_with_a_run_sparing_none(ast, pass_type)
             except UnitReadRefused as refusal:
                 self.fail(F'the look at r was refused: {refusal}')
+        self.assertIsNone(disagreement)
+        self.assertIn('use(70); use(y, b);', _printed(ast))
 
     def test_a_reader_of_a_function_is_taken_again_once_an_edit_gives_the_root_of_that_function_another_holder(self):
         pass_type = _FoldingInROnceGStandsOutsideParentheses
