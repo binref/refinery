@@ -5,7 +5,7 @@ import json
 
 from typing import Callable, NamedTuple
 
-from test import TestBase, backlog, blocker, lines_executed, opportunity, skipped_without_pin, todo, wontfix
+from test import TestBase, backlog, lines_executed, opportunity, skipped_without_pin, todo, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
@@ -4108,14 +4108,23 @@ class TestABuiltInReplacedByAConstructedFunctionCalledThroughAnAliasIsNotFolded(
 
 A_CHARACTER_OUTSIDE_THE_BASIC_PLANE = chr(0x1F36A)
 
+A_LETTER_OUTSIDE_THE_BASIC_PLANE = chr(0x1D49C)
+
 
 class TestATemplateUnpackedFromAStringKeepsACharacterOutsideTheBasicPlane(TestBase):
 
-    @blocker
     def test_the_unpacked_template_prints_the_character_whole(self):
         cookie = A_CHARACTER_OUTSIDE_THE_BASIC_PLANE
         source = F'eval("console.log(`{cookie}`)");'
         self.assertEqual(deobfuscate_source(source, trust_eval=True), F'console.log(`{cookie}`);')
+
+
+class TestCodeNamingAPropertyWithALetterOutsideTheBasicPlaneIsUnpackedFromAString(TestBase):
+
+    def test_the_unpacked_code_prints_the_name_whole(self):
+        letter = A_LETTER_OUTSIDE_THE_BASIC_PLANE
+        source = F'eval("console.log(o.{letter})");'
+        self.assertEqual(deobfuscate_source(source, trust_eval=True), F'console.log(o.{letter});')
 
 
 A_NAME_A_LATER_EVAL_DECLARES_READ_THROUGH_AN_EVAL_THAT_RUNS_FIRST = (

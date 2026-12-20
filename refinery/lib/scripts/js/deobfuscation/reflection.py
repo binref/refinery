@@ -150,6 +150,7 @@ from refinery.lib.scripts.js.strict import (
     directive_prologue,
     strict_mode_at,
 )
+from refinery.lib.scripts.js.utf16 import from_code_units
 from refinery.lib.scripts.js.values import BuiltinFunction
 
 _REFLECTIVE_CALLEE_NAMES = REFLECTIVE_INTRINSICS | TIMER_NAMES | SYNC_EVAL_NAMES
@@ -204,6 +205,10 @@ def _try_parse(
     place a parse has to be believed rather than merely used: what comes back is printed into the
     file around it, so text the parser did not read would be printed as source it never agreed to,
     and a literal the code left open would run on into whatever follows it at the call site.
+
+    The *code* is a string the program holds, in UTF-16 code units, and the host parses the code
+    points it spells, which is what `StringToCodePoints` reads off it: a surrogate pair is one
+    character of the source, in the raw text of a template and in a name as much as anywhere else.
 
     Recovery makes the parser total, so raising is not the test. The test is whether the tree
     spells its source, which `refinery.lib.scripts.spells_its_source` decides and which is
@@ -263,7 +268,7 @@ def _try_parse(
     """
     try:
         from refinery.lib.scripts.js.parser import JsParser
-        parsed = JsParser(code).parse()
+        parsed = JsParser(from_code_units(code)).parse()
     except Exception:
         return None
     if not parsed.body or parsed.module or not spells_its_source(parsed):
