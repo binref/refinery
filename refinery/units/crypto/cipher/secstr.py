@@ -52,8 +52,6 @@ class secstr(Unit):
 
     def reverse(self, data):
         ivec = self.iv or urandom(0x10)
-        if len(ivec) != 0x10:
-            raise ValueError(self._IVERR)
         cipher = AES.new(self.key, AES.MODE_CBC, ivec)
         data = data.decode(self.codec, 'surrogateescape').encode('utf-16LE', 'surrogatepass')
         data = cipher.encrypt(pad(data, block_size=0x10))
