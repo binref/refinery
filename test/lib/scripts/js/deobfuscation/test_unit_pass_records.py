@@ -2605,7 +2605,6 @@ class TestTheLooksOfAUnitPass(TestBase):
         self.assertIsNone(_disagreement_with_a_run_sparing_none(ast, pass_type))
         self.assertIn('use(70); use(y, b);', _printed(ast))
 
-    @backlog
     def test_without_pins_a_look_reading_the_code_of_a_function_an_earlier_look_of_its_sweep_changed_is_not_refused(self):
         pass_type = _ReadingQFromRAndFoldingInRAfterBOnceBUsesFifty
         ast = _parsed_with_its_functions(

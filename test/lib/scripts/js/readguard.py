@@ -72,7 +72,9 @@ a function that edits a tree or tells whether its tree still holds a node and th
 and what is computed apart from the computation in progress
 (`refinery.lib.scripts.js.analysis.reads.apart`), as a model is built and updated, is checked as
 its own computations only. What the check reads back of a unit once it is done is no read of a
-model either (`test.lib.scripts.guard.exempting`), as the unit may have moved the tree on.
+model either (`test.lib.scripts.guard.exempting`), as the unit may have moved the tree on. Where
+pins hold nothing, a question asked of a model a cache built again for the same tree, once the tree
+moved during the sweep, reads under its note what that model places there (`_model_judging`).
 
 Every such unit is computed with the answers the semantic model and the effect model keep emptied,
 and a look with those of the flow models as well (`_FLOW_MODELS`), so that none of them hides a read
@@ -289,6 +291,7 @@ class _Question:
     kind: ReadKind
     notes: ReadNotes
     noted_before: frozenset[ReadKind]
+    asked_of: SemanticModel | None = None
     held: _Held | None = None
 
 
@@ -634,11 +637,31 @@ def _own_read(node: Node, name: str) -> bool:
     _unchecked[0] += 1
     try:
         if question.held is None:
-            question.held = _Held.of(_part().model, question.subject, question.kind, question.path)
+            question.held = _Held.of(_model_judging(question), question.subject, question.kind, question.path)
         return question.held.holds(node, name)
     finally:
         _unchecked[0] -= 1
         _inside[0] -= 1
+
+
+def _model_judging(question: _Question) -> SemanticModel:
+    """
+    The model whose code tells what *question* reads under its note: the model the part is computed
+    under, or, where pins hold nothing, the model the question was asked of where a cache served it
+    for the same tree, which describes the tree as it stands once it moved during the sweep, as a
+    binding of such a model is judged (`_of_another_tree_or_built_where_pins_hold_nothing`).
+    """
+    model = _part().model
+    asked = question.asked_of
+    if (
+        asked is None
+        or asked is model
+        or ModelCache.holding
+        or asked.root is not model.root
+        or not guard.served(asked)
+    ):
+        return model
+    return asked
 
 
 def _read_in_question(question: _Question, binding: Binding, name: str) -> None:
@@ -1305,7 +1328,8 @@ def _exempting(path: ReadPath) -> typing.Callable:
                 _part().read_in(notes).expected.add((item, kind))
             if isinstance(item, Binding):
                 noted_before = notes.bindings.get(item, frozenset())
-            _named.append(_Question(path, item, kind, notes, noted_before))
+            asked_of = args[0] if args and isinstance(args[0], SemanticModel) else None
+            _named.append(_Question(path, item, kind, notes, noted_before, asked_of))
         unchecked = kind is ReadKind.VERSION
         _asked.append(_Asked(path, item, kind))
         _inside[0] += 1
