@@ -1118,8 +1118,9 @@ class JsUnusedCodeRemoval(UnitTransformer):
         candidate (one is script-scope, the other strictly function-local), so the batch stays
         mutually consistent.
         """
-        relocations: list[tuple[JsBlockStatement, list[Binding]]] = []
+        relocations: list[tuple[JsBlockStatement, list[str]]] = []
         declarators: list[JsVariableDeclarator] = []
+        order: dict[int, int] = {}
         for function in self._standing(due):
             if (
                 not isinstance(function, FUNCTION_NODES)
@@ -1132,24 +1133,22 @@ class JsUnusedCodeRemoval(UnitTransformer):
                     if (sites := self._sites_taken_into(function, binding)) is not None:
                         taken.append(binding)
                         declarators.extend(sites)
-            if taken:
-                relocations.append((body, taken))
-        if not relocations:
-            return
-        for declarator in declarators:
-            remove_declarator(declarator)
-        order: dict[int, int] = {}
-        for body, taken in relocations:
+            if not taken:
+                continue
             if len(taken) > 1:
                 if not order:
                     declared = taken[0].scope.bindings.values()
                     order.update((id(binding), index) for index, binding in enumerate(declared))
                 taken.sort(key=lambda binding: order[id(binding)])
+            relocations.append((body, [binding.name for binding in taken]))
+        if not relocations:
+            return
+        for declarator in declarators:
+            remove_declarator(declarator)
+        for body, names in relocations:
             declaration = JsVariableDeclaration(
                 kind=JsVarKind.VAR,
-                declarations=[
-                    JsVariableDeclarator(id=JsIdentifier(name=binding.name)) for binding in taken
-                ],
+                declarations=[JsVariableDeclarator(id=JsIdentifier(name=name)) for name in names],
             )
             insert_after_prologue(body, [declaration])
         self.mark_changed()
