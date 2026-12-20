@@ -29,6 +29,11 @@ class TestSecStr(TestUnitBase):
         plaintext = b'TestPassword123'
         self.assertEqual(plaintext | -unit | unit | bytes, plaintext)
 
+    def test_bytes_that_are_not_utf8_survive_encryption_and_decryption(self):
+        unit = self.load()
+        data = bytes(range(0x100))
+        self.assertEqual(data | -unit | unit | bytes, data)
+
     def test_output_is_base64(self):
         unit = self.load()
         encrypted = b'test' | -unit | bytes
