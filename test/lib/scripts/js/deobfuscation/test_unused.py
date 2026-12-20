@@ -5,6 +5,7 @@ import inspect
 import threading
 
 from typing import Callable
+from unittest import mock
 
 from test import (
     TestBase,
@@ -46,6 +47,7 @@ from refinery.lib.scripts.js.model import (
 )
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
+from refinery.lib.scripts.modelcache import ModelCacheBase
 
 
 class TestUnusedCodeRemoval(TestJsDeobfuscator):
@@ -440,6 +442,36 @@ class TestUnusedCodeRemoval(TestJsDeobfuscator):
                 """
             ),
             self._remove_unused(source),
+        )
+
+    def test_without_pins_script_scope_vars_are_localized_after_an_earlier_stage_of_the_sweep_edited_the_tree(self):
+        source = inspect.cleandoc(
+            """
+            var a, b;
+            ;
+            function f() {
+              a = 1;
+              b = 2;
+              return a + b;
+            }
+            console.log(f());
+            """
+        )
+        with mock.patch.object(ModelCacheBase, 'holding', False):
+            localized = self._remove_unused(source)
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                function f() {
+                  var a, b;
+                  a = 1;
+                  b = 2;
+                  return a + b;
+                }
+                console.log(f());
+                """
+            ),
+            localized,
         )
 
     def test_script_scope_var_read_before_write_is_not_localized(self):

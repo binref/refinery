@@ -129,6 +129,7 @@ from refinery.lib.scripts.js.model import (
     JsStringLiteral,
     JsSwitchCase,
     JsSwitchStatement,
+    JsTemplateElement,
     JsTryStatement,
     JsUnaryExpression,
     JsVariableDeclaration,
@@ -150,7 +151,7 @@ from refinery.lib.scripts.js.strict import (
     directive_prologue,
     strict_mode_at,
 )
-from refinery.lib.scripts.js.utf16 import from_code_units
+from refinery.lib.scripts.js.utf16 import from_code_units, is_well_formed
 from refinery.lib.scripts.js.values import BuiltinFunction
 
 _REFLECTIVE_CALLEE_NAMES = REFLECTIVE_INTRINSICS | TIMER_NAMES | SYNC_EVAL_NAMES
@@ -209,6 +210,8 @@ def _try_parse(
     The *code* is a string the program holds, in UTF-16 code units, and the host parses the code
     points it spells, which is what `StringToCodePoints` reads off it: a surrogate pair is one
     character of the source, in the raw text of a template and in a name as much as anywhere else.
+    A lone surrogate stays a code point of its own, which no file can hold where the printer writes
+    the text as it stands, so a text holding one there is refused (`_spells_a_lone_surrogate`).
 
     Recovery makes the parser total, so raising is not the test. The test is whether the tree
     spells its source, which `refinery.lib.scripts.spells_its_source` decides and which is
@@ -273,6 +276,8 @@ def _try_parse(
         return None
     if not parsed.body or parsed.module or not spells_its_source(parsed):
         return None
+    if _spells_a_lone_surrogate(parsed):
+        return None
     if _has_top_level_await(parsed.body):
         return None
     if collect_strict_violations(parsed, strict=strict, module=module, context=context):
@@ -280,6 +285,22 @@ def _try_parse(
     if _jump_leaves_its_target(parsed) or _redeclares_a_lexical_name(parsed):
         return None
     return parsed
+
+
+def _spells_a_lone_surrogate(root: Node) -> bool:
+    """
+    Whether the tree at *root* writes a lone surrogate as it stands: in the raw text of a template
+    or of a regular expression, or in a comment. A file holds no such code point, and an escape in
+    its place spells other source, since the raw text of a template and the source of a regular
+    expression read the escape itself. A string literal is spelled again from its value, which
+    escapes such a unit, and a name holds none.
+    """
+    for node in root.walk():
+        if isinstance(node, (JsTemplateElement, JsRegExpLiteral)) and not is_well_formed(node.raw):
+            return True
+        if not all(is_well_formed(comment) for comment in (*node.leading_comments, *node.trailing_comments)):
+            return True
+    return False
 
 
 def _try_eval_string_arg(node: Expression, model: SemanticModel, effects: EffectModel) -> str | None:
@@ -616,7 +637,7 @@ def _try_unpack_function_constructor(
         if param_name is None:
             return None
         param_name = param_name.strip(TRIMMABLE_WHITESPACE)
-        if param_name and not is_valid_identifier(param_name):
+        if param_name and not is_valid_identifier(from_code_units(param_name)):
             return None
     else:
         return None

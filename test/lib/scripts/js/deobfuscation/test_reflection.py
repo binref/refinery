@@ -4127,6 +4127,32 @@ class TestCodeNamingAPropertyWithALetterOutsideTheBasicPlaneIsUnpackedFromAStrin
         self.assertEqual(deobfuscate_source(source, trust_eval=True), F'console.log(o.{letter});')
 
 
+A_LONE_HIGH_SURROGATE_ESCAPED = '\\uD800'
+
+
+class TestCodeHoldingALoneSurrogateOutsideAStringIsNotUnpacked(TestBase):
+
+    def test_a_template_holding_one_leaves_the_eval_standing(self):
+        source = F'eval("console.log(`{A_LONE_HIGH_SURROGATE_ESCAPED}`)");'
+        self.assertEqual(deobfuscate_source(source, trust_eval=True), source)
+
+    def test_a_regular_expression_holding_one_leaves_the_eval_standing(self):
+        source = F'eval("console.log(/{A_LONE_HIGH_SURROGATE_ESCAPED}/.test(x))");'
+        self.assertEqual(deobfuscate_source(source, trust_eval=True), source)
+
+    def test_a_comment_holding_one_leaves_the_eval_standing(self):
+        source = F'eval("/*{A_LONE_HIGH_SURROGATE_ESCAPED}*/ console.log(x)");'
+        self.assertEqual(deobfuscate_source(source, trust_eval=True), source)
+
+
+class TestAPackWhoseParameterIsALetterOutsideTheBasicPlaneIsUnpacked(TestBase):
+
+    def test_the_pack_unpacks_into_what_its_getter_returns(self):
+        letter = A_LETTER_OUTSIDE_THE_BASIC_PLANE
+        source = F'Function("{letter}", "console.log({letter}.t)")({{ get t() {{ return typeof someGlobal; }} }});'
+        self.assertEqual(deobfuscate_source(source, trust_eval=True), 'console.log(typeof someGlobal);')
+
+
 A_NAME_A_LATER_EVAL_DECLARES_READ_THROUGH_AN_EVAL_THAT_RUNS_FIRST = (
     'function f() { return eval("q"); } f(); eval("var q = 1;");',
     'f(); eval("var q = 1;"); function f() { return eval("q"); }',
