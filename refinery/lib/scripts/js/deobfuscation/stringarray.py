@@ -22,7 +22,7 @@ from refinery.lib.scripts import (
     _replace_in_parent,
     set_stash,
 )
-from refinery.lib.scripts.js.analysis.cache import model_cache
+from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
 from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
@@ -544,17 +544,19 @@ def _eval_checksum(
     node: Node,
     strings: list[str],
     decoder_calls: dict[int, AccessorFunction],
+    parse_int_calls: set[int],
 ) -> float:
     """
     Evaluate a checksum expression against the current array state: the arithmetic of
     `_eval_arithmetic`, and `parseInt` calls on string literals and accessor lookups. The accessor
     lookups are the calls in *decoder_calls*, which maps the `id` of each to the accessor it
-    reaches.
+    reaches, and the `parseInt` calls those in *parse_int_calls*, the `id` of each call whose
+    callee is the built-in.
 
     Raises `_EvalError` on any unrecognized pattern.
     """
     def parse_int(call: JsCallExpression) -> float:
-        if not isinstance(call.callee, JsIdentifier) or call.callee.name != 'parseInt' or not call.arguments:
+        if id(call) not in parse_int_calls or not call.arguments:
             raise _EvalError
         radix = _checksum_radix(call.arguments[1:], lambda argument: _eval_arithmetic(argument, parse_int))
         inner = call.arguments[0]
@@ -650,18 +652,19 @@ def _simulate_rotation(
     strings: list[str],
     checksum_node: Node,
     decoder_calls: dict[int, AccessorFunction],
+    parse_int_calls: set[int],
     target: int,
 ) -> list[str] | None:
     """
     Simulate the array rotation loop. For each rotation position, evaluate the checksum
-    expression against the current array state. Stop when the checksum matches the target,
-    or bail after len(strings) attempts.
+    expression against the current array state (`_eval_checksum`). Stop when the checksum matches
+    the target, or bail after len(strings) attempts.
     """
     array = list(strings)
     n = len(array)
     for _ in range(n):
         try:
-            if _as_position(_eval_checksum(checksum_node, array, decoder_calls)) == target:
+            if _as_position(_eval_checksum(checksum_node, array, decoder_calls, parse_int_calls)) == target:
                 return array
         except _EvalError:
             pass
@@ -964,7 +967,7 @@ class JsStringArrayResolver(UnitTransformer):
 
     def _strings_in_read_order(
         self,
-        model: SemanticModel,
+        models: ModelCache,
         array: ArrayFunction,
         accessors: Sequence[AccessorFunction],
         decoders: _Decoders,
@@ -976,10 +979,14 @@ class JsStringArrayResolver(UnitTransformer):
         simulated and its result cached on the function holding the array — a later pass may
         simplify the checksum expression into something this resolver can no longer read, and a
         scope may hold more than one array. The checksum reads the table through the calls in it
-        that *decoders* says reach an accessor. Where no rotation is found, the literal already
-        spells the order the accessors read, unless the model can name a hand that reaches the
-        array besides them.
+        that *decoders* says reach an accessor, and parses numbers with the `parseInt` calls in it
+        whose callee is the built-in where the rotation runs
+        (`refinery.lib.scripts.js.analysis.cache.ModelCache.trust_at`): a program that declares a
+        `parseInt` of its own rotates its table by what that function answers. Where no rotation
+        is found, the literal already spells the order the accessors read, unless the model can
+        name a hand that reaches the array besides them.
         """
+        model = models.model
         if rotation is None:
             if not _array_order_is_literal(model, array, accessors):
                 return None
@@ -995,7 +1002,12 @@ class JsStringArrayResolver(UnitTransformer):
             id(node): accessor for node in checksum.walk()
             if (accessor := decoders.called_by(model, node)) is not None
         }
-        resolved = _simulate_rotation(array.strings, checksum, decoder_calls, rotation.target)
+        trust = models.trust_at(rotation.node)
+        parse_int_calls = {
+            id(node) for node in checksum.walk()
+            if isinstance(node, JsCallExpression) and trust.intrinsic(node.callee) == 'parseInt'
+        }
+        resolved = _simulate_rotation(array.strings, checksum, decoder_calls, parse_int_calls, rotation.target)
         if resolved is None:
             return None
         set_stash(array.node, _CACHE_ATTR, _CachedResolution(resolved, signature))
@@ -1017,7 +1029,7 @@ class JsStringArrayResolver(UnitTransformer):
             return
         decoders = _find_decoders(model, scope, accessors)
         rotation = _find_rotation_iife(body, array.name)
-        resolved = self._strings_in_read_order(model, array, accessors, decoders, rotation)
+        resolved = self._strings_in_read_order(model_cache(self, root), array, accessors, decoders, rotation)
         if resolved is None:
             return
         infrastructure = _infrastructure_nodes(array, accessors, rotation, decoders)

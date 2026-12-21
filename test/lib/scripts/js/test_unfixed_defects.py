@@ -6017,31 +6017,6 @@ class TestAFunctionAJavaScriptAddressCallsIsKept(TestBase):
         )
 
 
-A_STRING_ARRAY_ROTATED_BY_THE_PROGRAMS_OWN_PARSE_INT = a_program("""
-    function parseInt(s) { return s.length; }
-    function A() { var s = ['world', 'log', 'hello', '5']; A = function () { return s; }; return A(); }
-    function D(i, k) { i = i - 0; var a = A(); var r = a[i]; return r; }
-    (function (get, target) {
-        var a = get();
-        while (!![]) {
-            try {
-                var c = parseInt(D(1));
-                if (c === target) break; else a['push'](a['shift']());
-            } catch (e) { a['push'](a['shift']()); }
-        }
-    }(A, 5));
-    console[D(0)](D(2));
-""")
-
-
-@requires_node
-class TestAStringArrayIsRotatedByTheParseIntTheProgramDeclares(TestBase):
-
-    @todo
-    def test_the_strings_are_those_the_program_rotates_to(self):
-        each_program_still_prints(self, {A_STRING_ARRAY_ROTATED_BY_THE_PROGRAMS_OWN_PARSE_INT: '5\n'})
-
-
 @requires_node
 class TestAnExponentiationWhoseBaseIsAUnaryExpressionIsNoProgram(TestBase):
 

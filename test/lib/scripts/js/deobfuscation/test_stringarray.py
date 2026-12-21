@@ -477,6 +477,10 @@ class TestStringArray(TestJsDeobfuscator):
         each_program_still_prints(self, {source: 'hello\n'})
         self.assertEqual("console.log('hello');", self._deobfuscate(source))
 
+    @requires_node
+    def test_string_array_rotated_by_the_programs_own_parse_int_prints_what_the_program_prints(self):
+        each_program_still_prints(self, {_A_STRING_ARRAY_ROTATED_BY_THE_PROGRAMS_OWN_PARSE_INT: '5\n'})
+
     def test_string_array_constant_folded_checksum(self):
         result = self._deobfuscate(_FOLDED_CHECKSUM_SOURCE)
         self.assertEqual("console.log('test string');", result)
@@ -654,6 +658,22 @@ _A_CHECKSUM_READING_ITS_STRINGS_IN_BASE_10 = a_program("""
             } catch (e) { a['push'](a['shift']()); }
         }
     }(A, 31));
+    console[D(0)](D(2));
+""")
+
+_A_STRING_ARRAY_ROTATED_BY_THE_PROGRAMS_OWN_PARSE_INT = a_program("""
+    function parseInt(s) { return s.length; }
+    function A() { var s = ['world', 'log', 'hello', '5']; A = function () { return s; }; return A(); }
+    function D(i, k) { i = i - 0; var a = A(); var r = a[i]; return r; }
+    (function (get, target) {
+        var a = get();
+        while (!![]) {
+            try {
+                var c = parseInt(D(1));
+                if (c === target) break; else a['push'](a['shift']());
+            } catch (e) { a['push'](a['shift']()); }
+        }
+    }(A, 5));
     console[D(0)](D(2));
 """)
 
