@@ -39,6 +39,12 @@ from __future__ import annotations
 from typing import Callable
 
 
+class OutputTooLong(ValueError):
+    """
+    Raised once the output of a stream exceeds the limit its caller gave.
+    """
+
+
 def decompress_from_utf16(text: str, limit: int | None = None) -> str | None:
     """
     What the library's `decompressFromUTF16` returns for *text*, a string given as its UTF-16 code
@@ -47,7 +53,7 @@ def decompress_from_utf16(text: str, limit: int | None = None) -> str | None:
     hold yet. A stream whose first code the library has no case for raises `ValueError`: the
     library goes on with an entry that is `undefined`, which no output of its compressor holds.
     The output of a stream can grow with the square of its length, and a stream whose output
-    would exceed *limit* characters raises `ValueError` once it does.
+    would exceed *limit* characters raises `OutputTooLong` once it does.
     """
     if not text:
         return None
@@ -126,7 +132,7 @@ def _decompress(
         result.append(entry)
         total += len(entry)
         if limit is not None and total > limit:
-            raise ValueError(F'the decompressed text exceeds {limit} characters')
+            raise OutputTooLong(F'the decompressed text exceeds {limit} characters')
         dictionary[size] = previous + entry[0]
         size += 1
         enlarge_in -= 1

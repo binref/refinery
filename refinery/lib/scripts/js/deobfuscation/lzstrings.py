@@ -25,7 +25,7 @@ from __future__ import annotations
 from functools import partial
 from weakref import WeakKeyDictionary
 
-from refinery.lib.lzstring import decompress_from_utf16
+from refinery.lib.lzstring import OutputTooLong, decompress_from_utf16
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.model import Binding, enclosing_function
@@ -49,7 +49,7 @@ from refinery.lib.scripts.js.model import (
     JsStringLiteral,
     strip_parens,
 )
-from refinery.lib.scripts.js.values import longest_text
+from refinery.lib.scripts.js.values import LONGEST_TEXT, longest_text
 
 _LIBRARY = (
     'function(){var r=String.fromCharCode,o="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=",'
@@ -252,6 +252,21 @@ def _built_ins_trusted(cache: ModelCache, anchor: Node) -> bool:
     return trust.prototype(str) and trust.prototype(list) and trust.chain(list)
 
 
+def _decompressed(text: str) -> str | None:
+    """
+    What `decompressFromUTF16` returns for *text*, or `ValueError` raised where the stream is one
+    the library reads no output from or its output is longer than a fold builds (`longest_text`).
+    The length of the text the program spells is asked only for an output longer than
+    `LONGEST_TEXT`, as every fold asks it (`longer_than_a_fold_builds`).
+    """
+    try:
+        return decompress_from_utf16(text, LONGEST_TEXT)
+    except OutputTooLong:
+        if (limit := longest_text()) <= LONGEST_TEXT:
+            raise
+        return decompress_from_utf16(text, limit)
+
+
 class JsLZStringDecoder(ReplacingUnitTransformer):
     """
     Replace every call decompressing a string literal with the lz-string library this module
@@ -287,7 +302,7 @@ class JsLZStringDecoder(ReplacingUnitTransformer):
             if (argument := _library_call(cache, call)) is None or argument.value is None:
                 continue
             try:
-                decompressed = decompress_from_utf16(argument.value, longest_text())
+                decompressed = _decompressed(argument.value)
             except ValueError:
                 continue
             replacement = JsNullLiteral() if decompressed is None else make_string_literal(decompressed)
