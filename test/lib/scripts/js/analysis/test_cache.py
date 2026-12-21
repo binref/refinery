@@ -9,7 +9,6 @@ from typing import Callable
 
 from test import (
     TestBase,
-    backlog,
     lines_executed,
     skipped_without_batching,
     skipped_without_pin,
@@ -1270,7 +1269,6 @@ class TestPinnedAndUnpinnedRunsAgree(KeptAnalysisTest):
 
 class TestAnUnpinnedRunOfTheFileTheObfuscationCompressedAndScrambled(KeptAnalysisTest):
 
-    @backlog
     def test_reads_no_model_of_an_older_tree(self):
         source = self.download_sample(COMPRESSED_AND_SCRAMBLED_SHA256)
         with _without_the_pin():
