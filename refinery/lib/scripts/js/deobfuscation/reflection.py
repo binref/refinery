@@ -2212,10 +2212,11 @@ class JsReflectionInlining(PinnedUnitTransformer):
         — and the tampering oracle vouches for it at *node*, the anchor: a construction a later
         tampering site would not reach may trust what the program-wide questions refuse. The
         fragment model over the parsed body answers name resolution, so a free name in the fragment
-        denotes the host global or nothing, never a binding of the real tree, and the effect model
-        over it summarizes the functions the body declares and calls. That one is built apart from
-        the computation in progress (`refinery.lib.scripts.js.analysis.reads.apart`): it is a model
-        of the fragment, which no update of the real tree changes.
+        denotes the host global or nothing, never a binding of the real tree, and where the body
+        holds a function, the effect model over it summarizes the functions the body declares and
+        calls. That one is built apart from the computation in progress
+        (`refinery.lib.scripts.js.analysis.reads.apart`): it is a model of the fragment, which no
+        update of the real tree changes.
 
         Two static gates refuse before anything runs. The fragment may not write a free name —
         every write form, through the role machinery — for an execution that replaced the call
@@ -2253,8 +2254,10 @@ class JsReflectionInlining(PinnedUnitTransformer):
         argument_values = self._construction_argument_values(node, root)
         if argument_values is None:
             return
-        with apart():
-            summaries = build_effects(fragment_model)
+        summaries = None
+        if any(isinstance(nested, FUNCTION_NODES) for nested in function.walk() if nested is not function):
+            with apart():
+                summaries = build_effects(fragment_model)
         interpreter = JsInterpreter(
             effects=cache.effects,
             model=fragment_model,

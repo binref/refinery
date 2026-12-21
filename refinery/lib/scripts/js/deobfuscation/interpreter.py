@@ -1622,12 +1622,11 @@ class JsInterpreter:
     ):
         self.max_iterations = max_iterations
         self._effects = effects
-        self._summaries = summaries if summaries is not None else effects
+        self._summaries = summaries
         """
-        The effect model that summarizes the functions a run may call (`_callee_writes`,
-        `_callback_is_contained`): *effects*, unless the code run is a program of its own, such as
-        the text a `Function` construction builds, whose functions only a model of that text
-        summarizes.
+        The effect model of a program of its own the run executes, such as the text a `Function`
+        construction builds, which summarizes the functions that text declares, while *effects*
+        summarizes those of the program around it (`_summary_model`).
         """
         self._model = model if model is not None else effects and effects.model
         self._anchor = anchor
@@ -2758,13 +2757,12 @@ class JsInterpreter:
         The method's value becomes a literal, so this asks `is_literal_replaceable`. A throw or a call
         of something the model cannot name is no loss, because the run performs it: a throw ends the
         fold, and a function it calls is refused there if it writes (`_callee_writes`). The summary
-        is asked of the model summarizing the code run (`_summaries`).
+        is asked of the model whose program holds the callback (`_summary_model`).
         """
-        summaries = self._summaries
-        if summaries is None:
+        model = self._summary_model(callback) or self._effects or self._summaries
+        if model is None:
             return True
-        summary = summaries.summary_of(callback)
-        return summary.is_literal_replaceable
+        return model.summary_of(callback).is_literal_replaceable
 
     def _eval_array_hof(self, arr: list, method: str, args: list[Value]) -> Value:
         if not args:
@@ -2918,16 +2916,26 @@ class JsInterpreter:
         functions the model sees called; this interpreter also calls functions the model cannot
         name, such as one a conditional chose (`var h = V ? A : B; h()`) or one read off an object
         (`obj.f()`), and only the summary of the function actually reached can answer for those.
-        The summary is asked of the model summarizing the code run (`_summaries`). Without an effect
-        model the assumption is the caller's.
+        The summary is asked of the model whose program holds the function (`_summary_model`).
+        Without an effect model the assumption is the caller's.
         """
-        summaries = self._summaries
-        if summaries is None:
+        if self._effects is None and self._summaries is None:
             return False
-        if not summaries.summarizes(func):
+        if (model := self._summary_model(func)) is None:
             return True
-        summary = summaries.summary_of(func)
+        summary = model.summary_of(func)
         return summary.writes_global or summary.writes_captured
+
+    def _summary_model(self, func: Node) -> EffectModel | None:
+        """
+        The effect model that summarizes *func*: the model of the program of its own the run
+        executes where *func* is one of its functions (`_summaries`), the effect model of the
+        program around it where it is one of those, or `None` where neither summarizes it.
+        """
+        for model in (self._summaries, self._effects):
+            if model is not None and model.summarizes(func):
+                return model
+        return None
 
     def _call_function(self, func: JsFunctionNode, args: list[Value]) -> Value:
         """

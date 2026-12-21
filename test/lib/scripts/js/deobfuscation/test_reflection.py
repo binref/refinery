@@ -3052,6 +3052,48 @@ class TestAConstructionCallTheEvaluationRouteExecutes(_ReflectionTest):
             'console.log(7);',
         )
 
+    def test_a_construction_calling_a_function_the_program_hands_it_answers(self):
+        rows = {
+            "var r = Function('f', 'return f();')(function () { return 5; }); console.log(r);": 'console.log(5);',
+            "var r = Function('f', 'return f(3);')(function (x) { return x * 2; }); console.log(r);": 'console.log(6);',
+        }
+        self.assertEqual(
+            {source: deobfuscate_source(source, execution=ExecutionModel.commonjs) for source in rows},
+            rows,
+        )
+
+    @requires_node
+    def test_a_construction_calling_functions_of_the_program_and_of_its_text_prints_what_the_program_prints(self):
+        rows = [
+            "var r = Function('f', 'return [1, 2].map(f);')(function (x) { return x * 2; }); console.log(r);",
+            "function g() { return 2; } var r = Function('f', 'return f();')(function () { return g() + 1; });"
+            ' console.log(r);',
+            "var r = Function('function h() { globalThis.q = 1; return 2; } return h();')(); console.log(r, typeof q);",
+            "var r = Function('f', 'function h() { return f(); } return h();')(function () { return 4; }); console.log(r);",
+        ]
+        self.assertEqual(
+            [behavior(deobfuscate_source(source, execution=ExecutionModel.commonjs)) for source in rows],
+            [behavior(source) for source in rows],
+        )
+
+    def test_a_construction_calling_functions_of_the_program_and_of_its_text_is_evaluated(self):
+        rows = [
+            "var r = Function('f', 'return [1, 2].map(f);')(function (x) { return x * 2; }); console.log(r);",
+            "function g() { return 2; } var r = Function('f', 'return f();')(function () { return g() + 1; });"
+            ' console.log(r);',
+        ]
+        self.assertEqual(
+            [
+                'Function(' in deobfuscate_source(source, execution=ExecutionModel.commonjs)
+                for source in rows
+            ],
+            [False] * len(rows),
+        )
+
+    def test_a_construction_calling_a_helper_it_declares_that_writes_a_global_is_not_evaluated(self):
+        source = "var r = Function('function h() { globalThis.q = 1; return 2; } return h();')(); console.log(r, typeof q);"
+        self.assertIn('globalThis.q = 1', deobfuscate_source(source, execution=ExecutionModel.commonjs))
+
     def test_a_name_an_earlier_site_of_the_same_pass_spliced_in_declines(self):
         source = (
             "eval('String = function (x) { return 99; };');"
