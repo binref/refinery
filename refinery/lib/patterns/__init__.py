@@ -661,7 +661,7 @@ class formats(_PatternEnum):
 
 class wallets(_PatternEnum):
     # https://gist.github.com/etherx-dev/76559d9e6d916917a960e33ceea91481
-    ADA = pattern("addr1[a-z0-9]{98}|(Ae2|DdzFF)[1-9A-HJ-NP-Za-km-z]{50,104}")
+    ADA = pattern("addr1[a-z0-9]{53,98}|addr_test1[a-z0-9]{53,98}|(Ae2|DdzFF)[1-9A-HJ-NP-Za-km-z]{50,104}")
     ALGO = pattern("[A-Z2-7]{58}")
     ATOM = pattern("cosmos[-\\w\\.]{10,}")
     AVAX = pattern("(X-|P-)avax1[0ac-hj-np-z2-9]{38}")
