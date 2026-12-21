@@ -93,6 +93,7 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     extract_literal_value,
     insert_after_prologue,
     remove_declarator,
+    var_declaration,
     walk_scope,
 )
 from refinery.lib.scripts.js.model import (
@@ -1142,11 +1143,7 @@ class JsUnusedCodeRemoval(UnitTransformer):
         for declarator in declarators:
             remove_declarator(declarator)
         for body, names in relocations:
-            declaration = JsVariableDeclaration(
-                kind=JsVarKind.VAR,
-                declarations=[JsVariableDeclarator(id=JsIdentifier(name=name)) for name in names],
-            )
-            insert_after_prologue(body, [declaration])
+            insert_after_prologue(body, [var_declaration(names)])
         self.mark_changed()
 
     def _names_of_the_script_in(self, function: Node) -> Iterator[Binding]:

@@ -34,7 +34,7 @@ extra refusal, which `refinery.lib.scripts.analysis.reaching` makes.
 from __future__ import annotations
 
 from typing import AbstractSet as Set
-from typing import Iterator, Sequence, TypeVar
+from typing import Callable, Hashable, Iterable, Iterator, Sequence, TypeVar
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.cfg import (
@@ -46,41 +46,43 @@ from refinery.lib.scripts.analysis.cfg import (
 )
 
 _Statement = TypeVar('_Statement', bound=Node)
+_Vertex = TypeVar('_Vertex', bound=Hashable)
 
 
-def _immediate_dominators(
-    graph: ControlFlowGraph, projection: Projection,
-) -> tuple[dict[int, int], list[CfgNode]]:
+def immediate_dominators(
+    entry: _Vertex,
+    successors: Callable[[_Vertex], Iterable[_Vertex]],
+    predecessors: Callable[[_Vertex], Iterable[_Vertex]],
+) -> tuple[dict[_Vertex, _Vertex], list[_Vertex]]:
     """
-    The immediate dominator of every node the entry reaches under *projection*, keyed by node
-    identity, with the entry seeded as its own — the conventional answer, and what marks it as the
-    root for `_dominance_intervals` — and the reached nodes themselves, in the depth-first preorder
-    the computation numbers them in. A node no walk from the entry reaches is in neither, which is
-    what the module docstring requires.
+    The immediate dominator of every vertex *entry* reaches over the edges *successors* gives, each
+    keyed by the vertex itself, with *entry* seeded as its own — the conventional answer, and what
+    marks it as the root — and the reached vertices themselves, in the depth-first preorder the
+    computation numbers them in. A vertex no walk from *entry* reaches is in neither, which is what
+    the module docstring requires; *predecessors* may name such a vertex, and it is passed over.
+    Run over the reversed edges from an exit, the same computation gives the post-dominators.
 
-    Lengauer and Tarjan's algorithm with path compression: number the nodes in depth-first preorder,
-    find each node's semidominator by evaluating its predecessors over a forest that grows in
-    reverse preorder, and settle the immediate dominator from the semidominators in one forward
-    pass. Its cost depends on the edges, not on the order a walk happens to meet the nodes in, which
-    is what an iterative intersection cannot promise: a resuming `trap` adds a hub with an edge to
-    every statement of its block, a walk meets that hub late, and the intersection then climbs from
-    every later predecessor back to the top of the script — the square of the block.
+    Lengauer and Tarjan's algorithm with path compression: number the vertices in depth-first
+    preorder, find each one's semidominator by evaluating its predecessors over a forest that grows
+    in reverse preorder, and settle the immediate dominator from the semidominators in one forward
+    pass. Its cost depends on the edges, not on the order a walk happens to meet the vertices in,
+    which is what an iterative intersection cannot promise: a resuming `trap` adds a hub with an
+    edge to every statement of its block, a walk meets that hub late, and the intersection then
+    climbs from every later predecessor back to the top of the script — the square of the block.
     """
-    number: dict[int, int] = {id(graph.entry): 0}
-    vertex: list[CfgNode] = [graph.entry]
+    number: dict[_Vertex, int] = {entry: 0}
+    vertex: list[_Vertex] = [entry]
     parent: list[int] = [0]
-    stack: list[tuple[CfgNode, Iterator[CfgNode]]] = [
-        (graph.entry, iter(projection.successors(graph.entry)))
-    ]
+    stack: list[tuple[_Vertex, Iterator[_Vertex]]] = [(entry, iter(successors(entry)))]
     while stack:
-        node, successors = stack[-1]
-        for successor in successors:
-            if id(successor) in number:
+        node, remaining = stack[-1]
+        for successor in remaining:
+            if successor in number:
                 continue
-            number[id(successor)] = len(vertex)
-            parent.append(number[id(node)])
+            number[successor] = len(vertex)
+            parent.append(number[node])
             vertex.append(successor)
-            stack.append((successor, iter(projection.successors(successor))))
+            stack.append((successor, iter(successors(successor))))
             break
         else:
             stack.pop()
@@ -107,8 +109,8 @@ def _immediate_dominators(
         return label[v]
 
     for w in range(count - 1, 0, -1):
-        for predecessor in projection.predecessors(vertex[w]):
-            v = number.get(id(predecessor))
+        for predecessor in predecessors(vertex[w]):
+            v = number.get(predecessor)
             if v is None:
                 continue
             u = evaluate(v)
@@ -124,7 +126,19 @@ def _immediate_dominators(
     for w in range(1, count):
         if idom[w] != semi[w]:
             idom[w] = idom[idom[w]]
-    return {id(vertex[w]): id(vertex[idom[w]]) for w in range(count)}, vertex
+    return {vertex[w]: vertex[idom[w]] for w in range(count)}, vertex
+
+
+def _immediate_dominators(
+    graph: ControlFlowGraph, projection: Projection,
+) -> tuple[dict[int, int], list[CfgNode]]:
+    """
+    The immediate dominator of every node the entry of *graph* reaches under *projection*
+    (`immediate_dominators`), keyed by node identity, and the reached nodes in depth-first
+    preorder.
+    """
+    idom, order = immediate_dominators(graph.entry, projection.successors, projection.predecessors)
+    return {id(node): id(dominator) for node, dominator in idom.items()}, order
 
 
 def _dominance_intervals(

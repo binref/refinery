@@ -22,7 +22,7 @@ from refinery.lib.scripts.js.analysis.model import (
     walk_skipping_functions,
 )
 from refinery.lib.scripts.js.analysis.reads import ReadKind
-from refinery.lib.scripts.js.deobfuscation.helpers import BatchedUnitTransformer, is_truthy
+from refinery.lib.scripts.js.deobfuscation.helpers import BatchedUnitTransformer, is_truthy, var_declaration
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
     JsBlockStatement,
@@ -32,7 +32,6 @@ from refinery.lib.scripts.js.model import (
     JsExportNamedDeclaration,
     JsExpressionStatement,
     JsFunctionDeclaration,
-    JsIdentifier,
     JsIfStatement,
     JsImportDeclaration,
     JsLabeledStatement,
@@ -121,17 +120,6 @@ def _the_names_a_dropped_branch_still_declares(
                 seen.add(name)
                 names.append(name)
     return tuple(names)
-
-
-def _declaring(names: tuple[str, ...]) -> JsVariableDeclaration:
-    """
-    The `var` left where code went that declared *names*
-    (`_the_names_a_dropped_branch_still_declares`), which declares them and stores nothing.
-    """
-    return JsVariableDeclaration(
-        kind=JsVarKind.VAR,
-        declarations=[JsVariableDeclarator(id=JsIdentifier(name=name)) for name in names],
-    )
 
 
 _STATEMENT_LISTS = (JsScript, JsBlockStatement, JsSwitchCase)
@@ -296,7 +284,7 @@ class JsDeadCodeElimination(BatchedUnitTransformer[_ListPlan]):
             if removal is not None and stmt in removal.gone:
                 if not declared and removal.still_declared:
                     declared = True
-                    result.append(_declaring(removal.still_declared))
+                    result.append(var_declaration(removal.still_declared))
                 changed = True
                 continue
             replacement = self._pruned(stmt, plan.decisions.get(stmt))
@@ -315,7 +303,7 @@ class JsDeadCodeElimination(BatchedUnitTransformer[_ListPlan]):
         taken = stmt.consequent if decision.test_is_truthy else stmt.alternate
         result = self._unwrap_branch(taken)
         if decision.still_declared:
-            result.insert(0, _declaring(decision.still_declared))
+            result.insert(0, var_declaration(decision.still_declared))
         if not decision.test_may_go:
             result.insert(0, JsExpressionStatement(expression=stmt.test))
         return result

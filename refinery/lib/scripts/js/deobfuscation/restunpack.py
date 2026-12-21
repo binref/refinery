@@ -30,6 +30,7 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     numeric_value,
     property_is_inherited,
     references_receiver_this,
+    var_declaration,
 )
 from refinery.lib.scripts.js.deobfuscation.parameters import parameter_list
 from refinery.lib.scripts.js.model import (
@@ -46,9 +47,6 @@ from refinery.lib.scripts.js.model import (
     JsScript,
     JsStringLiteral,
     JsUnaryExpression,
-    JsVariableDeclaration,
-    JsVariableDeclarator,
-    JsVarKind,
     strip_parens,
 )
 from refinery.lib.scripts.js.numbers import (
@@ -482,13 +480,4 @@ class JsRestArrayUnpacking(BatchedUnitTransformer[_Unpacking]):
         """
         if not locals_:
             return
-        declarators = [
-            JsVariableDeclarator(id=JsIdentifier(name=n), init=None)
-            for n in locals_
-        ]
-        decl = JsVariableDeclaration(declarations=declarators, kind=JsVarKind.VAR)
-        for d in declarators:
-            d.parent = decl
-            if d.id is not None:
-                d.id.parent = d
-        insert_after_prologue(body, [decl])
+        insert_after_prologue(body, [var_declaration(locals_)])

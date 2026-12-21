@@ -26,7 +26,7 @@ from refinery.lib.scripts import (
     tree_root,
 )
 from refinery.lib.scripts.analysis.cfg import ControlFlowModel
-from refinery.lib.scripts.analysis.dominance import DominatorModel
+from refinery.lib.scripts.analysis.dominance import DominatorModel, immediate_dominators
 from refinery.lib.scripts.js.analysis.cfg import build_cfg
 from refinery.lib.scripts.js.analysis.environment import FileKind
 from refinery.lib.scripts.js.analysis.evaluation import evaluated_later
@@ -62,6 +62,7 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     property_key,
     sanitize_inlined_body,
     substitute_use_position,
+    var_declaration,
 )
 from refinery.lib.scripts.js.deobfuscation.interpreter import (
     InterpreterError,
@@ -1256,9 +1257,7 @@ def _scope_slots(
     """
     slots = set(defaults)
     if scope_param_name is not None:
-        for member in _scope_members(switch_stmt, scope_param_name):
-            if (name := _deepest_property_name(member)) is not None:
-                slots.add(name)
+        slots.update(name for _, name in _scope_members(switch_stmt, scope_param_name))
     return slots
 
 
@@ -2050,8 +2049,7 @@ def _writes_a_routing_slot(
                 ):
                     return True
             elif isinstance(node, JsVariableDeclarator):
-                declared: set[str] = set()
-                _collect_binding_names(node.id, declared)
+                declared = {name.name for name in pattern_identifiers(node.id)}
                 if not names.isdisjoint(declared - shadowed):
                     return True
             elif (
@@ -2307,9 +2305,7 @@ def _writes_a_state_variable(
         for node, shadowed in _walk_scoped(stmt, watched):
             names = watched - shadowed
             if isinstance(node, JsVariableDeclarator):
-                declared: set[str] = set()
-                _collect_binding_names(node.id, declared)
-                if not names.isdisjoint(declared):
+                if not names.isdisjoint(name.name for name in pattern_identifiers(node.id)):
                     return True
             elif isinstance(node, (JsFunctionDeclaration, JsClassDeclaration)):
                 if node.id is not None and node.id.name in names:
@@ -2709,43 +2705,16 @@ def _build_cfg(
 
 def _compute_idom(cfg: _CFG) -> dict[int, int | None]:
     """
-    Compute immediate dominators using the Cooper-Harvey-Kennedy iterative algorithm.
+    The immediate dominator of every block the entry reaches
+    (`refinery.lib.scripts.analysis.dominance.immediate_dominators`), the entry's being `None`.
     """
-    entry = cfg.entry
-    order = _reverse_postorder(cfg)
-    node_to_idx = {d: i for i, d in enumerate(order)}
-    idom: dict[int, int | None] = {entry: None}
-
-    def intersect(a: int, b: int) -> int:
-        ai = node_to_idx[a]
-        bi = node_to_idx[b]
-        while ai != bi:
-            while ai > bi:
-                a = idom[a]  # type: ignore
-                ai = node_to_idx[a]
-            while bi > ai:
-                b = idom[b]  # type: ignore
-                bi = node_to_idx[b]
-        return a
-
-    changed = True
-    while changed:
-        changed = False
-        for disc in order:
-            if disc == entry:
-                continue
-            node = cfg.nodes[disc]
-            preds = [p for p in node.predecessors if p in idom]
-            if not preds:
-                continue
-            new_idom = preds[0]
-            for p in preds[1:]:
-                new_idom = intersect(new_idom, p)
-            if idom.get(disc) != new_idom:
-                idom[disc] = new_idom
-                changed = True
-
-    return idom
+    nodes = cfg.nodes
+    idom, _ = immediate_dominators(
+        cfg.entry,
+        lambda disc: nodes[disc].successors,
+        lambda disc: nodes[disc].predecessors,
+    )
+    return {**idom, cfg.entry: None}
 
 
 def _reverse_postorder(cfg: _CFG) -> list[int]:
@@ -2763,11 +2732,7 @@ def _reverse_postorder(cfg: _CFG) -> list[int]:
                 if current in visited:
                     continue
                 visited.add(current)
-            node = cfg.nodes.get(current)
-            if node is None:
-                order.append(current)
-                continue
-            succs = [s for s in node.successors if s in cfg.nodes]
+            succs = cfg.nodes[current].successors
             if idx < len(succs):
                 stack.append((current, idx + 1))
                 s = succs[idx]
@@ -2794,60 +2759,18 @@ def _post_dominators(successors: dict[int, list[int]], exit_id: int) -> dict[int
     """
     The immediate post-dominator of every block of the graph *successors* describes that has a way
     to *exit_id*: the nearest block every way from it to *exit_id* passes, computed as dominators
-    of the reversed graph (Cooper, Harvey and Kennedy). Neither *exit_id* nor a block without such
-    a way has one.
+    of the reversed graph (`refinery.lib.scripts.analysis.dominance.immediate_dominators`).
+    Neither *exit_id* nor a block without such a way has one.
     """
-    predecessors: dict[int, list[int]] = {exit_id: []}
+    predecessors: dict[int, list[int]] = {}
     for disc, succs in successors.items():
-        predecessors.setdefault(disc, [])
         for succ in succs:
             predecessors.setdefault(succ, []).append(disc)
-
-    visited: set[int] = set()
-    rpo: list[int] = []
-    stack: list[tuple[int, int]] = [(exit_id, 0)]
-    while stack:
-        current, idx = stack.pop()
-        if idx == 0:
-            if current in visited:
-                continue
-            visited.add(current)
-        preds = predecessors.get(current, [])
-        if idx < len(preds):
-            stack.append((current, idx + 1))
-            if (pred := preds[idx]) not in visited:
-                stack.append((pred, 0))
-        else:
-            rpo.append(current)
-
-    rpo.reverse()
-    position = {disc: index for index, disc in enumerate(rpo)}
-    ipdom: dict[int, int] = {exit_id: exit_id}
-
-    def intersect(a: int, b: int) -> int:
-        while a != b:
-            while position[a] > position[b]:
-                a = ipdom[a]
-            while position[b] > position[a]:
-                b = ipdom[b]
-        return a
-
-    changed = True
-    while changed:
-        changed = False
-        for disc in rpo:
-            if disc == exit_id:
-                continue
-            succs = [succ for succ in successors.get(disc, []) if succ in ipdom]
-            if not succs:
-                continue
-            new_ipdom = succs[0]
-            for succ in succs[1:]:
-                new_ipdom = intersect(new_ipdom, succ)
-            if ipdom.get(disc) != new_ipdom:
-                ipdom[disc] = new_ipdom
-                changed = True
-
+    ipdom, _ = immediate_dominators(
+        exit_id,
+        lambda disc: predecessors.get(disc, ()),
+        lambda disc: successors.get(disc, ()),
+    )
     del ipdom[exit_id]
     return ipdom
 
@@ -2861,7 +2784,7 @@ def _find_loops(cfg: _CFG, idom: dict[int, int | None]) -> list[_NaturalLoop]:
     back_edges: list[tuple[int, int]] = []
     for disc, node in cfg.nodes.items():
         for succ in node.successors:
-            if succ in cfg.nodes and _dominates(idom, succ, disc):
+            if _dominates(idom, succ, disc):
                 back_edges.append((disc, succ))
 
     loops_by_header: dict[int, _NaturalLoop] = {}
@@ -2886,12 +2809,8 @@ def _compute_loop_body(cfg: _CFG, header: int, tail: int) -> set[int]:
     body.add(tail)
     worklist: list[int] = [tail]
     while worklist:
-        node_disc = worklist.pop()
-        n = cfg.nodes.get(node_disc)
-        if n is None:
-            continue
-        for pred in n.predecessors:
-            if pred not in body and pred in cfg.nodes:
+        for pred in cfg.nodes[worklist.pop()].predecessors:
+            if pred not in body:
                 body.add(pred)
                 worklist.append(pred)
     return body
@@ -3150,7 +3069,7 @@ class _Structuring:
             )
         ):
             true_succ, false_succ = header.successors
-            if true_succ not in loop.body and true_succ in nodes:
+            if true_succ not in loop.body:
                 parts = self._parts(loop.header)
                 assert parts.condition is not None
                 body_entry = false_succ
@@ -3160,7 +3079,7 @@ class _Structuring:
                     prefix=True,
                 )
                 body_prefix, exit_prefix = parts.false_prefix, parts.true_prefix
-            elif false_succ not in loop.body and false_succ in nodes:
+            elif false_succ not in loop.body:
                 parts = self._parts(loop.header)
                 assert parts.condition is not None
                 body_entry = true_succ
@@ -3450,7 +3369,7 @@ def _parameter_names(func: JsFunctionNode) -> set[str]:
     if isinstance(func, JsFunctionExpression) and func.id is not None:
         names.add(func.id.name)
     for param in func.params:
-        _collect_binding_names(param, names)
+        names.update(name.name for name in pattern_identifiers(param))
     return names
 
 
@@ -3481,7 +3400,7 @@ def _hoisted_names(statements: list[Statement], home: JsFunctionNode | None) -> 
         if isinstance(node, JsVariableDeclaration) and node.kind is JsVarKind.VAR:
             for declarator in node.declarations:
                 if isinstance(declarator, JsVariableDeclarator):
-                    _collect_binding_names(declarator.id, names)
+                    names.update(name.name for name in pattern_identifiers(declarator.id))
         queue.extend(node.children())
     return names
 
@@ -3521,7 +3440,7 @@ def _names_bound_by(node: Node) -> set[str]:
     """
     names: set[str] = set()
     if isinstance(node, JsCatchClause):
-        _collect_binding_names(node.param, names)
+        names.update(name.name for name in pattern_identifiers(node.param))
     elif isinstance(node, JsBlockStatement):
         names = _block_bound_names(node.body)
     elif isinstance(node, (JsForStatement, JsForInStatement, JsForOfStatement)):
@@ -3529,7 +3448,7 @@ def _names_bound_by(node: Node) -> set[str]:
         if isinstance(head, JsVariableDeclaration) and head.kind is not JsVarKind.VAR:
             for declarator in head.declarations:
                 if isinstance(declarator, JsVariableDeclarator):
-                    _collect_binding_names(declarator.id, names)
+                    names.update(name.name for name in pattern_identifiers(declarator.id))
     elif isinstance(node, (JsClassDeclaration, JsClassExpression)) and node.id is not None:
         names.add(node.id.name)
     return names
@@ -3656,15 +3575,15 @@ def _strip_scope_param_prefix(
     return stmts
 
 
-def _scope_members(node: Node, scope_param_name: str) -> list[JsMemberExpression]:
+def _scope_members(node: Node, scope_param_name: str) -> list[tuple[JsMemberExpression, str]]:
     """
     The direct scope members `scope.X` under *node* whose `scope` is the generator's scope
-    parameter and whose key a declaration may bind as a name (`is_valid_identifier`), leaving out
-    those below a construct that binds the scope parameter's name anew. A member under any other key
-    keeps its `scope`, which `_leaves_the_generator` then refuses.
+    parameter and whose key a declaration may bind as a name (`is_valid_identifier`), each with
+    that name, leaving out those below a construct that binds the scope parameter's name anew. A
+    member under any other key keeps its `scope`, which `_leaves_the_generator` then refuses.
     """
     return [
-        member for member, shadowed in _walk_scoped(node, frozenset({scope_param_name}))
+        (member, name) for member, shadowed in _walk_scoped(node, frozenset({scope_param_name}))
         if not shadowed
         and isinstance(member, JsMemberExpression)
         and _is_direct_scope_member(member, scope_param_name)
@@ -3674,9 +3593,7 @@ def _scope_members(node: Node, scope_param_name: str) -> list[JsMemberExpression
 
 
 def _strip_scope_prefix_walk(node: Node, scope_param_name: str) -> None:
-    for member in _scope_members(node, scope_param_name):
-        name = _deepest_property_name(member)
-        assert name is not None
+    for member, name in _scope_members(node, scope_param_name):
         _replace_in_parent(member, JsIdentifier(name=name))
 
 
@@ -3904,30 +3821,6 @@ def _qualify_bare_walk(
             )
             continue
         _qualify_bare_walk(child, homes, exempt, hidden)
-
-
-def _collect_binding_names(pattern: Expression | None, out: set[str]) -> None:
-    """
-    Recursively extract bound identifier names from a binding pattern (simple identifier,
-    array pattern, object pattern, rest element, or assignment pattern with default).
-    """
-    if pattern is None:
-        return
-    if isinstance(pattern, JsIdentifier):
-        out.add(pattern.name)
-    elif isinstance(pattern, JsRestElement):
-        _collect_binding_names(pattern.argument, out)
-    elif isinstance(pattern, JsAssignmentPattern):
-        _collect_binding_names(pattern.left, out)
-    elif isinstance(pattern, JsArrayPattern):
-        for el in pattern.elements:
-            _collect_binding_names(el, out)
-    elif isinstance(pattern, JsObjectPattern):
-        for prop in pattern.properties:
-            if isinstance(prop, JsRestElement):
-                _collect_binding_names(prop.argument, out)
-            elif isinstance(prop, JsProperty) and prop.value is not None:
-                _collect_binding_names(prop.value, out)
 
 
 class _RunReturns(NamedTuple):
@@ -4173,7 +4066,7 @@ class _RunOrder:
             found = set()
             stack = list(self.cfg.nodes[disc].successors)
             while stack:
-                if (succ := stack.pop()) in found or succ not in self.cfg.nodes:
+                if (succ := stack.pop()) in found:
                     continue
                 found.add(succ)
                 stack.extend(self.cfg.nodes[succ].successors)
@@ -5033,15 +4926,14 @@ def _rebind_arg_var_in_scope(node: Node, arg_var_name: str, param_name: str) -> 
 
 def _emit_scope_namespace_declarations(
     namespaces: dict[str, Expression],
-    recovered: list[Statement],
+    referenced: set[str],
 ) -> list[Statement]:
     """
     Emit `var X = …` for each namespace a scope object is created with, but only for namespaces
-    still referenced in the recovered body. Once free names are left bare, a namespace whose every
-    member turned out free has no surviving reference, so its declaration would be dead; a surviving
-    `X.member` keeps it.
+    still *referenced* by a name in the recovered body. Once free names are left bare, a namespace
+    whose every member turned out free has no surviving reference, so its declaration would be
+    dead; a surviving `X.member` keeps it.
     """
-    referenced = {node.name for node in _walk_all(recovered) if isinstance(node, JsIdentifier)}
     declarations: list[Statement] = []
     for name, init in namespaces.items():
         if name not in referenced:
@@ -5067,10 +4959,7 @@ def _collect_scope_props(stmts: list[Statement], match: _MachineMatch) -> None:
     if match.scope_param_name is None:
         return
     for stmt in stmts:
-        for member in _scope_members(stmt, match.scope_param_name):
-            name = _deepest_property_name(member)
-            assert name is not None
-            match.scope_prop_names.add(name)
+        match.scope_prop_names.update(name for _, name in _scope_members(stmt, match.scope_param_name))
 
 
 def _collect_read_names(node: Node | None, out: set[str]) -> None:
@@ -5257,21 +5146,12 @@ def _declare_recovered_scope_vars(
     declared = _declared_names_in_stmts(recovered)
     known = props | activation.inherited | set(activation.namespaces) | declared
     recovered = _remove_dead_scope_writes(recovered, dead, keys_read, known)
-    present: set[str] = set()
-    for stmt in recovered:
-        for node in stmt.walk():
-            if isinstance(node, JsIdentifier):
-                present.add(node.name)
+    present = {node.name for node in _walk_all(recovered) if isinstance(node, JsIdentifier)}
     exclude = declared | set(activation.namespaces) | activation.inherited
     to_declare = sorted(p for p in props if p in present and p not in exclude)
-    declarations = _emit_scope_namespace_declarations(activation.namespaces, recovered)
+    declarations = _emit_scope_namespace_declarations(activation.namespaces, present)
     if to_declare:
-        declarations.append(JsVariableDeclaration(
-            declarations=[
-                JsVariableDeclarator(id=JsIdentifier(name=name), init=None) for name in to_declare
-            ],
-            kind=JsVarKind.VAR,
-        ))
+        declarations.append(var_declaration(to_declare))
     return declarations + recovered
 
 

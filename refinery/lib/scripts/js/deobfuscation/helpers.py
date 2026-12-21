@@ -129,6 +129,7 @@ from refinery.lib.scripts.js.model import (
     JsUnaryExpression,
     JsVariableDeclaration,
     JsVariableDeclarator,
+    JsVarKind,
     JsWhileStatement,
     callee_form_sensitive,
     stands_in_a_with_body,
@@ -1509,6 +1510,16 @@ def seed_script_end_value(
     if not (reaches_completion and body_completes_empty(statements)):
         return statements
     return [JsExpressionStatement(expression=make_undefined_expression()), *statements]
+
+
+def var_declaration(names: Iterable[str]) -> JsVariableDeclaration:
+    """
+    The `var` statement that declares *names*, in their order, and stores nothing.
+    """
+    return JsVariableDeclaration(
+        kind=JsVarKind.VAR,
+        declarations=[JsVariableDeclarator(id=JsIdentifier(name=name)) for name in names],
+    )
 
 
 def insert_after_prologue(host: Node, statements: list[Statement]) -> None:

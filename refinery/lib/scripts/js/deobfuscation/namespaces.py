@@ -41,6 +41,7 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     name_off_the_host,
     property_absent_from_written_chain,
     references_receiver_this,
+    var_declaration,
 )
 from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,
@@ -776,15 +777,8 @@ class JsNamespaceFlattening(BatchedScopeUnitTransformer[_NamespacePlan]):
         (in-place) assignment, so a bare `var p;` reproduces the `undefined`-until-assigned
         semantics of the original `NS.p` member exactly.
         """
-        needed = sorted(names)
-        if not needed:
-            return
-        declarations = [
-            JsVariableDeclarator(id=JsIdentifier(name=n), init=None)
-            for n in needed
-        ]
-        decl = JsVariableDeclaration(declarations=declarations, kind=JsVarKind.VAR)
-        insert_after_prologue(scope, [decl])
+        if names:
+            insert_after_prologue(scope, [var_declaration(sorted(names))])
 
     @staticmethod
     def _remove_declarator(
