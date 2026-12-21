@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import weakref
 
+from functools import partial
 from typing import TYPE_CHECKING, AbstractSet, Callable, Hashable, Iterable, NamedTuple
 
 if TYPE_CHECKING:
@@ -90,6 +91,23 @@ from refinery.lib.scripts.js.model import (
 )
 from refinery.lib.scripts.js.values import GLOBAL_VALUE_NAMES
 from refinery.lib.scripts.modelcache import KeptResultDisagrees, ModelCacheBase
+
+
+def _bindings_its_value_reads(model: SemanticModel, binding: Binding) -> list[Binding]:
+    """
+    The bindings the one value the text gives *binding*
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.singular_value`) reads where it is
+    evaluated, *binding* itself left out; a function written in the value runs elsewhere.
+    """
+    value = model.singular_value(binding)
+    if value is None:
+        return []
+    return [
+        read for node in walk_scope(value)
+        if isinstance(node, JsIdentifier)
+        and (read := model.resolve(node)) is not None
+        and read is not binding
+    ]
 
 
 def _is_value_closed(
@@ -526,14 +544,51 @@ class KeptPurity:
         working it out told the run (`_told`). A binding whose chain reads it back is no constant.
         """
         declared = declared_once(binding)
-        if binding in self._asked and (binding not in self.constants if declared is None else declared not in self.declared):
+        if binding in self._asked and not self._answered(binding):
             return (False, None), frozenset()
         self._asked.add(binding)
+
+        def compute(_: ReadNotes) -> tuple[bool, Value]:
+            self._work_out_what_its_value_reads(admission, binding)
+            return admission._binding_constant(binding)
+
         if declared is None:
-            answer = self.constants.answer(binding, lambda _: admission._binding_constant(binding))
+            answer = self.constants.answer(binding, compute)
             return answer, self._told(self.constants.kept(binding))
-        answer = self.declared.answer_unsettled(declared, lambda _: admission._binding_constant(binding))
+        answer = self.declared.answer_unsettled(declared, compute)
         return answer, self._told(self.declared.kept(declared))
+
+    def _answered(self, binding: Binding) -> bool:
+        """
+        Whether the constant of *binding* is kept (`constant`).
+        """
+        declared = declared_once(binding)
+        return binding in self.constants if declared is None else declared in self.declared
+
+    def _work_out_what_its_value_reads(self, admission: CallAdmission, binding: Binding) -> None:
+        """
+        Work out the constants of the names the value of *binding* reads, and of the names their
+        values read in turn, deepest first and each once, so that working out the constant of
+        *binding* finds each of them kept. In a chain of names each given a value computed from the
+        one before, the constant of the last name is then worked out one name after the other, and
+        not one inside the other, which would take frames of the interpreter for every name.
+        """
+        model = admission.effects.model
+        order: list[Binding] = []
+        met = {binding}
+        pending: list[tuple[Binding, bool]] = [(binding, False)]
+        while pending:
+            current, its_names_are_out = pending.pop()
+            if its_names_are_out:
+                order.append(current)
+                continue
+            pending.append((current, True))
+            for name in model.reading_the_values_of(current, partial(_bindings_its_value_reads, model, current)):
+                if name not in met and not self._answered(name):
+                    met.add(name)
+                    pending.append((name, False))
+        for name in order[:-1]:
+            self.constant(admission, name)
 
     def chain(self, admission: CallAdmission, call: JsCallExpression) -> tuple[tuple[bool, Value], AbstractSet[Fact]]:
         """

@@ -5,7 +5,7 @@ import sys
 
 from typing import Callable
 
-from test import TestBase, backlog, opportunity, skipped_without_pin, todo
+from test import TestBase, backlog, opportunity, skipped_without_pin
 from test.lib.scripts import a_program
 from test.lib.scripts.guard import guarding
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
@@ -3106,7 +3106,6 @@ class TestTheFunctionEvaluatorDecidesInTheOrderOfOneWalk(TestBase):
 
 class TestAChainOfNamesEachGivenAJoinOfTheOneBefore(TestBase):
 
-    @todo
     def test_a_call_reading_the_last_of_a_chain_of_50_names_is_folded(self):
         joins = ' '.join(F'var a{k} = [a{k - 1}, "z"].join("-");' for k in range(1, 51))
         source = F'var a0 = ["x", "y"].join("-"); {joins} function f(i) {{ return a50 + i; }} console.log(f(1));'
