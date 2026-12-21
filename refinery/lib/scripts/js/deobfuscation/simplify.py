@@ -26,6 +26,7 @@ from refinery.lib.scripts.js.analysis.model import (
     Role,
     SemanticModel,
     container_reference_role,
+    enclosing_member_access,
     enclosing_operator,
     is_constructed_or_invoked,
     is_invocation_target,
@@ -687,12 +688,8 @@ class JsSimplifications(PinnedUnitTransformer):
         """
         if not function.is_constructor or function.name == 'Function':
             return None
-        holder = enclosing_operator(node)
-        if (
-            isinstance(holder, JsMemberExpression)
-            and strip_parens(holder.object) is node
-            and static_property_key(holder) == 'constructor'
-        ):
+        holder = enclosing_member_access(node)
+        if holder is not None and static_property_key(holder) == 'constructor':
             return None
         if not self.effects.trusted_intrinsic_name(function.name):
             return None
@@ -1213,10 +1210,7 @@ class JsSimplifications(PinnedUnitTransformer):
         prologue: `('abc'[0]);` is not a directive, but nothing keeps the printer from spelling the
         folded literal without them, and then it is.
         """
-        cursor: Node = node
-        statement = cursor.parent
-        while isinstance(statement, JsParenthesizedExpression):
-            cursor, statement = statement, statement.parent
+        statement = enclosing_operator(node)
         if not isinstance(statement, JsExpressionStatement):
             return False
         if strip_parens(statement.expression) is not node:

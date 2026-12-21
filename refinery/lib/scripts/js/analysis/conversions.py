@@ -26,8 +26,10 @@ from refinery.lib.scripts.js.analysis.model import (
     BindingKind,
     ReferenceNode,
     Role,
+    call_of,
     constructed_class,
     element_positions,
+    enclosing_member_access,
     enclosing_operator,
     is_member_write_target,
     read_is_only_tested,
@@ -216,8 +218,7 @@ def _is_direct_callee(node: Node) -> bool:
     """
     Whether *node*, through any parentheses, is the callee of a call.
     """
-    call = enclosing_operator(node)
-    return isinstance(call, JsCallExpression) and strip_parens(call.callee) is node
+    return isinstance(call_of(node), JsCallExpression)
 
 
 def _stores_under_its_key(member: JsMemberExpression) -> bool:
@@ -572,10 +573,9 @@ class ConversionInstalls:
             if any(answers):
                 return True
             for read in binding.reads:
-                member = enclosing_operator(read)
+                member = enclosing_member_access(read)
                 if (
-                    isinstance(member, JsMemberExpression)
-                    and strip_parens(member.object) is read
+                    member is not None
                     and _stores_under_its_key(member)
                     and self.spells_member_key(member.property, member.computed)
                 ):
@@ -805,10 +805,9 @@ class ConversionInstalls:
         if not all(isinstance(strip_parens(value), (*FUNCTION_NODES, JsClassDeclaration, JsClassExpression)) for value in values):
             return False
         for read in binding.reads:
-            outer = enclosing_operator(read)
+            outer = enclosing_member_access(read)
             if (
-                isinstance(outer, JsMemberExpression)
-                and strip_parens(outer.object) is read
+                outer is not None
                 and is_member_write_target(outer)
                 and key_is(outer, _PROTOTYPE, SETTLED_TREE)
             ):
@@ -985,12 +984,8 @@ class ConversionInstalls:
             return False
         if read_is_only_tested(node):
             return False
-        parent = enclosing_operator(node)
-        return not (
-            isinstance(parent, JsMemberExpression)
-            and strip_parens(parent.object) is node
-            and key_text(parent) is not None
-        )
+        parent = enclosing_member_access(node)
+        return parent is None or key_text(parent) is None
 
     def _scan(self) -> frozenset[Node] | None:
         """

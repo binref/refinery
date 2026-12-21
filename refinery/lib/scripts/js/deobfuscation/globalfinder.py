@@ -34,7 +34,7 @@ from refinery.lib.scripts.js.analysis.model import (
     GLOBAL_OBJECT_ALIASES,
     Binding,
     SemanticModel,
-    enclosing_operator,
+    call_of,
 )
 from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
@@ -183,12 +183,11 @@ def _bare_calls_outside(model: SemanticModel, binding: Binding, function: Node) 
     """
     calls: list[JsCallExpression] = []
     for reference in model.references(binding):
-        call = enclosing_operator(reference)
+        call = call_of(reference)
         if (
             isinstance(call, JsCallExpression)
-            and strip_parens(call.callee) is reference
             and not call.arguments
-            and not _within(call, function)
+            and not call.is_descendant_of(function)
         ):
             calls.append(call)
     return calls
@@ -740,12 +739,3 @@ def _function_declarations(binding: Binding | None, model: SemanticModel) -> lis
     if binding is None:
         return []
     return [decl.parent for decl in model.declarations_of(binding) if isinstance(decl.parent, FUNCTION_NODES)]
-
-
-def _within(node: Node, ancestor: Node) -> bool:
-    current = node.parent
-    while current is not None:
-        if current is ancestor:
-            return True
-        current = current.parent
-    return False

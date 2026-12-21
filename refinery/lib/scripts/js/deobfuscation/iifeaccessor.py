@@ -50,6 +50,7 @@ from refinery.lib.scripts.js.analysis.model import (
     Binding,
     ContainerRole,
     container_reference_role,
+    enclosing_member_access,
     enclosing_operator,
     hoists_its_functions,
 )
@@ -73,7 +74,6 @@ from refinery.lib.scripts.js.model import (
     JsFunctionDeclaration,
     JsFunctionExpression,
     JsIdentifier,
-    JsMemberExpression,
     JsObjectExpression,
     JsProperty,
     JsReturnStatement,
@@ -303,10 +303,7 @@ def _read_values_stay_in_the_call(cache: ModelCache, binding: Binding, held: lis
             return False
         read: Node = reference
         values: list[Node] = list(held)
-        while (
-            isinstance(member := enclosing_operator(read), JsMemberExpression)
-            and strip_parens(member.object) is read
-        ):
+        while (member := enclosing_member_access(read)) is not None:
             key = key_text(member)
             values = [value for container in _containers(values) for value in _values_read_under(container, key)]
             read = member

@@ -20,13 +20,13 @@ from refinery.lib.scripts.js.analysis.model import (
     Binding,
     SemanticModel,
     enclosing_operator,
+    is_invocation_target,
     is_member_write_target,
 )
 from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     BatchedUnitTransformer,
     insert_after_prologue,
-    is_receiver_binding_call,
     numeric_value,
     property_is_inherited,
     references_receiver_this,
@@ -160,7 +160,7 @@ def _collect_accesses_simple(
             return None
         if canonical_array_index(key) is None and property_is_inherited(list, key):
             return None
-        if is_receiver_binding_call(member):
+        if is_invocation_target(member):
             called.add(key)
         accesses.setdefault(key, []).append(member)
     for key in called:

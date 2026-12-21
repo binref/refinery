@@ -51,6 +51,7 @@ from refinery.lib.scripts.js.analysis.model import (
     arguments_reads_only_elements,
     container_reference_role,
     element_positions,
+    enclosing_member_access,
     enclosing_operator,
     is_invocation_target,
     is_member_write_target,
@@ -442,8 +443,8 @@ def _method_call_is_inert(reference: Node, methods: frozenset[str] | None) -> bo
     """
     if methods is None:
         return False
-    member = enclosing_operator(reference)
-    if not isinstance(member, JsMemberExpression) or strip_parens(member.object) is not reference:
+    member = enclosing_member_access(reference)
+    if member is None:
         return False
     if not is_invocation_target(member):
         return True
@@ -455,8 +456,8 @@ def _method_call_reads_an_array(reference: Node) -> bool:
     Whether *reference* is the receiver of a call of one of `_ARRAY_READING_METHODS`,
     `reference.slice(...)` or the tag `` reference.join`...` ``.
     """
-    member = enclosing_operator(reference)
-    if not isinstance(member, JsMemberExpression) or strip_parens(member.object) is not reference:
+    member = enclosing_member_access(reference)
+    if member is None:
         return False
     if not is_invocation_target(member):
         return False
@@ -2256,8 +2257,8 @@ class EffectJudgments:
         reads = self.model.reads_of(binding)
         self.model.read_around_the_reads_of(binding)
         for read in reads:
-            member = enclosing_operator(read)
-            if not isinstance(member, JsMemberExpression) or strip_parens(member.object) is not read:
+            member = enclosing_member_access(read)
+            if member is None:
                 use = max(use, FunctionUse.TOUCHED)
                 continue
             if key_may_be(member, names):

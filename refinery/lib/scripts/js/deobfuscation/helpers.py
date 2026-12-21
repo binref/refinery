@@ -2576,27 +2576,6 @@ def references_receiver_this(root: Node) -> bool:
     )
 
 
-def is_receiver_binding_call(member: Node) -> bool:
-    """
-    Return whether *member* is evaluated in a position where the resulting call binds its object as the
-    call's `this` receiver: the callee of a call `m(...)` (including an optional call `m?.(...)`) or the
-    tag of a tagged template. Transparent parentheses are seen through; a comma-sequence callee
-    `(0, m)()` yields a value rather than a Reference and so detaches the receiver, as does `new m()`
-    (a constructor receives a fresh `this`). This is the dual of `references_receiver_this`: detaching
-    *member* from its object preserves `this` unless the call site binds a receiver and the callee
-    observes one.
-    """
-    node = member
-    parent = node.parent
-    while isinstance(parent, JsParenthesizedExpression):
-        node, parent = parent, parent.parent
-    if isinstance(parent, JsCallExpression) and parent.callee is node:
-        return True
-    if isinstance(parent, JsTaggedTemplateExpression) and parent.tag is node:
-        return True
-    return False
-
-
 def receiver_this_expressions(root: Node) -> list[JsThisExpression]:
     """
     Every `this` bound to *root*'s own receiver, found along the receiver boundary

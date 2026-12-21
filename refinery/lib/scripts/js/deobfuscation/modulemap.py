@@ -49,6 +49,7 @@ from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.environment import FileKind
 from refinery.lib.scripts.js.analysis.model import (
     BindingKind,
+    enclosing_member_access,
     enclosing_operator,
     is_invocation_target,
     is_member_write_target,
@@ -315,8 +316,8 @@ def _decoded_somewhere(model: SemanticModel, binding: Binding) -> bool:
     (`JsModuleMapUnwrapper._site`).
     """
     for reference in model.references(binding):
-        read = enclosing_operator(reference)
-        if not isinstance(read, JsMemberExpression) or not read.computed or strip_parens(read.object) is not reference:
+        read = enclosing_member_access(reference)
+        if read is None or not read.computed:
             continue
         decode = enclosing_operator(read)
         if (

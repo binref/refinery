@@ -25,6 +25,7 @@ from refinery.lib.scripts.js.analysis.model import (
     Scope,
     SemanticModel,
     enclosing_operator,
+    is_invocation_target,
     is_member_write_target,
     statement_list_of,
 )
@@ -36,7 +37,6 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     collect_identifier_names,
     get_body,
     insert_after_prologue,
-    is_receiver_binding_call,
     is_valid_identifier,
     name_off_the_host,
     property_absent_from_written_chain,
@@ -111,7 +111,7 @@ def _a_method_may_observe_the_namespace(accesses: dict[str, list[Node]], model: 
     observe it.
     """
     for nodes in accesses.values():
-        if not any(is_receiver_binding_call(node) for node in nodes):
+        if not any(is_invocation_target(node) for node in nodes):
             continue
         values: list[Expression | None] = []
         for node in nodes:

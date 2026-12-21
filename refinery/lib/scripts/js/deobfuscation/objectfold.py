@@ -26,6 +26,7 @@ from refinery.lib.scripts.js.analysis.model import (
     Binding,
     Scope,
     SemanticModel,
+    enclosing_operator,
     is_direct_eval_call,
     is_use_position,
     strict_at,
@@ -65,7 +66,6 @@ from refinery.lib.scripts.js.model import (
     JsMemberExpression,
     JsNewExpression,
     JsObjectExpression,
-    JsParenthesizedExpression,
     JsProperty,
     JsPropertyKind,
     JsRegExpLiteral,
@@ -322,9 +322,7 @@ def _joins_a_constant_string(node: Node) -> bool:
             and static_string(joined) is not None
         ):
             return True
-    cursor = node
-    while isinstance(parent := cursor.parent, JsParenthesizedExpression):
-        cursor = parent
+    parent = enclosing_operator(node)
     return _is_concatenation(parent) and static_string(parent) is not None
 
 
@@ -336,7 +334,7 @@ def _is_concatenation(node: Node | None) -> bool:
     return isinstance(node, JsBinaryExpression) and node.operator == '+'
 
 
-def _call_of(member: JsMemberExpression) -> JsCallExpression | None:
+def _plain_call_of(member: JsMemberExpression) -> JsCallExpression | None:
     """
     The call *member* is the callee of, if any.
     """
@@ -887,7 +885,7 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
             value = prop_map.get(key)
             if value is None:
                 inherited.append((ref, member, key))
-            elif isinstance(value, JsFunctionExpression) and _call_of(member) is not None:
+            elif isinstance(value, JsFunctionExpression) and _plain_call_of(member) is not None:
                 calls.append((ref, member, key, value))
             else:
                 accessed_keys.add(key)
@@ -974,7 +972,7 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
         the reference has to stay as it is. Inlining reads facts about the program from the held
         models.
         """
-        call = _call_of(member)
+        call = _plain_call_of(member)
         assert call is not None
         replacement = try_inline_trivial_function(value, call, transformer=self, held=None)
         if replacement is not None:
@@ -995,7 +993,7 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
         frozen object throws in strict code and does nothing elsewhere.
         """
         is_function = isinstance(value, (JsFunctionExpression, JsArrowFunctionExpression))
-        if is_function and _call_of(member) is None:
+        if is_function and _plain_call_of(member) is None:
             return None
         if strict_at(value) != strict_at(member) and any(
             isinstance(node, FUNCTION_NODES) for node in value.walk()

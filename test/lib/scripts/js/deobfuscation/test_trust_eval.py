@@ -10,9 +10,10 @@ from test import TestBase, opportunity
 from test.lib.scripts import on_separate_lines
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.printing import printed
-from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_with_only
 
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
+from refinery.lib.scripts.js.deobfuscation.unused import JsUnusedCodeRemoval
 from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
@@ -159,6 +160,26 @@ class TestJsTrustedEvalDoesNotExcuseAnIndirectEval(TestJsDeobfuscator):
                 {_JUNK}
             """),
         )
+
+
+class TestJsTrustedEvalTellsADirectEvalByItsCallee(TestJsDeobfuscator):
+
+    def test_eval_handed_to_a_direct_eval_is_an_indirect_eval_that_keeps_the_global_it_reads(self):
+        self.assertEqual(
+            _deobfuscated('var secret = 1; eval(eval)("secret");', trust_eval=True),
+            cleandoc("""
+                var secret = 1;
+                eval(eval)("secret");
+            """),
+        )
+
+    def test_a_parenthesized_eval_is_a_direct_eval_the_option_trusts(self):
+        ast = deobfuscate_with_only(
+            JsParser('var s = 1; (eval)(c);').parse(),
+            JsUnusedCodeRemoval,
+            options=DeobfuscationOptions(trust_eval=True),
+        )
+        self.assertEqual(JsSynthesizer().convert(ast), '(eval)(c);')
 
 
 class TestJsTrustedEvalChangesNothingAboutAScriptThatRunsNoUnreadableCode(TestJsDeobfuscator):

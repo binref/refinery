@@ -1036,12 +1036,8 @@ def container_reference_role(node: ReferenceNode) -> ContainerRole:
     parent = enclosing_operator(node)
     if isinstance(parent, JsMemberExpression) and strip_parens(parent.object) is node:
         member: Node = parent
-        while True:
-            outer = enclosing_operator(member)
-            if isinstance(outer, JsMemberExpression) and strip_parens(outer.object) is member:
-                member = outer
-                continue
-            break
+        while (outer := enclosing_member_access(member)) is not None:
+            member = outer
         if _is_invocation_of(enclosing_operator(member), member):
             return ContainerRole.MEMBER_CALL
         return ContainerRole.MEMBER_WRITE if is_member_write_target(member) else ContainerRole.MEMBER_READ
@@ -1216,9 +1212,9 @@ def _function_reaches_its_prototype(read: Node) -> bool:
     key that keeps yielding that prototype and writes through what it yields or hands it on
     (`_prototype_surface_escapes`). Any other key it reads names a property of `Function` itself.
     """
-    if _call_of(read) is not None or _read_forwards_no_alias(read):
+    if call_of(read) is not None or _read_forwards_no_alias(read):
         return False
-    access = _enclosing_member_access(read)
+    access = enclosing_member_access(read)
     if access is None:
         return True
     if not key_may_be(access, _PROTOTYPE_KEEPING_KEYS):
@@ -1238,7 +1234,7 @@ def _prototype_surface_escapes(access: JsMemberExpression) -> bool:
     """
     cursor: JsMemberExpression = access
     while True:
-        outer = _enclosing_member_access(cursor)
+        outer = enclosing_member_access(cursor)
         if outer is None:
             if _is_invocation_of(enclosing_operator(cursor), cursor):
                 return False
@@ -1856,7 +1852,7 @@ def loop_head_assigns(declarator: JsVariableDeclarator) -> bool:
     return isinstance(head, (JsForInStatement, JsForOfStatement)) and head.left is declaration
 
 
-def enclosing_function(node: Node) -> Node | None:
+def enclosing_function(node: Node) -> JsFunctionNode | None:
     """
     The nearest function node — declaration, expression, or arrow — that lexically encloses *node*, or
     `None` when *node* sits at the top level below no function.
@@ -2066,10 +2062,9 @@ def _constructs_unseen(node: Node, assumptions: KeyAssumptions) -> bool:
     if isinstance(node.object, JsIdentifier) and node.object.name == 'new':
         if read_is_only_tested(node):
             return False
-        parent = enclosing_operator(node)
+        parent = enclosing_member_access(node)
         return not (
-            isinstance(parent, JsMemberExpression)
-            and strip_parens(parent.object) is node
+            parent is not None
             and not is_member_write_target(parent)
             and key_is(parent, _NEW_TARGET_KEYS_READ_IN_PLACE, NO_IS_STRICTER)
         )
@@ -2214,7 +2209,7 @@ def constructed_class(function: Node) -> JsClassDeclaration | JsClassExpression 
     return cls if isinstance(cls, (JsClassDeclaration, JsClassExpression)) else None
 
 
-def _call_of(node: Node) -> JsCallExpression | JsNewExpression | None:
+def call_of(node: Node) -> JsCallExpression | JsNewExpression | None:
     """
     The call or `new` that *node*, through any parentheses, is the callee of, or `None`.
     """
@@ -2235,7 +2230,7 @@ def opaque_global_write(member: JsMemberExpression, may_be_global: Callable[[Nod
     """
     if is_member_write_target(member):
         return key_text(member) is None and may_be_global(member.object)
-    call = _call_of(member)
+    call = call_of(member)
     if not isinstance(call, JsCallExpression):
         return False
     return any(
@@ -3312,13 +3307,13 @@ def _invocation(read: Node) -> tuple[ShownCall, bool] | None:
     where it has no second argument, and arguments not written out otherwise. `None` where the
     read is not invoked in one of these ways.
     """
-    direct = _call_of(read)
+    direct = call_of(read)
     if direct is not None:
         return ShownCall(direct, direct.arguments), False
-    method = _enclosing_member_access(read)
+    method = enclosing_member_access(read)
     if method is None:
         return None
-    call = _call_of(method)
+    call = call_of(method)
     if not isinstance(call, JsCallExpression) or not key_is(method, _CALL_OR_APPLY, NO_IS_STRICTER):
         return None
     arguments = call.arguments
@@ -3689,7 +3684,7 @@ def arguments_reads_only_elements(binding: Binding) -> bool:
     for reference in [
         *binding.reads, *binding.writes, *binding.dynamic_refs, *binding.indefinite_writes,
     ]:
-        member = _enclosing_member_access(reference)
+        member = enclosing_member_access(reference)
         if member is None:
             return False
         if is_member_write_target(member):
@@ -3821,7 +3816,7 @@ def _is_global_alias_access(node: Node) -> bool:
     return not isinstance(base, JsIdentifier) or base.name != 'arguments'
 
 
-def _enclosing_member_access(node: Node) -> JsMemberExpression | None:
+def enclosing_member_access(node: Node) -> JsMemberExpression | None:
     """
     The member access *node* is the receiver of, looking through any parentheses written around it,
     or `None` where *node* is used as something other than a receiver. `(arguments)[0]` reaches its
@@ -4097,7 +4092,7 @@ def _builds_code_on_the_spot(member: JsMemberExpression) -> bool:
     if (invoked := _invocation(member)) is not None:
         handed = invoked[0].arguments
         return handed is None or bool(handed)
-    method = _enclosing_member_access(member)
+    method = enclosing_member_access(member)
     return method is not None and key_may_be(method, METHODS_RUNNING_A_FUNCTION)
 
 
@@ -5771,7 +5766,7 @@ class SemanticModel:
         nodes: list[Node] = []
         unkeyed: set[Node] = set()
         for read in holder.reads:
-            access = _enclosing_member_access(read)
+            access = enclosing_member_access(read)
             if access is None:
                 nodes.append(read)
                 continue
@@ -7443,11 +7438,8 @@ class SemanticModel:
             return None
         if not all(isinstance(e, (JsNumericLiteral, JsStringLiteral)) for e in sequence.expressions[:-1]):
             return None
-        callee: Node = sequence
-        while isinstance(callee.parent, JsParenthesizedExpression):
-            callee = callee.parent
-        call = callee.parent
-        if not isinstance(call, JsCallExpression) or call.callee is not callee or len(call.arguments) != 1:
+        call = call_of(sequence)
+        if not isinstance(call, JsCallExpression) or len(call.arguments) != 1:
             return None
         text = call.arguments[0]
         if not isinstance(text, JsStringLiteral) or text.value is None:
@@ -7692,15 +7684,8 @@ class SemanticModel:
         one position of the name the trusting model counts as the covered kind. Every other read of
         the name hands the intrinsic out for an indirect call, which no model trusts.
         """
-        cursor: Node | None = node
-        while isinstance(cursor.parent, JsParenthesizedExpression):
-            cursor = cursor.parent
-        call = cursor.parent
-        return (
-            isinstance(call, JsCallExpression)
-            and call.callee is cursor
-            and is_direct_eval_call(call)
-        )
+        call = call_of(node)
+        return call is not None and is_direct_eval_call(call)
 
     def _destructures_a_reflective_intrinsic(
         self, node: JsVariableDeclarator | JsAssignmentExpression,
@@ -9545,7 +9530,7 @@ class SemanticModel:
             denotes = self.resolve(node)
             if denotes is not None and denotes is not own:
                 continue
-            access = _enclosing_member_access(node)
+            access = enclosing_member_access(node)
             if access is not None and denotes is not None:
                 named = _aliased_parameter_positions(access, len(params))
                 if named is not None:
@@ -9691,7 +9676,7 @@ class SemanticModel:
         name or a `this` handed to a call is the one to hold it; for a `for-in` or an `in` test, any
         of the values its object may evaluate to (`_global_object_subject`).
         """
-        from refinery.lib.scripts.js.analysis.intrinsics import _is_member_object, denoting_leaves
+        from refinery.lib.scripts.js.analysis.intrinsics import denoting_leaves
         if isinstance(site, (JsIdentifier, JsThisExpression)):
             if call_whose_argument_may_be(site) is None:
                 return frozenset()
@@ -9699,7 +9684,7 @@ class SemanticModel:
         elif isinstance(site, JsForInStatement) or isinstance(site, JsBinaryExpression) and site.operator == 'in':
             leaves = [
                 leaf for leaf in denoting_leaves(site.right)
-                if isinstance(leaf, (JsIdentifier, JsThisExpression)) and not _is_member_object(leaf)
+                if isinstance(leaf, (JsIdentifier, JsThisExpression)) and enclosing_member_access(leaf) is None
             ]
         else:
             return frozenset()
@@ -9798,9 +9783,9 @@ class SemanticModel:
         further than `may_name_a_global` does, so a use of what it holds is a question about
         another object.
         """
-        from refinery.lib.scripts.js.analysis.intrinsics import _is_member_object, denoting_leaves
+        from refinery.lib.scripts.js.analysis.intrinsics import denoting_leaves
         for leaf in denoting_leaves(node):
-            if not isinstance(leaf, (JsIdentifier, JsThisExpression)) or _is_member_object(leaf):
+            if not isinstance(leaf, (JsIdentifier, JsThisExpression)) or enclosing_member_access(leaf) is not None:
                 continue
             if self._holds_the_global_object(leaf):
                 return leaf
@@ -10009,8 +9994,7 @@ class SemanticModel:
                 continue
             if self.resolve(reference) is not parameter:
                 continue
-            access = _enclosing_member_access(reference)
-            if access is not None and strip_parens(access.object) is reference:
+            if enclosing_member_access(reference) is not None:
                 return True
             if self._apply_receiver_is_safe(reference, mapping, visiting, depth) is not True:
                 return True
@@ -10125,11 +10109,11 @@ class SemanticModel:
                 continue
             if role is ContainerRole.ESCAPE:
                 return True
-            access = _enclosing_member_access(reference)
+            access = enclosing_member_access(reference)
             while access is not None:
                 if key_may_be(access, _DISPLACING_CHAIN_KEYS):
                     return True
-                access = _enclosing_member_access(access)
+                access = enclosing_member_access(access)
         return False
 
     def intrinsic_dispatch_trusted(self) -> bool:

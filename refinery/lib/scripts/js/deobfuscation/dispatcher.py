@@ -46,6 +46,7 @@ from refinery.lib.scripts import (
 )
 from refinery.lib.scripts.js.analysis.cache import model_cache
 from refinery.lib.scripts.js.analysis.model import (
+    enclosing_member_access,
     enclosing_operator,
     is_direct_eval_call,
     is_invocation_target,
@@ -825,10 +826,9 @@ def _read_dispatch(
         return None
     wrapped = kind == dispatcher.wrap_flag
     expression: Node = dispatch
-    holder = enclosing_operator(dispatch)
+    holder = enclosing_member_access(dispatch)
     if (
-        isinstance(holder, JsMemberExpression)
-        and strip_parens(holder.object) is dispatch
+        holder is not None
         and not holder.optional
         and access_key(holder) == dispatcher.wrap_key
     ):

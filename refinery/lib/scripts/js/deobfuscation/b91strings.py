@@ -42,6 +42,7 @@ from refinery.lib.scripts.js.analysis.model import (
     Binding,
     FunctionNames,
     SemanticModel,
+    enclosing_function,
     enclosing_operator,
     statement_list_of,
 )
@@ -341,9 +342,7 @@ def _functions_calling(model: SemanticModel, decoder: _Held) -> Iterator[JsFunct
     seen: set[int] = set()
     for binding in decoder.names.bindings:
         for read in binding.reads:
-            function = read.parent
-            while function is not None and not isinstance(function, FUNCTION_NODES):
-                function = function.parent
+            function = enclosing_function(read)
             if function is not None and function is not decoder.function and id(function) not in seen:
                 seen.add(id(function))
                 yield function
@@ -707,9 +706,7 @@ def _cache_confined(model: SemanticModel, cache: Binding) -> bool:
             continue
         if any(reference is site or reference.is_descendant_of(site) for site in sites):
             continue
-        function = reference.parent
-        while function is not None and not isinstance(function, FUNCTION_NODES):
-            function = function.parent
+        function = enclosing_function(reference)
         if function is None:
             return False
         if (known := accessors.get(id(function))) is None:

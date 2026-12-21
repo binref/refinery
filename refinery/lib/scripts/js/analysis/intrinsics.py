@@ -29,6 +29,7 @@ from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
     _Below,
     _governing_target,
+    enclosing_member_access,
     forwarded_operands,
     is_invocation_target,
     is_member_write_target,
@@ -514,7 +515,7 @@ class IntrinsicWrites:
         for leaf in denoting_leaves(value):
             if not model.knows(leaf):
                 return True
-            if not _is_member_object(leaf) and model.may_be_the_global_object(leaf):
+            if enclosing_member_access(leaf) is None and model.may_be_the_global_object(leaf):
                 return True
         return False
 
@@ -1762,11 +1763,8 @@ def owners_spelled_at(leaf: Node, assumptions: KeyAssumptions) -> frozenset[str]
     """
     if isinstance(leaf, JsCallExpression):
         return spelled_owners(leaf, assumptions)
-    cursor = leaf
-    while isinstance(parent := cursor.parent, JsParenthesizedExpression):
-        cursor = parent
-    if isinstance(parent, JsMemberExpression) and parent.object is cursor:
-        return spelled_owners(parent, assumptions)
+    if (access := enclosing_member_access(leaf)) is not None:
+        return spelled_owners(access, assumptions)
     return _NO_NAMES
 
 
@@ -1799,17 +1797,6 @@ def _innermost_member(node: JsMemberExpression) -> JsMemberExpression:
     while isinstance(inner := strip_parens(cursor.object), JsMemberExpression):
         cursor = inner
     return cursor
-
-
-def _is_member_object(node: Node) -> bool:
-    """
-    Whether *node* is the object a member access reads its property off, looking through
-    parentheses.
-    """
-    cursor = node
-    while isinstance(parent := cursor.parent, JsParenthesizedExpression):
-        cursor = parent
-    return isinstance(parent, JsMemberExpression) and parent.object is cursor
 
 
 def _member_chain_roots(node: Node | None) -> Iterator[JsIdentifier]:

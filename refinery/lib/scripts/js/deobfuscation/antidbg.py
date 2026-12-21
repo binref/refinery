@@ -33,7 +33,7 @@ from functools import partial
 
 from refinery.lib.scripts import Node, _remove_from_parent, is_attached
 from refinery.lib.scripts.js.analysis.cache import model_cache
-from refinery.lib.scripts.js.analysis.model import SemanticModel
+from refinery.lib.scripts.js.analysis.model import SemanticModel, call_of, enclosing_operator
 from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     binding_has_references,
@@ -204,9 +204,7 @@ def _removal_unit(call: JsCallExpression) -> JsCallExpression:
     fn = block.parent
     if not isinstance(fn, FUNCTION_NODES):
         return call
-    outer = fn.parent
-    while isinstance(outer, JsParenthesizedExpression):
-        outer = outer.parent
+    outer = enclosing_operator(fn)
     if isinstance(outer, JsCallExpression) and strip_parens(outer.callee) is fn:
         return outer
     return call
@@ -227,20 +225,6 @@ def _remove_expr(node) -> None:
         _remove_from_parent(p)
     else:
         _remove_from_parent(cur)
-
-
-def _invocation_of(reference) -> JsCallExpression | None:
-    """
-    The call `reference` is the callee of, looking through parentheses, or `None` when `reference` is
-    used for anything other than being called. This is the one reference shape whose removal
-    `_remove_structural` can make clean.
-    """
-    call = reference.parent
-    while isinstance(call, JsParenthesizedExpression):
-        call = call.parent
-    if isinstance(call, JsCallExpression) and strip_parens(call.callee) is reference:
-        return call
-    return None
 
 
 def _discardable_guard_invocations(model, binding, declarator) -> list[JsCallExpression] | None:
@@ -264,8 +248,8 @@ def _discardable_guard_invocations(model, binding, declarator) -> list[JsCallExp
             continue
         if not isinstance(reference, JsIdentifier):
             return None
-        call = _invocation_of(reference)
-        if call is None or not value_is_discarded(call):
+        call = call_of(reference)
+        if not isinstance(call, JsCallExpression) or not value_is_discarded(call):
             return None
         calls.append(call)
     return calls if calls else None
@@ -375,9 +359,7 @@ class JsRemoveSelfDefending(UnitTransformer):
         callee = strip_parens(node.callee)
         if isinstance(callee, JsIdentifier):
             factory_names.add(callee.name)
-        parent = node.parent
-        while isinstance(parent, JsParenthesizedExpression):
-            parent = parent.parent
+        parent = enclosing_operator(node)
         if isinstance(parent, JsCallExpression) and strip_parens(parent.callee) is node:
             unit = _removal_unit(parent)
             if not value_is_discarded(unit):

@@ -62,6 +62,7 @@ from refinery.lib.scripts.js.analysis.model import (
     Binding,
     FunctionNames,
     SemanticModel,
+    enclosing_member_access,
     enclosing_operator,
     is_invocation_target,
     is_member_write_target,
@@ -89,7 +90,6 @@ from refinery.lib.scripts.js.model import (
     JsMemberExpression,
     JsNewExpression,
     JsObjectExpression,
-    JsParenthesizedExpression,
     is_async_function,
     is_generator_function,
     object_member_access_runs_accessor,
@@ -889,11 +889,8 @@ class DominanceModel(DominatorModel):
         accesses: list[JsMemberExpression] = []
         for read in binding.reads:
             self.read_around(read)
-            node = read
-            access = node.parent
-            while isinstance(access, JsParenthesizedExpression):
-                node, access = access, access.parent
-            if not isinstance(access, JsMemberExpression) or access.object is not node:
+            access = enclosing_member_access(read)
+            if access is None:
                 return None
             accesses.append(access)
         every_access_runs_code = (

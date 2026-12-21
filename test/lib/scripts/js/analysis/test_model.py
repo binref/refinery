@@ -856,6 +856,12 @@ class TestSemanticModel(TestBase):
     def test_container_tagged_template_call_is_member_call(self):
         self.assertEqual(self._role('var a = [1]; a.tag`x`;'), ContainerRole.MEMBER_CALL)
 
+    def test_container_element_read_as_the_key_of_another_write_is_member_read(self):
+        self.assertEqual(self._role('var a = [1]; o[a[0]] = 9;'), ContainerRole.MEMBER_READ)
+
+    def test_container_element_read_as_the_key_of_another_call_is_member_read(self):
+        self.assertEqual(self._role('var a = [1]; o[a[0]]();'), ContainerRole.MEMBER_READ)
+
     def _ref_role(self, source: str, name: str = 'a') -> Role:
         ast, model = _model(source)
         ref = next(n for n in self._idents(ast, name) if model.binding_of(n) is None)

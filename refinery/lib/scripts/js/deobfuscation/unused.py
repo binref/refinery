@@ -71,6 +71,7 @@ from refinery.lib.scripts.js.analysis.model import (
     ScopeKind,
     SemanticModel,
     annex_b_suppressor_names,
+    enclosing_operator,
     is_binding_site,
     is_simple_assignment_target,
     is_the_this_of_a_script,
@@ -119,7 +120,6 @@ from refinery.lib.scripts.js.model import (
     JsNumericLiteral,
     JsObjectExpression,
     JsObjectPattern,
-    JsParenthesizedExpression,
     JsProperty,
     JsReturnStatement,
     JsScript,
@@ -205,9 +205,7 @@ def _observes_no_global_property(node: Node) -> bool:
     argument, a `for-in` subject, an initializer, a return value, a computed access with no static
     key — hands the object itself onward, where its properties are readable without being spelled.
     """
-    parent = node.parent
-    while isinstance(parent, JsParenthesizedExpression):
-        parent = parent.parent
+    parent = enclosing_operator(node)
     if isinstance(parent, JsMemberExpression) and strip_parens(parent.object) is node:
         key = access_key(parent)
         return key is not None and key not in _KEYS_HANDING_ON_THE_GLOBAL_OBJECT
@@ -1037,9 +1035,7 @@ class JsUnusedCodeRemoval(UnitTransformer):
             return False
         if not preserves_script_return(self.options):
             return True
-        statement = node.parent
-        while isinstance(statement, JsParenthesizedExpression):
-            statement = statement.parent
+        statement = enclosing_operator(node)
         return (
             not isinstance(statement, JsExpressionStatement)
             or not reaches_script_completion(statement, self.model.root)
