@@ -13,7 +13,9 @@ from __future__ import annotations
 import math
 import operator
 
-from typing import TYPE_CHECKING, Any, Callable, Iterable
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable
 
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
@@ -99,15 +101,41 @@ class HostApproximated(ArithmeticError):
 
 LONGEST_TEXT = 1_000_000
 """
-The length of the longest text a fold builds. An engine builds a longer one or throws at a limit
-of its own, and a deobfuscation that built every text a program spells would let the program decide
-how much memory it takes: `Array(1e6).fill(s).join(s)` spells a text of a trillion characters.
+The length of the longest text a fold builds in a program that spells less text than this itself
+(`longest_text`). An engine builds a longer one or throws at a limit of its own, and a
+deobfuscation that built every text a program spells would let the program decide how much memory
+it takes: `Array(1e6).fill(s).join(s)` spells a text of a trillion characters.
 """
+
+_longest_text: ContextVar[int] = ContextVar('longest_text', default=LONGEST_TEXT)
+
+
+def longest_text() -> int:
+    """
+    The length of the longest text a fold builds: `LONGEST_TEXT`, or the length of the text the
+    program being deobfuscated spells where that is longer (`texts_as_long_as`). A decoder that
+    unpacks a payload the program carries builds no more text than the program held, while a text
+    built by repeating one is held to this length whatever it repeats.
+    """
+    return _longest_text.get()
+
+
+@contextmanager
+def texts_as_long_as(length: int) -> Generator[None, None, None]:
+    """
+    Let every fold made inside the block build texts as long as *length*, where that is longer than
+    `LONGEST_TEXT` (`longest_text`).
+    """
+    token = _longest_text.set(max(LONGEST_TEXT, length))
+    try:
+        yield
+    finally:
+        _longest_text.reset(token)
 
 
 class TextTooLong(HostApproximated):
     """
-    Raised for a text longer than `LONGEST_TEXT`, before it is built. It is a value the host
+    Raised for a text longer than `longest_text`, before it is built. It is a value the host
     approximates, so every caller that refuses one of those refuses it as well.
     """
 
@@ -115,15 +143,16 @@ class TextTooLong(HostApproximated):
 def joined_text(parts: Iterable[str], separator: str = '') -> str:
     """
     The *parts* joined by *separator*, as `str.join` writes them, or `TextTooLong` raised once the
-    text would grow longer than `LONGEST_TEXT`, before the part that takes it past the limit is
+    text would grow longer than `longest_text`, before the part that takes it past the limit is
     joined. A text whose parts a program spells is built here, so that no more memory is taken than
     the longest text and one part.
     """
+    limit = longest_text()
     collected: list[str] = []
     length = -len(separator)
     for part in parts:
         length += len(separator) + len(part)
-        if length > LONGEST_TEXT:
+        if length > limit:
             raise TextTooLong
         collected.append(part)
     return separator.join(collected)

@@ -49,7 +49,7 @@ from refinery.lib.scripts.js.model import (
     JsStringLiteral,
     strip_parens,
 )
-from refinery.lib.scripts.js.values import LONGEST_TEXT
+from refinery.lib.scripts.js.values import longest_text
 
 _LIBRARY = (
     'function(){var r=String.fromCharCode,o="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=",'
@@ -287,7 +287,7 @@ class JsLZStringDecoder(ReplacingUnitTransformer):
             if (argument := _library_call(cache, call)) is None or argument.value is None:
                 continue
             try:
-                decompressed = decompress_from_utf16(argument.value, LONGEST_TEXT)
+                decompressed = decompress_from_utf16(argument.value, longest_text())
             except ValueError:
                 continue
             replacement = JsNullLiteral() if decompressed is None else make_string_literal(decompressed)

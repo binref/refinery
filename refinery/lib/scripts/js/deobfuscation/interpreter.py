@@ -115,7 +115,6 @@ from refinery.lib.scripts.js.values import (
     GLOBAL_VALUE_NAMES,
     JS_HOLE,
     JS_NULL,
-    LONGEST_TEXT,
     UNARY_OPS,
     HostApproximated,
     JsBuffer,
@@ -128,6 +127,7 @@ from refinery.lib.scripts.js.values import (
     joined_text,
     js_strict_equal,
     js_typeof,
+    longest_text,
     to_boolean,
     to_number,
     to_string,
@@ -349,20 +349,21 @@ def registered_builtin(key: tuple, environment: HostEnvironment) -> RegisteredBu
 
 def _as_a_value(fn: Callable) -> Callable:
     """
-    Wrap a builtin so what it produces enters the value domain as a fold may hold it. Every reader of
-    the registry — the interpreter and the simplifier — gets this without repeating the rules, and a
-    builtin added later is covered by being registered.
+    Wrap a builtin so what it produces enters the value domain as a fold may hold it. Every reader
+    of the registry — the interpreter and the simplifier — gets this without repeating the rules,
+    and a builtin added later is covered by being registered.
 
     A bare string it produces is held as UTF-16 code units, so a decode that introduces an astral
-    code point yields the surrogate pair a literal already is. That reaches only a string the builtin
-    returns directly: a string nested in a returned list or dict is the producer's own to normalize
-    (as `_json_to_value` does its keys and values). It is idempotent, because `to_code_units` leaves
-    a string already in code units untouched, and a no-op on any non-string result.
+    code point yields the surrogate pair a literal already is. That reaches only a string the
+    builtin returns directly: a string nested in a returned list or dict is the producer's own to
+    normalize (as `_json_to_value` does its keys and values). It is idempotent, because
+    `to_code_units` leaves a string already in code units untouched, and a no-op on any non-string
+    result.
 
-    A string longer than `refinery.lib.scripts.js.values.LONGEST_TEXT` is refused, and so is a value
-    the host approximates (`refinery.lib.scripts.js.values.HostApproximated`), which a builtin that
-    joins its text in parts (`refinery.lib.scripts.js.values.joined_text`) raises before the text
-    grows past that length.
+    A string longer than `refinery.lib.scripts.js.values.longest_text` code units is refused, and
+    so is a value the host approximates (`refinery.lib.scripts.js.values.HostApproximated`), which
+    a builtin that joins its text in parts (`refinery.lib.scripts.js.values.joined_text`) raises
+    before the text grows past that length.
     """
     def as_a_value(*args):
         try:
@@ -370,9 +371,9 @@ def _as_a_value(fn: Callable) -> Callable:
         except HostApproximated:
             raise InterpreterError
         if isinstance(result, str):
-            if len(result) > LONGEST_TEXT:
+            result = to_code_units(result)
+            if len(result) > longest_text():
                 raise InterpreterError
-            return to_code_units(result)
         return result
     return as_a_value
 
@@ -600,7 +601,7 @@ def _str_repeat(s: str, args: list[Value]) -> Value:
     """
     The text `repeat` writes: a count below zero or an infinite one throws, as the language says;
     no copies, and any number of copies of the empty text, are empty; and a text longer than any a
-    fold builds (`refinery.lib.scripts.js.values.LONGEST_TEXT`) is refused before it is built, where
+    fold builds (`refinery.lib.scripts.js.values.longest_text`) is refused before it is built, where
     an engine builds it or throws at a limit of its own.
     """
     number = to_number(args[0]) if args else 0.0
@@ -609,7 +610,7 @@ def _str_repeat(s: str, args: list[Value]) -> Value:
         _js_throw('RangeError', 'Invalid count value')
     if count == 0 or not s:
         return ''
-    if len(s) * count > LONGEST_TEXT:
+    if len(s) * count > longest_text():
         raise InterpreterError
     return s * count
 
@@ -618,7 +619,7 @@ def _str_pad(s: str, args: list[Value], prepend: bool) -> Value:
     """
     The text `padStart` or `padEnd` writes: the text itself where it is no shorter than the length
     asked for or the fill is empty, and a fill not handed is a space. A text longer than any a fold
-    builds (`refinery.lib.scripts.js.values.LONGEST_TEXT`) is refused before it is built, where an
+    builds (`refinery.lib.scripts.js.values.longest_text`) is refused before it is built, where an
     engine builds it or throws at a limit of its own.
     """
     target_len = _to_index(args[0]) if args else 0
@@ -626,7 +627,7 @@ def _str_pad(s: str, args: list[Value], prepend: bool) -> Value:
     needed = target_len - len(s)
     if needed <= 0 or not fill:
         return s
-    if target_len > LONGEST_TEXT:
+    if target_len > longest_text():
         raise InterpreterError
     pad = (fill * (needed // len(fill) + 1))[:needed]
     return pad + s if prepend else s + pad
@@ -1683,10 +1684,17 @@ class JsInterpreter:
         any statement of its body runs. A run reads the code of the function and of the functions in
         it, which it notes as the code of the function where it reads a model
         (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_code_below`).
+
+        A value the host approximates (`refinery.lib.scripts.js.values.HostApproximated`), a text
+        longer than a fold builds among them, ends the run as a refusal, as it does an evaluation
+        (`eval_expression`).
         """
-        if (model := self._model) is None:
-            return self._execute(func, arguments)
-        return model.reading_the_code_below(func, lambda: self._execute(func, arguments))
+        try:
+            if (model := self._model) is None:
+                return self._execute(func, arguments)
+            return model.reading_the_code_below(func, lambda: self._execute(func, arguments))
+        except HostApproximated:
+            raise InterpreterError
 
     def _execute(
         self,
@@ -2986,11 +2994,14 @@ class JsInterpreter:
         as `refinery.lib.scripts.js.values.joined_text` joins it, which refuses one longer than a
         fold builds before it is built.
         """
+        runs = [quasi.value for quasi in node.quasis]
+        if any(run is None for run in runs):
+            raise IrreducibleExpression(node)
+
         def parts() -> Iterator[str]:
-            for i, quasi in enumerate(node.quasis):
-                if quasi.value is None:
-                    raise IrreducibleExpression(node)
-                yield quasi.value
+            for i, run in enumerate(runs):
+                assert run is not None
+                yield run
                 if i < len(node.expressions):
                     value = self._eval(node.expressions[i])
                     self._require_uninterceptable(value)
@@ -3139,4 +3150,12 @@ class JsInterpreter:
         raise InterpreterError
 
     def eval_expression(self, expr) -> Value:
-        return self._eval(expr)
+        """
+        The value *expr* evaluates to. A value the host approximates
+        (`refinery.lib.scripts.js.values.HostApproximated`), a text longer than a fold builds among
+        them, ends the evaluation as a refusal.
+        """
+        try:
+            return self._eval(expr)
+        except HostApproximated:
+            raise InterpreterError

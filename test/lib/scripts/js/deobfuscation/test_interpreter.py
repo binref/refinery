@@ -1911,6 +1911,41 @@ class TestABuiltInRefusesAStringLongerThanAnyTheEngineFoldsBeforeBuildingIt(Test
             answers[label] = (refused, peak < 10_000_000)
         self.assertEqual(answers, {label: (True, True) for label in rows})
 
+    def test_a_text_that_is_too_long_in_code_units_but_not_in_code_points(self):
+        builtin = registered_builtin((str, 'toUpperCase'), HostEnvironment.universal)
+        assert builtin is not None
+        deseret_small_long_i = chr(0xD801) + chr(0xDC28)
+        with self.assertRaises(InterpreterError):
+            builtin.function(deseret_small_long_i * 600_000, [])
+
+
+class TestAFoldOfAProgramSpellingMoreTextThanAFoldBuildsElsewhere(TestJsDeobfuscator):
+
+    def test_a_text_joined_from_the_literals_of_the_program_is_built(self):
+        half = 'x' * 600_000
+        source = F"var a = '{half}'; var b = '{half}'; console.log((a + b).length);"
+        self.assertEqual(folded(source).splitlines()[-1], 'console.log(1200000);')
+
+
+@requires_node
+class TestAConversionOfAnArrayToATextLongerThanAFoldBuildsIsNoFold(TestJsDeobfuscator):
+
+    def test_each_program_still_prints(self):
+        each_program_still_prints(self, {
+            "console.log(function () { var s = 'x'.repeat(999999); return +[s, s]; }());": 'NaN\n',
+            "console.log(function () { var s = 'x'.repeat(999999); var o = {}; return o[[s, s]]; }());": 'undefined\n',
+        })
+
+
+@requires_node
+class TestAFoldOfAValueThatHoldsItselfEnds(TestJsDeobfuscator):
+
+    def test_each_program_still_prints(self):
+        each_program_still_prints(self, {
+            'var a = function () { var a = [0]; a[0] = a; return a; }(); console.log(a[0] === a);': 'true\n',
+            'var o = function () { var o = {}; o.s = o; return o; }(); console.log(o.s === o);': 'true\n',
+        })
+
 
 @requires_node
 class TestABuiltInIsFoldedToWhatTheEngineAnswers(TestJsDeobfuscator):

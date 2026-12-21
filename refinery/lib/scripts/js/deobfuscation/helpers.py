@@ -158,7 +158,6 @@ from refinery.lib.scripts.js.values import (
     GLOBAL_VALUE_NAMES,
     JS_HOLE,
     JS_NULL,
-    LONGEST_TEXT,
     OBJECT_VALUE_TYPES,
     UNARY_OPS,
     ArrayIterator,
@@ -168,6 +167,7 @@ from refinery.lib.scripts.js.values import (
     RegExpObject,
     converted_operands,
     converts_uninterceptably,
+    longest_text,
     to_boolean,
     to_string,
 )
@@ -787,19 +787,22 @@ MAX_RESULT_ARRAY_LEN = 260
 
 def _spells_more_text_than_a_fold_builds(value: object) -> bool:
     """
-    Whether the strings *value* holds, itself, its elements and the keys and values of its
-    properties at any depth, are longer together than `refinery.lib.scripts.js.values.LONGEST_TEXT`:
-    an array a fold computed may hold one long string many times over, and its literal spells each.
+    Whether the literal of *value* spells more than `refinery.lib.scripts.js.values.longest_text`
+    characters: an array a fold computed may hold one long string many times over, and its literal
+    spells each. Every string it holds, itself, its elements and the keys and values of its
+    properties at any depth, counts its length, and every other item at least the one character a
+    literal of it takes, so that the count ends for an array holding one array at every depth, of
+    which a literal is as long as its depth, and for one holding itself, of which there is none.
     """
+    limit = longest_text()
     total = 0
     pending: list[object] = [value]
     while pending:
         item = pending.pop()
-        if isinstance(item, str):
-            total += len(item)
-            if total > LONGEST_TEXT:
-                return True
-        elif isinstance(item, list):
+        total += len(item) if isinstance(item, str) else 1
+        if total > limit:
+            return True
+        if isinstance(item, list):
             pending.extend(item)
         elif isinstance(item, dict):
             pending.extend(item.keys())
@@ -1068,16 +1071,20 @@ def denoted_value(
     remembers every node nothing decided and answers it at once the next time. Each operator of a
     chain no fold decides would otherwise ask the whole chain below it again. The answer holds while
     neither the node nor the facts the models report change, so the set is the caller's to drop.
+
+    A value the host approximates (`refinery.lib.scripts.js.values.HostApproximated`) is decided by
+    nothing, a text longer than a fold builds among them.
     """
     node = strip_parens(node)
     if node is None:
         return False, None
-    if undecided is None:
-        return _denoted_value(node, model, uninterceptable, effects, None)
-    if node in undecided:
+    if undecided is not None and node in undecided:
         return False, None
-    known, value = _denoted_value(node, model, uninterceptable, effects, undecided)
-    if not known:
+    try:
+        known, value = _denoted_value(node, model, uninterceptable, effects, undecided)
+    except HostApproximated:
+        known, value = False, None
+    if not known and undecided is not None:
         undecided.add(node)
     return known, value
 

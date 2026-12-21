@@ -59,13 +59,26 @@ from refinery.lib.scripts.js.deobfuscation.unpassed import JsUnpassedParameters
 from refinery.lib.scripts.js.deobfuscation.unshuffle import JsArrayUnshuffle
 from refinery.lib.scripts.js.deobfuscation.unused import JsUnusedCodeRemoval
 from refinery.lib.scripts.js.deobfuscation.wrappers import JsCallWrapperInliner
-from refinery.lib.scripts.js.model import JsScript
+from refinery.lib.scripts.js.model import JsScript, JsStringLiteral, JsTemplateElement
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
+from refinery.lib.scripts.js.values import texts_as_long_as
 from refinery.lib.scripts.pipeline import (
     DeobfuscationPipeline,
     PipelineObserver,
     TransformerGroup,
 )
+
+
+def _text_spelled_by(ast: JsScript) -> int:
+    """
+    The length of the text the string literals and the runs of the template literals of *ast*
+    spell together.
+    """
+    return sum(
+        len(node.value)
+        for node in ast.walk()
+        if isinstance(node, (JsStringLiteral, JsTemplateElement)) and node.value is not None
+    )
 
 _pipeline = DeobfuscationPipeline(
     groups=[
@@ -235,12 +248,15 @@ class _Run(NamedTuple):
     def deobfuscated(self, observer: PipelineObserver | None) -> int:
         """
         Run the call as `deobfuscate` describes it, with *observer* called around every pass, and
-        return the steps it took.
+        return the steps it took. A fold of the call builds texts as long as the text the program
+        spells in its literals (`refinery.lib.scripts.js.values.texts_as_long_as`), so that a payload
+        the program carries is decoded whatever its length.
         """
-        steps = self.to_settlement(0, observer)
-        if self.models.intrinsic_writes.followable or not self.refusals.refused:
-            return steps
-        return self.assuming_followed_writes(steps, observer)
+        with texts_as_long_as(_text_spelled_by(self.ast)):
+            steps = self.to_settlement(0, observer)
+            if self.models.intrinsic_writes.followable or not self.refusals.refused:
+                return steps
+            return self.assuming_followed_writes(steps, observer)
 
     def to_settlement(self, steps: int, observer: PipelineObserver | None) -> int:
         """

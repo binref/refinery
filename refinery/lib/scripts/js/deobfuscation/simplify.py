@@ -107,6 +107,7 @@ from refinery.lib.scripts.js.utf16 import to_code_units
 from refinery.lib.scripts.js.values import (
     BINARY_OPS,
     BuiltinFunction,
+    HostApproximated,
     TextTooLong,
     converts_uninterceptably,
     joined_text,
@@ -1097,7 +1098,8 @@ class JsSimplifications(PinnedUnitTransformer):
         Naming the property converts the key, and an array or an object converts through a
         prototype method the file can replace: `Array.prototype.join = () => '2'` makes `'abc'[[1]]`
         read `'c'`. A key that is no primitive is therefore converted only where that conversion is
-        vouched for (`refinery.lib.scripts.js.deobfuscation.helpers.converted_operand`).
+        vouched for (`refinery.lib.scripts.js.deobfuscation.helpers.converted_operand`), and not
+        where it converts to a text longer than a fold builds.
         """
         if not node.computed:
             return node.property.name if isinstance(node.property, JsIdentifier) else None
@@ -1107,7 +1109,10 @@ class JsSimplifications(PinnedUnitTransformer):
         known, key = converted_operand(key, self._uninterceptable, self._effect_model, gated=True)
         if not known:
             return None
-        return to_string(key)
+        try:
+            return to_string(key)
+        except HostApproximated:
+            return None
 
     def _invoked_constructor(self, node: JsMemberExpression) -> Expression | None:
         """
