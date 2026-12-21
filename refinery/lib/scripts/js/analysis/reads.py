@@ -396,12 +396,11 @@ class ReadNotes:
             setattr(self, place, noted)
         return noted
 
-    def every_fact(self) -> set[Fact]:
+    def closure(self) -> Iterator[ReadNotes]:
         """
-        Every fact these notes and the notes they took note, read without joining what else they
-        note (`flattened`).
+        These notes and every note they took, directly or through other notes, each once, the notes
+        taken last first.
         """
-        facts: set[Fact] = set()
         seen: set[int] = set()
         pending: list[ReadNotes] = [self]
         while pending:
@@ -409,8 +408,17 @@ class ReadNotes:
             if id(notes) in seen:
                 continue
             seen.add(id(notes))
-            facts.update(notes.facts)
+            yield notes
             pending.extend(notes.taken.values())
+
+    def every_fact(self) -> set[Fact]:
+        """
+        Every fact these notes and the notes they took note, read without joining what else they
+        note (`flattened`).
+        """
+        facts: set[Fact] = set()
+        for notes in self.closure():
+            facts.update(notes.facts)
         return facts
 
     def flattened(self) -> ReadNotes:
@@ -421,13 +429,7 @@ class ReadNotes:
         sets: dict[str, set] = {place: set() for place in _SETS}
         facts: set[Fact] = set()
         whole = False
-        seen: set[int] = set()
-        pending: list[ReadNotes] = [self]
-        while pending:
-            notes = pending.pop()
-            if id(notes) in seen:
-                continue
-            seen.add(id(notes))
+        for notes in self.closure():
             for place, joined in maps.items():
                 for subject, kinds in getattr(notes, place).items():
                     joined[subject] = joined.get(subject, _NO_KINDS) | kinds
@@ -435,7 +437,6 @@ class ReadNotes:
                 joined.update(getattr(notes, place))
             facts.update(notes.facts)
             whole = whole or notes.whole
-            pending.extend(notes.taken.values())
         flat = ReadNotes(facts=facts, whole=whole)
         for place, joined in (*maps.items(), *sets.items()):
             setattr(flat, place, joined)
@@ -525,15 +526,8 @@ def settle_every_standing(notes: ReadNotes | None, unit_of: Callable[[Node], Nod
     """
     if notes is None:
         return
-    seen: set[int] = set()
-    pending = [notes]
-    while pending:
-        item = pending.pop()
-        if id(item) in seen:
-            continue
-        seen.add(id(item))
+    for item in notes.closure():
         item.settle_standing(unit_of)
-        pending.extend(item.taken.values())
 
 
 PARTS_READ: dict[ReadKind, Published] = {

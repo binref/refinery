@@ -633,28 +633,20 @@ def _global_objects_of(*hosts: str) -> _GlobalObjects:
     )
 
 
-_WINDOW_EVENT_HANDLERS = frozenset(name for name in _HOST_GLOBALS['window'].own if name.startswith('on'))
-"""
-The event handler attributes of a browser window: properties of the global object whose value the
-window calls when the event they name fires, so a function a script stores in one runs with no call
-in the file. The set is every name starting with `on` that the window holds (`_load_host_globals`).
-A name only another browser defines is missing, which keeps a store into it dead.
-"""
+def _event_handlers(host: str) -> frozenset[str]:
+    """
+    The event handler attributes of the global object of *host*: properties whose value the host
+    calls when the event they name fires, so a function a script stores in one runs with no call in
+    the file. The set is every name starting with `on` the global object holds or inherits
+    (`_load_host_globals`). A name only another browser defines is missing, which keeps a store
+    into it dead.
+    """
+    return frozenset(name for part in _HOST_GLOBALS[host] for name in part if name.startswith('on'))
 
 
-_WORKER_EVENT_HANDLERS = frozenset({
-    'onerror',
-    'onlanguagechange',
-    'onmessage',
-    'onmessageerror',
-    'onrejectionhandled',
-    'onrtctransform',
-    'onunhandledrejection',
-})
-"""
-The event handler attributes of a dedicated worker global scope, in the sense of
-`_WINDOW_EVENT_HANDLERS`, read out of the same browser.
-"""
+_WINDOW_EVENT_HANDLERS = _event_handlers('window')
+
+_WORKER_EVENT_HANDLERS = _event_handlers('worker')
 
 _WINDOW_ATTRIBUTES_READ_ON_STORE = frozenset({
     'location',

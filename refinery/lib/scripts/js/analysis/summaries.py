@@ -66,7 +66,7 @@ from refinery.lib.scripts.js.analysis.reads import (
     settle_every_standing,
 )
 from refinery.lib.scripts.js.analysis.units import RUN_UNITS
-from refinery.lib.scripts.js.analysis.writescan import ScanState
+from refinery.lib.scripts.js.analysis.writescan import ScanState, counted
 from refinery.lib.scripts.js.builtins import PURE_INTRINSIC_ROOTS
 from refinery.lib.scripts.js.keys import KeyAssumptions
 from refinery.lib.scripts.js.model import (
@@ -512,15 +512,6 @@ _FLAGS = ('writes_global', 'throws', 'calls_unknown', 'mutates_returned_local')
 _SETS = ('captured_writes', 'written_bindings', 'dead_zone_reads')
 
 
-def _count(counts: Counter, item: object, sign: int) -> bool:
-    value = counts[item] + sign
-    if value:
-        counts[item] = value
-    else:
-        del counts[item]
-    return value == 0 or value == sign
-
-
 class _Input(Counter):
     """
     What the units give one run (`Contribution`), counted, so that the part of a unit computed again
@@ -539,11 +530,11 @@ class _Input(Counter):
         counts = self
         for name in _FLAGS:
             if getattr(effects, name):
-                _count(counts, name, sign)
+                counted(counts, name, sign)
         for name in _SETS:
             for binding in getattr(effects, name):
-                _count(counts, (name, binding), sign)
-        return [callee for callee in contribution.callees if _count(counts, callee, sign)]
+                counted(counts, (name, binding), sign)
+        return [callee for callee in contribution.callees if counted(counts, callee, sign)]
 
     @property
     def callees(self) -> list[Node]:

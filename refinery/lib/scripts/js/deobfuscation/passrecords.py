@@ -88,17 +88,14 @@ from refinery.lib.scripts.analysis.units import UnitTree, UnitWalk
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.changes import (
     ASKED_OF_THE_RUN,
+    EVERY_REPORT_CHAIN,
     TOLD_THE_RUN,
     Changed,
-    EffectChange,
-    FlowChange,
     ModelChange,
     RecordChange,
     ReportChain,
     RunFact,
-    ScanChange,
     Standing,
-    TamperingChange,
     Unknown,
 )
 from refinery.lib.scripts.js.analysis.model import SemanticModel
@@ -232,19 +229,8 @@ class _Layout(NamedTuple):
 
 _LOOKING: frozenset[type[ReportChain]] = frozenset({ModelChange})
 """
-The states the records of a pass that asks no analysis read the reports of.
-"""
-
-_ASKING: frozenset[type[ReportChain]] = frozenset({
-    ModelChange,
-    RecordChange,
-    ScanChange,
-    EffectChange,
-    FlowChange,
-    TamperingChange,
-})
-"""
-The states the records of a pass that asks an analysis read the reports of.
+The states the records of a pass that asks no analysis read the reports of; one that asks reads
+those of every state (`refinery.lib.scripts.js.analysis.changes.EVERY_REPORT_CHAIN`).
 """
 
 
@@ -635,7 +621,7 @@ class _Looks(_LookBlocks):
         models = self._models
         if not self._transformer.asks:
             return models.standing(_LOOKING, frozenset())
-        return models.standing(_ASKING, frozenset() if index is None else index.states_named())
+        return models.standing(EVERY_REPORT_CHAIN, frozenset() if index is None else index.states_named())
 
     def _due(self) -> tuple[Sequence[Node], set[Node]]:
         """

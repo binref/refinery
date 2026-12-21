@@ -78,6 +78,7 @@ if TYPE_CHECKING:
     from refinery.lib.scripts.js.analysis.judgments import EffectJudgments
 
 _T = TypeVar('_T')
+_K = TypeVar('_K')
 
 CONVERSION_KEYS = frozenset({'toString', 'valueOf', '__proto__'})
 """
@@ -497,9 +498,7 @@ class ConversionInstalls:
         once, so a cycle of names adds nothing the names in it do not hold, and the answer is
         remembered per name.
         """
-        if name not in self._keys:
-            self._keys[name] = self._read_key_of_name(name)
-        return self._keys[name]
+        return self._remembered(self._keys, name, lambda: self._read_key_of_name(name))
 
     def _read_key_of_name(self, name: Binding | _ArgumentAt) -> bool | None:
         answer: bool | None = False
@@ -707,10 +706,7 @@ class ConversionInstalls:
         owner = receiver_owner(node)
         if not isinstance(owner, (JsFunctionDeclaration, JsFunctionExpression)):
             return False
-        fresh = self._fresh_receivers.get(owner)
-        if fresh is None:
-            fresh = self._fresh_receivers[owner] = self._receiver_is_fresh(owner)
-        return fresh
+        return self._remembered(self._fresh_receivers, owner, lambda: self._receiver_is_fresh(owner))
 
     def _receiver_is_fresh(self, owner: JsFunctionDeclaration | JsFunctionExpression) -> bool:
         """
@@ -790,10 +786,7 @@ class ConversionInstalls:
         binding = self._model.resolve(owner)
         if binding is None:
             return False
-        fresh = self._fresh_prototypes.get(binding)
-        if fresh is None:
-            fresh = self._fresh_prototypes[binding] = self._prototype_of_is_fresh(binding)
-        return fresh
+        return self._remembered(self._fresh_prototypes, binding, lambda: self._prototype_of_is_fresh(binding))
 
     def _prototype_of_is_fresh(self, binding: Binding) -> bool:
         """
@@ -1066,16 +1059,12 @@ class ConversionInstalls:
         return binding is not None and self._copies_under(arguments[2], binding)
 
     @staticmethod
-    def _remembered(
-        memo: dict[tuple[Binding, int], _T],
-        key: tuple[Binding, int],
-        compute: Callable[[], _T],
-    ) -> _T:
+    def _remembered(memo: dict[_K, _T], key: _K, compute: Callable[[], _T]) -> _T:
         """
-        The answer *compute* gives for a name read at a depth, remembered in *memo* under both. How
-        many more names a reader may follow decides its answer, so only a question at the same depth
-        shares it; and a reader that follows a name goes one step deeper, so no question is asked
-        again while it is being answered.
+        The answer *compute* gives for *key*, remembered in *memo*. Where the key is a name read at
+        a depth, how many more names a reader may follow decides its answer, so only a question at
+        the same depth shares it; and a reader that follows a name goes one step deeper, so no
+        question is asked again while it is being answered.
         """
         if key in memo:
             return memo[key]

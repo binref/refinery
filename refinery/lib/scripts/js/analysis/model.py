@@ -865,7 +865,7 @@ def pattern_binds_unread_names(target: Node | None) -> bool:
     return any(is_unread_source(node) for node in pattern_targets(target))
 
 
-def reference_role(node: ReferenceNode) -> Role:
+def reference_role(node: Node) -> Role:
     """
     Classify how a reference touches its binding: a plain read, a write-only target (the left of a
     simple `=`, including inside a destructuring pattern or a destructuring default, or a
@@ -1096,23 +1096,13 @@ def is_constructed_or_invoked(node: Node) -> bool:
 
 def is_member_write_target(member: Node) -> bool:
     """
-    Whether the outermost *member* of a container's access chain is being written rather than read: the
-    left of an assignment, the operand of `++`/`--` or `delete`, or a target of a `for-in`/`for-of` head
-    or a destructuring pattern (including a destructuring default, `[a.b = d] = ...`). The shared
-    `_governing_target` climb looks through destructuring containers and parentheses (`(a.b) = v`), so a
-    member nested in a pattern or a grouping is still recognized as a write, mirroring `reference_role`
-    and the binding-target climb in the liveness model.
+    Whether the outermost *member* of a container's access chain is being written rather than read,
+    in any role but a plain read (`reference_role`): the left of an assignment, the operand of
+    `++`/`--` or `delete`, or a target of a `for-in`/`for-of` head or a destructuring pattern
+    (including a destructuring default, `[a.b = d] = ...`), looked for through destructuring
+    containers and parentheses (`(a.b) = v`).
     """
-    governor, target = _governing_target(member)
-    if isinstance(governor, JsAssignmentExpression):
-        return strip_parens(governor.left) is target
-    if isinstance(governor, JsUpdateExpression):
-        return strip_parens(governor.argument) is target
-    if isinstance(governor, JsUnaryExpression):
-        return governor.operator == 'delete' and strip_parens(governor.operand) is target
-    if isinstance(governor, (JsForInStatement, JsForOfStatement)):
-        return strip_parens(governor.left) is target
-    return False
+    return reference_role(member) is not Role.READ
 
 
 def is_binding_site(node: JsIdentifier) -> bool:
@@ -1159,7 +1149,12 @@ def is_simple_assignment_target(node: Node) -> bool:
     )
 
 
-_VERDICT_UNARY_OPERATORS = frozenset({'!', 'typeof', 'void'})
+_IDENTITY_OPERATORS = frozenset({'typeof', 'void', '!'})
+"""
+The unary operators that take their operand to a type name or a truth value without entering the
+object protocol. `+`, `-` and `~` are not in it: `ToNumber` calls `valueOf`, which a poisoned
+`Object.prototype` answers with code that receives the operand as `this`.
+"""
 
 _VERDICT_BINARY_OPERATORS = frozenset({'===', '!=='})
 
@@ -1178,14 +1173,12 @@ def _read_forwards_no_alias(node: Node) -> bool:
     governor = enclosing_operator(node)
     if isinstance(governor, JsUnaryExpression):
         return (
-            governor.operator in _VERDICT_UNARY_OPERATORS
+            governor.operator in _IDENTITY_OPERATORS
             and strip_parens(governor.operand) is node
         )
     if isinstance(governor, JsBinaryExpression):
         return governor.operator in _VERDICT_BINARY_OPERATORS
-    if isinstance(governor, (JsIfStatement, JsWhileStatement, JsDoWhileStatement, JsForStatement)):
-        return governor.test is not None and strip_parens(governor.test) is node
-    if isinstance(governor, JsConditionalExpression):
+    if isinstance(governor, _TESTED_FORMS):
         return strip_parens(governor.test) is node
     return False
 
@@ -3913,14 +3906,6 @@ deep; the bound is what keeps a chain of mutual hand-offs from recurring forever
 """
 
 
-_IDENTITY_OPERATORS = frozenset({'typeof', 'void', '!'})
-"""
-The unary operators that take their operand to a type name or a truth value without entering the
-object protocol. `+`, `-` and `~` are not in it: `ToNumber` calls `valueOf`, which a poisoned
-`Object.prototype` answers with code that receives the operand as `this`.
-"""
-
-
 def _observes_identity_alone(governor: Node | None, operand: Node) -> bool:
     """
     Whether the construct governing a bare reference to a mapped `arguments` object observes only
@@ -3938,13 +3923,7 @@ def _observes_identity_alone(governor: Node | None, operand: Node) -> bool:
     """
     if isinstance(governor, JsUnaryExpression):
         return _is_unary_operand(governor, operand, _IDENTITY_OPERATORS)
-    if isinstance(governor, (
-        JsIfStatement,
-        JsWhileStatement,
-        JsDoWhileStatement,
-        JsForStatement,
-        JsConditionalExpression,
-    )):
+    if isinstance(governor, _TESTED_FORMS):
         return strip_parens(governor.test) is operand
     if isinstance(governor, JsForInStatement):
         return strip_parens(governor.right) is operand
@@ -4201,6 +4180,25 @@ def _filed(sites: dict[Node, list[Node]]) -> Mapping[Node, tuple[Node, ...]]:
     The sites the build filed under each node, as the read-only map a reader gets.
     """
     return MappingProxyType({node: tuple(filed) for node, filed in sites.items()})
+
+
+def _filed_sites(
+    filed: Mapping[Node, tuple[Node, ...]],
+    stored: dict[Node, list[Node]],
+    function: Node,
+    matches: Callable[[Node], bool],
+) -> Sequence[Node]:
+    """
+    The sites within *function* that *matches* recognizes, as the build filed them (*filed*) for a
+    scope that owns variables, or found once and kept in *stored* for any other node.
+    """
+    sites = filed.get(function)
+    if sites is not None:
+        return sites
+    found = stored.get(function)
+    if found is None:
+        found = stored[function] = [node for node in function.walk() if matches(node)]
+    return found
 
 
 def names_an_entrypoint(entrypoints: tuple[str, ...], name: str) -> bool:
@@ -7372,14 +7370,8 @@ class SemanticModel:
         The direct `eval` call sites within *function* as the model files them for a scope that owns
         variables, or computed once and memoized for any other node.
         """
-        filed = self._layers.direct_eval_sites.get(function)
-        if filed is not None:
-            return filed
-        stored = self._answers.direct_eval_sites
-        cached = stored.get(function)
-        if cached is None:
-            cached = stored[function] = [node for node in function.walk() if is_direct_eval_call(node)]
-        return cached
+        return _filed_sites(
+            self._layers.direct_eval_sites, self._answers.direct_eval_sites, function, is_direct_eval_call)
 
     def _function_has_direct_eval(self, function: Node) -> bool:
         return bool(self._direct_eval_sites(function))
@@ -7394,14 +7386,8 @@ class SemanticModel:
         are included, since a span inside one names the enclosing locals too. Filed and memoized the
         way `_direct_eval_sites` is.
         """
-        filed = self._layers.unread_source_sites.get(function)
-        if filed is not None:
-            return filed
-        stored = self._answers.unread_source_sites
-        cached = stored.get(function)
-        if cached is None:
-            cached = stored[function] = [node for node in function.walk() if is_unread_source(node)]
-        return cached
+        return _filed_sites(
+            self._layers.unread_source_sites, self._answers.unread_source_sites, function, is_unread_source)
 
     def _reads_reflective_intrinsic(self, node: JsIdentifier) -> bool:
         """
@@ -7853,13 +7839,7 @@ class SemanticModel:
         hand-overs of the global object and the copies Annex B makes.
         """
         kept = self._kept
-        return (
-            kept.identifier_refs,
-            kept.member_refs,
-            kept.arguments_refs,
-            kept.handed,
-            kept.copied,
-        )
+        return (*self._per_unit_groups(), kept.handed, kept.copied)
 
     def _publish(self, stage: int) -> None:
         """

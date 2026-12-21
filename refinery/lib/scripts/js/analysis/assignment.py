@@ -40,6 +40,7 @@ to a least fixpoint, so no fact ever rests on itself.
 from __future__ import annotations
 
 from refinery.lib.scripts import Node, Statement
+from refinery.lib.scripts.analysis.cfg import reachable_from_any
 from refinery.lib.scripts.js.analysis.cfg import (
     CfgNode,
     ControlFlowGraph,
@@ -328,14 +329,7 @@ class DefiniteAssignmentModel:
         top = frozenset(self._tracked.values())
         state: dict[int, frozenset[Binding]] = {id(node): top for node in graph.nodes}
         state[id(graph.entry)] = entry
-        reachable: set[int] = set()
-        frontier = [graph.entry]
-        while frontier:
-            node = frontier.pop()
-            if id(node) in reachable:
-                continue
-            reachable.add(id(node))
-            frontier.extend(node.successors)
+        reachable = reachable_from_any([graph.entry])
         changed = True
         while changed:
             changed = False

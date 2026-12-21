@@ -530,6 +530,19 @@ class TamperingChange(ReportChain['TamperingChange']):
         return TamperingChange(frozenset(facts))
 
 
+EVERY_REPORT_CHAIN: frozenset[type[ReportChain]] = frozenset({
+    ModelChange,
+    RecordChange,
+    ScanChange,
+    EffectChange,
+    FlowChange,
+    TamperingChange,
+})
+"""
+The kinds of report the states of a model cache chain: one per state kept across edits.
+"""
+
+
 @dataclass(frozen=True, eq=False)
 class At:
     """

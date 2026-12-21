@@ -137,13 +137,21 @@ class _Counts:
         )
 
 
-def _move(counts: Counter[str], item: str, sign: int, touched: set[str], name: str | None = None) -> None:
+def counted(counts: Counter, item: object, sign: int) -> bool:
+    """
+    Count *item* in *counts* once more for a *sign* of one, once less for minus one, dropping it
+    where its count comes to zero, and tell whether the count left or reached zero.
+    """
     value = counts[item] + sign
     if value:
         counts[item] = value
     else:
         del counts[item]
-    if value == 0 or value == sign:
+    return value == 0 or value == sign
+
+
+def _move(counts: Counter[str], item: str, sign: int, touched: set[str], name: str | None = None) -> None:
+    if counted(counts, item, sign):
         touched.add(item if name is None else name)
 
 

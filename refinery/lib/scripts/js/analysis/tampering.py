@@ -79,6 +79,7 @@ from refinery.lib.scripts.js.analysis.model import (
     ScopeKind,
     SemanticModel,
     _pattern_reflective_exposure,
+    _PatternExposure,
 )
 from refinery.lib.scripts.js.analysis.reach import Holder, KeptAnswers, NoteIndex, Owner, reached
 from refinery.lib.scripts.js.analysis.reads import (
@@ -561,14 +562,13 @@ class _Gathered:
         return dominance.none_can_precede(self.grouped, anchor)
 
 
-class _Places(NamedTuple):
-    """
-    The places of a program that the facts of the program list, each as often as listed and in
-    the order listed (*listed*): the stores on the global object under a key only the runtime
-    resolves, the opaque reflective surfaces and the loads of code, each the result that holds its
-    sites (`refinery.lib.scripts.js.analysis.reach.Owner`, `Holder.STORE` and `Holder.FLOW`).
-    """
-    listed: tuple[Owner, ...]
+_Places = tuple[Owner, ...]
+"""
+The places of a program that the facts of the program list, each as often as listed and in the
+order listed: the stores on the global object under a key only the runtime resolves, the opaque
+reflective surfaces and the loads of code, each the result that holds its sites
+(`refinery.lib.scripts.js.analysis.reach.Owner`, `Holder.STORE` and `Holder.FLOW`).
+"""
 
 
 def _no_cache() -> ModelCache | None:
@@ -656,7 +656,7 @@ class TamperingState:
         those of every place are gathered as often as it is listed; a place listed whose sites are
         not found waits.
         """
-        now: Counter[Owner] = Counter(() if places is None else places.listed)
+        now: Counter[Owner] = Counter(() if places is None else places)
         before = self.listed
         for place in [place for place in before if place not in now]:
             if (held := self.sites_of(place).forget(place[1])) is not None:
@@ -671,7 +671,7 @@ class TamperingState:
                 self.gathered.remove(held[0], -change)
         self.listed = now
         self.position = {}
-        for at, place in enumerate(() if places is None else places.listed):
+        for at, place in enumerate(() if places is None else places):
             self.position.setdefault(place, at)
 
     def updated(self) -> None:
@@ -1217,11 +1217,11 @@ class TamperingModel:
                 return None
             if (stores := model.opaque_global_write_sites()) is None:
                 return None
-            return _Places((
+            return (
                 *((Holder.STORE, store) for store in stores),
                 *((Holder.FLOW, place) for place in model.opaque_reflection_sites()),
                 *((Holder.FLOW, place) for place in model.code_load_sites()),
-            ))
+            )
 
     def _part(self, unit: Node) -> tuple[_Site, ...]:
         """
@@ -1362,15 +1362,8 @@ class TamperingModel:
         builds, `eval` runs. `const {eval} = globalThis` is the same value-read of the intrinsic
         the bare name spells, so it starts the same walk.
         """
-        if isinstance(site, JsVariableDeclarator):
-            pattern, source = site.id, site.init
-        else:
-            pattern, source = site.left, site.right
-        if not isinstance(pattern, JsObjectPattern):
+        if (exposure := self._global_pattern_exposure(site)) is None:
             return []
-        if not self._may_be_global_object(source):
-            return []
-        exposure = _pattern_reflective_exposure(pattern)
         return [(name, name != 'eval') for name in exposure.named]
 
     def _destructuring_reads_a_reflective_intrinsic_imprecisely(
@@ -1385,14 +1378,25 @@ class TamperingModel:
         otherwise `builtins_intact_at` would clear on an empty site list. A named key with a
         non-identifier value already falls back through `_destructured_binding`.
         """
+        if (exposure := self._global_pattern_exposure(site)) is None:
+            return False
+        return exposure.dynamic_key or exposure.rest
+
+    def _global_pattern_exposure(
+        self, site: JsVariableDeclarator | JsAssignmentExpression,
+    ) -> _PatternExposure | None:
+        """
+        What the object pattern at *site* reads of the reflective intrinsics
+        (`refinery.lib.scripts.js.analysis.model._pattern_reflective_exposure`), where its source
+        may be the global object; `None` for any other pattern or source.
+        """
         if isinstance(site, JsVariableDeclarator):
             pattern, source = site.id, site.init
         else:
             pattern, source = site.left, site.right
         if not isinstance(pattern, JsObjectPattern) or not self._may_be_global_object(source):
-            return False
-        exposure = _pattern_reflective_exposure(pattern)
-        return exposure.dynamic_key or exposure.rest
+            return None
+        return _pattern_reflective_exposure(pattern)
 
     def _destructured_binding(
         self, site: JsVariableDeclarator | JsAssignmentExpression, name: str,
@@ -1402,20 +1406,15 @@ class TamperingModel:
         pattern position declares for a declarator, or resolves for an assignment pattern. `None`
         when the model places no binding for it.
         """
-        if isinstance(site, JsVariableDeclarator):
-            for prop in _pattern_properties(site.id):
-                value = prop.value
-                if isinstance(value, JsIdentifier) and value.name == name:
-                    return self.model.declarator_store_binding(value)
-            return None
-        for prop in _pattern_properties(site.left):
+        declares = isinstance(site, JsVariableDeclarator)
+        for prop in _pattern_properties(site.id if declares else site.left):
             value = prop.value
             if isinstance(value, JsIdentifier) and value.name == name:
-                return self.model.resolve(value)
+                return self.model.declarator_store_binding(value) if declares else self.model.resolve(value)
         return None
 
 
-def _pattern_properties(pattern: Node) -> list[JsProperty]:
+def _pattern_properties(pattern: Node | None) -> list[JsProperty]:
     if not isinstance(pattern, JsObjectPattern):
         return []
     return [prop for prop in pattern.properties if isinstance(prop, JsProperty)]
@@ -1500,13 +1499,13 @@ def tampering_states_agree(kept: TamperingState, fresh: TamperingState) -> bool:
     if set(kept.places) - {root}:
         return False
     listing = checking._places()
-    listed_now = set(() if listing is None else listing.listed)
+    listed_now = set(() if listing is None else listing)
     if (places := kept.places.kept(root)) is not None:
         if (
             places[0] != listing
             or (fresh_places := fresh.places.kept(root)) is None
             or places[1].uncovered() != fresh_places[1].uncovered()
-            or kept.listed != Counter(() if places[0] is None else places[0].listed)
+            or kept.listed != Counter(() if places[0] is None else places[0])
         ):
             return False
     rebuilt = NoteIndex()

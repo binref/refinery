@@ -1884,14 +1884,6 @@ class EffectJudgments:
         """
         return name in self.intrinsic_writes.names
 
-    def _roots_unwritten(self, owner: str, roots: frozenset[str]) -> bool:
-        """
-        Whether the write scan finds neither *owner* nor any of *roots* written
-        (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.roots_unwritten`), asked of
-        each name.
-        """
-        return not any(self._name_written(name) for name in (owner, *roots))
-
     @read_path(ReadKind.WRITTEN, subject='name')
     def global_key_written(self, name: str, key: str) -> bool:
         """
@@ -2024,7 +2016,7 @@ class EffectJudgments:
             for site in self.model.opaque_reflection_sites()
         ):
             return False
-        return self._roots_unwritten(owner, roots)
+        return self.intrinsic_writes.roots_unwritten(owner, roots)
 
     def read_chain_intact(self, value_type: type, region: list[Node] | None = None) -> bool:
         """
@@ -2070,8 +2062,7 @@ class EffectJudgments:
         unresolvable `eval` could in principle have written a prototype, which is no worse than the
         nothing they asked before.
         """
-        owner = PROTOTYPE_OWNERS.get(value_type.__name__)
-        return owner is not None and self._roots_unwritten(owner, INHERITED_CHAIN_ROOTS)
+        return self.intrinsic_writes.chain_roots_unwritten(value_type)
 
     def function_object_untouched(self, function: Node, exempt: Sequence[Node] = ()) -> bool:
         """
