@@ -1745,7 +1745,7 @@ def is_closed_expression(node: Node, allowed_names: set[str]) -> bool:
     return all(is_closed_expression(child, allowed_names) for child in children)
 
 
-def _collect_unconditional_evaluation(expr: Node) -> list[str | None]:
+def _collect_unconditional_evaluation(expr: Node, into_calls: bool = False) -> list[str | None]:
     """
     Walk *expr* in evaluation order, descending only into children that are unconditionally
     evaluated — not short-circuit branches, not ternary arms, not a logical assignment's right
@@ -1754,7 +1754,10 @@ def _collect_unconditional_evaluation(expr: Node) -> list[str | None]:
     interleaved with `None` for every operation that can run code or raise where it applies: a call,
     a `new`, a tagged template, a member access (its getter or setter), and an operator's coercion
     of its operands. An argument substituted at a name after such a marker no longer evaluates
-    before the body's operations the way it did at the call site.
+    before the body's operations the way it did at the call site. With *into_calls*, the callee and
+    the arguments of a call or a `new` that no optional link may cut short are walked before the
+    marker of the call, which runs once they are evaluated; spreading an argument runs code of its
+    own.
     """
     events: list[str | None] = []
     stack: list[Node | None] = [expr]
@@ -1766,10 +1769,27 @@ def _collect_unconditional_evaluation(expr: Node) -> list[str | None]:
         if isinstance(node, JsIdentifier):
             events.append(node.name)
             continue
+        children: list[Node | None]
+        if (
+            into_calls
+            and isinstance(node, (JsCallExpression, JsNewExpression))
+            and node.callee is not None
+            and not (isinstance(node, JsCallExpression) and node.optional)
+            and not optional_link_below(node.callee)
+        ):
+            children = [node.callee]
+            for argument in node.arguments:
+                if isinstance(argument, JsSpreadElement):
+                    children.extend((argument.argument, None))
+                else:
+                    children.append(argument)
+            children.append(None)
+            for child in reversed(children):
+                stack.append(child)
+            continue
         if isinstance(node, (JsCallExpression, JsNewExpression, JsTaggedTemplateExpression)):
             events.append(None)
             continue
-        children: list[Node | None]
         if isinstance(node, JsAssignmentExpression):
             children = [c for c in (node.left, node.right) if c is not None]
             if node.operator in LOGICAL_ASSIGNMENT_OPERATORS:
@@ -1956,6 +1976,7 @@ def is_safe_iife_inline(
     read_effect: Callable[[Node], bool] | None = None,
     call_established: Callable[..., bool] | None = None,
     arg_may_throw: Callable[[Node], bool] | None = None,
+    arg_is_stable: Callable[[Node], bool] | None = None,
 ) -> bool:
     """
     Verify that substituting IIFE arguments into the expressions the body evaluates, *parts* in the
@@ -1989,6 +2010,13 @@ def is_safe_iife_inline(
     `refinery.lib.scripts.js.analysis.model.SemanticModel.read_has_dynamic_effect`), an argument reading
     a bare name through a `with` body's dynamic scope counts as effectful — the read may fire the `with`
     object's getter or throw — so it too must not be dropped or reordered.
+
+    An argument free of effects reads a value at the call site, before the body runs, and a body
+    operation may change what it reads: `function (a, b) { return b[0]() + a; }(x, o)` runs a
+    function `o` holds before it reads `x`, which that function may write. Every argument but a
+    literal and one *arg_is_stable* vouches no code may change is therefore held to the same
+    discipline as an effectful one: each use of it is evaluated unconditionally and before the
+    body's first own operation.
 
     An argument whose evaluation may throw a `ReferenceError` no completed write establishes throws
     it when read as a value, but not when it fills a position the call's own body never reads it as
@@ -2033,7 +2061,7 @@ def is_safe_iife_inline(
                 and any(_param_read_tolerates_unresolvable(part, param_names[i]) for part in parts)
             ):
                 return False
-    effectful_indices = [
+    effectful = {
         i for i, arg in enumerate(call_args)
         if not side_effect_free(
             arg,
@@ -2042,13 +2070,18 @@ def is_safe_iife_inline(
             call_established=call_established,
             assumptions=UNHELD,
         )
-    ]
-    if not effectful_indices:
-        return True
-    effectful = set(effectful_indices)
-    for i in effectful_indices:
+    }
+    for i in effectful:
         if use_counts[param_names[i]] != 1:
             return False
+    changeable = {
+        param_names[i] for i, arg in enumerate(call_args)
+        if i not in effectful and not is_literal(arg) and not (arg_is_stable is not None and arg_is_stable(arg))
+    }
+    if changeable and not _read_before_the_body_runs_code(parts, changeable, use_counts):
+        return False
+    if not effectful:
+        return True
     events = [event for part in parts for event in _collect_unconditional_evaluation(part)]
     param_order = {name: i for i, name in enumerate(param_names)}
     exposed = {i for i, arg in enumerate(call_args) if not is_literal(arg)}
@@ -2073,6 +2106,26 @@ def is_safe_iife_inline(
             if j in effectful and i != j and (i < j) != (p < q):
                 return False
     return True
+
+
+def _read_before_the_body_runs_code(parts: Sequence[Node], names: set[str], use_counts: Counter[str]) -> bool:
+    """
+    Whether every use of the parameters *names* in *parts* is evaluated unconditionally and before
+    the body runs any code: a call, a member access or a conversion
+    (`_collect_unconditional_evaluation`). A call runs code only once its callee and its arguments
+    are evaluated, so a use in either comes before it.
+    """
+    seen: Counter[str] = Counter()
+    ran = False
+    for part in parts:
+        for event in _collect_unconditional_evaluation(part, into_calls=True):
+            if event is None:
+                ran = True
+            elif event in names:
+                if ran:
+                    return False
+                seen[event] += 1
+    return all(seen[name] == use_counts[name] for name in names)
 
 
 def substitute_params(
@@ -2425,32 +2478,43 @@ def host_landing_names(
     return chosen
 
 
+class _InlineOracles(NamedTuple):
+    """
+    The oracles `is_safe_iife_inline` sharpens its side-effect reading with (`_effect_oracles`).
+    """
+    call_pure: Callable[[JsCallExpression | JsNewExpression], bool] | None = None
+    read_effect: Callable[[Node], bool] | None = None
+    call_established: Callable[[JsCallExpression | JsNewExpression], bool] | None = None
+    arg_may_throw: Callable[[Node], bool] | None = None
+    arg_is_stable: Callable[[Node], bool] | None = None
+
+
 def _effect_oracles(
     transformer: Transformer,
     node: Node,
     held: ModelCache | None,
-) -> tuple[
-    Callable[[JsCallExpression | JsNewExpression], bool] | None,
-    Callable[[Node], bool] | None,
-    Callable[[JsCallExpression | JsNewExpression], bool] | None,
-    Callable[[Node], bool] | None,
-]:
+) -> _InlineOracles:
     """
-    The purity, dynamic-read, establishment, and may-throw oracles `is_safe_iife_inline` sharpens
-    its side-effect reading with, answering from *transformer*'s shared analysis cache over the
-    script holding *node* — or four `None` when *node* stands in no script, leaving the purely
+    The purity, dynamic-read, establishment, may-throw and stability oracles `is_safe_iife_inline`
+    sharpens its side-effect reading with, answering from *transformer*'s shared analysis cache over
+    the script holding *node* — or none when *node* stands in no script, leaving the purely
     syntactic reading. The may-throw oracle reports an argument whose evaluation may throw a
     `ReferenceError` no completed write establishes, whose throw the inliner keeps by refusing to
-    drop the argument or move a bare one under a `typeof`. Each oracle reads the cache at the moment
-    it is invoked rather than binding a model here: the models are built only when an argument
-    actually needs one, and a caller that mutates the tree between inline attempts pays for a
-    rebuild only where an oracle is consulted after the mutation. A pass that holds the models of
-    the script (*held*) is answered from those, and the script is not climbed to.
+    drop the argument or move a bare one under a `typeof`. The stability oracle vouches for an
+    argument that is a name no code may write once the file runs, but where it is spelled: no
+    function of the file writes it
+    (`refinery.lib.scripts.js.analysis.effects.EffectModel.some_function_can_mutate`), and no
+    write reaches it that the file does not spell where a reference records it. Each oracle reads
+    the cache at the moment it is invoked rather than binding a model here: the models are built
+    only when an argument actually needs one, and a caller that mutates the tree between inline
+    attempts pays for a rebuild only where an oracle is consulted after the mutation. A pass that
+    holds the models of the script (*held*) is answered from those, and the script is not climbed
+    to.
     """
     if held is None:
         root = tree_root(node)
         if not isinstance(root, JsScript):
-            return None, None, None, None
+            return _InlineOracles()
         script = root
 
         def models() -> ModelCache:
@@ -2475,7 +2539,24 @@ def _effect_oracles(
         return not cache.effects.is_side_effect_free(
             node, reads_may_throw=True, read_established=cache.read_established)
 
-    return call_pure, read_effect, call_established, arg_may_throw
+    def arg_is_stable(node: Node) -> bool:
+        name = strip_parens(node)
+        if not isinstance(name, JsIdentifier):
+            return False
+        cache = models()
+        model = cache.model
+        binding = model.resolve(name)
+        return (
+            binding is not None
+            and not cache.effects.some_function_can_mutate(binding)
+            and not cache.effects.mutators_escape(binding)
+            and not model.written_through_the_global_object(binding)
+            and not model.binding_maybe_reassigned_dynamically(binding)
+            and not model.reached_from_outside(binding)
+            and not model.reflection_can_reach(binding)
+        )
+
+    return _InlineOracles(call_pure, read_effect, call_established, arg_may_throw, arg_is_stable)
 
 
 def try_inline_trivial_function(
@@ -2517,10 +2598,7 @@ def try_inline_trivial_function(
         return None
     if not all(is_closed_expression(part, set(param_names)) for part in parts):
         return None
-    call_pure, read_effect, call_established, arg_may_throw = _effect_oracles(transformer, func, held)
-    if not is_safe_iife_inline(
-        parts, param_names, call_args, call_pure, read_effect, call_established, arg_may_throw,
-    ):
+    if not is_safe_iife_inline(parts, param_names, call_args, *_effect_oracles(transformer, func, held)):
         return None
     inlined: list[Expression] = []
     for part in parts:

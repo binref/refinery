@@ -500,7 +500,6 @@ class TestImmediatelyInvokedFunctionInlining(TestJsDeobfuscator):
         source = "'use strict'; var r = function (a, b) { 'use strict'; return a + b; }(1, 2); console.log(r);"
         self.assertEqual("'use strict';\nconsole.log(3);", self._deobfuscate(source))
 
-    @todo
     @requires_node
     def test_iife_argument_a_body_operation_writes_is_read_where_the_call_read_it(self):
         rows = {
@@ -516,6 +515,15 @@ class TestImmediatelyInvokedFunctionInlining(TestJsDeobfuscator):
                 """): '1\n',
         }
         each_program_still_prints(self, rows)
+
+    @requires_node
+    def test_iife_argument_read_past_a_short_circuit_is_read_where_the_call_read_it(self):
+        each_program_still_prints(self, {
+            a_program("""
+                var x = 1;
+                console.log(function (a, b) { return b() && a; }(x, function () { x = 2; return 1; }));
+                """): '1\n',
+        })
 
     def test_iife_inline_member_arg_landing_as_callee_is_neutralized(self):
         source = (
