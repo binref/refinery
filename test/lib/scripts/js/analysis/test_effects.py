@@ -1297,6 +1297,10 @@ class TestEffectModel(TestBase):
             'a negation': 'function f(q) { SINK(-q); }',
             'a template': 'function f(q) { SINK(`${q}`); }',
             'a sum over a copy': 'function f(q) { var a = q; SINK(a + 1); }',
+            'an update': 'function f(q) { SINK(q++); }',
+            'a compound assignment': 'function f(q) { var a = 1; SINK(a += q); }',
+            'a computed key': 'function f(o, k) { SINK(o[k]); }',
+            'a call': 'function f(q) { SINK(String(q)); }',
         }
         self.assertEqual(
             {label: self._converts_no_object_in_the_argument_of_sink(source) for label, source in rows.items()},
@@ -1307,7 +1311,7 @@ class TestEffectModel(TestBase):
         rows = {
             'a sum': 'function f(q) { var a = q + 1; SINK(a + 1); }',
             'a template': 'function f(q) { var a = -q; SINK(`${a}`); }',
-            'a name assigned twice': "function f(q) { var a = 1; a = 'x'; SINK(a * 2); }",
+            'a name assigned twice': 'function f(q) { var a = 1; a = \'x\'; SINK(a * 2); }',
             'a copy of such a name': 'function f(q) { var a = q + 1; var b = a; SINK(b - 1); }',
             'a name never assigned': 'function f() { var a; SINK(a + 1); }',
             'two names copying each other': 'function f() { var a = b; var b = a; SINK(a + 1); }',
@@ -1327,6 +1331,18 @@ class TestEffectModel(TestBase):
                 if isinstance(n, JsCallExpression) and isinstance(n.callee, JsIdentifier) and n.callee.name == 'SINK'
             )
             return lines_executed(lambda: effects.converts_no_object(sink.arguments[0]))
+        self.assertWorkGrowsLinearly(work, 50)
+
+    def test_the_work_of_asking_about_each_name_of_a_chain_of_copies_grows_linearly(self):
+        def work(length: int) -> int:
+            copies = ''.join(F'var a{i} = a{i - 1};' for i in range(1, length))
+            sinks = ''.join(F'SINK(a{i} + 1);' for i in range(length))
+            ast, effects = self._effects(F'function f() {{ var a0 = 1; {copies} {sinks} }}')
+            arguments = [
+                n.arguments[0] for n in ast.walk_in_order()
+                if isinstance(n, JsCallExpression) and isinstance(n.callee, JsIdentifier) and n.callee.name == 'SINK'
+            ]
+            return lines_executed(lambda: [effects.converts_no_object(argument) for argument in arguments])
         self.assertWorkGrowsLinearly(work, 50)
 
     def test_converting_a_name_that_may_hold_an_object_may_convert_one(self):

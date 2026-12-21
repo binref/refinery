@@ -15,6 +15,7 @@ from refinery.lib.scripts import (
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import EffectModel
+from refinery.lib.scripts.js.analysis.evaluation import evaluated_whenever_completed
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
     BindingKind,
@@ -22,6 +23,7 @@ from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
     pattern_identifiers,
     reference_role,
+    statement_list_of,
     stored_value,
 )
 from refinery.lib.scripts.js.analysis.reaching import ReachingModel
@@ -414,6 +416,32 @@ def _declarator_may_go(binding: Binding, entry: _CandidateEntry, model: Semantic
     )
 
 
+def _read_runs_once_with(declarator: JsVariableDeclarator, read: Node) -> bool:
+    """
+    Whether *read* is evaluated once on every run on which *declarator* is and on no other: the
+    statement declaring it and the statement holding the read stand in one statement list, the
+    second no earlier than the first, and each part is evaluated whenever its statement completes
+    (`refinery.lib.scripts.js.analysis.evaluation.evaluated_whenever_completed`). A read in a loop,
+    in a branch, or in a function the list holds is evaluated another number of times.
+    """
+    declaration = declarator.parent
+    if declaration is None or (holder := declaration.parent) is None:
+        return False
+    statements = statement_list_of(holder)
+    if statements is None or not any(statement is declaration for statement in statements):
+        return False
+    statement = read
+    while statement.parent is not holder:
+        if (statement := statement.parent) is None:
+            return False
+    order = [id(node) for node in statements]
+    return (
+        order.index(id(statement)) >= order.index(id(declaration))
+        and evaluated_whenever_completed(declarator, declaration)
+        and evaluated_whenever_completed(read, statement)
+    )
+
+
 def _moving_each_conversion_once(
     substitutions: list[_Substitution],
     candidates: dict[Binding, _CandidateEntry],
@@ -421,15 +449,20 @@ def _moving_each_conversion_once(
 ) -> list[_Substitution]:
     """
     The *substitutions*, but for each whose value converts what may be an object
-    (`refinery.lib.scripts.js.analysis.effects.EffectModel.converts_no_object`) and would leave
-    that evaluation standing where it was: a conversion asks code the object carries, so it has to
-    run as often as the program runs it. The substitution moves the evaluation only where it folds
-    the one read of the binding in the whole program, where the declarator holding the value goes
-    with it (`_declarator_may_go`), and where no other substitution of the round copies the read it
-    folds: the copies are taken before the round applies, and one taken of the value around the read
-    would keep the binding read. In `var a = q + 1; var b = a + 1; f(b);` with `q` a parameter, the
-    read of `a` stays in this round, since the substitution of `b` copies it, and the read of `b`
-    folds, since `a` holds a number.
+    (`refinery.lib.scripts.js.analysis.effects.EffectModel.converts_no_object`) and would not run
+    that conversion as often as the program does: a conversion asks code the object carries. The
+    substitution moves the evaluation only where it folds the one read of the binding in the whole
+    program, where that read runs once whenever the declarator does (`_read_runs_once_with`), where
+    the declarator holding the value goes with it (`_declarator_may_go`), and where no other
+    substitution of the round copies the read it folds: the copies are taken before the round
+    applies, and one taken of the value around the read would keep the binding read. With `q` a
+    parameter, the round deciding
+
+        var a = q + 1; var b = a + 1; f(b);
+
+    leaves the read of `a`, since the substitution of `b` copies it, and folds the read of `b`,
+    since `a` holds a number. A read in a loop stays, since it would run the conversion once for
+    every iteration. Whether the conversion moves past other code is not asked.
     """
     model = effects.model
     copied = {id(node) for substitution in substitutions for node in substitution.value.walk()}
@@ -438,6 +471,7 @@ def _moving_each_conversion_once(
         if effects.converts_no_object(substitution.value) or (
             id(substitution.target) not in copied
             and len(model.reads_of(substitution.binding)) == 1
+            and _read_runs_once_with(candidates[substitution.binding].declarator, substitution.target)
             and _declarator_may_go(substitution.binding, candidates[substitution.binding], model)
         )
     ]

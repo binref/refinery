@@ -66,7 +66,7 @@ from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
     forwarded_operands,
 )
-from refinery.lib.scripts.js.analysis.reads import ReadKind, read_path
+from refinery.lib.scripts.js.analysis.reads import ReadKind, ReadNotes, read_path, take
 from refinery.lib.scripts.js.analysis.summaries import (
     EffectState,
     EffectSummary,
@@ -102,6 +102,7 @@ from refinery.lib.scripts.js.model import (
     JsProperty,
     JsSequenceExpression,
     JsStringLiteral,
+    JsTaggedTemplateExpression,
     JsTemplateLiteral,
     JsUnaryExpression,
     JsUpdateExpression,
@@ -224,17 +225,26 @@ def _may_convert_an_object(node: Node, holds_no_object: _NameHoldsNoObject | Non
     """
     Whether the operation of *node* itself, not of its operands, may convert an operand that is an
     object, which asks that object's `valueOf`, `toString` or `Symbol.toPrimitive`: code the operand
-    carries. A converting unary operator and a converting binary operator other than a loose
-    comparison with `null` do so unless their operands cannot be objects
-    (`_value_cannot_be_an_object`), and a template literal converts each value it holds to a
-    string. An `in` or an `instanceof` runs code of its right operand whatever it is
-    (`_OBJECT_TESTING_BINARY_OPERATORS`).
+    carries. A converting unary operator, an update, an assignment that operates, and a converting
+    binary operator other than a loose comparison with `null` do so unless their operands cannot be
+    objects (`_value_cannot_be_an_object`); a template literal converts each value it holds to a
+    string, and a computed member access its key to a property key. An `in` or an `instanceof`
+    runs code of its right operand whatever it is (`_OBJECT_TESTING_BINARY_OPERATORS`).
     """
     if isinstance(node, JsUnaryExpression):
         return (
             node.operator in COERCING_UNARY_OPERATORS
             and not _value_cannot_be_an_object(node.operand, holds_no_object)
         )
+    if isinstance(node, JsUpdateExpression):
+        return not _value_cannot_be_an_object(node.argument, holds_no_object)
+    if isinstance(node, JsAssignmentExpression) and node.operator not in ('=', *LOGICAL_ASSIGNMENT_OPERATORS):
+        return not (
+            _value_cannot_be_an_object(node.left, holds_no_object)
+            and _value_cannot_be_an_object(node.right, holds_no_object)
+        )
+    if isinstance(node, JsMemberExpression) and node.computed:
+        return not _value_cannot_be_an_object(node.property, holds_no_object)
     if isinstance(node, JsBinaryExpression):
         if node.operator in _OBJECT_TESTING_BINARY_OPERATORS:
             return True
@@ -753,12 +763,17 @@ class EffectModel(EffectJudgments):
         whose binding the walk meets in turn. A binding the text spells no value for holds
         `undefined`, and names copying one another in a cycle hold only what enters the cycle. A
         read a `with` body governs resolves to no binding, since it may read a property of the
-        object of the body.
+        object of the body. The answer is kept per binding, and a walk that finds no object keeps it
+        for every binding it met, all of which it found holding none.
         """
-        model = self.model
-        start = model.resolve(node)
+        start = self.model.resolve(node)
         if start is None:
             return False
+        return self._answers.holds_no_object.answer(start, lambda notes: self._binding_holds_no_object(start, notes))
+
+    def _binding_holds_no_object(self, start: Binding, notes: ReadNotes) -> bool:
+        model = self.model
+        answers = self._answers.holds_no_object
         met = {start}
         pending = [start]
         while pending:
@@ -771,20 +786,31 @@ class EffectModel(EffectJudgments):
                         continue
                     if not isinstance(leaf, JsIdentifier) or (source := model.resolve(leaf)) is None:
                         return False
-                    if source not in met:
-                        met.add(source)
-                        pending.append(source)
+                    if source in met:
+                        continue
+                    if (kept := answers.kept(source)) is not None:
+                        take(kept[1])
+                        if not kept[0]:
+                            return False
+                        continue
+                    met.add(source)
+                    pending.append(source)
+        for binding in met:
+            if binding is not start:
+                answers.keep(binding, True, notes)
         return True
 
     def converts_no_object(self, node: Node) -> bool:
         """
         Whether evaluating *node* converts no operand that may be an object, which would run code
-        that object carries (`_may_convert_an_object`). Code inside a function written in *node* does
-        not run where *node* is evaluated and is not asked about. A pass that moves or copies an
-        evaluation asks this where it cannot promise that the conversion runs once and in its place.
+        that object carries (`_may_convert_an_object`). A call runs code that may convert anything.
+        Code inside a function written in *node* does not run where *node* is evaluated and is not
+        asked about. A pass that moves or copies an evaluation asks this where it cannot promise
+        that the conversion runs once and in its place.
         """
         return not any(
-            _may_convert_an_object(part, self.holds_no_object)
+            isinstance(part, (JsCallExpression, JsNewExpression, JsTaggedTemplateExpression))
+            or _may_convert_an_object(part, self.holds_no_object)
             for part in walk_scope(node)
         )
 

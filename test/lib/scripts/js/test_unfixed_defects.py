@@ -2609,6 +2609,30 @@ class TestAConversionWithAnEffectIsNeitherDroppedNorMoved(TestBase):
         )
 
 
+A_DEAD_READ_UNDER_A_KEY_WHOSE_CONVERSION_HAS_AN_EFFECT = {
+    a_program("""
+        var n = 0;
+        var k = { toString: function () { n++; return 'PI'; } };
+        Math[k];
+        console.log(n);
+    """): '1\n',
+    a_program("""
+        var n = 0;
+        function f(k) { var unused = Math[k]; return 1; }
+        f({ toString: function () { n++; return 'PI'; } });
+        console.log(n);
+    """): '1\n',
+}
+
+
+@requires_node
+class TestADeadReadKeepsTheConversionOfItsKey(TestBase):
+
+    @backlog
+    def test_each_program_still_prints(self):
+        each_program_still_prints(self, A_DEAD_READ_UNDER_A_KEY_WHOSE_CONVERSION_HAS_AN_EFFECT)
+
+
 A_RELOCATED_MAY_THROW_READ_KEEPS_ITS_ORDER = {
     a_program("""
         try {

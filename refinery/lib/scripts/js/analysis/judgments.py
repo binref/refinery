@@ -630,8 +630,8 @@ class _EffectAnswers:
     with the notes of what deciding it read (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`)
     since many askers take it, whether a value is immutable, whether a function reads its own
     `arguments`, whether a writer of a binding escapes, whether a function escapes, how a function
-    or a name is used, whether the program may run code it does not hold, and the intrinsic every
-    value of a binding denotes.
+    or a name is used, whether the program may run code it does not hold, the intrinsic every
+    value of a binding denotes, and whether a binding holds no object.
     """
     dead_zone_safe: dict[int, bool] = field(default_factory=dict)
     immutable: NotedAnswers[tuple[int, frozenset[str] | None, bool], bool] = field(
@@ -648,6 +648,7 @@ class _EffectAnswers:
     )
     runs_code_it_does_not_hold: NotedAnswers[None, bool] = field(default_factory=NotedAnswers)
     held_intrinsics: NotedAnswers[Binding, str | _GlobalObject | None] = field(default_factory=NotedAnswers)
+    holds_no_object: NotedAnswers[Binding, bool] = field(default_factory=NotedAnswers)
 
 
 def _weakest(left: _FreshKind, right: _FreshKind) -> _FreshKind:

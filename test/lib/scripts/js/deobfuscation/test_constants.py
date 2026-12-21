@@ -2976,6 +2976,38 @@ class TestAChainOfSumsConvertsItsOperandOnce(TestBase):
         self.assertEqual(behavior(folded(source, strict=False)), behavior(source))
 
 
+A_SUM_OVER_AN_OBJECT_READ_WHERE_IT_RUNS_ANOTHER_NUMBER_OF_TIMES = {
+    a_program("""
+        var n = 0;
+        var p = { valueOf: function () { n++; return 1; } };
+        function f(q) { var a = q + 1; for (var i = 0; i < 3; i++) { console.log(a); } }
+        f(p);
+        console.log(n);
+    """): '2\n2\n2\n1\n',
+    a_program("""
+        var n = 0;
+        var p = { valueOf: function () { n++; return 1; } };
+        function f(q, c) { var a = q + 1; if (c) { console.log(a); } }
+        f(p, false);
+        console.log(n);
+    """): '1\n',
+    a_program("""
+        var n = 0;
+        var p = { valueOf: function () { n++; return 1; } };
+        function f(q, c) { var a = q + 1; c && console.log(a); }
+        f(p, false);
+        console.log(n);
+    """): '1\n',
+}
+
+
+@requires_node
+class TestASumOverAnObjectReadInALoopOrABranchConvertsItOnce(TestBase):
+
+    def test_each_program_still_prints(self):
+        each_program_still_prints(self, A_SUM_OVER_AN_OBJECT_READ_WHERE_IT_RUNS_ANOTHER_NUMBER_OF_TIMES)
+
+
 def _the_static_block_of(ast: JsScript) -> JsStaticBlock:
     return next(node for node in ast.walk() if isinstance(node, JsStaticBlock))
 
