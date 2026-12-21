@@ -41,7 +41,7 @@ from typing import Callable
 
 class OutputTooLong(ValueError):
     """
-    Raised once the output of a stream exceeds the limit its caller gave.
+    Raised once the output of a stream is longer than its caller takes.
     """
 
 
@@ -55,23 +55,32 @@ def decompress_from_utf16(text: str, limit: int | None = None) -> str | None:
     The output of a stream can grow with the square of its length, and a stream whose output
     would exceed *limit* characters raises `OutputTooLong` once it does.
     """
+    return decompress_from_utf16_within(text, None if limit is None else lambda length: length > limit)
+
+
+def decompress_from_utf16_within(text: str, too_long: Callable[[int], bool] | None) -> str | None:
+    """
+    What `decompress_from_utf16` returns for *text*, where *too_long* answers whether an output of
+    the length it is handed is longer than the caller takes: it is asked each time the output grows,
+    and `OutputTooLong` is raised once it answers that it is.
+    """
     if not text:
         return None
     length = len(text)
-    return _decompress(length, 16384, lambda index: ord(text[index]) - 32 if index < length else 0, limit)
+    return _decompress(length, 16384, lambda index: ord(text[index]) - 32 if index < length else 0, too_long)
 
 
 def _decompress(
     length: int,
     reset: int,
     value_at: Callable[[int], int],
-    limit: int | None = None,
+    too_long: Callable[[int], bool] | None = None,
 ) -> str | None:
     """
     The library's `_decompress`. A number past the end of the input reads as zero bits, as the
     `NaN` the library reads there does under its bitwise `and`. Every entry of the dictionary but
     the first is one already written to the output and one more character, so bounding the output
-    by *limit* bounds the dictionary as well.
+    by *too_long* bounds the dictionary as well.
     """
     dictionary: dict[int, str] = {}
     enlarge_in = 4
@@ -131,8 +140,8 @@ def _decompress(
             return None
         result.append(entry)
         total += len(entry)
-        if limit is not None and total > limit:
-            raise OutputTooLong(F'the decompressed text exceeds {limit} characters')
+        if too_long is not None and too_long(total):
+            raise OutputTooLong(F'the decompressed text grew to {total} characters')
         dictionary[size] = previous + entry[0]
         size += 1
         enlarge_in -= 1

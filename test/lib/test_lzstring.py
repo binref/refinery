@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from test import TestBase
 
-from refinery.lib.lzstring import decompress_from_utf16
+from refinery.lib.lzstring import OutputTooLong, decompress_from_utf16, decompress_from_utf16_within
 
 #: The strings of a small program, compressed by the library an obfuscator inserted into its output.
 STRINGS_OF_A_PROGRAM = '\u0C62\u2C37\u4C27\u6062\u0590\u6420\u75A1\u4E20\u5A60\u2B23\u6C60\u1DC4\x8D\u582E\u34B4\u0490\u202B\u4021\u0820 '
@@ -33,3 +33,20 @@ class TestDecompressFromUTF16(TestBase):
 
     def test_an_output_within_the_limit_comes_back(self):
         self.assertEqual(decompress_from_utf16(STRINGS_OF_A_PROGRAM, 34), 'Fizz|Buzz|push|join|log|FizzBuzz: ')
+
+    def test_an_output_longer_than_the_limit_raises_that_it_is_too_long(self):
+        with self.assertRaises(OutputTooLong):
+            decompress_from_utf16(STRINGS_OF_A_PROGRAM, 20)
+
+
+class TestDecompressFromUTF16Within(TestBase):
+
+    def test_an_output_the_check_takes_comes_back(self):
+        self.assertEqual(
+            decompress_from_utf16_within(STRINGS_OF_A_PROGRAM, lambda length: length > 34),
+            'Fizz|Buzz|push|join|log|FizzBuzz: ',
+        )
+
+    def test_an_output_the_check_calls_too_long_raises_that_it_is_too_long(self):
+        with self.assertRaises(OutputTooLong):
+            decompress_from_utf16_within(STRINGS_OF_A_PROGRAM, lambda length: length > 20)
