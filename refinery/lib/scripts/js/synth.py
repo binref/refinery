@@ -873,8 +873,7 @@ class JsSynthesizer(Synthesizer):
         if node.body:
             self.visit(node.body)
 
-    def visit_JsClassExpression(self, node: JsClassExpression):
-        self._emit_class(node)
+    visit_JsClassExpression = _emit_class
 
     def visit_JsObjectPattern(self, node: JsObjectPattern):
         self._write('{')
@@ -1172,8 +1171,7 @@ class JsSynthesizer(Synthesizer):
 
     visit_JsFunctionDeclaration = _emit_function
 
-    def visit_JsClassDeclaration(self, node: JsClassDeclaration):
-        self._emit_class(node)
+    visit_JsClassDeclaration = _emit_class
 
     def visit_JsImportDeclaration(self, node: JsImportDeclaration):
         self._write('import ')

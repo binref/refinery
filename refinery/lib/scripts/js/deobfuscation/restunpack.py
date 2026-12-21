@@ -16,7 +16,6 @@ from typing import NamedTuple
 
 from refinery.lib.scripts import BodyEdit, Node, _replace_in_parent, is_attached, set_child_list
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
-from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
     SemanticModel,
@@ -188,23 +187,6 @@ def _stores_a_function_reading_no_receiver(model: SemanticModel, member: JsMembe
     if not isinstance(value, FUNCTION_NODES):
         return False
     return not model.reading_the_code_below(value, partial(references_receiver_this, value))
-
-
-def _truncated_before_every_access(
-    dominance: DominanceModel,
-    length_access: JsMemberExpression,
-    accesses: dict[str, list[JsMemberExpression]],
-) -> bool:
-    """
-    Whether the truncation writing *length_access* has run before every access of *accesses*, those
-    in nested functions included. Before the truncation, a slot past the truncated length still
-    holds the argument passed at its index, and a value written to it is gone once the truncation
-    runs; the fresh local the rewrite gives the slot holds neither. A nested function called before
-    the truncation reads the array as early as a read written there.
-    """
-    return dominance.runs_before_all(
-        length_access, (access for keyed in accesses.values() for access in keyed)
-    )
 
 
 def _numeric_key(value: float) -> str | None:
@@ -415,6 +397,14 @@ class JsRestArrayUnpacking(BatchedUnitTransformer[_Unpacking]):
         fn: JsFunctionExpression | JsFunctionDeclaration,
         cache: ModelCache,
     ) -> _Unpacking | None:
+        """
+        The unpacking of *fn*, or `None` where it is not one this pass makes. The truncation writing
+        the length of the rest array must have run before every access of the array, those in
+        nested functions included: before it, a slot past the truncated length still holds the
+        argument passed at its index, and a value written to it is gone once the truncation runs;
+        the fresh local the rewrite gives the slot holds neither. A nested function called before
+        the truncation reads the array as early as a read written there.
+        """
         model = cache.model
         if len(fn.params) != 1:
             return None
@@ -447,7 +437,10 @@ class JsRestArrayUnpacking(BatchedUnitTransformer[_Unpacking]):
             binding,
             partial(_collect_accesses_simple, model, binding, length_access, param_count),
         )
-        if accesses is None or not _truncated_before_every_access(cache.dominance, length_access, accesses):
+        if accesses is None:
+            return None
+        every_access = (access for keyed in accesses.values() for access in keyed)
+        if not cache.dominance.runs_before_all(length_access, every_access):
             return None
         if param_count > 0 and not any(str(i) in accesses for i in range(param_count)):
             return None

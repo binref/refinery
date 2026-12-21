@@ -332,17 +332,10 @@ class ModelCache(ModelCacheBase):
         '_liveness',
     )
 
-    # The tree readers every pinned pass reads, warmed at entry. `liveness` is a tree reader only
-    # `unused` reads, which names it to `warm`, so it stays in the guard set above yet out of the
-    # warm build — warming it would solve liveness in pinned blocks that never ask.
-    _WARM_SLOTS = (
-        '_model',
-        '_binding_records',
-        '_intrinsic_writes',
-        '_control_flow',
-        '_effects',
-        '_assignment',
-    )
+    # The tree readers every pinned pass reads, warmed at entry: all but `liveness`, a tree reader
+    # only `unused` reads, which names it to `warm`, so it stays in the guard set above yet out of
+    # the warm build — warming it would solve liveness in pinned blocks that never ask.
+    _WARM_SLOTS = tuple(slot for slot in _ROOT_SLOTS if slot != '_liveness')
 
     root: JsScript
     file_kind: FileKind

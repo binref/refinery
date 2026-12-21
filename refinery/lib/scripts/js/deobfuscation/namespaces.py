@@ -650,15 +650,16 @@ class JsNamespaceFlattening(BatchedScopeUnitTransformer[_NamespacePlan]):
         return moved
 
     @staticmethod
-    def _detect_single_assignments(
+    def _detect_function_assignments(
         body: list,
         name: str,
         flattenable: set[str],
-        rhs_predicate,
     ) -> dict[str, _PropertyAssignment]:
         """
-        Scan body-level statements for `NS.X = <rhs>` patterns where the RHS satisfies the given
-        predicate. Only returns entries where the property was assigned exactly once.
+        Detect single assignments of function expressions to namespace properties among the
+        statements of *body*, only where the property is assigned exactly once there:
+
+            NS.X = function(...) { ... }
         """
         counts: dict[str, int] = {}
         found: dict[str, _PropertyAssignment] = {}
@@ -677,7 +678,7 @@ class JsNamespaceFlattening(BatchedScopeUnitTransformer[_NamespacePlan]):
             if key is None or key not in flattenable:
                 continue
             counts[key] = counts.get(key, 0) + 1
-            if expr.right is not None and rhs_predicate(expr.right):
+            if isinstance(expr.right, JsFunctionExpression):
                 found[key] = _PropertyAssignment(expr.right, stmt, lhs)
         return {k: v for k, v in found.items() if counts.get(k) == 1}
 
@@ -691,24 +692,6 @@ class JsNamespaceFlattening(BatchedScopeUnitTransformer[_NamespacePlan]):
         for entry in hoisted.values():
             edit.splice(entry.statement, [])
         edit.apply()
-
-    @staticmethod
-    def _detect_function_assignments(
-        body: list,
-        name: str,
-        flattenable: set[str],
-    ) -> dict[str, _PropertyAssignment]:
-        """
-        Detect single assignments of function expressions to namespace properties:
-
-            NS.X = function(...) { ... }
-        """
-        return JsNamespaceFlattening._detect_single_assignments(
-            body,
-            name,
-            flattenable,
-            lambda rhs: isinstance(rhs, JsFunctionExpression),
-        )
 
     @staticmethod
     def _hoistable_functions(

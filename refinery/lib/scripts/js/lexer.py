@@ -426,11 +426,9 @@ class JsLexer:
         self.pos = length
         return src[start:self.pos], has_newline, False
 
-    def _read_string_escape(self) -> str:
+    def _read_string_escape(self) -> None:
         self.pos += 1
-        result, self.pos, _ = _decode_one_escape(
-            self.source, self.pos, len(self.source))
-        return result
+        _, self.pos, _ = _decode_one_escape(self.source, self.pos, len(self.source))
 
     def _read_string(self, quote: str) -> tuple[str, bool]:
         """

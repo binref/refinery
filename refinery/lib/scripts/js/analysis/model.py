@@ -3834,25 +3834,13 @@ def _enclosing_member_access(node: Node) -> JsMemberExpression | None:
     return None
 
 
-def _is_call_argument(node: Node) -> bool:
-    """
-    Whether *node* is written as an argument of a call or a `new`, so that evaluating the call hands
-    what it denotes to a body this walk does not read. The callee position is not one: a call on the
-    global object reaches the object as a receiver, which is the question
-    `may_be_global_object_base` answers, and a call *of* it throws.
-    """
-    governor = enclosing_operator(node)
-    if not isinstance(governor, (JsCallExpression, JsNewExpression)):
-        return False
-    return any(strip_parens(argument) is node for argument in governor.arguments)
-
-
 def _enclosing_call(node: Node) -> JsCallExpression | JsNewExpression | None:
     """
     The call or `new` *node* is written as an argument of, looking through parentheses, or `None`
-    when it is not an argument. This is the call whose body may observe what *node* denotes, and it
-    is recognized the way `_is_call_argument` recognizes the position — the two ask one question,
-    one for the answer and one for the call.
+    when it is not an argument. This is the call whose body may observe what *node* denotes:
+    evaluating the call hands it to a body this walk does not read. The callee position is not an
+    argument: a call on the global object reaches the object as a receiver, which is the question
+    `may_be_global_object_base` answers, and a call *of* it throws.
     """
     governor = enclosing_operator(node)
     if not isinstance(governor, (JsCallExpression, JsNewExpression)):
@@ -3866,7 +3854,7 @@ def call_whose_argument_may_be(node: Node) -> JsCallExpression | JsNewExpression
     """
     The call or `new` an argument of which may evaluate to *node*, or `None`. The walk climbs from
     *node* through the forms that hand the value of an operand on (`forwarded_operands`) and answers
-    the call whose argument the climb ends in. This is `_is_call_argument` widened by those forms,
+    the call whose argument the climb ends in. This is `_enclosing_call` widened by those forms,
     asked where a callee the object reaches wrapped in one still receives it: `f((t(), globalThis))`
     hands `f` the object as surely as `f(globalThis)` does, which the direct reading refuses.
     """
@@ -5203,26 +5191,17 @@ class SemanticModel:
         binding = self.resolve(node)
         return binding if binding is not None and binding.is_lexical else None
 
-    def reads_lexical_binding(self, node: JsIdentifier) -> bool:
-        """
-        Whether *node* is a read of a `let`, `const`, or `class` binding. The companion flag to
-        `read_may_throw`, which instead flags a name that may denote no binding at all; together
-        they are the complete set of reads a discarding context must not drop without a proof the
-        read is past its establishing point. The binding itself, when a caller needs it, comes from
-        `lexical_binding_read`.
-        """
-        return self.lexical_binding_read(node) is not None
-
     def read_may_raise_reference_error(self, node: JsIdentifier) -> bool:
         """
         Whether evaluating *node* as a read may raise a `ReferenceError`: it may denote no binding at
         all (`read_may_throw`) or it reads a `let`/`const`/`class` binding that may still be in its
-        temporal dead zone (`reads_lexical_binding`). The one flag a discarding context tests before
-        dropping a read; a context holding an ordering proof clears the dead-zone case through it
-        (`EffectModel.read_throws`), a context holding none fails closed and keeps the read
-        (`EffectModel._read_effectful_or_throwing`).
+        temporal dead zone (`lexical_binding_read`); together these are the complete set of reads a
+        discarding context must not drop without a proof the read is past its establishing point.
+        The one flag a discarding context tests before dropping a read; a context holding an
+        ordering proof clears the dead-zone case through it (`EffectModel.read_throws`), a context
+        holding none fails closed and keeps the read (`EffectModel._read_effectful_or_throwing`).
         """
-        return self.read_may_throw(node) or self.reads_lexical_binding(node)
+        return self.read_may_throw(node) or self.lexical_binding_read(node) is not None
 
     def statement_cannot_throw(
         self,
@@ -9062,7 +9041,7 @@ class SemanticModel:
         reader then sees, and one minted from a receiver that was some other object withdraws trust
         the file never gave up.
         """
-        return self._global_member_name(member, self._base_may_be_the_global_object, assumptions)
+        return self._global_member_name(member, self.may_be_the_global_object, assumptions)
 
     def _global_member_name(
         self,
@@ -9100,21 +9079,6 @@ class SemanticModel:
             or self.names_the_global_object(node)
         )
 
-    def _base_may_be_the_global_object(self, base: Node | None) -> bool:
-        """
-        Whether *base* may be the global object once the program runs: `_holds_the_global_object`
-        widened by the receiver a call supplies, which `may_be_global_object_base` states, and by
-        the forms that hand a value on: each node that may give *base* its value is asked
-        (`object_leaves`). Only a reader recording a reference asks this, and the argument for
-        admitting a receiver that turns out to be another object is written there.
-        """
-        return any(
-            (may_be_global_object_base(leaf) and not self._is_bound_here(leaf))
-            or self._spelled_and_only_stored(leaf)
-            or self.names_the_global_object(leaf)
-            for leaf in object_leaves(base)
-        )
-
     def _spelled_and_only_stored(self, node: Node | None) -> bool:
         """
         Whether *node* is a spelling of the global object (`GLOBAL_OBJECT_ALIASES`) whose binding
@@ -9140,9 +9104,17 @@ class SemanticModel:
         access, so a consumer deciding whether a write, an install, or a hand-over reached the
         global object shares this one reading rather than each spelling a narrower one — the miss of
         one narrower spelling is how a written global went unrecorded while the fold kept trusting
-        it.
+        it. This is `_holds_the_global_object` widened by the receiver a call supplies, which
+        `may_be_global_object_base` states, and by the forms that hand a value on. Only a reader
+        recording a reference asks this, and the argument for admitting a receiver that turns out to
+        be another object is written there.
         """
-        return self._base_may_be_the_global_object(node)
+        return any(
+            (may_be_global_object_base(leaf) and not self._is_bound_here(leaf))
+            or self._spelled_and_only_stored(leaf)
+            or self.names_the_global_object(leaf)
+            for leaf in object_leaves(node)
+        )
 
     def _is_bound_here(self, node: Node | None) -> bool:
         return (
@@ -9773,7 +9745,7 @@ class SemanticModel:
                 return _HandOver()
             if (listing := self._listing_of_keys(node, call)) is not None:
                 return _HandOver(listing=(node, *listing))
-            if not _is_call_argument(node) or self.global_object_argument_is_observed(node):
+            if _enclosing_call(node) is None or self.global_object_argument_is_observed(node):
                 return _HandOver(observed=node)
             return _HandOver()
         if isinstance(node, JsForInStatement):

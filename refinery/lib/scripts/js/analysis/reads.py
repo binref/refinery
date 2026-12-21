@@ -816,17 +816,13 @@ def watching(watcher: _Watcher) -> Callable[[], None]:
     return lambda: _watchers.remove(watcher)
 
 
-def _hand_on(notes: ReadNotes) -> None:
-    if _frames:
-        _frames[-1].took(notes)
-
-
 def take(notes: ReadNotes) -> None:
     """
     Hand *notes*, those of an answer kept beside no model, to the computation in progress, which
     takes them as it takes those of an answer kept with notes (`NotedAnswers`).
     """
-    _hand_on(notes)
+    if _frames:
+        _frames[-1].took(notes)
 
 
 def notes_the_run() -> bool:
@@ -914,7 +910,7 @@ class NotedAnswers(Generic[_Key, _Answer]):
             with noting(notes):
                 answer = compute(notes)
             held = self._held[key] = (answer, notes)
-        _hand_on(held[1])
+        take(held[1])
         return held[0]
 
     def kept(self, key: _Key) -> tuple[_Answer, ReadNotes] | None:

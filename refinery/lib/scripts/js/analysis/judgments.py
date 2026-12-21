@@ -1356,9 +1356,6 @@ class EffectJudgments:
         its length, whether a binding only ever holds a container built inside *func*: asked anew
         for each write through the binding, that costs every reference of the binding each time.
         """
-        return self._classify_member_write(member, func, fresh)
-
-    def _classify_member_write(self, member: JsMemberExpression, func: Node, fresh: dict[Binding, bool]) -> _WriteClass:
         if self.store_unobserved(member):
             return _WriteClass.UNOBSERVABLE
         base = member.object
@@ -1609,7 +1606,7 @@ class EffectJudgments:
         Orthogonal to freshness, and deliberately not merged with `_binding_fresh_kind`: this asks where a
         container *goes*, that asks where it *came from*. Both are needed and neither implies the other — a
         fresh literal can escape, and a parameter that never escapes was still not built here.
-        `_classify_member_write` is where the two compose. The records of the bindings keep the
+        `_member_write_class` is where the two compose. The records of the bindings keep the
         answer (`refinery.lib.scripts.js.analysis.records.ReferenceTest.CONTAINED`).
         """
         return self.intrinsic_writes.binding_records.holds(binding, ReferenceTest.CONTAINED)

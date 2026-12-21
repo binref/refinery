@@ -419,8 +419,8 @@ def _extract_function_body_code(
     """
     The body code string of a `Function` construction together with whether the construction binds
     parameters, or `None` where its arguments spell no body; whether its callee denotes the
-    intrinsic is asked first, by its caller (`_function_constructor_body`,
-    `JsReflectionInlining._resolved_constructor_call`). The shapes are the ones the callee can take:
+    intrinsic is asked first, by its callers (`JsReflectionInlining._resolved_constructor_call`,
+    `JsReflectionInlining._construction_held_by`). The shapes are the ones the callee can take:
 
         Function("code")                          the free global, by name
         new Function("code")                      the same, constructed
@@ -463,32 +463,12 @@ class _ResolvedConstruction(NamedTuple):
     """
     The `Function` construction a call invokes (`JsReflectionInlining._resolved_constructor_call`):
     the *construction*, the single-use temporary to *retire* once its sole read is inlined, the
-    *code* of its body, and whether it *binds* parameters (`_function_constructor_body`).
+    *code* of its body, and whether it *binds* parameters (`_extract_function_body_code`).
     """
     construction: Node
     retire: Binding | None
     code: str
     binds: bool
-
-
-def _function_constructor_body(
-    ctor_call: Node,
-    *,
-    intrinsic_callee: Callable[[Expression | None], bool],
-    eval_string: Callable[[Expression | None], str | None],
-) -> tuple[str, bool] | None:
-    """
-    Given the construction *ctor_call* itself — `Function("code")`, `new Function("code")`, or any
-    other spelling of the intrinsic its callee denotes — return its body code together with whether
-    the construction binds parameters. Returns `None` when *ctor_call* is not such a construction.
-    The caller decides how the constructed function is invoked and ORs in whether that invocation
-    passes arguments, since a body that binds either a parameter or a call argument cannot be inlined.
-    """
-    if not isinstance(ctor_call, (JsCallExpression, JsNewExpression)):
-        return None
-    if not intrinsic_callee(ctor_call.callee):
-        return None
-    return _extract_function_body_code(ctor_call, eval_string=eval_string)
 
 
 def _parse_construction_function(ctor_call: Node, code: str) -> tuple[JsScript, JsFunctionExpression] | None:
@@ -1973,7 +1953,7 @@ class JsReflectionInlining(PinnedUnitTransformer):
     ) -> _ResolvedConstruction | None:
         """
         The `Function` construction that *node* invokes with its body
-        (`_function_constructor_body`), paired with the single-use temporary to retire once its sole
+        (`_extract_function_body_code`), paired with the single-use temporary to retire once its sole
         read is inlined (or `None` to retire nothing). For the immediate forms —
         `Function("code")()`, `new Function(...)()`, `(function(){}).constructor("code")()` — the
         construction is `node`'s own callee. When the callee is a bare identifier, the construction is
@@ -1997,7 +1977,9 @@ class JsReflectionInlining(PinnedUnitTransformer):
         """
         callee = strip_parens(node.callee)
         if isinstance(callee, (JsCallExpression, JsNewExpression)):
-            body = self._construction_body(callee)
+            if not self._intrinsic_callee(callee.callee):
+                return None
+            body = _extract_function_body_code(callee, eval_string=self._eval_string)
             return None if body is None else _ResolvedConstruction(callee, None, *body)
         if not isinstance(callee, JsIdentifier):
             return None
@@ -2033,17 +2015,6 @@ class JsReflectionInlining(PinnedUnitTransformer):
             return None
         body = _extract_function_body_code(value, eval_string=self._eval_string)
         return None if body is None else _ResolvedConstruction(value, binding, *body)
-
-    def _construction_body(self, construction: Node) -> tuple[str, bool] | None:
-        """
-        The code of the body of *construction* and whether it binds parameters, or `None` where it
-        is no construction of the `Function` intrinsic (`_function_constructor_body`).
-        """
-        return _function_constructor_body(
-            construction,
-            intrinsic_callee=self._intrinsic_callee,
-            eval_string=self._eval_string,
-        )
 
     @_read_of_the_whole_program
     def _try_atomic_construction_inline(

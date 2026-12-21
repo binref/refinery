@@ -2476,10 +2476,6 @@ def _ends(machine: _StateMachine, env: _Env) -> bool | None:
     return total == machine.end_state
 
 
-def _apply_initial_state(var_names: list[str], values: list[_StateValue]) -> _StateEnv:
-    return dict(zip(var_names, values))
-
-
 def _initial_slots(
     routing: frozenset[_SlotPath],
     scope_param_name: str | None,
@@ -4239,7 +4235,7 @@ def _execute_machine(
     analysis, and emits structured control flow (while, if/else, break). Returns the run (`_Run`),
     the *main* run or a wrapper's.
     """
-    entry = _Env(_apply_initial_state(match.state_var_names, match.initial_state), slots, match.calls)
+    entry = _Env(dict(zip(match.state_var_names, match.initial_state)), slots, match.calls)
     cfg_result = _build_cfg(machine, entry, match, main)
     if cfg_result is None:
         return None

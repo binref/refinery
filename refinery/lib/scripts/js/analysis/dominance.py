@@ -290,7 +290,7 @@ class DominanceModel(DominatorModel):
         *strict*: a reference sharing the definition's node — an earlier operand of a sequence
         evaluated before it — is not accepted, since dominance is reflexive and orders the parts
         of one node no further; a declarator before it is a node of its own and is ordered. A
-        reference's function is its nearest enclosing function (its `_activation_of`), so a use in
+        reference's function is its nearest enclosing function (its `activation_of`), so a use in
         a function's parameter defaults is attributed to that function's invocation, not to the
         statement that declares it. Functions that reach each other's invocations — a recursive
         function, mutually recursive ones — are answered together
@@ -530,7 +530,7 @@ class DominanceModel(DominatorModel):
                     if isinstance(point, _HandOver):
                         activation: Node | _HandOver = point
                     else:
-                        activation = self._activation_of(point)
+                        activation = self.activation_of(point)
                         if (site := self._site_in(definition, activation)) is not None:
                             if not self._statement_completes_before(site, point):
                                 ordered[current] = False
@@ -582,7 +582,7 @@ class DominanceModel(DominatorModel):
         """
         if not isinstance(activation, (JsFunctionExpression, JsArrowFunctionExpression)):
             return False
-        site = self._site_in(definition, self._activation_of(activation))
+        site = self._site_in(definition, self.activation_of(activation))
         return site is not None and self._statement_completes_before(site, activation)
 
     def _entered(self, owner: Node, function: Node) -> bool:
@@ -618,7 +618,7 @@ class DominanceModel(DominatorModel):
             for point in self._reference_points(current) or ():
                 if isinstance(point, _HandOver):
                     continue
-                activation = self._activation_of(point)
+                activation = self.activation_of(point)
                 if activation is owner:
                     return True
                 if (kept := known.kept(activation)) is not None:
@@ -740,14 +740,7 @@ class DominanceModel(DominatorModel):
         Note, in the computation in progress, the graph of the run evaluating *element*, before
         code around *element* is read: that code is code of the run, which its graph is drawn from.
         """
-        self._activation_of(element)
-
-    def activation_of(self, element: Node) -> Node:
-        """
-        The run owner whose invocation evaluates *element*, or the script root when no run owner
-        does; finding it reads the graph of that run.
-        """
-        return self._activation_of(element)
+        self.activation_of(element)
 
     @read_path(ReadKind.STANDING)
     def activation_where_it_stands(self, element: Node) -> Node:
@@ -776,13 +769,13 @@ class DominanceModel(DominatorModel):
     def _runs_inside(self, element: Node, function: Node) -> bool:
         """
         Whether *element* stands in *function*: *function* is among the runs around the run
-        evaluating it (`_activation_of`), which climbing to it reads the graphs of.
+        evaluating it (`activation_of`), which climbing to it reads the graphs of.
         """
-        run = self._activation_of(element)
+        run = self.activation_of(element)
         while run is not self.model.root:
             if run is function:
                 return True
-            run = self._activation_of(run)
+            run = self.activation_of(run)
         return False
 
     @staticmethod
@@ -934,7 +927,7 @@ class DominanceModel(DominatorModel):
         )
 
     def _runs_after(self, definition: Node, point: Node) -> bool:
-        owner = self._activation_of(point)
+        owner = self.activation_of(point)
         if (site := self._site_in(definition, owner)) is not None:
             return self._statement_completes_before(site, point)
         if owner is not self.model.root:
@@ -968,11 +961,11 @@ class DominanceModel(DominatorModel):
 
     def _compute_lifts(self, definition: Node) -> list[tuple[Node, Node]]:
         site = definition
-        owner = self._activation_of(definition)
+        owner = self.activation_of(definition)
         lifts = [(site, owner)]
         while (call := self._call_returning_after(owner, site)) is not None:
             site = call
-            owner = self._activation_of(call)
+            owner = self.activation_of(call)
             lifts.append((site, owner))
         return lifts
 
@@ -1001,7 +994,7 @@ class DominanceModel(DominatorModel):
             return None
         return call
 
-    def _activation_of(self, element: Node) -> Node:
+    def activation_of(self, element: Node) -> Node:
         """
         The run owner whose invocation evaluates *element*
         (`refinery.lib.scripts.js.analysis.evaluation.enclosing_run`), or the script root when no

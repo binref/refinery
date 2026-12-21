@@ -758,19 +758,6 @@ class _EnvironmentSpec:
     read_on_store: frozenset[str] = frozenset()
     global_objects: _GlobalObjects = _global_objects_of()
 
-    def provides(self, name: str) -> bool:
-        return name in self.provided
-
-    def withholds_on_delete(self, name: str) -> bool:
-        return name in self.provided and name not in self.mandated
-
-    def presence(self, name: str) -> Presence:
-        if name in self.provided:
-            return Presence.PRESENT
-        if name in self.absent:
-            return Presence.ABSENT
-        return Presence.UNKNOWN
-
 
 COMMONJS_WRAPPER_PARAMETERS = ('exports', 'require', 'module', '__filename', '__dirname')
 """
@@ -829,7 +816,7 @@ class HostEnvironment(enum.Enum):
         Whether a bare read of *name* is guaranteed to resolve in this host rather than throw a
         `ReferenceError`, judged from the host's global-name data alone.
         """
-        return _SPECS[self].provides(name)
+        return name in _SPECS[self].provided
 
     def withholds_on_delete(self, name: str) -> bool:
         """
@@ -838,7 +825,8 @@ class HostEnvironment(enum.Enum):
         program-wide once the program deletes it off a same-realm global alias anywhere, which over-keeps
         a read's throw rather than dropping one, and so stays sound.
         """
-        return _SPECS[self].withholds_on_delete(name)
+        spec = _SPECS[self]
+        return name in spec.provided and name not in spec.mandated
 
     def presence(self, name: str) -> Presence:
         """
@@ -847,7 +835,12 @@ class HostEnvironment(enum.Enum):
         globals of *other* hosts this one is characterized to lack, so that `typeof <name>` folds to
         `'undefined'` under a pin without asserting absence for a name merely left off the present set.
         """
-        return _SPECS[self].presence(name)
+        spec = _SPECS[self]
+        if name in spec.provided:
+            return Presence.PRESENT
+        if name in spec.absent:
+            return Presence.ABSENT
+        return Presence.UNKNOWN
 
     def has_function(self, owner: str | None, key: str) -> bool:
         """

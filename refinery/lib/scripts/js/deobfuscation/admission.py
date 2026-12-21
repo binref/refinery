@@ -912,9 +912,11 @@ class CallAdmission:
         """
         The function *call* runs, where the call is admitted: its static callee is admitted, the
         call does not stand in that function's own body, and the name it reads the callee through
-        holds the function before the call runs (`callee_established_before`). Whether the call
-        stands in the function is read off the scopes around the call, as the code around the unit
-        holding the call.
+        holds the function before the call runs
+        (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.callee_established_before`): a
+        premature call reads a value that is absent, which the interpreted body must not silently
+        replace with a result. Whether the call stands in the function is read off the scopes around
+        the call, as the code around the unit holding the call.
         """
         func = self.effects.static_callee(call)
         if func is None or not self.is_pure(func):
@@ -922,7 +924,7 @@ class CallAdmission:
         model = self.effects.model
         if model.reading_the_code_around(call, lambda: _stands_in(model, call, func)):
             return None
-        if not self.callee_established_before(call):
+        if not self.cache.dominance.callee_established_before(call):
             return None
         return func
 
@@ -1054,19 +1056,6 @@ class CallAdmission:
             established=self.binding_established_before,
             constant=lambda binding: self.constant_at(binding, call),
         )
-
-    def callee_established_before(self, call: JsCallExpression) -> bool:
-        """
-        Whether the name *call* reads its callee through holds the function before *call* runs. A
-        function declaration is hoisted, so it is in place from the start of its scope, but the copy
-        Annex B makes of one declared in a block only once the declaration has run; a declarator
-        initializer (`const`/`let`/`var f = function(){}`) is in place only once its declarator has
-        run, and a lone assignment (`f = function(){}`, the form namespace flattening leaves) only
-        once that assignment has run. A premature call reads a value that is absent — a temporal
-        dead zone `ReferenceError`, or the hoisted `undefined` a `var` call throws a `TypeError` on
-        — which the interpreted body must not silently replace with a result.
-        """
-        return self.cache.dominance.callee_established_before(call)
 
     def binding_established_before(self, binding: Binding, reference: Node) -> bool:
         """

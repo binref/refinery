@@ -1563,17 +1563,13 @@ class PieceWalk:
                     hoisted.append(TopDeclaration(node.id.name, BindingKind.FUNCTION, node.id, copied=copied))
         return hoisted, into_arguments
 
-    def _declare_hoisted(
-        self,
-        hoisted: list[TopDeclaration],
-        into_arguments: list[JsIdentifier],
-        func_scope: Scope,
-    ):
+    def _hoist(self, stmts: list, func_scope: Scope):
         """
-        Declare in *func_scope* the names *hoisted* (`_hoisted`). A copy into the `arguments` the
-        function or the file has of its own is declared where it lands once every `var` of the
+        Declare in *func_scope* the names *stmts* hoist (`_hoisted`). A copy into the `arguments`
+        the function or the file has of its own is declared where it lands once every `var` of the
         body is in place (`_own_arguments`), so the order of the statements decides nothing.
         """
+        hoisted, into_arguments = self._hoisted(stmts, func_scope.node)
         for item in hoisted:
             self._declare(func_scope, item.name, item.kind, item.identifier, not item.copied)
         if not into_arguments:
@@ -1581,10 +1577,6 @@ class PieceWalk:
         if (own := self._own_arguments(func_scope, func_scope.node)) is not None:
             for name in into_arguments:
                 self._declare(own.scope, 'arguments', BindingKind.ARGUMENTS, name, False)
-
-    def _hoist(self, stmts: list, func_scope: Scope):
-        hoisted, into_arguments = self._hoisted(stmts, func_scope.node)
-        self._declare_hoisted(hoisted, into_arguments, func_scope)
 
     @staticmethod
     def _imported(stmts: list) -> list[TopDeclaration]:

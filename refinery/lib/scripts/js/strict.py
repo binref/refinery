@@ -111,19 +111,6 @@ class StrictViolation:
     name: str = ''
 
 
-def is_leading_zero_number(raw: str) -> bool:
-    return len(raw) >= 2 and raw[0] == '0' and raw[1] in '0123456789'
-
-
-def has_octal_string_escape(node: JsStringLiteral) -> bool:
-    """
-    Whether a string literal was written with an escape that strict code rejects. It is the same
-    spelling a template excludes from its grammar, so the scan itself lives beside the escapes it
-    reads and both rules ask it there.
-    """
-    return has_legacy_numeric_escape(node.body)
-
-
 def is_use_strict(node: JsStringLiteral) -> bool:
     """
     Whether a literal spells the Use Strict Directive. It is asked of the spelling rather than of
@@ -604,10 +591,11 @@ def _check_node(node: Node, strict: bool, out: list[StrictViolation]) -> None:
     if not strict:
         return
     if isinstance(node, JsNumericLiteral):
-        if is_leading_zero_number(node.raw):
+        raw = node.raw
+        if len(raw) >= 2 and raw[0] == '0' and raw[1] in '0123456789':
             out.append(StrictViolation(node.offset, 'octal-literal'))
     elif isinstance(node, JsStringLiteral):
-        if has_octal_string_escape(node):
+        if has_legacy_numeric_escape(node.body):
             out.append(StrictViolation(node.offset, 'octal-escape'))
     elif isinstance(node, JsWithStatement):
         out.append(StrictViolation(node.offset, 'with-statement'))

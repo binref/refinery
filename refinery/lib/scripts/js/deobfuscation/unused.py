@@ -1171,7 +1171,8 @@ class JsUnusedCodeRemoval(UnitTransformer):
         """
         Where *binding*, a binding of the script's scope, moves into *function* from: the
         declarators that leave the script with it, none for a name no declaration binds; `None`
-        where it does not move there.
+        where it does not move there, or where a declaration site is not a plain declarator, so the
+        binding cannot be cleanly relocated.
         """
         if self.liveness.pseudo_local_owner(binding) is not function:
             return None
@@ -1179,13 +1180,6 @@ class JsUnusedCodeRemoval(UnitTransformer):
             return None
         if binding.kind is BindingKind.IMPLICIT_GLOBAL:
             return []
-        return self._declarators_of(binding)
-
-    def _declarators_of(self, binding: Binding) -> list[JsVariableDeclarator] | None:
-        """
-        The `var` declarators that introduce *binding* at script scope, or `None` if any declaration
-        site is not a plain declarator, so the binding cannot be cleanly relocated.
-        """
         return self.model.declarators_of(binding) or None
 
     def _is_removable(self, node: Node, defunct: set[str] | None = None) -> bool:
@@ -1263,18 +1257,11 @@ class JsUnusedCodeRemoval(UnitTransformer):
         """
         if binding is None:
             return False
-        if self._reached_without_a_reference(binding):
+        if self.model.seen_without_its_name(binding):
             return True
         if binding.kind is BindingKind.IMPLICIT_GLOBAL and self.effects.installed_under(binding.name):
             return True
         return self.model.reached_from_outside(binding)
-
-    def _reached_without_a_reference(self, binding: Binding) -> bool:
-        """
-        Whether code reaches *binding* where the file spells no reference to it
-        (`refinery.lib.scripts.js.analysis.model.SemanticModel.seen_without_its_name`).
-        """
-        return self.model.seen_without_its_name(binding)
 
     @staticmethod
     def _owns(scope: Scope, binding: Binding | None) -> bool:
@@ -1473,7 +1460,7 @@ class JsUnusedCodeRemoval(UnitTransformer):
             if not isinstance(func.id, JsIdentifier):
                 continue
             binding = self.model.binding_of(func.id)
-            if binding is not None and self._reached_without_a_reference(binding):
+            if binding is not None and self.model.seen_without_its_name(binding):
                 names.add(name)
         return frozenset(names)
 

@@ -261,6 +261,8 @@ _BLOCK_STATEMENTS: dict[JsTokenKind, frozenset[JsTokenKind]] = {
 
 _T = TypeVar('_T', bound=Node)
 _C = TypeVar('_C', bound=Closable)
+_Function = TypeVar('_Function', JsFunctionDeclaration, JsFunctionExpression)
+_Class = TypeVar('_Class', JsClassDeclaration, JsClassExpression)
 
 
 class _Nesting:
@@ -1436,11 +1438,11 @@ class JsParser:
 
     def _parse_function_impl(
         self,
+        node_type: type[_Function],
         *,
-        as_expression: bool,
         is_async: bool = False,
         start: int | None = None,
-    ) -> JsFunctionDeclaration | JsFunctionExpression:
+    ) -> _Function:
         offset = self._current.offset
         if start is None:
             start = offset
@@ -1453,15 +1455,8 @@ class JsParser:
         with self._function_body_context(is_async, generator):
             params = self._parse_formal_parameters()
             body = self._parse_block_statement()
-        func: JsFunctionDeclaration | JsFunctionExpression
-        if as_expression:
-            func = JsFunctionExpression(
-                id=id_node, params=params, body=body,
-                generator=generator, is_async=is_async, offset=offset)
-        else:
-            func = JsFunctionDeclaration(
-                id=id_node, params=params, body=body,
-                generator=generator, is_async=is_async, offset=offset)
+        func = node_type(
+            id=id_node, params=params, body=body, generator=generator, is_async=is_async, offset=offset)
         self._record_source(func, start)
         return func
 
@@ -1470,7 +1465,7 @@ class JsParser:
         is_async: bool = False,
         start: int | None = None,
     ) -> JsFunctionDeclaration:
-        return self._parse_function_impl(as_expression=False, is_async=is_async, start=start)
+        return self._parse_function_impl(JsFunctionDeclaration, is_async=is_async, start=start)
 
     def _parse_formal_parameters(self) -> list[Expression]:
         self._expect(JsTokenKind.LPAREN)
@@ -1511,10 +1506,10 @@ class JsParser:
 
     def _parse_class_impl(
         self,
+        node_type: type[_Class],
         *,
-        as_expression: bool,
         decorators: list[JsDecorator] | None = None,
-    ) -> JsClassDeclaration | JsClassExpression:
+    ) -> _Class:
         offset = self._current.offset
         self._expect(JsTokenKind.CLASS)
         id_node = None
@@ -1525,15 +1520,7 @@ class JsParser:
         if self._eat(JsTokenKind.EXTENDS):
             super_class = self._parse_assignment_expression()
         body = self._parse_class_body()
-        if as_expression:
-            return JsClassExpression(
-                id=id_node,
-                super_class=super_class,
-                body=body,
-                decorators=decorators or [],
-                offset=offset,
-            )
-        return JsClassDeclaration(
+        return node_type(
             id=id_node,
             super_class=super_class,
             body=body,
@@ -1544,7 +1531,7 @@ class JsParser:
     def _parse_class_declaration(
         self, decorators: list[JsDecorator] | None = None,
     ) -> JsClassDeclaration:
-        return self._parse_class_impl(as_expression=False, decorators=decorators)
+        return self._parse_class_impl(JsClassDeclaration, decorators=decorators)
 
     def _parse_class_body(self) -> JsClassBody:
         with self._with_no_in(False):
@@ -1743,17 +1730,17 @@ class JsParser:
             raise JsParseError('import attributes the file ends inside', self._current.offset)
         return keyword, attributes
 
-    def _module_specifier(self) -> JsStringLiteral | None:
+    def _module_specifier(self) -> JsStringLiteral:
         """
-        The literal naming the module a declaration reads from, or `None` where none stands there.
+        The literal naming the module a declaration reads from, refused where none stands there.
         It is the one part of these declarations the grammar gives no default for, so a source that
         ends before writing it has not written the declaration at all; answering with a literal
         spelled by nothing states a module whose name is the empty string, which is a module the
         file could have named and did not.
         """
-        if self._current.kind.is_string:
-            return self._parse_string_literal()
-        return None
+        if not self._current.kind.is_string:
+            raise JsParseError('a module declaration with no specifier', self._current.offset)
+        return self._parse_string_literal()
 
     def _parse_import_declaration(self) -> JsImportDeclaration | JsErrorNode:
         offset = self._current.offset
@@ -1792,8 +1779,6 @@ class JsParser:
 
         self._expect_contextual('from')
         source = self._module_specifier()
-        if source is None:
-            raise JsParseError('a module declaration with no specifier', self._current.offset)
         keyword, attributes = self._parse_import_attributes()
         self._eat_semicolon()
         return JsImportDeclaration(
@@ -1904,8 +1889,6 @@ class JsParser:
                 exported = self._parse_module_export_name()
             self._expect_contextual('from')
             source = self._module_specifier()
-            if source is None:
-                raise JsParseError('a module declaration with no specifier', self._current.offset)
             keyword, attributes = self._parse_import_attributes()
             self._eat_semicolon()
             return JsExportAllDeclaration(
@@ -1956,8 +1939,6 @@ class JsParser:
         if self._at(JsTokenKind.FROM):
             self._advance()
             source = self._module_specifier()
-            if source is None:
-                raise JsParseError('a module declaration with no specifier', self._current.offset)
             keyword, attributes = self._parse_import_attributes()
         if source is None and any(
             isinstance(specifier, JsExportSpecifier) and isinstance(specifier.local, JsStringLiteral)
@@ -2434,9 +2415,9 @@ class JsParser:
             return self._parse_paren_or_arrow()
 
         if self._at(JsTokenKind.FUNCTION):
-            return self._parse_function_expression()
+            return self._parse_function_impl(JsFunctionExpression)
         if self._at(JsTokenKind.CLASS):
-            return self._parse_class_expression()
+            return self._parse_class_impl(JsClassExpression)
 
         raise JsParseError('unexpected token', offset)
 
@@ -2798,12 +2779,6 @@ class JsParser:
             return JsObjectPattern(properties=props, offset=expr.offset)
         return expr
 
-    def _parse_function_expression(self) -> JsFunctionExpression:
-        return self._parse_function_impl(as_expression=True)
-
-    def _parse_class_expression(self) -> JsClassExpression:
-        return self._parse_class_impl(as_expression=True)
-
     def _parse_async_expression(self) -> Expression:
         offset = self._current.offset
         self._advance()
@@ -2812,7 +2787,7 @@ class JsParser:
     def _parse_expression_starting_with_async(self, offset: int) -> Expression:
         if not self._preceded_by_newline:
             if self._at(JsTokenKind.FUNCTION):
-                return self._parse_function_impl(as_expression=True, is_async=True, start=offset)
+                return self._parse_function_impl(JsFunctionExpression, is_async=True, start=offset)
 
             if self._at(JsTokenKind.ARROW):
                 self._advance()
