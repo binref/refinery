@@ -140,17 +140,6 @@ _BINARY_PREC: dict[JsTokenKind, tuple[int, bool]] = {
     JsTokenKind.STAR2:      (_PREC_EXPONENTIATION, False), # noqa
 }
 
-_VAR_KIND_MAP: dict[JsTokenKind, JsVarKind] = {
-    JsTokenKind.VAR:   JsVarKind.VAR,    # noqa
-    JsTokenKind.LET:   JsVarKind.LET,    # noqa
-    JsTokenKind.CONST: JsVarKind.CONST,  # noqa
-}
-
-_PROP_KIND_MAP: dict[str, JsPropertyKind] = {
-    'get': JsPropertyKind.GET,
-    'set': JsPropertyKind.SET,
-}
-
 
 class JsParseError(Exception):
     """
@@ -468,6 +457,20 @@ class JsParser:
         """
         if not tok.terminated:
             raise JsParseError('a numeral the language refuses', tok.offset)
+
+    def _parse_numeral(self) -> JsNumericLiteral | JsBigIntLiteral:
+        """
+        The numeral standing here: a Number for an integer or a decimal, a BigInt for one that ends
+        in `n`.
+        """
+        tok = self._current
+        self._numeral_ends(tok)
+        self._advance()
+        if tok.kind == JsTokenKind.BIGINT:
+            return JsBigIntLiteral(raw=tok.value, offset=tok.offset)
+        text = tok.value.replace('_', '')
+        value = float(text) if tok.kind == JsTokenKind.FLOAT else number_of_numeral(text)
+        return JsNumericLiteral(value=value, raw=tok.value, offset=tok.offset)
 
     def _at_identifier_name(self) -> bool:
         """
@@ -1011,8 +1014,7 @@ class JsParser:
 
     def _parse_variable_declaration(self) -> JsVariableDeclaration:
         offset = self._current.offset
-        kind_tok = self._advance()
-        kind = _VAR_KIND_MAP[kind_tok.kind]
+        kind = JsVarKind(self._advance().kind.value)
         declarations: list[JsVariableDeclarator] = []
         declarations.append(self._parse_variable_declarator())
         while self._eat(JsTokenKind.COMMA):
@@ -1123,11 +1125,16 @@ class JsParser:
     def _parse_binding_element(self) -> Expression:
         if self._at(JsTokenKind.ELLIPSIS):
             return self._parse_rest_element()
-        elem = self._parse_binding_pattern()
-        if self._eat(JsTokenKind.EQUALS):
-            right = self._parse_assignment_expression()
-            elem = JsAssignmentPattern(left=elem, right=right, offset=elem.offset)
-        return elem
+        return self._with_default(self._parse_binding_pattern())
+
+    def _with_default(self, target: Expression) -> Expression:
+        """
+        *target*, or the pattern giving it the default value an `=` standing here begins.
+        """
+        if not self._eat(JsTokenKind.EQUALS):
+            return target
+        right = self._parse_assignment_expression()
+        return JsAssignmentPattern(left=target, right=right, offset=target.offset)
 
     def _parse_array_pattern(self) -> JsArrayPattern:
         offset = self._current.offset
@@ -1164,26 +1171,17 @@ class JsParser:
             key = self._parse_assignment_expression()
             self._expect(JsTokenKind.RBRACKET)
             self._expect(JsTokenKind.COLON)
-            value = self._parse_binding_pattern()
-            if self._eat(JsTokenKind.EQUALS):
-                right = self._parse_assignment_expression()
-                value = JsAssignmentPattern(left=value, right=right, offset=value.offset)
+            value = self._with_default(self._parse_binding_pattern())
             return JsProperty(
                 key=key, value=value, computed=True, shorthand=False, offset=offset)
 
         key = self._parse_property_name()
         if self._eat(JsTokenKind.COLON):
-            value = self._parse_binding_pattern()
-            if self._eat(JsTokenKind.EQUALS):
-                right = self._parse_assignment_expression()
-                value = JsAssignmentPattern(left=value, right=right, offset=value.offset)
+            value = self._with_default(self._parse_binding_pattern())
             return JsProperty(
                 key=key, value=value, computed=False, shorthand=False, offset=offset)
 
-        value = key
-        if self._eat(JsTokenKind.EQUALS):
-            right = self._parse_assignment_expression()
-            value = JsAssignmentPattern(left=key, right=right, offset=key.offset)
+        value = self._with_default(key)
         return JsProperty(key=key, value=value, computed=False, shorthand=True, offset=offset)
 
     def _parse_rest_element(self) -> JsRestElement:
@@ -1192,12 +1190,20 @@ class JsParser:
         argument = self._parse_binding_pattern()
         return JsRestElement(argument=argument, offset=offset)
 
+    def _parse_head(self, keyword: JsTokenKind) -> Expression:
+        """
+        The expression in parentheses behind *keyword*, the head of an `if`, a `while`, a `switch`
+        or a `with`.
+        """
+        self._expect(keyword)
+        self._expect(JsTokenKind.LPAREN)
+        expression = self._parse_expression()
+        self._expect(JsTokenKind.RPAREN)
+        return expression
+
     def _parse_if_statement(self) -> JsIfStatement:
         offset = self._current.offset
-        self._expect(JsTokenKind.IF)
-        self._expect(JsTokenKind.LPAREN)
-        test = self._parse_expression()
-        self._expect(JsTokenKind.RPAREN)
+        test = self._parse_head(JsTokenKind.IF)
         with self._clauses(self._clause_stops | {JsTokenKind.ELSE}):
             consequent = self._parse_statement(single_statement=True, annex_b_function=True)
         alternate = None
@@ -1208,10 +1214,7 @@ class JsParser:
 
     def _parse_while_statement(self) -> JsWhileStatement:
         offset = self._current.offset
-        self._expect(JsTokenKind.WHILE)
-        self._expect(JsTokenKind.LPAREN)
-        test = self._parse_expression()
-        self._expect(JsTokenKind.RPAREN)
+        test = self._parse_head(JsTokenKind.WHILE)
         body = self._parse_statement(single_statement=True)
         return JsWhileStatement(test=test, body=body, offset=offset)
 
@@ -1220,10 +1223,7 @@ class JsParser:
         self._expect(JsTokenKind.DO)
         with self._clauses(self._clause_stops | {JsTokenKind.WHILE}):
             body = self._parse_statement(single_statement=True)
-        self._expect(JsTokenKind.WHILE)
-        self._expect(JsTokenKind.LPAREN)
-        test = self._parse_expression()
-        self._expect(JsTokenKind.RPAREN)
+        test = self._parse_head(JsTokenKind.WHILE)
         self._eat(JsTokenKind.SEMICOLON)
         return JsDoWhileStatement(test=test, body=body, offset=offset)
 
@@ -1250,8 +1250,7 @@ class JsParser:
 
         if self._at_variable_declaration():
             decl_offset = self._current.offset
-            kind_tok = self._advance()
-            kind = _VAR_KIND_MAP[kind_tok.kind]
+            kind = JsVarKind(self._advance().kind.value)
             with self._with_no_in(True):
                 declarator = self._parse_variable_declarator()
             decl = JsVariableDeclaration(
@@ -1317,10 +1316,7 @@ class JsParser:
 
     def _parse_switch_statement(self) -> JsSwitchStatement:
         offset = self._current.offset
-        self._expect(JsTokenKind.SWITCH)
-        self._expect(JsTokenKind.LPAREN)
-        discriminant = self._parse_expression()
-        self._expect(JsTokenKind.RPAREN)
+        discriminant = self._parse_head(JsTokenKind.SWITCH)
         opened = self._expect(JsTokenKind.LBRACE).offset
         cases: list[JsSwitchCase | JsErrorNode] = []
         while not self._at(JsTokenKind.RBRACE, JsTokenKind.EOF):
@@ -1371,10 +1367,7 @@ class JsParser:
 
     def _parse_with_statement(self) -> JsWithStatement:
         offset = self._current.offset
-        self._expect(JsTokenKind.WITH)
-        self._expect(JsTokenKind.LPAREN)
-        obj = self._parse_expression()
-        self._expect(JsTokenKind.RPAREN)
+        obj = self._parse_head(JsTokenKind.WITH)
         body = self._parse_statement(single_statement=True)
         return JsWithStatement(object=obj, body=body, offset=offset)
 
@@ -1405,23 +1398,23 @@ class JsParser:
 
     def _parse_break_statement(self) -> JsBreakStatement:
         offset = self._current.offset
-        self._expect(JsTokenKind.BREAK)
-        label = None
-        if not self._preceded_by_newline and self._at_binding_identifier():
-            tok = self._advance()
-            label = self._identifier(tok)
-        self._eat_semicolon()
-        return JsBreakStatement(label=label, offset=offset)
+        return JsBreakStatement(label=self._parse_jump(JsTokenKind.BREAK), offset=offset)
 
     def _parse_continue_statement(self) -> JsContinueStatement:
         offset = self._current.offset
-        self._expect(JsTokenKind.CONTINUE)
+        return JsContinueStatement(label=self._parse_jump(JsTokenKind.CONTINUE), offset=offset)
+
+    def _parse_jump(self, keyword: JsTokenKind) -> JsIdentifier | None:
+        """
+        The label of the `break` or `continue` that *keyword* begins, or `None` where it names none:
+        a label stands on the line of the keyword.
+        """
+        self._expect(keyword)
         label = None
         if not self._preceded_by_newline and self._at_binding_identifier():
-            tok = self._advance()
-            label = self._identifier(tok)
+            label = self._identifier(self._advance())
         self._eat_semicolon()
-        return JsContinueStatement(label=label, offset=offset)
+        return label
 
     def _record_source(
         self,
@@ -1657,6 +1650,25 @@ class JsParser:
             offset=offset,
         )
 
+    def _parse_method_function(self, is_async: bool, is_generator: bool, start: int) -> JsFunctionExpression:
+        """
+        The function a method holds, its parameters and body read from here, with the source text
+        from *start* on, where the definition of the method begins.
+        """
+        offset = self._current.offset
+        with self._function_body_context(is_async, is_generator):
+            params = self._parse_formal_parameters()
+            body = self._parse_block_statement()
+        value = JsFunctionExpression(
+            params=params,
+            body=body,
+            generator=is_generator,
+            is_async=is_async,
+            offset=offset,
+        )
+        self._record_source(value, start)
+        return value
+
     def _finish_class_member(
         self,
         key: Expression,
@@ -1668,18 +1680,7 @@ class JsParser:
         computed: bool = False,
         is_async: bool = False,
     ) -> JsMethodDefinition:
-        func_offset = self._current.offset
-        with self._function_body_context(is_async, is_generator):
-            params = self._parse_formal_parameters()
-            body = self._parse_block_statement()
-        value = JsFunctionExpression(
-            params=params,
-            body=body,
-            generator=is_generator,
-            is_async=is_async,
-            offset=func_offset,
-        )
-        self._record_source(value, value_offset)
+        value = self._parse_method_function(is_async, is_generator, value_offset)
         if isinstance(key, JsIdentifier) and key.name == 'constructor' and kind == JsMethodKind.METHOD:
             kind = JsMethodKind.CONSTRUCTOR
         return JsMethodDefinition(
@@ -1866,16 +1867,7 @@ class JsParser:
 
         if self._eat(JsTokenKind.DEFAULT):
             class_decorators += self._parse_decorators()
-            if self._at(JsTokenKind.FUNCTION):
-                decl = self._parse_function_declaration()
-                return JsExportDefaultDeclaration(declaration=decl, offset=offset)
-            if self._at(JsTokenKind.CLASS):
-                decl = self._parse_class_declaration(class_decorators)
-                return JsExportDefaultDeclaration(declaration=decl, offset=offset)
-            if self._at_async_function():
-                async_start = self._current.offset
-                self._advance()
-                decl = self._parse_function_declaration(is_async=True, start=async_start)
+            if (decl := self._parse_exported_declaration(class_decorators)) is not None:
                 return JsExportDefaultDeclaration(declaration=decl, offset=offset)
             expr = self._parse_assignment_expression()
             self._eat_semicolon()
@@ -1903,21 +1895,27 @@ class JsParser:
             return self._parse_export_named(offset)
 
         if self._at(JsTokenKind.VAR, JsTokenKind.LET, JsTokenKind.CONST):
-            decl = self._parse_variable_declaration()
-            return JsExportNamedDeclaration(declaration=decl, offset=offset)
-        if self._at(JsTokenKind.FUNCTION):
-            decl = self._parse_function_declaration()
-            return JsExportNamedDeclaration(declaration=decl, offset=offset)
-        if self._at(JsTokenKind.CLASS):
-            decl = self._parse_class_declaration(class_decorators)
-            return JsExportNamedDeclaration(declaration=decl, offset=offset)
-        if self._at_async_function():
-            async_start = self._current.offset
-            self._advance()
-            decl = self._parse_function_declaration(is_async=True, start=async_start)
+            return JsExportNamedDeclaration(declaration=self._parse_variable_declaration(), offset=offset)
+        if (decl := self._parse_exported_declaration(class_decorators)) is not None:
             return JsExportNamedDeclaration(declaration=decl, offset=offset)
 
         raise JsParseError('expected an export', self._current.offset)
+
+    def _parse_exported_declaration(
+        self, decorators: list[JsDecorator],
+    ) -> JsFunctionDeclaration | JsClassDeclaration | None:
+        """
+        The function or class declaration standing behind an `export`, or `None` where none does.
+        """
+        if self._at(JsTokenKind.FUNCTION):
+            return self._parse_function_declaration()
+        if self._at(JsTokenKind.CLASS):
+            return self._parse_class_declaration(decorators)
+        if self._at_async_function():
+            start = self._current.offset
+            self._advance()
+            return self._parse_function_declaration(is_async=True, start=start)
+        return None
 
     def _parse_export_named(self, offset: int) -> JsExportNamedDeclaration | JsErrorNode:
         self._expect(JsTokenKind.LBRACE)
@@ -2079,24 +2077,14 @@ class JsParser:
             JsTokenKind.TYPEOF,
             JsTokenKind.VOID,
             JsTokenKind.DELETE,
+            JsTokenKind.PLUS,
+            JsTokenKind.MINUS,
         ):
             tok = self._advance()
             operand = self._parse_unary_expression()
             self._no_arrow_operand(operand)
             return JsUnaryExpression(
                 operator=tok.value, operand=operand, prefix=True, offset=tok.offset)
-        if self._at(JsTokenKind.PLUS):
-            tok = self._advance()
-            operand = self._parse_unary_expression()
-            self._no_arrow_operand(operand)
-            return JsUnaryExpression(
-                operator='+', operand=operand, prefix=True, offset=tok.offset)
-        if self._at(JsTokenKind.MINUS):
-            tok = self._advance()
-            operand = self._parse_unary_expression()
-            self._no_arrow_operand(operand)
-            return JsUnaryExpression(
-                operator='-', operand=operand, prefix=True, offset=tok.offset)
         if self._at(JsTokenKind.AWAIT) and self._context.await_reading is AwaitReading.OPERATOR:
             tok = self._advance()
             operand = self._parse_unary_expression()
@@ -2335,11 +2323,7 @@ class JsParser:
             if self._at(JsTokenKind.ARROW) and not self._preceded_by_newline:
                 self._advance()
                 param = self._name_or_error(tok.value, offset, may_be_reserved=False)
-                body = self._parse_arrow_body()
-                arrow = JsArrowFunctionExpression(
-                    params=[param], body=body, offset=offset)
-                self._record_source(arrow, offset)
-                return arrow
+                return self._arrow([param], self._parse_arrow_body(), offset)
             return self._name_or_error(tok.value, offset, may_be_reserved=False)
 
         if self._at(JsTokenKind.PRIVATE_IDENTIFIER):
@@ -2349,24 +2333,8 @@ class JsParser:
         if self._at(JsTokenKind.IMPORT):
             return self._parse_import_expression(offset)
 
-        if self._at(JsTokenKind.INTEGER):
-            self._numeral_ends(tok)
-            self._advance()
-            raw = tok.value
-            value = number_of_numeral(raw.replace('_', ''))
-            return JsNumericLiteral(value=value, raw=raw, offset=offset)
-
-        if self._at(JsTokenKind.FLOAT):
-            self._numeral_ends(tok)
-            self._advance()
-            raw = tok.value
-            value = float(raw.replace('_', ''))
-            return JsNumericLiteral(value=value, raw=raw, offset=offset)
-
-        if self._at(JsTokenKind.BIGINT):
-            self._numeral_ends(tok)
-            self._advance()
-            return JsBigIntLiteral(raw=tok.value, offset=offset)
+        if self._at(JsTokenKind.INTEGER, JsTokenKind.FLOAT, JsTokenKind.BIGINT):
+            return self._parse_numeral()
 
         if self._current.kind.is_string:
             return self._parse_string_literal()
@@ -2547,7 +2515,7 @@ class JsParser:
             and self._current.value in ('get', 'set')
             and not is_generator
         ):
-            kind_val = _PROP_KIND_MAP[self._current.value]
+            kind_val = JsPropertyKind(self._current.value)
             saved = self._current
             self._advance()
             if self._at(JsTokenKind.LPAREN):
@@ -2602,11 +2570,9 @@ class JsParser:
             return JsProperty(
                 key=key, value=value, computed=computed,
                 shorthand=False, offset=offset)
-        if not computed and self._eat(JsTokenKind.EQUALS):
-            right = self._parse_assignment_expression()
-            value = JsAssignmentPattern(left=key, right=right, offset=key.offset)
+        if not computed and self._at(JsTokenKind.EQUALS):
             return JsProperty(
-                key=key, value=value, computed=computed,
+                key=key, value=self._with_default(key), computed=computed,
                 shorthand=True, offset=offset)
         return JsProperty(
             key=key, value=key, computed=computed,
@@ -2621,14 +2587,7 @@ class JsParser:
         computed: bool = False,
         is_async: bool = False,
     ) -> JsProperty:
-        func_offset = self._current.offset
-        with self._function_body_context(is_async, is_generator):
-            params = self._parse_formal_parameters()
-            body = self._parse_block_statement()
-        value = JsFunctionExpression(
-            params=params, body=body, generator=is_generator,
-            is_async=is_async, offset=func_offset)
-        self._record_source(value, offset)
+        value = self._parse_method_function(is_async, is_generator, offset)
         return JsProperty(
             key=key, value=value, computed=computed,
             shorthand=False, method=True, kind=kind, offset=offset)
@@ -2656,20 +2615,8 @@ class JsParser:
         fidelity law is stated over, answers False for it.
         """
         tok = self._current
-        if self._at(JsTokenKind.INTEGER, JsTokenKind.FLOAT):
-            self._numeral_ends(tok)
-            self._advance()
-            raw = tok.value
-            text = raw.replace('_', '')
-            return JsNumericLiteral(
-                value=float(text) if tok.kind == JsTokenKind.FLOAT else number_of_numeral(text),
-                raw=raw,
-                offset=tok.offset,
-            )
-        if self._at(JsTokenKind.BIGINT):
-            self._numeral_ends(tok)
-            self._advance()
-            return JsBigIntLiteral(raw=tok.value, offset=tok.offset)
+        if self._at(JsTokenKind.INTEGER, JsTokenKind.FLOAT, JsTokenKind.BIGINT):
+            return self._parse_numeral()
         if self._current.kind.is_string:
             return self._parse_string_literal()
         if self._at(JsTokenKind.PRIVATE_IDENTIFIER):
@@ -2682,7 +2629,7 @@ class JsParser:
         self._advance()
         return self._name_or_error(tok.value, tok.offset, may_be_reserved=True)
 
-    def _parse_paren_or_arrow(self, is_async: bool = False) -> Expression:
+    def _parse_paren_or_arrow(self) -> Expression:
         """
         What ECMA-262 calls `CoverParenthesizedExpressionAndArrowParameterList`: a bracketed list
         that the token behind the closing bracket decides the reading of, because nothing inside it
@@ -2720,7 +2667,7 @@ class JsParser:
 
             if closed and self._at(JsTokenKind.ARROW) and not self._preceded_by_newline:
                 self._advance()
-                body = self._parse_arrow_body(is_async)
+                body = self._parse_arrow_body()
             elif head_only:
                 raise JsParseError('a parameter list with no arrow behind it', self._current.offset)
             else:
@@ -2729,13 +2676,21 @@ class JsParser:
                 return self._closed(
                     JsParenthesizedExpression(expression=expression, offset=offset), closed)
 
-            arrow = JsArrowFunctionExpression(
-                params=[self._to_param(item) for item in items],
-                body=body,
-                offset=offset,
-            )
-            self._record_source(arrow, offset)
-            return arrow
+            return self._arrow([self._to_param(item) for item in items], body, offset)
+
+    def _arrow(
+        self,
+        params: list[Expression],
+        body: Expression | JsBlockStatement,
+        offset: int,
+        is_async: bool = False,
+    ) -> JsArrowFunctionExpression:
+        """
+        The arrow function with *params* and *body* that the source spells from *offset* on.
+        """
+        arrow = JsArrowFunctionExpression(params=params, body=body, is_async=is_async, offset=offset)
+        self._record_source(arrow, offset)
+        return arrow
 
     def _parse_arrow_body(self, is_async: bool = False) -> Expression | JsBlockStatement:
         with self._code_context(arrow_body_context(is_async, self._context)):
@@ -2792,11 +2747,7 @@ class JsParser:
             if self._at(JsTokenKind.ARROW):
                 self._advance()
                 param = JsIdentifier(name='async', offset=offset)
-                body = self._parse_arrow_body(False)
-                arrow = JsArrowFunctionExpression(
-                    params=[param], body=body, is_async=False, offset=offset)
-                self._record_source(arrow, offset)
-                return arrow
+                return self._arrow([param], self._parse_arrow_body(False), offset)
 
             if (
                 self._at_binding_identifier()
@@ -2806,11 +2757,7 @@ class JsParser:
                 tok = self._advance()
                 self._advance()
                 param = self._name_or_error(tok.value, tok.offset, may_be_reserved=False)
-                body = self._parse_arrow_body(True)
-                arrow = JsArrowFunctionExpression(
-                    params=[param], body=body, is_async=True, offset=offset)
-                self._record_source(arrow, offset)
-                return arrow
+                return self._arrow([param], self._parse_arrow_body(True), offset, is_async=True)
 
             if self._at(JsTokenKind.LPAREN):
                 self._advance()
@@ -2818,11 +2765,7 @@ class JsParser:
                 if closed and self._at(JsTokenKind.ARROW) and not self._preceded_by_newline:
                     self._advance()
                     params = [self._to_param(arg) for arg in args]
-                    body = self._parse_arrow_body(True)
-                    arrow = JsArrowFunctionExpression(
-                        params=params, body=body, is_async=True, offset=offset)
-                    self._record_source(arrow, offset)
-                    return arrow
+                    return self._arrow(params, self._parse_arrow_body(True), offset, is_async=True)
                 call = JsCallExpression(
                     callee=JsIdentifier(name='async', offset=offset),
                     arguments=args,

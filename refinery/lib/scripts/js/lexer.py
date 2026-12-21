@@ -10,6 +10,7 @@ from typing import Generator
 from refinery.lib.scripts.js.token import (
     KEYWORDS,
     LINE_TERMINATORS,
+    PUNCTUATORS,
     WHITESPACE,
     JsToken,
     JsTokenKind,
@@ -191,20 +192,12 @@ def _decode_one_escape(src: str, pos: int, length: int) -> tuple[str, int, _Esca
             return chr(int(hexstr, 16)), pos + 2, _EscapeUse.EITHER
         return 'x', pos, _EscapeUse.NEITHER
     if c == 'u':
-        if pos < length and src[pos] == '{':
-            end = pos + 1
-            while end < length and src[end] in _HEX:
-                end += 1
-            if end > pos + 1 and end < length and src[end] == '}':
-                value = int(src[pos + 1:end], 16)
-                if value <= _MAX_CODE_POINT:
-                    return code_units(value), end + 1, _EscapeUse.EITHER
-                return 'u', end + 1, _EscapeUse.NEITHER
-        else:
-            hexstr = src[pos:pos + 4]
-            if len(hexstr) == 4 and _HEX.issuperset(hexstr):
-                return chr(int(hexstr, 16)), pos + 4, _EscapeUse.EITHER
-        return 'u', pos, _EscapeUse.NEITHER
+        if (scanned := _scan_unicode_escape(src, pos)) is None:
+            return 'u', pos, _EscapeUse.NEITHER
+        value, end = scanned
+        if value > _MAX_CODE_POINT:
+            return 'u', end, _EscapeUse.NEITHER
+        return code_units(value), end, _EscapeUse.EITHER
     if c in LINE_TERMINATORS:
         if c == '\r' and pos < length and src[pos] == '\n':
             pos += 1
@@ -212,75 +205,14 @@ def _decode_one_escape(src: str, pos: int, length: int) -> tuple[str, int, _Esca
     return c, pos, _EscapeUse.EITHER
 
 
-_FOUR_CHAR_OPS: dict[str, JsTokenKind] = {
-    '>>>=' : JsTokenKind.GT3_ASSIGN,
-}
+def _punctuators_of_width(width: int) -> dict[str, JsTokenKind]:
+    return {text: kind for text, kind in PUNCTUATORS.items() if len(text) == width}
 
-_THREE_CHAR_OPS: dict[str, JsTokenKind] = {
-    '===' : JsTokenKind.EQ3,
-    '!==' : JsTokenKind.BANG_EQ2,
-    '>>>' : JsTokenKind.GT3,
-    '**=' : JsTokenKind.STAR2_ASSIGN,
-    '<<=' : JsTokenKind.LT2_ASSIGN,
-    '>>=' : JsTokenKind.GT2_ASSIGN,
-    '&&=' : JsTokenKind.AND_ASSIGN,
-    '||=' : JsTokenKind.OR_ASSIGN,
-    '??=' : JsTokenKind.NULLISH_ASSIGN,
-    '...' : JsTokenKind.ELLIPSIS,
-}
 
-_TWO_CHAR_OPS: dict[str, JsTokenKind] = {
-    '==' : JsTokenKind.EQ2,
-    '!=' : JsTokenKind.BANG_EQ,
-    '<=' : JsTokenKind.LT_EQ,
-    '>=' : JsTokenKind.GT_EQ,
-    '+=' : JsTokenKind.PLUS_ASSIGN,
-    '-=' : JsTokenKind.MINUS_ASSIGN,
-    '*=' : JsTokenKind.STAR_ASSIGN,
-    '/=' : JsTokenKind.SLASH_ASSIGN,
-    '%=' : JsTokenKind.PERCENT_ASSIGN,
-    '&=' : JsTokenKind.AMP_ASSIGN,
-    '|=' : JsTokenKind.PIPE_ASSIGN,
-    '^=' : JsTokenKind.CARET_ASSIGN,
-    '**' : JsTokenKind.STAR2,
-    '++' : JsTokenKind.INC,
-    '--' : JsTokenKind.DEC,
-    '&&' : JsTokenKind.AND,
-    '||' : JsTokenKind.OR,
-    '??' : JsTokenKind.QQ,
-    '?.' : JsTokenKind.QUESTION_DOT,
-    '=>' : JsTokenKind.ARROW,
-    '<<' : JsTokenKind.LT2,
-    '>>' : JsTokenKind.GT2,
-}
-
-_ONE_CHAR_OPS: dict[str, JsTokenKind] = {
-    '+' : JsTokenKind.PLUS,
-    '-' : JsTokenKind.MINUS,
-    '*' : JsTokenKind.STAR,
-    '/' : JsTokenKind.SLASH,
-    '%' : JsTokenKind.PERCENT,
-    '=' : JsTokenKind.EQUALS,
-    '!' : JsTokenKind.BANG,
-    '<' : JsTokenKind.LT,
-    '>' : JsTokenKind.GT,
-    '&' : JsTokenKind.AMP,
-    '|' : JsTokenKind.PIPE,
-    '^' : JsTokenKind.CARET,
-    '~' : JsTokenKind.TILDE,
-    '.' : JsTokenKind.DOT,
-    '?' : JsTokenKind.QUESTION,
-    ':' : JsTokenKind.COLON,
-    '(' : JsTokenKind.LPAREN,
-    ')' : JsTokenKind.RPAREN,
-    '{' : JsTokenKind.LBRACE,
-    '}' : JsTokenKind.RBRACE,
-    '[' : JsTokenKind.LBRACKET,
-    ']' : JsTokenKind.RBRACKET,
-    ';' : JsTokenKind.SEMICOLON,
-    ',' : JsTokenKind.COMMA,
-    '@' : JsTokenKind.AT,
-}
+_FOUR_CHAR_OPS = _punctuators_of_width(4)
+_THREE_CHAR_OPS = _punctuators_of_width(3)
+_TWO_CHAR_OPS = _punctuators_of_width(2)
+_ONE_CHAR_OPS = _punctuators_of_width(1)
 
 
 HTML_OPEN_COMMENT = '<!--'
@@ -852,15 +784,25 @@ def _read_unicode_escape(text: str, pos: int) -> tuple[int, int] | None:
     """
     if text[pos:pos + 1] != 'u':
         return None
-    pos += 1
+    if (scanned := _scan_unicode_escape(text, pos + 1)) is None or scanned[0] > _MAX_CODE_POINT:
+        return None
+    return scanned
+
+
+def _scan_unicode_escape(text: str, pos: int) -> tuple[int, int] | None:
+    """
+    The code point the unicode escape whose `u` stands just before *pos* spells, and where the
+    escape ends, or `None` where the text at *pos* is no such escape: four hex digits, or any
+    number of them between braces. A braced code point is read however large; whether it names a
+    character at all is the rule of the caller.
+    """
     if text[pos:pos + 1] == '{':
         end = pos + 1
         while end < len(text) and text[end] in _HEX:
             end += 1
         if end == pos + 1 or text[end:end + 1] != '}':
             return None
-        value = int(text[pos + 1:end], 16)
-        return None if value > _MAX_CODE_POINT else (value, end + 1)
+        return int(text[pos + 1:end], 16), end + 1
     digits = text[pos:pos + 4]
     if len(digits) != 4 or not _HEX.issuperset(digits):
         return None

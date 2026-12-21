@@ -233,14 +233,8 @@ def parens_required(inner: Node, parent: Node | None, paren_node: Node) -> bool:
             )):
                 return inner_p < _PRIMARY_PRECEDENCE
         return False
-    if isinstance(parent, JsCallExpression):
-        if parent.callee is paren_node:
-            if paren_node is not inner and _has_optional_in_spine(inner):
-                return True
-            return inner_p < _PRIMARY_PRECEDENCE
-        return False
-    if isinstance(parent, JsTaggedTemplateExpression):
-        if parent.tag is paren_node:
+    if isinstance(parent, (JsCallExpression, JsTaggedTemplateExpression)):
+        if (parent.callee if isinstance(parent, JsCallExpression) else parent.tag) is paren_node:
             if paren_node is not inner and _has_optional_in_spine(inner):
                 return True
             return inner_p < _PRIMARY_PRECEDENCE

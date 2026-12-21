@@ -671,21 +671,13 @@ class JsSynthesizer(Synthesizer):
             self._write(' }')
 
     def visit_JsProperty(self, node: JsProperty):
-        if node.kind in (JsPropertyKind.GET, JsPropertyKind.SET):
-            self._write(F'{node.kind.value} ')
-        if node.method and node.value and isinstance(node.value, JsFunctionExpression):
-            if node.value.is_async:
-                self._write('async ')
-            if node.value.generator:
-                self._write('*')
-        self._emit_key(node.key, node.computed)
+        accessor = node.kind in (JsPropertyKind.GET, JsPropertyKind.SET)
         if node.method:
-            if node.value and isinstance(node.value, JsFunctionExpression):
-                self._emit_params(node.value.params)
-                self._write(' ')
-                if node.value.body:
-                    self._emit_block_node(node.value.body, prologue=True)
+            self._emit_method(accessor, node.kind.value, node.key, node.computed, node.value)
             return
+        if accessor:
+            self._write(F'{node.kind.value} ')
+        self._emit_key(node.key, node.computed)
         if node.shorthand:
             if isinstance(node.value, JsAssignmentPattern):
                 self._write(' = ')
@@ -850,15 +842,7 @@ class JsSynthesizer(Synthesizer):
 
     def visit_JsDecorator(self, node: JsDecorator):
         self._write('@')
-        expr = node.expression
-        if expr is None:
-            return
-        if _is_bare_decorator(expr):
-            self.visit(expr)
-        else:
-            self._write('(')
-            self.visit(expr)
-            self._write(')')
+        self._emit_bracketed_if(node.expression, lambda expression: not _is_bare_decorator(expression))
 
     def _emit_class(self, node: JsClassDeclaration | JsClassExpression):
         self._emit_decorators(node.decorators)
@@ -902,19 +886,28 @@ class JsSynthesizer(Synthesizer):
         self._emit_decorators(node.decorators)
         if node.is_static:
             self._write('static ')
-        if node.kind in (JsMethodKind.GET, JsMethodKind.SET):
-            self._write(F'{node.kind.value} ')
-        if node.value and isinstance(node.value, JsFunctionExpression):
-            if node.value.is_async:
+        accessor = node.kind in (JsMethodKind.GET, JsMethodKind.SET)
+        self._emit_method(accessor, node.kind.value, node.key, node.computed, node.value)
+
+    def _emit_method(self, accessor: bool, kind: str, key: Node | None, computed: bool, value: Node | None):
+        """
+        A method of an object or a class from its *kind*, written where it is an *accessor*, on:
+        what the function *value* is, its *key*, its parameters and its body.
+        """
+        if accessor:
+            self._write(F'{kind} ')
+        function = value if isinstance(value, JsFunctionExpression) else None
+        if function is not None:
+            if function.is_async:
                 self._write('async ')
-            if node.value.generator:
+            if function.generator:
                 self._write('*')
-        self._emit_key(node.key, node.computed)
-        if node.value and isinstance(node.value, JsFunctionExpression):
-            self._emit_params(node.value.params)
+        self._emit_key(key, computed)
+        if function is not None:
+            self._emit_params(function.params)
             self._write(' ')
-            if node.value.body:
-                self._emit_block_node(node.value.body, prologue=True)
+            if function.body:
+                self._emit_block_node(function.body, prologue=True)
 
     def visit_JsPropertyDefinition(self, node: JsPropertyDefinition):
         self._emit_decorators(node.decorators)
@@ -931,14 +924,7 @@ class JsSynthesizer(Synthesizer):
         self._emit_block(node.body, prologue=True, owner=node)
 
     def visit_JsExpressionStatement(self, node: JsExpressionStatement):
-        expr = node.expression
-        if expr is not None:
-            if statement_needs_parens(expr):
-                self._write('(')
-                self.visit(expr)
-                self._write(')')
-            else:
-                self.visit(expr)
+        self._emit_bracketed_if(node.expression, statement_needs_parens)
         self._write(';')
 
     def visit_JsBlockStatement(self, node: JsBlockStatement):
@@ -1137,17 +1123,16 @@ class JsSynthesizer(Synthesizer):
         self._write(';')
 
     def visit_JsBreakStatement(self, node: JsBreakStatement):
-        self._write('break')
-        if node.label:
-            self._write(' ')
-            self.visit(node.label)
-        self._write(';')
+        self._emit_jump('break', node.label)
 
     def visit_JsContinueStatement(self, node: JsContinueStatement):
-        self._write('continue')
-        if node.label:
+        self._emit_jump('continue', node.label)
+
+    def _emit_jump(self, keyword: str, label: Node | None):
+        self._write(keyword)
+        if label:
             self._write(' ')
-            self.visit(node.label)
+            self.visit(label)
         self._write(';')
 
     def visit_JsLabeledStatement(self, node: JsLabeledStatement):
@@ -1201,12 +1186,7 @@ class JsSynthesizer(Synthesizer):
             if namespace_spec.local:
                 self.visit(namespace_spec.local)
         if named_specs:
-            self._write('{ ')
-            for i, spec in enumerate(named_specs):
-                if i > 0:
-                    self._write(', ')
-                self.visit(spec)
-            self._write(' }')
+            self._emit_braced_list(named_specs)
         self._write(' from ')
         if node.source:
             self.visit(node.source)

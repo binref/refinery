@@ -328,6 +328,15 @@ _ASSIGNMENT_SET = frozenset({
     JsTokenKind.NULLISH_ASSIGN,
 })
 
+PUNCTUATORS: dict[str, JsTokenKind] = {
+    kind.value: kind for kind in JsTokenKind
+    if isinstance(kind.value, str) and not any(c.isascii() and c.isalpha() for c in kind.value)
+}
+"""
+Every punctuator by its spelling: the token kinds spelled without a letter. None is longer than four
+characters.
+"""
+
 
 @dataclass
 class JsToken:
