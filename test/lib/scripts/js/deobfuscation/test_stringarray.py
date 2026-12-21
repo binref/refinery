@@ -7,6 +7,7 @@ from test import TestBase, opportunity, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import each_program_still_prints
+from test.lib.scripts.js.node.oracle import requires_node
 from test.lib.scripts.js.run import deobfuscate_source
 
 from refinery.lib.scripts import _replace_in_parent
@@ -470,6 +471,7 @@ class TestStringArray(TestJsDeobfuscator):
         result = self._deobfuscate(source)
         self.assertEqual("console.log('test string');", result)
 
+    @requires_node
     def test_string_array_checksum_reads_its_strings_in_the_base_it_passes(self):
         source = _A_CHECKSUM_READING_ITS_STRINGS_IN_BASE_10
         each_program_still_prints(self, {source: 'hello\n'})
