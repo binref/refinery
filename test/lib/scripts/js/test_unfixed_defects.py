@@ -6119,7 +6119,6 @@ class TestAStringArrayIsRotatedByTheParseIntTheProgramDeclares(TestBase):
 @requires_node
 class TestAConditionalWhoseFirstBranchIsAFractionWithoutALeadingZeroIsAProgram(TestBase):
 
-    @todo
     def test_a_question_mark_before_a_dot_and_a_digit_reads_as_a_conditional(self):
         source = 'var a = 1; console.log(a?.5:1);'
         self.assertEqual((behavior(source), well_formed(source)), (('0.5\n', None), True))

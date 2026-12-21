@@ -348,6 +348,15 @@ class TestJsLexer(TestBase):
             JsTokenKind.IDENTIFIER,
         ])
 
+    def test_a_question_mark_before_a_dot_and_a_digit_is_a_question_mark_and_a_fraction(self):
+        self.assertEqual(self._tokens('a?.5:1'), [
+            (JsTokenKind.IDENTIFIER, 'a'),
+            (JsTokenKind.QUESTION, '?'),
+            (JsTokenKind.FLOAT, '.5'),
+            (JsTokenKind.COLON, ':'),
+            (JsTokenKind.INTEGER, '1'),
+        ])
+
     def test_a_hash_bang_line_is_one_token_at_the_start(self):
         tokens = self._tokens(inspect.cleandoc("""
             #!/usr/bin/env node

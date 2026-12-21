@@ -215,6 +215,14 @@ _TWO_CHAR_OPS = _punctuators_of_width(2)
 _ONE_CHAR_OPS = _punctuators_of_width(1)
 
 
+def _is_a_question_mark_before_a_fraction(src: str, pos: int) -> bool:
+    """
+    Whether the text at *pos* is a question mark followed by a number that opens with its dot. The
+    optional chain operator never stands before a decimal digit, so `a?.5:1` is a conditional.
+    """
+    return src.startswith(JsTokenKind.QUESTION_DOT.value, pos) and src[pos + 2:pos + 3] in _DECIMAL
+
+
 HTML_OPEN_COMMENT = '<!--'
 HTML_CLOSE_COMMENT = '-->'
 
@@ -716,7 +724,7 @@ class JsLexer:
                 yield JsToken(_THREE_CHAR_OPS[c3], c3, start)
                 continue
 
-            if c2 in _TWO_CHAR_OPS:
+            if c2 in _TWO_CHAR_OPS and not _is_a_question_mark_before_a_fraction(src, self.pos):
                 self.pos += 2
                 yield JsToken(_TWO_CHAR_OPS[c2], c2, start)
                 continue
