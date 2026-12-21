@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from test import TestBase
+from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.printing import well_formed
 
 from refinery.lib.scripts import canonical, is_well_formed
 from refinery.lib.scripts.js.model import JsConditionalExpression, JsMemberExpression
@@ -45,3 +47,11 @@ class TestASplitOptionalChainOperatorRecoversToTheChain(TestBase):
                 self.assertEqual(any(isinstance(n, JsConditionalExpression) for n in nodes), True)
                 self.assertEqual(
                     any(isinstance(n, JsMemberExpression) and n.optional for n in nodes), False)
+
+
+@requires_node
+class TestAConditionalWhoseFirstBranchIsAFractionWithoutALeadingZeroIsAProgram(TestBase):
+
+    def test_a_question_mark_before_a_dot_and_a_digit_reads_as_a_conditional(self):
+        source = 'var a = 1; console.log(a?.5:1);'
+        self.assertEqual((behavior(source), well_formed(source)), (('0.5\n', None), True))
