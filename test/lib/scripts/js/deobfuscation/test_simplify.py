@@ -30,7 +30,7 @@ from refinery.lib.scripts.js.model import (
     JsIdentifier,
     JsScript,
 )
-from refinery.lib.scripts.js.options import DeobfuscationOptions
+from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 
@@ -515,6 +515,38 @@ class TestImmediatelyInvokedFunctionInlining(TestJsDeobfuscator):
                 """): '1\n',
         }
         each_program_still_prints(self, rows)
+
+    def test_iife_argument_a_function_may_write_is_inlined_into_a_literal_read_before_any_code_runs(self):
+        source = 'var x = 1; function g() { x = 2; } console.log(function (a) { return [a, 1]; }(x));'
+        self.assertEqual(self._simplify(source), inspect.cleandoc("""
+            var x = 1;
+            function g() {
+              x = 2;
+            }
+            console.log([x, 1]);
+        """))
+
+    def test_iife_argument_an_imported_name_stays_where_the_body_runs_code_before_reading_it(self):
+        source = "import { n, inc } from './m'; console.log(function (a, b) { return b() + a; }(n, inc));"
+        options = DeobfuscationOptions(execution=ExecutionModel.module)
+        self.assertEqual(self._run_transformer(source, JsSimplifications, options), inspect.cleandoc("""
+            import { n, inc } from './m';
+            console.log(function(a, b) {
+              return b() + a;
+            }(n, inc));
+        """))
+
+    def test_iife_argument_whose_read_may_throw_stays_where_the_body_runs_code_before_reading_it(self):
+        source = 'console.log(function (a, b) { return b() + a; }(x, f)); let x = 1; function f() { return 1; }'
+        self.assertEqual(self._simplify(source), inspect.cleandoc("""
+            console.log(function(a, b) {
+              return b() + a;
+            }(x, f));
+            let x = 1;
+            function f() {
+              return 1;
+            }
+        """))
 
     @requires_node
     def test_iife_argument_read_past_a_short_circuit_is_read_where_the_call_read_it(self):

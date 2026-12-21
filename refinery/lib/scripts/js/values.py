@@ -118,24 +118,25 @@ def longest_text() -> int:
     built by repeating one is held to this length whatever it repeats.
     """
     length = _longest_text.get()
-    return LONGEST_TEXT if length is None else length()
+    return LONGEST_TEXT if length is None else max(LONGEST_TEXT, length())
+
+
+def longer_than_a_fold_builds(length: int) -> bool:
+    """
+    Whether a text of *length* is longer than any a fold builds (`longest_text`). The length of the
+    text the program spells is asked only for a text longer than `LONGEST_TEXT`.
+    """
+    return length > LONGEST_TEXT and length > longest_text()
 
 
 @contextmanager
 def texts_as_long_as(length: Callable[[], int]) -> Generator[None, None, None]:
     """
     Let every fold made inside the block build texts as long as *length* answers, where that is
-    longer than `LONGEST_TEXT` (`longest_text`). It is asked once, when a fold first asks for the
-    limit, so that a block in which no fold builds a text never measures one.
+    longer than `LONGEST_TEXT` (`longest_text`). It is asked only about a text longer than that
+    (`longer_than_a_fold_builds`), so a block in which no fold builds one never asks it.
     """
-    answered: list[int] = []
-
-    def measured() -> int:
-        if not answered:
-            answered.append(max(LONGEST_TEXT, length()))
-        return answered[0]
-
-    token = _longest_text.set(measured)
+    token = _longest_text.set(length)
     try:
         yield
     finally:
@@ -156,12 +157,11 @@ def joined_text(parts: Iterable[str], separator: str = '') -> str:
     joined. A text whose parts a program spells is built here, so that no more memory is taken than
     the longest text and one part.
     """
-    limit = longest_text()
     collected: list[str] = []
     length = -len(separator)
     for part in parts:
         length += len(separator) + len(part)
-        if length > limit:
+        if longer_than_a_fold_builds(length):
             raise TextTooLong
         collected.append(part)
     return separator.join(collected)

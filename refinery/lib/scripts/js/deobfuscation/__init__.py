@@ -69,16 +69,29 @@ from refinery.lib.scripts.pipeline import (
 )
 
 
-def _text_spelled_by(ast: JsScript) -> int:
+class _TextSpelled:
     """
     The length of the text the string literals and the runs of the template literals of *ast*
-    spell together.
+    spell together, measured again wherever the tree changed since it was last measured, and never
+    less than a measurement before: a fold that decodes the text of a literal asks while that
+    literal still stands, and a text one pass removed counts for the folds after it.
     """
-    return sum(
-        len(node.value)
-        for node in ast.walk()
-        if isinstance(node, (JsStringLiteral, JsTemplateElement)) and node.value is not None
-    )
+
+    def __init__(self, ast: JsScript):
+        self.ast = ast
+        self.version: object = None
+        self.length = 0
+
+    def __call__(self) -> int:
+        version = tree_version(self.ast)
+        if version != self.version:
+            self.version = version
+            self.length = max(self.length, sum(
+                len(node.value)
+                for node in self.ast.walk()
+                if isinstance(node, (JsStringLiteral, JsTemplateElement)) and node.value is not None
+            ))
+        return self.length
 
 _pipeline = DeobfuscationPipeline(
     groups=[
@@ -249,10 +262,10 @@ class _Run(NamedTuple):
         """
         Run the call as `deobfuscate` describes it, with *observer* called around every pass, and
         return the steps it took. A fold of the call builds texts as long as the text the program
-        spells in its literals (`refinery.lib.scripts.js.values.texts_as_long_as`), so that a payload
-        the program carries is decoded whatever its length.
+        spells in its literals (`refinery.lib.scripts.js.values.texts_as_long_as`, `_TextSpelled`),
+        so that a payload the program carries is decoded whatever its length.
         """
-        with texts_as_long_as(functools.partial(_text_spelled_by, self.ast)):
+        with texts_as_long_as(_TextSpelled(self.ast)):
             steps = self.to_settlement(0, observer)
             if self.models.intrinsic_writes.followable or not self.refusals.refused:
                 return steps

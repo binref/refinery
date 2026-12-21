@@ -60,6 +60,7 @@ from refinery.lib.scripts.js.analysis.model import (
     FUNCTION_NODES,
     SAME_REALM_GLOBAL_OBJECT_ALIASES,
     Binding,
+    BindingKind,
     Role,
     Scope,
     SemanticModel,
@@ -92,6 +93,7 @@ from refinery.lib.scripts.js.model import (
     JsArrowFunctionExpression,
     JsAssignmentExpression,
     JsAssignmentPattern,
+    JsAwaitExpression,
     JsBinaryExpression,
     JsBlockStatement,
     JsBooleanLiteral,
@@ -118,6 +120,7 @@ from refinery.lib.scripts.js.model import (
     JsObjectExpression,
     JsParenthesizedExpression,
     JsProperty,
+    JsPropertyKind,
     JsRegExpLiteral,
     JsReturnStatement,
     JsScript,
@@ -126,12 +129,15 @@ from refinery.lib.scripts.js.model import (
     JsStaticBlock,
     JsStringLiteral,
     JsTaggedTemplateExpression,
+    JsTemplateLiteral,
     JsThisExpression,
     JsUnaryExpression,
+    JsUpdateExpression,
     JsVariableDeclaration,
     JsVariableDeclarator,
     JsVarKind,
     JsWhileStatement,
+    JsYieldExpression,
     callee_form_sensitive,
     stands_in_a_with_body,
     strip_parens,
@@ -167,7 +173,7 @@ from refinery.lib.scripts.js.values import (
     RegExpObject,
     converted_operands,
     converts_uninterceptably,
-    longest_text,
+    longer_than_a_fold_builds,
     to_boolean,
     to_string,
 )
@@ -794,13 +800,12 @@ def _spells_more_text_than_a_fold_builds(value: object) -> bool:
     literal of it takes, so that the count ends for an array holding one array at every depth, of
     which a literal is as long as its depth, and for one holding itself, of which there is none.
     """
-    limit = longest_text()
     total = 0
     pending: list[object] = [value]
     while pending:
         item = pending.pop()
         total += len(item) if isinstance(item, str) else 1
-        if total > limit:
+        if longer_than_a_fold_builds(total):
             return True
         if isinstance(item, list):
             pending.extend(item)
@@ -1745,6 +1750,54 @@ def is_closed_expression(node: Node, allowed_names: set[str]) -> bool:
     return all(is_closed_expression(child, allowed_names) for child in children)
 
 
+def _parts_evaluated_in_order(node: Node) -> list[Node | None] | None:
+    """
+    The parts of *node* that `_collect_unconditional_evaluation` walks into with *into_calls*, in
+    the order they are evaluated, each operation that may run code marked by `None`, or `None`
+    where *node* is no such form: a call or a `new` that no optional link may cut short, an array,
+    an object, a template and a parenthesis.
+    """
+    parts: list[Node | None] = []
+    if isinstance(node, (JsCallExpression, JsNewExpression)):
+        if (
+            node.callee is None
+            or (isinstance(node, JsCallExpression) and node.optional)
+            or optional_link_below(node.callee)
+        ):
+            return None
+        parts.append(node.callee)
+        for argument in node.arguments:
+            parts.extend((argument.argument, None) if isinstance(argument, JsSpreadElement) else (argument,))
+        parts.append(None)
+        return parts
+    if isinstance(node, JsArrayExpression):
+        for element in node.elements:
+            if isinstance(element, JsSpreadElement):
+                parts.extend((element.argument, None))
+            elif element is not None:
+                parts.append(element)
+        return parts
+    if isinstance(node, JsObjectExpression):
+        for prop in node.properties:
+            if isinstance(prop, JsSpreadElement):
+                parts.extend((prop.argument, None))
+            elif isinstance(prop, JsProperty):
+                if prop.computed:
+                    parts.extend((prop.key, None))
+                if prop.kind is JsPropertyKind.INIT and not prop.method:
+                    parts.append(prop.value)
+            else:
+                return None
+        return parts
+    if isinstance(node, JsTemplateLiteral):
+        for expression in node.expressions:
+            parts.extend((expression, None))
+        return parts
+    if isinstance(node, JsParenthesizedExpression):
+        return [node.expression]
+    return None
+
+
 def _collect_unconditional_evaluation(expr: Node, into_calls: bool = False) -> list[str | None]:
     """
     Walk *expr* in evaluation order, descending only into children that are unconditionally
@@ -1756,8 +1809,10 @@ def _collect_unconditional_evaluation(expr: Node, into_calls: bool = False) -> l
     of its operands. An argument substituted at a name after such a marker no longer evaluates
     before the body's operations the way it did at the call site. With *into_calls*, the callee and
     the arguments of a call or a `new` that no optional link may cut short are walked before the
-    marker of the call, which runs once they are evaluated; spreading an argument runs code of its
-    own.
+    marker of the call, which runs once they are evaluated, and so are the parts of the literals
+    that hold values: the elements of an array, the keys and values of an object, each followed by
+    the conversion a computed key takes, and the values of a template, each followed by its
+    conversion to a string; spreading a value runs code of its own.
     """
     events: list[str | None] = []
     stack: list[Node | None] = [expr]
@@ -1769,24 +1824,10 @@ def _collect_unconditional_evaluation(expr: Node, into_calls: bool = False) -> l
         if isinstance(node, JsIdentifier):
             events.append(node.name)
             continue
-        children: list[Node | None]
-        if (
-            into_calls
-            and isinstance(node, (JsCallExpression, JsNewExpression))
-            and node.callee is not None
-            and not (isinstance(node, JsCallExpression) and node.optional)
-            and not optional_link_below(node.callee)
-        ):
-            children = [node.callee]
-            for argument in node.arguments:
-                if isinstance(argument, JsSpreadElement):
-                    children.extend((argument.argument, None))
-                else:
-                    children.append(argument)
-            children.append(None)
-            for child in reversed(children):
-                stack.append(child)
+        if into_calls and (parts := _parts_evaluated_in_order(node)) is not None:
+            stack.extend(reversed(parts))
             continue
+        children: list[Node | None]
         if isinstance(node, (JsCallExpression, JsNewExpression, JsTaggedTemplateExpression)):
             events.append(None)
             continue
@@ -2074,12 +2115,17 @@ def is_safe_iife_inline(
     for i in effectful:
         if use_counts[param_names[i]] != 1:
             return False
-    changeable = {
-        param_names[i] for i, arg in enumerate(call_args)
-        if i not in effectful and not is_literal(arg) and not (arg_is_stable is not None and arg_is_stable(arg))
-    }
-    if changeable and not _read_before_the_body_runs_code(parts, changeable, use_counts):
-        return False
+    read_late = _read_after_the_body_runs_code(
+        parts,
+        {
+            param_names[i] for i, arg in enumerate(call_args)
+            if i not in effectful and not _reads_nothing_code_may_change(arg)
+        },
+        use_counts,
+    )
+    for i, arg in enumerate(call_args):
+        if param_names[i] in read_late and not (arg_is_stable is not None and arg_is_stable(arg)):
+            return False
     if not effectful:
         return True
     events = [event for part in parts for event in _collect_unconditional_evaluation(part)]
@@ -2108,13 +2154,38 @@ def is_safe_iife_inline(
     return True
 
 
-def _read_before_the_body_runs_code(parts: Sequence[Node], names: set[str], use_counts: Counter[str]) -> bool:
+def _reads_nothing_code_may_change(argument: Node) -> bool:
     """
-    Whether every use of the parameters *names* in *parts* is evaluated unconditionally and before
-    the body runs any code: a call, a member access or a conversion
+    Whether evaluating *argument* reads no name and no property and runs no code, so that no code
+    running before it can change what it evaluates to: a literal, `this`, an allocation made of
+    such parts, a function written in place.
+    """
+    return not any(
+        (isinstance(node, JsIdentifier) and is_use_position(node))
+        or isinstance(node, (
+            JsMemberExpression,
+            JsCallExpression,
+            JsNewExpression,
+            JsTaggedTemplateExpression,
+            JsAssignmentExpression,
+            JsUpdateExpression,
+            JsAwaitExpression,
+            JsYieldExpression,
+        ))
+        for node in walk_scope(argument)
+    )
+
+
+def _read_after_the_body_runs_code(parts: Sequence[Node], names: set[str], use_counts: Counter[str]) -> set[str]:
+    """
+    Those of the parameters *names* a use of which in *parts* is not evaluated unconditionally and
+    before the body runs any code: a call, a member access or a conversion
     (`_collect_unconditional_evaluation`). A call runs code only once its callee and its arguments
     are evaluated, so a use in either comes before it.
     """
+    if not names:
+        return set()
+    late: set[str] = set()
     seen: Counter[str] = Counter()
     ran = False
     for part in parts:
@@ -2122,10 +2193,11 @@ def _read_before_the_body_runs_code(parts: Sequence[Node], names: set[str], use_
             if event is None:
                 ran = True
             elif event in names:
-                if ran:
-                    return False
                 seen[event] += 1
-    return all(seen[name] == use_counts[name] for name in names)
+                if ran:
+                    late.add(event)
+    late.update(name for name in names if seen[name] != use_counts[name])
+    return late
 
 
 def substitute_params(
@@ -2501,10 +2573,11 @@ def _effect_oracles(
     syntactic reading. The may-throw oracle reports an argument whose evaluation may throw a
     `ReferenceError` no completed write establishes, whose throw the inliner keeps by refusing to
     drop the argument or move a bare one under a `typeof`. The stability oracle vouches for an
-    argument that is a name no code may write once the file runs, but where it is spelled: no
-    function of the file writes it
-    (`refinery.lib.scripts.js.analysis.effects.EffectModel.some_function_can_mutate`), and no
-    write reaches it that the file does not spell where a reference records it. Each oracle reads
+    argument that is a name no code may write once the file runs, but where it is spelled, and
+    whose read cannot throw: no function of the file writes it
+    (`refinery.lib.scripts.js.analysis.effects.EffectModel.some_function_can_mutate`), no write
+    reaches it that the file does not spell where a reference records it, and it is no import,
+    which the module exporting it may change. Each oracle reads
     the cache at the moment it is invoked rather than binding a model here: the models are built
     only when an argument actually needs one, and a caller that mutates the tree between inline
     attempts pays for a rebuild only where an oracle is consulted after the mutation. A pass that
@@ -2548,6 +2621,8 @@ def _effect_oracles(
         binding = model.resolve(name)
         return (
             binding is not None
+            and binding.kind is not BindingKind.IMPORT
+            and not arg_may_throw(name)
             and not cache.effects.some_function_can_mutate(binding)
             and not cache.effects.mutators_escape(binding)
             and not model.written_through_the_global_object(binding)

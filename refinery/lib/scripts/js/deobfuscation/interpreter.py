@@ -127,7 +127,7 @@ from refinery.lib.scripts.js.values import (
     joined_text,
     js_strict_equal,
     js_typeof,
-    longest_text,
+    longer_than_a_fold_builds,
     to_boolean,
     to_number,
     to_string,
@@ -372,7 +372,7 @@ def _as_a_value(fn: Callable) -> Callable:
             raise InterpreterError
         if isinstance(result, str):
             result = to_code_units(result)
-            if len(result) > longest_text():
+            if longer_than_a_fold_builds(len(result)):
                 raise InterpreterError
         return result
     return as_a_value
@@ -610,7 +610,7 @@ def _str_repeat(s: str, args: list[Value]) -> Value:
         _js_throw('RangeError', 'Invalid count value')
     if count == 0 or not s:
         return ''
-    if len(s) * count > longest_text():
+    if longer_than_a_fold_builds(len(s) * count):
         raise InterpreterError
     return s * count
 
@@ -627,7 +627,7 @@ def _str_pad(s: str, args: list[Value], prepend: bool) -> Value:
     needed = target_len - len(s)
     if needed <= 0 or not fill:
         return s
-    if target_len > longest_text():
+    if longer_than_a_fold_builds(target_len):
         raise InterpreterError
     pad = (fill * (needed // len(fill) + 1))[:needed]
     return pad + s if prepend else s + pad
