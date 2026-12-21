@@ -9,7 +9,7 @@ import math
 import weakref
 
 from functools import partial
-from typing import TYPE_CHECKING, AbstractSet, Callable, Hashable, Iterable, NamedTuple
+from typing import TYPE_CHECKING, AbstractSet, Callable, Hashable, Iterable, Iterator, NamedTuple
 
 if TYPE_CHECKING:
     from refinery.lib.scripts.js.analysis.cache import ModelCache
@@ -93,21 +93,26 @@ from refinery.lib.scripts.js.values import GLOBAL_VALUE_NAMES
 from refinery.lib.scripts.modelcache import KeptResultDisagrees, ModelCacheBase
 
 
+def _bindings_read_by(model: SemanticModel, expression: Node) -> list[Binding]:
+    """
+    The bindings *expression* reads where it is evaluated; a function written in it runs elsewhere.
+    """
+    return [
+        read for node in walk_scope(expression)
+        if isinstance(node, JsIdentifier) and (read := model.resolve(node)) is not None
+    ]
+
+
 def _bindings_its_value_reads(model: SemanticModel, binding: Binding) -> list[Binding]:
     """
     The bindings the one value the text gives *binding*
     (`refinery.lib.scripts.js.analysis.model.SemanticModel.singular_value`) reads where it is
-    evaluated, *binding* itself left out; a function written in the value runs elsewhere.
+    evaluated (`_bindings_read_by`), *binding* itself left out.
     """
     value = model.singular_value(binding)
     if value is None:
         return []
-    return [
-        read for node in walk_scope(value)
-        if isinstance(node, JsIdentifier)
-        and (read := model.resolve(node)) is not None
-        and read is not binding
-    ]
+    return [read for read in _bindings_read_by(model, value) if read is not binding]
 
 
 def _is_value_closed(
@@ -549,14 +554,18 @@ class KeptPurity:
         self._asked.add(binding)
 
         def compute(_: ReadNotes) -> tuple[bool, Value]:
-            self._work_out_what_its_value_reads(admission, binding)
             return admission._binding_constant(binding)
 
-        if declared is None:
-            answer = self.constants.answer(binding, compute)
-            return answer, self._told(self.constants.kept(binding))
-        answer = self.declared.answer_unsettled(declared, compute)
-        return answer, self._told(self.declared.kept(declared))
+        try:
+            if declared is None:
+                answer = self.constants.answer(binding, compute)
+                return answer, self._told(self.constants.kept(binding))
+            answer = self.declared.answer_unsettled(declared, compute)
+            return answer, self._told(self.declared.kept(declared))
+        except BaseException:
+            if not self._answered(binding):
+                self._asked.discard(binding)
+            raise
 
     def _answered(self, binding: Binding) -> bool:
         """
@@ -565,29 +574,57 @@ class KeptPurity:
         declared = declared_once(binding)
         return binding in self.constants if declared is None else declared in self.declared
 
-    def _work_out_what_its_value_reads(self, admission: CallAdmission, binding: Binding) -> None:
+    def work_out_the_names_read_by(self, admission: CallAdmission, chain: JsCallExpression) -> None:
         """
-        Work out the constants of the names the value of *binding* reads, and of the names their
-        values read in turn, deepest first and each once, so that working out the constant of
-        *binding* finds each of them kept. In a chain of names each given a value computed from the
-        one before, the constant of the last name is then worked out one name after the other, and
-        not one inside the other, which would take frames of the interpreter for every name.
+        Work out the constants (`constant`) of the names *chain* reads, and of the names their
+        values read in turn, deepest first and each once, before the interpreter runs *chain*, so
+        that it finds each of them kept where it asks. In a chain of names each given a value
+        computed from the one before, the constant of the last name is then worked out one name after
+        the other, and not one inside the other, which would take frames of the interpreter for
+        every name.
+
+        A name whose constant is being worked out is left to the run that asks about it, and so is
+        every name from which the values lead to such a name or around a cycle: worked out now, it
+        would be answered while the name it reads back is not, where the run of *chain* may never
+        read it at all.
         """
         model = admission.effects.model
+
+        def names_read_by(binding: Binding) -> Iterator[Binding]:
+            return iter(model.reading_the_values_of(binding, partial(_bindings_its_value_reads, model, binding)))
+
+        early: dict[Binding, bool] = {}
         order: list[Binding] = []
-        met = {binding}
-        pending: list[tuple[Binding, bool]] = [(binding, False)]
-        while pending:
-            current, its_names_are_out = pending.pop()
-            if its_names_are_out:
-                order.append(current)
+        for root in _bindings_read_by(model, chain):
+            if root in early or root in self._asked:
                 continue
-            pending.append((current, True))
-            for name in model.reading_the_values_of(current, partial(_bindings_its_value_reads, model, current)):
-                if name not in met and not self._answered(name):
-                    met.add(name)
-                    pending.append((name, False))
-        for name in order[:-1]:
+            early[root] = True
+            stack: list[tuple[Binding, Iterator[Binding]]] = [(root, names_read_by(root))]
+            open_names = {root}
+            while stack:
+                current, names = stack[-1]
+                for name in names:
+                    if name in self._asked:
+                        if not self._answered(name):
+                            early[current] = False
+                    elif name in open_names:
+                        early[current] = False
+                    elif name in early:
+                        if not early[name]:
+                            early[current] = False
+                    else:
+                        early[name] = True
+                        open_names.add(name)
+                        stack.append((name, names_read_by(name)))
+                        break
+                else:
+                    stack.pop()
+                    open_names.discard(current)
+                    if early[current]:
+                        order.append(current)
+                    elif stack:
+                        early[stack[-1][0]] = False
+        for name in order:
             self.constant(admission, name)
 
     def chain(self, admission: CallAdmission, call: JsCallExpression) -> tuple[tuple[bool, Value], AbstractSet[Fact]]:
@@ -1068,6 +1105,7 @@ class CallAdmission:
             return False, None
         if not self.effects.call_is_foldable(call, trust=self.trust_at(call)):
             return False, None
+        self._purity.work_out_the_names_read_by(self, call)
         try:
             value = self.interpreter_at(call).eval_expression(call)
         except (InterpreterError, IrreducibleExpression, _ThrowSignal):
