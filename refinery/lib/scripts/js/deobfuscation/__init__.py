@@ -252,7 +252,7 @@ class _Run(NamedTuple):
         spells in its literals (`refinery.lib.scripts.js.values.texts_as_long_as`), so that a payload
         the program carries is decoded whatever its length.
         """
-        with texts_as_long_as(_text_spelled_by(self.ast)):
+        with texts_as_long_as(functools.partial(_text_spelled_by, self.ast)):
             steps = self.to_settlement(0, observer)
             if self.models.intrinsic_writes.followable or not self.refusals.refused:
                 return steps

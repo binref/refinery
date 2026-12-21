@@ -107,7 +107,7 @@ deobfuscation that built every text a program spells would let the program decid
 it takes: `Array(1e6).fill(s).join(s)` spells a text of a trillion characters.
 """
 
-_longest_text: ContextVar[int] = ContextVar('longest_text', default=LONGEST_TEXT)
+_longest_text: ContextVar[Callable[[], int] | None] = ContextVar('longest_text', default=None)
 
 
 def longest_text() -> int:
@@ -117,16 +117,25 @@ def longest_text() -> int:
     unpacks a payload the program carries builds no more text than the program held, while a text
     built by repeating one is held to this length whatever it repeats.
     """
-    return _longest_text.get()
+    length = _longest_text.get()
+    return LONGEST_TEXT if length is None else length()
 
 
 @contextmanager
-def texts_as_long_as(length: int) -> Generator[None, None, None]:
+def texts_as_long_as(length: Callable[[], int]) -> Generator[None, None, None]:
     """
-    Let every fold made inside the block build texts as long as *length*, where that is longer than
-    `LONGEST_TEXT` (`longest_text`).
+    Let every fold made inside the block build texts as long as *length* answers, where that is
+    longer than `LONGEST_TEXT` (`longest_text`). It is asked once, when a fold first asks for the
+    limit, so that a block in which no fold builds a text never measures one.
     """
-    token = _longest_text.set(max(LONGEST_TEXT, length))
+    answered: list[int] = []
+
+    def measured() -> int:
+        if not answered:
+            answered.append(max(LONGEST_TEXT, length()))
+        return answered[0]
+
+    token = _longest_text.set(measured)
     try:
         yield
     finally:
