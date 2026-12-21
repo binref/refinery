@@ -5770,7 +5770,6 @@ class TestTheDefaultModelReadsNoTextDecodedAfterTheTextThatReplacesItsDecoder(Te
 @requires_node
 class TestABufferMethodIsFoldedAsTheMethodOfABuffer(TestBase):
 
-    @backlog
     def test_a_search_for_a_text(self):
         source = "function f() { return Buffer.from('abc').indexOf('b'); } console.log(f());"
         self.assertEqual(
@@ -5778,7 +5777,6 @@ class TestABufferMethodIsFoldedAsTheMethodOfABuffer(TestBase):
             {strict: behavior(source) for strict in (False, True)},
         )
 
-    @backlog
     def test_a_method_only_an_array_has(self):
         source = (
             "var k = 5; try { eval(Buffer.from('k = 7').concat().toString()); } catch (e) { console.log(e.name); }"
@@ -6161,3 +6159,19 @@ class TestASequentialDispatcherUnderALoopThatDoesNotRunStaysUnrun(TestBase):
     )
     def test_a_loop_testing_a_double_negation_of_a_name_is_not_taken_for_an_endless_one(self):
         each_program_still_prints(self, {A_SEQUENTIAL_DISPATCHER_UNDER_A_LOOP_THAT_DOES_NOT_RUN: 'end\n'})
+
+
+@requires_node
+class TestASliceOfABufferSharesItsBytes(TestBase):
+
+    @backlog
+    def test_a_change_to_a_slice_shows_in_the_buffer_and_the_other_way_around(self):
+        each_program_still_prints(
+            self,
+            {
+                'function f() { var e = Buffer.from("abcd"); var s = e.slice(1, 3); s[0] = 120;'
+                ' return e.toString() + " " + s.toString(); } console.log(f());': 'axcd xc\n',
+                'function f() { var e = Buffer.from("abcd"); e.slice(0, 2).reverse();'
+                ' return e.toString(); } console.log(f());': 'bacd\n',
+            },
+        )

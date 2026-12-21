@@ -34,7 +34,11 @@ from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.intrinsics import spelled_owners
 from refinery.lib.scripts.js.analysis.model import Role, reference_role
 from refinery.lib.scripts.js.analysis.reads import ReadKind
-from refinery.lib.scripts.js.deobfuscation.helpers import Replacement, ReplacingUnitTransformer, access_key
+from refinery.lib.scripts.js.deobfuscation.helpers import (
+    Replacement,
+    ReplacingUnitTransformer,
+    access_key,
+)
 from refinery.lib.scripts.js.keys import NO_IS_STRICTER
 from refinery.lib.scripts.js.model import (
     JsArrayExpression,

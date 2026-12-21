@@ -14,8 +14,14 @@ from test.lib.scripts.js.run import folded
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.evaluator import JsFunctionEvaluator
-from refinery.lib.scripts.js.deobfuscation.interpreter import InterpreterError, registered_builtin
+from refinery.lib.scripts.js.deobfuscation.interpreter import (
+    InterpreterError,
+    JsInterpreter,
+    registered_builtin,
+)
+from refinery.lib.scripts.js.model import JsFunctionDeclaration
 from refinery.lib.scripts.js.options import DeobfuscationOptions
+from refinery.lib.scripts.js.parser import JsParser
 
 
 class _InNode(TestJsDeobfuscator):
@@ -434,6 +440,111 @@ class TestABufferDecodesOnlyTheBytesFromItsStartToItsEnd(_InNode):
             code_units(expressions),
             code_units([text.removeprefix('var x = ').removesuffix(';') for text in folded_text]),
         )
+
+
+class TestABufferIsReadAsTheBytesNodeHoldsInIt(_InNode):
+
+    def _folds_each_to_the_value_node_computes(self, expressions: list[str]):
+        folded_text = [self._fold_in_node(expression) for expression in expressions]
+        self.assertEqual([], [text for text in folded_text if not text.startswith('var x = ')])
+        self.assertEqual(
+            code_units(expressions),
+            code_units([text.removeprefix('var x = ').removesuffix(';') for text in folded_text]),
+        )
+
+    @requires_node
+    def test_a_search_for_a_string_a_byte_or_a_buffer_from_each_offset(self):
+        self._folds_each_to_the_value_node_computes([
+            "Buffer.from('abcabc').indexOf('c')",
+            "Buffer.from('abcabc').indexOf('c', 3)",
+            "Buffer.from('abcabc').indexOf('c', -2)",
+            "Buffer.from('abcabc').indexOf('c', -100)",
+            "Buffer.from('abcabc').indexOf('c', 100)",
+            "Buffer.from('abcabc').indexOf('c', 0 / 0)",
+            "Buffer.from('abcabc').indexOf('c', null)",
+            "Buffer.from('abcabc').indexOf(98)",
+            "Buffer.from('abcabc').indexOf(354)",
+            "Buffer.from('abcabc').indexOf(-158)",
+            "Buffer.from('abcabc').indexOf(98.7)",
+            "Buffer.from('abcabc').indexOf(-1)",
+            "Buffer.from('abcabc').indexOf(Buffer.from('bc'))",
+            "Buffer.from('abcabc').indexOf('cab', 3)",
+            "Buffer.from('abcabc').lastIndexOf('c')",
+            "Buffer.from('abcabc').lastIndexOf('c', 4)",
+            "Buffer.from('abcabc').lastIndexOf('c', -2)",
+            "Buffer.from('abcabc').lastIndexOf('c', -100)",
+            "Buffer.from('abcabc').lastIndexOf('c', 100)",
+            "Buffer.from('abcabc').lastIndexOf('c', null)",
+            "Buffer.from('abcabc').lastIndexOf('bc', 4)",
+            "Buffer.from('abcabc').lastIndexOf('bc', 5)",
+            "Buffer.from('abcabc').lastIndexOf(355)",
+            "Buffer.from('abcabc').includes('ca')",
+            "Buffer.from('abcabc').includes('x')",
+            "Buffer.from('abcabc').includes(99)",
+            "Buffer.from('abcabc').includes('c', 6)",
+            "Buffer.from('abcabc').includes('a', -3)",
+            "Buffer.from('aGVsbG8=', 'base64').includes('ell')",
+        ])
+
+    @requires_node
+    def test_a_map_keeps_each_result_as_the_byte_it_converts_to(self):
+        self._folds_each_to_the_value_node_computes([
+            'Buffer.from([200, 2]).map(function (x) { return x * 2; }).join()',
+            'Buffer.from([1, 2]).map(function (x) { return x - 3; }).join()',
+            'Buffer.from([1, 2]).map(function (x) { return x + 0.7; }).join()',
+            "Buffer.from([1]).map(function () { return 'a'; }).join()",
+            'Buffer.from([1, 2, 3]).filter(function (x) { return x > 1; }).join()',
+        ])
+
+    @requires_node
+    def test_the_methods_an_array_and_a_buffer_answer_alike(self):
+        self._folds_each_to_the_value_node_computes([
+            "Buffer.from('abcdef').slice(1, 3).toString()",
+            "Buffer.from('abcdef').slice(-2).toString()",
+            "Buffer.from('abcdef').slice(1.5, 3.2).toString()",
+            "Buffer.from('abcdef').at(-1)",
+            "Buffer.from('abc').join('-')",
+            "Buffer.from('abc').reverse().toString()",
+        ])
+
+    def test_a_store_writes_the_byte_it_converts_to_and_nothing_past_the_end(self):
+        source = inspect.cleandoc(
+            """
+            function f() {
+              var c = Buffer.from('abc');
+              c[0] = 300;
+              c[1] = -1;
+              c[2] = 1.9;
+              c[5] = 7;
+              var d = Buffer.from('abc');
+              d[0] = 'x';
+              d[1] = '66';
+              return c.join() + ' ' + c.length + ' ' + d.join();
+            }
+            """
+        )
+        function = JsParser(source).parse().body[0]
+        assert isinstance(function, JsFunctionDeclaration)
+        self.assertEqual('44,255,1 3 0,66,99', JsInterpreter().execute(function, []))
+
+    @requires_node
+    def test_a_fill_prints_what_node_prints(self):
+        each_program_still_prints(self, {'console.log(Buffer.from("abc").fill("x").toString());': 'xxx\n'})
+
+    def test_a_method_an_array_has_and_a_buffer_lacks_is_not_called_on_a_buffer(self):
+        for call in ('b.push(1)', 'b.concat([1])', 'b.flat()', 'b.splice(0, 1)', 'b.shift()'):
+            with self.subTest(call=call):
+                source = inspect.cleandoc(
+                    F"""
+                    function f() {{
+                      var b = Buffer.from('ab');
+                      {call};
+                      return b.length;
+                    }}
+                    var x = f();
+                    """
+                )
+                self.assertEqual(source, self._evaluate_in_node(source))
 
 
 class TestInterpreterMethodValueSemantics(_InNode):
@@ -1842,6 +1953,89 @@ class TestAPositionCountedFromTheEndIsReadAsTheEngineReadsIt(TestJsDeobfuscator)
             'console.log([3, 1, 2, 3].indexOf(3, -1));',
             'console.log([1, 2, 3].fill(0, -1).join());',
             "console.log('abc'.substr(-5, 2));",
+        )
+        self.assertEqual(
+            {
+                source: {strict: behavior(output) for strict, output in _deobfuscated_by_either_model(source).items()}
+                for source in rows
+            },
+            {source: {strict: behavior(source) for strict in (False, True)} for source in rows},
+        )
+
+
+@requires_node
+class TestAnArgumentPassedAsUndefinedIsReadAsTheEngineReadsIt(TestJsDeobfuscator):
+
+    def test_an_end_a_length_a_depth_and_a_limit_passed_as_undefined(self):
+        rows = (
+            'console.log("abcdef".slice(1, undefined));',
+            'console.log([1, 2, 3, 4].slice(2, undefined).join());',
+            'console.log("abcdef".substring(2, undefined));',
+            'console.log("abcdef".substr(2, undefined));',
+            'console.log([1, 2, 3].fill(0, 1, undefined).join());',
+            'console.log("abc".endsWith("c", undefined));',
+            'console.log([[1], [2, [3]]].flat(undefined).length);',
+            'console.log("abc".split(undefined, 4294967296).length);',
+        )
+        self.assertEqual(
+            {
+                source: {strict: behavior(output) for strict, output in _deobfuscated_by_either_model(source).items()}
+                for source in rows
+            },
+            {source: {strict: behavior(source) for strict in (False, True)} for source in rows},
+        )
+
+    def test_a_helper_slicing_up_to_an_end_its_caller_leaves_out(self):
+        source = 'function f(s, a, b) { return s.slice(a, b); } console.log(f("abcdef", 2));'
+        self.assertEqual(
+            {strict: behavior(output) for strict, output in _deobfuscated_by_either_model(source).items()},
+            {strict: behavior(source) for strict in (False, True)},
+        )
+
+    def test_a_fill_value_left_out(self):
+        rows = (
+            'console.log(Array(3).fill().map(function (_, i) { return i; }).join());',
+            'console.log([1, 2, 3].fill().join());',
+        )
+        self.assertEqual(
+            {
+                source: {strict: behavior(output) for strict, output in _deobfuscated_by_either_model(source).items()}
+                for source in rows
+            },
+            {source: {strict: behavior(source) for strict in (False, True)} for source in rows},
+        )
+
+
+@requires_node
+class TestAFinallyBlockLeavingEarlyAnswersForNoBlockTheInterpreterDidNotRun(TestJsDeobfuscator):
+
+    def test_a_return_from_finally_after_a_block_the_interpreter_cannot_run_to_its_end(self):
+        rows = (
+            'function k(s) { var r = "x"; try { r = s.replace(/a/g, "b"); } finally { return r; } }'
+            ' console.log(k("aaa"));',
+            'function k(s) { var r = "x"; try { throw 1; } catch (e) { r = s.replace(/a/g, "b"); }'
+            ' finally { return r; } } console.log(k("aaa"));',
+            'function k() { var i = 0; try { while (i < 200000) i++; } finally { return i; } }'
+            ' console.log(k());',
+        )
+        self.assertEqual(
+            {
+                source: {strict: behavior(output) for strict, output in _deobfuscated_by_either_model(source).items()}
+                for source in rows
+            },
+            {source: {strict: behavior(source) for strict in (False, True)} for source in rows},
+        )
+
+
+@requires_node
+class TestACatchClauseDestructuringTheThrownValueReadsTheNamesItBinds(TestJsDeobfuscator):
+
+    def test_a_name_the_pattern_binds_is_not_read_from_the_function_around_it(self):
+        rows = (
+            'function k() { var a = 1; try { throw { a: 5 }; } catch ({ a }) { return a; } }'
+            ' console.log(k());',
+            'function k() { var a = 1; try { throw [5]; } catch ([a]) { return a; } }'
+            ' console.log(k());',
         )
         self.assertEqual(
             {

@@ -270,3 +270,23 @@ class TestTheParserReadsEachWordAsTheModelSaysItStands(TestBase):
             {kind for taken in map(_readings_taken_in, self._programs()) for kind, _ in taken},
             THE_KINDS_OF_READING,
         )
+
+
+@requires_node
+class TestAClassElementIsTheConstructorOnlyWhereTheLanguageMakesItOne(TestBase):
+
+    def test_a_method_under_a_computed_key_holding_the_word_constructor_keeps_its_parameters(self):
+        rows = (
+            '(function () { var constructor = "m"; class A { [constructor](d) {'
+            ' if (!d) { d = function () { return "default"; }; } return d(); } }'
+            ' console.log(new A().m(function () { return "passed"; })); })();',
+            '(function () { var constructor = "m"; class A { [constructor](...[a, b]) {'
+            ' return a + b; } } console.log(new A().m.length); })();',
+        )
+        self.assertEqual(
+            {
+                source: {strict: behavior(folded(source, strict=strict)) for strict in (False, True)}
+                for source in rows
+            },
+            {source: {strict: behavior(source) for strict in (False, True)} for source in rows},
+        )

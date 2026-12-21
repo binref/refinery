@@ -254,6 +254,19 @@ _Function = TypeVar('_Function', JsFunctionDeclaration, JsFunctionExpression)
 _Class = TypeVar('_Class', JsClassDeclaration, JsClassExpression)
 
 
+def _names_the_constructor(key: Expression, computed: bool) -> bool:
+    """
+    Whether a class element under *key* is named `constructor`, the name that makes a method of the
+    instances the constructor of the class. It is spelled as a word or as a string; a computed key
+    is never that name, whatever it evaluates to.
+    """
+    if computed:
+        return False
+    if isinstance(key, JsIdentifier):
+        return key.name == 'constructor'
+    return isinstance(key, JsStringLiteral) and key.value == 'constructor'
+
+
 class _Nesting:
     """
     A level of nesting the parser descends into, entered with `with`. The descent is refused where
@@ -1449,7 +1462,13 @@ class JsParser:
             params = self._parse_formal_parameters()
             body = self._parse_block_statement()
         func = node_type(
-            id=id_node, params=params, body=body, generator=generator, is_async=is_async, offset=offset)
+            id=id_node,
+            params=params,
+            body=body,
+            generator=generator,
+            is_async=is_async,
+            offset=offset,
+        )
         self._record_source(func, start)
         return func
 
@@ -1681,7 +1700,7 @@ class JsParser:
         is_async: bool = False,
     ) -> JsMethodDefinition:
         value = self._parse_method_function(is_async, is_generator, value_offset)
-        if isinstance(key, JsIdentifier) and key.name == 'constructor' and kind == JsMethodKind.METHOD:
+        if kind == JsMethodKind.METHOD and not is_static and _names_the_constructor(key, computed):
             kind = JsMethodKind.CONSTRUCTOR
         return JsMethodDefinition(
             key=key,
@@ -2572,8 +2591,12 @@ class JsParser:
                 shorthand=False, offset=offset)
         if not computed and self._at(JsTokenKind.EQUALS):
             return JsProperty(
-                key=key, value=self._with_default(key), computed=computed,
-                shorthand=True, offset=offset)
+                key=key,
+                value=self._with_default(key),
+                computed=computed,
+                shorthand=True,
+                offset=offset,
+            )
         return JsProperty(
             key=key, value=key, computed=computed,
             shorthand=True, offset=offset)

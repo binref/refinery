@@ -739,8 +739,8 @@ class ModelCache(ModelCacheBase):
         composition of the establishment and dominance models every discarding context shares, so no
         pass drops a read another would keep. True when a creating write has certainly completed
         (`refinery.lib.scripts.js.analysis.assignment.DefiniteAssignmentModel`, the implicit-global
-        case), or when *node* reads a `let`/`const`/`class` binding whose
-        declaration is guaranteed to have run first, ending its temporal dead zone
+        case), or when *node* reads a `let`/`const`/`class` binding whose declaration is guaranteed
+        to have run first, ending its temporal dead zone
         (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.runs_before` over the binding's
         declarations). A lexical read the ordering cannot vouch for — one that may run in the dead
         zone, or one whose binding carries no declaration site to order against — is not

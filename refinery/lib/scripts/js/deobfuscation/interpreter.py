@@ -214,6 +214,17 @@ The signals other than a JavaScript throw that leave a statement early: they pas
 which runs its `finally` block on the way and lets them go on.
 """
 
+_LEFT_UNRUN = (
+    IrreducibleExpression,
+    InterpreterError,
+)
+"""
+The signals of `_UNWINDING` that leave behind code the interpreter did not run: what a run of that
+code does is unknown, so a `finally` block ending early does not decide how its statement completes.
+A `_ReturnIrreducible` is not one of them: the code before its `return` ran, and a `finally` block
+ending early discards the value it returns.
+"""
+
 INTERPRETATION_FAILURES = (
     InterpreterError,
     IrreducibleExpression,
@@ -259,6 +270,17 @@ def _to_index(value: Value) -> int:
     if n == float('-inf'):
         return -sys.maxsize
     return int(n)
+
+
+def _index_or(args: list[Value], position: int, absent: int) -> int:
+    """
+    The integer the argument at *position* of *args* names, or *absent* where the call passes no
+    argument there or passes `undefined`: a method reads an end, a length or a depth handed as
+    `undefined` as one it was not handed.
+    """
+    if position >= len(args) or args[position] is None:
+        return absent
+    return _to_index(args[position])
 
 
 def _from_end(index: int, length: int) -> int:
@@ -411,7 +433,7 @@ def _str_ends_with(s: str, args: list[Value]) -> Value:
     if not args:
         return False
     suffix = to_string(args[0])
-    end = max(0, min(_to_index(args[1]), len(s))) if len(args) > 1 else len(s)
+    end = max(0, min(_index_or(args, 1, len(s)), len(s)))
     return s[:end].endswith(suffix)
 
 
@@ -420,7 +442,7 @@ def _str_ends_with(s: str, args: list[Value]) -> Value:
 def _slice(sequence: str | list, args: list[Value]) -> Value:
     n = len(sequence)
     start = _from_end(_to_index(args[0]) if args else 0, n)
-    end = _from_end(_to_index(args[1]) if len(args) > 1 else n, n)
+    end = _from_end(_index_or(args, 1, n), n)
     return sequence[start:end]
 
 
@@ -428,7 +450,7 @@ def _slice(sequence: str | list, args: list[Value]) -> Value:
 def _str_substring(s: str, args: list[Value]) -> Value:
     n = len(s)
     start = _to_index(args[0]) if args else 0
-    end = _to_index(args[1]) if len(args) > 1 else n
+    end = _index_or(args, 1, n)
     start = max(0, min(start, n))
     end = max(0, min(end, n))
     if start > end:
@@ -440,16 +462,15 @@ def _str_substring(s: str, args: list[Value]) -> Value:
 def _str_substr(s: str, args: list[Value]) -> Value:
     n = len(s)
     start = _from_end(_to_index(args[0]) if args else 0, n)
-    length = _to_index(args[1]) if len(args) > 1 else n
+    length = _index_or(args, 1, n)
     return s[start:start + max(0, length)]
 
 
 @_register((str, 'split'))
 def _str_split(s: str, args: list[Value]) -> Value:
     if not args or args[0] is None:
-        if len(args) > 1 and args[1] is not None:
-            if _to_index(args[1]) == 0:
-                return []
+        if len(args) > 1 and args[1] is not None and _to_uint32(to_number(args[1])) == 0:
+            return []
         return [s]
     sep = to_string(args[0])
     if not sep:
@@ -838,7 +859,7 @@ def _arr_includes(arr: list, args: list[Value]) -> Value:
 
 @_register((list, 'flat'))
 def _arr_flat(arr: list, args: list[Value]) -> Value:
-    depth = _to_index(args[0]) if args else 1
+    depth = _index_or(args, 0, 1)
 
     def _flatten(lst: list, d: int) -> list:
         result: list = []
@@ -857,12 +878,10 @@ def _arr_flat(arr: list, args: list[Value]) -> Value:
 
 @_register((list, 'fill'))
 def _arr_fill(arr: list, args: list[Value]) -> Value:
-    if not args:
-        return arr
-    value = args[0]
+    value = args[0] if args else None
     n = len(arr)
     start = _from_end(_to_index(args[1]) if len(args) > 1 else 0, n)
-    end = _from_end(_to_index(args[2]) if len(args) > 2 else n, n)
+    end = _from_end(_index_or(args, 2, n), n)
     for i in range(start, min(end, n)):
         arr[i] = value
     return arr
@@ -1373,6 +1392,119 @@ def _list_to_string(buf: list, args: list[Value]) -> Value:
     raise InterpreterError
 
 
+def _buffer_byte(value: Value) -> int:
+    """
+    The byte a `Uint8Array` stores for *value*: the number it converts to, truncated towards zero
+    and taken modulo 256, with `NaN` and the infinities stored as zero. A value whose conversion
+    could run code of the program is refused.
+    """
+    if not converts_uninterceptably(value):
+        raise InterpreterError
+    return _to_int(value) & 0xFF
+
+
+def _buffer_needle(value: Value) -> bytes:
+    """
+    The bytes `Buffer.prototype.indexOf` and its neighbours search for when handed *value*: a
+    string as its UTF-8 encoding, a number as its byte (`_buffer_byte`), and a Buffer as its own
+    bytes. Node throws for any other value, and an empty needle answers the offset itself; both are
+    refused.
+    """
+    if isinstance(value, JsBuffer):
+        needle = bytes(map(_buffer_byte, value))
+    elif isinstance(value, str):
+        try:
+            needle = from_code_units(value).encode('utf-8')
+        except UnicodeEncodeError:
+            raise InterpreterError
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        needle = bytes((_buffer_byte(value),))
+    else:
+        raise InterpreterError
+    if not needle:
+        raise InterpreterError
+    return needle
+
+
+def _buffer_search_start(offset: Value, length: int, needle: int, forward: bool) -> int:
+    """
+    The position a search of a Buffer of *length* bytes for a needle of *needle* bytes starts at,
+    for the byte *offset* it is passed, or `-1` where it finds nothing: `undefined` and `NaN`
+    search the whole Buffer, a negative offset counts back from the end, an offset before the start
+    searches the whole Buffer forwards and nothing backwards, and one that leaves no room for the
+    needle before the end searches nothing forwards and the whole Buffer backwards. A string is
+    read as an encoding and refused, as is an offset that is not a whole number.
+    """
+    if offset is None:
+        number = float('nan')
+    elif offset is JS_NULL:
+        number = 0.0
+    elif isinstance(offset, (int, float)) and not isinstance(offset, bool):
+        number = float(offset)
+    else:
+        raise InterpreterError
+    if number != number:
+        number = 0.0 if forward else float(length)
+    if math.isinf(number):
+        position = 0x7FFFFFFF if number > 0 else -0x80000000
+    elif number.is_integer():
+        position = max(-0x80000000, min(int(number), 0x7FFFFFFF))
+    else:
+        raise InterpreterError
+    if position < 0:
+        if position + length >= 0:
+            return position + length
+        return 0 if forward else -1
+    if position + needle <= length:
+        return position
+    return -1 if forward else length - 1
+
+
+def _buffer_search(buf: list, args: list[Value], forward: bool) -> int:
+    """
+    The position `Buffer.prototype.indexOf` answers where *forward* is set, and the one
+    `Buffer.prototype.lastIndexOf` answers otherwise: the first or last position at or after, or
+    at or before, the start `_buffer_search_start` gives where the bytes of the needle
+    (`_buffer_needle`) begin, or `-1`. An encoding argument is refused.
+    """
+    if not args or len(args) > 2 and args[2] is not None:
+        raise InterpreterError
+    needle = _buffer_needle(args[0])
+    haystack = bytes(map(_buffer_byte, buf))
+    start = _buffer_search_start(args[1] if len(args) > 1 else None, len(haystack), len(needle), forward)
+    if start < 0:
+        return -1
+    if forward:
+        return haystack.find(needle, start)
+    return haystack.rfind(needle, 0, start + len(needle))
+
+
+@_register((JsBuffer, 'indexOf'))
+def _buffer_index_of(buf: list, args: list[Value]) -> Value:
+    return _buffer_search(buf, args, True)
+
+
+@_register((JsBuffer, 'lastIndexOf'))
+def _buffer_last_index_of(buf: list, args: list[Value]) -> Value:
+    return _buffer_search(buf, args, False)
+
+
+@_register((JsBuffer, 'includes'))
+def _buffer_includes(buf: list, args: list[Value]) -> Value:
+    return _buffer_search(buf, args, True) != -1
+
+
+_BUFFER_BORROWED_ARRAY_METHODS = frozenset({'at', 'join', 'reverse', 'slice'})
+"""
+The methods of `Array.prototype` the interpreter computes for a `JsBuffer` as well: a Buffer has
+methods of these names from `Uint8Array.prototype`, which answer for its bytes what the methods of
+an array answer for the same numbers. The other methods of an array are refused on a Buffer, which
+lacks `push`, `concat` and `flat` and reads the arguments of `fill` as bytes. The search methods
+of a Buffer are its own (`_buffer_search`), and so is `toString`. Where Node's `slice` answers a
+Buffer that shares the bytes of the one it is taken from, this one answers a copy.
+"""
+
+
 STATIC_OBJECTS = frozenset({'Math', 'String', 'Object', 'Array', 'Number', 'JSON', 'Buffer'})
 
 
@@ -1877,8 +2009,7 @@ class JsInterpreter:
         except _UNWINDING as exc:
             propagate = exc
         if propagate is not None:
-            if node.finalizer:
-                self._exec_statements(node.finalizer.body)
+            self._exec_finalizer(node, propagate)
             raise propagate
         if thrown is not None:
             if node.handler and node.handler.body:
@@ -1890,6 +2021,8 @@ class JsInterpreter:
                     had_param = param_name in self._env
                     prev_param = self._env.get(param_name)
                     self._env[param_name] = thrown.value
+                elif node.handler.param is not None:
+                    raise InterpreterError
                 handler_outcome: Exception | None = None
                 try:
                     self._exec_statements(node.handler.body.body)
@@ -1901,16 +2034,30 @@ class JsInterpreter:
                             self._env[param_name] = prev_param
                         else:
                             self._env.pop(param_name, None)
-                if node.finalizer:
-                    self._exec_statements(node.finalizer.body)
+                self._exec_finalizer(node, handler_outcome)
                 if handler_outcome is not None:
                     raise handler_outcome
                 return
-            if node.finalizer:
-                self._exec_statements(node.finalizer.body)
+            self._exec_finalizer(node, thrown)
             raise thrown
-        if node.finalizer:
+        self._exec_finalizer(node, None)
+
+    def _exec_finalizer(self, node: JsTryStatement, pending: Exception | None) -> None:
+        """
+        Run the `finally` block of *node*, where the blocks before it completed with *pending*, or
+        normally where that is `None`. A completion the block makes of its own takes the place of
+        *pending*, unless *pending* left code unrun (`_LEFT_UNRUN`): the statement is then refused,
+        since no completion of the block answers for what that code does.
+        """
+        if not node.finalizer:
+            return
+        if not isinstance(pending, _LEFT_UNRUN):
             self._exec_statements(node.finalizer.body)
+            return
+        try:
+            self._exec_statements(node.finalizer.body)
+        except (_ThrowSignal, *_UNWINDING):
+            raise InterpreterError
 
     def _get_loop_var(self, left) -> str:
         if isinstance(left, JsVariableDeclaration):
@@ -2455,7 +2602,7 @@ class JsInterpreter:
             _js_throw('TypeError', F'{to_string(obj)}.{method_name} is not a function')
         obj_type = type(obj)
         builtin = registered_builtin((obj_type, method_name), self._environment)
-        if builtin is None and obj_type is not list and isinstance(obj, list):
+        if builtin is None and obj_type is JsBuffer and method_name in _BUFFER_BORROWED_ARRAY_METHODS:
             builtin = registered_builtin((list, method_name), self._environment)
         if builtin is not None:
             if not self._prototype_is_intact(obj_type):
@@ -2469,9 +2616,8 @@ class JsInterpreter:
             if not self._prototype_is_intact(obj_type):
                 raise InterpreterError
             result = self._eval_array_hof(obj, method_name, args)
-            if isinstance(obj, JsBuffer) and method_name in _BUFFER_PRESERVING_HOFS:
-                if isinstance(result, list) and not isinstance(result, JsBuffer):
-                    result = JsBuffer(result)
+            if isinstance(obj, JsBuffer) and isinstance(result, list) and method_name in _BUFFER_PRESERVING_HOFS:
+                result = JsBuffer(map(_buffer_byte, result))
             return result
         if isinstance(obj, (JsFunctionExpression, JsArrowFunctionExpression)):
             if method_name in ('call', 'apply') and not self._prototype_is_intact(obj_type):
@@ -2947,6 +3093,13 @@ class JsInterpreter:
                 # shadows that accessor, and then the write does land in the data slot.
                 raise InterpreterError
             obj[key] = value
+            return
+        if isinstance(obj, JsBuffer):
+            if (index := canonical_array_index(key)) is None:
+                raise InterpreterError
+            byte = _buffer_byte(value)
+            if index < len(obj):
+                obj[index] = byte
             return
         if isinstance(obj, list):
             if key in SEQUENCE_DATA_PROPERTIES:

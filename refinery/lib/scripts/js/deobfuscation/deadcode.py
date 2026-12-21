@@ -22,7 +22,11 @@ from refinery.lib.scripts.js.analysis.model import (
     walk_skipping_functions,
 )
 from refinery.lib.scripts.js.analysis.reads import ReadKind
-from refinery.lib.scripts.js.deobfuscation.helpers import BatchedUnitTransformer, is_truthy, var_declaration
+from refinery.lib.scripts.js.deobfuscation.helpers import (
+    BatchedUnitTransformer,
+    is_truthy,
+    var_declaration,
+)
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
     JsBlockStatement,

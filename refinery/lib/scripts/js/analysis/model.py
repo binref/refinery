@@ -7371,7 +7371,11 @@ class SemanticModel:
         variables, or computed once and memoized for any other node.
         """
         return _filed_sites(
-            self._layers.direct_eval_sites, self._answers.direct_eval_sites, function, is_direct_eval_call)
+            self._layers.direct_eval_sites,
+            self._answers.direct_eval_sites,
+            function,
+            is_direct_eval_call,
+        )
 
     def _function_has_direct_eval(self, function: Node) -> bool:
         return bool(self._direct_eval_sites(function))
@@ -7387,7 +7391,11 @@ class SemanticModel:
         way `_direct_eval_sites` is.
         """
         return _filed_sites(
-            self._layers.unread_source_sites, self._answers.unread_source_sites, function, is_unread_source)
+            self._layers.unread_source_sites,
+            self._answers.unread_source_sites,
+            function,
+            is_unread_source,
+        )
 
     def _reads_reflective_intrinsic(self, node: JsIdentifier) -> bool:
         """

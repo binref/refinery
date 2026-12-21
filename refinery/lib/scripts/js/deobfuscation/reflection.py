@@ -1958,8 +1958,8 @@ class JsReflectionInlining(PinnedUnitTransformer):
     ) -> _ResolvedConstruction | None:
         """
         The `Function` construction that *node* invokes with its body
-        (`_extract_function_body_code`), paired with the single-use temporary to retire once its sole
-        read is inlined (or `None` to retire nothing). For the immediate forms —
+        (`_extract_function_body_code`), paired with the single-use temporary to retire once its
+        sole read is inlined (or `None` to retire nothing). For the immediate forms —
         `Function("code")()`, `new Function(...)()`, `(function(){}).constructor("code")()` — the
         construction is `node`'s own callee. When the callee is a bare identifier, the construction is
         the value the name provably holds (`SemanticModel.singular_value`, which already declines a
