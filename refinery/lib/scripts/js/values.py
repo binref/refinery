@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 import operator
 
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
@@ -95,6 +95,38 @@ class HostApproximated(ArithmeticError):
     Raised for a value the language leaves to the engine to approximate, so that engines differ in
     it. A caller that would write the value into the program, or compute on with it, refuses.
     """
+
+
+LONGEST_TEXT = 1_000_000
+"""
+The length of the longest text a fold builds. An engine builds a longer one or throws at a limit
+of its own, and a deobfuscation that built every text a program spells would let the program decide
+how much memory it takes: `Array(1e6).fill(s).join(s)` spells a text of a trillion characters.
+"""
+
+
+class TextTooLong(HostApproximated):
+    """
+    Raised for a text longer than `LONGEST_TEXT`, before it is built. It is a value the host
+    approximates, so every caller that refuses one of those refuses it as well.
+    """
+
+
+def joined_text(parts: Iterable[str], separator: str = '') -> str:
+    """
+    The *parts* joined by *separator*, as `str.join` writes them, or `TextTooLong` raised once the
+    text would grow longer than `LONGEST_TEXT`, before the part that takes it past the limit is
+    joined. A text whose parts a program spells is built here, so that no more memory is taken than
+    the longest text and one part.
+    """
+    collected: list[str] = []
+    length = -len(separator)
+    for part in parts:
+        length += len(separator) + len(part)
+        if length > LONGEST_TEXT:
+            raise TextTooLong
+        collected.append(part)
+    return separator.join(collected)
 
 
 class _JsNull:
@@ -277,7 +309,7 @@ def to_string(value: Value) -> str:
     """
     Apply the ECMA-262 ToString abstract operation. A Buffer converts through its own `toString`,
     which decodes its bytes as UTF-8 and writes U+FFFD for each sequence that is not, as Node does;
-    any other array joins its elements.
+    any other array joins its elements (`joined_text`).
     """
     if isinstance(value, str):
         return value
@@ -292,7 +324,7 @@ def to_string(value: Value) -> str:
     if isinstance(value, JsBuffer):
         return utf8_text(bytes(_to_int(v) & 0xFF for v in value))
     if isinstance(value, list):
-        return ','.join(_array_element_string(v) for v in value)
+        return joined_text((_array_element_string(v) for v in value), ',')
     if isinstance(value, FUNCTION_NODES):
         return function_source(value)
     if isinstance(value, (BuiltinFunction, RegExpObject)):
@@ -579,12 +611,12 @@ def js_loose_equal(a: Value, b: Value) -> bool:
 def js_add(a: Value, b: Value) -> Value:
     """
     Replicate the JavaScript `+` operator: apply ToPrimitive to both operands, then concatenate as
-    strings if either is a string, otherwise add numerically.
+    strings if either is a string (`joined_text`), otherwise add numerically.
     """
     a = to_primitive(a)
     b = to_primitive(b)
     if isinstance(a, str) or isinstance(b, str):
-        return to_string(a) + to_string(b)
+        return joined_text((to_string(a), to_string(b)))
     return to_number(a) + to_number(b)
 
 

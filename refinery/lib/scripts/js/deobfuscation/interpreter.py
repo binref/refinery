@@ -4,6 +4,7 @@ Mini-interpreter for executing pure JavaScript functions with concrete arguments
 from __future__ import annotations
 
 import base64
+import itertools
 import json
 import math
 import re
@@ -11,7 +12,7 @@ import string
 import sys
 import urllib.parse
 
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Iterator, NamedTuple
 
 if TYPE_CHECKING:
     from typing import Callable
@@ -114,6 +115,7 @@ from refinery.lib.scripts.js.values import (
     GLOBAL_VALUE_NAMES,
     JS_HOLE,
     JS_NULL,
+    LONGEST_TEXT,
     UNARY_OPS,
     HostApproximated,
     JsBuffer,
@@ -123,6 +125,7 @@ from refinery.lib.scripts.js.values import (
     _to_int32,
     _to_uint32,
     converts_uninterceptably,
+    joined_text,
     js_strict_equal,
     js_typeof,
     to_boolean,
@@ -132,7 +135,6 @@ from refinery.lib.scripts.js.values import (
 )
 
 MAX_ITERATIONS = 100_000
-MAX_STRING_LEN = 1_000_000
 MAX_ARRAY_LEN = 1_000_000
 _MAX_RECURSION = 10
 
@@ -345,28 +347,39 @@ def registered_builtin(key: tuple, environment: HostEnvironment) -> RegisteredBu
     return builtin
 
 
-def _in_code_units(fn: Callable) -> Callable:
+def _as_a_value(fn: Callable) -> Callable:
     """
-    Wrap a builtin so a bare string it produces is held as UTF-16 code units before it enters the
-    value domain, so a decode that introduces an astral code point yields the surrogate pair a
-    literal already is. Every reader of the registry — the interpreter and the simplifier — gets this
-    without repeating the rule, and a builtin added later is covered by being registered. It reaches
-    only a string the builtin returns directly: a string nested in a returned list or dict is the
-    producer's own to normalize (as `_json_to_value` does its keys and values). It is idempotent,
-    because `to_code_units` leaves a string already in code units untouched, and a no-op on any
-    non-string result.
+    Wrap a builtin so what it produces enters the value domain as a fold may hold it. Every reader of
+    the registry — the interpreter and the simplifier — gets this without repeating the rules, and a
+    builtin added later is covered by being registered.
+
+    A bare string it produces is held as UTF-16 code units, so a decode that introduces an astral
+    code point yields the surrogate pair a literal already is. That reaches only a string the builtin
+    returns directly: a string nested in a returned list or dict is the producer's own to normalize
+    (as `_json_to_value` does its keys and values). It is idempotent, because `to_code_units` leaves
+    a string already in code units untouched, and a no-op on any non-string result.
+
+    A string longer than `refinery.lib.scripts.js.values.LONGEST_TEXT` is refused, and so is a value
+    the host approximates (`refinery.lib.scripts.js.values.HostApproximated`), which a builtin that
+    joins its text in parts (`refinery.lib.scripts.js.values.joined_text`) raises before the text
+    grows past that length.
     """
-    def in_code_units(*args):
-        result = fn(*args)
+    def as_a_value(*args):
+        try:
+            result = fn(*args)
+        except HostApproximated:
+            raise InterpreterError
         if isinstance(result, str):
+            if len(result) > LONGEST_TEXT:
+                raise InterpreterError
             return to_code_units(result)
         return result
-    return in_code_units
+    return as_a_value
 
 
 def _register(key: tuple, *, reads_strings: bool = False, engine_written: bool = False):
     def _decorator(fn: Callable):
-        BUILTIN_REGISTRY[key] = RegisteredBuiltin(_in_code_units(fn), reads_strings, engine_written)
+        BUILTIN_REGISTRY[key] = RegisteredBuiltin(_as_a_value(fn), reads_strings, engine_written)
         return fn
     return _decorator
 
@@ -483,13 +496,14 @@ def _str_split(s: str, args: list[Value]) -> Value:
     return result
 
 
-def _expand_replacement(replacement: str, s: str, start: int, matched: str) -> str:
+def _expanded_replacement(replacement: str, s: str, start: int, matched: str) -> Iterator[str]:
     """
-    Expand the JavaScript replacement-string patterns ($$, $&, $`, $') for a literal-string match
-    of `matched` at index `start` in `s`. Capture-group patterns ($1..) have no meaning for a
+    The parts of the text the JavaScript replacement-string patterns ($$, $&, $`, $') expand to
+    for a literal-string match of `matched` at index `start` in `s`, for the caller to join
+    (`refinery.lib.scripts.js.values.joined_text`): a pattern that copies a part of `s` repeats it
+    as often as the replacement spells it. Capture-group patterns ($1..) have no meaning for a
     string search and are emitted verbatim, as JavaScript does.
     """
-    out: list[str] = []
     i = 0
     n = len(replacement)
     while i < n:
@@ -497,21 +511,20 @@ def _expand_replacement(replacement: str, s: str, start: int, matched: str) -> s
         if c == '$' and i + 1 < n:
             nxt = replacement[i + 1]
             if nxt == '$':
-                out.append('$')
+                yield '$'
             elif nxt == '&':
-                out.append(matched)
+                yield matched
             elif nxt == '`':
-                out.append(s[:start])
+                yield s[:start]
             elif nxt == "'":
-                out.append(s[start + len(matched):])
+                yield s[start + len(matched):]
             else:
-                out.append('$')
-                out.append(nxt)
+                yield '$'
+                yield nxt
             i += 2
             continue
-        out.append(c)
+        yield c
         i += 1
-    return ''.join(out)
 
 
 def _search_and_replacement(args: list[Value]) -> tuple[str, str]:
@@ -533,8 +546,11 @@ def _str_replace(s: str, args: list[Value]) -> Value:
     index = s.find(search)
     if index < 0:
         return s
-    expanded = _expand_replacement(replacement, s, index, search)
-    return s[:index] + expanded + s[index + len(search):]
+    return joined_text(itertools.chain(
+        (s[:index],),
+        _expanded_replacement(replacement, s, index, search),
+        (s[index + len(search):],),
+    ))
 
 
 @_register((str, 'replaceAll'))
@@ -542,17 +558,16 @@ def _str_replace_all(s: str, args: list[Value]) -> Value:
     search, replacement = _search_and_replacement(args)
     if not search:
         raise InterpreterError
-    out: list[str] = []
-    pos = 0
-    while True:
-        index = s.find(search, pos)
-        if index < 0:
-            out.append(s[pos:])
-            break
-        out.append(s[pos:index])
-        out.append(_expand_replacement(replacement, s, index, search))
-        pos = index + len(search)
-    return ''.join(out)
+
+    def parts() -> Iterator[str]:
+        pos = 0
+        while (index := s.find(search, pos)) >= 0:
+            yield s[pos:index]
+            yield from _expanded_replacement(replacement, s, index, search)
+            pos = index + len(search)
+        yield s[pos:]
+
+    return joined_text(parts())
 
 
 @_register((str, 'toLowerCase'))
@@ -584,9 +599,9 @@ def _str_trim_end(s: str, args: list[Value]) -> Value:
 def _str_repeat(s: str, args: list[Value]) -> Value:
     """
     The text `repeat` writes: a count below zero or an infinite one throws, as the language says;
-    no copies, and any number of copies of the empty text, are empty; and a text longer than any the
-    interpreter makes is refused before it is built, where an engine builds it or throws at a limit
-    of its own.
+    no copies, and any number of copies of the empty text, are empty; and a text longer than any a
+    fold builds (`refinery.lib.scripts.js.values.LONGEST_TEXT`) is refused before it is built, where
+    an engine builds it or throws at a limit of its own.
     """
     number = to_number(args[0]) if args else 0.0
     count = _to_index(number)
@@ -594,7 +609,7 @@ def _str_repeat(s: str, args: list[Value]) -> Value:
         _js_throw('RangeError', 'Invalid count value')
     if count == 0 or not s:
         return ''
-    if len(s) * count > MAX_STRING_LEN:
+    if len(s) * count > LONGEST_TEXT:
         raise InterpreterError
     return s * count
 
@@ -602,16 +617,16 @@ def _str_repeat(s: str, args: list[Value]) -> Value:
 def _str_pad(s: str, args: list[Value], prepend: bool) -> Value:
     """
     The text `padStart` or `padEnd` writes: the text itself where it is no shorter than the length
-    asked for or the fill is empty, and a fill not handed is a space. A text longer than any the
-    interpreter makes is refused before it is built, where an engine builds it or throws at a
-    limit of its own.
+    asked for or the fill is empty, and a fill not handed is a space. A text longer than any a fold
+    builds (`refinery.lib.scripts.js.values.LONGEST_TEXT`) is refused before it is built, where an
+    engine builds it or throws at a limit of its own.
     """
     target_len = _to_index(args[0]) if args else 0
     fill = ' ' if len(args) < 2 or args[1] is None else to_string(args[1])
     needed = target_len - len(s)
     if needed <= 0 or not fill:
         return s
-    if target_len > MAX_STRING_LEN:
+    if target_len > LONGEST_TEXT:
         raise InterpreterError
     pad = (fill * (needed // len(fill) + 1))[:needed]
     return pad + s if prepend else s + pad
@@ -764,7 +779,7 @@ def _arr_splice(arr: list, args: list[Value]) -> Value:
 @_register((list, 'join'))
 def _arr_join(arr: list, args: list[Value]) -> Value:
     sep = ',' if not args or args[0] is None else to_string(args[0])
-    return sep.join(_array_element_string(v) for v in arr)
+    return joined_text((_array_element_string(v) for v in arr), sep)
 
 
 @_register((list, 'toString'))
@@ -2335,12 +2350,9 @@ class JsInterpreter:
             self._require_uninterceptable(left)
             self._require_uninterceptable(right)
         try:
-            result = apply(left, right)
+            return apply(left, right)
         except HostApproximated:
             raise InterpreterError
-        if isinstance(result, str) and len(result) > MAX_STRING_LEN:
-            raise InterpreterError
-        return result
 
     def _eval_in(self, left: Value, right: Value) -> bool:
         """
@@ -2970,21 +2982,23 @@ class JsInterpreter:
 
         A hole's value is converted to a string, so it asks the coercion guard first: a program
         that installed a conversion on the object the hole evaluates to decides what the template
-        spells, and that is a program this interpreter refuses to answer for.
+        spells, and that is a program this interpreter refuses to answer for. The text is joined
+        as `refinery.lib.scripts.js.values.joined_text` joins it, which refuses one longer than a
+        fold builds before it is built.
         """
-        parts: list[str] = []
-        for i, quasi in enumerate(node.quasis):
-            if quasi.value is None:
-                raise IrreducibleExpression(node)
-            parts.append(quasi.value)
-            if i < len(node.expressions):
-                value = self._eval(node.expressions[i])
-                self._require_uninterceptable(value)
-                parts.append(to_string(value))
-        result = ''.join(parts)
-        if len(result) > MAX_STRING_LEN:
+        def parts() -> Iterator[str]:
+            for i, quasi in enumerate(node.quasis):
+                if quasi.value is None:
+                    raise IrreducibleExpression(node)
+                yield quasi.value
+                if i < len(node.expressions):
+                    value = self._eval(node.expressions[i])
+                    self._require_uninterceptable(value)
+                    yield to_string(value)
+        try:
+            return joined_text(parts())
+        except HostApproximated:
             raise InterpreterError
-        return result
 
     def _eval_object(self, node: JsObjectExpression) -> Value:
         """

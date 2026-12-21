@@ -14,7 +14,6 @@ from test import (
     opportunity,
     processor_time_ratio,
     skipped_without_pin,
-    todo,
 )
 from test.lib.scripts.js.deobfuscation.dispatcher_programs import a_dispatcher
 from test.lib.scripts.js.node.oracle import STRING_TIMERS, behavior, host_behavior, requires_node
@@ -1399,7 +1398,6 @@ class TestTheTextsOfAProgramAreReadInTimeThatGrowsWithTheProgram(TestBase):
                 self.assertLess(_fastest_deobfuscation(source, strict), 1.0)
                 self.assertIn("'x'.repeat(40000000)", folded(source, strict=strict))
 
-    @todo
     def test_a_string_longer_than_any_the_engine_folds_is_not_built_from_shorter_ones(self):
         sources = (
             "eval(['/*', 'a', 'a', '*/ console.log(1)'].join('x'.repeat(999999)));",
@@ -1410,6 +1408,12 @@ class TestTheTextsOfAProgramAreReadInTimeThatGrowsWithTheProgram(TestBase):
             for strict in _EITHER_MODEL:
                 with self.subTest(source=source, model=_model(strict)):
                     self.assertLess(len(folded(source, strict=strict)), 2_000_000)
+
+    def test_a_string_longer_than_any_the_engine_folds_is_not_built_from_an_array_of_shorter_ones(self):
+        source = "eval('/*' + Array(30).fill('x'.repeat(999999)) + '*/ console.log(1)');"
+        for strict in _EITHER_MODEL:
+            with self.subTest(_model(strict)):
+                self.assertLess(len(folded(source, strict=strict)), 2_000_000)
 
 
 @requires_node

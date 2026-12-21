@@ -1886,6 +1886,31 @@ class TestABuiltInRefusesAStringLongerThanAnyTheEngineFoldsBeforeBuildingIt(Test
             answers[label] = (refused, peak < 10_000_000)
         self.assertEqual(answers, {label: (True, True) for label in rows})
 
+    def test_a_join_and_either_replace_built_from_shorter_strings(self):
+        long = 'x' * 999_999
+        rows = {
+            'join': (list, ['a'] * 30, 'join', [long]),
+            'replace': (str, 'x' * 5000, 'replace', ['x', "$'" * 5000]),
+            'replaceAll': (str, 'a' * 30, 'replaceAll', ['a', long]),
+        }
+        answers = {}
+        for label, (kind, receiver, method, arguments) in rows.items():
+            builtin = registered_builtin((kind, method), HostEnvironment.universal)
+            assert builtin is not None
+            tracemalloc.start()
+            try:
+                try:
+                    builtin.function(receiver, arguments)
+                except InterpreterError:
+                    refused = True
+                else:
+                    refused = False
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            answers[label] = (refused, peak < 10_000_000)
+        self.assertEqual(answers, {label: (True, True) for label in rows})
+
 
 @requires_node
 class TestABuiltInIsFoldedToWhatTheEngineAnswers(TestJsDeobfuscator):

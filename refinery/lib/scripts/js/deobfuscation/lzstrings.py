@@ -36,7 +36,6 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     access_key,
     make_string_literal,
 )
-from refinery.lib.scripts.js.deobfuscation.interpreter import MAX_STRING_LEN
 from refinery.lib.scripts.js.deobfuscation.templates import Template, matches
 from refinery.lib.scripts.js.model import (
     JsArrowFunctionExpression,
@@ -50,6 +49,7 @@ from refinery.lib.scripts.js.model import (
     JsStringLiteral,
     strip_parens,
 )
+from refinery.lib.scripts.js.values import LONGEST_TEXT
 
 _LIBRARY = (
     'function(){var r=String.fromCharCode,o="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=",'
@@ -287,7 +287,7 @@ class JsLZStringDecoder(ReplacingUnitTransformer):
             if (argument := _library_call(cache, call)) is None or argument.value is None:
                 continue
             try:
-                decompressed = decompress_from_utf16(argument.value, MAX_STRING_LEN)
+                decompressed = decompress_from_utf16(argument.value, LONGEST_TEXT)
             except ValueError:
                 continue
             replacement = JsNullLiteral() if decompressed is None else make_string_literal(decompressed)

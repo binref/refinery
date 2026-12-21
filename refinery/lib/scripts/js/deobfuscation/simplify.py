@@ -107,7 +107,9 @@ from refinery.lib.scripts.js.utf16 import to_code_units
 from refinery.lib.scripts.js.values import (
     BINARY_OPS,
     BuiltinFunction,
+    TextTooLong,
     converts_uninterceptably,
+    joined_text,
     to_string,
 )
 
@@ -765,10 +767,14 @@ class JsSimplifications(PinnedUnitTransformer):
         known, tail = self._denoted_primitive(node.right)
         if not known:
             return None
+        try:
+            merged = joined_text((head, to_string(tail)))
+        except TextTooLong:
+            return None
         return JsBinaryExpression(
             operator='+',
             left=inner.left,
-            right=make_string_literal(head + to_string(tail)),
+            right=make_string_literal(merged),
         )
 
     def visit_JsCallExpression(self, node: JsCallExpression):
@@ -910,7 +916,10 @@ class JsSimplifications(PinnedUnitTransformer):
             sep = ','
         if not self.effects.call_is_foldable(node, receiver_type=list):
             return None
-        return make_string_literal(sep.join(parts))
+        try:
+            return make_string_literal(joined_text(parts, sep))
+        except TextTooLong:
+            return None
 
     def _discarding(
         self,

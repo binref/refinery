@@ -158,6 +158,7 @@ from refinery.lib.scripts.js.values import (
     GLOBAL_VALUE_NAMES,
     JS_HOLE,
     JS_NULL,
+    LONGEST_TEXT,
     OBJECT_VALUE_TYPES,
     UNARY_OPS,
     ArrayIterator,
@@ -784,16 +785,41 @@ def extract_literal_value(node: Node) -> tuple[bool, LiteralValue]:
 MAX_RESULT_ARRAY_LEN = 260
 
 
+def _spells_more_text_than_a_fold_builds(value: object) -> bool:
+    """
+    Whether the strings *value* holds, itself, its elements and the keys and values of its
+    properties at any depth, are longer together than `refinery.lib.scripts.js.values.LONGEST_TEXT`:
+    an array a fold computed may hold one long string many times over, and its literal spells each.
+    """
+    total = 0
+    pending: list[object] = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            total += len(item)
+            if total > LONGEST_TEXT:
+                return True
+        elif isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+    return False
+
+
 def folded_literal(result: object) -> Expression | None:
     """
     The literal a fold writes in place of what computed *result*, or `None` where none may be
-    written: no literal denotes it faithfully (`value_to_node`), or it is a list longer than
-    `MAX_RESULT_ARRAY_LEN`. Every fold that writes a computed value into the text asks here, so the
-    guard on what the text may receive is present at each of them. A value refused here may still
-    answer a read, the guard being about the text:
+    written: no literal denotes it faithfully (`value_to_node`), it is a list longer than
+    `MAX_RESULT_ARRAY_LEN`, or the strings it holds are longer together than any text a fold builds
+    (`_spells_more_text_than_a_fold_builds`). Every fold that writes a computed value into the text
+    asks here, so the guard on what the text may receive is present at each of them. A value refused
+    here may still answer a read, the guard being about the text:
     `refinery.lib.scripts.js.deobfuscation.admission.CallAdmission.binding_constant` reads it.
     """
     if isinstance(result, list) and len(result) > MAX_RESULT_ARRAY_LEN:
+        return None
+    if _spells_more_text_than_a_fold_builds(result):
         return None
     return value_to_node(result)
 
