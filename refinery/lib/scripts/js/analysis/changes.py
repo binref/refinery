@@ -253,12 +253,6 @@ class ModelChange(ReportChain['ModelChange']):
     facts: frozenset[ProgramFact] = frozenset()
     later: ModelChange | None = None
 
-    def then(self, after: ModelChange) -> ModelChange:
-        """
-        This report and *after*, the report of a later update, as one report of what both changed.
-        """
-        return self.folded((self, after))
-
     @classmethod
     def folded(cls, reports: Iterable[ModelChange]) -> ModelChange:
         """

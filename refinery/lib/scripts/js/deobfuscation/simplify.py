@@ -113,10 +113,6 @@ from refinery.lib.scripts.js.values import (
 if TYPE_CHECKING:
     from refinery.lib.scripts.js.values import Value
 
-_OBJECT_PROTO_PROPERTIES = OBJECT_PROTOTYPE_MEMBERS
-
-_EMPTY_OBJECT_PROPERTIES = _OBJECT_PROTO_PROPERTIES
-
 _MEMBERS_OF_A_FUNCTION_WITHOUT_A_PROTOTYPE = FUNCTION_MEMBERS - {'prototype'}
 """
 The members an arrow function or an async function that is no generator answers for before a
@@ -558,7 +554,7 @@ class JsSimplifications(PinnedUnitTransformer):
                 return None
             return JsFunctionExpression, FUNCTION_MEMBERS
         if isinstance(value, JsObjectExpression) and not value.properties:
-            return dict, _EMPTY_OBJECT_PROPERTIES
+            return dict, OBJECT_PROTOTYPE_MEMBERS
         return None
 
     def _own_property_state(self, binding: Binding) -> tuple[tuple[tuple[str, Node], ...], bool] | None:

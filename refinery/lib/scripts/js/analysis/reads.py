@@ -238,17 +238,6 @@ def _added(held: AbstractSet[_Item], item: _Item) -> AbstractSet[_Item]:
     return {*held, item}
 
 
-def _joined(held: AbstractSet[_Item], more: AbstractSet[_Item]) -> AbstractSet[_Item]:
-    if more <= held:
-        return held
-    if not held:
-        return more
-    if isinstance(held, set):
-        held |= more
-        return held
-    return {*held, *more}
-
-
 @dataclass(eq=False, slots=True)
 class ReadNotes:
     """

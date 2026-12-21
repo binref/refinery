@@ -749,7 +749,7 @@ def _decoded_calls(dominance: DominanceModel, accessor: _Accessor) -> Iterator[t
             continue
         try:
             decoded = _decode_base91(encoded, accessor.decoder.alphabet)
-        except (UnicodeDecodeError, ValueError):
+        except ValueError:
             continue
         if decoded.startswith('\N{BYTE ORDER MARK}'):
             continue

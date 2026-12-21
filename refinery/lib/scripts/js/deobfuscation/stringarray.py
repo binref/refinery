@@ -495,11 +495,8 @@ def _decode_string(raw: str, encoding: Encoding, key: str | None = None) -> str:
             if key is None:
                 raise _EvalError
             return _decrypt_rc4(raw, key)
-    except _EvalError:
-        raise
-    except (UnicodeDecodeError, ValueError):
+    except ValueError:
         raise _EvalError
-    raise _EvalError
 
 
 def _arithmetic(operator: str, left: float, right: float) -> float:

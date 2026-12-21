@@ -1465,9 +1465,6 @@ class JsInterpreter:
     def __init__(
         self, *,
         max_iterations: int = MAX_ITERATIONS,
-        max_string_len: int = MAX_STRING_LEN,
-        max_array_len: int = MAX_ARRAY_LEN,
-        max_recursion: int = _MAX_RECURSION,
         effects: EffectModel | None = None,
         model: SemanticModel | None = None,
         anchor: Node | None = None,
@@ -1479,9 +1476,6 @@ class JsInterpreter:
         depth: int = 0,
     ):
         self.max_iterations = max_iterations
-        self.max_string_len = max_string_len
-        self.max_array_len = max_array_len
-        self.max_recursion = max_recursion
         self._effects = effects
         self._model = model if model is not None else effects and effects.model
         self._anchor = anchor
@@ -2216,7 +2210,7 @@ class JsInterpreter:
             result = apply(left, right)
         except HostApproximated:
             raise InterpreterError
-        if isinstance(result, str) and len(result) > self.max_string_len:
+        if isinstance(result, str) and len(result) > MAX_STRING_LEN:
             raise InterpreterError
         return result
 
@@ -2787,7 +2781,7 @@ class JsInterpreter:
         Every function this interpreter calls goes through here, so this is where a call that would
         write is refused (`_callee_writes`).
         """
-        if self._depth >= self.max_recursion:
+        if self._depth >= _MAX_RECURSION:
             raise InterpreterError
         if (model := self._model) is None:
             return self._call_child(func, args)
@@ -2800,9 +2794,6 @@ class JsInterpreter:
             raise InterpreterError
         child = JsInterpreter(
             max_iterations=max(1, self.max_iterations - self._iterations),
-            max_string_len=self.max_string_len,
-            max_array_len=self.max_array_len,
-            max_recursion=self.max_recursion,
             effects=self._effects,
             model=self._model,
             anchor=self._anchor,
@@ -2867,7 +2858,7 @@ class JsInterpreter:
                 self._require_uninterceptable(value)
                 parts.append(to_string(value))
         result = ''.join(parts)
-        if len(result) > self.max_string_len:
+        if len(result) > MAX_STRING_LEN:
             raise InterpreterError
         return result
 
@@ -2983,7 +2974,7 @@ class JsInterpreter:
             if key in SEQUENCE_DATA_PROPERTIES:
                 new_len = _to_array_length(value)
                 if new_len > len(obj):
-                    if new_len > self.max_array_len:
+                    if new_len > MAX_ARRAY_LEN:
                         raise InterpreterError
                     obj.extend([JS_HOLE] * (new_len - len(obj)))
                     return
@@ -2991,7 +2982,7 @@ class JsInterpreter:
                 return
             index = canonical_array_index(key)
             if index is not None:
-                if index >= self.max_array_len:
+                if index >= MAX_ARRAY_LEN:
                     raise InterpreterError
                 if index > len(obj):
                     obj.extend([JS_HOLE] * (index - len(obj)))

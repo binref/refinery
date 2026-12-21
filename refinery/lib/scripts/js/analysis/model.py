@@ -7756,8 +7756,7 @@ class SemanticModel:
         fact of the program (`ProgramFacts`), and a read of `eval` reading a name as global code is
         left out where the name is one the wrapper binds (`_reads_a_wrapper_name_as_global_code`),
         which is asked of the bindings as published when the question is first asked of this
-        version; empty exactly when the program has no opaque surface, which
-        `_has_opaque_reflection_surface` reports as its non-emptiness. The answer is kept with the
+        version; empty exactly when the program has no opaque surface. The answer is kept with the
         notes of what deciding it read of the bindings of those names
         (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`).
         """
@@ -7771,9 +7770,6 @@ class SemanticModel:
             if self._reads_a_wrapper_name_as_global_code(name, notes)
         }
         return [site for site in facts.reflection_surfaces if site not in exempt]
-
-    def _has_opaque_reflection_surface(self) -> bool:
-        return bool(self.opaque_reflection_sites())
 
     def _build_def_use(self):
         """

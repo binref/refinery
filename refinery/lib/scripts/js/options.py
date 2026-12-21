@@ -197,15 +197,3 @@ def file_kind(options: object | None, root: JsScript) -> FileKind:
     if model is ExecutionModel.commonjs:
         return FileKind.commonjs
     return FileKind.commonjs_or_es_module
-
-
-def is_host_entrypoint(options: object | None, name: str) -> bool:
-    """
-    Whether *name* is a top-level function the analyst declared a host calls by name, so removing it
-    would delete code that is reachable from outside the file. Any value that is not a
-    `DeobfuscationOptions` names no entrypoints, which is the behavior of every caller that supplies
-    none: reachability is then decided by the file alone, as before. The event handlers the host
-    calls need no declaration; the model asks its environment for those
-    (`refinery.lib.scripts.js.analysis.model.SemanticModel.called_by_the_host`).
-    """
-    return isinstance(options, DeobfuscationOptions) and options.names_entrypoint(name)

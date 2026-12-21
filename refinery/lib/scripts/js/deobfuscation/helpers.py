@@ -914,27 +914,6 @@ def is_literal(node: Node) -> bool:
     return denotes_nan(node)
 
 
-def member_key(node: JsMemberExpression) -> str | None:
-    """
-    Flatten a chain of property accesses into a dot-separated key string. Handles both dot
-    notation and computed access with string-literal keys. Returns `None` if the chain contains
-    a dynamic computed access that cannot be resolved to a static key.
-    """
-    parts: list[str] = []
-    cursor: Expression | None = node
-    while isinstance(cursor, JsMemberExpression):
-        key = access_key(cursor)
-        if key is None:
-            return None
-        parts.append(key)
-        cursor = cursor.object
-    if not isinstance(cursor, JsIdentifier):
-        return None
-    parts.append(cursor.name)
-    parts.reverse()
-    return '.'.join(parts)
-
-
 def is_while_true(node: JsWhileStatement) -> bool:
     """
     Check whether the while-loop condition is `true`, `!![]`, or `!0` — the forms the
@@ -988,19 +967,6 @@ def is_simple_expression(node: Node) -> bool:
         return True
     if isinstance(node, JsUnaryExpression) and node.operand is not None:
         return is_literal(node.operand)
-    return False
-
-
-def is_write_target(node: JsIdentifier) -> bool:
-    """
-    Return whether this identifier is a write target: the left-hand side of an assignment
-    expression, or the iteration variable of a `for-in` / `for-of` statement.
-    """
-    p = node.parent
-    if isinstance(p, JsAssignmentExpression) and p.left is node:
-        return True
-    if isinstance(p, (JsForInStatement, JsForOfStatement)) and p.left is node:
-        return True
     return False
 
 

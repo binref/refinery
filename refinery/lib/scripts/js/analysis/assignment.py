@@ -165,18 +165,6 @@ class DefiniteAssignmentModel:
         _, node = located
         return binding in self._in_facts.get(id(node), frozenset())
 
-    def read_established(self, node: JsIdentifier) -> bool:
-        """
-        Whether a write creating the name *node* spells has certainly completed before the read is
-        evaluated, so it cannot be the read that raises a `ReferenceError`.
-
-        The one composition every consumer of this model shares, and it lives here because the
-        binding a reference resolves to must come from the same semantic model the facts were built
-        over: a caller resolving against a model built after a rewrite would hand over a binding
-        this one has never seen, and every answer would silently be `False`.
-        """
-        return self.definitely_assigned_at(self.model.resolve(node), node)
-
     def _tracks(self, binding: Binding, notes: ReadNotes) -> bool:
         """
         Whether the model tracks *binding*, with the notes of what that reads: what the binding is,

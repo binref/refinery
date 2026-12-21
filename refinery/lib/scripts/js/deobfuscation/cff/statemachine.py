@@ -2587,8 +2587,6 @@ class _NaturalLoop:
     """
     header: int
     body: set[int]
-    tails: list[int]
-    exits: set[int]
 
 
 def _build_cfg(
@@ -2872,27 +2870,11 @@ def _find_loops(cfg: _CFG, idom: dict[int, int | None]) -> list[_NaturalLoop]:
 
     loops_by_header: dict[int, _NaturalLoop] = {}
     for tail, header in back_edges:
-        if header not in loops_by_header:
-            body = _compute_loop_body(cfg, header, tail)
-            exits: set[int] = set()
-            for b in body:
-                n = cfg.nodes[b]
-                for s in n.successors:
-                    if s not in body and s in cfg.nodes:
-                        exits.add(b)
-            loops_by_header[header] = _NaturalLoop(
-                header=header, body=body, tails=[tail], exits=exits,
-            )
+        body = _compute_loop_body(cfg, header, tail)
+        if (loop := loops_by_header.get(header)) is None:
+            loops_by_header[header] = _NaturalLoop(header=header, body=body)
         else:
-            loop = loops_by_header[header]
-            loop.tails.append(tail)
-            extra = _compute_loop_body(cfg, header, tail)
-            loop.body |= extra
-            for b in loop.body:
-                n = cfg.nodes[b]
-                for s in n.successors:
-                    if s not in loop.body and s in cfg.nodes:
-                        loop.exits.add(b)
+            loop.body |= body
 
     return list(loops_by_header.values())
 

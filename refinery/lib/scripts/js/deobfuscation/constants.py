@@ -81,7 +81,6 @@ def _identifiers_in(pattern: Node) -> list[JsIdentifier]:
 
 class _CandidateEntry(NamedTuple):
     declarator: JsVariableDeclarator
-    binding: Binding
     value: Node
 
 
@@ -656,7 +655,7 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
                     if binding in candidates:
                         reject(decl.id)
                         continue
-                    candidates[binding] = _CandidateEntry(decl, binding, decl.init)
+                    candidates[binding] = _CandidateEntry(decl, decl.init)
                     uninitialized.pop(binding, None)
 
             if isinstance(node, JsAssignmentExpression):
@@ -674,7 +673,7 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
                         if node.right is None:
                             reject(left)
                         else:
-                            candidates[binding] = _CandidateEntry(decl, binding, node.right)
+                            candidates[binding] = _CandidateEntry(decl, node.right)
                     else:
                         reject(left)
                 elif isinstance(left, (JsArrayPattern, JsObjectPattern)):
@@ -766,7 +765,7 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
                     if (
                         binding is not None
                         and entry is not None
-                        and self._index_array_immutable(obj, effects, direct_eval_ordered=True)
+                        and self._index_array_immutable(obj, effects)
                         and reaching.value_preserved(binding, entry.value, node)
                     ):
                         element = self._index_access_element(node, entry, model)
@@ -848,24 +847,20 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
         return substitutions
 
     @staticmethod
-    def _index_array_immutable(
-        obj: JsIdentifier, effects: EffectModel, direct_eval_ordered: bool = False,
-    ) -> bool:
+    def _index_array_immutable(obj: JsIdentifier, effects: EffectModel) -> bool:
         """
         Whether the array binding referenced by *obj* is an immutable, non-escaping container, so that
         `obj[idx]` may be inlined to its literal element. Resolved through the binding (not the textual
         name), so shadowing is respected; the model memoizes the judgment for the model's lifetime. A
         name that does not resolve to a local binding (a free or global array) is treated as unsafe.
-        *direct_eval_ordered* carries the caller's promise that it has ordered the direct-`eval`
-        sites against the read it is folding — the `value_preserved` check the same arm
-        makes — so a local array in a function holding a direct `eval` stays inlinable where the
-        read is ordered before every eval site.
+        The caller orders the direct-`eval` sites against the read it is folding — the
+        `value_preserved` check the same arm makes — so a local array in a function holding a direct
+        `eval` stays inlinable where the read is ordered before every eval site.
         """
         binding = effects.model.resolve(obj)
         if binding is None:
             return False
-        return effects.binding_is_immutable_container(
-            binding, direct_eval_ordered=direct_eval_ordered)
+        return effects.binding_is_immutable_container(binding, direct_eval_ordered=True)
 
     @staticmethod
     def _index_access_element(

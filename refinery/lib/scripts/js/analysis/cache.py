@@ -745,8 +745,8 @@ class ModelCache(ModelCacheBase):
         Whether reading *node* cannot be the evaluation that raises a `ReferenceError`: the one
         composition of the establishment and dominance models every discarding context shares, so no
         pass drops a read another would keep. True when a creating write has certainly completed
-        (`refinery.lib.scripts.js.analysis.assignment.DefiniteAssignmentModel.read_established`, the
-        implicit-global case), or when *node* reads a `let`/`const`/`class` binding whose
+        (`refinery.lib.scripts.js.analysis.assignment.DefiniteAssignmentModel`, the implicit-global
+        case), or when *node* reads a `let`/`const`/`class` binding whose
         declaration is guaranteed to have run first, ending its temporal dead zone
         (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.runs_before` over the binding's
         declarations). A lexical read the ordering cannot vouch for — one that may run in the dead

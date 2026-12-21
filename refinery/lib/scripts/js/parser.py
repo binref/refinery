@@ -389,9 +389,6 @@ class JsParser:
         self._current, self._preceded_by_newline = self._pull_token()
         return prev
 
-    def _peek(self) -> JsToken:
-        return self._current
-
     def _peek_next(self) -> JsToken:
         if self._ahead is None:
             self._ahead_state = self._lexer.capture(), len(self._pending_comments)

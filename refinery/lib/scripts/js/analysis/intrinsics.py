@@ -240,8 +240,6 @@ _PROTOTYPE_KEY = frozenset({'prototype'})
 
 _CONSTRUCTOR_KEY = frozenset({'constructor'})
 
-_PROTO_KEY = frozenset({'__proto__'})
-
 
 class _BuiltinReach:
     """

@@ -136,8 +136,6 @@ class Uses(NamedTuple):
     indefinite_writes: tuple[ReferenceNode, ...] = ()
 
 
-_NO_USES = Uses()
-
 _UNPUBLISHED = frozenset({
     'name',
     'scope',
@@ -670,9 +668,6 @@ class Piece:
     - *walk*: the nodes it covers;
     - *members*: the member accesses among them that may name a global (`member_site`);
     - *holder_stores*: the names it stores what may be the global object into (`holder_store`);
-    - *names_arguments*: whether a name among the nodes is spelled `arguments`;
-    - *arrows*: the arrow functions nested directly in its code, which read the `arguments` of the
-      code around them;
     - *hand_overs*: where the global object may be handed to a call or have its names seen
       (`hand_over_site`);
     - *deletes*: the deletions of a member (`delete_site`);
@@ -706,8 +701,6 @@ class Piece:
     walk: tuple[Node | Region, ...]
     members: tuple[JsMemberExpression | Region, ...]
     holder_stores: tuple[JsIdentifier, ...]
-    names_arguments: bool
-    arrows: tuple[JsArrowFunctionExpression, ...]
     hand_overs: tuple[Node | Region, ...]
     deletes: tuple[JsUnaryExpression, ...]
     identifiers: tuple[JsIdentifier | Region, ...]
@@ -757,13 +750,6 @@ class _OpenPiece:
             walk=walk,
             members=tuple(item for item in walk if isinstance(item, Region) or member_site(item)),
             holder_stores=tuple(store for item in walk if (store := holder_store(item, stored)) is not None),
-            names_arguments=any(
-                isinstance(item, JsIdentifier) and item.name == 'arguments' for item in walk
-            ),
-            arrows=tuple(
-                item.unit for item in walk
-                if isinstance(item, Region) and isinstance(item.unit, JsArrowFunctionExpression)
-            ),
             hand_overs=tuple(item for item in walk if isinstance(item, Region) or hand_over_site(item)),
             deletes=tuple(item for item in walk if delete_site(item)),
             identifiers=tuple(item for item in walk if isinstance(item, (Region, JsIdentifier))),
