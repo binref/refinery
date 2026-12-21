@@ -41,12 +41,13 @@ sharpen the same answers without changing callers. The judgments that read no su
 """
 from __future__ import annotations
 
-from typing import Callable
+from typing import Callable, Iterator
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.environment import typeof_of_global
+from refinery.lib.scripts.js.analysis.evaluation import walk_scope
 from refinery.lib.scripts.js.analysis.intrinsics import (
     IntrinsicWrites,
     UnfollowedWriteRefusals,
@@ -63,6 +64,7 @@ from refinery.lib.scripts.js.analysis.model import (
     FUNCTION_NODES,
     Binding,
     SemanticModel,
+    forwarded_operands,
 )
 from refinery.lib.scripts.js.analysis.reads import ReadKind, read_path
 from refinery.lib.scripts.js.analysis.summaries import (
@@ -79,6 +81,7 @@ from refinery.lib.scripts.js.keys import (
     key_is,
 )
 from refinery.lib.scripts.js.model import (
+    LOGICAL_ASSIGNMENT_OPERATORS,
     JsArrayExpression,
     JsArrowFunctionExpression,
     JsAssignmentExpression,
@@ -159,39 +162,92 @@ def _comparison_with_null(node: JsBinaryExpression) -> bool:
     return isinstance(node.left, JsNullLiteral) or isinstance(node.right, JsNullLiteral)
 
 
-def _value_cannot_be_an_object(node: Node | None) -> bool:
+_NameHoldsNoObject = Callable[[JsIdentifier], bool]
+
+
+def _value_leaves(node: Node | None) -> Iterator[Node | None]:
     """
-    Whether the value *node* evaluates to is beyond doubt one of the primitives, so a coercion
-    applied to it runs no code and asks no `valueOf` for anything. Every unary, binary, update and
-    template expression answers a primitive by its own operation, whatever its operands were, and
-    the remaining cases are decided by the value they hand on: a parenthesis and a sequence by the
-    expression they group or end with, a logical operator and a conditional by the operand that
-    supplies their answer. A name, a member read, a call, an allocation — anything whose value a
-    program may make an object — is not decided here.
+    Every node that may give *node* its value, looking through the forms that hand the value of an
+    operand on (`refinery.lib.scripts.js.analysis.model.forwarded_operands`): a parenthesis and a
+    sequence the expression they group or end with, a logical operator and a conditional each
+    operand that may supply their answer, and a plain assignment the value it stores. A logical
+    assignment may answer the value its target held before, which no operand of it spells, so it is
+    a leaf of its own.
     """
-    if isinstance(node, (JsStringLiteral, JsNumericLiteral, JsBooleanLiteral, JsNullLiteral)):
-        return True
-    if isinstance(node, (
+    pending = [node]
+    while pending:
+        cursor = pending.pop()
+        if isinstance(cursor, JsAssignmentExpression) and cursor.operator in LOGICAL_ASSIGNMENT_OPERATORS:
+            yield cursor
+        elif cursor is not None and (operands := forwarded_operands(cursor)) is not None:
+            pending.extend(operands)
+        else:
+            yield cursor
+
+
+def _is_a_primitive_by_its_form(node: Node | None) -> bool:
+    """
+    Whether *node* evaluates to a primitive by its own form, whatever its operands are: a literal
+    of a primitive, and every unary, binary, update and template expression.
+    """
+    return isinstance(node, (
+        JsStringLiteral,
+        JsNumericLiteral,
+        JsBooleanLiteral,
+        JsNullLiteral,
         JsUnaryExpression,
         JsBinaryExpression,
         JsUpdateExpression,
         JsTemplateLiteral,
-    )):
-        return True
-    if isinstance(node, JsParenthesizedExpression):
-        return _value_cannot_be_an_object(node.expression)
-    if isinstance(node, JsSequenceExpression):
-        return bool(node.expressions) and _value_cannot_be_an_object(node.expressions[-1])
-    if isinstance(node, JsLogicalExpression):
-        return (
-            _value_cannot_be_an_object(node.left)
-            and _value_cannot_be_an_object(node.right)
+    ))
+
+
+def _value_cannot_be_an_object(node: Node | None, holds_no_object: _NameHoldsNoObject | None = None) -> bool:
+    """
+    Whether the value *node* evaluates to is beyond doubt one of the primitives, so a coercion
+    applied to it runs no code and asks no `valueOf` for anything: every node that may give it its
+    value (`_value_leaves`) is a primitive by its own form, or a name *holds_no_object* answers
+    for, which a caller with a model supplies (`EffectModel.holds_no_object`). A member read, a
+    call, an allocation — anything whose value a program may make an object — is not decided here.
+    """
+    return all(
+        _is_a_primitive_by_its_form(leaf) or (
+            isinstance(leaf, JsIdentifier)
+            and holds_no_object is not None
+            and holds_no_object(leaf)
         )
-    if isinstance(node, JsConditionalExpression):
+        for leaf in _value_leaves(node)
+    )
+
+
+def _may_convert_an_object(node: Node, holds_no_object: _NameHoldsNoObject | None = None) -> bool:
+    """
+    Whether the operation of *node* itself, not of its operands, may convert an operand that is an
+    object, which asks that object's `valueOf`, `toString` or `Symbol.toPrimitive`: code the operand
+    carries. A converting unary operator and a converting binary operator other than a loose
+    comparison with `null` do so unless their operands cannot be objects
+    (`_value_cannot_be_an_object`), and a template literal converts each value it holds to a
+    string. An `in` or an `instanceof` runs code of its right operand whatever it is
+    (`_OBJECT_TESTING_BINARY_OPERATORS`).
+    """
+    if isinstance(node, JsUnaryExpression):
         return (
-            _value_cannot_be_an_object(node.consequent)
-            and _value_cannot_be_an_object(node.alternate)
+            node.operator in COERCING_UNARY_OPERATORS
+            and not _value_cannot_be_an_object(node.operand, holds_no_object)
         )
+    if isinstance(node, JsBinaryExpression):
+        if node.operator in _OBJECT_TESTING_BINARY_OPERATORS:
+            return True
+        return (
+            node.operator in COERCING_BINARY_OPERATORS
+            and not _comparison_with_null(node)
+            and not (
+                _value_cannot_be_an_object(node.left, holds_no_object)
+                and _value_cannot_be_an_object(node.right, holds_no_object)
+            )
+        )
+    if isinstance(node, JsTemplateLiteral):
+        return not all(_value_cannot_be_an_object(value, holds_no_object) for value in node.expressions)
     return False
 
 
@@ -224,6 +280,7 @@ class _SideEffectScan:
         coercions_may_write: bool = False,
         store_unobserved: Callable[[JsMemberExpression], bool] | None = None,
         call_converts: _CallPredicate | None = None,
+        holds_no_object: _NameHoldsNoObject | None = None,
         *,
         assumptions: KeyAssumptions,
     ):
@@ -237,6 +294,7 @@ class _SideEffectScan:
         self.coercions_may_write = coercions_may_write
         self.store_unobserved = store_unobserved
         self.call_converts = call_converts
+        self.holds_no_object = holds_no_object
 
     def free(self, node: Node, discarded: bool = False) -> bool:
         if isinstance(node, (JsStringLiteral, JsNumericLiteral, JsBooleanLiteral, JsNullLiteral)):
@@ -250,11 +308,7 @@ class _SideEffectScan:
         if isinstance(node, JsUnaryExpression):
             if node.operator == 'delete':
                 return False
-            if (
-                self.coercions_may_write
-                and node.operator in COERCING_UNARY_OPERATORS
-                and not _value_cannot_be_an_object(node.operand)
-            ):
+            if self.coercions_may_write and _may_convert_an_object(node, self.holds_no_object):
                 return False
             return node.operand is not None and self.free(node.operand)
         if isinstance(node, JsMemberExpression):
@@ -270,18 +324,8 @@ class _SideEffectScan:
                 return True
             return self.member_safe is not None and self.member_safe(node)
         if isinstance(node, (JsBinaryExpression, JsLogicalExpression)):
-            if self.coercions_may_write and isinstance(node, JsBinaryExpression):
-                if node.operator in _OBJECT_TESTING_BINARY_OPERATORS:
-                    return False
-                if (
-                    node.operator in COERCING_BINARY_OPERATORS
-                    and not _comparison_with_null(node)
-                    and not (
-                        _value_cannot_be_an_object(node.left)
-                        and _value_cannot_be_an_object(node.right)
-                    )
-                ):
-                    return False
+            if self.coercions_may_write and _may_convert_an_object(node, self.holds_no_object):
+                return False
             return (
                 node.left is not None
                 and self.free(node.left)
@@ -336,7 +380,7 @@ class _SideEffectScan:
                 self.coercions_may_write
                 and self.call_converts is not None
                 and self.call_converts(node)
-                and not all(map(_value_cannot_be_an_object, node.arguments))
+                and not all(_value_cannot_be_an_object(argument, self.holds_no_object) for argument in node.arguments)
             ):
                 return False
             return all(self.free(arg) for arg in node.arguments)
@@ -364,6 +408,7 @@ def side_effect_free(
     coercions_may_write: bool = False,
     store_unobserved: Callable[[JsMemberExpression], bool] | None = None,
     call_converts: _CallPredicate | None = None,
+    holds_no_object: _NameHoldsNoObject | None = None,
     *,
     assumptions: KeyAssumptions,
 ) -> bool:
@@ -407,9 +452,11 @@ def side_effect_free(
     moving a property value to its use — keeps the conversion where it runs and answers for it with its
     own gates, which is why the flag is opt-in rather than the rule. A call *call_converts* names
     hands its arguments to a callee that converts them, so it is held to arguments that cannot be
-    objects in the same way. A key the check reads as naming no poison-pill property without
-    reading it is recorded in *assumptions*: the record of the model holding the answer, or
-    `refinery.lib.scripts.js.keys.UNHELD` where no model holds it.
+    objects in the same way. A name is such a value where *holds_no_object* says so, which
+    `EffectModel.is_side_effect_free` supplies as `EffectModel.holds_no_object`. A key the check
+    reads as naming no poison-pill property without reading it is recorded in *assumptions*: the
+    record of the model holding the answer, or `refinery.lib.scripts.js.keys.UNHELD` where no model
+    holds it.
     """
     return _SideEffectScan(
         defunct,
@@ -421,6 +468,7 @@ def side_effect_free(
         coercions_may_write,
         store_unobserved,
         call_converts,
+        holds_no_object,
         assumptions=assumptions,
     ).free(node, discarded)
 
@@ -690,7 +738,54 @@ class EffectModel(EffectJudgments):
             coercions_may_write,
             self.store_unobserved,
             self.calls_a_pure_intrinsic,
+            self.holds_no_object,
             assumptions=self.assumed_keys,
+        )
+
+    def holds_no_object(self, node: JsIdentifier) -> bool:
+        """
+        Whether the name *node* reads holds no object, so that converting what it reads runs no
+        code. An object reaches a name only from a value that may be one, handed on through the
+        names that copy it, so the question is whether such a value reaches the binding the read
+        resolves to: every binding the walk meets has every one of its values spelled
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.binding_values`), and every node
+        that may give one of those values (`_value_leaves`) is a primitive by its own form or a name
+        whose binding the walk meets in turn. A binding the text spells no value for holds
+        `undefined`, and names copying one another in a cycle hold only what enters the cycle. A
+        read a `with` body governs resolves to no binding, since it may read a property of the
+        object of the body.
+        """
+        model = self.model
+        start = model.resolve(node)
+        if start is None:
+            return False
+        met = {start}
+        pending = [start]
+        while pending:
+            values, complete = model.binding_values(pending.pop())
+            if not complete:
+                return False
+            for value in values:
+                for leaf in _value_leaves(value):
+                    if _is_a_primitive_by_its_form(leaf):
+                        continue
+                    if not isinstance(leaf, JsIdentifier) or (source := model.resolve(leaf)) is None:
+                        return False
+                    if source not in met:
+                        met.add(source)
+                        pending.append(source)
+        return True
+
+    def converts_no_object(self, node: Node) -> bool:
+        """
+        Whether evaluating *node* converts no operand that may be an object, which would run code
+        that object carries (`_may_convert_an_object`). Code inside a function written in *node* does
+        not run where *node* is evaluated and is not asked about. A pass that moves or copies an
+        evaluation asks this where it cannot promise that the conversion runs once and in its place.
+        """
+        return not any(
+            _may_convert_an_object(part, self.holds_no_object)
+            for part in walk_scope(node)
         )
 
     def program_trust(self) -> AnchoredTrust:

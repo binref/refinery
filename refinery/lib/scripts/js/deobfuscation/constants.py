@@ -156,11 +156,13 @@ def _candidate_decl_ids(candidates: dict[Binding, _CandidateEntry]) -> set[int]:
 
 def _is_primitive_and_pure(node: Node) -> bool:
     """
-    Return whether evaluating *node* is guaranteed to produce no observable side effects and the
-    result is a primitive value (not an object, array, or function). This is stricter than
+    Return whether *node* calls, stores and allocates nothing and reads no property, so the result
+    is a primitive value (not an object, array, or function). This is stricter than
     `refinery.lib.scripts.js.analysis.effects.side_effect_free` — it rejects expressions
     that allocate objects or access properties, because inlining such expressions into a new
     location can change reference identity or trigger getters at a different point in execution.
+    An operator converting an operand that is an object runs code of that object all the same,
+    which the substitution answers for (`_moving_each_conversion_once`).
 
     The deliberate complement of `EffectModel._fresh_kind`, over primitives rather than containers, and not
     to be merged with it: this admits exactly the values that have no identity to duplicate, where that one
@@ -395,6 +397,50 @@ def _collect_called_functions(scope: Node, effects: EffectModel) -> list[Node]:
                 seen.add(id(target))
                 called_funcs.append(target)
     return called_funcs
+
+
+def _declarator_may_go(binding: Binding, entry: _CandidateEntry, model: SemanticModel) -> bool:
+    """
+    Whether the declarator of the candidate *binding* goes once its reads are folded
+    (`JsConstantInlining._decide_dead_declarators`): it holds the value, and no code may still read
+    the binding where no reference stands, neither code the model cannot read nor code that sees the
+    binding without its name.
+    """
+    return (
+        entry.declarator.init is not None
+        and not binding.seen_without_a_spelling
+        and not model.reachable_by_opaque_reflection(binding)
+        and not model.dynamic_references(binding)
+    )
+
+
+def _moving_each_conversion_once(
+    substitutions: list[_Substitution],
+    candidates: dict[Binding, _CandidateEntry],
+    effects: EffectModel,
+) -> list[_Substitution]:
+    """
+    The *substitutions*, but for each whose value converts what may be an object
+    (`refinery.lib.scripts.js.analysis.effects.EffectModel.converts_no_object`) and would leave
+    that evaluation standing where it was: a conversion asks code the object carries, so it has to
+    run as often as the program runs it. The substitution moves the evaluation only where it folds
+    the one read of the binding in the whole program, where the declarator holding the value goes
+    with it (`_declarator_may_go`), and where no other substitution of the round copies the read it
+    folds: the copies are taken before the round applies, and one taken of the value around the read
+    would keep the binding read. In `var a = q + 1; var b = a + 1; f(b);` with `q` a parameter, the
+    read of `a` stays in this round, since the substitution of `b` copies it, and the read of `b`
+    folds, since `a` holds a number.
+    """
+    model = effects.model
+    copied = {id(node) for substitution in substitutions for node in substitution.value.walk()}
+    return [
+        substitution for substitution in substitutions
+        if effects.converts_no_object(substitution.value) or (
+            id(substitution.target) not in copied
+            and len(model.reads_of(substitution.binding)) == 1
+            and _declarator_may_go(substitution.binding, candidates[substitution.binding], model)
+        )
+    ]
 
 
 def _reader_qualifies(
@@ -1041,16 +1087,19 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
         variable the initializer reads holds, at the use, the value it held at the definition.
         `ReachingModel.value_preserved` decides each: the candidate binding for ordering and its
         own kills, then one query per resolved free variable. The `_is_primitive_and_pure` gate
-        keeps the initializer free of side effects and reference identity, and the `mutated` gate
-        rejects a free variable written through a name no binding resolves (a global reassigned in
-        scope), which the binding-keyed reaching query cannot see. A candidate whose initializer
-        reads a bare name through a `with` body's dynamic scope needs no separate gate here: such
-        an initializer is inside the `with` body, so the candidate's own binding is written in a
-        dynamic scope and the reaching query orders that hazard against the relocated read. The one
-        use is counted among the references of the scope walk that reach the binding, so a read of
-        another binding of the name, a catch parameter's, is no use of it.
+        keeps the initializer free of calls, stores and reference identity, and a value converting
+        what may be an object is substituted only where the substitution moves its evaluation
+        rather than copies it (`_moving_each_conversion_once`). The `mutated` gate rejects a free
+        variable written through a name no binding resolves (a global reassigned in scope), which
+        the binding-keyed reaching query cannot see. A candidate whose initializer reads a bare name
+        through a `with` body's dynamic scope needs no separate gate here: such an initializer is
+        inside the `with` body, so the candidate's own binding is written in a dynamic scope and the
+        reaching query orders that hazard against the relocated read. The one use is counted among
+        the references of the scope walk that reach the binding, so a read of another binding of the
+        name, a catch parameter's, is no use of it.
         """
-        model = cache.effects.model
+        effects = cache.effects
+        model = effects.model
         ref_counts = _references_in_scope(scope, candidates, decl_ids, model)
 
         to_inline: dict[Binding, _CandidateEntry] = {}
@@ -1086,7 +1135,7 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
             if not self._free_variables_preserved(entry.value, node, model, reaching):
                 continue
             substitutions.append(_Substitution(node, entry.value, binding))
-        return substitutions
+        return _moving_each_conversion_once(substitutions, to_inline, effects)
 
     @staticmethod
     def _free_variables_preserved(
@@ -1146,13 +1195,7 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
         bindings: list[Binding] = []
         for binding in dict.fromkeys(sub.binding for sub in substitutions):
             entry = candidates.get(binding)
-            if entry is None or entry.declarator.init is None:
-                continue
-            if (
-                binding.seen_without_a_spelling
-                or model.reachable_by_opaque_reflection(binding)
-                or bool(model.dynamic_references(binding))
-            ):
+            if entry is None or not _declarator_may_go(binding, entry, model):
                 continue
             removals.append(_DeclaratorRemoval(entry.declarator, binding.name))
             bindings.append(binding)

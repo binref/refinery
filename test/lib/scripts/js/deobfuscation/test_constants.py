@@ -11,7 +11,6 @@ from test import (
     opportunity,
     skipped_without_batching,
     skipped_without_pin,
-    todo,
 )
 from test.lib.scripts import a_program
 from test.lib.scripts.guard import guarding
@@ -2972,7 +2971,6 @@ class TestAChainOfSumsConvertsItsOperandOnce(TestBase):
     def test_node_converts_the_object_once(self):
         self.assertEqual(behavior(A_CHAIN_OF_SUMS_OVER_AN_OBJECT_THAT_COUNTS_ITS_CONVERSIONS), ('5\n1\n', None))
 
-    @todo
     def test_the_deobfuscation_converts_it_once_as_well(self):
         source = A_CHAIN_OF_SUMS_OVER_AN_OBJECT_THAT_COUNTS_ITS_CONVERSIONS
         self.assertEqual(behavior(folded(source, strict=False)), behavior(source))

@@ -1283,6 +1283,66 @@ class TestEffectModel(TestBase):
                 self.assertTrue(
                     effects.is_side_effect_free(node, discarded=True, reads_may_throw=True))
 
+    def _converts_no_object_in_the_argument_of_sink(self, source: str) -> bool:
+        ast, effects = self._effects(source)
+        sink = next(
+            n for n in ast.walk_in_order()
+            if isinstance(n, JsCallExpression) and isinstance(n.callee, JsIdentifier) and n.callee.name == 'SINK'
+        )
+        return effects.converts_no_object(sink.arguments[0])
+
+    def test_converting_a_parameter_may_convert_an_object(self):
+        rows = {
+            'a sum': 'function f(q) { SINK(q + 1); }',
+            'a negation': 'function f(q) { SINK(-q); }',
+            'a template': 'function f(q) { SINK(`${q}`); }',
+            'a sum over a copy': 'function f(q) { var a = q; SINK(a + 1); }',
+        }
+        self.assertEqual(
+            {label: self._converts_no_object_in_the_argument_of_sink(source) for label, source in rows.items()},
+            {label: False for label in rows},
+        )
+
+    def test_converting_a_name_that_holds_only_primitives_converts_no_object(self):
+        rows = {
+            'a sum': 'function f(q) { var a = q + 1; SINK(a + 1); }',
+            'a template': 'function f(q) { var a = -q; SINK(`${a}`); }',
+            'a name assigned twice': "function f(q) { var a = 1; a = 'x'; SINK(a * 2); }",
+            'a copy of such a name': 'function f(q) { var a = q + 1; var b = a; SINK(b - 1); }',
+            'a name never assigned': 'function f() { var a; SINK(a + 1); }',
+            'two names copying each other': 'function f() { var a = b; var b = a; SINK(a + 1); }',
+            'a choice of such names': 'function f(c, q) { var a = -q; var b = c ? a : 1; SINK(b + 1); }',
+        }
+        self.assertEqual(
+            {label: self._converts_no_object_in_the_argument_of_sink(source) for label, source in rows.items()},
+            {label: True for label in rows},
+        )
+
+    def test_the_work_of_asking_about_a_chain_of_choices_between_names_grows_linearly(self):
+        def work(depth: int) -> int:
+            chain = ''.join(F'var a{i} = c ? a{i + 1} : a{i + 1};' for i in range(depth))
+            ast, effects = self._effects(F'function f(c) {{ {chain} var a{depth} = 1; SINK(a0 + 1); }}')
+            sink = next(
+                n for n in ast.walk_in_order()
+                if isinstance(n, JsCallExpression) and isinstance(n.callee, JsIdentifier) and n.callee.name == 'SINK'
+            )
+            return lines_executed(lambda: effects.converts_no_object(sink.arguments[0]))
+        self.assertWorkGrowsLinearly(work, 50)
+
+    def test_converting_a_name_that_may_hold_an_object_may_convert_one(self):
+        rows = {
+            'assigned an object': 'function f() { var a = 1; a = {}; SINK(a + 1); }',
+            'assigned a call': 'function f() { var a = g(); SINK(a + 1); }',
+            'a global': 'SINK(a + 1);',
+            'read in a with body': 'function f(o) { var a = 1; with (o) { SINK(a + 1); } }',
+            'two names copying each other and a parameter': 'function f(q) { var a = q; var b = a; a = b; SINK(a + 1); }',
+            'given what a logical assignment answers': 'function f(q) { var a = (q ||= 1); SINK(a + 1); }',
+        }
+        self.assertEqual(
+            {label: self._converts_no_object_in_the_argument_of_sink(source) for label, source in rows.items()},
+            {label: False for label in rows},
+        )
+
     @staticmethod
     def _container(source: str, name: str = 'a', *, inert_methods: frozenset[str] | None = None) -> bool:
         ast = JsParser(F'function W(){{ {source} }}').parse()
