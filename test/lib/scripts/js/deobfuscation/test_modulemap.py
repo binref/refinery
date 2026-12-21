@@ -38,6 +38,7 @@ REQUIRE = 'cmV0dXJuIHR5cGVvZiByZXF1aXJlOw=='
 WRITES_THE_PROTOTYPE = 'T2JqZWN0LnByb3RvdHlwZS5rID0gMTsgcmV0dXJuIDE7'
 AWAIT = 'dmFyIGF3YWl0ID0gNTsgcmV0dXJuIGF3YWl0Ow=='
 WRITES_ATOB = 'YXRvYiA9IGZ1bmN0aW9uICgpIHsgcmV0dXJuICJyZXR1cm4gNzsiOyB9OyByZXR1cm4gMTs='
+WRITES_ATOB_ON_THE_GLOBAL_OBJECT = 'Z2xvYmFsVGhpcy5hdG9iID0gZnVuY3Rpb24gKCkgeyByZXR1cm4gInJldHVybiA3OyI7IH07IHJldHVybiAxOw=='
 WRITES_A_FREE_NAME = 'cSA9IDE7IHJldHVybiBxOw=='
 DIRECT_EVAL = 'cmV0dXJuIGV2YWwoIjEgKyAxIik7'
 LISTS_GLOBALS = 'cmV0dXJuIE9iamVjdC5nZXRPd25Qcm9wZXJ0eU5hbWVzKGdsb2JhbFRoaXMpLmxlbmd0aCA+IDA7'
@@ -472,6 +473,15 @@ AN_ENTRY_REPLACING_THE_DECODE = Program(
     Reading.SCRIPT,
 )
 
+AN_ENTRY_REPLACING_THE_DECODE_ON_THE_GLOBAL_OBJECT = Program(
+    a_registry(
+        F"k1: '{WRITES_ATOB_ON_THE_GLOBAL_OBJECT}', k2: '{FORTY_TWO}'",
+        "console.log(load('k1'), load('k2'));",
+    ),
+    prints('1 7'),
+    Reading.SCRIPT,
+)
+
 AN_ENTRY_READING_ITS_OWN_NAME = Program(
     a_registry(F"k1: '{CALLEE_NAME}'", "console.log(load('k1'));"),
     prints('anonymous'),
@@ -482,6 +492,7 @@ EVERY_REGISTRY = {
     **A_REGISTRY_THAT_FOLDS,
     **A_REGISTRY_THAT_STAYS,
     'an entry replacing the decode before another entry is built': AN_ENTRY_REPLACING_THE_DECODE,
+    'an entry replacing the decode on the global object': AN_ENTRY_REPLACING_THE_DECODE_ON_THE_GLOBAL_OBJECT,
     'an entry reading the name of its own function': AN_ENTRY_READING_ITS_OWN_NAME,
 }
 
@@ -495,9 +506,12 @@ class TestARegistryOfFunctionsKeptAsTextStillPrintsWhatItPrints(TestBase):
     def test_each_program_still_prints_it_after_the_deobfuscation(self):
         each_program_still_prints_what_it_pins(self, {**A_REGISTRY_THAT_FOLDS, **A_REGISTRY_THAT_STAYS})
 
-    @todo
     def test_an_entry_replacing_the_decode_still_prints_what_it_prints(self):
         self.assertEqual(AN_ENTRY_REPLACING_THE_DECODE.read(), AN_ENTRY_REPLACING_THE_DECODE.required())
+
+    def test_an_entry_replacing_the_decode_on_the_global_object_still_prints_what_it_prints(self):
+        program = AN_ENTRY_REPLACING_THE_DECODE_ON_THE_GLOBAL_OBJECT
+        self.assertEqual(program.read(), program.required())
 
     @wontfix('the name a deobfuscated function owns is the analyst\'s; a fold reads the recorded one')
     def test_an_entry_reading_its_own_name_still_prints_what_it_prints(self):

@@ -53,6 +53,8 @@ from refinery.lib.scripts.js.analysis.model import (
     enclosing_operator,
     is_invocation_target,
     is_member_write_target,
+    may_be_global_object_base,
+    pattern_targets,
     strict_at,
 )
 from refinery.lib.scripts.js.analysis.reads import ReadKind
@@ -74,6 +76,8 @@ from refinery.lib.scripts.js.model import (
     JsBooleanLiteral,
     JsCallExpression,
     JsExpressionStatement,
+    JsForInStatement,
+    JsForOfStatement,
     JsFunctionDeclaration,
     JsFunctionExpression,
     JsIdentifier,
@@ -91,12 +95,14 @@ from refinery.lib.scripts.js.model import (
     JsTemplateLiteral,
     JsThrowStatement,
     JsUnaryExpression,
+    JsUpdateExpression,
     JsVariableDeclaration,
     JsVariableDeclarator,
     JsVarKind,
     object_sets_prototype,
     strip_parens,
 )
+from refinery.lib.scripts.js.keys import key_may_be
 from refinery.lib.scripts.js.strict import directive_prologue
 
 if TYPE_CHECKING:
@@ -201,6 +207,38 @@ def _built_function(construction: Node, text: str) -> JsFunctionExpression | Non
     function.source_text = _built_function_text('', text)
     function.source_name = _BUILT_FUNCTION_NAME
     return function
+
+
+def _may_store_into_a_global(function: JsFunctionExpression, names: frozenset[str]) -> bool:
+    """
+    Whether running *function*, built at the top of a script, may store into one of the globals
+    *names*: an assignment, an update, a `delete` or the head of a loop writing one of them by name,
+    whether or not the function declares the name for itself, or writing a property of what may be
+    the global object (`refinery.lib.scripts.js.analysis.model.may_be_global_object_base`) under a
+    key that may be one of them.
+    """
+    for node in function.walk():
+        if isinstance(node, JsAssignmentExpression):
+            targets = list(pattern_targets(node.left))
+        elif isinstance(node, JsUpdateExpression):
+            targets = [node.argument]
+        elif isinstance(node, JsUnaryExpression) and node.operator == 'delete':
+            targets = [node.operand]
+        elif isinstance(node, (JsForInStatement, JsForOfStatement)) and not isinstance(node.left, JsVariableDeclaration):
+            targets = list(pattern_targets(node.left))
+        else:
+            continue
+        for target in targets:
+            target = strip_parens(target)
+            if isinstance(target, JsIdentifier) and target.name in names:
+                return True
+            if (
+                isinstance(target, JsMemberExpression)
+                and may_be_global_object_base(target.object)
+                and key_may_be(target, names)
+            ):
+                return True
+    return False
 
 
 def _inlined_name(text: str) -> str:
@@ -796,14 +834,18 @@ class JsModuleMapUnwrapper(UnitTransformer):
         Each entry of *table* as the function the constructions of *sites* build from it, or `None`
         where one builds none: the sites decode with more than one codec, an entry does not decode
         with theirs, or what it decodes to is no function body a construction builds
-        (`_built_function`). Nothing else is asked of the decoded source, since the function is
-        written where it runs as the construction's function does.
+        (`_built_function`). The function is written where it runs as the construction's function
+        does, so what it does is not asked, but for one thing: every entry is decoded here, ahead of
+        the call that builds it, so an entry that may replace the codec or `Function` once it runs
+        (`_may_store_into_a_global`) would change what every entry built after it is.
         """
         codecs = {site.codec for site in sites}
         if len(codecs) != 1:
             return None
-        decode = _CODECS[codecs.pop()]
+        codec = codecs.pop()
+        decode = _CODECS[codec]
         construction = sites[0].construction
+        replaced = frozenset({codec, _FUNCTION})
         entries: list[_Entry] = []
         for prop in table.properties:
             assert isinstance(prop, JsProperty) and isinstance(prop.value, JsStringLiteral)
@@ -812,6 +854,8 @@ class JsModuleMapUnwrapper(UnitTransformer):
             if key is None or encoded is None or (text := decode(encoded)) is None:
                 return None
             if (function := _built_function(construction, text)) is None:
+                return None
+            if _may_store_into_a_global(function, replaced):
                 return None
             entries.append(_Entry(prop, key, text, function))
         return entries
