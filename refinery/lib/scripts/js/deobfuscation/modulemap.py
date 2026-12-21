@@ -44,8 +44,10 @@ from functools import partial
 from typing import TYPE_CHECKING, Callable, Iterator, NamedTuple
 
 from refinery.lib.crypto.murmur import mmh32
-from refinery.lib.scripts import BodyEdit, Node, _replace_in_parent, set_child
+from refinery.lib.scripts import BodyEdit, Node, _clone_node, _replace_in_parent, set_child
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
+from refinery.lib.scripts.js.analysis.effects import build_effects
 from refinery.lib.scripts.js.analysis.environment import FileKind
 from refinery.lib.scripts.js.analysis.model import (
     BindingKind,
@@ -53,11 +55,9 @@ from refinery.lib.scripts.js.analysis.model import (
     enclosing_operator,
     is_invocation_target,
     is_member_write_target,
-    may_be_global_object_base,
-    pattern_targets,
     strict_at,
 )
-from refinery.lib.scripts.js.analysis.reads import ReadKind
+from refinery.lib.scripts.js.analysis.reads import ReadKind, apart
 from refinery.lib.scripts.js.analysis.tampering import denotes_function_intrinsic
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     fresh_name,
@@ -76,8 +76,6 @@ from refinery.lib.scripts.js.model import (
     JsBooleanLiteral,
     JsCallExpression,
     JsExpressionStatement,
-    JsForInStatement,
-    JsForOfStatement,
     JsFunctionDeclaration,
     JsFunctionExpression,
     JsIdentifier,
@@ -95,14 +93,12 @@ from refinery.lib.scripts.js.model import (
     JsTemplateLiteral,
     JsThrowStatement,
     JsUnaryExpression,
-    JsUpdateExpression,
     JsVariableDeclaration,
     JsVariableDeclarator,
     JsVarKind,
     object_sets_prototype,
     strip_parens,
 )
-from refinery.lib.scripts.js.keys import key_may_be
 from refinery.lib.scripts.js.strict import directive_prologue
 
 if TYPE_CHECKING:
@@ -209,36 +205,31 @@ def _built_function(construction: Node, text: str) -> JsFunctionExpression | Non
     return function
 
 
-def _may_store_into_a_global(function: JsFunctionExpression, names: frozenset[str]) -> bool:
+def _may_replace_what_a_construction_reads(function: JsFunctionExpression, codec: str) -> bool:
     """
-    Whether running *function*, built at the top of a script, may store into one of the globals
-    *names*: an assignment, an update, a `delete` or the head of a loop writing one of them by name,
-    whether or not the function declares the name for itself, or writing a property of what may be
-    the global object (`refinery.lib.scripts.js.analysis.model.may_be_global_object_base`) under a
-    key that may be one of them.
+    Whether running *function*, built at the top of a script, may replace what a construction of
+    the map reads before it builds an entry, as the program's own code is asked
+    (`JsModuleMapUnwrapper._codec_reaches_the_host`, `JsModuleMapUnwrapper._runs_no_other_code`):
+    the codec or `Function`, under its name, through the global object or through a descriptor
+    (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.name_written`), or the key
+    `__proto__` on `Object`, on which every cache test rests. A store under a key only the runtime
+    knows on what may be the global object is not asked: every method of an entry stores through
+    `this`, which may be that object, and no ordering places the entry against the constructions
+    after it. The question is asked of a program that calls a copy of *function* in place, apart
+    from every computation in progress (`refinery.lib.scripts.js.analysis.reads.apart`): the models
+    of that program read nothing of the file's.
     """
-    for node in function.walk():
-        if isinstance(node, JsAssignmentExpression):
-            targets = list(pattern_targets(node.left))
-        elif isinstance(node, JsUpdateExpression):
-            targets = [node.argument]
-        elif isinstance(node, JsUnaryExpression) and node.operator == 'delete':
-            targets = [node.operand]
-        elif isinstance(node, (JsForInStatement, JsForOfStatement)) and not isinstance(node.left, JsVariableDeclaration):
-            targets = list(pattern_targets(node.left))
-        else:
-            continue
-        for target in targets:
-            target = strip_parens(target)
-            if isinstance(target, JsIdentifier) and target.name in names:
-                return True
-            if (
-                isinstance(target, JsMemberExpression)
-                and may_be_global_object_base(target.object)
-                and key_may_be(target, names)
-            ):
-                return True
-    return False
+    copy = _clone_node(function)
+    assert isinstance(copy, JsFunctionExpression)
+    program = JsScript(body=[JsExpressionStatement(expression=JsCallExpression(callee=copy))])
+    with apart():
+        effects = build_effects(build_semantic_model(program))
+        written = effects.intrinsic_writes
+        return (
+            written.name_written(codec)
+            or written.name_written(_FUNCTION)
+            or effects.global_key_written(_OBJECT, _PROTO)
+        )
 
 
 def _inlined_name(text: str) -> str:
@@ -675,9 +666,7 @@ class JsModuleMapUnwrapper(UnitTransformer):
         which every cache test rests (`_guarded`); it holds no `with` statement; every point at
         which it may run code it does not spell is the `Function` read of one of *sites*; and no
         store under a key only the runtime knows may run before any of them. What the entries
-        themselves run once built is not asked, since one may replace the codec before another
-        entry is built only from a source the decode answers ahead of time, which is the residual
-        the rewrite concedes.
+        themselves run once built is asked of each decoded entry (`_entries`).
         """
         model = cache.model
         effects = cache.effects
@@ -836,8 +825,9 @@ class JsModuleMapUnwrapper(UnitTransformer):
         with theirs, or what it decodes to is no function body a construction builds
         (`_built_function`). The function is written where it runs as the construction's function
         does, so what it does is not asked, but for one thing: every entry is decoded here, ahead of
-        the call that builds it, so an entry that may replace the codec or `Function` once it runs
-        (`_may_store_into_a_global`) would change what every entry built after it is.
+        the call that builds it, so an entry that may replace what a construction reads once it
+        runs (`_may_replace_what_a_construction_reads`) would change what every entry built after it
+        is.
         """
         codecs = {site.codec for site in sites}
         if len(codecs) != 1:
@@ -845,7 +835,6 @@ class JsModuleMapUnwrapper(UnitTransformer):
         codec = codecs.pop()
         decode = _CODECS[codec]
         construction = sites[0].construction
-        replaced = frozenset({codec, _FUNCTION})
         entries: list[_Entry] = []
         for prop in table.properties:
             assert isinstance(prop, JsProperty) and isinstance(prop.value, JsStringLiteral)
@@ -855,7 +844,7 @@ class JsModuleMapUnwrapper(UnitTransformer):
                 return None
             if (function := _built_function(construction, text)) is None:
                 return None
-            if _may_store_into_a_global(function, replaced):
+            if _may_replace_what_a_construction_reads(function, codec):
                 return None
             entries.append(_Entry(prop, key, text, function))
         return entries

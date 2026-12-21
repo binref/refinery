@@ -39,6 +39,11 @@ WRITES_THE_PROTOTYPE = 'T2JqZWN0LnByb3RvdHlwZS5rID0gMTsgcmV0dXJuIDE7'
 AWAIT = 'dmFyIGF3YWl0ID0gNTsgcmV0dXJuIGF3YWl0Ow=='
 WRITES_ATOB = 'YXRvYiA9IGZ1bmN0aW9uICgpIHsgcmV0dXJuICJyZXR1cm4gNzsiOyB9OyByZXR1cm4gMTs='
 WRITES_ATOB_ON_THE_GLOBAL_OBJECT = 'Z2xvYmFsVGhpcy5hdG9iID0gZnVuY3Rpb24gKCkgeyByZXR1cm4gInJldHVybiA3OyI7IH07IHJldHVybiAxOw=='
+WRITES_ATOB_THROUGH_AN_ALIAS = 'dmFyIGcgPSBnbG9iYWxUaGlzOyBnLmF0b2IgPSBmdW5jdGlvbiAoKSB7IHJldHVybiAicmV0dXJuIDc7IjsgfTsgcmV0dXJuIDE7'
+DEFINES_ATOB = (
+    'T2JqZWN0LmRlZmluZVByb3BlcnR5KGdsb2JhbFRoaXMsICJhdG9iIiwgeyB2YWx1ZTogZnVuY3Rpb24gKCkgeyByZXR1cm4gInJldHVybiA3OyI7IH0gfSk7IHJldHVybiAxOw=='
+)
+EVALUATES_A_WRITE_OF_ATOB = 'ZXZhbCgiYXRvYiA9IGZ1bmN0aW9uICgpIHsgcmV0dXJuICdyZXR1cm4gNzsnOyB9Iik7IHJldHVybiAxOw=='
 WRITES_A_FREE_NAME = 'cSA9IDE7IHJldHVybiBxOw=='
 DIRECT_EVAL = 'cmV0dXJuIGV2YWwoIjEgKyAxIik7'
 LISTS_GLOBALS = 'cmV0dXJuIE9iamVjdC5nZXRPd25Qcm9wZXJ0eU5hbWVzKGdsb2JhbFRoaXMpLmxlbmd0aCA+IDA7'
@@ -482,6 +487,25 @@ AN_ENTRY_REPLACING_THE_DECODE_ON_THE_GLOBAL_OBJECT = Program(
     Reading.SCRIPT,
 )
 
+AN_ENTRY_REPLACING_THE_DECODE_IN_ANOTHER_WAY = {
+    'through a name holding the global object': Program(
+        a_registry(F"k1: '{WRITES_ATOB_THROUGH_AN_ALIAS}', k2: '{FORTY_TWO}'", "console.log(load('k1'), load('k2'));"),
+        prints('1 7'),
+        Reading.SCRIPT,
+    ),
+    'through a descriptor': Program(
+        a_registry(F"k1: '{DEFINES_ATOB}', k2: '{FORTY_TWO}'", "console.log(load('k1'), load('k2'));"),
+        prints('1 7'),
+        Reading.SCRIPT,
+    ),
+}
+
+AN_ENTRY_REPLACING_THE_DECODE_FROM_A_TEXT_IT_EVALUATES = Program(
+    a_registry(F"k1: '{EVALUATES_A_WRITE_OF_ATOB}', k2: '{FORTY_TWO}'", "console.log(load('k1'), load('k2'));"),
+    prints('1 7'),
+    Reading.SCRIPT,
+)
+
 AN_ENTRY_READING_ITS_OWN_NAME = Program(
     a_registry(F"k1: '{CALLEE_NAME}'", "console.log(load('k1'));"),
     prints('anonymous'),
@@ -493,6 +517,8 @@ EVERY_REGISTRY = {
     **A_REGISTRY_THAT_STAYS,
     'an entry replacing the decode before another entry is built': AN_ENTRY_REPLACING_THE_DECODE,
     'an entry replacing the decode on the global object': AN_ENTRY_REPLACING_THE_DECODE_ON_THE_GLOBAL_OBJECT,
+    **AN_ENTRY_REPLACING_THE_DECODE_IN_ANOTHER_WAY,
+    'an entry replacing the decode from a text it evaluates': AN_ENTRY_REPLACING_THE_DECODE_FROM_A_TEXT_IT_EVALUATES,
     'an entry reading the name of its own function': AN_ENTRY_READING_ITS_OWN_NAME,
 }
 
@@ -511,6 +537,14 @@ class TestARegistryOfFunctionsKeptAsTextStillPrintsWhatItPrints(TestBase):
 
     def test_an_entry_replacing_the_decode_on_the_global_object_still_prints_what_it_prints(self):
         program = AN_ENTRY_REPLACING_THE_DECODE_ON_THE_GLOBAL_OBJECT
+        self.assertEqual(program.read(), program.required())
+
+    def test_an_entry_replacing_the_decode_in_another_way_still_prints_what_it_prints(self):
+        each_program_still_prints_what_it_pins(self, AN_ENTRY_REPLACING_THE_DECODE_IN_ANOTHER_WAY)
+
+    @wontfix('an entry replacing the decode from a text it evaluates is a shape made up for a review')
+    def test_an_entry_replacing_the_decode_from_a_text_it_evaluates_still_prints_what_it_prints(self):
+        program = AN_ENTRY_REPLACING_THE_DECODE_FROM_A_TEXT_IT_EVALUATES
         self.assertEqual(program.read(), program.required())
 
     @wontfix('the name a deobfuscated function owns is the analyst\'s; a fold reads the recorded one')
