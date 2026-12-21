@@ -86,6 +86,7 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     string_value,
     walk_scope,
 )
+from refinery.lib.scripts.js.deobfuscation.interpreter import INTERPRETATION_FAILURES, JsInterpreter
 from refinery.lib.scripts.js.deobfuscation.nameproxy import NameProxy, Reading
 from refinery.lib.scripts.js.deobfuscation.strict_divergence import diverges_under_strict
 from refinery.lib.scripts.js.keys import UNHELD
@@ -312,15 +313,9 @@ def _try_eval_string_arg(node: Expression, model: SemanticModel, effects: Effect
     name resolution alone: a caller that holds only the semantic model passes it and pays no effect
     model it never consults, which is why the two arrive separately.
     """
-    from refinery.lib.scripts.js.deobfuscation.interpreter import (
-        InterpreterError,
-        IrreducibleExpression,
-        JsInterpreter,
-        _ThrowSignal,
-    )
     try:
         result = JsInterpreter(model=model, effects=effects).eval_expression(node)
-    except (InterpreterError, IrreducibleExpression, _ThrowSignal, RecursionError, ValueError, OverflowError):
+    except INTERPRETATION_FAILURES:
         return None
     if isinstance(result, str):
         return result
@@ -2250,12 +2245,6 @@ class JsReflectionInlining(PinnedUnitTransformer):
         argument_values = self._construction_argument_values(node, root)
         if argument_values is None:
             return
-        from refinery.lib.scripts.js.deobfuscation.interpreter import (
-            InterpreterError,
-            IrreducibleExpression,
-            JsInterpreter,
-            _ThrowSignal,
-        )
         interpreter = JsInterpreter(
             effects=cache.effects,
             model=fragment_model,
@@ -2264,7 +2253,7 @@ class JsReflectionInlining(PinnedUnitTransformer):
         )
         try:
             result = interpreter.execute(function, argument_values)
-        except (InterpreterError, IrreducibleExpression, _ThrowSignal, RecursionError, ValueError, OverflowError):
+        except INTERPRETATION_FAILURES:
             return
         self._note_retirement(site, retire)
         if not replace_with_value(node, result):
@@ -2299,12 +2288,6 @@ class JsReflectionInlining(PinnedUnitTransformer):
                 reads_may_throw=True, read_established=cache.read_established,
             ):
                 return None
-            from refinery.lib.scripts.js.deobfuscation.interpreter import (
-                InterpreterError,
-                IrreducibleExpression,
-                JsInterpreter,
-                _ThrowSignal,
-            )
             interpreter = JsInterpreter(
                 effects=cache.effects,
                 anchor=node,
@@ -2313,7 +2296,7 @@ class JsReflectionInlining(PinnedUnitTransformer):
             )
             try:
                 values.append(interpreter.eval_expression(argument))
-            except (InterpreterError, IrreducibleExpression, _ThrowSignal, RecursionError, ValueError, OverflowError):
+            except INTERPRETATION_FAILURES:
                 return None
         return values
 

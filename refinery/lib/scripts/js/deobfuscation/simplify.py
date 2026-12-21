@@ -57,7 +57,6 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     spelled_for_the_callee_position,
     string_value,
     try_inline_trivial_function,
-    utf16_code_units,
     value_to_node,
 )
 from refinery.lib.scripts.js.deobfuscation.interpreter import (
@@ -104,6 +103,7 @@ from refinery.lib.scripts.js.options import clock_window
 from refinery.lib.scripts.js.precedence import parens_required
 from refinery.lib.scripts.js.strict import spelling_states
 from refinery.lib.scripts.js.synth import JsSynthesizer, escape_js_string
+from refinery.lib.scripts.js.utf16 import to_code_units
 from refinery.lib.scripts.js.values import (
     BINARY_OPS,
     BuiltinFunction,
@@ -885,7 +885,7 @@ class JsSimplifications(PinnedUnitTransformer):
             return None
         if not self.effects.call_is_foldable(node, receiver_type=str):
             return None
-        parts = obj_str.split(sep) if sep else utf16_code_units(obj_str)
+        parts = obj_str.split(sep) if sep else list(to_code_units(obj_str))
         if len(parts) > MAX_RESULT_ARRAY_LEN:
             return None
         return JsArrayExpression(

@@ -109,6 +109,7 @@ from refinery.lib.scripts.js.model import (
 )
 from refinery.lib.scripts.js.options import preserves_script_return
 from refinery.lib.scripts.js.utf16 import to_code_units
+from refinery.lib.scripts.js.values import _to_int32
 
 _STRIPPED_PATTERN = r' |\n|;|,|\{|\}|\(|\)|\.|\[|\]'
 """
@@ -435,11 +436,6 @@ class _HelperRecognizer:
             if isinstance(function, FUNCTION_NODES) and self.inserted_statements(function):
                 carries = True
         return _Hashed(subject, seed, call, tuple(helpers.values()), carries)
-
-
-def _to_int32(value: int) -> int:
-    value &= 0xFFFFFFFF
-    return value - 0x100000000 if value & 0x80000000 else value
 
 
 def _imul(a: int, b: int) -> int:

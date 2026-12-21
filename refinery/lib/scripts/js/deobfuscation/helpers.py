@@ -53,7 +53,7 @@ from refinery.lib.scripts import (
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.completion import definitely_answers_the_completion
 from refinery.lib.scripts.js.analysis.effects import side_effect_free
-from refinery.lib.scripts.js.analysis.evaluation import walk_scope
+from refinery.lib.scripts.js.analysis.evaluation import optional_link_below, walk_scope
 from refinery.lib.scripts.js.analysis.intrinsics import ESCAPE_WATCHED_ROOTS, PROTOTYPE_OWNERS
 from refinery.lib.scripts.js.analysis.model import (
     FUNCTION_NODES,
@@ -149,7 +149,7 @@ from refinery.lib.scripts.js.strict import (
 )
 from refinery.lib.scripts.js.synth import escape_js_string
 from refinery.lib.scripts.js.token import FUTURE_RESERVED, KEYWORDS
-from refinery.lib.scripts.js.utf16 import SURROGATE_PAIR, code_units, from_code_units
+from refinery.lib.scripts.js.utf16 import SURROGATE_PAIR
 from refinery.lib.scripts.js.values import (
     BINARY_OPS,
     COERCING_UNARY_OPERATORS,
@@ -190,6 +190,11 @@ the global object holds for `NaN` and `Infinity`.
 """
 
 VOID_LITERAL_OPERANDS = (JsNumericLiteral, JsStringLiteral, JsBooleanLiteral, JsNullLiteral)
+
+_CODE_HOLDERS = (*FUNCTION_NODES, JsClassExpression, JsClassDeclaration)
+"""
+The nodes that hold code a call or a construction runs later than the code around them.
+"""
 
 FUNCTION_MEMBERS = OBJECT_PROTOTYPE_MEMBERS | PROTOTYPE_METHODS['Function'] | frozenset({
     'arguments',
@@ -437,17 +442,7 @@ def property_absent_from_written_chain(
     having answered the reflection term at the anchor. Every caller that folds one expression takes
     `property_provably_absent`, which keeps both arms and gains nothing by the weaker question.
     """
-    if key in OBJECT_PROTOTYPE_MEMBERS or key in PROTOTYPE_CHAIN_PROPERTIES:
-        return False
-    if issubclass(value_type, JsBuffer):
-        return False
-    if effects is not None and not effects.chain_roots_unwritten(value_type):
-        return False
-    if issubclass(value_type, str):
-        return key not in STRING_PROTOTYPE_METHODS and key not in SEQUENCE_DATA_PROPERTIES
-    if issubclass(value_type, list):
-        return key not in ARRAY_PROTOTYPE_METHODS and key not in SEQUENCE_DATA_PROPERTIES
-    return issubclass(value_type, dict)
+    return _absent(value_type, key, None if effects is None else effects.chain_roots_unwritten)
 
 
 def property_is_inherited_from_an_intact_chain(
@@ -543,43 +538,26 @@ def property_provably_absent(effects: EffectModel | None, value_type: type, key:
     on one. So is every receiver this file enumerates no surface for — a function, a number — since
     the arms below name the three that have one and nothing else falls through them.
     """
+    return _absent(value_type, key, None if effects is None else effects.read_chain_intact)
+
+
+def _absent(value_type: type, key: str, chain_unchanged: Callable[[type], bool] | None) -> bool:
+    """
+    `property_provably_absent` with the question whether the chain of *value_type* is still the one
+    the language describes asked of *chain_unchanged*, only once the tables leave the key open, or
+    of no one where there is none.
+    """
     if key in OBJECT_PROTOTYPE_MEMBERS or key in PROTOTYPE_CHAIN_PROPERTIES:
         return False
     if issubclass(value_type, JsBuffer):
         return False
-    if effects is not None and not effects.read_chain_intact(value_type):
+    if chain_unchanged is not None and not chain_unchanged(value_type):
         return False
     if issubclass(value_type, str):
         return key not in STRING_PROTOTYPE_METHODS and key not in SEQUENCE_DATA_PROPERTIES
     if issubclass(value_type, list):
         return key not in ARRAY_PROTOTYPE_METHODS and key not in SEQUENCE_DATA_PROPERTIES
     return issubclass(value_type, dict)
-
-
-def utf16_code_units(text: str) -> list[str]:
-    """
-    Split *text* into its UTF-16 code units, which is what JavaScript indexing and `split('')` operate
-    on. Python strings are sequences of code points, so a character outside the BMP is one Python
-    character but two JavaScript ones: `'\U0001F600'.split('')` has length 2 in JS, and each half is a
-    lone surrogate. Iterating the Python string directly would under-count it.
-    """
-    units: list[str] = []
-    for char in text:
-        units.extend(code_units(ord(char)))
-    return units
-
-
-def spell_astral_characters(value: str) -> str:
-    """
-    Write the pairs of code units that name a character above the basic plane as that character. A
-    value is held as the code units a JavaScript string is made of, which is what a program asking
-    about its length or its halves has to be answered from; but a file is written in characters, so
-    printing the units back would spell an emoji as two escapes nobody wrote.
-
-    A surrogate standing alone is left alone. It names no character, so there is nothing to write it
-    as, and an escape is the only spelling a file has for it.
-    """
-    return from_code_units(value)
 
 
 def code_points(value: str) -> list[str]:
@@ -1722,19 +1700,6 @@ def is_closed_expression(node: Node, allowed_names: set[str]) -> bool:
     return all(is_closed_expression(child, allowed_names) for child in children)
 
 
-def _chain_short_circuits(node: Node | None) -> bool:
-    """
-    Whether the member/call spine at *node* holds an optional link, so that evaluation can
-    short-circuit past every position above it: in `a?.b[c]` the read of `c` happens only when `a`
-    is not nullish, and in `f?.().x[c]` only when `f` is not.
-    """
-    while isinstance(node, (JsMemberExpression, JsCallExpression)):
-        if node.optional:
-            return True
-        node = node.object if isinstance(node, JsMemberExpression) else node.callee
-    return False
-
-
 def _collect_unconditional_evaluation(expr: Node) -> list[str | None]:
     """
     Walk *expr* in evaluation order, descending only into children that are unconditionally
@@ -1783,7 +1748,7 @@ def _collect_unconditional_evaluation(expr: Node) -> list[str | None]:
                 node.computed
                 and node.property is not None
                 and not node.optional
-                and not _chain_short_circuits(node.object)
+                and not optional_link_below(node.object)
             ):
                 children.append(node.property)
             children.append(None)
@@ -1912,13 +1877,7 @@ def names_used_under_a_nested_scope(expr: Node) -> frozenset[str]:
     """
     names: set[str] = set()
     for node in expr.walk():
-        if isinstance(node, (
-            JsFunctionExpression,
-            JsArrowFunctionExpression,
-            JsFunctionDeclaration,
-            JsClassExpression,
-            JsClassDeclaration,
-        )):
+        if isinstance(node, _CODE_HOLDERS):
             names.update(
                 n.name for n in node.walk()
                 if isinstance(n, JsIdentifier) and is_use_position(n)
@@ -2137,16 +2096,7 @@ def _introduces_nested_scope(node: Node) -> bool:
     such a parameter, so the parameter's references are exactly the use-position identifiers that carry
     its name.
     """
-    return any(
-        isinstance(child, (
-            JsFunctionExpression,
-            JsArrowFunctionExpression,
-            JsFunctionDeclaration,
-            JsClassExpression,
-            JsClassDeclaration,
-        ))
-        for child in node.walk()
-    )
+    return any(isinstance(child, _CODE_HOLDERS) for child in node.walk())
 
 
 def spelled_for_the_callee_position(
@@ -3055,7 +3005,7 @@ def _declared_identifiers(node: Node) -> Iterator[JsIdentifier]:
     """
     if isinstance(node, JsVariableDeclarator):
         yield from pattern_identifiers(node.id)
-    elif isinstance(node, (JsFunctionDeclaration, JsFunctionExpression, JsArrowFunctionExpression)):
+    elif isinstance(node, FUNCTION_NODES):
         if not isinstance(node, JsArrowFunctionExpression) and node.id is not None:
             yield node.id
         for param in node.params:

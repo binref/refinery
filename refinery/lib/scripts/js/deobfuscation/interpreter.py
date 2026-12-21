@@ -47,8 +47,6 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     property_is_inherited_from_an_unwritten_chain,
     property_provably_absent,
     read_data_property,
-    spell_astral_characters,
-    utf16_code_units,
     walk_scope,
 )
 from refinery.lib.scripts.js.model import (
@@ -108,7 +106,7 @@ from refinery.lib.scripts.js.numbers import (
     js_parse_int,
 )
 from refinery.lib.scripts.js.token import ASCII_WHITESPACE
-from refinery.lib.scripts.js.utf16 import to_code_units
+from refinery.lib.scripts.js.utf16 import from_code_units, to_code_units
 from refinery.lib.scripts.js.values import (
     BINARY_OPS,
     COERCING_BINARY_OPERATORS,
@@ -203,6 +201,33 @@ class _ReturnIrreducible(Exception):
         self.node = node
 
 
+_UNWINDING = (
+    IrreducibleExpression,
+    InterpreterError,
+    _ReturnSignal,
+    _BreakSignal,
+    _ContinueSignal,
+    _ReturnIrreducible,
+)
+"""
+The signals other than a JavaScript throw that leave a statement early: they pass through a `try`,
+which runs its `finally` block on the way and lets them go on.
+"""
+
+INTERPRETATION_FAILURES = (
+    InterpreterError,
+    IrreducibleExpression,
+    _ThrowSignal,
+    RecursionError,
+    ValueError,
+    OverflowError,
+)
+"""
+The ways a run of `JsInterpreter` ends without a value a caller can write down: it refused, met an
+expression it cannot reduce, threw a JavaScript error, or ran past what Python computes.
+"""
+
+
 def named_parameters(func: Node) -> list[tuple[str, Expression | None]] | None:
     """
     The parameters of *func* as the name each binds and the default it is given, or `None` where one
@@ -234,6 +259,15 @@ def _to_index(value: Value) -> int:
     if n == float('-inf'):
         return -sys.maxsize
     return int(n)
+
+
+def _from_end(index: int, length: int) -> int:
+    """
+    The position *index* names in a sequence of *length*, where a negative index counts back from
+    the end and one past the start names the start: the relative index `slice`, `substr`,
+    `splice`, `indexOf`, `includes` and `fill` read.
+    """
+    return max(length + index, 0) if index < 0 else index
 
 
 def _to_array_length(value: Value) -> int:
@@ -382,15 +416,12 @@ def _str_ends_with(s: str, args: list[Value]) -> Value:
 
 
 @_register((str, 'slice'))
-def _str_slice(s: str, args: list[Value]) -> Value:
-    n = len(s)
-    start = _to_index(args[0]) if args else 0
-    end = _to_index(args[1]) if len(args) > 1 else n
-    if start < 0:
-        start = max(n + start, 0)
-    if end < 0:
-        end = max(n + end, 0)
-    return s[start:end]
+@_register((list, 'slice'))
+def _slice(sequence: str | list, args: list[Value]) -> Value:
+    n = len(sequence)
+    start = _from_end(_to_index(args[0]) if args else 0, n)
+    end = _from_end(_to_index(args[1]) if len(args) > 1 else n, n)
+    return sequence[start:end]
 
 
 @_register((str, 'substring'))
@@ -408,10 +439,8 @@ def _str_substring(s: str, args: list[Value]) -> Value:
 @_register((str, 'substr'))
 def _str_substr(s: str, args: list[Value]) -> Value:
     n = len(s)
-    start = _to_index(args[0]) if args else 0
+    start = _from_end(_to_index(args[0]) if args else 0, n)
     length = _to_index(args[1]) if len(args) > 1 else n
-    if start < 0:
-        start = max(n + start, 0)
     return s[start:start + max(0, length)]
 
 
@@ -424,7 +453,7 @@ def _str_split(s: str, args: list[Value]) -> Value:
         return [s]
     sep = to_string(args[0])
     if not sep:
-        result = utf16_code_units(s)
+        result = list(to_code_units(s))
     else:
         result = s.split(sep)
     if len(args) > 1 and args[1] is not None:
@@ -507,12 +536,12 @@ def _str_replace_all(s: str, args: list[Value]) -> Value:
 
 @_register((str, 'toLowerCase'))
 def _str_to_lower(s: str, args: list[Value]) -> Value:
-    return spell_astral_characters(s).lower()
+    return from_code_units(s).lower()
 
 
 @_register((str, 'toUpperCase'))
 def _str_to_upper(s: str, args: list[Value]) -> Value:
-    return spell_astral_characters(s).upper()
+    return from_code_units(s).upper()
 
 
 @_register((str, 'trim'))
@@ -578,12 +607,13 @@ def _str_pad_end(s: str, args: list[Value]) -> Value:
 
 
 @_register((str, 'at'))
-def _str_at(s: str, args: list[Value]) -> Value:
+@_register((list, 'at'))
+def _at(sequence: str | list, args: list[Value]) -> Value:
     idx = _to_index(args[0]) if args else 0
     if idx < 0:
-        idx += len(s)
-    if 0 <= idx < len(s):
-        return s[idx]
+        idx += len(sequence)
+    if 0 <= idx < len(sequence):
+        return _element_read(sequence[idx])
     return None
 
 
@@ -696,28 +726,12 @@ def _arr_concat(arr: list, args: list[Value]) -> Value:
     return result
 
 
-@_register((list, 'slice'))
-def _arr_slice(arr: list, args: list[Value]) -> Value:
-    n = len(arr)
-    start = _to_index(args[0]) if args else 0
-    end = _to_index(args[1]) if len(args) > 1 else n
-    if start < 0:
-        start = max(n + start, 0)
-    if end < 0:
-        end = max(n + end, 0)
-    return arr[start:end]
-
-
 @_register((list, 'splice'))
 def _arr_splice(arr: list, args: list[Value]) -> Value:
     if not args:
         return []
-    start = _to_index(args[0])
     n = len(arr)
-    if start < 0:
-        start = max(n + start, 0)
-    else:
-        start = min(start, n)
+    start = min(_from_end(_to_index(args[0]), n), n)
     delete_count = _to_index(args[1]) if len(args) > 1 else n - start
     delete_count = max(0, min(delete_count, n - start))
     removed = arr[start:start + delete_count]
@@ -774,9 +788,7 @@ def _arr_index_of(arr: list, args: list[Value]) -> Value:
     if not args:
         return -1
     target = args[0]
-    start = _to_index(args[1]) if len(args) > 1 else 0
-    if start < 0:
-        start = max(0, len(arr) + start)
+    start = _from_end(_to_index(args[1]) if len(args) > 1 else 0, len(arr))
     for i in range(start, len(arr)):
         if js_strict_equal(arr[i], target):
             return i
@@ -820,9 +832,7 @@ def _same_value_zero(a: Value, b: Value) -> bool:
 def _arr_includes(arr: list, args: list[Value]) -> Value:
     if not args:
         return False
-    start = _to_index(args[1]) if len(args) > 1 else 0
-    if start < 0:
-        start = max(0, len(arr) + start)
+    start = _from_end(_to_index(args[1]) if len(args) > 1 else 0, len(arr))
     return any(_same_value_zero(item, args[0]) for item in arr[start:])
 
 
@@ -845,28 +855,14 @@ def _arr_flat(arr: list, args: list[Value]) -> Value:
     return _flatten(arr, depth)
 
 
-@_register((list, 'at'))
-def _arr_at(arr: list, args: list[Value]) -> Value:
-    idx = _to_index(args[0]) if args else 0
-    if idx < 0:
-        idx += len(arr)
-    if 0 <= idx < len(arr):
-        return _element_read(arr[idx])
-    return None
-
-
 @_register((list, 'fill'))
 def _arr_fill(arr: list, args: list[Value]) -> Value:
     if not args:
         return arr
     value = args[0]
     n = len(arr)
-    start = _to_index(args[1]) if len(args) > 1 else 0
-    end = _to_index(args[2]) if len(args) > 2 else n
-    if start < 0:
-        start = max(n + start, 0)
-    if end < 0:
-        end = max(n + end, 0)
+    start = _from_end(_to_index(args[1]) if len(args) > 1 else 0, n)
+    end = _from_end(_to_index(args[2]) if len(args) > 2 else n, n)
     for i in range(start, min(end, n)):
         arr[i] = value
     return arr
@@ -1217,7 +1213,7 @@ def _global_decode_uri_component(args: list[Value]) -> Value:
 def _global_encode_uri_component(args: list[Value]) -> Value:
     if not args:
         raise InterpreterError
-    s = spell_astral_characters(to_string(args[0]))
+    s = from_code_units(to_string(args[0]))
     try:
         return urllib.parse.quote(s, safe="!'()*~-._")
     except Exception:
@@ -1317,7 +1313,7 @@ def _buffer_from(args: list[Value]) -> Value:
             padded = padded + '=' * (-len(padded) % 4)
             return JsBuffer(base64.b64decode(padded))
         if encoding in ('utf8', 'utf-8'):
-            return JsBuffer(spell_astral_characters(data).encode('utf-8'))
+            return JsBuffer(from_code_units(data).encode('utf-8'))
         if encoding in ('latin1', 'binary'):
             return JsBuffer(data.encode('latin-1'))
         if encoding == 'hex':
@@ -1878,14 +1874,7 @@ class JsInterpreter:
                 self._exec_statements(node.block.body)
         except _ThrowSignal as exc:
             thrown = exc
-        except (
-            IrreducibleExpression,
-            InterpreterError,
-            _ReturnSignal,
-            _BreakSignal,
-            _ContinueSignal,
-            _ReturnIrreducible,
-        ) as exc:
+        except _UNWINDING as exc:
             propagate = exc
         if propagate is not None:
             if node.finalizer:
@@ -1904,15 +1893,7 @@ class JsInterpreter:
                 handler_outcome: Exception | None = None
                 try:
                     self._exec_statements(node.handler.body.body)
-                except (
-                    _ThrowSignal,
-                    IrreducibleExpression,
-                    InterpreterError,
-                    _ReturnSignal,
-                    _BreakSignal,
-                    _ContinueSignal,
-                    _ReturnIrreducible,
-                ) as exc:
+                except (_ThrowSignal, *_UNWINDING) as exc:
                     handler_outcome = exc
                 finally:
                     if param_name is not None:
@@ -2427,7 +2408,7 @@ class JsInterpreter:
         args = [self._eval(a) for a in node.arguments]
         if name in self._env:
             target = self._env[name]
-            if isinstance(target, (JsFunctionDeclaration, JsFunctionExpression, JsArrowFunctionExpression)):
+            if isinstance(target, FUNCTION_NODES):
                 return self._call_function(target, args)
             if node.optional and (target is None or target is JS_NULL):
                 return None
@@ -2611,10 +2592,7 @@ class JsInterpreter:
         if not args:
             raise InterpreterError
         callback = args[0]
-        if not isinstance(
-            callback,
-            (JsFunctionDeclaration, JsFunctionExpression, JsArrowFunctionExpression)
-        ):
+        if not isinstance(callback, FUNCTION_NODES):
             raise InterpreterError
         if not self._callback_is_contained(callback):
             raise InterpreterError

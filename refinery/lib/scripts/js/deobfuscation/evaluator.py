@@ -45,14 +45,13 @@ from refinery.lib.scripts.js.model import (
     JsCallExpression,
     JsFunctionDeclaration,
     JsFunctionExpression,
+    JsFunctionNode,
     JsIdentifier,
     JsMemberExpression,
     JsScript,
     JsVariableDeclarator,
     strip_parens,
 )
-
-_FuncNode = JsFunctionDeclaration | JsFunctionExpression | JsArrowFunctionExpression
 
 
 class JsFunctionEvaluator(PinnedUnitTransformer):
@@ -84,7 +83,7 @@ class JsFunctionEvaluator(PinnedUnitTransformer):
     def __init__(self):
         super().__init__()
         self._admission: CallAdmission | None = None
-        self._called: dict[int, _FuncNode] = {}
+        self._called: dict[int, JsFunctionNode] = {}
 
     def renews_after_edits(self) -> bool:
         return False
@@ -292,7 +291,7 @@ class JsFunctionEvaluator(PinnedUnitTransformer):
             return None
         return self._substitute_params_in_clone(irreducible, func, args, self)
 
-    def _function_is_removable(self, model: SemanticModel, func: _FuncNode) -> bool:
+    def _function_is_removable(self, model: SemanticModel, func: JsFunctionNode) -> bool:
         """
         Whether *func*'s definition can be deleted: it has no surviving static reference, and no
         code sees a name holding it without spelling that name
@@ -319,7 +318,7 @@ class JsFunctionEvaluator(PinnedUnitTransformer):
         return True
 
     @staticmethod
-    def _reached_from_outside(model: SemanticModel, func: _FuncNode, binding: Binding) -> bool:
+    def _reached_from_outside(model: SemanticModel, func: JsFunctionNode, binding: Binding) -> bool:
         """
         Whether code outside the file reaches the definition of *func* through *binding*, a name
         holding it. A declaration is reached where such code calls the function
@@ -347,7 +346,7 @@ class JsFunctionEvaluator(PinnedUnitTransformer):
         while True:
             cache = model_cache(self, script)
             model = cache.model
-            doomed: list[_FuncNode] = []
+            doomed: list[JsFunctionNode] = []
             for func_id, func in self._called.items():
                 if func_id in removed:
                     continue
@@ -366,7 +365,7 @@ class JsFunctionEvaluator(PinnedUnitTransformer):
                 self.mark_changed()
 
     @staticmethod
-    def _admitted_in(code: Node, admission: CallAdmission) -> Iterator[_FuncNode]:
+    def _admitted_in(code: Node, admission: CallAdmission) -> Iterator[JsFunctionNode]:
         """
         The functions the calls by name standing in *code* are admitted for (*admission*).
         """
@@ -380,7 +379,7 @@ class JsFunctionEvaluator(PinnedUnitTransformer):
                 yield callee
 
     @staticmethod
-    def _function_name(func: _FuncNode) -> str | None:
+    def _function_name(func: JsFunctionNode) -> str | None:
         if isinstance(func, JsFunctionDeclaration):
             return func.id.name if isinstance(func.id, JsIdentifier) else None
         declarator = func.parent
@@ -389,7 +388,7 @@ class JsFunctionEvaluator(PinnedUnitTransformer):
         return None
 
     @staticmethod
-    def _function_exclude_node(func: _FuncNode) -> Node:
+    def _function_exclude_node(func: JsFunctionNode) -> Node:
         if isinstance(func, JsFunctionDeclaration):
             return func
         declarator = func.parent
@@ -397,7 +396,7 @@ class JsFunctionEvaluator(PinnedUnitTransformer):
             return declarator
         return func
 
-    def _remove_function(self, func: _FuncNode) -> None:
+    def _remove_function(self, func: JsFunctionNode) -> None:
         if isinstance(func, JsFunctionDeclaration):
             _remove_from_parent(func)
         else:
@@ -441,7 +440,7 @@ class JsFunctionEvaluator(PinnedUnitTransformer):
                 return True
         return False
 
-    def _substitution_would_break(self, node: Node, func: _FuncNode, call_site: Node) -> bool:
+    def _substitution_would_break(self, node: Node, func: JsFunctionNode, call_site: Node) -> bool:
         """
         Whether splicing *node* — an irreducible sub-expression of *func*'s body — into *call_site* by
         parameter substitution would change behavior. Substitution replaces each parameter with its

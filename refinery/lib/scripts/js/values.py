@@ -206,11 +206,7 @@ def _to_uint32(v: int | float) -> int:
     """
     Replicate the ECMA-262 ToUint32 abstract operation.
     """
-    if isinstance(v, float):
-        if v != v or v == float('inf') or v == float('-inf'):
-            return 0
-        v = int(v) if v >= 0 else -int(-v)
-    return v & 0xFFFFFFFF
+    return _to_int32(v) & 0xFFFFFFFF
 
 
 def to_boolean(value: Value) -> bool:
@@ -228,15 +224,7 @@ def to_boolean(value: Value) -> bool:
         return value != 0 and value == value
     if isinstance(value, str):
         return len(value) > 0
-    if isinstance(value, list):
-        return True
-    if isinstance(value, dict):
-        return True
-    if isinstance(value, FUNCTION_NODES):
-        return True
-    if isinstance(value, (BuiltinFunction, ArrayIterator, RegExpObject)):
-        return True
-    return False
+    return isinstance(value, OBJECT_VALUE_TYPES)
 
 
 def to_number(value: Value) -> float:
@@ -355,9 +343,7 @@ def js_typeof(value: Value) -> str:
         return 'number'
     if isinstance(value, str):
         return 'string'
-    if isinstance(value, FUNCTION_NODES):
-        return 'function'
-    if isinstance(value, BuiltinFunction):
+    if isinstance(value, FUNCTION_VALUE_TYPES):
         return 'function'
     return 'object'
 
@@ -516,20 +502,14 @@ may be an object. `!`, `typeof` and `void` take the operand to a truth value, a 
 nothing without asking it anything.
 """
 
-#: The value-domain types that model a JavaScript object: an array, a plain object, a function, a
-#: function the language installs, an array iterator and a regular expression. They share the two
-#: behaviours the primitives do not: a ToPrimitive that runs a conversion, and an equality by
-#: reference rather than by value.
-OBJECT_VALUE_TYPES = (
-    list,
-    dict,
-    JsFunctionDeclaration,
-    JsFunctionExpression,
-    JsArrowFunctionExpression,
-    BuiltinFunction,
-    ArrayIterator,
-    RegExpObject,
-)
+#: The value-domain types that model a JavaScript function: a function the file defines and one the
+#: language installs.
+FUNCTION_VALUE_TYPES = (*FUNCTION_NODES, BuiltinFunction)
+
+#: The value-domain types that model a JavaScript object: an array, a plain object, a function, an
+#: array iterator and a regular expression. They share the two behaviours the primitives do not: a
+#: ToPrimitive that runs a conversion, and an equality by reference rather than by value.
+OBJECT_VALUE_TYPES = (list, dict, *FUNCTION_VALUE_TYPES, ArrayIterator, RegExpObject)
 
 
 def to_primitive(value: Value) -> Value:

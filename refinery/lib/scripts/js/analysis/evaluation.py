@@ -118,10 +118,11 @@ class Evaluation(enum.Enum):
     LATER = 'later'
 
 
-def _optional_link_below(node: Node | None) -> bool:
+def optional_link_below(node: Node | None) -> bool:
     """
     Whether the member and call spine at *node* holds an optional link, past which evaluation stops
-    when the value before the link is nullish.
+    when the value before the link is nullish: in `a?.b[c]` the read of `c` happens only when `a`
+    is not nullish, and in `f?.().x[c]` only when `f` is not.
     """
     while isinstance(node, (JsMemberExpression, JsCallExpression)):
         if node.optional:
@@ -165,7 +166,7 @@ _A = Evaluation.ALWAYS
 _S = Evaluation.SOMETIMES
 _L = Evaluation.LATER
 
-_PAST_A_LINK = _Choice(_optional_link_below, _S, _A)
+_PAST_A_LINK = _Choice(optional_link_below, _S, _A)
 
 #: For each node type and child field, when the child is evaluated relative to the node: one of
 #: `Evaluation`, or a `_Choice` the node makes where its operator, its links or its being `static`

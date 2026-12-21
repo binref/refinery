@@ -1832,3 +1832,21 @@ class TestABuiltInIsFoldedToWhatTheEngineAnswers(TestJsDeobfuscator):
             _deobfuscated_by_either_model('console.log((2 ** 60).toString(16));'),
             {strict: "console.log('1000000000000000');" for strict in (False, True)},
         )
+
+
+@requires_node
+class TestAPositionCountedFromTheEndIsReadAsTheEngineReadsIt(TestJsDeobfuscator):
+
+    def test_a_search_a_fill_and_a_substring_starting_before_the_end(self):
+        rows = (
+            'console.log([3, 1, 2, 3].indexOf(3, -1));',
+            'console.log([1, 2, 3].fill(0, -1).join());',
+            "console.log('abc'.substr(-5, 2));",
+        )
+        self.assertEqual(
+            {
+                source: {strict: behavior(output) for strict, output in _deobfuscated_by_either_model(source).items()}
+                for source in rows
+            },
+            {source: {strict: behavior(source) for strict in (False, True)} for source in rows},
+        )
