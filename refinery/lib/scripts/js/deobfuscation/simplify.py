@@ -810,14 +810,7 @@ class JsSimplifications(PinnedUnitTransformer):
             return None
         if not self.effects.call_is_foldable(node):
             return None
-        args = self._builtin_arguments(node, builtin)
-        if args is None:
-            return None
-        try:
-            result = builtin.function(args)
-        except Exception:
-            return None
-        return folded_literal(result)
+        return self._fold_builtin_call(node, builtin)
 
     def _try_fold_free_function(self, node: JsCallExpression) -> Node | None:
         callee = node.callee
@@ -828,14 +821,7 @@ class JsSimplifications(PinnedUnitTransformer):
             return None
         if not self.effects.call_is_foldable(node):
             return None
-        args = self._builtin_arguments(node, builtin)
-        if args is None:
-            return None
-        try:
-            result = builtin.function(args)
-        except Exception:
-            return None
-        return folded_literal(result)
+        return self._fold_builtin_call(node, builtin)
 
     def _try_fold_instance_method(self, node: JsCallExpression) -> Node | None:
         callee = node.callee
@@ -859,11 +845,18 @@ class JsSimplifications(PinnedUnitTransformer):
             return None
         if not self.effects.call_is_foldable(node, receiver_type=type(receiver)):
             return None
+        return self._fold_builtin_call(node, builtin, receiver)
+
+    def _fold_builtin_call(self, node: JsCallExpression, builtin: RegisteredBuiltin, *receiver: Value) -> Node | None:
+        """
+        The literal the call *node* of *builtin* answers, on the *receiver* where it has one, or
+        `None` where an argument denotes nothing or the built-in refuses.
+        """
         args = self._builtin_arguments(node, builtin)
         if args is None:
             return None
         try:
-            result = builtin.function(receiver, args)
+            result = builtin.function(*receiver, args)
         except Exception:
             return None
         return folded_literal(result)

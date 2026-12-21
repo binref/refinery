@@ -29,14 +29,12 @@ since asking per name would refuse every file this exists for: a file that write
 """
 from __future__ import annotations
 
-from typing import NamedTuple
-
-from refinery.lib.scripts import Node, _replace_in_parent, is_attached
+from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.intrinsics import spelled_owners
 from refinery.lib.scripts.js.analysis.model import Role, reference_role
 from refinery.lib.scripts.js.analysis.reads import ReadKind
-from refinery.lib.scripts.js.deobfuscation.helpers import BatchedUnitTransformer, access_key
+from refinery.lib.scripts.js.deobfuscation.helpers import Replacement, ReplacingUnitTransformer, access_key
 from refinery.lib.scripts.js.keys import NO_IS_STRICTER
 from refinery.lib.scripts.js.model import (
     JsArrayExpression,
@@ -56,15 +54,7 @@ _GET_PROTOTYPE_OF = 'getPrototypeOf'
 _CONSTRUCTOR_KEY = 'constructor'
 
 
-class _Rewrite(NamedTuple):
-    """
-    A spelling a look decided to write as the prototype of the intrinsic *owner* names.
-    """
-    node: Node
-    owner: str
-
-
-class JsPrototypeSpellingNormalization(BatchedUnitTransformer[_Rewrite]):
+class JsPrototypeSpellingNormalization(ReplacingUnitTransformer):
     """
     Replace each expression that reaches an intrinsic prototype through a literal with the
     `Owner.prototype` that names it. See the module documentation for the spellings recognized and
@@ -106,15 +96,7 @@ class JsPrototypeSpellingNormalization(BatchedUnitTransformer[_Rewrite]):
                 continue
             owner = self._owner_whose_prototype_is_named(candidate, cache)
             if owner is not None:
-                self._submit(_Rewrite(candidate, owner))
-
-    def _apply_plan(self, plan: _Rewrite) -> None:
-        """
-        Write the spelling of *plan* as the prototype its owner names, where the tree still holds
-        it: a spelling inside another one the batch wrote before goes with it.
-        """
-        if is_attached(plan.node) and _replace_in_parent(plan.node, _a_prototype_of(plan.owner)):
-            self.mark_changed()
+                self._submit(Replacement(candidate, _a_prototype_of(owner)))
 
     def _owner_whose_prototype_is_named(
         self,

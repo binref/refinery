@@ -470,6 +470,11 @@ class TestStringArray(TestJsDeobfuscator):
         result = self._deobfuscate(source)
         self.assertEqual("console.log('test string');", result)
 
+    def test_string_array_checksum_reads_its_strings_in_the_base_it_passes(self):
+        source = _A_CHECKSUM_READING_ITS_STRINGS_IN_BASE_10
+        each_program_still_prints(self, {source: 'hello\n'})
+        self.assertEqual("console.log('hello');", self._deobfuscate(source))
+
     def test_string_array_constant_folded_checksum(self):
         result = self._deobfuscate(_FOLDED_CHECKSUM_SOURCE)
         self.assertEqual("console.log('test string');", result)
@@ -633,6 +638,21 @@ _A_HAND_WRITTEN_STRING_ARRAY = a_program("""
 
 _AN_ARRAY_OF_THREE_STRINGS = a_program("""
     function A() { var s = ['hello', 'world', 'foo']; A = function () { return s; }; return A(); }
+""")
+
+_A_CHECKSUM_READING_ITS_STRINGS_IN_BASE_10 = a_program("""
+    function A() { var s = ['hello', '0x1F', 'log', '31']; A = function () { return s; }; return A(); }
+    function D(i, k) { i = i - 0; var a = A(); var r = a[i]; return r; }
+    (function (get, target) {
+        var a = get();
+        while (!![]) {
+            try {
+                var c = parseInt(D(1), 10);
+                if (c === target) break; else a['push'](a['shift']());
+            } catch (e) { a['push'](a['shift']()); }
+        }
+    }(A, 31));
+    console[D(0)](D(2));
 """)
 
 

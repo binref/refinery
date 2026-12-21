@@ -120,9 +120,7 @@ def _is_value_closed(
         earlier = {name for name, _ in parameters[:position]}
         if not _default_is_value_closed(default, earlier, local_names, known, model):
             return False
-    if isinstance(func, JsFunctionDeclaration) and isinstance(func.id, JsIdentifier):
-        local_names.add(func.id.name)
-    elif isinstance(func, JsFunctionExpression) and isinstance(func.id, JsIdentifier):
+    if isinstance(func, (JsFunctionDeclaration, JsFunctionExpression)) and isinstance(func.id, JsIdentifier):
         local_names.add(func.id.name)
     if references_receiver_this(body):
         return False
@@ -237,9 +235,7 @@ def _unresolved_names(
         return set()
     local_names = {p.name for p in func.params if isinstance(p, JsIdentifier)}
     _collect_declared_names(body, local_names)
-    if isinstance(func, JsFunctionDeclaration) and isinstance(func.id, JsIdentifier):
-        local_names.add(func.id.name)
-    elif isinstance(func, JsFunctionExpression) and isinstance(func.id, JsIdentifier):
+    if isinstance(func, (JsFunctionDeclaration, JsFunctionExpression)) and isinstance(func.id, JsIdentifier):
         local_names.add(func.id.name)
     read: set[str] = set()
     host_supplied: set[str] = set()

@@ -23,16 +23,16 @@ is also subject to the terms and conditions of that license, which is included i
 from __future__ import annotations
 
 from functools import partial
-from typing import NamedTuple
 from weakref import WeakKeyDictionary
 
 from refinery.lib.lzstring import decompress_from_utf16
-from refinery.lib.scripts import Node, _replace_in_parent, is_attached
+from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.model import Binding, enclosing_function
 from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    BatchedUnitTransformer,
+    Replacement,
+    ReplacingUnitTransformer,
     access_key,
     make_string_literal,
 )
@@ -252,15 +252,7 @@ def _built_ins_trusted(cache: ModelCache, anchor: Node) -> bool:
     return trust.prototype(str) and trust.prototype(list) and trust.chain(list)
 
 
-class _Decompression(NamedTuple):
-    """
-    A call a look decided to replace, and the literal of the string it returns.
-    """
-    call: JsCallExpression
-    replacement: Node
-
-
-class JsLZStringDecoder(BatchedUnitTransformer[_Decompression]):
+class JsLZStringDecoder(ReplacingUnitTransformer):
     """
     Replace every call decompressing a string literal with the lz-string library this module
     describes by the string it returns.
@@ -299,11 +291,4 @@ class JsLZStringDecoder(BatchedUnitTransformer[_Decompression]):
             except ValueError:
                 continue
             replacement = JsNullLiteral() if decompressed is None else make_string_literal(decompressed)
-            self._submit(_Decompression(call, replacement))
-
-    def _apply_plan(self, plan: _Decompression) -> None:
-        """
-        Replace the call of *plan* where the tree still holds it.
-        """
-        if is_attached(plan.call) and _replace_in_parent(plan.call, plan.replacement):
-            self.mark_changed()
+            self._submit(Replacement(call, replacement))

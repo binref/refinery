@@ -153,21 +153,14 @@ class _Local(NamedTuple):
         return JsVariableDeclaration(kind=JsVarKind.VAR, declarations=[declarator])
 
 
-def _function_store(statement: Statement, binding: Binding, cache: ModelCache) -> _Store | None:
+def _function_store(statement: JsIfStatement, read: JsIdentifier, binding: Binding, cache: ModelCache) -> _Store | None:
     """
     The function *statement* stores into the parameter *binding* when the parameter is falsy,
     `if (!p) { p = function () {...}; }`, where that store is the only write of the parameter.
+    The statement is one `_tested_names` found testing *read*.
     """
     model = cache.model
-    if not isinstance(statement, JsIfStatement) or statement.alternate is not None:
-        return None
-    test = statement.test
-    if (
-        not isinstance(test, JsUnaryExpression)
-        or test.operator != '!'
-        or not isinstance(read := test.operand, JsIdentifier)
-        or model.resolve(read) is not binding
-    ):
+    if model.resolve(read) is not binding:
         return None
     body = sole_statement(statement.consequent)
     if (
@@ -183,13 +176,13 @@ def _function_store(statement: Statement, binding: Binding, cache: ModelCache) -
     return _Store(statement, read, function)
 
 
-def _tested_names(statements: list[Statement]) -> dict[str, list[JsIfStatement]]:
+def _tested_names(statements: list[Statement]) -> dict[str, list[tuple[JsIfStatement, JsIdentifier]]]:
     """
     The statements among *statements* that test a plain name for being falsy and have no `else`,
-    `if (!p) ...`, by the name they test: the only statements that can store a function into a
-    parameter (`_function_store`).
+    `if (!p) ...`, each with the name it reads, by the name they test: the only statements that can
+    store a function into a parameter (`_function_store`).
     """
-    tested: dict[str, list[JsIfStatement]] = {}
+    tested: dict[str, list[tuple[JsIfStatement, JsIdentifier]]] = {}
     for statement in statements:
         if (
             isinstance(statement, JsIfStatement)
@@ -198,7 +191,7 @@ def _tested_names(statements: list[Statement]) -> dict[str, list[JsIfStatement]]
             and test.operator == '!'
             and isinstance(read := test.operand, JsIdentifier)
         ):
-            tested.setdefault(read.name, []).append(statement)
+            tested.setdefault(read.name, []).append((statement, read))
     return tested
 
 
@@ -274,7 +267,7 @@ def _locals(function: JsFunctionNode, cache: ModelCache) -> list[_Local] | None:
         stored = None
         if default is None:
             candidates = tested.get(name.name, [])
-            stores = (_function_store(statement, binding, cache) for statement in candidates)
+            stores = (_function_store(statement, read, binding, cache) for statement, read in candidates)
             stored = next((store for store in stores if store is not None), None)
         if stored is not None:
             reads = [read for read in model.reads_of(binding) if read is not stored.test]

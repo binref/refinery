@@ -516,25 +516,27 @@ def _arithmetic(operator: str, left: float, right: float) -> float:
     return result
 
 
-def _eval_arithmetic(node: Node) -> float:
+def _eval_arithmetic(node: Node, call: Callable[[JsCallExpression], float] | None = None) -> float:
     """
     Evaluate a pure arithmetic expression AST to a float. Handles numeric literals, unary `+`/`-`,
-    binary operators, and parenthesized expressions. Raises `_EvalError` on any node that is not
-    statically computable.
+    binary operators, parenthesized expressions, and a call where *call* evaluates one. Raises
+    `_EvalError` on any node that is not statically computable.
     """
     if isinstance(node, JsNumericLiteral):
         return float(node.value)
     if isinstance(node, JsParenthesizedExpression) and node.expression:
-        return _eval_arithmetic(node.expression)
+        return _eval_arithmetic(node.expression, call)
     if isinstance(node, JsUnaryExpression) and node.operand:
         if node.operator == '-':
-            return -_eval_arithmetic(node.operand)
+            return -_eval_arithmetic(node.operand, call)
         if node.operator == '+':
-            return _eval_arithmetic(node.operand)
+            return _eval_arithmetic(node.operand, call)
     if isinstance(node, JsBinaryExpression) and node.left and node.right:
-        left = _eval_arithmetic(node.left)
-        right = _eval_arithmetic(node.right)
+        left = _eval_arithmetic(node.left, call)
+        right = _eval_arithmetic(node.right, call)
         return _arithmetic(node.operator, left, right)
+    if call is not None and isinstance(node, JsCallExpression):
+        return call(node)
     raise _EvalError
 
 
@@ -544,44 +546,27 @@ def _eval_checksum(
     decoder_calls: dict[int, AccessorFunction],
 ) -> float:
     """
-    Evaluate a checksum expression against the current array state. Handles the arithmetic
-    operators (`+`, `-`, `*`, `/`), unary negation, parentheses, `parseInt` calls on accessor
-    lookups, and numeric literals. The accessor lookups are the calls in *decoder_calls*, which
-    maps the `id` of each to the accessor it reaches.
+    Evaluate a checksum expression against the current array state: the arithmetic of
+    `_eval_arithmetic`, and `parseInt` calls on string literals and accessor lookups. The accessor
+    lookups are the calls in *decoder_calls*, which maps the `id` of each to the accessor it
+    reaches.
 
     Raises `_EvalError` on any unrecognized pattern.
     """
-    recurse = functools.partial(
-        _eval_checksum,
-        strings=strings,
-        decoder_calls=decoder_calls,
-    )
-    if isinstance(node, JsNumericLiteral):
-        return float(node.value)
-    if isinstance(node, JsParenthesizedExpression) and node.expression:
-        return recurse(node.expression)
-    if isinstance(node, JsUnaryExpression) and node.operand:
-        if node.operator == '-':
-            return -recurse(node.operand)
-        if node.operator == '+':
-            return recurse(node.operand)
-    if isinstance(node, JsBinaryExpression) and node.left and node.right:
-        lhs = recurse(node.left)
-        rhs = recurse(node.right)
-        return _arithmetic(node.operator, lhs, rhs)
-    if isinstance(node, JsCallExpression) and isinstance(node.callee, JsIdentifier):
-        if node.callee.name == 'parseInt' and len(node.arguments) >= 1:
-            radix = _checksum_radix(node.arguments[1:], recurse)
-            inner = node.arguments[0]
-            if isinstance(inner, JsStringLiteral):
-                if inner.value is None:
-                    raise _EvalError
-                return _checksum_parse_int(inner.value, radix)
-            if (accessor := decoder_calls.get(id(inner))) is not None:
-                assert isinstance(inner, JsCallExpression)
-                return _checksum_parse_int(_decode_call(inner, accessor, strings), radix)
+    def parse_int(call: JsCallExpression) -> float:
+        if not isinstance(call.callee, JsIdentifier) or call.callee.name != 'parseInt' or not call.arguments:
             raise _EvalError
-    raise _EvalError
+        radix = _checksum_radix(call.arguments[1:], lambda argument: _eval_arithmetic(argument, parse_int))
+        inner = call.arguments[0]
+        if isinstance(inner, JsStringLiteral):
+            if inner.value is None:
+                raise _EvalError
+            return _checksum_parse_int(inner.value, radix)
+        if (accessor := decoder_calls.get(id(inner))) is not None:
+            assert isinstance(inner, JsCallExpression)
+            return _checksum_parse_int(_decode_call(inner, accessor, strings), radix)
+        raise _EvalError
+    return _eval_arithmetic(node, parse_int)
 
 
 def _checksum_parse_int(text: str, radix: int) -> float:

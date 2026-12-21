@@ -116,7 +116,10 @@ class _Pattern(NamedTuple):
     inner_func: JsFunctionExpression | JsArrowFunctionExpression
 
 
-def _detect(declarator: JsVariableDeclarator) -> _Pattern | None:
+def _detect(
+    declarator: JsVariableDeclarator,
+    callee: JsFunctionExpression | JsArrowFunctionExpression,
+) -> _Pattern | None:
     if not isinstance(declarator.id, JsIdentifier):
         return None
     declaration = declarator.parent
@@ -128,14 +131,6 @@ def _detect(declarator: JsVariableDeclarator) -> _Pattern | None:
     if isinstance(statement.parent, JsExportNamedDeclaration):
         statement = statement.parent
     if (holder := statement.parent) is None or not hoists_its_functions(holder):
-        return None
-    init = strip_parens(declarator.init)
-    if not isinstance(init, JsCallExpression):
-        return None
-    if init.arguments:
-        return None
-    callee = strip_parens(init.callee)
-    if not isinstance(callee, (JsFunctionExpression, JsArrowFunctionExpression)):
         return None
     if wraps_return(callee):
         return None
@@ -417,7 +412,7 @@ class JsIIFEAccessorPromoter(BatchedUnitTransformer[_Pattern]):
                 continue
             if not isinstance(callee := strip_parens(init.callee), (JsFunctionExpression, JsArrowFunctionExpression)):
                 continue
-            pattern = cache.model.reading_the_code_below(callee, partial(_promotable, declarator, cache))
+            pattern = cache.model.reading_the_code_below(callee, partial(_promotable, declarator, callee, cache))
             if pattern is not None:
                 self._submit(pattern)
 
@@ -464,13 +459,17 @@ class JsIIFEAccessorPromoter(BatchedUnitTransformer[_Pattern]):
         self.mark_changed()
 
 
-def _promotable(declarator: JsVariableDeclarator, cache: ModelCache) -> _Pattern | None:
+def _promotable(
+    declarator: JsVariableDeclarator,
+    callee: JsFunctionExpression | JsArrowFunctionExpression,
+    cache: ModelCache,
+) -> _Pattern | None:
     """
-    The accessor *declarator* builds from an IIFE (`_detect`), where it may be promoted: the
-    accessor reads its captured names safely (`_is_safe_to_promote`) and every list or object the
-    IIFE builds stays as it was (`_closed_over_containers_stay_unchanged`).
+    The accessor *declarator* builds from an IIFE of *callee* (`_detect`), where it may be
+    promoted: the accessor reads its captured names safely (`_is_safe_to_promote`) and every list
+    or object the IIFE builds stays as it was (`_closed_over_containers_stay_unchanged`).
     """
-    pattern = _detect(declarator)
+    pattern = _detect(declarator, callee)
     if pattern is None:
         return None
     if not _is_safe_to_promote(pattern.inner_func, _closure_names(pattern.closure_decls)):

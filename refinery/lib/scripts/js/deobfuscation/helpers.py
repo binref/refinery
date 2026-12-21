@@ -43,6 +43,7 @@ from refinery.lib.scripts import (
     _clone_node,
     _remove_from_parent,
     _replace_in_parent,
+    is_attached,
     set_body,
     set_child,
     set_stash,
@@ -3317,6 +3318,26 @@ class BatchedUnitTransformer(PlanBatch[_Plan], UnitTransformer):
         earliest.
         """
         self._plans.append(plan)
+
+
+class Replacement(NamedTuple):
+    """
+    A node a look decided to replace, and the node that takes its place.
+    """
+    node: Node
+    replacement: Node
+
+
+class ReplacingUnitTransformer(BatchedUnitTransformer[Replacement]):
+    """
+    A batched pass (`BatchedUnitTransformer`) whose plans each replace one node by another, made
+    when the node is decided. A replacement is made where the tree still holds the node it
+    replaces: a node inside another one the batch replaced before goes with it.
+    """
+
+    def _apply_plan(self, plan: Replacement) -> None:
+        if is_attached(plan.node) and _replace_in_parent(plan.node, plan.replacement):
+            self.mark_changed()
 
 
 class BatchedScopeUnitTransformer(ScopePlanBatch[_Plan], BatchedUnitTransformer[_Plan], ScopeUnitTransformer):

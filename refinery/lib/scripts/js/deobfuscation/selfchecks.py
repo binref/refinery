@@ -308,17 +308,6 @@ class _HelperRecognizer:
         inserted = self.inserted_statements(function)
         return matches(self.model, function, (template,), placeholders, left_out=inserted)
 
-    def _outer_calls(self, function: Node) -> Iterator[tuple[JsCallExpression, Binding]]:
-        for node in function.walk():
-            if not isinstance(node, JsCallExpression) or not isinstance(node.callee, JsIdentifier):
-                continue
-            binding = self.model.resolve(node.callee)
-            if binding is None or self.model.supplied_from_outside(binding):
-                continue
-            if binding.declared_within(function):
-                continue
-            yield node, binding
-
     def multiplication(self, binding: Binding, es2015: bool) -> bool:
         """
         Whether *binding* holds `Math.imul` or a fallback the template allows. Under *es2015* the
@@ -352,7 +341,7 @@ class _HelperRecognizer:
 
     def _hash(self, function: JsFunctionNode, es2015: bool) -> bool:
         placeholders: dict[int, str] = {}
-        for _, binding in self._outer_calls(function):
+        for _, binding in _outer_calls(self.model, function):
             value = self.model.singular_value(binding)
             if isinstance(value, FUNCTION_NODES) and not value.params and statement_list_of(value) == []:
                 continue
@@ -369,7 +358,7 @@ class _HelperRecognizer:
 
     def _text_hash(self, function: JsFunctionNode) -> bool:
         placeholders: dict[int, str] = {}
-        for call, binding in self._outer_calls(function):
+        for call, binding in _outer_calls(self.model, function):
             _, value = self.function_held_by(call.callee)
             if value is None or not self.hash(value, es2015=True):
                 return False
@@ -617,19 +606,30 @@ def _regexp_statics_observable(model: SemanticModel, root: JsScript) -> bool:
     return False
 
 
+def _outer_calls(model: SemanticModel, function: Node) -> Iterator[tuple[JsCallExpression, Binding]]:
+    """
+    The calls in *function* of a name declared in the file outside it, each with the binding of
+    that name, in the order *function* holds them.
+    """
+    for node in function.walk():
+        if not isinstance(node, JsCallExpression) or not isinstance(node.callee, JsIdentifier):
+            continue
+        binding = model.resolve(node.callee)
+        if binding is None or model.supplied_from_outside(binding):
+            continue
+        if binding.declared_within(function):
+            continue
+        yield node, binding
+
+
 def _helper_names(model: SemanticModel, function: Node, found: dict[int, Binding]) -> None:
     """
     Every name outside *function* that it calls, and that the functions those names hold call in
     turn, including the fallback a `Math.imul || fallback` name holds: the names a hash call needs
     in place before it runs.
     """
-    for node in function.walk():
-        if not isinstance(node, JsCallExpression) or not isinstance(node.callee, JsIdentifier):
-            continue
-        binding = model.resolve(node.callee)
-        if binding is None or model.supplied_from_outside(binding) or id(binding) in found:
-            continue
-        if binding.declared_within(function):
+    for _, binding in _outer_calls(model, function):
+        if id(binding) in found:
             continue
         found[id(binding)] = binding
         value = strip_parens(model.singular_value(binding))

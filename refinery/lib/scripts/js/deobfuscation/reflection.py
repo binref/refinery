@@ -17,6 +17,7 @@ from typing import (
     Concatenate,
     Container,
     Iterable,
+    Iterator,
     Mapping,
     NamedTuple,
     ParamSpec,
@@ -302,6 +303,27 @@ def _spells_a_lone_surrogate(root: Node) -> bool:
         if not all(is_well_formed(comment) for comment in (*node.leading_comments, *node.trailing_comments)):
             return True
     return False
+
+
+def _droppable(
+    cache: ModelCache,
+    node: Node,
+    member_safe: Callable[[JsMemberExpression], bool] | None = None,
+) -> bool:
+    """
+    Whether evaluating *node*, whose value goes nowhere, may be dropped: it has no effect, and no
+    read in it may throw where it runs (`refinery.lib.scripts.js.analysis.effects.EffectModel`),
+    a member read counted free where *member_safe* says so.
+    """
+    return cache.effects.is_side_effect_free(
+        node,
+        None,
+        member_safe=member_safe,
+        call_established=cache.call_established,
+        discarded=True,
+        reads_may_throw=True,
+        read_established=cache.read_established,
+    )
 
 
 def _try_eval_string_arg(node: Expression, model: SemanticModel, effects: EffectModel) -> str | None:
@@ -594,14 +616,9 @@ def _try_unpack_function_constructor(
     name freely, in which case it stays held to the global-resolution rule and is not returned. The
     body is read in the mode and with the goal of the site in the file *model* describes.
     """
-    inner = node.callee
-    if not isinstance(inner, JsCallExpression):
+    if (shape := _pack_shape(node, free_global_name=free_global_name)) is None:
         return None
-    if free_global_name(inner.callee) != 'Function':
-        return None
-    if len(node.arguments) != 1 or not isinstance(node.arguments[0], JsObjectExpression):
-        return None
-    proxy_obj = node.arguments[0]
+    inner, proxy_obj = shape
     inner_args = inner.arguments
     if len(inner_args) == 1:
         param_name = ''
@@ -640,24 +657,24 @@ def _try_unpack_function_constructor(
     return parsed, frozenset(introduced - (originally_free - {param_name})), replaced
 
 
-def _is_pack_shaped(
+def _pack_shape(
     node: JsCallExpression,
     *,
     free_global_name: Callable[[Expression | None], str | None],
-) -> bool:
+) -> tuple[JsCallExpression, JsObjectExpression] | None:
     """
-    Return `True` when the call has the shape of a pack pattern: the callee is a free-global `Function()`
-    call and the outer argument is an object expression. When this shape is detected, the generic
-    function-body extraction should be skipped to avoid inlining code with unresolved proxy references.
-    The callee is identified through the model, so a locally shadowed `Function` is not mistaken for the
-    intrinsic.
+    The `Function()` call and the object of a pack pattern where *node* has its shape: the callee is
+    a call of the free global `Function` and the one argument is an object expression; `None`
+    otherwise. Where this shape is seen, the generic extraction of a function body is skipped, so
+    that no code with unresolved proxy references is inlined. The callee is identified through the
+    model, so a locally shadowed `Function` is not mistaken for the intrinsic.
     """
     inner = node.callee
-    if not isinstance(inner, JsCallExpression) or inner.callee is None:
-        return False
-    if free_global_name(inner.callee) != 'Function':
-        return False
-    return len(node.arguments) == 1 and isinstance(node.arguments[0], JsObjectExpression)
+    if not isinstance(inner, JsCallExpression) or free_global_name(inner.callee) != 'Function':
+        return None
+    if len(node.arguments) != 1 or not isinstance(proxy := node.arguments[0], JsObjectExpression):
+        return None
+    return inner, proxy
 
 
 def _has_top_level_await(stmts: list[Statement]) -> bool:
@@ -692,14 +709,19 @@ def _body_free_names(body_model: SemanticModel, parsed: JsScript) -> set[str]:
     excluded (inlining carries its binding along), as is a property name or key; an implicit-global
     write the body performs is included, since it targets a global rather than a local binding.
     """
-    free: set[str] = set()
+    return {ident.name for ident in _free_references(body_model, parsed)}
+
+
+def _free_references(body_model: SemanticModel, parsed: JsScript) -> Iterator[JsIdentifier]:
+    """
+    The references in *parsed* to a name it does not bind locally (`_body_free_names`).
+    """
     for ident in parsed.walk():
         if not isinstance(ident, JsIdentifier) or not body_model.is_reference(ident):
             continue
         binding = body_model.resolve(ident)
         if binding is None or binding.kind is BindingKind.IMPLICIT_GLOBAL:
-            free.add(ident.name)
-    return free
+            yield ident
 
 
 _LOOP_STATEMENTS = (
@@ -1033,16 +1055,10 @@ def _body_written_free_names(body_model: SemanticModel, parsed: JsScript) -> set
     nothing about what the name denotes elsewhere, while one that writes it gives every later
     consultation of that name a value the pinned model has never seen.
     """
-    written: set[str] = set()
-    for ident in parsed.walk():
-        if not isinstance(ident, JsIdentifier) or not body_model.is_reference(ident):
-            continue
-        if reference_role(ident) is Role.READ:
-            continue
-        binding = body_model.resolve(ident)
-        if binding is None or binding.kind is BindingKind.IMPLICIT_GLOBAL:
-            written.add(ident.name)
-    return written
+    return {
+        ident.name for ident in _free_references(body_model, parsed)
+        if reference_role(ident) is not Role.READ
+    }
 
 
 _NEVER_A_STRING = (
@@ -1326,13 +1342,7 @@ class JsReflectionInlining(PinnedUnitTransformer):
                 for site in model.reflection_surface_sites(binding)
             ):
                 continue
-            if not all(
-                cache.effects.is_side_effect_free(
-                    argument, None,
-                    call_established=cache.call_established, discarded=True,
-                    reads_may_throw=True, read_established=cache.read_established)
-                for argument in construction.arguments
-            ):
+            if not all(_droppable(cache, argument) for argument in construction.arguments):
                 continue
             retired.append(declarator)
         for declarator in retired:
@@ -1713,7 +1723,7 @@ class JsReflectionInlining(PinnedUnitTransformer):
             if parsed is None:
                 return None
             return _EndValueMode.FORCE_UNDEFINED, parsed.body
-        if _is_pack_shaped(node, free_global_name=self._free_global):
+        if _pack_shape(node, free_global_name=self._free_global) is not None:
             return self._unpacked(node, stmt, root, at_global_scope)
         resolved = self._resolve_reflected_call(node, stmt, root, at_global_scope)
         if resolved is None:
@@ -2149,12 +2159,7 @@ class JsReflectionInlining(PinnedUnitTransformer):
         reaches `getter_free_read_dropped_with`, which forgives exactly the opaque surfaces the
         same edit carries off and none of those it leaves.
         """
-        return cache.effects.is_side_effect_free(
-            node, None,
-            member_safe=lambda member: cache.effects.getter_free_read_dropped_with(member, region),
-            call_established=cache.call_established, discarded=True,
-            reads_may_throw=True, read_established=cache.read_established,
-        )
+        return _droppable(cache, node, lambda member: cache.effects.getter_free_read_dropped_with(member, region))
 
     def _remove_consumed_temporaries_of(
         self, site: Node, container: Node | None, index: int,
@@ -2282,11 +2287,7 @@ class JsReflectionInlining(PinnedUnitTransformer):
             if ok:
                 values.append(value)
                 continue
-            if not cache.effects.is_side_effect_free(
-                argument, None,
-                call_established=cache.call_established, discarded=True,
-                reads_may_throw=True, read_established=cache.read_established,
-            ):
+            if not _droppable(cache, argument):
                 return None
             interpreter = JsInterpreter(
                 effects=cache.effects,
@@ -2313,14 +2314,7 @@ class JsReflectionInlining(PinnedUnitTransformer):
         ok, _ = extract_literal_value(argument)
         if not ok:
             return False
-        cache = model_cache(self, root)
-        return cache.effects.is_side_effect_free(
-            argument, None,
-            call_established=cache.call_established,
-            discarded=True,
-            reads_may_throw=True,
-            read_established=cache.read_established,
-        )
+        return _droppable(model_cache(self, root), argument)
 
     def _destination_may_be_strict(self, site: Node, root: JsScript) -> bool:
         """

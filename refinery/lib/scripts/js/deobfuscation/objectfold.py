@@ -176,16 +176,18 @@ def _function_observes_its_identity(func: JsFunctionExpression) -> bool:
 
 
 def _free_external_bindings(
-    model: SemanticModel, value: Node
+    model: SemanticModel, value: Node, nodes: list[Node] | None = None,
 ) -> Iterator[tuple[JsIdentifier, Binding | None]]:
     """
     Yield each free identifier in *value* that is in a use position, paired with the binding it
     resolves to (or `None` for an unresolved external name) — every reference a clone of *value*
     would re-resolve at its destination, excluding the ones bound inside *value* itself, which the
     clone carries along. The shared traversal behind `_value_is_stable` (does any such binding get
-    reassigned) and `_resolves_consistently` (does any such name rebind at the fold site).
+    reassigned) and `_resolves_consistently` (does any such name rebind at the fold site). Where
+    *nodes* are given, they are the nodes of *value* looked at, and every one of them otherwise.
     """
-    nodes = list(value.walk())
+    if nodes is None:
+        nodes = list(value.walk())
     inside = {id(node) for node in nodes}
     for node in nodes:
         if not isinstance(node, JsIdentifier) or not model.is_reference(node):
@@ -435,17 +437,13 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
 
     def __init__(self):
         super().__init__()
+        self._forget_edits()
+
+    def _forget_edits(self) -> None:
         self._inserted_bindings: set[Binding] = set()
         self._inserted_names: set[str] = set()
         self._edited_statements: set[Node] = set()
         self._detached: set[Node] = set()
-        self._outdated = False
-
-    def _forget_edits(self) -> None:
-        self._inserted_bindings = set()
-        self._inserted_names = set()
-        self._edited_statements = set()
-        self._detached = set()
         self._outdated = False
 
     def _facts(self) -> ModelCache:
@@ -701,17 +699,10 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
         """
         if isinstance(value, JsIdentifier):
             return False
-        nodes = list(walk_scope(value))
-        inside = {id(node) for node in nodes}
-        for node in nodes:
-            if not isinstance(node, JsIdentifier) or not model.is_reference(node):
-                continue
-            binding = model.resolve(node)
-            if binding is None or binding.declared_among(inside):
-                continue
-            if not effects.binding_is_immutable_container(binding, exclude=value):
-                return True
-        return False
+        return any(
+            binding is not None and not effects.binding_is_immutable_container(binding, exclude=value)
+            for _, binding in _free_external_bindings(model, value, list(walk_scope(value)))
+        )
 
     @staticmethod
     def _reads_lexical_in_dead_zone(
@@ -728,17 +719,12 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
         constraint. This is the temporal-dead-zone counterpart to `_value_is_stable`, which guards only
         against the binding being rebound, not against the value reading it before its declaration runs.
         """
-        nodes = list(walk_scope(value))
-        inside = {id(node) for node in nodes}
-        for node in nodes:
-            if not isinstance(node, JsIdentifier) or not model.is_reference(node):
-                continue
-            binding = model.resolve(node)
-            if binding is None or binding.declared_among(inside):
-                continue
-            if binding.is_lexical and not dominance.binding_established_before(binding, node):
-                return True
-        return False
+        return any(
+            binding is not None
+            and binding.is_lexical
+            and not dominance.binding_established_before(binding, node)
+            for node, binding in _free_external_bindings(model, value, list(walk_scope(value)))
+        )
 
     @staticmethod
     def _has_freshly_allocating_value(prop_map: dict[str, Node]) -> bool:

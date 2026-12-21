@@ -12,7 +12,7 @@ unrotated array literal.
 from __future__ import annotations
 
 from functools import partial
-from typing import NamedTuple
+from typing import NamedTuple, TypeGuard
 
 from refinery.lib.scripts import Node, _replace_in_parent
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
@@ -139,32 +139,30 @@ def _body_is_push_shift(body: Node, arr_param: str) -> bool:
         target = stmt
         if isinstance(target, JsExpressionStatement):
             target = target.expression
-        if not isinstance(target, JsCallExpression):
-            continue
-        if not isinstance(target.callee, JsMemberExpression):
-            continue
-        callee = target.callee
-        if callee.computed:
-            continue
-        if not isinstance(callee.property, JsIdentifier) or callee.property.name != 'push':
-            continue
-        if not isinstance(callee.object, JsIdentifier) or callee.object.name != arr_param:
-            continue
-        if len(target.arguments) != 1:
-            continue
-        arg = target.arguments[0]
-        if not isinstance(arg, JsCallExpression):
-            continue
-        if not isinstance(arg.callee, JsMemberExpression):
-            continue
-        if arg.callee.computed:
-            continue
-        if not isinstance(arg.callee.property, JsIdentifier) or arg.callee.property.name != 'shift':
-            continue
-        if not isinstance(arg.callee.object, JsIdentifier) or arg.callee.object.name != arr_param:
-            continue
-        return True
+        if (
+            _calls_method_of(target, arr_param, 'push')
+            and len(target.arguments) == 1
+            and _calls_method_of(target.arguments[0], arr_param, 'shift')
+        ):
+            return True
     return False
+
+
+def _calls_method_of(node: Node | None, name: str, method: str) -> TypeGuard[JsCallExpression]:
+    """
+    Whether *node* calls the method *method*, spelled with a dot, of the name *name*.
+    """
+    if not isinstance(node, JsCallExpression):
+        return False
+    callee = node.callee
+    return (
+        isinstance(callee, JsMemberExpression)
+        and not callee.computed
+        and isinstance(callee.property, JsIdentifier)
+        and callee.property.name == method
+        and isinstance(callee.object, JsIdentifier)
+        and callee.object.name == name
+    )
 
 
 def _is_all_literal_array(node: JsArrayExpression) -> bool:

@@ -735,15 +735,10 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
         reaching = cache.reaching
         model = effects.model
 
-        bloat_blocked: set[Binding] = set()
-        for binding, entry in candidates.items():
-            value = entry.value
-            if not isinstance(value, JsStringLiteral) or value.value is None:
-                continue
-            if len(value.value) <= self.max_inline_length:
-                continue
-            if len(model.reads_of(binding)) + len(model.dynamic_references(binding)) > 1:
-                bloat_blocked.add(binding)
+        bloat_blocked = {
+            binding for binding, entry in candidates.items()
+            if self._too_long_to_repeat(binding, entry.value, model)
+        }
 
         constants = {
             binding: entry for binding, entry in candidates.items()
@@ -834,17 +829,25 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
             value = _constant_node(stored, model)
             if value is None:
                 continue
-            if (
-                isinstance(stored, JsStringLiteral)
-                and stored.value is not None
-                and len(stored.value) > self.max_inline_length
-                and len(model.reads_of(binding)) + len(model.dynamic_references(binding)) > 1
-            ):
+            if self._too_long_to_repeat(binding, stored, model):
                 continue
             if not reaching.value_preserved(binding, stored, node):
                 continue
             substitutions.append(_Substitution(node, value, binding, stored_again[binding]))
         return substitutions
+
+    def _too_long_to_repeat(self, binding: Binding, value: Node, model: SemanticModel) -> bool:
+        """
+        Whether *value* is a string longer than `max_inline_length` that the name *binding* is read
+        more than once for: pasting it at every read would grow the file by every copy, so it folds
+        only where the binding is read once.
+        """
+        return (
+            isinstance(value, JsStringLiteral)
+            and value.value is not None
+            and len(value.value) > self.max_inline_length
+            and len(model.reads_of(binding)) + len(model.dynamic_references(binding)) > 1
+        )
 
     @staticmethod
     def _index_array_immutable(obj: JsIdentifier, effects: EffectModel) -> bool:

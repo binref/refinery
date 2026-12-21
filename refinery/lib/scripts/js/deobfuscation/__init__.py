@@ -248,8 +248,18 @@ class _Run(NamedTuple):
         on, with *steps* carried over, and return the steps taken in all.
         """
         ast = self.ast
-        steps = self.pipeline.run(
-            ast,
+        steps = self._run_pipeline(steps, observer)
+        while self.settlement.waits_on(tree_version(ast)):
+            self.settlement.settle(tree_version(ast))
+            settled_steps = self._run_pipeline(steps, observer)
+            if settled_steps == steps:
+                break
+            steps = settled_steps
+        return steps
+
+    def _run_pipeline(self, steps: int, observer: PipelineObserver | None) -> int:
+        return self.pipeline.run(
+            self.ast,
             max_steps=self.max_steps,
             initial_steps=steps,
             models=self.models,
@@ -257,21 +267,6 @@ class _Run(NamedTuple):
             observer=observer,
             records=self.records,
         )
-        while self.settlement.waits_on(tree_version(ast)):
-            self.settlement.settle(tree_version(ast))
-            settled_steps = self.pipeline.run(
-                ast,
-                max_steps=self.max_steps,
-                initial_steps=steps,
-                models=self.models,
-                options=self.options,
-                observer=observer,
-                records=self.records,
-            )
-            if settled_steps == steps:
-                break
-            steps = settled_steps
-        return steps
 
     def assuming_followed_writes(self, steps: int, observer: PipelineObserver | None) -> int:
         """

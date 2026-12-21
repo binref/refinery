@@ -328,10 +328,7 @@ def _is_pure_property_write(stmt: Statement, func_name: str, removable: Callable
     `func_name` does not appear in the RHS, and where evaluating the RHS and a computed key can be
     dropped (*removable*): `f.x = alert(1)` stays with its function.
     """
-    if not isinstance(stmt, JsExpressionStatement):
-        return False
-    expr = stmt.expression
-    if not isinstance(expr, JsAssignmentExpression) or expr.operator != '=':
+    if not isinstance(stmt, JsExpressionStatement) or (expr := _plain_assignment(stmt)) is None:
         return False
     lhs = expr.left
     if not isinstance(lhs, JsMemberExpression):
@@ -468,10 +465,7 @@ def _global_member_store_form(
     states, and whose value is a bare name or a literal. Whether nothing binds the base where it
     stands is the model's to say.
     """
-    if not isinstance(stmt, JsExpressionStatement):
-        return None
-    expr = stmt.expression
-    if not isinstance(expr, JsAssignmentExpression) or expr.operator != '=':
+    if not isinstance(stmt, JsExpressionStatement) or (expr := _plain_assignment(stmt)) is None:
         return None
     target = strip_parens(expr.left)
     value = strip_parens(expr.right)
@@ -502,14 +496,22 @@ def _holds_two_global_member_stores(body: list[Statement]) -> bool:
     return next(forms, None) is not None and next(forms, None) is not None
 
 
+def _plain_assignment(statement: JsExpressionStatement) -> JsAssignmentExpression | None:
+    """
+    The assignment `target = value` that *statement* makes as a whole, or `None`.
+    """
+    if isinstance(store := statement.expression, JsAssignmentExpression) and store.operator == '=':
+        return store
+    return None
+
+
 def _store_into_a_name(statement: Statement) -> JsAssignmentExpression | None:
     """
     The store `x = value` into a name that *statement* makes as a whole, or `None`.
     """
     if (
         isinstance(statement, JsExpressionStatement)
-        and isinstance(store := statement.expression, JsAssignmentExpression)
-        and store.operator == '='
+        and (store := _plain_assignment(statement)) is not None
         and isinstance(store.left, JsIdentifier)
     ):
         return store
@@ -832,11 +834,7 @@ class JsUnusedCodeRemoval(UnitTransformer):
                         kept_for_effect.append(node)
         if lists.apply():
             self.mark_changed()
-        for stmt in kept_for_effect:
-            expr = stmt.expression
-            assert isinstance(expr, JsAssignmentExpression)
-            set_child(stmt, 'expression', expr.right)
-            self.mark_changed()
+        self._keep_for_effect(kept_for_effect)
         for decl in cleared:
             set_child(decl, 'init', None)
             self.mark_changed()
@@ -1482,14 +1480,13 @@ class JsUnusedCodeRemoval(UnitTransformer):
         assert scope is not None
         stores: dict[Binding, list[JsExpressionStatement]] = {}
         for node in walk_scope(parent):
-            if not isinstance(node, JsExpressionStatement):
+            if (
+                not isinstance(node, JsExpressionStatement)
+                or (expr := _plain_assignment(node)) is None
+                or not isinstance(target := expr.left, JsIdentifier)
+            ):
                 continue
-            expr = node.expression
-            if not isinstance(expr, JsAssignmentExpression) or expr.operator != '=':
-                continue
-            if not isinstance(expr.left, JsIdentifier):
-                continue
-            binding = self.model.resolve(expr.left)
+            binding = self.model.resolve(target)
             if binding is None or self._reflection_reachable(binding):
                 continue
             if self._owns(scope, binding) or binding.is_dead:
@@ -1522,11 +1519,7 @@ class JsUnusedCodeRemoval(UnitTransformer):
         declared = {decl for binding in eliminated for decl in self.model.declarations_of(binding)}
         if lists.apply():
             self.mark_changed()
-        for stmt in preserved:
-            expr = stmt.expression
-            assert isinstance(expr, JsAssignmentExpression)
-            set_child(stmt, 'expression', expr.right)
-            self.mark_changed()
+        self._keep_for_effect(preserved)
         self._remove_empty_declarators(parent, body, declared)
         return names, preserved
 
@@ -1649,10 +1642,7 @@ class JsUnusedCodeRemoval(UnitTransformer):
         assert scope is not None
         candidates: list[tuple[JsExpressionStatement, list[Binding], bool]] = []
         for node in walk_scope(parent):
-            if not isinstance(node, JsExpressionStatement):
-                continue
-            expr = node.expression
-            if not isinstance(expr, JsAssignmentExpression) or expr.operator != '=':
+            if not isinstance(node, JsExpressionStatement) or (expr := _plain_assignment(node)) is None:
                 continue
             targets = _pattern_target_idents(expr.left)
             if not targets:
@@ -1743,10 +1733,7 @@ class JsUnusedCodeRemoval(UnitTransformer):
             return set()
         write_stmts: dict[str, list[JsExpressionStatement]] = {}
         for node in walk_scope(parent):
-            if not isinstance(node, JsExpressionStatement):
-                continue
-            expr = node.expression
-            if not isinstance(expr, JsAssignmentExpression) or expr.operator != '=':
+            if not isinstance(node, JsExpressionStatement) or (expr := _plain_assignment(node)) is None:
                 continue
             lhs = expr.left
             if (
@@ -1800,12 +1787,19 @@ class JsUnusedCodeRemoval(UnitTransformer):
                     kept_for_effect.append(stmt)
         if lists.apply():
             self.mark_changed()
-        for stmt in kept_for_effect:
+        self._keep_for_effect(kept_for_effect)
+        return dead
+
+    def _keep_for_effect(self, stores: Iterable[JsExpressionStatement]) -> None:
+        """
+        Replace each of *stores*, a statement `target = value` whose store is dead, by the value it
+        stores, kept for the effects of computing it.
+        """
+        for stmt in stores:
             expr = stmt.expression
             assert isinstance(expr, JsAssignmentExpression)
             set_child(stmt, 'expression', expr.right)
             self.mark_changed()
-        return dead
 
     def _remove_dead_expressions(
         self, body: list[Statement], defunct: set[str], preserved: set[JsExpressionStatement],

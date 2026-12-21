@@ -33,10 +33,16 @@ from functools import partial
 
 from refinery.lib.scripts import Node, _remove_from_parent, is_attached
 from refinery.lib.scripts.js.analysis.cache import model_cache
-from refinery.lib.scripts.js.analysis.model import SemanticModel, call_of, enclosing_operator
+from refinery.lib.scripts.js.analysis.model import (
+    SAME_REALM_GLOBAL_OBJECT_ALIASES,
+    SemanticModel,
+    call_of,
+    enclosing_operator,
+)
 from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     binding_has_references,
+    get_body,
     remove_declarator,
 )
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
@@ -69,7 +75,7 @@ def _is_global_receiver(node) -> bool:
     node = strip_parens(node)
     if isinstance(node, JsThisExpression):
         return True
-    return isinstance(node, JsIdentifier) and node.name in ('globalThis', 'window', 'self', 'global')
+    return isinstance(node, JsIdentifier) and node.name in SAME_REALM_GLOBAL_OBJECT_ALIASES
 
 
 def _is_empty_function(node) -> bool:
@@ -300,25 +306,15 @@ class JsRemoveSelfDefending(UnitTransformer):
             return
         callee = guard_decl.init.callee
         if isinstance(callee, JsIdentifier):
-            factory_name = callee.name
+            cleanup_names = {callee.name}
         elif isinstance(callee, JsFunctionExpression):
-            factory_name = None
+            cleanup_names = {arg.name for arg in guard_decl.init.arguments if isinstance(arg, JsIdentifier)}
         else:
             return
-        co_names: set[str] = set()
-        if factory_name is None:
-            for arg in guard_decl.init.arguments:
-                if isinstance(arg, JsIdentifier):
-                    co_names.add(arg.name)
         var_decl = guard_decl.parent
         if not isinstance(var_decl, JsVariableDeclaration):
             return
-        body_parent = var_decl.parent
-        if isinstance(body_parent, JsScript):
-            body = body_parent.body
-        elif isinstance(body_parent, JsBlockStatement):
-            body = body_parent.body
-        else:
+        if var_decl.parent is None or (body := get_body(var_decl.parent)) is None:
             return
         model = model_cache(self, root).model
         binding = model.declarator_store_binding(guard_decl.id)
@@ -328,7 +324,6 @@ class JsRemoveSelfDefending(UnitTransformer):
         for call in calls:
             _remove_expr(call)
         remove_declarator(guard_decl)
-        cleanup_names = {factory_name} if factory_name is not None else co_names
         for name in cleanup_names:
             model = model_cache(self, root).model
             for stmt in list(body):

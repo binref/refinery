@@ -12,7 +12,7 @@ from collections import Counter
 from functools import partial
 from typing import NamedTuple
 
-from refinery.lib.scripts import Node, _replace_in_parent, is_attached
+from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
@@ -21,7 +21,8 @@ from refinery.lib.scripts.js.analysis.model import (
 )
 from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
-    BatchedUnitTransformer,
+    Replacement,
+    ReplacingUnitTransformer,
     arguments_substitutable,
     expression_a_call_answers,
     is_closed_expression,
@@ -105,15 +106,7 @@ def _detect_wrapper(node: JsFunctionDeclaration) -> _WrapperInfo | None:
     return _WrapperInfo(node, node.id.name, param_names, expr, multi_use, deferred, unused)
 
 
-class _Inline(NamedTuple):
-    """
-    A call a look decided to inline, and the copy of the expression it is replaced by.
-    """
-    call: JsCallExpression
-    replacement: Node
-
-
-class JsCallWrapperInliner(BatchedUnitTransformer[_Inline]):
+class JsCallWrapperInliner(ReplacingUnitTransformer):
     """
     Detect trivial call wrapper functions and inline them at every call site the wrapper's value has
     reached. A function declared in the scope it names has that value before any statement runs, so
@@ -149,14 +142,7 @@ class JsCallWrapperInliner(BatchedUnitTransformer[_Inline]):
         for node in self.code_of(unit):
             if isinstance(node, JsCallExpression) and (replacement := self._inlined(node, cache, judged)) is not None:
                 cache.model.noting_the_code_below(unit)
-                self._submit(_Inline(node, replacement))
-
-    def _apply_plan(self, plan: _Inline) -> None:
-        """
-        Inline the call of *plan* where the tree still holds it.
-        """
-        if is_attached(plan.call) and _replace_in_parent(plan.call, plan.replacement):
-            self.mark_changed()
+                self._submit(Replacement(node, replacement))
 
     def _inlined(self, call: JsCallExpression, cache: ModelCache, judged: _Judged) -> Node | None:
         """
