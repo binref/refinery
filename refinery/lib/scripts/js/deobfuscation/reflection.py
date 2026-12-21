@@ -38,7 +38,7 @@ from refinery.lib.scripts import (
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.completion import reaches_script_completion
-from refinery.lib.scripts.js.analysis.effects import EffectModel, side_effect_free
+from refinery.lib.scripts.js.analysis.effects import EffectModel, build_effects, side_effect_free
 from refinery.lib.scripts.js.analysis.model import (
     REFLECTIVE_INTRINSICS,
     SYNC_EVAL_NAMES,
@@ -2212,7 +2212,10 @@ class JsReflectionInlining(PinnedUnitTransformer):
         — and the tampering oracle vouches for it at *node*, the anchor: a construction a later
         tampering site would not reach may trust what the program-wide questions refuse. The
         fragment model over the parsed body answers name resolution, so a free name in the fragment
-        denotes the host global or nothing, never a binding of the real tree.
+        denotes the host global or nothing, never a binding of the real tree, and the effect model
+        over it summarizes the functions the body declares and calls. That one is built apart from
+        the computation in progress (`refinery.lib.scripts.js.analysis.reads.apart`): it is a model
+        of the fragment, which no update of the real tree changes.
 
         Two static gates refuse before anything runs. The fragment may not write a free name —
         every write form, through the role machinery — for an execution that replaced the call
@@ -2250,11 +2253,14 @@ class JsReflectionInlining(PinnedUnitTransformer):
         argument_values = self._construction_argument_values(node, root)
         if argument_values is None:
             return
+        with apart():
+            summaries = build_effects(fragment_model)
         interpreter = JsInterpreter(
             effects=cache.effects,
             model=fragment_model,
             anchor=node,
             tampering=cache.tampering,
+            summaries=summaries,
         )
         try:
             result = interpreter.execute(function, argument_values)

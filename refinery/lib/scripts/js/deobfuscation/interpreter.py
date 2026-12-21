@@ -1618,9 +1618,17 @@ class JsInterpreter:
         entered: set[JsFunctionNode] | None = None,
         constants: dict[Binding, tuple[bool, Value]] | None = None,
         depth: int = 0,
+        summaries: EffectModel | None = None,
     ):
         self.max_iterations = max_iterations
         self._effects = effects
+        self._summaries = summaries if summaries is not None else effects
+        """
+        The effect model that summarizes the functions a run may call (`_callee_writes`,
+        `_callback_is_contained`): *effects*, unless the code run is a program of its own, such as
+        the text a `Function` construction builds, whose functions only a model of that text
+        summarizes.
+        """
         self._model = model if model is not None else effects and effects.model
         self._anchor = anchor
         self._tampering = tampering
@@ -2746,12 +2754,13 @@ class JsInterpreter:
 
         The method's value becomes a literal, so this asks `is_literal_replaceable`. A throw or a call
         of something the model cannot name is no loss, because the run performs it: a throw ends the
-        fold, and a function it calls is refused there if it writes (`_callee_writes`).
+        fold, and a function it calls is refused there if it writes (`_callee_writes`). The summary
+        is asked of the model summarizing the code run (`_summaries`).
         """
-        effects = self._effects
-        if effects is None:
+        summaries = self._summaries
+        if summaries is None:
             return True
-        summary = effects.summary_of(callback)
+        summary = summaries.summary_of(callback)
         return summary.is_literal_replaceable
 
     def _eval_array_hof(self, arr: list, method: str, args: list[Value]) -> Value:
@@ -2906,14 +2915,15 @@ class JsInterpreter:
         functions the model sees called; this interpreter also calls functions the model cannot
         name, such as one a conditional chose (`var h = V ? A : B; h()`) or one read off an object
         (`obj.f()`), and only the summary of the function actually reached can answer for those.
-        Without an effect model the assumption is the caller's.
+        The summary is asked of the model summarizing the code run (`_summaries`). Without an effect
+        model the assumption is the caller's.
         """
-        effects = self._effects
-        if effects is None:
+        summaries = self._summaries
+        if summaries is None:
             return False
-        if not effects.summarizes(func):
+        if not summaries.summarizes(func):
             return True
-        summary = effects.summary_of(func)
+        summary = summaries.summary_of(func)
         return summary.writes_global or summary.writes_captured
 
     def _call_function(self, func: JsFunctionNode, args: list[Value]) -> Value:
@@ -2947,6 +2957,7 @@ class JsInterpreter:
             entered=self._entered,
             constants=self._constants,
             depth=self._depth + 1,
+            summaries=self._summaries,
         )
         try:
             result = child.execute(func, args)

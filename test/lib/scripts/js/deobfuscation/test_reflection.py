@@ -3045,7 +3045,6 @@ class TestAConstructionCallTheEvaluationRouteExecutes(_ReflectionTest):
                 deobfuscated = deobfuscate_source(program, execution=ExecutionModel.commonjs)
                 self.assertEqual(behavior(deobfuscated), behavior(program))
 
-    @todo
     def test_a_construction_calling_a_helper_it_declares_answers(self):
         source = "var r = Function('a', 'function h(){return 5;} return h() + a;')(2); console.log(r);"
         self.assertEqual(
