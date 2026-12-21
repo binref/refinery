@@ -17,7 +17,13 @@ from test.lib.scripts.js.differential import (
 )
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.printing import body_replaced, function_named, printed, top_statement_replaced
-from test.lib.scripts.js.run import A_SMALL_FUNCTION, a_later_run_and_one_from_scratch, lines_of_a_later_run, making_small_return_zero
+from test.lib.scripts.js.run import (
+    A_SMALL_FUNCTION,
+    a_later_run_and_one_from_scratch,
+    folded,
+    lines_of_a_later_run,
+    making_small_return_zero,
+)
 
 from refinery.lib import scripts
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
@@ -1183,3 +1189,16 @@ class TestALaterRunOfTheFlatteningAfterAnEdit(TestBase):
             )
 
         self.assertWorkDoesNotGrow(work, 10)
+
+
+A_NAMESPACE_A_LIBRARY_MAY_HAVE_STORED_BEFORE_THE_FILE = a_program("""
+    var NS = NS || {};
+    function f(v) { rr = v; NS.go(); return rr; }
+    console.log(f(1));
+    """)
+
+
+class TestANameStaysWhereTheFileCallsANamespaceALibraryMayHaveStored(TestBase):
+
+    def test_the_name_stays_where_it_is_stored(self):
+        self.assertIn('rr = v', folded(A_NAMESPACE_A_LIBRARY_MAY_HAVE_STORED_BEFORE_THE_FILE))

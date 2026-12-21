@@ -4571,20 +4571,6 @@ A_DECODER_IN_A_SCRIPT_OF_THE_WINDOWS_SCRIPT_HOST = a_program("""
     """)
 
 
-A_NAMESPACE_A_LIBRARY_MAY_HAVE_STORED_BEFORE_THE_FILE = a_program("""
-    var NS = NS || {};
-    function f(v) { rr = v; NS.go(); return rr; }
-    console.log(f(1));
-    """)
-
-
-class TestANameStaysWhereTheFileCallsANamespaceALibraryMayHaveStored(TestBase):
-
-    @todo
-    def test_the_name_stays_where_it_is_stored(self):
-        self.assertIn('rr = v', folded(A_NAMESPACE_A_LIBRARY_MAY_HAVE_STORED_BEFORE_THE_FILE))
-
-
 class TestADecoderInAScriptOfTheWindowsScriptHostIsFolded(TestBase):
 
     @opportunity

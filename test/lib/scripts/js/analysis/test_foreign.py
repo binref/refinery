@@ -146,6 +146,19 @@ class TestAFileRunningWhatItDoesNotHoldRunsForeignCode(TestBase):
             with self.subTest(source=source):
                 self.assertTrue(_runs_foreign_code(source))
 
+    def test_a_read_of_a_var_in_the_value_its_declaration_stores_runs_it_in_a_script(self):
+        rows = {
+            'var NS = NS || {}; NS.go();': (True, False),
+            'var NS = window.NS; NS.go();': (True, True),
+        }
+        self.assertEqual(
+            {
+                source: (_runs_foreign_code(source), _runs_foreign_code(source, file_kind=FileKind.commonjs))
+                for source in rows
+            },
+            rows,
+        )
+
     def test_a_global_only_another_host_defines_runs_it_under_a_pin(self):
         self.assertFalse(_runs_foreign_code('console.log(document.title);'))
         self.assertTrue(_runs_foreign_code('console.log(document.title);', environment=HostEnvironment.node))
