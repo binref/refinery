@@ -15,6 +15,7 @@ from test.lib.scripts.js.differential import (
     FileProgram,
     Program,
     Reading,
+    as_classic_scripts,
     each_program_still_prints_what_it_pins,
     each_reading_still_prints,
     node_prints_what_each_program_pins,
@@ -112,6 +113,15 @@ A_TOP_LEVEL_VARIABLE_A_DIRECT_EVAL_REACHES = {
     **A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION,
     **A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES,
 }
+
+A_TOP_LEVEL_VARIABLE_A_DIRECT_EVAL_REACHES_IN_A_SCRIPT = as_classic_scripts({
+    **A_DIRECT_EVAL_IN_A_BODY_DECLARING_A_NAME,
+    **{
+        label: row
+        for label, row in A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION.items()
+        if label != 'the long string of a slicing accessor'
+    },
+})
 
 A_NAME_THE_WRAPPER_BINDS = {
     'a top-level var of a wrapper name holds what the host passed': FileProgram(
@@ -355,6 +365,16 @@ class TestADirectEvalReachesTheTopLevelVariablesOfAModule(TestBase):
             A_TOP_LEVEL_VARIABLE_A_DIRECT_EVAL_REACHES,
             EVERY_MODULE_READING,
         )
+
+
+@requires_node
+class TestADirectEvalReachesTheTopLevelVariablesOfAScript(TestBase):
+
+    def test_a_host_prints_what_each_script_pins(self):
+        node_prints_what_each_program_pins(self, A_TOP_LEVEL_VARIABLE_A_DIRECT_EVAL_REACHES_IN_A_SCRIPT)
+
+    def test_each_script_still_prints_what_it_prints(self):
+        each_program_still_prints_what_it_pins(self, A_TOP_LEVEL_VARIABLE_A_DIRECT_EVAL_REACHES_IN_A_SCRIPT)
 
 
 @requires_node

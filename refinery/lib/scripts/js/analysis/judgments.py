@@ -1692,12 +1692,12 @@ class EffectJudgments:
     ) -> JsFunctionDeclaration | JsFunctionExpression | JsArrowFunctionExpression | None:
         """
         The single function *binding* names for a consumer that resolves calls without execution ordering
-        — the interpreter — or `None`. A name that carried a value from its declaration and is then
-        reassigned holds two values across its life and is refused; since `SemanticModel.singular_value`
-        took the complete-singleton contract, that refusal is the query's own, and this answer equals
-        `function_of`. The name survives for the intent it documents at its call sites — the ordering-free
-        view the evaluator's visible-functions map applied before interpretation routed resolution
-        through the model.
+        — the interpreter, the summary of a function calling it — or `None`. A name that carried a value
+        from its declaration and is then reassigned holds two values across its life and is refused;
+        since `SemanticModel.singular_value` took the complete-singleton contract, that refusal is the
+        query's own. A name code the model cannot read may rebind is refused as well, which `function_of`
+        leaves to a caller that orders the rebinding: a consumer without ordering cannot place an `eval`
+        of a text nothing decides before or after the call it resolves.
         """
         return unambiguous_function(self.model, binding)
 

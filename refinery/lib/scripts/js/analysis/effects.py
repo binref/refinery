@@ -91,6 +91,7 @@ from refinery.lib.scripts.js.model import (
     JsCallExpression,
     JsConditionalExpression,
     JsFunctionExpression,
+    JsFunctionNode,
     JsIdentifier,
     JsLogicalExpression,
     JsMemberExpression,
@@ -1100,6 +1101,17 @@ class AnchoredTrust:
         if effects.read_chain_intact(value_type):
             return True
         return self.cleared and effects.chain_roots_unwritten(value_type)
+
+    def function(self, binding: Binding | None) -> JsFunctionNode | None:
+        """
+        `EffectModel.unambiguous_function` at the anchor: where the oracle vouches for it, no code
+        the model cannot read has run before the anchor, as its sites are tampering sites, and the
+        name holds the function its writes say (`EffectModel.function_of`).
+        """
+        effects = self._effects
+        if (function := effects.unambiguous_function(binding)) is not None:
+            return function
+        return effects.function_of(binding) if self.cleared else None
 
     def callee(self, node: JsCallExpression, receiver_type: type | None = None) -> bool:
         """

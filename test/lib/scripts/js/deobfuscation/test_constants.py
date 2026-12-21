@@ -27,7 +27,7 @@ from test.lib.scripts.js.differential import (
     what_each_script_pins,
     what_each_script_prints,
 )
-from test.lib.scripts.js.node.oracle import behavior, requires_node
+from test.lib.scripts.js.node.oracle import STRING_TIMERS, behavior, host_behavior, requires_node
 from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named, top_statement_replaced
 from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_with_only, folded, lines_of_a_later_run
 from test.lib.scripts.keptcheck import checks
@@ -3338,6 +3338,34 @@ A_CONSTANT_READ_IN_A_STATIC_BLOCK_OF_A_NESTED_FUNCTION_AND_LEFT = {
         ' main();'
     ),
 }
+
+
+A_GLOBAL_CODE_THE_FILE_CANNOT_READ_MAY_REWRITE_BEFORE_A_FUNCTION_READS_IT = {
+    'a string timer': (
+        "var y = 1; setTimeout(process.argv.slice(99) + 'y = 2', 0); setTimeout(function () { console.log(y); }, 10);"
+    ),
+    'an eval': "var y = 1; eval(process.argv.slice(99) + 'y = 2'); function f() { console.log(y); } f();",
+    'a Function body': "var y = 1; Function(process.argv.slice(99) + 'y = 2')(); function f() { console.log(y); } f();",
+    'a store under a computed key': (
+        "var y = 1; globalThis[process.argv.length > 99 ? 'z' : 'y'] = 2; function f() { console.log(y); } f();"
+    ),
+}
+
+
+@requires_node
+class TestAGlobalCodeTheFileCannotReadMayRewriteIsNotWrittenIntoAFunctionReadingIt(TestBase):
+
+    def test_each_program_prints_what_it_printed(self):
+        self.assertEqual(
+            {
+                label: host_behavior(folded(source), prelude=STRING_TIMERS)
+                for label, source in A_GLOBAL_CODE_THE_FILE_CANNOT_READ_MAY_REWRITE_BEFORE_A_FUNCTION_READS_IT.items()
+            },
+            {
+                label: host_behavior(source, prelude=STRING_TIMERS)
+                for label, source in A_GLOBAL_CODE_THE_FILE_CANNOT_READ_MAY_REWRITE_BEFORE_A_FUNCTION_READS_IT.items()
+            },
+        )
 
 
 class TestAConstantReadInAStaticBlockOfANestedFunctionAndLeft(TestBase):

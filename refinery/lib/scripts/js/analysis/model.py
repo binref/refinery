@@ -6951,6 +6951,22 @@ class SemanticModel:
         """
         return bool(self.reflection_surface_sites(binding))
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
+    def rewritable_by_code_it_cannot_read(self, binding: Binding) -> bool:
+        """
+        Whether code this model cannot read may store a value into *binding* where no write it
+        records says so: an opaque reflective surface that can name it
+        (`reachable_by_opaque_reflection`), or, where the binding is a property of the global
+        object, a store into the object under a key only the runtime resolves
+        (`has_opaque_global_write`). These are the stores a complete `binding_values` answer leaves
+        out for a binding of the script. Unlike `reflection_can_reach`, a `with` body is not
+        counted: what one names is a dynamic reference, and `binding_maybe_reassigned_dynamically`
+        answers for the stores among them.
+        """
+        if self.reachable_by_opaque_reflection(binding):
+            return True
+        return self._global_object_may_hold(binding) and self.has_opaque_global_write()
+
     def reflection_surface_sites(self, binding: Binding) -> list[Node]:
         """
         The AST nodes of the opaque reflective surfaces that could name *binding* at runtime with no

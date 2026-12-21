@@ -8,7 +8,14 @@ import inspect
 
 from test import TestBase, backlog, todo, wontfix
 from test.lib.scripts import a_program
-from test.lib.scripts.js.differential import Reading, before_and_after, prints
+from test.lib.scripts.js.differential import (
+    Program,
+    Reading,
+    before_and_after,
+    each_program_still_prints_what_it_pins,
+    node_prints_what_each_program_pins,
+    prints,
+)
 from test.lib.scripts.js.node.oracle import host_behavior, requires_node
 from test.lib.scripts.js.run import folded
 
@@ -141,7 +148,6 @@ class TestAGlobalWrittenUnderARuntimeKeyStillBinds(TestBase):
         source = _A_DECODER_A_FUNCTION_DECLARATION_BINDS_REPLACED_BY_THE_WRITE
         self.assertEqual(host_behavior(source), ('', 'TypeError'))
 
-    @backlog
     def test_a_decoder_a_function_declaration_binds_is_not_folded_across_a_write_replacing_it(self):
         source = _A_DECODER_A_FUNCTION_DECLARATION_BINDS_REPLACED_BY_THE_WRITE
         self.assertEqual(Reading.SCRIPT.deobfuscated(source), ('', 'TypeError'))
@@ -481,3 +487,51 @@ class TestADeclaredNameReachedThroughABaseSpelledAnotherWay(TestBase):
             with self.subTest(label):
                 before, after = before_and_after(source, Reading.SCRIPT)
                 self.assertEqual(after, before)
+
+
+A_NAME_A_GLOBAL_WRITE_UNDER_A_RUNTIME_KEY_REPLACES = {
+    'a call': Program(
+        inspect.cleandoc('''
+            function W(a) { return a + 1; }
+            function setGlobal(name, value) { globalThis[name] = value; }
+            setGlobal("W", function () { return 9; });
+            function f() { return W(1); }
+            console.log(f());
+        '''),
+        prints('9'),
+        Reading.SCRIPT,
+    ),
+    'a conversion': Program(
+        inspect.cleandoc('''
+            function W(a) { return a + 1; }
+            function setGlobal(name, value) { globalThis[name] = value; }
+            setGlobal("W", 5);
+            function f() { return String(W); }
+            console.log(f());
+        '''),
+        prints('5'),
+        Reading.SCRIPT,
+    ),
+    'a constant': Program(
+        inspect.cleandoc('''
+            var k = 1;
+            var x = "k";
+            function g() { globalThis[x] = 2; }
+            function f() { return k; }
+            g();
+            console.log(f());
+        '''),
+        prints('2'),
+        Reading.SCRIPT,
+    ),
+}
+
+
+@requires_node
+class TestANameAGlobalWriteUnderARuntimeKeyReplacesIsNotReadAsItsDeclaration(TestBase):
+
+    def test_a_host_prints_what_each_program_pins(self):
+        node_prints_what_each_program_pins(self, A_NAME_A_GLOBAL_WRITE_UNDER_A_RUNTIME_KEY_REPLACES)
+
+    def test_each_program_still_prints_what_it_pins(self):
+        each_program_still_prints_what_it_pins(self, A_NAME_A_GLOBAL_WRITE_UNDER_A_RUNTIME_KEY_REPLACES)

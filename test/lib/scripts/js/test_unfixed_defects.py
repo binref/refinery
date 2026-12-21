@@ -43,7 +43,6 @@ from test.lib.scripts.js.deobfuscation.base91_programs import (
     slicing,
 )
 from test.lib.scripts.js.deobfuscation.file_kind_programs import (
-    A_DIRECT_EVAL_IN_A_BODY_DECLARING_A_NAME,
     A_DIRECT_EVAL_IN_A_DEFAULT_DECLARING_A_NAME,
     A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES,
     A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION,
@@ -1437,50 +1436,6 @@ class TestAFunctionHandedOnConvertsToItsWrittenTextBesideAConversionOnABoundFunc
     pass
 
 
-A_NAME_A_GLOBAL_WRITE_UNDER_A_RUNTIME_KEY_REPLACES = {
-    'a call': Program(
-        inspect.cleandoc('''
-            function W(a) { return a + 1; }
-            function setGlobal(name, value) { globalThis[name] = value; }
-            setGlobal("W", function () { return 9; });
-            function f() { return W(1); }
-            console.log(f());
-        '''),
-        prints('9'),
-        Reading.SCRIPT,
-    ),
-    'a conversion': Program(
-        inspect.cleandoc('''
-            function W(a) { return a + 1; }
-            function setGlobal(name, value) { globalThis[name] = value; }
-            setGlobal("W", 5);
-            function f() { return String(W); }
-            console.log(f());
-        '''),
-        prints('5'),
-        Reading.SCRIPT,
-    ),
-    'a constant': Program(
-        inspect.cleandoc('''
-            var k = 1;
-            var x = "k";
-            function g() { globalThis[x] = 2; }
-            function f() { return k; }
-            g();
-            console.log(f());
-        '''),
-        prints('2'),
-        Reading.SCRIPT,
-    ),
-}
-
-
-@requires_node
-@one_expected_failure_per_program(A_NAME_A_GLOBAL_WRITE_UNDER_A_RUNTIME_KEY_REPLACES, todo)
-class TestANameAGlobalWriteUnderARuntimeKeyReplacesIsNotReadAsItsDeclaration(TestBase):
-    pass
-
-
 A_FUNCTION_HANDED_ON_BESIDE_AN_INSTALLER_USED_AS_A_TAG = {
     inspect.cleandoc('''
         function W(a) { return a + 1; }
@@ -2271,23 +2226,6 @@ class TestADirectEvalInADefaultDeclaresWhereItRuns(TestBase):
     pass
 
 
-A_DIRECT_EVAL_IN_A_BODY_DECLARING_A_NAME_IN_A_SCRIPT = as_classic_scripts(
-    A_DIRECT_EVAL_IN_A_BODY_DECLARING_A_NAME
-)
-
-
-@requires_node
-@one_expected_failure_per_program(A_DIRECT_EVAL_IN_A_BODY_DECLARING_A_NAME_IN_A_SCRIPT, todo)
-class TestADirectEvalInABodyDeclaresWhereItRuns(TestBase):
-    pass
-
-
-A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION_IN_A_SCRIPT = as_classic_scripts({
-    label: row
-    for label, row in A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION.items()
-    if label != 'the long string of a slicing accessor'
-})
-
 A_LONG_STRING_AN_UNREADABLE_EVAL_REPLACES = as_classic_scripts({
     label: row
     for label, row in A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION.items()
@@ -2301,12 +2239,6 @@ A_LONG_STRING_AN_UNREADABLE_EVAL_REPLACES = as_classic_scripts({
     wontfix('no program replaces the long string the obfuscator conceals its strings in from code it hands to eval'),
 )
 class TestALongStringAnUnreadableEvalMayReplaceIsNotWrittenIntoTheAccessor(TestBase):
-    pass
-
-
-@requires_node
-@one_expected_failure_per_program(A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION_IN_A_SCRIPT, todo)
-class TestAVariableAnUnreadableEvalMayAssignIsNotWrittenIntoAFunctionReadingIt(TestBase):
     pass
 
 
@@ -5636,10 +5568,6 @@ A_TEXT_READ_AS_OPAQUE_WRITING_A_GLOBAL = {
         "eval(process.argv[5] || ''); var t = 'g = function () { return 9; }'; function g() { return 7; }"
         ' eval(t); console.log(g());'
     ),
-    'a held text code in a string replaces run in a function writing a global': (
-        "var k = 5; var code = 'k = 7'; eval(process.argv.length > 99 ? '' : \"code = 'k = 8'\");"
-        ' function f() { eval(code); return k; } console.log(f());'
-    ),
     'a body an alias of Function builds replacing a function': (
         'var F = Function; function g() { return 7; }'
         " new F(process.argv.length > 99 ? '' : 'g = function () { return 9; }')(); console.log(g());"
@@ -5686,18 +5614,6 @@ class TestTheDefaultModelReadsAForInVariableAsHoldingEachKey(TestBase):
     def test_a_text_held_by_a_for_in_variable_is_read_as_each_key(self):
         source = "let x = 5; var o = {'console.log(x)': 1}; for (var code = 'console.log(1)' in o) {} eval(code);"
         self.assertEqual(host_behavior(folded(source, strict=False)), host_behavior(source))
-
-
-@requires_node
-class TestAVariableAnUnreadableStringTimerMayAssignIsNotWrittenIntoACallbackReadingIt(TestBase):
-
-    @todo
-    def test_under_the_suspecting_model(self):
-        source = "var y = 1; setTimeout(process.argv.slice(99) + 'y = 2', 0); setTimeout(function () { console.log(y); }, 10);"
-        self.assertEqual(
-            host_behavior(folded(source), prelude=STRING_TIMERS),
-            host_behavior(source, prelude=STRING_TIMERS),
-        )
 
 
 @requires_node

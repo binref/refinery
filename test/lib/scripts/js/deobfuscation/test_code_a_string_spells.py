@@ -1140,6 +1140,34 @@ class TestEitherModelReadsAChoiceBetweenTextsAsEachText(_EachModel):
 
 
 @requires_node
+class TestTheSuspectingModelCallsNoFunctionANameHoldsThatATextNothingDecidesMayReplace(_EachModel):
+
+    def test_a_call_of_the_name_runs_what_the_program_runs(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a call answering a value': (
+                'var g = function () { return 1; }; function f() { return g(); }'
+                " eval(process.argv.slice(99) + 'g = function () { return 2; }'); console.log(f());"
+            ),
+            'a call with an effect': (
+                'var n = 0; var g = function () {}; function f() { g(); }'
+                " eval(process.argv.slice(99) + 'g = function () { n = 1; }'); f(); console.log(n);"
+            ),
+        }, models=_THE_SUSPECTING_MODEL)
+
+
+@requires_node
+class TestTheSuspectingModelKeepsWhatAGlobalHoldsWhereATextItRunsMayBeReplaced(_EachModel):
+
+    def test_a_held_text_code_in_a_string_replaces_run_in_a_function_writing_a_global(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a held text code in a string replaces run in a function writing a global': (
+                "var k = 5; var code = 'k = 7'; eval(process.argv.length > 99 ? '' : \"code = 'k = 8'\");"
+                ' function f() { eval(code); return k; } console.log(f());'
+            ),
+        }, models=_THE_SUSPECTING_MODEL)
+
+
+@requires_node
 class TestTheSuspectingModelReadsNoTextANameHoldsThatOtherCodeMayReplace(_EachModel):
 
     def test_a_text_other_code_may_replace_is_not_read_as_the_declared_one(self):
@@ -1226,7 +1254,6 @@ class TestTheSuspectingModelReadsNoTextANameHoldsThatOtherCodeMayReplace(_EachMo
             ),
         }, models=_THE_SUSPECTING_MODEL)
 
-    @backlog
     def test_a_text_held_where_its_eval_runs_writes_what_it_spells(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'a local of a function writing a global': (

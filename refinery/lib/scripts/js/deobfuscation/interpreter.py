@@ -2157,9 +2157,11 @@ class JsInterpreter:
     def _resolve_function_node(self, node: JsIdentifier) -> JsFunctionNode | None:
         """
         The single function *node* names, or `None`. Delegates to
-        `EffectModel.unambiguous_function`: a function declaration or a bare-assignment
-        (`var f; f = function(){}`) resolves, but a name reassigned away from a value it already
-        held stays unresolved. When an *established* predicate was supplied, a resolved function is
+        `EffectModel.unambiguous_function` at the anchor
+        (`refinery.lib.scripts.js.analysis.effects.AnchoredTrust.function`): a function declaration
+        or a bare-assignment (`var f; f = function(){}`) resolves, but a name reassigned away from a
+        value it already held stays unresolved, and so does a name code the model cannot read may
+        rebind before the anchor. When an *established* predicate was supplied, a resolved function is
         returned only if it is in place at the point the predicate is asked for — a bare-assignment
         or initializer function reached before its establishing node has run reads a temporal dead
         zone or a hoisted `undefined` at runtime, so resolving it here would replace that throw with
@@ -2179,7 +2181,8 @@ class JsInterpreter:
         if effects is None:
             return None
         binding = effects.model.resolve(node)
-        func = effects.unambiguous_function(binding)
+        trust = self._trust
+        func = effects.unambiguous_function(binding) if trust is None else trust.function(binding)
         if func is None or binding is None:
             return None
         entered = self._bound_in_an_entered_function(binding)

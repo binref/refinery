@@ -996,11 +996,14 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
         reference cannot be ordered (its binding is reassigned or redeclared).
 
         A candidate a dynamic scope could rewrite is refused here
-        (`binding_maybe_reassigned_dynamically`): this consumer's ordering runs the value before an
-        *invocation*, and an invocation cannot be ordered against the site that rewrites the value
-        — a name read once can be stored and invoked arbitrarily later, past the hazard — so the
-        reads that fold on the located hazards are the same-function ones, which the reaching
-        query answers at the use itself.
+        (`binding_maybe_reassigned_dynamically`), and so is one code the model cannot read may
+        rewrite
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.rewritable_by_code_it_cannot_read`),
+        as a string handed to a timer may before the callback handed to another runs: this
+        consumer's ordering runs the value before an *invocation*, and an invocation cannot be
+        ordered against the site that rewrites the value — a name read once can be stored and
+        invoked arbitrarily later, past the hazard — so the reads that fold on the located hazards
+        are the same-function ones, which the reaching query answers at the use itself.
 
         The reads are those the model lists of each constant, the code around each read as the
         model's question about them reads it
@@ -1023,6 +1026,7 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
             binding: entry for binding, entry in constants.items()
             if not (
                 model.binding_maybe_reassigned_dynamically(binding)
+                or model.rewritable_by_code_it_cannot_read(binding)
                 or model.receives_a_copy(binding)
                 or (a_callee_is_unstated and effects.some_function_can_mutate(binding))
                 or any(effects.function_can_mutate(func, binding) for func in called_funcs)
