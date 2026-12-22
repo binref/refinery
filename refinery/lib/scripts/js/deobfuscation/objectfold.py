@@ -53,7 +53,7 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     value_landing,
     walk_scope,
 )
-from refinery.lib.scripts.js.keys import UNHELD
+from refinery.lib.scripts.js.keys import KnownKeys, unheld_knowing
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
     JsArrayExpression,
@@ -236,7 +236,7 @@ def _statement_holding(node: Node) -> Node | None:
     return cursor
 
 
-def _copy_is_inert(value: Node, landing: Landing | None, *, handed: bool) -> bool:
+def _copy_is_inert(value: Node, landing: Landing | None, known: KnownKeys, *, handed: bool) -> bool:
     """
     Whether a copy of *value* that lands at *landing* leaves the held models as true of the program
     as they were where the value stood: in an object literal or, where it was *handed*, as an
@@ -246,7 +246,8 @@ def _copy_is_inert(value: Node, landing: Landing | None, *, handed: bool) -> boo
 
     - Where they read nothing of the value, the copy shows them nothing.
     - A callee shows them something where the semantic model reads the call as running a string of
-      code (`refinery.lib.scripts.js.analysis.model.timer_callee_name`).
+      code (`refinery.lib.scripts.js.analysis.model.timer_callee_name`), knowing the keys *known*
+      that the models are built knowing.
     - A key names a property from then on.
     - An argument that was an argument of the inlined call is handed on as it was.
     - Anywhere else, a literal denotes no object and shows them nothing.
@@ -257,7 +258,7 @@ def _copy_is_inert(value: Node, landing: Landing | None, *, handed: bool) -> boo
     if landing is None or landing is Landing.ELSEWHERE:
         return True
     if landing is Landing.CALLEE:
-        return timer_callee_name(value, UNHELD) is None
+        return timer_callee_name(value, unheld_knowing(known)) is None
     if landing is Landing.KEY:
         return False
     if landing is Landing.ARGUMENT and handed:
@@ -265,7 +266,7 @@ def _copy_is_inert(value: Node, landing: Landing | None, *, handed: bool) -> boo
     return is_literal(value)
 
 
-def _an_inlined_call_is_inert(func: JsFunctionExpression, call: JsCallExpression) -> bool:
+def _an_inlined_call_is_inert(func: JsFunctionExpression, call: JsCallExpression, known: KnownKeys) -> bool:
     """
     Whether inlining *call* of *func* leaves the held models as true as they were
     (`_copy_is_inert`). Each argument lands where an expression the call evaluates reads its
@@ -294,9 +295,9 @@ def _an_inlined_call_is_inert(func: JsFunctionExpression, call: JsCallExpression
                 continue
             argument = passed.get(node.name)
             if argument is None:
-                inert = _copy_is_inert(node, landing, handed=False)
+                inert = _copy_is_inert(node, landing, known, handed=False)
             else:
-                inert = _copy_is_inert(argument, landing, handed=True)
+                inert = _copy_is_inert(argument, landing, known, handed=True)
             if not inert:
                 return False
     return True
@@ -962,7 +963,7 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
         assert call is not None
         replacement = try_inline_trivial_function(value, call, transformer=self, held=None)
         if replacement is not None:
-            inert = _an_inlined_call_is_inert(value, call)
+            inert = _an_inlined_call_is_inert(value, call, answers.model.assumed_keys.known)
             replacement = spelled_for_the_callee_position(call, replacement, answers.model.stands_in_a_with_body)
             self._replace(answers.model, call, replacement)
             return inert and not _joins_a_constant_string(replacement)
@@ -990,7 +991,7 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
             return None
         if not answers.resolve_consistently(value, model.scope_of(member)):
             return None
-        inert = _copy_is_inert(value, value_landing(member), handed=False)
+        inert = _copy_is_inert(value, value_landing(member), model.assumed_keys.known, handed=False)
         copy = spelled_for_the_callee_position(member, _clone_node(value), model.stands_in_a_with_body)
         self._replace(model, member, copy)
         return inert and not _joins_a_constant_string(copy)

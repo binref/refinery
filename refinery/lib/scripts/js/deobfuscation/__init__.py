@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import functools
 
-from typing import Callable, NamedTuple
+from typing import Any, Callable, NamedTuple
 
 from refinery.lib.scripts import journaled, kept_results, tree_version
 from refinery.lib.scripts.js.analysis.cache import ModelCache
@@ -243,10 +243,10 @@ class _Call(NamedTuple):
     budget *max_steps*: a run (`_Run`) that reveals a key its answers assumed away under which code
     may be built or run, one no run before it revealed, is undone and made again from the tree the
     call was given, knowing every key revealed so far; the first run that reveals none is kept, and
-    so is the last one the call makes (`_ROUNDS`). The undo gives back every node the same object,
-    and a key is known by the place of its owner in the source, which every copy keeps
+    so is the last one the call makes (`_ROUNDS`), which keeps no journal. The undo gives back every
+    node the same object, and a key is known by its place in the source, which every copy keeps
     (`refinery.lib.scripts.js.keys.KnownKeys`). What the call knows is kept with the tree, so a later
-    call over it starts from it.
+    call over it starts from it; what a run that is undone kept with the tree is dropped with it.
     """
     ast: JsScript
     options: DeobfuscationOptions
@@ -263,17 +263,45 @@ class _Call(NamedTuple):
         for rounds_left in reversed(range(_ROUNDS)):
             fork = None if observer is None else observer.fork()
             run = _Run.over(self.ast, self.options, self.max_steps, self.pipeline, known, bool(rounds_left))
-            with journaled() as undo:
+            if not rounds_left:
                 steps = run.deobfuscated(fork)
-            if rounds_left and (learned := run.keys.learned()) is not None:
-                undo()
-                known = learned
-                continue
+            else:
+                before = _KeptBy.now(kept)
+                with journaled() as undo:
+                    steps = run.deobfuscated(fork)
+                if (learned := run.keys.learned()) is not None:
+                    undo()
+                    before.restore(kept)
+                    known = learned
+                    continue
             kept[KnownKeys] = known
             if observer is not None and fork is not None:
                 observer.merge(fork)
             return steps
         raise AssertionError('the last run of a call is always kept')
+
+
+class _KeptBy(NamedTuple):
+    """
+    What the tree keeps before a run of a call (`refinery.lib.scripts.kept_results`): the keys of
+    its kept results and of the records of its passes.
+    """
+    results: frozenset[object]
+    records: frozenset[object]
+
+    @classmethod
+    def now(cls, kept: dict[object, Any]) -> _KeptBy:
+        return cls(frozenset(kept), frozenset(kept.get(JsPassRecords, ())))
+
+    def restore(self, kept: dict[object, Any]) -> None:
+        """
+        Drop from *kept* everything a run that is undone added to it.
+        """
+        for key in set(kept) - self.results:
+            del kept[key]
+        if (records := kept.get(JsPassRecords)) is not None:
+            for key in set(records) - self.records:
+                del records[key]
 
 
 class _Run(NamedTuple):
@@ -332,7 +360,7 @@ class _Run(NamedTuple):
             if not self.ended() and not self.models.intrinsic_writes.followable and self.refusals.refused:
                 steps = self.assuming_followed_writes(steps, observer)
             if not self.ended():
-                self.models.model_without_the_scan.assumed_keys.sweep(self.ast)
+                self.models.look_at_the_assumed_keys()
             return steps
 
     def ended(self) -> bool:
@@ -374,12 +402,15 @@ class _Run(NamedTuple):
         and keep the result only where the run discharged that assumption; see
         `refinery.lib.scripts.js.analysis.intrinsics.WriteSpeculation`. Otherwise the run's edits
         are undone (`refinery.lib.scripts.journaled`), which leaves every node of the tree the one
-        it was, and *steps* returned, with no key the undone run revealed. An exception undoes them
+        it was, and *steps* returned, with no key the undone run revealed; the keys are looked at
+        before the run (`refinery.lib.scripts.js.analysis.cache.ModelCache.look_at_the_assumed_keys`),
+        so a key the edits before it revealed stays told the round. An exception undoes them
         as well and is raised again, except at the recursion limit, where the run before this one is
         the result. *observer* sees the run through a fork, merged where the result is kept.
         """
         fork = None if observer is None else observer.fork()
         self.settlement.reopen()
+        self.models.look_at_the_assumed_keys()
         revealed = self.keys.saved()
         undo: Callable[[], None] | None = None
         try:

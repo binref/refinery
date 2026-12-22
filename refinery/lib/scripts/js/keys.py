@@ -143,24 +143,39 @@ def key_may_be(owner: Keyed, names: frozenset[str]) -> bool:
     return text is None or text in names
 
 
+KeyPlace = tuple[int, str]
+"""
+Where a key stands in the source a parser read: the offset of the expression naming it
+(`refinery.lib.scripts.Node.offset`) with the kind of that expression.
+"""
+
+
+def key_place(key: Node) -> KeyPlace | None:
+    """
+    The place of the key expression *key* (`KeyPlace`), `None` where no parser read it.
+    """
+    if key.offset < 0:
+        return None
+    return key.offset, type(key).__name__
+
+
 @dataclass(frozen=True, eq=False)
 class KnownKeys:
     """
     What the rounds of a deobfuscation call before the one in progress revealed (`KeyReveals`): for
-    the place in the source (`refinery.lib.scripts.Node.offset`) of each owner of a key revealed, the
-    names the key read as. Every copy of an owner keeps its place and every round finds it again,
-    which the identity of a node does not. Owners sharing a place, as a member and the member read
-    off it do, are known alike, which only makes an answer of `code_key` stricter. A record is
-    compared by its identity, as the options a model is built under are
-    (`refinery.lib.scripts.js.analysis.model.ModelOptions`).
+    the place of each key revealed (`key_place`), the names it read as. Every copy of a key keeps
+    its place and every round finds it again, which the identity of a node does not. Keys sharing a
+    place, as one in code parsed from a string and one of the file can, are known alike, which only
+    makes an answer of `code_key` stricter. A record is compared by its identity, as the options a
+    model is built under are (`refinery.lib.scripts.js.analysis.model.ModelOptions`).
     """
-    places: Mapping[int, frozenset[str]]
+    places: Mapping[KeyPlace, frozenset[str]]
 
-    def names_at(self, owner: Keyed) -> frozenset[str]:
+    def names_at(self, key: Node) -> frozenset[str]:
         """
-        The names the key of *owner* was revealed as, by the place of *owner*.
+        The names the key expression *key* was revealed as, by its place.
         """
-        if (place := owner.offset) < 0:
+        if (place := key_place(key)) is None:
             return frozenset()
         return self.places.get(place, frozenset())
 
@@ -177,29 +192,29 @@ class KeyReveals:
     code may be built or run (`code_key`), with what the rounds before it revealed (*known*), which
     the models of the round are built knowing. A key that reads one of the names it was assumed not
     to be is revealed by the update of the model finding it so (`KeyAssumptions.forget`) or by the
-    look at every checked key at the end of the round (`KeyAssumptions.sweep`).
+    look at every checked key at the end of the round (`KeyAssumptions.sweep`), and the cache
+    serving the model hands it here (`take`).
     """
 
     def __init__(self, known: KnownKeys = NO_KNOWN_KEYS):
         self.known = known
-        self._revealed: dict[int, frozenset[str]] = {}
+        self._revealed: dict[KeyPlace, frozenset[str]] = {}
 
-    def reveal(self, owner: Keyed, name: str) -> None:
+    def take(self, revealed: Mapping[KeyPlace, frozenset[str]]) -> None:
         """
-        Record that the key of *owner* reads *name*, which an answer assumed it is not. An owner
-        with no place in the source is not recorded: no later round finds it again.
+        Record that the key at each place of *revealed* reads one of the names it maps to, which an
+        answer assumed it is not.
         """
-        if (place := owner.offset) < 0:
-            return
-        self._revealed[place] = self._revealed.get(place, frozenset()) | {name}
+        for place, names in revealed.items():
+            self._revealed[place] = self._revealed.get(place, frozenset()) | names
 
-    def saved(self) -> dict[int, frozenset[str]]:
+    def saved(self) -> dict[KeyPlace, frozenset[str]]:
         """
         What the record holds now, which `restore` puts back.
         """
         return dict(self._revealed)
 
-    def restore(self, saved: Mapping[int, frozenset[str]]) -> None:
+    def restore(self, saved: Mapping[KeyPlace, frozenset[str]]) -> None:
         """
         Hold again what *saved*, an answer of `saved`, holds.
         """
@@ -231,15 +246,15 @@ class KeyAssumptions:
     The keys the answers of one model assumed are none of the names their readers looked for: each
     key without a `key_text` that `key_is` or `code_key` answered no for, with those names, and each
     one `key_named` read as naming nothing, with any name. The model is built knowing *known*, and
-    tells the round of the call it serves (*reveals*, where the cache serving it sets one) every key
-    `code_key` assumed away that it finds reading one of the names (`forget`, `sweep`).
+    holds every key `code_key` assumed away that it finds reading one of the names (`forget`,
+    `sweep`) until the cache serving it takes them for the round of the call it serves (`drained`).
     """
 
     def __init__(self, known: KnownKeys = NO_KNOWN_KEYS):
         self._names: dict[Node, frozenset[str] | None] = {}
         self._checked: dict[Node, tuple[Keyed, frozenset[str]]] = {}
+        self._revealed: dict[KeyPlace, frozenset[str]] = {}
         self.known = known
-        self.reveals: KeyReveals | None = None
 
     def assume(self, key: Node, names: frozenset[str] | None) -> None:
         """
@@ -298,22 +313,35 @@ class KeyAssumptions:
             if isinstance(key, Node):
                 names.pop(key, None)
                 if (held := checked.pop(key, None)) is not None and root is not None:
-                    self._reveal_where_read(*held, root)
+                    self._reveal_where_read(key, *held, root)
 
     def sweep(self, root: Node) -> None:
         """
         Reveal every checked key whose owner stands in the tree at *root* and now reads one of the
         names it was assumed not to be (`check`).
         """
-        for owner, names in list(self._checked.values()):
-            self._reveal_where_read(owner, names, root)
+        for key, (owner, names) in list(self._checked.items()):
+            self._reveal_where_read(key, owner, names, root)
 
-    def _reveal_where_read(self, owner: Keyed, names: frozenset[str], root: Node) -> None:
-        if (reveals := self.reveals) is None:
-            return
+    def drained(self) -> dict[KeyPlace, frozenset[str]]:
+        """
+        Every key revealed since this was last asked, by the place of the key the answers assumed
+        away (`key_place`), with the names it read as; the record holds none afterwards.
+        """
+        revealed, self._revealed = self._revealed, {}
+        return revealed
+
+    def _reveal_where_read(self, key: Node, owner: Keyed, names: frozenset[str], root: Node) -> None:
+        """
+        Reveal the checked key *key* of *owner* where the key of *owner* now reads one of *names*
+        and *owner* stands in the tree at *root*. A key no parser placed is not revealed: no later
+        round finds it again, and the round is kept as it is.
+        """
         text = key_text(owner)
-        if text is not None and text in names and tree_root(owner) is root:
-            reveals.reveal(owner, text)
+        if text is None or text not in names or (place := key_place(key)) is None:
+            return
+        if tree_root(owner) is root:
+            self._revealed[place] = self._revealed.get(place, frozenset()) | {text}
 
     def covers(self, other: KeyAssumptions) -> bool:
         """
@@ -370,6 +398,14 @@ holds: it is asked afresh wherever it is needed.
 """
 
 
+def unheld_knowing(known: KnownKeys) -> KeyAssumptions:
+    """
+    The `KeyAssumptions` of a question asked as `UNHELD` is, by a reader that has to answer as the
+    models built knowing *known* do (`code_key`).
+    """
+    return UNHELD if known is NO_KNOWN_KEYS else _Unrecorded(known)
+
+
 def key_is(owner: Keyed, names: frozenset[str], assumptions: KeyAssumptions) -> bool:
     """
     Whether the key *owner* names is certainly one of *names*. A key without a `key_text` is none of
@@ -395,10 +431,11 @@ def code_key(owner: Keyed, names: frozenset[str], assumptions: KeyAssumptions) -
     text = key_text(owner)
     if text is not None:
         return text if text in names else None
-    if known := assumptions.known.names_at(owner) & names:
+    if (key := _key_of(owner)) is None:
+        return None
+    if known := assumptions.known.names_at(key) & names:
         return min(known)
-    if (key := _key_of(owner)) is not None:
-        assumptions.check(key, owner, names)
+    assumptions.check(key, owner, names)
     return None
 
 

@@ -435,16 +435,19 @@ class ModelCache(ModelCacheBase):
         ends (`refinery.lib.scripts.undoing`), and what the run was told and assumes is put back as
         it was, the tree it settled and the tree it waits on, whether it refused a fold because the
         scan does not follow every write, the keys it revealed, and the state of the write
-        speculation. The undo moves the
-        version of the tree, and the tree the run settled or waits on before the block, which stands
-        again, is settled or waited on at the version it stands at afterwards. The values passes
-        keep beside a model are dropped before and after the block, which finds none and leaves
-        none, and so are the models the block was served, which were served under what the block
-        assumed: the write speculation observes the scan again at its next build.
+        speculation. The undo moves the version of the tree, and the tree the run settled or waits
+        on before the block, which stands again, is settled or waited on at the version it stands at
+        afterwards. The values passes keep beside a model are dropped before and after the block,
+        which finds none and leaves none, and so are the models the block was served, which were
+        served under what the block assumed: the write speculation observes the scan again at its
+        next build. The keys are looked at first (`look_at_the_assumed_keys`), so that a key the
+        edits before the block revealed is told the run before what the block reveals is put back.
         """
         settlement = self.records.settlement
         refusals = self.records.refusals
         keys = self.records.keys
+        if keys is not None:
+            self.look_at_the_assumed_keys()
         speculation = self._speculation
         start = tree_version(self.root)
         settled = None if settlement is None else (settlement.version, settlement.waiting)
@@ -533,13 +536,28 @@ class ModelCache(ModelCacheBase):
 
     def _semantic_model(self) -> SemanticModel:
         """
-        The semantic model, which tells the run this cache serves every key it finds revealed
-        (`refinery.lib.scripts.js.keys.KeyAssumptions.reveals`), also a model kept from an earlier
-        run over the tree.
+        The semantic model, built or brought up to the tree as it stands; every key it revealed
+        meanwhile (`refinery.lib.scripts.js.keys.KeyAssumptions.drained`) is told the run this cache
+        serves, and dropped outside one.
         """
         model = self._lazy('_model', lambda: ModelAssembler(self.root, self.model_options).build())
-        model.assumed_keys.reveals = self.records.keys
+        self._take_reveals(model)
         return model
+
+    def look_at_the_assumed_keys(self) -> None:
+        """
+        Bring the semantic model up to the tree as it stands and look once more at every key its
+        answers assumed away under which code may be built or run
+        (`refinery.lib.scripts.js.keys.KeyAssumptions.sweep`), telling the run what that reveals.
+        """
+        model = self._semantic_model()
+        model.assumed_keys.sweep(self.root)
+        self._take_reveals(model)
+
+    def _take_reveals(self, model: SemanticModel) -> None:
+        revealed = model.assumed_keys.drained()
+        if revealed and (keys := self.records.keys) is not None:
+            keys.take(revealed)
 
     @property
     def binding_records(self) -> BindingRecords:
