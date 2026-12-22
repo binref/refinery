@@ -88,6 +88,7 @@ from refinery.lib.scripts.js.model import (
     wraps_return,
 )
 from refinery.lib.scripts.js.strict import directive_prologue
+from refinery.lib.scripts.js.values import function_source, name_where_nothing_names
 
 
 def _is_literal_initializer(node: Node | None) -> bool:
@@ -438,6 +439,12 @@ class JsIIFEAccessorPromoter(BatchedUnitTransformer[_Pattern]):
         binding that is now introduced after them. That is the reason, and not that the declarations
         happen to be `var`s — `_detect` accepts any `JsVariableDeclaration`, `let` and `const`
         included.
+
+        The declaration records the text and the name of the inner function
+        (`refinery.lib.scripts.js.values.function_source`,
+        `refinery.lib.scripts.js.values.name_where_nothing_names`): the program held that function,
+        which the call hands back unnamed, so that is what it answers where it converts the accessor
+        to a string or reads its name.
         """
         inner = pattern.inner_func
         inner_body = inner.body
@@ -454,6 +461,8 @@ class JsIIFEAccessorPromoter(BatchedUnitTransformer[_Pattern]):
             body=JsBlockStatement(body=new_body_stmts),
             generator=is_generator_function(inner),
             is_async=is_async_function(inner),
+            source_text=function_source(inner),
+            source_name=name_where_nothing_names(inner),
         )
         _replace_in_parent(pattern.declaration, new_func)
         self.mark_changed()

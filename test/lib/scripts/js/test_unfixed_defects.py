@@ -1142,15 +1142,6 @@ A_FUNCTION_HANDED_ON_WHERE_THE_FOLD_DOES_NOT_REACH = {
         '''),
         prints('1', 'function (a) { return a + 1; }'),
     ),
-    'a member of a namespace': Program(
-        inspect.cleandoc('''
-            var NS = {};
-            NS.W = function (a) { return a + 1; };
-            function f() { var g = [NS.W]; return String(g[0]); }
-            console.log(f());
-        '''),
-        prints('function (a) { return a + 1; }'),
-    ),
     'with rest parameters': Program(
         inspect.cleandoc('''
             function W(...args) { return args[0] + 1; }

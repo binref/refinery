@@ -60,6 +60,7 @@ from refinery.lib.scripts.js.model import (
     is_generator_function,
     strip_parens,
 )
+from refinery.lib.scripts.js.values import function_source, name_where_nothing_names
 
 
 def namespace_accesses(references: Iterable[Node], model: SemanticModel) -> dict[str, list[Node]] | None:
@@ -743,7 +744,11 @@ class JsNamespaceFlattening(BatchedScopeUnitTransformer[_NamespacePlan]):
     ) -> None:
         """
         Hoist a function declaration for each flattened property that held a function expression,
-        under the name of the variable *names* maps its key to, all spliced in one call.
+        under the name of the variable *names* maps its key to, all spliced in one call. Each
+        declaration records the text and the name the function had as the value of the property
+        (`refinery.lib.scripts.js.values.function_source`,
+        `refinery.lib.scripts.js.values.name_where_nothing_names`), which is what the program
+        answers where it converts the function to a string or reads its name.
 
         The names are sorted in reverse because one splice keeps the order it is handed, where the
         head-insertion it replaced reversed it. The emitted order is the one that was emitted before,
@@ -759,6 +764,8 @@ class JsNamespaceFlattening(BatchedScopeUnitTransformer[_NamespacePlan]):
                 body=func_expr.body,
                 generator=is_generator_function(func_expr),
                 is_async=is_async_function(func_expr),
+                source_text=function_source(func_expr),
+                source_name=name_where_nothing_names(func_expr),
             ))
         if declarations:
             insert_after_prologue(scope, declarations)

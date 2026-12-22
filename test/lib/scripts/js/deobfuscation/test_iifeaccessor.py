@@ -17,6 +17,21 @@ class _PromotionTest(TestJsDeobfuscator):
         return self._run_transformer(source, JsIIFEAccessorPromoter)
 
 
+@requires_node
+class TestAPromotedAccessorKeepsTheTextOfTheFunctionTheProgramHeld(_PromotionTest):
+
+    def test_a_program_printing_the_text_of_the_accessor_prints_it_after_the_deobfuscation(self):
+        source = inspect.cleandoc(
+            """
+            var get = function () { var data = [1, 2]; return function (i) { return data[i]; }; }();
+            function f() { return String(get); }
+            console.log(f(), get(0));
+            """
+        )
+        printed_by_node = ('function (i) { return data[i]; } 1\n', None)
+        self.assertEqual(before_and_after(source), (printed_by_node, printed_by_node))
+
+
 class TestIIFEAccessorPromoter(_PromotionTest):
 
     def test_does_not_promote_when_an_inner_list_is_handed_out(self):

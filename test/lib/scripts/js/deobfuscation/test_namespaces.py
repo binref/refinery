@@ -802,6 +802,38 @@ class TestRenamingAVariableLeavesASameNamedPropertyAlone(_FlatteningTest):
         )
 
 
+A_FUNCTION_OF_A_NAMESPACE_CONVERTED_TO_ITS_TEXT = {
+    'an anonymous function': Program(
+        a_program("""
+            var NS = {};
+            NS.W = function (a) { return a + 1; };
+            function f() { var g = [NS.W]; return String(g[0]); }
+            console.log(f());
+            """),
+        prints('function (a) { return a + 1; }'),
+    ),
+    'a function named like the key': Program(
+        a_program("""
+            var NS = {};
+            NS.W = function W(a) { return a + 1; };
+            function f() { var g = [NS.W]; return String(g[0]); }
+            console.log(f());
+            """),
+        prints('function W(a) { return a + 1; }'),
+    ),
+}
+
+
+@requires_node
+class TestAFunctionAFlattenedNamespaceDeclaresKeepsItsText(TestBase):
+
+    def test_each_program_still_prints_the_text_it_was_written_with(self):
+        each_program_still_prints_what_it_pins(self, A_FUNCTION_OF_A_NAMESPACE_CONVERTED_TO_ITS_TEXT)
+
+    def test_node_prints_what_each_program_pins(self):
+        node_prints_what_each_program_pins(self, A_FUNCTION_OF_A_NAMESPACE_CONVERTED_TO_ITS_TEXT)
+
+
 AN_INNER_FUNCTION_DECLARED_UNDER_THE_NAME_OF_A_NAMESPACE = {
     'in a nested function': (
         'var N = {}; N.a = 1; function f() { function N() {} N.a = 2; return N.a; }'

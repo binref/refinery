@@ -343,6 +343,19 @@ def recorded_function_name(func: JsFunctionNode) -> str | None:
     return func.source_name
 
 
+def name_where_nothing_names(func: JsFunctionNode) -> str:
+    """
+    The `name` *func* has where the place holding it names no function, as a store into a property
+    or the value a call returns: the name a transform recorded (`recorded_function_name`), or else
+    the name it was written with, or else none.
+    """
+    if (recorded := recorded_function_name(func)) is not None:
+        return recorded
+    if isinstance(func, JsArrowFunctionExpression) or func.id is None:
+        return ''
+    return func.id.name
+
+
 def to_string(value: Value) -> str:
     """
     Apply the ECMA-262 ToString abstract operation. A Buffer converts through its own `toString`,
