@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, backlog, opportunity, skipped_without_batching
+from test import TestBase, backlog, opportunity, skipped_without_batching, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.guard import guarding
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
@@ -304,11 +304,82 @@ class TestGlobalFinderInlining(TestJsDeobfuscator):
         )
         self.assertEqual(source, self._find(source))
 
+    def test_an_and_whose_left_side_is_falsy_is_not_the_global_object(self):
+        source = inspect.cleandoc(
+            '''
+            function g() {
+              return 0 && globalThis;
+            }
+            g();
+            '''
+        )
+        self.assertEqual(source, self._find(source))
+
+    def test_a_nullish_fallback_after_a_falsy_value_is_not_the_global_object(self):
+        source = inspect.cleandoc(
+            '''
+            function g() {
+              return 0 ?? globalThis;
+            }
+            g();
+            '''
+        )
+        self.assertEqual(source, self._find(source))
+
+    def test_a_nullish_fallback_after_a_choice_that_may_be_false_is_not_the_global_object(self):
+        source = inspect.cleandoc(
+            '''
+            function g() {
+              var r;
+              try {
+                r = window;
+              } catch (e) {}
+              return (r ? r : false) ?? globalThis;
+            }
+            g();
+            '''
+        )
+        self.assertEqual(source, self._find(source))
+
+    def test_a_fallback_after_a_choice_spelling_no_value_as_void_becomes_globalthis(self):
+        self.assertEqual(
+            self._find(
+                'function g() { var r; try { r = window; } catch (e) {} return (r ? r : void 0) || globalThis; } g();'
+            ),
+            inspect.cleandoc(
+                '''
+                function g() {
+                  var r;
+                  try {
+                    r = window;
+                  } catch (e) {}
+                  return (r ? r : void 0) || globalThis;
+                }
+                globalThis;
+                '''
+            ),
+        )
+
     def test_a_choice_of_which_one_value_is_no_global_object_is_not_the_global_object(self):
         source = inspect.cleandoc(
             '''
             function g() {
-              return c ? globalThis : 5;
+              return typeof window === 'object' ? globalThis : 5;
+            }
+            g();
+            '''
+        )
+        self.assertEqual(source, self._find(source))
+
+    @wontfix('a shape made up for a review: no finder stores another value over the global object it found')
+    def test_a_local_a_later_store_gives_another_value_is_not_the_global_object(self):
+        source = inspect.cleandoc(
+            '''
+            function g() {
+              var r = globalThis;
+              var c = 1;
+              if (c) r = 5;
+              return r;
             }
             g();
             '''

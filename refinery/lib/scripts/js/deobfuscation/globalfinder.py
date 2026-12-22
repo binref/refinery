@@ -40,6 +40,9 @@ from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     BatchedUnitTransformer,
+    coerces_uninterceptably,
+    is_nullish,
+    is_truthy,
     names_this_realms_global_object,
 )
 from refinery.lib.scripts.js.model import (
@@ -208,7 +211,7 @@ def _calls_of_a_finder(
     """
     model = cache.model
     held = [calls for binding, calls in called if model.singular_value(binding) is function]
-    if not held or not _is_finder(function, model, cache.effects, cache.dominance):
+    if not held or not _is_finder(function, cache):
         return []
     return [
         call for calls in held for call in calls
@@ -274,8 +277,9 @@ def _returns_what_may_be_the_global_object(function: Node) -> bool:
 
 def _may_be_global_valued(expression: Node | None) -> bool:
     """
-    Whether *expression* has a shape `_GlobalValues.answers_it` may find to answer the global object, read
-    off its code: `this`, a name, a call, or a choice between values of which one has such a shape.
+    Whether *expression* has a shape `_GlobalValues.answers_it` may find to answer the global
+    object, read off its code: `this`, a name, a call, or a choice between values of which one has
+    such a shape.
     """
     expression = strip_parens(expression)
     if isinstance(expression, (JsThisExpression, JsIdentifier, JsCallExpression)):
@@ -300,9 +304,9 @@ def _references_an_alias_and_constructs_nothing(function: Node, model: SemanticM
     return alias
 
 
-def _is_finder(
-    func: Node, model: SemanticModel, effects: EffectModel, dominance: DominanceModel
-) -> bool:
+def _is_finder(func: Node, cache: ModelCache) -> bool:
+    model = cache.model
+    effects = cache.effects
     summary = effects.summary_of(func)
     if not summary.is_expression_replaceable:
         return False
@@ -316,10 +320,10 @@ def _is_finder(
     returns = [node for node in walk_run(func) if isinstance(node, JsReturnStatement)]
     if not returns:
         return False
-    if not _FinderThrowFreedom(func, model, effects, dominance).certifies():
+    if not _FinderThrowFreedom(func, model, effects, cache.dominance).certifies():
         return False
     this_is_global = _receiver_is_global(func, model, called_bare=True, lexical=False)
-    values = _GlobalValues(func, model, this_is_global, set())
+    values = _GlobalValues(func, cache, this_is_global, set())
     return all(ret.argument is not None and values.answers_it(ret.argument) for ret in returns)
 
 
@@ -345,17 +349,20 @@ def _receiver_is_global(
 class _GlobalValues:
     """
     Which expressions of the code of *func* answer the global object under the reading of a
-    standard host the module documentation states, where *this_is_global* is whether `this` does
-    there (`_receiver_is_global`), and *visiting* holds the closures whose returns are judged further
-    up. A local of the code is one of its *holders* where a plain store gives it what answers the
-    object: in a standard host the finder trusts that store to have run where the local is read.
-    What an operator falls back on where its first operand gives no value is no such trust: the
-    code that spells a fallback says that the run may need it, so the fallback has to answer the
+    standard host the module documentation states, asking the models of *cache*, where
+    *this_is_global* is whether `this` does there (`_receiver_is_global`), and *visiting* holds the
+    closures whose returns are judged further up. A local of the code is one of its *holders* where
+    a plain store gives it what answers the object: in a standard host the finder trusts that store
+    to have run where the local is read, as it trusts the host to pass a test whose value nothing
+    decides. What an operator falls back on where its first operand gives no value is no such trust:
+    the code that spells a fallback says that the run may need it, so the fallback has to answer the
     object as well, unless the first operand is one that is never without it.
     """
 
-    def __init__(self, func: Node, model: SemanticModel, this_is_global: bool, visiting: set[int]):
+    def __init__(self, func: Node, cache: ModelCache, this_is_global: bool, visiting: set[int]):
+        model = cache.model
         self.func = func
+        self.cache = cache
         self.model = model
         self.this_is_global = this_is_global
         self.visiting = visiting
@@ -384,9 +391,11 @@ class _GlobalValues:
         """
         Whether *expr* answers the global object: `this` where it is the object, a name of the
         object, a holder, a call of closures that each answer it, a choice whose every value does,
-        `a && b` where `b` does, as a standard host passes the test `a` is, and `a || b` or `a ?? b`
-        where `a` is never without the object (`_never_without_it`), or where `a` answers the object
-        or no value (`answers_it_or_nothing`) and `b` answers it.
+        `a && b` where `b` does and `a` is no value known to be falsy, as a standard host passes a
+        test nothing decides, and `a || b` or `a ?? b` where `a` is never without the object
+        (`_never_without_it`), or where `b` answers it and `a` answers the object or what the
+        operator falls back on: a falsy value for `||` (`answers_it_or_nothing`), `null` or
+        `undefined` for `??` (`answers_it_or_nullish`).
         """
         expr = strip_parens(expr)
         if isinstance(expr, JsThisExpression):
@@ -395,9 +404,15 @@ class _GlobalValues:
             return names_this_realms_global_object(self.model, expr) or self.model.resolve(expr) in self.holders
         if isinstance(expr, JsLogicalExpression):
             if expr.operator == '&&':
-                return self.answers_it(expr.right)
+                return (
+                    self.answers_it(expr.right)
+                    and expr.left is not None
+                    and is_truthy(expr.left, self.cache) is not False
+                )
             if self._never_without_it(expr.left):
                 return True
+            if expr.operator == '??':
+                return self.answers_it_or_nullish(expr.left) and self.answers_it(expr.right)
             return self.answers_it_or_nothing(expr.left) and self.answers_it(expr.right)
         if isinstance(expr, JsConditionalExpression):
             return self.answers_it(expr.consequent) and self.answers_it(expr.alternate)
@@ -407,7 +422,7 @@ class _GlobalValues:
             return bool(closures) and all(
                 _closure_returns_global(
                     closure,
-                    self.model,
+                    self.cache,
                     self.visiting,
                     _receiver_is_global(
                         closure,
@@ -422,12 +437,15 @@ class _GlobalValues:
 
     def answers_it_or_nothing(self, expr: Node | None) -> bool:
         """
-        Whether *expr* answers the global object (`answers_it`) or a falsy value: a falsy literal,
-        `a && b` where `b` does, since a falsy `a` is answered itself, and `a || b`, `a ?? b` and a
-        choice where every value does.
+        Whether *expr* answers the global object (`answers_it`) or a falsy value: a value known to
+        be falsy (`refinery.lib.scripts.js.deobfuscation.helpers.is_truthy`), `a && b` where `b`
+        does, since a falsy `a` is answered itself, and `a || b`, `a ?? b` and a choice where every
+        value does.
         """
         expr = strip_parens(expr)
-        if self.answers_it(expr) or _is_a_falsy_literal(expr):
+        if expr is None:
+            return False
+        if self.answers_it(expr) or is_truthy(expr, self.cache) is False:
             return True
         if isinstance(expr, JsLogicalExpression):
             if expr.operator == '&&':
@@ -436,6 +454,35 @@ class _GlobalValues:
         if isinstance(expr, JsConditionalExpression):
             return self.answers_it_or_nothing(expr.consequent) and self.answers_it_or_nothing(expr.alternate)
         return False
+
+    def answers_it_or_nullish(self, expr: Node | None) -> bool:
+        """
+        Whether *expr* answers the global object (`answers_it`), `null` or `undefined`: a value
+        known to be one of the two (`refinery.lib.scripts.js.deobfuscation.helpers.is_nullish`),
+        `a && b` and `a ?? b` where both do, since `a` is answered itself only where it is falsy or
+        nullish, `a || b` where `a` answers the object or a falsy value and `b` does, and a choice
+        where every value does.
+        """
+        expr = strip_parens(expr)
+        if expr is None:
+            return False
+        if self.answers_it(expr) or self._is_nullish(expr):
+            return True
+        if isinstance(expr, JsLogicalExpression):
+            if expr.operator == '||':
+                return self.answers_it_or_nothing(expr.left) and self.answers_it_or_nullish(expr.right)
+            return self.answers_it_or_nullish(expr.left) and self.answers_it_or_nullish(expr.right)
+        if isinstance(expr, JsConditionalExpression):
+            return self.answers_it_or_nullish(expr.consequent) and self.answers_it_or_nullish(expr.alternate)
+        return False
+
+    def _is_nullish(self, expr: Node) -> bool:
+        """
+        Whether *expr* is known to be `null` or `undefined`
+        (`refinery.lib.scripts.js.deobfuscation.helpers.is_nullish`).
+        """
+        effects = self.cache.effects
+        return bool(is_nullish(expr, self.model, lambda converted: coerces_uninterceptably(effects, converted)))
 
     def _never_without_it(self, expr: Node | None) -> bool:
         """
@@ -446,19 +493,6 @@ class _GlobalValues:
         if isinstance(expr, JsThisExpression):
             return self.this_is_global
         return isinstance(expr, JsIdentifier) and names_this_realms_global_object(self.model, expr)
-
-
-def _is_a_falsy_literal(expr: Node | None) -> bool:
-    """
-    Whether *expr* is a literal of a falsy value: `false`, `null`, `0` or the empty string.
-    """
-    if isinstance(expr, JsBooleanLiteral):
-        return not expr.value
-    if isinstance(expr, JsNullLiteral):
-        return True
-    if isinstance(expr, JsNumericLiteral):
-        return expr.value == 0
-    return isinstance(expr, JsStringLiteral) and expr.value == ''
 
 
 def _callee_closures(callee: Node | None, func: Node, model: SemanticModel) -> list[Node]:
@@ -489,7 +523,7 @@ def _array_closures(binding: Binding | None, func: Node, model: SemanticModel) -
 
 def _closure_returns_global(
     closure: Node,
-    model: SemanticModel,
+    cache: ModelCache,
     visiting: set[int],
     this_is_global: bool,
 ) -> bool:
@@ -506,7 +540,7 @@ def _closure_returns_global(
         return False
     if id(closure) in visiting:
         return False
-    values = _GlobalValues(closure, model, this_is_global, visiting | {id(closure)})
+    values = _GlobalValues(closure, cache, this_is_global, visiting | {id(closure)})
     body = getattr(closure, 'body', None)
     if isinstance(closure, JsArrowFunctionExpression) and not isinstance(body, JsBlockStatement):
         return values.answers_it(body)
