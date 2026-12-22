@@ -74,6 +74,7 @@ from refinery.lib.scripts.js.builtins import (
 from refinery.lib.scripts.js.keys import (
     NO_IS_STRICTER,
     KeyAssumptions,
+    KeyReveals,
     key_is,
     key_may_be,
     key_text,
@@ -569,9 +570,12 @@ def _tell_deferral(settlement: ConversionSettlement, version: int) -> None:
 class RunRecords:
     """
     The records of the deobfuscation run a cache serves, which the effect models it serves read and
-    write: *settlement*, the tree the run settled (`ConversionSettlement`), and *refusals*, whether
+    write: *settlement*, the tree the run settled (`ConversionSettlement`), *refusals*, whether
     a question was answered no because the write scan does not follow every write
-    (`UnfollowedWriteRefusals`). A cache made outside a run holds neither.
+    (`UnfollowedWriteRefusals`), and *keys*, what the run revealed of the keys its answers assumed
+    away and what the rounds of the call before it revealed
+    (`refinery.lib.scripts.js.keys.KeyReveals`), which the semantic models it serves tell. A cache
+    made outside a run holds none of them.
 
     They are the one place a question about the state of the run is asked and a decision told to it:
     each asks or tells through a read path of the run
@@ -583,6 +587,7 @@ class RunRecords:
     """
     settlement: ConversionSettlement | None = None
     refusals: UnfollowedWriteRefusals | None = None
+    keys: KeyReveals | None = None
 
     @read_path(ReadKind.RUN, yes=(RunFact.FOLLOWED,), no=(RunFact.UNFOLLOWED,))
     def followed(self, writes: IntrinsicWrites) -> bool:

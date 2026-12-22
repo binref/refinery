@@ -175,6 +175,7 @@ class TransformerGroup:
         options: object | None = None,
         observer: PipelineObserver | None = None,
         records: PassRecords | None = None,
+        ended: Callable[[], bool] | None = None,
     ) -> tuple[bool, int]:
         """
         Run all transformers in a loop until none report changes. Returns (changed, steps) where
@@ -184,7 +185,8 @@ class TransformerGroup:
         *options* value is attached to every transformer so language-specific transforms can read
         caller-supplied settings, and *observer* is called around each one. A transformer the
         *records* call idle is not run (`PassRecords`); without records, the group run keeps its own
-        (`GroupRunRecords`).
+        (`GroupRunRecords`). Where *ended* answers yes before a transformer would run, the group run
+        ends there: the caller will not keep what the run leaves.
         """
         if records is None:
             records = GroupRunRecords()
@@ -192,6 +194,8 @@ class TransformerGroup:
         while True:
             round_changed = False
             for cls in self.transformers:
+                if ended is not None and ended():
+                    return changed or round_changed, steps
                 if records.idle(cls):
                     continue
                 make = functools.partial(self._make, cls, models, options)
@@ -314,6 +318,7 @@ class DeobfuscationPipeline:
         options: object | None = None,
         observer: PipelineObserver | None = None,
         records: PassRecords | None = None,
+        ended: Callable[[], bool] | None = None,
     ) -> int:
         """
         Execute the pipeline. Returns the total number of transformer invocations that resulted in a
@@ -322,7 +327,8 @@ class DeobfuscationPipeline:
         the pipeline was already stable. When *models* is given, every transformer in the run shares
         that analysis cache. The *options* value is passed through to every transformer, and
         *observer* is called around each one. The *records* are handed to every group run
-        (`TransformerGroup.run`).
+        (`TransformerGroup.run`), and so is *ended*, which ends the run before the first transformer
+        it answers yes before.
         """
         stable: set[str] = set()
         steps = initial_steps
@@ -334,7 +340,9 @@ class DeobfuscationPipeline:
                 if (d := self._dependencies.get(name)) and not d <= stable:
                     continue
                 group = self._groups[name]
-                changed, steps = group.run(ast, steps, max_steps, models, options, observer, records)
+                changed, steps = group.run(ast, steps, max_steps, models, options, observer, records, ended)
+                if ended is not None and ended():
+                    return steps
                 stable.add(name)
                 if changed:
                     targets = self._invalidators.get(name)

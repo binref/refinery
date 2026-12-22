@@ -8,6 +8,7 @@ import contextlib
 import copy
 import dataclasses
 import enum
+import functools
 import io
 import types
 import typing
@@ -903,26 +904,34 @@ _journal: EditJournal | None = None
 
 
 @contextlib.contextmanager
-def undoing() -> Generator[None, None, None]:
+def journaled() -> Generator[Callable[[], None], None, None]:
     """
-    Undo every edit the block makes when the block ends, also where it raises: back to where the
-    record of the journal that is open stood when the block began (`EditJournal.undo_to`), or
-    through a journal of the block's own where none is open. The block is a trial whose edits are
-    not kept.
+    Record every edit the block makes, so that the call the block is given puts the tree back as it
+    stood when the block began once the block has ended: back to where the record of the journal
+    that is open stood (`EditJournal.undo_to`), or through a journal of the block's own where none
+    is open. The block is a run whose edits may be kept or not.
     """
     if (journal := _journal) is not None:
-        mark = journal.mark()
-        try:
-            yield
-        finally:
-            journal.undo_to(mark)
+        yield functools.partial(journal.undo_to, journal.mark())
         return
     own = EditJournal()
+    with own:
+        yield own.undo
+
+
+@contextlib.contextmanager
+def undoing() -> Generator[None, None, None]:
+    """
+    Undo every edit the block makes when the block ends, also where it raises (`journaled`). The
+    block is a trial whose edits are not kept.
+    """
+    undo: Callable[[], None] | None = None
     try:
-        with own:
+        with journaled() as undo:
             yield
     finally:
-        own.undo()
+        if undo is not None:
+            undo()
 
 
 def _restore_field(parent: Node, attr: str, value: object) -> Node:

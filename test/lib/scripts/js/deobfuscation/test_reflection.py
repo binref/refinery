@@ -3969,13 +3969,11 @@ class TestAJoinAfterCodeBuiltFromTextThatReplacesIt(TestBase):
         source = F'[]["filter"]["constructor"]({patch})(); console.log([1, 2].join());'
         self.assertIn('[1, 2].join()', deobfuscate_source(source))
 
-    @todo
     def test_the_join_is_not_folded_where_the_key_constructor_is_held_by_a_name(self):
         patch = '"Array.prototype.join = function () { return 7; }"'
         source = F'var k = "constructor"; ""[k][k]({patch})(); console.log([1, 2].join());'
         self.assertIn('[1, 2].join()', deobfuscate_source(source))
 
-    @todo
     @skipped_without_pin
     def test_the_join_is_not_folded_where_a_decoder_spells_the_keys(self):
         patch = '"Array.prototype.join = function () { return 7; }"'

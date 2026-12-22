@@ -897,9 +897,9 @@ class _Outcome(NamedTuple):
 class JsPassRecords(PassRecords):
     """
     The records of the passes of one call of `refinery.lib.scripts.js.deobfuscation.deobfuscate`
-    over the tree the cache *models* serves, under its options and kind of file. The call reads what
-    its passes need of the tree as the call found it through *read_input*, before the first pass it
-    runs.
+    over the tree the cache *models* serves, under its options, kind of file and the keys earlier
+    rounds of the call revealed. The call reads what its passes need of the tree as the call found
+    it through *read_input*, before the first pass it runs.
     """
 
     #: When set, a pass whose record stands is run anyway, with every value a pass keeps beside a
@@ -926,7 +926,7 @@ class JsPassRecords(PassRecords):
         self._models = models
         self._read_input = read_input
         kept: dict[object, _Kept] = kept_results(models.root).setdefault(JsPassRecords, {})
-        key = (models.options, models.file_kind)
+        key = (models.options, models.file_kind, models.model_options.known_keys)
         if (held := kept.get(key)) is None:
             held = kept[key] = _Kept()
         elif not self.keeping_looks:

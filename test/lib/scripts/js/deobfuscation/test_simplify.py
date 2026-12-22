@@ -17,8 +17,9 @@ from test.lib.scripts.js.printing import body_replaced, declarator_named, functi
 from test.lib.scripts.js.run import deobfuscate_with_only, folded_expression, lines_of_a_later_run
 from test.lib.scripts.keptcheck import KeptAnalysisTest, checks
 
-from refinery.lib.scripts import Expression, set_child, set_child_list, tree_version
+from refinery.lib.scripts import Expression, Transformer, set_child, set_child_list, tree_version
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
+from refinery.lib.scripts.js.deobfuscation.constants import JsConstantInlining
 from refinery.lib.scripts.js.deobfuscation.helpers import MAX_RESULT_ARRAY_LEN, is_literal
 from refinery.lib.scripts.js.deobfuscation import simplify
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
@@ -2541,21 +2542,25 @@ class TestACallOfABuiltInAfterCodeBuiltFromTextThatPatchesIt(TestJsDeobfuscator)
         )
         self.assertIn("return ' a '.trim();", self._simplify(source))
 
-    @todo
+    @staticmethod
+    def _in_a_run(source: str, *transformers: type[Transformer]) -> str:
+        ast = JsParser(source).parse()
+        deobfuscate_with_only(ast, *transformers, options=DeobfuscationOptions())
+        return JsSynthesizer().convert(ast)
+
     def test_it_stays_in_a_function_declared_before_the_patch(self):
         source = (
             "function inner() { return ' a '.trim(); }"
             F" ''[['constructor'][0]][['constructor'][0]]{_PATCHING_TRIM}; console.log(inner());"
         )
-        self.assertIn("return ' a '.trim();", self._simplify(source))
+        self.assertIn("return ' a '.trim();", self._in_a_run(source, JsSimplifications))
 
-    @todo
     def test_it_stays_where_the_patch_reads_its_key_through_a_name(self):
         source = (
             F"var c = ['con', 'structor'].join(''); ''[c][c]{_PATCHING_TRIM};"
             " function inner() { return ' a '.trim(); } console.log(inner());"
         )
-        self.assertIn("return ' a '.trim();", self._simplify(source))
+        self.assertIn("return ' a '.trim();", self._in_a_run(source, JsSimplifications, JsConstantInlining))
 
 
 class TestAFunctionCalledOnTheSpotAsTheCalleeOfACall(KeptAnalysisTest):

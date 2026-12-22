@@ -77,10 +77,13 @@ from refinery.lib.scripts.js.analysis.units import MODEL_UNITS, stands_at_the_to
 from refinery.lib.scripts.js.builtins import OBJECT_PROTOTYPE_MEMBERS, PURE_INTRINSIC_ROOTS
 from refinery.lib.scripts.js.keys import (
     NO_IS_STRICTER,
+    NO_KNOWN_KEYS,
     KeyAssumptions,
+    KnownKeys,
     accessor_install_method,
     accessor_installs,
     call_argument,
+    code_key,
     concatenation_spells,
     evaluates_to_a_primitive,
     expression_key,
@@ -2064,7 +2067,7 @@ def _constructs_unseen(node: Node, assumptions: KeyAssumptions) -> bool:
     parent = enclosing_operator(node)
     if not isinstance(parent, JsNewExpression) or strip_parens(parent.callee) is not node:
         return False
-    return key_is(node, _CONSTRUCTOR, assumptions)
+    return code_key(node, _CONSTRUCTOR, assumptions) is not None
 
 
 def _writes_a_trusted_root(node: Node) -> bool:
@@ -4189,13 +4192,13 @@ def _is_reflective_member(
         and not is_simple_assignment_target(member)
     ):
         return True
-    if key_is(member, REFLECTIVE_INTRINSICS - trusted, assumptions):
+    if code_key(member, REFLECTIVE_INTRINSICS - trusted, assumptions) is not None:
         return True
     return (
         'constructor' not in trusted
         and key_may_be(member, _CONSTRUCTOR)
         and (_prototype_surface_escapes(member) or _builds_code_on_the_spot(member))
-        and key_is(member, _CONSTRUCTOR, assumptions)
+        and code_key(member, _CONSTRUCTOR, assumptions) is not None
     )
 
 
@@ -4236,7 +4239,7 @@ def timer_callee_name(callee: Node | None, assumptions: KeyAssumptions) -> str |
     if isinstance(callee, JsIdentifier):
         return callee.name if callee.name in STRING_EVAL_NAMES else None
     if isinstance(callee, JsMemberExpression) and _is_a_named_global_object_base(callee.object):
-        return key_text(callee) if key_is(callee, STRING_EVAL_NAMES, assumptions) else None
+        return code_key(callee, STRING_EVAL_NAMES, assumptions)
     return None
 
 
@@ -4294,13 +4297,16 @@ class ModelOptions:
     """
     What a semantic model is built under besides its tree, as
     `refinery.lib.scripts.js.analysis.assembly.build_semantic_model` takes it; a model cache keeps
-    one model per value (`refinery.lib.scripts.js.analysis.cache.ModelCache.model_options`).
+    one model per value (`refinery.lib.scripts.js.analysis.cache.ModelCache.model_options`). The
+    keys earlier rounds of the deobfuscation call revealed (*known_keys*) are among them: a model
+    built knowing other keys answers otherwise.
     """
     environment: HostEnvironment = HostEnvironment.universal
     trust_eval: bool = False
     file_kind: FileKind = FileKind.script
     exports_read_outside: bool = True
     entrypoints: tuple[str, ...] = ()
+    known_keys: KnownKeys = NO_KNOWN_KEYS
 
 
 class GlobalInstalls(NamedTuple):
@@ -4511,7 +4517,7 @@ class SemanticModel:
     def __init__(self, root: JsScript, options: ModelOptions):
         self.root = root
         self.options = options
-        self.assumed_keys = KeyAssumptions()
+        self.assumed_keys = KeyAssumptions(options.known_keys)
         self.change = ModelChange()
         self._pieces = {}
         self._top_index = {}

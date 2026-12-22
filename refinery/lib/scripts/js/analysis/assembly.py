@@ -88,7 +88,7 @@ class ModelAssembler:
         model.root_scope = walk.script_scope(update, tops, removed)
         built, gone, moved = walk.walk(update, model.root_scope, tops)
         for piece in gone.values():
-            model.assumed_keys.forget(piece.walk)
+            model.assumed_keys.forget(piece.walk, root)
         model._layers = replace(model._layers, annex_b_copies=growth.copies)
         model._look_up_references(update, built, gone, moved, growth.scope_changes(), growth.absence_changes(), since)
         model._growth = growth

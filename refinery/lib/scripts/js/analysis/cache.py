@@ -93,6 +93,7 @@ from refinery.lib.scripts.js.analysis.writescan import (
     served_scan,
     update_scan,
 )
+from refinery.lib.scripts.js.keys import NO_KNOWN_KEYS, KeyReveals
 from refinery.lib.scripts.js.model import JsCallExpression, JsIdentifier, JsNewExpression, JsScript
 from refinery.lib.scripts.js.options import (
     DeobfuscationOptions,
@@ -357,8 +358,9 @@ class ModelCache(ModelCacheBase):
         options: object | None = None,
         settlement: ConversionSettlement | None = None,
         refusals: UnfollowedWriteRefusals | None = None,
+        keys: KeyReveals | None = None,
     ):
-        self.records = RunRecords(settlement, refusals)
+        self.records = RunRecords(settlement, refusals, keys)
         self._speculation: WriteSpeculation | None = None
         self._beside_settled: int | None = None
         super().__init__(root, options)
@@ -432,7 +434,8 @@ class ModelCache(ModelCacheBase):
         Make the block a run whose result is not kept: every edit the block makes is undone when it
         ends (`refinery.lib.scripts.undoing`), and what the run was told and assumes is put back as
         it was, the tree it settled and the tree it waits on, whether it refused a fold because the
-        scan does not follow every write, and the state of the write speculation. The undo moves the
+        scan does not follow every write, the keys it revealed, and the state of the write
+        speculation. The undo moves the
         version of the tree, and the tree the run settled or waits on before the block, which stands
         again, is settled or waited on at the version it stands at afterwards. The values passes
         keep beside a model are dropped before and after the block, which finds none and leaves
@@ -441,10 +444,12 @@ class ModelCache(ModelCacheBase):
         """
         settlement = self.records.settlement
         refusals = self.records.refusals
+        keys = self.records.keys
         speculation = self._speculation
         start = tree_version(self.root)
         settled = None if settlement is None else (settlement.version, settlement.waiting)
         refused = None if refusals is None else refusals.refused
+        revealed = None if keys is None else keys.saved()
         speculated = None if speculation is None else speculation.saved()
         self.forget_beside()
         try:
@@ -459,6 +464,8 @@ class ModelCache(ModelCacheBase):
                 settlement.waiting = now if waiting == start else waiting
             if refusals is not None and refused is not None:
                 refusals.refused = refused
+            if keys is not None and revealed is not None:
+                keys.restore(revealed)
             if speculation is not None and speculated is not None:
                 speculation.restore(speculated)
             self._drop()
@@ -470,16 +477,19 @@ class ModelCache(ModelCacheBase):
     def model_options(self) -> ModelOptions:
         """
         The options the semantic model is built under: the host, whether code given as data is
-        trusted, what the file is, whether its exports are read outside, and the names of the
-        functions a host calls by name. A cache under other ones is served another kept model.
+        trusted, what the file is, whether its exports are read outside, the names of the functions
+        a host calls by name, and the keys earlier rounds of the call revealed. A cache under other
+        ones is served another kept model.
         """
         options = self.options
+        keys = self.records.keys
         return ModelOptions(
             host_environment(options),
             eval_is_trusted(options),
             self.file_kind,
             exports_are_read_outside(options),
             options.entrypoints if isinstance(options, DeobfuscationOptions) else (),
+            NO_KNOWN_KEYS if keys is None else keys.known,
         )
 
     @contextmanager
@@ -522,7 +532,14 @@ class ModelCache(ModelCacheBase):
         return self._semantic_model()
 
     def _semantic_model(self) -> SemanticModel:
-        return self._lazy('_model', lambda: ModelAssembler(self.root, self.model_options).build())
+        """
+        The semantic model, which tells the run this cache serves every key it finds revealed
+        (`refinery.lib.scripts.js.keys.KeyAssumptions.reveals`), also a model kept from an earlier
+        run over the tree.
+        """
+        model = self._lazy('_model', lambda: ModelAssembler(self.root, self.model_options).build())
+        model.assumed_keys.reveals = self.records.keys
+        return model
 
     @property
     def binding_records(self) -> BindingRecords:

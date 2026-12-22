@@ -24,7 +24,7 @@ from test.lib.scripts.keptcheck import checks
 
 from refinery.lib.scripts import Transformer
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
-from refinery.lib.scripts.js.deobfuscation import _Run, deobfuscate
+from refinery.lib.scripts.js.deobfuscation import _Call, deobfuscate
 from refinery.lib.scripts.js.model import JsFunctionExpression, JsScript
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
@@ -56,7 +56,7 @@ def deobfuscate_with_only(
     under *options*, the trusting ones by default, and return *ast*.
     """
     pipeline = DeobfuscationPipeline([TransformerGroup('probe', *transformers)])
-    _Run.over(ast, options or DeobfuscationOptions(trust_eval=True), pipeline=pipeline).deobfuscated(None)
+    _Call(ast, options or DeobfuscationOptions(trust_eval=True), 5000, pipeline).deobfuscated(None)
     return ast
 
 

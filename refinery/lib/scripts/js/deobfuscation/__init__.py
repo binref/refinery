@@ -14,9 +14,9 @@ from __future__ import annotations
 
 import functools
 
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
-from refinery.lib.scripts import EditJournal, tree_version
+from refinery.lib.scripts import journaled, kept_results, tree_version
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
 from refinery.lib.scripts.js.analysis.environment import ASSUMED_CLOCK, ClockWindow, HostEnvironment
@@ -59,6 +59,7 @@ from refinery.lib.scripts.js.deobfuscation.unpassed import JsUnpassedParameters
 from refinery.lib.scripts.js.deobfuscation.unshuffle import JsArrayUnshuffle
 from refinery.lib.scripts.js.deobfuscation.unused import JsUnusedCodeRemoval
 from refinery.lib.scripts.js.deobfuscation.wrappers import JsCallWrapperInliner
+from refinery.lib.scripts.js.keys import NO_KNOWN_KEYS, KeyReveals, KnownKeys
 from refinery.lib.scripts.js.model import JsScript, JsStringLiteral, JsTemplateElement
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.values import texts_as_long_as
@@ -212,6 +213,11 @@ def deobfuscate(
     run again, in this call or a later one. Where
     `refinery.lib.scripts.js.deobfuscation.passrecords.JsPassRecords.keeping_looks` is cleared, a
     pass that looks at one unit at a time is run in a later call as well, over every unit.
+
+    A key the models cannot read yet is assumed to name nothing under which code may be built or
+    run, and a fold may rest on that before a later pass decodes the key. Where a run reveals such a
+    key (`refinery.lib.scripts.js.keys.KeyReveals`), its edits are undone and the call runs again,
+    knowing every key revealed so far; see `_Call`. The step budget bounds each of these runs.
     """
     options = DeobfuscationOptions(
         execution=execution,
@@ -222,14 +228,60 @@ def deobfuscate(
         loaded_by_other_files=loaded_by_other_files,
         clock=clock,
     )
-    return _Run.over(ast, options, max_steps).deobfuscated(observer)
+    return _Call(ast, options, max_steps, _pipeline).deobfuscated(observer)
+
+
+_ROUNDS = 4
+"""
+The most runs one call makes (`_Call`).
+"""
+
+
+class _Call(NamedTuple):
+    """
+    One call of the deobfuscator over *ast* under *options*, which runs *pipeline* with the step
+    budget *max_steps*: a run (`_Run`) that reveals a key its answers assumed away under which code
+    may be built or run, one no run before it revealed, is undone and made again from the tree the
+    call was given, knowing every key revealed so far; the first run that reveals none is kept, and
+    so is the last one the call makes (`_ROUNDS`). The undo gives back every node the same object,
+    and a key is known by the place of its owner in the source, which every copy keeps
+    (`refinery.lib.scripts.js.keys.KnownKeys`). What the call knows is kept with the tree, so a later
+    call over it starts from it.
+    """
+    ast: JsScript
+    options: DeobfuscationOptions
+    max_steps: int
+    pipeline: DeobfuscationPipeline
+
+    def deobfuscated(self, observer: PipelineObserver | None) -> int:
+        """
+        Make the runs of the call, each with a fork of *observer* called around every pass, merged
+        for the run kept, and return the steps the run kept took.
+        """
+        kept = kept_results(self.ast)
+        known: KnownKeys = kept.get(KnownKeys, NO_KNOWN_KEYS)
+        for rounds_left in reversed(range(_ROUNDS)):
+            fork = None if observer is None else observer.fork()
+            run = _Run.over(self.ast, self.options, self.max_steps, self.pipeline, known, bool(rounds_left))
+            with journaled() as undo:
+                steps = run.deobfuscated(fork)
+            if rounds_left and (learned := run.keys.learned()) is not None:
+                undo()
+                known = learned
+                continue
+            kept[KnownKeys] = known
+            if observer is not None and fork is not None:
+                observer.merge(fork)
+            return steps
+        raise AssertionError('the last run of a call is always kept')
 
 
 class _Run(NamedTuple):
     """
-    What every pipeline run of one `deobfuscate` call shares: the tree, the step budget, the models,
-    the options, the record of the trees the run settled and of the folds refused because the scan
-    does not follow every write, the pipeline it runs and the records of its passes.
+    What every pipeline run of one round of a `deobfuscate` call shares: the tree, the step budget,
+    the models, the options, the record of the trees the run settled, of the folds refused because
+    the scan does not follow every write and of the keys it revealed, the pipeline it runs, the
+    records of its passes, and whether it ends at the first pass after it revealed a key (*ends*).
     """
     ast: JsScript
     max_steps: int
@@ -237,8 +289,10 @@ class _Run(NamedTuple):
     options: DeobfuscationOptions
     settlement: ConversionSettlement
     refusals: UnfollowedWriteRefusals
+    keys: KeyReveals
     pipeline: DeobfuscationPipeline
     records: JsPassRecords
+    ends: bool
 
     @classmethod
     def over(
@@ -247,39 +301,54 @@ class _Run(NamedTuple):
         options: DeobfuscationOptions,
         max_steps: int = 5000,
         pipeline: DeobfuscationPipeline = _pipeline,
+        known: KnownKeys = NO_KNOWN_KEYS,
+        ends: bool = False,
     ) -> _Run:
         """
-        The call over *ast* under *options* that runs *pipeline*, which reads the builds of the
-        lz-string library its input holds before the first pass it runs
-        (`refinery.lib.scripts.js.deobfuscation.lzstrings.JsLZStringDecoder.read_input`).
+        The run over *ast* under *options* that runs *pipeline*, knowing the keys *known*, which
+        reads the builds of the lz-string library its input holds before the first pass it runs
+        (`refinery.lib.scripts.js.deobfuscation.lzstrings.JsLZStringDecoder.read_input`); where
+        *ends* is set, it ends at the first pass after it revealed a key, since the call will not
+        keep it (`_Call`).
         """
         settlement = ConversionSettlement()
         refusals = UnfollowedWriteRefusals()
-        models = ModelCache(ast, options, settlement, refusals)
+        keys = KeyReveals(known)
+        models = ModelCache(ast, options, settlement, refusals, keys)
         records = JsPassRecords(models, functools.partial(JsLZStringDecoder.read_input, models))
-        return cls(ast, max_steps, models, options, settlement, refusals, pipeline, records)
+        return cls(ast, max_steps, models, options, settlement, refusals, keys, pipeline, records, ends)
 
     def deobfuscated(self, observer: PipelineObserver | None) -> int:
         """
-        Run the call as `deobfuscate` describes it, with *observer* called around every pass, and
-        return the steps it took. A fold of the call builds texts as long as the text the program
+        Run the round as `deobfuscate` describes it, with *observer* called around every pass, and
+        return the steps it took. A fold of the run builds texts as long as the text the program
         spells in its literals (`refinery.lib.scripts.js.values.texts_as_long_as`, `_TextSpelled`),
-        so that a payload the program carries is decoded whatever its length.
+        so that a payload the program carries is decoded whatever its length. A run that did not
+        end at a reveal looks at every key its answers assumed away once more at its end, on the
+        model of the tree it leaves (`refinery.lib.scripts.js.keys.KeyAssumptions.sweep`).
         """
         with texts_as_long_as(_TextSpelled(self.ast)):
             steps = self.to_settlement(0, observer)
-            if self.models.intrinsic_writes.followable or not self.refusals.refused:
-                return steps
-            return self.assuming_followed_writes(steps, observer)
+            if not self.ended() and not self.models.intrinsic_writes.followable and self.refusals.refused:
+                steps = self.assuming_followed_writes(steps, observer)
+            if not self.ended():
+                self.models.model_without_the_scan.assumed_keys.sweep(self.ast)
+            return steps
+
+    def ended(self) -> bool:
+        """
+        Whether the run ends here: it ends at a reveal, and revealed a key the call did not know.
+        """
+        return self.ends and self.keys.revealed
 
     def to_settlement(self, steps: int, observer: PipelineObserver | None) -> int:
         """
         Run the pipeline until it reaches a fixpoint on a tree the settlement record does not wait
-        on, with *steps* carried over, and return the steps taken in all.
+        on, or the run ends (`ended`), with *steps* carried over, and return the steps taken in all.
         """
         ast = self.ast
         steps = self._run_pipeline(steps, observer)
-        while self.settlement.waits_on(tree_version(ast)):
+        while not self.ended() and self.settlement.waits_on(tree_version(ast)):
             self.settlement.settle(tree_version(ast))
             settled_steps = self._run_pipeline(steps, observer)
             if settled_steps == steps:
@@ -296,6 +365,7 @@ class _Run(NamedTuple):
             options=self.options,
             observer=observer,
             records=self.records,
+            ended=self.ended if self.ends else None,
         )
 
     def assuming_followed_writes(self, steps: int, observer: PipelineObserver | None) -> int:
@@ -303,26 +373,31 @@ class _Run(NamedTuple):
         Run to settlement again, assuming that every write the scan does not follow writes nothing,
         and keep the result only where the run discharged that assumption; see
         `refinery.lib.scripts.js.analysis.intrinsics.WriteSpeculation`. Otherwise the run's edits
-        are undone (`refinery.lib.scripts.EditJournal`), which leaves every node of the tree the one
-        it was, and *steps* returned. An exception undoes them as well and is raised again, except
-        at the recursion limit, where the run before this one is the result. *observer* sees the
-        run through a fork, merged where the result is kept.
+        are undone (`refinery.lib.scripts.journaled`), which leaves every node of the tree the one
+        it was, and *steps* returned, with no key the undone run revealed. An exception undoes them
+        as well and is raised again, except at the recursion limit, where the run before this one is
+        the result. *observer* sees the run through a fork, merged where the result is kept.
         """
         fork = None if observer is None else observer.fork()
         self.settlement.reopen()
-        journal = EditJournal()
+        revealed = self.keys.saved()
+        undo: Callable[[], None] | None = None
         try:
-            with journal, self.models.speculating() as speculation:
+            with journaled() as undo, self.models.speculating() as speculation:
                 speculated_steps = self.to_settlement(steps, fork)
         except (SpeculationRefuted, RecursionError):
             pass
         except BaseException:
-            journal.undo()
+            if undo is not None:
+                undo()
+            self.keys.restore(revealed)
             raise
         else:
             if speculation.discharged:
                 if observer is not None and fork is not None:
                     observer.merge(fork)
                 return speculated_steps
-        journal.undo()
+        if undo is not None:
+            undo()
+        self.keys.restore(revealed)
         return steps
