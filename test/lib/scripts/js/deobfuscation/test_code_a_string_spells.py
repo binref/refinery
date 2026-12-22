@@ -74,7 +74,6 @@ class _EachModel(TestBase):
 @requires_node
 class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
 
-    @backlog
     def test_a_top_level_name_the_code_reads_is_kept(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'a function constructed with a parameter, reading a let': (
@@ -103,7 +102,37 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             ),
         })
 
-    @backlog
+    def test_a_top_level_name_a_body_built_through_another_spelling_of_function_reads_is_kept(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a body built through the constructor of a built-in method': (
+                "var k = 5; var add = []['filter']['constructor']('a', 'return a + k'); console.log(add(1));"
+            ),
+            'a body reading a var through the global object a nested body returns': (
+                "var k = 5; var g = new Function('a', 'var G = Function(\"return this\")(); return a + G.k');"
+                " console.log(g(1));"
+            ),
+        })
+
+    def test_a_top_level_name_a_body_writes_is_read_after_the_call(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a var written by a body with a parameter': (
+                "var k = 1; var g = new Function('a', 'k = a'); g(2); console.log(k);"
+            ),
+            'a let written by a body with a parameter': (
+                "let k = 1; var g = new Function('a', 'k = a'); g(2); console.log(k);"
+            ),
+            'a var read before and after a body writes it': (
+                "var k = 1; console.log(k); new Function('a', 'k = a')(2); console.log(k);"
+            ),
+        })
+
+    def test_a_top_level_name_a_parameter_text_reads_is_kept(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a default value beside a rest parameter': (
+                "var k = 5; var g = new Function('a = k, ...r', 'return a'); console.log(g());"
+            ),
+        })
+
     def test_text_a_fold_spells_is_read(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'a concatenated body': (
@@ -205,7 +234,6 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             ),
         })
 
-    @backlog
     def test_global_code_a_body_runs_finds_the_global_past_a_parameter_of_the_same_name(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'a body built in a body, reading': (
@@ -247,7 +275,6 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             ),
         })
 
-    @backlog
     def test_a_name_holding_the_global_object_hands_the_code_every_global(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'a body reading a global through a name holding this': (
@@ -300,7 +327,6 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             ),
         })
 
-    @backlog
     def test_a_name_the_code_reaches_through_the_global_object_is_kept(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'a body reading globalThis.k': (
@@ -807,7 +833,6 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             ),
         })
 
-    @backlog
     def test_the_code_reads_what_runs_before_it(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'a body called after a write': (
@@ -1116,7 +1141,6 @@ class TestEitherModelReadsAChoiceBetweenTextsAsEachText(_EachModel):
             ),
         })
 
-    @backlog
     def test_a_function_a_chosen_text_calls_is_kept(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'a function the file declares': inspect.cleandoc("""

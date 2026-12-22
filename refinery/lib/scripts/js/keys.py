@@ -22,6 +22,9 @@ and the deobfuscation call makes its run again with the key known (`KeyReveals`)
 A reader asks its key question after its other conditions, so a reader whose answer is decided, or
 whose other conditions fail, records nothing. The readers of `STRINGS_READ_ANYWHERE` look at every
 string, not only at keys.
+
+A reader of the code a call runs reads the texts of its arguments as it reads a key (`code_texts`):
+an argument without a text names nothing, which the `KeyAssumptions` of the model asking records.
 """
 from __future__ import annotations
 
@@ -38,6 +41,7 @@ from refinery.lib.scripts.js.model import (
     JsBinaryExpression,
     JsBooleanLiteral,
     JsCallExpression,
+    JsConditionalExpression,
     JsIdentifier,
     JsMemberExpression,
     JsMethodDefinition,
@@ -458,6 +462,28 @@ def accessor_install_method(member: JsMemberExpression, assumptions: KeyAssumpti
     if not key_is(member, ACCESSOR_INSTALL_METHODS, assumptions):
         return None
     return key_text(member)
+
+
+def code_texts(argument: Node | None, assumptions: KeyAssumptions) -> tuple[str, ...]:
+    """
+    Every text the argument *argument* of a call that runs code may be, where the program spells
+    each: a string as `static_string` reads it, or either of two such strings a conditional chooses
+    between, as `c ? '' : 'run()'` is one of two. An argument one of whose choices has no text gives
+    none, and *assumptions* records that the choice was read as naming nothing, for any name: a fold
+    that writes a text there shows the model holding the answer code it did not read.
+    """
+    choice = strip_parens(argument)
+    if isinstance(choice, JsConditionalExpression):
+        consequent = code_texts(choice.consequent, assumptions)
+        if not consequent:
+            return ()
+        alternate = code_texts(choice.alternate, assumptions)
+        return (*consequent, *alternate) if alternate else ()
+    if (text := static_string(choice)) is not None:
+        return (text,)
+    if choice is not None:
+        assumptions.assume(choice, None)
+    return ()
 
 
 def string_spells(node: Node | None, name: str) -> bool:

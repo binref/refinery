@@ -80,7 +80,6 @@ from test.lib.scripts.js.grammar_programs import (
     A_WORD_NO_MODULE_MAY_BIND,
 )
 from test.lib.scripts.js.node.oracle import (
-    Behavior,
     STRING_TIMERS,
     behavior,
     host_behavior,
@@ -406,15 +405,6 @@ class TestAGlobalObjectReturnedAsAFunctionsThisKeepsTheWritesReadThroughIt(TestB
     @requires_node
     def test_a_write_read_back_through_a_returned_this_is_kept(self):
         each_program_still_prints(self, A_GLOBAL_PROPERTY_READ_THROUGH_A_RETURNED_THIS)
-
-    @todo
-    @requires_node
-    def test_a_var_code_a_string_spells_reads_back_through_a_returned_this_is_kept(self):
-        source = (
-            "var k = 5; var g = new Function('a', 'var G = Function(\"return this\")(); return a + G.k');"
-            " console.log(g(1));"
-        )
-        self.assertEqual(host_behavior(folded(source, strict=False)), host_behavior(source))
 
     @todo
     @requires_node
@@ -5024,40 +5014,6 @@ class TestAStoreOnAFunctionNothingReadsKeepsItsEffect(TestBase):
         )
 
 
-A_TOP_LEVEL_NAME_A_READABLE_BODY_READS_WHERE_THE_BODY_STAYS_PACKED = {
-    'a function constructed with a parameter, reading a let': (
-        "let k = 5; var add = new Function('a', 'return a + k'); console.log(add(1));"
-    ),
-    'a function constructed with a parameter, reading a var': (
-        "var k = 5; var add = new Function('a', 'return a + k'); console.log(add(1));"
-    ),
-    'a body reading its arguments': (
-        "let k = 5; console.log(Function('return k + arguments.length')());"
-    ),
-    'a body called under a local of the same name': (
-        "var k = 5; function g() { var k = 1; return Function('return k')(); } console.log(g());"
-    ),
-    'a string timer declaring a let the file declares': (
-        "let k = 1; setTimeout('let k = 2; console.log(k)', 0);"
-    ),
-}
-
-
-@requires_node
-class TestATopLevelNameAReadableBodyReadsIsKeptWhereTheBodyStaysPacked(TestBase):
-
-    @todo
-    def test_the_deobfuscation_behaves_as_the_program_does(self):
-        rows = A_TOP_LEVEL_NAME_A_READABLE_BODY_READS_WHERE_THE_BODY_STAYS_PACKED
-        self.assertEqual(
-            {
-                label: host_behavior(folded(source, strict=False), prelude=STRING_TIMERS)
-                for label, source in rows.items()
-            },
-            {label: host_behavior(source, prelude=STRING_TIMERS) for label, source in rows.items()},
-        )
-
-
 @requires_node
 class TestAnUnpackedBodyKeepsItsOwnDeclarationsFromTheLaterScriptsOfThePage(TestBase):
 
@@ -5083,49 +5039,6 @@ class TestAnUnpackedBodyKeepsItsOwnDeclarationsFromTheLaterScriptsOfThePage(Test
         self.assertEqual(
             host_behavior(output, prelude=STRING_TIMERS),
             host_behavior(source, prelude=STRING_TIMERS),
-        )
-
-
-A_WRAPPER_CODE_OUTSIDE_THE_TEXT_CALLS = {
-    'code run from a string the file cannot read': (
-        inspect.cleandoc("""
-            function f() { return 'x'; }
-            console.log(f());
-            Function(process.argv.length > 99 ? '' : 'console.log(f())')();
-        """),
-        (),
-    ),
-    'code run from a string the file cannot read, calling a function declared in a block': (
-        inspect.cleandoc("""
-            { function f() { return 'x'; } console.log(f()); }
-            Function(process.argv.length > 99 ? '' : 'console.log(f())')();
-        """),
-        (),
-    ),
-}
-
-
-def behavior_where_a_host_calls_run_and_onload(source: str) -> Behavior:
-    return host_behavior(source, calls=('run',), handlers=('onload',))
-
-
-@requires_node
-class TestAWrapperFunctionIsKeptWhereCodeOutsideTheTextCallsIt(TestBase):
-
-    @todo
-    def test_the_deobfuscation_behaves_as_the_program_does(self):
-        rows = A_WRAPPER_CODE_OUTSIDE_THE_TEXT_CALLS
-        self.assertEqual(
-            {
-                label: behavior_where_a_host_calls_run_and_onload(
-                    folded(source, strict=False, entrypoints=tuple(entrypoints))
-                )
-                for label, (source, entrypoints) in rows.items()
-            },
-            {
-                label: behavior_where_a_host_calls_run_and_onload(source)
-                for label, (source, _) in rows.items()
-            },
         )
 
 
@@ -5690,11 +5603,6 @@ class TestTheTrustingModelReadsEverySpellingOfARunOfCode(TestBase):
             [host_behavior(folded(source, strict=strict)) for strict in (False, True)],
             [host_behavior(source)] * 2,
         )
-
-    @backlog
-    def test_a_body_constructed_through_the_constructor_of_a_built_in_method_keeps_the_name_it_reads(self):
-        source = "var k = 5; var add = []['filter']['constructor']('a', 'return a + k'); console.log(add(1));"
-        self.assertEqual(host_behavior(folded(source, strict=False)), host_behavior(source))
 
     @wontfix(
         'a body that reads a top-level name and is built by a tagged template on Function is made up '

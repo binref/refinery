@@ -150,6 +150,7 @@ class ProgramFact(enum.Enum):
     TRUSTED_ROOTS_WRITTEN = 'trusted_roots_written'
     INSTALLS = 'installs'
     GLOBAL_KEYS_READ = 'global_keys_read'
+    TRUSTED_TEXT_SITES = 'trusted_text_sites'
 
 
 class EffectFact(enum.Enum):
