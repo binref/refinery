@@ -183,6 +183,18 @@ _cms = compile_asn1("""
             content     [0] EXPLICIT SignedData OPTIONAL
         }
 
+        EncryptedContentInfo ::= SEQUENCE {
+            contentType                OBJECT IDENTIFIER,
+            contentEncryptionAlgorithm AlgorithmIdentifier,
+            encryptedContent           [0] IMPLICIT OCTET STRING OPTIONAL
+        }
+
+        EncryptedData ::= SEQUENCE {
+            version              INTEGER,
+            encryptedContentInfo EncryptedContentInfo,
+            unprotectedAttrs     [1] IMPLICIT SET OF Attribute OPTIONAL
+        }
+
     END
 """, externals=_x509)
 
@@ -235,9 +247,44 @@ _pkcs12 = compile_asn1("""
             iterations INTEGER DEFAULT 1
         }
 
+        AuthenticatedSafeInfo ::= SEQUENCE {
+            contentType OBJECT IDENTIFIER,
+            content     [0] EXPLICIT ANY OPTIONAL
+        }
+
+        SafeContentsInfo ::= SEQUENCE {
+            contentType OBJECT IDENTIFIER,
+            content     [0] EXPLICIT ANY OPTIONAL
+        }
+
+        AuthenticatedSafe ::= SEQUENCE OF SafeContentsInfo
+
+        SafeBag ::= SEQUENCE {
+            bagId         OBJECT IDENTIFIER,
+            bagValue      [0] EXPLICIT ANY,
+            bagAttributes SET OF Attribute OPTIONAL
+        }
+
+        SafeContents ::= SEQUENCE OF SafeBag
+
+        CertBag ::= SEQUENCE {
+            certId    OBJECT IDENTIFIER,
+            certValue [0] EXPLICIT ANY
+        }
+
+        CRLBag ::= SEQUENCE {
+            crlId    OBJECT IDENTIFIER,
+            crlValue [0] EXPLICIT ANY
+        }
+
+        SecretBag ::= SEQUENCE {
+            secretTypeId OBJECT IDENTIFIER,
+            secretValue  [0] EXPLICIT ANY
+        }
+
         PFX ::= SEQUENCE {
             version  INTEGER,
-            authSafe ContentInfo,
+            authSafe AuthenticatedSafeInfo,
             macData  MacData OPTIONAL
         }
 
@@ -369,6 +416,34 @@ _ocsp = compile_asn1("""
         OCSPResponse ::= SEQUENCE {
             responseStatus ENUMERATED,
             responseBytes  [0] EXPLICIT ResponseBytes OPTIONAL
+        }
+
+        ResponderID ::= CHOICE {
+            byName [1] Name,
+            byKey  [2] OCTET STRING
+        }
+
+        SingleResponse ::= SEQUENCE {
+            certID           CertID,
+            certStatus       ANY,
+            thisUpdate       GeneralizedTime,
+            nextUpdate       [0] EXPLICIT GeneralizedTime OPTIONAL,
+            singleExtensions [1] EXPLICIT Extensions OPTIONAL
+        }
+
+        ResponseData ::= SEQUENCE {
+            version            [0] EXPLICIT INTEGER DEFAULT 0,
+            responderID        ResponderID,
+            producedAt         GeneralizedTime,
+            responses          SEQUENCE OF SingleResponse,
+            responseExtensions [1] EXPLICIT Extensions OPTIONAL
+        }
+
+        BasicOCSPResponse ::= SEQUENCE {
+            tbsResponseData    ResponseData,
+            signatureAlgorithm AlgorithmIdentifier,
+            signature          BIT STRING,
+            certs              [0] EXPLICIT SEQUENCE OF Certificate OPTIONAL
         }
 
     END
@@ -568,6 +643,18 @@ PRIVATE_KEYS: dict[str | bytes, SchemaType] = {
 The type of the private key that a PKCS#8 PrivateKeyInfo holds, by its algorithm.
 """
 
+BAG_TYPES: dict[str | bytes, SchemaType] = {
+    '1.2.840.113549.1.12.10.1.1' : PrivateKeyInfo,
+    '1.2.840.113549.1.12.10.1.2' : EncryptedPrivateKeyInfo,
+    '1.2.840.113549.1.12.10.1.3' : _pkcs12['CertBag'],
+    '1.2.840.113549.1.12.10.1.4' : _pkcs12['CRLBag'],
+    '1.2.840.113549.1.12.10.1.5' : _pkcs12['SecretBag'],
+    '1.2.840.113549.1.12.10.1.6' : _pkcs12['SafeContents'],
+}
+"""
+The type of the value of a PKCS#12 SafeBag, by its bag type.
+"""
+
 declare(_x509['Extension'], 'extnValue', ANY)
 declare(_x509['SubjectPublicKeyInfo'], 'subjectPublicKey', {'1.2.840.113549.1.1.1': ANY}, 'algorithm.algorithm')
 declare(PrivateKeyInfo, 'privateKey', PRIVATE_KEYS, 'privateKeyAlgorithm.algorithm')
@@ -581,6 +668,20 @@ declare(_cms['EncapsulatedContentInfo'], 'eContent', {
     '1.3.6.1.4.1.311.2.1.4'     : SpcIndirectDataContent,
     '1.2.840.113549.1.9.16.1.4' : Contains(TSTInfo),
 }, 'eContentType')
+declare(_pkcs12['AuthenticatedSafeInfo'], 'content', {
+    '1.2.840.113549.1.7.1' : Contains(_pkcs12['AuthenticatedSafe']),
+    '1.2.840.113549.1.7.2' : SignedData,
+}, 'contentType')
+declare(_pkcs12['SafeContentsInfo'], 'content', {
+    '1.2.840.113549.1.7.1' : Contains(_pkcs12['SafeContents']),
+    '1.2.840.113549.1.7.6' : _cms['EncryptedData'],
+}, 'contentType')
+declare(_pkcs12['SafeBag'], 'bagValue', BAG_TYPES, 'bagId')
+declare(_pkcs12['CertBag'], 'certValue', {'1.2.840.113549.1.9.22.1': Contains(Certificate)}, 'certId')
+declare(_pkcs12['CRLBag'], 'crlValue', {'1.2.840.113549.1.9.23.1': Contains(CertificateList)}, 'crlId')
+declare(_ocsp['ResponseBytes'], 'response', {'1.3.6.1.5.5.7.48.1.1': _ocsp['BasicOCSPResponse']}, 'responseType')
+declare(_ocsp['BasicOCSPResponse'], 'signature', ECDSA_SIGNATURES, 'signatureAlgorithm.algorithm')
+declare(_ocsp['Signature'], 'signature', ECDSA_SIGNATURES, 'signatureAlgorithm.algorithm')
 declare(_spc['SpcAttributeTypeAndOptionalValue'], 'value', {'1.3.6.1.4.1.311.2.1.15': SpcPeImageData}, 'type')
 declare(_spc['SpcSerializedObject'], 'serializedData', {PAGE_HASHES_CLASS_ID: ANY}, 'classId')
 

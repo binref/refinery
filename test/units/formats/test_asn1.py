@@ -2,8 +2,22 @@ import base64
 import json
 import unittest
 
+from Cryptodome.Util.asn1 import DerObject, DerSetOf
+
 from .. import TestUnitBase
 from . import test_pkcs7
+
+_elements = test_pkcs7._der_elements
+
+
+def _contents(element: bytes) -> bytes:
+    return DerObject().decode(element).payload
+
+
+def _members(element: bytes) -> list:
+    members = DerSetOf()
+    members.decode(element)
+    return [members[index] for index in range(len(members))]
 
 
 class TestASN1(TestUnitBase):
@@ -1028,3 +1042,88 @@ class TestASN1(TestUnitBase):
         del sec1['parameters']
         self.assertEqual(pkcs8['privateKey'], sec1)
         self.assertEqual(sec1['privateKey'], int(key.d).to_bytes(32, 'big').decode('latin1'))
+
+    def test_a_pkcs12_file_shows_its_bags(self):
+        authenticated_safe = _contents(_contents(_elements(_elements(self.PKCS12)[1])[1]))
+        encrypted, unencrypted = _elements(authenticated_safe)
+        encrypted_content_info = _elements(_contents(_elements(encrypted)[1]))[1]
+        bag, = _elements(_contents(_contents(_elements(unencrypted)[1])))
+        _, shrouded_key, attributes = _elements(bag)
+        attribute, = _members(attributes)
+        local_key_id, = _members(_elements(attribute)[1])
+        result = self._decode(self.PKCS12.hex())
+        safes = result['authSafe']['content']
+        self.assertEqual([safe['contentType'] for safe in safes], ['encryptedData', 'data'])
+        encrypted_result = safes[0]['content']['encryptedContentInfo']
+        self.assertEqual(encrypted_result['contentType'], 'data')
+        self.assertEqual(encrypted_result['contentEncryptionAlgorithm']['algorithm'], 'PBES2')
+        self.assertEqual(encrypted_result['encryptedContent'], _contents(_elements(encrypted_content_info)[2]).decode('latin1'))
+        bag_result, = safes[1]['content']
+        self.assertEqual(bag_result['bagId'], 'pkcs8ShroudedKeyBag')
+        self.assertEqual(bag_result['bagValue'], self._decode(_contents(shrouded_key).hex(), format='EncryptedPrivateKeyInfo'))
+        self.assertEqual(bag_result['bagAttributes'], [{'attrType': 'localKeyId', 'attrValues': [_contents(local_key_id).decode('latin1')]}])
+
+    def test_an_ocsp_response_shows_the_basic_response_it_holds(self):
+        basic = _contents(_elements(_contents(_elements(self.OCSP_RESPONSE)[1]))[1])
+        tbs, _, _, certificates = _elements(basic)
+        _, produced, responses = _elements(tbs)
+        single, = _elements(responses)
+        certificate, = _elements(_contents(certificates))
+        cert_id, status, this_update = _elements(single)
+        _, name_hash, key_hash, _ = _elements(cert_id)
+        result = self._decode(self.OCSP_RESPONSE.hex())
+        self.assertEqual(result['responseBytes']['responseType'], 'ocspBasic')
+        response = result['responseBytes']['response']
+        self.assertEqual(response['certs'], [self._decode(certificate.hex(), format='Certificate')])
+        self.assertEqual(response['signatureAlgorithm']['algorithm'], 'sha256WithRSAEncryption')
+        data = response['tbsResponseData']
+        self.assertEqual(data['responderID'], response['certs'][0]['tbsCertificate']['subject'])
+        self.assertEqual(data['producedAt'], _contents(produced).decode('ascii'))
+        single_result, = data['responses']
+        self.assertEqual(single_result['thisUpdate'], _contents(this_update).decode('ascii'))
+        self.assertEqual(status, bytes.fromhex('8200'))
+        self.assertEqual(single_result['certStatus'], {'tag': 'context-2', 'value': ''})
+        self.assertEqual(single_result['certID']['issuerNameHash'], _contents(name_hash).decode('latin1'))
+        self.assertEqual(single_result['certID']['issuerKeyHash'], _contents(key_hash).decode('latin1'))
+        self.assertEqual(single_result['certID']['serialNumber'], response['certs'][0]['tbsCertificate']['serialNumber'])
+
+    PKCS12 = base64.b64decode(
+        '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'
+    )
+
+    OCSP_RESPONSE = base64.b64decode(
+        'MIIDRwoBAKCCA0AwggM8BgkrBgEFBQcwAQEEggMtMIIDKTCBi6ESMBAxDjAMBgNVBAMMBVByb2JlGA8yMDI2MTIyMjE5NTAzNVow'
+        'ZDBiME0wCQYFKw4DAhoFAAQUvNYuQWqpgtGdV/sM9rLqZRlqLsIEFE4dxAunIEPKMJHwjupfTZGXxAO3AhQNA97bkstQCVCU//GB'
+        'MB+T7SeOQIIAGA8yMDI2MTIyMjE5NTAzNVowDQYJKoZIhvcNAQELBQADgYEAfhdumaDJfrRtMeVWmdHVMCuUMZIPmBzMc66kc4JI'
+        'NjhAOvo1/JVXTuXqoKE26r9Vyrb+r669SdiKDZqnzw5DiqLyn2y6Izs2b4tcipIYmgitP8wq6GBpr+LH4iinlrTZ+l/imx+nbQ6O'
+        'YmPw6aPoD+7rYAzZtN0XDh9DceOtctegggIEMIICADCCAfwwggFloAMCAQICFA0D3tuSy1AJUJT/8YEwH5PtJ45AMA0GCSqGSIb3'
+        'DQEBCwUAMBAxDjAMBgNVBAMMBVByb2JlMB4XDTI2MTIyMjE5NDI0NFoXDTI2MTIyMzE5NDI0NFowEDEOMAwGA1UEAwwFUHJvYmUw'
+        'gZ8wDQYJKoZIhvcNAQEBBQADgY0AMIGJAoGBAMI3Z5RViKn6DnhIGKf6inzbMlcqOHIci9KNBZNpvfMDse+VNJELcKbCXSMFeiDq'
+        'CA+gwSaGpJdO466tQLAcc55j8OhDbntb9ao3a+wKyH5zitumUdOEAjRYgp6R78clUyZ1Cm3NUv3n4YPdxpz17qIAHtwXsky2bZdc'
+        'pligucTrAgMBAAGjUzBRMB0GA1UdDgQWBBROHcQLpyBDyjCR8I7qX02Rl8QDtzAfBgNVHSMEGDAWgBROHcQLpyBDyjCR8I7qX02R'
+        'l8QDtzAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4GBAAJxfai+mdM7pBWD3DXqkVtxBIp5muHNLtnJcTbZZmdx//mT'
+        'kxI24t4Pr+ryKw9z4AisB0BuQdvJZOxnzTQShVrPuzTP+PX+LYFLWTH2lU4aQUc8QzZm4sPD3z2S8ZlI3+etg9ZOTsKki1GNeKGk'
+        'pm7KvnhiDMgSvVanH0e1x+WW'
+    )
