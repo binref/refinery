@@ -229,6 +229,12 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
                 "new Function('f', 'var p = String.prototype; p.split = f')(function () { return ['X']; });"
                 " console.log('a b'.split(' ')[0]);"
             ),
+            'a global function replaced through its this': (
+                "new Function('f', 'this.escape = f')(function () { return 'X'; }); console.log(escape('a b'));"
+            ),
+            'a global constructor replaced through its this': (
+                "new Function('f', 'this.String = f')(function () { return 'X'; }); console.log(String(5));"
+            ),
         })
 
     def test_a_top_level_name_a_body_reads_through_its_this_under_a_runtime_key_is_kept(self):
@@ -264,7 +270,39 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             'a timer run through its this': (
                 "var k = 1; new Function('this.setTimeout(\"k = 2\", 0)')(); setTimeout(function () { console.log(k); }, 5);"
             ),
+            'the global object a nested eval answers': (
+                "var k = 5; var g = new Function('n', 'return eval(\"this\")[n]'); console.log(g('k'));"
+            ),
+            'the global object its valueOf answers': (
+                "var k = 5; var g = new Function('n', 'return this.valueOf()[n]'); console.log(g('k'));"
+            ),
         })
+
+    def test_a_host_function_a_body_calls_through_the_global_object_keeps_the_global_it_writes(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'through its this under a computed key': (
+                "function stage() { result = 0; new Function('n', 'this[n](1)')('hostRun'); return result; }"
+                " console.log(stage());"
+            ),
+            'through a global object a body answers': (
+                "function stage() { result = 0; new Function('n', 'Function(\"return this\")()[n](1)')('hostRun');"
+                " return result; } console.log(stage());"
+            ),
+            'through a nested this': (
+                "function stage() { result = 0; new Function('n', '(function () { return this; })()[n](1)')('hostRun');"
+                " return result; } console.log(stage());"
+            ),
+        }, host=_A_HOST_FUNCTION_WRITING_RESULT)
+
+    def test_a_top_level_name_a_body_reads_through_a_window_of_the_page_is_kept(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'the parent of a window that is the top': (
+                "var k = 5; var g = new Function('n', 'return parent[n]'); console.log(g('k'));"
+            ),
+            'the view of the document': (
+                "var k = 5; var g = new Function('n', 'return document.defaultView[n]'); console.log(g('k'));"
+            ),
+        }, host='globalThis.parent = globalThis; globalThis.document = { defaultView: globalThis };')
 
     def test_a_body_the_parser_does_not_read_whole_keeps_every_global(self):
         nested = '(' * 200 + 'k' + ')' * 200

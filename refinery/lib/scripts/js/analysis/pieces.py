@@ -30,10 +30,13 @@ from typing import (
 from refinery.lib.scripts import Node, Statement
 from refinery.lib.scripts.analysis.units import UnitTree, UnitUpdate
 from refinery.lib.scripts.js.analysis.changes import Published
-from refinery.lib.scripts.js.analysis.environment import COMMONJS_WRAPPER_PARAMETERS, FileKind
+from refinery.lib.scripts.js.analysis.environment import (
+    COMMONJS_WRAPPER_PARAMETERS,
+    GLOBAL_OBJECT_ALIASES,
+    FileKind,
+)
 from refinery.lib.scripts.js.analysis.evaluation import evaluated_later
 from refinery.lib.scripts.js.analysis.model import (
-    GLOBAL_OBJECT_ALIASES,
     AnnexBCopy,
     AnnexBTarget,
     Binding,
@@ -795,7 +798,7 @@ def _may_be_the_object(node: Node | None) -> bool:
     Whether *node* may be the global object as far as its text tells: a node that may give it its
     value (`refinery.lib.scripts.js.analysis.model.object_leaves`) is a `this`, a name, or a
     property of what may be the object under a key that may spell it, as `window.window` is
-    (`refinery.lib.scripts.js.analysis.model.GLOBAL_OBJECT_ALIASES`).
+    (`refinery.lib.scripts.js.analysis.environment.GLOBAL_OBJECT_ALIASES`).
     """
     return any(
         isinstance(leaf, (JsIdentifier, JsThisExpression))

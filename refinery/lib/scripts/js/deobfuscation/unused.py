@@ -59,9 +59,12 @@ from refinery.lib.scripts.js.analysis.completion import (
 )
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import EffectModel
+from refinery.lib.scripts.js.analysis.environment import (
+    GLOBAL_OBJECT_ALIASES,
+    SAME_REALM_GLOBAL_OBJECT_ALIASES,
+)
 from refinery.lib.scripts.js.analysis.liveness import LivenessModel
 from refinery.lib.scripts.js.analysis.localization import localization_target
-from refinery.lib.scripts.js.analysis.environment import GLOBAL_OBJECT_ALIASES, SAME_REALM_GLOBAL_OBJECT_ALIASES
 from refinery.lib.scripts.js.analysis.model import (
     FUNCTION_NODES,
     Binding,
@@ -95,6 +98,7 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     var_declaration,
     walk_scope,
 )
+from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
     JsArrayExpression,
     JsArrayPattern,
@@ -135,7 +139,6 @@ from refinery.lib.scripts.js.model import (
     strip_parens,
     value_is_discarded,
 )
-from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.options import preserves_script_return
 from refinery.lib.scripts.js.strict import (
     is_bare_string_statement,

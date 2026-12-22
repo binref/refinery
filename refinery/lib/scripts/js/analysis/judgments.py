@@ -26,6 +26,7 @@ from refinery.lib.scripts.js.analysis.conversions import (
     ConversionSettlement,
 )
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel, build_dominance
+from refinery.lib.scripts.js.analysis.environment import GLOBAL_OBJECT_ALIASES
 from refinery.lib.scripts.js.analysis.evaluation import owns_a_run, walk_run
 from refinery.lib.scripts.js.analysis.foreign import may_run_code_it_does_not_hold
 from refinery.lib.scripts.js.analysis.intrinsics import (
@@ -42,7 +43,6 @@ from refinery.lib.scripts.js.analysis.intrinsics import (
 from refinery.lib.scripts.js.analysis.model import (
     _TESTED_FORMS,
     FUNCTION_NODES,
-    GLOBAL_OBJECT_ALIASES,
     Binding,
     BindingKind,
     ContainerRole,

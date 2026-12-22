@@ -42,15 +42,16 @@ from refinery.lib.resources import datapath
 from refinery.lib.scripts.js.builtins import ITERATOR_METHODS, OBJECT_PROTOTYPE_MEMBERS
 
 #: The spellings of the global object that name *this* realm's, which is the one a file's own
-#: top-level declarations are properties of. `GLOBAL_OBJECT_ALIASES` knows two more, `top` and
-#: `frames`, deliberately absent here: which document's global object each names depends on where
-#: the file runs — `top` is another document's in a framed one, and both are read by the document a
-#: frame is embedded in — so a removal must not trust either to be this realm's, since deleting a
-#: write for want of a reader in this file deletes one another document reads. A removal keys on
-#: this set; a reading of what code may reach keys on the wider one.
+#: top-level declarations are properties of. `GLOBAL_OBJECT_ALIASES` knows three more, `top`,
+#: `parent` and `frames`, deliberately absent here: which document's global object each names
+#: depends on where the file runs — `top` and `parent` are another document's in a framed one, and
+#: all three are read by the document a frame is embedded in — so a removal must not trust any of
+#: them to be this realm's, since deleting a write for want of a reader in this file deletes one
+#: another document reads. A removal keys on this set; a reading of what code may reach keys on the
+#: wider one.
 SAME_REALM_GLOBAL_OBJECT_ALIASES = frozenset({'globalThis', 'global', 'window', 'self'})
 
-GLOBAL_OBJECT_ALIASES = SAME_REALM_GLOBAL_OBJECT_ALIASES | frozenset({'top', 'frames'})
+GLOBAL_OBJECT_ALIASES = SAME_REALM_GLOBAL_OBJECT_ALIASES | frozenset({'top', 'parent', 'frames'})
 
 TIMER_NAMES = frozenset({'setTimeout', 'setInterval', 'setImmediate'})
 
@@ -322,7 +323,7 @@ _BROWSER_GLOBALS = frozenset({
 Global names a browser window exposes beyond `GUARANTEED_GLOBALS`. `window` and `self` are the same-realm
 aliases of the window's own global object; `top`, `parent`, and `frames` resolve too, but in a framed
 document they name another realm's global object, which is why the global-object finder keys its
-substitution to `refinery.lib.scripts.js.analysis.model.SAME_REALM_GLOBAL_OBJECT_ALIASES` — which admits
+substitution to `refinery.lib.scripts.js.analysis.environment.SAME_REALM_GLOBAL_OBJECT_ALIASES` — which admits
 `window` and `self` but not `top`, `parent`, or `frames` — rather than to mere existence. The set is
 conservative: a name is listed only where every current browser provides it.
 """

@@ -54,16 +54,16 @@ from typing import (
     cast,
 )
 
-from refinery.lib.scripts import Node, Statement, is_attached, owning_field, tree_version, written_since
+from refinery.lib.scripts import (
+    Node,
+    Statement,
+    is_attached,
+    owning_field,
+    tree_version,
+    written_since,
+)
 from refinery.lib.scripts.analysis.units import UnitTree, UnitUpdate, covering_unit
 from refinery.lib.scripts.js.analysis.changes import ModelChange, ProgramFact, Published
-from refinery.lib.scripts.js.analysis.texts import (
-    FUNCTION_KINDS,
-    CodeReading,
-    HeldBySource,
-    built_function_source,
-    read_code,
-)
 from refinery.lib.scripts.js.analysis.environment import (
     COMMONJS_WRAPPER_PARAMETERS,
     GLOBAL_OBJECT_ALIASES,
@@ -82,6 +82,13 @@ from refinery.lib.scripts.js.analysis.reads import (
     read_path,
     read_the_code_in,
     read_the_code_of,
+)
+from refinery.lib.scripts.js.analysis.texts import (
+    FUNCTION_KINDS,
+    CodeReading,
+    HeldBySource,
+    built_function_source,
+    read_code,
 )
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS, stands_at_the_top
 from refinery.lib.scripts.js.builtins import OBJECT_PROTOTYPE_MEMBERS, PURE_INTRINSIC_ROOTS
@@ -4386,23 +4393,27 @@ def _read_built_function(
     What the function a constructor of one of *kinds* builds from the texts *arguments* spells, the
     last the body and the others the parameters, as the language builds it
     (`refinery.lib.scripts.js.analysis.texts.built_function_source`), under every choice of their
-    texts (`refinery.lib.scripts.js.keys.code_texts`), read in *environment* (`_read_source`). A text
-    without one is read as an empty one, as code the trusting model takes for inert, and recorded
-    in *assumptions*. `None` where a choice builds a function the parser reads under none of
-    *kinds*, or where there are more choices than `_MOST_BUILT_FUNCTIONS`.
+    texts (`refinery.lib.scripts.js.keys.code_texts`), read in *environment* (`_read_source`) under
+    the first of *kinds* the parser reads it under: a body that reads as more than one kind reads
+    alike under each, but for a `yield` or an `await` the other kinds do not read. A text without
+    one is read as an empty one, as code the trusting model takes for inert, and recorded in
+    *assumptions*. `None` where a choice builds a function the parser reads under none of *kinds*,
+    or where there are more choices than `_MOST_BUILT_FUNCTIONS`.
     """
     choices = [code_texts(argument, assumptions) or ('',) for argument in arguments]
     if math.prod(len(texts) for texts in choices) > _MOST_BUILT_FUNCTIONS:
         return None
     readings: list[CodeReading] = []
     for *parameters, body in itertools.product(*choices):
-        read = [
-            reading for kind in kinds
-            if (reading := _read_source(built_function_source(parameters, body, kind), True, environment))
-        ]
-        if not read:
+        for kind in kinds:
+            if (reading := read_code(built_function_source(parameters, body, kind), True)) is not None:
+                break
+        else:
             return None
-        readings.extend(read)
+        source = built_function_source(parameters, body, kind)
+        if not reading.escapes and _reaches_beyond_its_names(source, True, environment):
+            reading = reading._replace(escapes=True)
+        readings.append(reading)
     return _joined(readings)
 
 

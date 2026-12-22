@@ -27,11 +27,11 @@ from refinery.lib.scripts import Node, _replace_in_parent, is_attached
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import EffectModel
+from refinery.lib.scripts.js.analysis.environment import GLOBAL_OBJECT_ALIASES
 from refinery.lib.scripts.js.analysis.evaluation import walk_run
 from refinery.lib.scripts.js.analysis.intrinsics import GLOBAL_OBJECT
 from refinery.lib.scripts.js.analysis.model import (
     FUNCTION_NODES,
-    GLOBAL_OBJECT_ALIASES,
     Binding,
     SemanticModel,
     call_of,

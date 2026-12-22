@@ -11,10 +11,12 @@ from typing import Generic, Hashable, Iterable, NamedTuple, TypeVar
 
 from refinery.lib.scripts import Node, spells_its_source
 from refinery.lib.scripts.js.analysis.environment import GLOBAL_OBJECT_ALIASES
-from refinery.lib.scripts.js.keys import expression_key, key_may_be
+from refinery.lib.scripts.js.keys import UNHELD, expression_key, key_is, key_may_be
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
+    JsAssignmentExpression,
     JsBlockStatement,
+    JsCallExpression,
     JsClassDeclaration,
     JsClassExpression,
     JsConditionalExpression,
@@ -31,6 +33,7 @@ from refinery.lib.scripts.js.model import (
     JsTemplateLiteral,
     JsThisExpression,
     JsUnaryExpression,
+    JsUpdateExpression,
     names_a_property,
     strip_parens,
 )
@@ -118,12 +121,13 @@ The nodes of code that leave code behind: functions, methods and accessors, and 
 """
 
 
-def read_code(source: str, function: bool = False) -> CodeReading | None:
+def read_code(source: str, function: bool = False, nested: bool = False) -> CodeReading | None:
     """
     What the program the source *source*, a string in code units, is spells, or `None` where the
     parser does not read the whole of the source (`refinery.lib.scripts.spells_its_source`): the
     language may read a text this parser does not. Where *function* says so, the source is a
     function a constructor builds (`built_function_source`), whose body is the code that runs.
+    Where *nested* says so, the source is a string inside such code, whose value goes to that code.
 
     Its names are every identifier, those it binds itself and the names of properties among them,
     and every string it spells, as the key `this["k"]` names `k`, with the names of the code each
@@ -131,14 +135,18 @@ def read_code(source: str, function: bool = False) -> CodeReading | None:
     them. It leaves code behind where it holds a function, a method, an accessor or a class, or a
     string that is such code: what it builds may run after the program itself ran.
 
-    It escapes where a `this` or a spelling of the global object (`GLOBAL_OBJECT_ALIASES`) stands
-    anywhere but as the object of a key it spells that is no such spelling, as the operand of
-    `typeof`, or as the value the code hands back: the value of a statement of a program, or what
-    the body of a function returns. The `this` of a function built from text is the global object
-    where it is called without a receiver, so `this[n]`, `for (p in this)` and `Reflect.get(this,
-    n)` may name any global, as may a string such code is.
+    It escapes where it may reach the global object under a key it does not spell
+    (`_reaches_the_global_object`): through a `this`, a spelling of the global object
+    (`GLOBAL_OBJECT_ALIASES`) or a key yielding it (`_KEYS_OF_THE_GLOBAL_OBJECT`), anywhere but as
+    the object of a key it reads that is no such key, as the operand of `typeof`, as a value no one
+    uses, or as the value the code hands back to the file: the value of a statement of a program, or
+    what the body of a function returns, which a nested source hands to no file. The `this` of a
+    function built from text is the global object where it is called without a receiver, so
+    `this[n]`, `for (p in this)` and `Reflect.get(this, n)` may name any global, `this.k = v`
+    may replace the global `k`, and `this.valueOf()[n]` may name any global, as may a string such
+    code is.
     """
-    held, reading = _held_readings.get(source, function)
+    held, reading = _held_readings.get(source, (function, nested))
     if held:
         return reading
     try:
@@ -146,8 +154,8 @@ def read_code(source: str, function: bool = False) -> CodeReading | None:
     except Exception:
         reading = None
     else:
-        reading = _read_parsed(parsed, function) if spells_its_source(parsed) else None
-    _held_readings.put(source, function, reading)
+        reading = _read_parsed(parsed, function, nested) if spells_its_source(parsed) else None
+    _held_readings.put(source, (function, nested), reading)
     return reading
 
 
@@ -187,24 +195,65 @@ def _handed_back(node: Node, body: Node | None) -> bool:
     return False
 
 
-def _reaches_the_global_object(node: Node, body: Node | None) -> bool:
+_KEYS_OF_THE_GLOBAL_OBJECT = GLOBAL_OBJECT_ALIASES | frozenset({'defaultView'})
+"""
+The keys under which a value may hand out the global object: a spelling of the object, read off
+the object itself, and the `defaultView` of a document.
+"""
+
+
+def _outermost(node: Node) -> Node:
     """
-    Whether *node*, a `this` or a spelling of the global object, may reach the global object under a
-    key the code does not spell (`read_code`).
+    The node *node* stands for once its parentheses are read through.
     """
+    while isinstance(parent := node.parent, JsParenthesizedExpression):
+        node = parent
+    return node
+
+
+def _written(member: JsMemberExpression) -> bool:
+    """
+    Whether the access *member* is stored into, updated or deleted.
+    """
+    node = _outermost(member)
+    parent = node.parent
+    if isinstance(parent, JsAssignmentExpression):
+        return parent.left is node
+    if isinstance(parent, JsUpdateExpression):
+        return True
+    return isinstance(parent, JsUnaryExpression) and parent.operator == 'delete'
+
+
+def _reaches_the_global_object(node: Node, body: Node | None, root: Node) -> bool:
+    """
+    Whether *node*, which may be the global object, may reach it under a key the code does not
+    spell (`read_code`), where *body* holds the statements whose values the code hands back to the
+    file, `None` where it hands none, and *root* is the program. Where *node* is the object of a
+    key, it does where the key may yield the object again, where the access is written, and where
+    the access is called and what the call answers reaches it in turn: a method of the object may
+    answer the object. The value of a statement below the top of the program goes nowhere.
+    """
+    node = _outermost(node)
     parent = node.parent
     if isinstance(parent, JsMemberExpression) and parent.object is node:
-        return key_may_be(parent, GLOBAL_OBJECT_ALIASES)
+        if key_may_be(parent, _KEYS_OF_THE_GLOBAL_OBJECT) or _written(parent):
+            return True
+        called = _outermost(parent)
+        if isinstance(call := called.parent, JsCallExpression) and call.callee is called:
+            return _reaches_the_global_object(call, body, root)
+        return False
     if isinstance(parent, JsUnaryExpression) and parent.operator == 'typeof':
         return False
-    return not _handed_back(node, body)
+    if isinstance(parent, JsExpressionStatement) and parent.parent is not root:
+        return False
+    return body is None or not _handed_back(node, body)
 
 
-def _read_parsed(parsed: Node, function: bool) -> CodeReading:
+def _read_parsed(parsed: Node, function: bool, nested: bool) -> CodeReading:
     names: set[str] = set()
     leaves_code = False
-    body = _body_of(parsed, function)
-    escapes = function and body is None
+    body = None if nested else _body_of(parsed, function)
+    escapes = function and not nested and body is None
     for node in parsed.walk():
         if isinstance(node, JsIdentifier):
             names.add(node.name)
@@ -212,17 +261,21 @@ def _read_parsed(parsed: Node, function: bool) -> CodeReading:
                 not escapes
                 and node.name in GLOBAL_OBJECT_ALIASES
                 and not names_a_property(node)
-                and _reaches_the_global_object(node, body)
+                and _reaches_the_global_object(node, body, parsed)
             ):
                 escapes = True
         elif isinstance(node, JsThisExpression):
-            escapes = escapes or _reaches_the_global_object(node, body)
+            escapes = escapes or _reaches_the_global_object(node, body, parsed)
+        elif isinstance(node, JsMemberExpression):
+            escapes = escapes or (
+                key_is(node, _KEYS_OF_THE_GLOBAL_OBJECT, UNHELD) and _reaches_the_global_object(node, body, parsed)
+            )
         elif isinstance(node, _LEAVING_CODE):
             leaves_code = True
         elif isinstance(node, (JsStringLiteral, JsTemplateLiteral)) and (text := expression_key(node)) is not None:
             names.add(text)
-            if text and (nested := read_code(text)) is not None:
-                names.update(nested.names)
-                leaves_code = leaves_code or nested.leaves_code
-                escapes = escapes or nested.escapes
+            if text and (inner := read_code(text, nested=True)) is not None:
+                names.update(inner.names)
+                leaves_code = leaves_code or inner.leaves_code
+                escapes = escapes or inner.escapes
     return CodeReading(frozenset(names), leaves_code, escapes)

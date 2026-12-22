@@ -408,6 +408,15 @@ class TestAGlobalObjectReturnedAsAFunctionsThisKeepsTheWritesReadThroughIt(TestB
 
     @todo
     @requires_node
+    def test_the_global_object_a_built_function_answers_keeps_the_var_another_reads_through_it(self):
+        source = (
+            "var k = 5; var g = new Function('return this'); var h = new Function('n', 'return g()[n]');"
+            " console.log(h('k'));"
+        )
+        self.assertEqual(host_behavior(folded(source, strict=False)), host_behavior(source))
+
+    @todo
+    @requires_node
     def test_a_functions_own_this_handed_on_or_stored_keeps_what_is_read_or_written_through_it(self):
         rows = {
             'handed to a body': (
@@ -5043,6 +5052,18 @@ class TestAnUnpackedBodyKeepsItsOwnDeclarationsFromTheLaterScriptsOfThePage(Test
 
 
 @requires_node
+class TestAStringTimerCalledUnderAnotherNameRunsItsText(TestBase):
+
+    @todo
+    def test_the_deobfuscation_behaves_as_the_program_does(self):
+        source = "var k = 1; var s = setTimeout; s('k = 2', 0); setTimeout(function () { console.log(k); }, 5);"
+        self.assertEqual(
+            [host_behavior(folded(source, strict=strict), prelude=STRING_TIMERS) for strict in (False, True)],
+            [host_behavior(source, prelude=STRING_TIMERS)] * 2,
+        )
+
+
+@requires_node
 class TestAnObjectWhoseMethodCodeRunFromATextCallsIsKept(TestBase):
 
     @todo
@@ -5104,32 +5125,6 @@ class TestAReadThroughTheGlobalObjectIsNoReadOfATopLevelLet(TestBase):
     def test_the_let_folds_beside_a_store_into_the_property_of_its_name(self):
         source = 'let k = 1; globalThis.k = 2; var r = k; console.log(r + 0);'
         self.assertIn('console.log(1);', folded(source))
-
-
-@requires_node
-class TestTheTrustingModelReadsCodeThroughWhichTheGlobalObjectEscapesAsOpaque(TestBase):
-
-    @todo
-    def test_a_host_function_the_code_calls_through_the_global_object_keeps_the_global_it_writes(self):
-        host = 'globalThis.hostRun = function () { globalThis.result = 42; };'
-        rows = {
-            'through its this under a computed key': (
-                "function stage() { result = 0; new Function('n', 'this[n](1)')('hostRun'); return result; }"
-                " console.log(stage());"
-            ),
-            'through a global object a body answers': (
-                "function stage() { result = 0; new Function('n', 'Function(\"return this\")()[n](1)')('hostRun');"
-                " return result; } console.log(stage());"
-            ),
-            'through a nested this': (
-                "function stage() { result = 0; new Function('n', '(function () { return this; })()[n](1)')('hostRun');"
-                " return result; } console.log(stage());"
-            ),
-        }
-        self.assertEqual(
-            {label: host_behavior(folded(source, strict=False), prelude=host) for label, source in rows.items()},
-            {label: host_behavior(source, prelude=host) for label, source in rows.items()},
-        )
 
 
 @requires_node
