@@ -1056,20 +1056,29 @@ class TamperingModel:
     def _invocations_of(self, function: Node) -> _Flow:
         """
         The positions *function*'s value reaches: the reads of the name it is invoked through, or
-        the function node itself when no name pins it — the immediate-invocation form. Kept per
-        function with the notes of what finding them read: the code around the function and around
-        every position the value reaches, in the runs evaluating them, and what each name the value
-        is stored in is, holds and where it is read.
+        the function node itself when no name pins it — the immediate-invocation form. A name the
+        value is stored in that code the model cannot read may name lets the value escape
+        (`_flow`): that code may call the function there any number of times and use what it
+        answers. Kept per function with the notes of what finding them read: the code around the
+        function and around every position the value reaches, in the runs evaluating them, and
+        what each name the value is stored in is, holds and where it is read.
         """
         return self._answers.flows.answer(function, lambda notes: self._compute_invocations_of(function, notes))
 
     def _compute_invocations_of(self, function: Node, notes: ReadNotes) -> _Flow:
         names = self.dominance.names_of(function, notes)
         frontier: list[Node] = [*names.reads] if names is not None else [function]
-        return self._flow(frontier, through_constructions=False, notes=notes)
+        return self._flow(frontier, through_constructions=False, notes=notes, reflection_escapes=True)
 
     @read_path(ReadKind.STANDING)
-    def _flow(self, frontier: list[Node], *, through_constructions: bool, notes: ReadNotes | None = None) -> _Flow:
+    def _flow(
+        self,
+        frontier: list[Node],
+        *,
+        through_constructions: bool,
+        notes: ReadNotes | None = None,
+        reflection_escapes: bool = False,
+    ) -> _Flow:
         """
         The one forward value-flow walk: every position that obtains a value the walk follows. The
         positions are read the same way whichever value is flowing — the callee of a call or `new`
@@ -1082,7 +1091,10 @@ class TamperingModel:
         *frontier* holds the nodes whose positions the walk starts from — the reads of a binding,
         or a value expression. A binding the walk follows must have its reads enumerable: dynamic
         references a `with` body records, or a write nothing attributes, make the flow escape
-        rather than guess at what runs. Where the walk is made for an answer kept with *notes*, it
+        rather than guess at what runs. With *reflection_escapes*, so does a binding code the
+        model cannot read may name (`SemanticModel.reflection_can_reach`). A walk without it looks
+        for where a code runner runs: such code is a site of its own there, ordered where it
+        stands. Where the walk is made for an answer kept with *notes*, it
         notes in them the code around every position, as the code of the unit holding what holds
         the position (`refinery.lib.scripts.js.analysis.model.SemanticModel.read_around`), and what
         each name it follows is, holds and where it is read.
@@ -1115,7 +1127,7 @@ class TamperingModel:
                     continue
                 invocations.append(parent)
                 continue
-            reads = self._stored_reads(parent, cursor, notes)
+            reads = self._stored_reads(parent, cursor, notes, reflection_escapes)
             if reads is None:
                 escapes.append(node)
             else:
@@ -1123,7 +1135,7 @@ class TamperingModel:
         return _Flow(invocations, escapes)
 
     def _stored_reads(
-        self, parent: Node, node: Node, notes: ReadNotes | None = None,
+        self, parent: Node, node: Node, notes: ReadNotes | None = None, reflection_escapes: bool = False,
     ) -> list[Node] | None:
         """
         The reads of the binding *node* is stored into by *parent* — a declarator initializer or
@@ -1131,7 +1143,9 @@ class TamperingModel:
         a name nor drops it as an expression statement, so the value escapes the walk's reading. A
         declarator stores into the binding its name resolves to where it stands
         (`SemanticModel.declarator_store_binding`). A binding with dynamic references or an
-        unattributed write also escapes: its reads do not enumerate what could invoke the value.
+        unattributed write also escapes, as does one code the model cannot read may name where
+        *reflection_escapes* says so (`_flow`): its reads do not enumerate what could invoke the
+        value.
         """
         if isinstance(parent, JsVariableDeclarator) and parent.init is node:
             if not isinstance(parent.id, JsIdentifier):
@@ -1154,6 +1168,8 @@ class TamperingModel:
             notes.read_name(binding)
         model = self.model
         if binding is None or model.dynamic_references(binding) or binding.has_indefinite_write:
+            return None
+        if reflection_escapes and model.reflection_can_reach(binding):
             return None
         return list(model.reads_of(binding))
 

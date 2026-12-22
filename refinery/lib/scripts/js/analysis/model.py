@@ -4533,9 +4533,10 @@ stores on its receiver.
 
 _RUNNERS_HANDED_ON = STRING_EVAL_NAMES | frozenset({'require'})
 """
-The host functions running code from a text that code built from a text may hand to the file:
-the model follows `var t = setTimeout` and `var r = require` written in the file, and nothing
-written in a text.
+The host functions running code from a text that code built from a text may hand to the file.
+What the file itself stores them under is followed: a name holding a timer from one round of the
+deobfuscation to the next (`timer_callee_name`), a name holding `require` to its calls
+(`SemanticModel._loads_code_from_outside`). What a text stores is not.
 """
 
 _held_suspected_reaches: HeldBySource[bool] = HeldBySource()
