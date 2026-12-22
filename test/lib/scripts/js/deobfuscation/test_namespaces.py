@@ -425,7 +425,6 @@ class TestNamespaceFlattening(_FlatteningTest):
         )
 
     @requires_node
-    @backlog
     def test_a_this_method_called_detached_at_the_top_level_still_reads_the_global_object(self):
         for call in [
             'console.log((0, NS.f)());',
@@ -949,6 +948,27 @@ A_KEY_NAMED_LIKE_A_GLOBAL_THE_SCRIPT_READS_THROUGH_THE_GLOBAL_OBJECT = {
             console.log(NS.g(), typeof this.g);
             """),
         prints('1 undefined'),
+        Reading.SCRIPT,
+    ),
+    'through the this of a function called bare': Program(
+        a_program("""
+            var NS = {};
+            NS.g = 1;
+            function f() { return typeof this.g; }
+            console.log(NS.g, f());
+            """),
+        prints('1 undefined'),
+        Reading.SCRIPT,
+    ),
+    'through a destructuring': Program(
+        a_program("""
+            var NS = {};
+            NS.g = [Date.now()];
+            NS.g.push(1);
+            var { g: q } = globalThis;
+            console.log(NS.g.length, typeof q);
+            """),
+        prints('2 undefined'),
         Reading.SCRIPT,
     ),
 }

@@ -556,6 +556,25 @@ A_FUNCTIONS_OWN_VARIABLE_LIFTED_INTO_A_SCRIPT = {
         prints('2', 'undefined'),
         Reading.SCRIPT,
     ),
+    'a function called once beside a delete of the name': Program(
+        a_program("""
+            function f() { var helper = [Date.now()]; helper.push(1); console.log(helper.length); }
+            f();
+            console.log(delete globalThis.helper);
+            """),
+        prints('2', 'true'),
+        Reading.SCRIPT,
+    ),
+    'a function called once beside a destructuring of the name': Program(
+        a_program("""
+            function f() { var helper = [Date.now()]; helper.push(1); console.log(helper.length); }
+            f();
+            var { helper: q } = globalThis;
+            console.log(typeof q);
+            """),
+        prints('2', 'undefined'),
+        Reading.SCRIPT,
+    ),
 }
 
 

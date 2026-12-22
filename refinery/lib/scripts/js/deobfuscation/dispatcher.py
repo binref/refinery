@@ -691,10 +691,11 @@ def _choose_names(
     underscore, otherwise it is `f`, and a numbered suffix is added where that name is taken: by
     another recovered function, by a binding of *scope* other than the router, by a use within
     *scope* a declaration of it would capture, or by a nearer binding a dispatch rewritten to it
-    sees; or where a declaration of it would be a property of the global object a host reads,
-    which the suffix must not be either
-    (`refinery.lib.scripts.js.deobfuscation.helpers.name_off_the_host`). A key read off the global
-    object as a string is not considered, since the obfuscation makes up its keys at random.
+    sees; or where a declaration of it would be a property of the global object a host reads, or
+    one the program reads through the object under a key it spells, which the suffix must not be
+    either (`refinery.lib.scripts.js.deobfuscation.helpers.name_off_the_host`). A key read off the
+    global object under a key only the run computes is not considered, since the obfuscation makes
+    up its keys at random.
     """
     exclude = (dispatcher.binding,)
     bases = {key: _name_base(key) for key in dispatcher.entries}

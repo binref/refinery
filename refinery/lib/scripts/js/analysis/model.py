@@ -2973,7 +2973,7 @@ class _UnitFacts(NamedTuple):
     a reader asks what the code installs (`SemanticModel.installs_in_code`); its declarators
     whose value is a read of `require` (*holders*,
     `SemanticModel._loads_through_names_holding_require`); and the keys under which it reads the
-    global object (*global_keys*, `SemanticModel._global_key_read_at`).
+    global object (*global_keys*, `SemanticModel._global_keys_read_at`).
     """
     facts: frozenset[_Fact]
     surfaces: tuple[tuple[int, Node], ...]
@@ -6550,7 +6550,7 @@ class SemanticModel:
     def global_keys_read(self) -> frozenset[str]:
         """
         The keys under which the program reads the global object through the object
-        (`_global_key_read_at`): what a declaration of the top scope of a script stores under one
+        (`_global_keys_read_at`): what a declaration of the top scope of a script stores under one
         of them is seen there, where no reference to the declaration shows it. A fact of the
         program (`ProgramFacts`).
         """
@@ -8189,8 +8189,7 @@ class SemanticModel:
                     loads.append((index, load))
                 if isinstance(declarator := node.parent, JsVariableDeclarator) and declarator.init is node:
                     holders.append(declarator)
-            if (key := self._global_key_read_at(node)) is not None:
-                global_keys.add(key)
+            global_keys.update(self._global_keys_read_at(node))
         if _Fact.CONSTRUCTOR_ESCAPES not in facts and concatenation_spells(concatenations, 'constructor'):
             facts.add(_Fact.CONSTRUCTOR_ESCAPES)
         return _UnitFacts(
@@ -8206,34 +8205,34 @@ class SemanticModel:
             _frozen(global_keys),
         )
 
-    def _global_key_read_at(self, node: Node) -> str | None:
+    def _global_keys_read_at(self, node: Node) -> Iterator[str]:
         """
-        The key under which *node* reads the global object through the object, or `None`: a
-        member access that is no plain store, on a base that may be the global object as a
-        reflection surface reads it (`is_global_object_base`, `names_the_global_object`, asked of
-        each node that may give the base its value), under a key the text spells, as
-        `globalThis.g`, `this.g` at the top of a script or `typeof window.g`; and an `in` test of
-        the object under such a key, as `'g' in globalThis`. What the object carries under that
-        key is seen there.
+        The keys under which *node* reads the global object through the object: a member access
+        that is no plain store, a `delete` and an update included, under a key the text spells, as
+        `globalThis.g`, `typeof this.g` or `delete window.g`; an `in` test under such a key, as
+        `'g' in globalThis`; and each property of an object pattern taking its value from the
+        object, as `var { g: q } = globalThis`. The base is one that may be the global object once
+        the program runs (`may_be_the_global_object`), the `this` of a function called without a
+        receiver among them. What the object carries under each key is seen there.
         """
         if isinstance(node, JsMemberExpression):
-            if is_member_write_target(node):
-                return None
-            base = node.object
-            key = key_text(node)
+            if not self.may_be_the_global_object(node.object):
+                return
+            if is_simple_assignment_target(node) or (key := key_text(node)) is None:
+                return
+            yield key
         elif isinstance(node, JsBinaryExpression) and node.operator == 'in':
-            base = node.right
-            key = expression_key(strip_parens(node.left))
-        else:
-            return None
-        if key is None:
-            return None
-        if not any(
-            is_global_object_base(leaf) or self.names_the_global_object(leaf)
-            for leaf in object_leaves(base)
-        ):
-            return None
-        return key
+            if not self.may_be_the_global_object(node.right):
+                return
+            if (key := expression_key(strip_parens(node.left))) is not None:
+                yield key
+        elif isinstance(node, (JsVariableDeclarator, JsAssignmentExpression)):
+            pattern, source = (node.id, node.init) if isinstance(node, JsVariableDeclarator) else (node.left, node.right)
+            if not isinstance(pattern, JsObjectPattern) or not self.may_be_the_global_object(source):
+                return
+            for prop in pattern.properties:
+                if isinstance(prop, JsProperty) and (key := key_text(prop)) is not None:
+                    yield key
 
     def _install_at(self, node: Node, assumed: KeyAssumptions) -> GlobalInstalls | None:
         """
