@@ -188,7 +188,7 @@ class TestVariableDemasking(_UnpackingTest):
                 """
                 var outer = function(p1) {
                   var v1;
-                  v1 = function(p0) {
+                  v1 = function(...[p0]) {
                     var v0;
                     v0 = p0 + p1;
                     return v0;
@@ -615,7 +615,7 @@ _A_REST_ARRAY_THE_PASS_UNPACKS: dict[str, tuple[str, str]] = {
         inspect.cleandoc(
             """
             class C {
-              m(p0) {
+              m(...[p0]) {
                 p0 = 9;
                 return arguments[0] + p0;
               }
@@ -1094,3 +1094,41 @@ class TestARestArrayIsUnpackedOnlyFromItsOwnName(TestBase):
 
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         each_program_still_prints_what_it_pins(self, A_REST_ARRAY_READ_THROUGH_A_CHAIN_OF_MEMBERS)
+
+
+A_REST_ARRAY_UNPACKED_IN_A_FUNCTION_WHOSE_LENGTH_IS_READ = {
+    'a rest array the masking writes': Program(
+        a_program("""
+            function add(...s) { s.length = 2; return s[0] + s[1]; }
+            console.log(add.length, add(1, 2));
+            """),
+        prints('0 3'),
+        Reading.COMMONJS,
+    ),
+    'a method of an object literal': Program(
+        a_program("""
+            var o = { m(...s) { s.length = 2; return s[0] * s[1]; } };
+            console.log(o.m.length, o.m(3, 4));
+            """),
+        prints('0 12'),
+        Reading.COMMONJS,
+    ),
+    'a function handed to a call': Program(
+        a_program("""
+            function arity(f) { return f.length; }
+            console.log(arity(function (...s) { s.length = 1; return s[0]; }));
+            """),
+        prints('0'),
+        Reading.COMMONJS,
+    ),
+}
+
+
+@requires_node
+class TestAnUnpackedRestParameterKeepsTheLengthOfTheFunction(TestBase):
+
+    def test_node_prints_what_each_row_pins(self):
+        node_prints_what_each_program_pins(self, A_REST_ARRAY_UNPACKED_IN_A_FUNCTION_WHOSE_LENGTH_IS_READ)
+
+    def test_the_deobfuscation_prints_what_the_program_prints(self):
+        each_program_still_prints_what_it_pins(self, A_REST_ARRAY_UNPACKED_IN_A_FUNCTION_WHOSE_LENGTH_IS_READ)

@@ -303,13 +303,15 @@ def _remove_truncation(body: JsBlockStatement, length_access: JsMemberExpression
 class _Unpacking(NamedTuple):
     """
     What the decision on one masked function found: the function, the parameter count its
-    truncation names, the truncating member, and every access of the rest array by key. Nodes and
-    plain values only, so the decision outlives the edits that the unpackings before it make.
+    truncation names, the truncating member, every access of the rest array by key, and the
+    `length` its parameters have to keep, `None` where nothing can read it. Nodes and plain values
+    only, so the decision outlives the edits that the unpackings before it make.
     """
     fn: JsFunctionExpression | JsFunctionDeclaration
     param_count: int
     length_access: JsMemberExpression
     accesses: dict[str, list[JsMemberExpression]]
+    length: int | None
 
 
 class JsRestArrayUnpacking(BatchedUnitTransformer[_Unpacking]):
@@ -401,7 +403,11 @@ class JsRestArrayUnpacking(BatchedUnitTransformer[_Unpacking]):
         nested functions included: before it, a slot past the truncated length still holds the
         argument passed at its index, and a value written to it is gone once the truncation runs;
         the fresh local the rewrite gives the slot holds neither. A nested function called before
-        the truncation reads the array as early as a read written there.
+        the truncation reads the array as early as a read written there. The function keeps the
+        `length` 0 its rest parameter gives it wherever a read of it may see the change
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reached_only_by_shown_calls`), and
+        its parameters then stay in a rest pattern
+        (`refinery.lib.scripts.js.deobfuscation.parameters.parameter_list`).
         """
         model = cache.model
         if len(fn.params) != 1:
@@ -442,10 +448,11 @@ class JsRestArrayUnpacking(BatchedUnitTransformer[_Unpacking]):
             return None
         if param_count > 0 and not any(str(i) in accesses for i in range(param_count)):
             return None
-        return _Unpacking(fn, param_count, length_access, accesses)
+        length = None if model.reached_only_by_shown_calls(fn) else 0
+        return _Unpacking(fn, param_count, length_access, accesses, length)
 
     def _unpack(self, unpacking: _Unpacking) -> bool:
-        fn, param_count, length_access, accesses = unpacking
+        fn, param_count, length_access, accesses, length = unpacking
         assert isinstance(fn.body, JsBlockStatement)
         if not accesses:
             _remove_truncation(fn.body, length_access)
@@ -453,7 +460,7 @@ class JsRestArrayUnpacking(BatchedUnitTransformer[_Unpacking]):
             return True
         taken = self._names_to_avoid(fn.body, accesses)
         names = _generate_names(param_count, set(accesses.keys()), taken)
-        parameters = parameter_list([JsIdentifier(name=name) for name in names.params], fn, None)
+        parameters = parameter_list([JsIdentifier(name=name) for name in names.params], fn, length)
         if parameters is None:
             return False
         self._minted[fn] = frozenset((*names.params, *names.local_names))

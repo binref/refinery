@@ -4087,14 +4087,6 @@ class TestALoadedFileReplacingABuiltinHoldsTheFoldBack(TestBase):
 
 
 A_LENGTH_AN_UNPACKED_REST_PARAMETER_CHANGES = {
-    'a rest array the masking writes': Program(
-        a_program("""
-            function add(...s) { s.length = 2; return s[0] + s[1]; }
-            console.log(add.length, add(1, 2));
-            """),
-        prints('0 3'),
-        Reading.COMMONJS,
-    ),
     'a function the control-flow recovery gives its parameters': Program(
         a_program("""
             function outer() {
