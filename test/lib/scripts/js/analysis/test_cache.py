@@ -1280,7 +1280,6 @@ class TestAnUnpinnedRunOfTheFileTheObfuscationCompressedAndScrambled(KeptAnalysi
 
 class TestAnUnpinnedRunApplyingEachPlanAsItIsDecided(KeptAnalysisTest):
 
-    @todo
     def test_it_reads_no_model_of_an_older_tree_and_reaches_the_output_of_a_pinned_run(self):
         for seed in (12, 15):
             source = generate(seed)

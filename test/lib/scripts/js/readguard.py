@@ -653,13 +653,11 @@ def _model_judging(question: _Question) -> SemanticModel:
     """
     model = _part().model
     asked = question.asked_of
-    if (
-        asked is None
-        or asked is model
-        or ModelCache.holding
-        or asked.root is not model.root
-        or not guard.served(asked)
-    ):
+    if asked is None or asked is model or ModelCache.holding:
+        return model
+    with guard.exempting():
+        other_tree = asked.root is not model.root
+    if other_tree or not guard.served(asked):
         return model
     return asked
 
