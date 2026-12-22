@@ -5,7 +5,7 @@ import inspect
 
 from typing import Callable
 
-from test import TestBase, backlog, fastest_processor_time, opportunity, skipped_without_pin
+from test import TestBase, fastest_processor_time, opportunity, skipped_without_pin
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
@@ -18,15 +18,16 @@ from test.lib.scripts.js.differential import (
     node_prints_what_each_row_pins,
     prints,
 )
-from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.node.oracle import host_behavior, requires_node
 from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named, top_statement_replaced
-from test.lib.scripts.js.run import A_SMALL_FUNCTION, a_later_run_and_one_from_scratch, lines_of_a_later_run, making_small_return_zero
+from test.lib.scripts.js.run import A_SMALL_FUNCTION, a_later_run_and_one_from_scratch, folded, lines_of_a_later_run, making_small_return_zero
 
 from refinery.lib.scripts import _remove_from_parent
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation import objectfold
 from refinery.lib.scripts.js.deobfuscation.objectfold import JsObjectFold
 from refinery.lib.scripts.js.model import JsScript
+from refinery.lib.scripts.js.options import DeobfuscationOptions
 
 
 class TestObjectFold(TestJsDeobfuscator):
@@ -124,7 +125,6 @@ class TestObjectFold(TestJsDeobfuscator):
             self._objectfold('var o = { p: 1 }; eval("x"); SINK(o.p);'),
         )
 
-    @backlog
     def test_script_scope_object_not_folded_past_a_direct_eval_of_unread_code(self):
         source = inspect.cleandoc(
             """
@@ -134,6 +134,50 @@ class TestObjectFold(TestJsDeobfuscator):
             """
         )
         self.assertEqual(source, self._objectfold(source))
+
+    def test_script_scope_object_not_folded_past_a_direct_eval_naming_a_holder_of_the_global_object(self):
+        source = inspect.cleandoc(
+            """
+            var G = this;
+            var k = 'o';
+            var o = { p: 1 };
+            eval('G[k].p = 2');
+            SINK(o.p);
+            """
+        )
+        self.assertEqual(source, self._objectfold(source))
+
+    def test_script_scope_object_not_folded_past_a_direct_eval_handing_back_the_global_object(self):
+        source = inspect.cleandoc(
+            """
+            var o = { p: 1 };
+            var g = eval('this');
+            g[K].p = 2;
+            SINK(o.p);
+            """
+        )
+        self.assertEqual(source, self._objectfold(source))
+
+    def test_script_scope_object_not_folded_past_a_function_built_through_the_global_object(self):
+        source = inspect.cleandoc(
+            """
+            var o = { p: 1 };
+            window.Function('a', 'o.p = a')(2);
+            SINK(o.p);
+            """
+        )
+        self.assertEqual(source, self._objectfold(source))
+
+    def test_the_trusting_model_keeps_an_object_past_a_direct_eval_reading_the_global_object_under_a_runtime_key(self):
+        source = inspect.cleandoc(
+            """
+            var k = 'o';
+            var o = { p: 1 };
+            eval('this[k].p = 2');
+            SINK(o.p);
+            """
+        )
+        self.assertEqual(source, self._run_transformer(source, JsObjectFold, DeobfuscationOptions(trust_eval=True)))
 
     def test_object_value_reassigned_through_with_not_folded(self):
         source = inspect.cleandoc(
@@ -253,15 +297,19 @@ class TestObjectFold(TestJsDeobfuscator):
 
     def test_method_forwarding_eval_into_a_callee_stays_indirect(self):
         self.assertEqual(
-            "(0, eval)('code');",
-            self._objectfold("var o = { m: function (x) { return x; } }; o.m(eval)('code');"),
+            "function f() {\n  return (0, eval)('code');\n}",
+            self._objectfold("function f() { var o = { m: function (x) { return x; } }; return o.m(eval)('code'); }"),
         )
 
     def test_method_forwarding_eval_into_a_read_stays_bare(self):
         self.assertEqual(
-            'typeof eval;',
-            self._objectfold('var o = { m: function (x) { return x; } }; typeof o.m(eval);'),
+            'function f() {\n  return typeof eval;\n}',
+            self._objectfold('function f() { var o = { m: function (x) { return x; } }; return typeof o.m(eval); }'),
         )
+
+    def test_a_script_scope_object_is_not_folded_past_an_eval_handed_on(self):
+        source = "var o = { m: function(x) {\n  return x;\n} };\no.m(eval)('code');"
+        self.assertEqual(source, self._objectfold(source))
 
     def test_regex_valued_property_not_folded(self):
         source = inspect.cleandoc(
@@ -1653,6 +1701,33 @@ AN_ACCESSOR_INSTALLED_ON_A_NAMESPACE_OBJECT = {
         console.log(q[k]);
     """): '3\n',
 }
+
+
+@requires_node
+class TestAnObjectCodeRunFromATextAPropertyHoldsReadsIsKept(TestBase):
+
+    def test_the_suspecting_model_keeps_an_object_a_packed_body_reads(self):
+        rows = {
+            'a packed body whose text a property holds': (
+                "var t = { x: 5 }; var o = { body: 'return a + t.x' }; console.log(t.x);"
+                " var g = new Function('a', o.body); console.log(g(1));"
+            ),
+            'a packed body whose text an element holds': (
+                "var p = ['return a + t.x']; var t = { x: 5 }; console.log(t.x);"
+                " var g = new Function('a', p[0]); console.log(g(1));"
+            ),
+        }
+        self.assertEqual(
+            {label: host_behavior(folded(source, strict=True)) for label, source in rows.items()},
+            {label: host_behavior(source) for label, source in rows.items()},
+        )
+
+    def test_a_property_an_indirect_eval_writes_is_read_after_it(self):
+        source = "var t = { x: 5 }; var o = { body: 't.x = 9' }; console.log(t.x); (0, eval)(o.body); console.log(t.x);"
+        self.assertEqual(
+            [host_behavior(folded(source, strict=strict)) for strict in (False, True)],
+            [host_behavior(source)] * 2,
+        )
 
 
 @requires_node

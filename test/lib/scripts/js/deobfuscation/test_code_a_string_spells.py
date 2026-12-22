@@ -800,7 +800,6 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             """),
         })
 
-    @backlog
     def test_an_object_the_code_names_is_neither_folded_nor_removed(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'a body writing a property of an object': (
@@ -837,7 +836,6 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             ),
         })
 
-    @backlog
     def test_text_a_name_holds_is_read_where_the_file_also_reads_the_names_it_uses(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'an eval of a constant': (

@@ -115,6 +115,7 @@ from refinery.lib.scripts.js.keys import (
     key_named,
     key_spells,
     key_text,
+    spelled_code_texts,
     string_spells,
 )
 from refinery.lib.scripts.js.lexer import is_identifier_name
@@ -4521,6 +4522,32 @@ def _read_source(source: str, function: bool, environment: HostEnvironment) -> C
     return reading
 
 
+_held_suspected_names: HeldBySource[frozenset[str] | None] = HeldBySource()
+
+
+def names_a_suspected_program_spells(source: str, environment: HostEnvironment) -> frozenset[str] | None:
+    """
+    The names the program the source *source* is may read or write as the suspecting model reads
+    it, or `None` where it may name any: the names it spells
+    (`refinery.lib.scripts.js.analysis.texts.read_code`), where it reaches the global object under no
+    key it does not spell, the value it hands back counted as reaching it, and a semantic model of
+    its own built in *environment* under the suspecting model finds no reflective surface in it,
+    through which it may build code that names others.
+    """
+    held, names = _held_suspected_names.get(source, environment)
+    if held:
+        return names
+    names = None
+    if (reading := read_code(source, nested=True)) is not None and not reading.escapes:
+        from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
+        with apart():
+            model = build_semantic_model(JsParser(from_code_units(source)).parse(), environment, trust_eval=False)
+            if not model.has_reflection_surface():
+                names = reading.names
+    _held_suspected_names.put(source, environment, names)
+    return names
+
+
 def _read_built_function(
     call: JsCallExpression | JsNewExpression,
     kinds: Sequence[str],
@@ -7703,6 +7730,35 @@ class SemanticModel:
         if owner is None or self._global_code_may_name(binding):
             return [*self.opaque_reflection_sites(), *texts]
         return [*self._direct_eval_sites(owner.node), *self._unread_source_sites(owner.node), *texts]
+
+    def runs_code_naming_nothing_of_the_file(self, site: Node) -> bool:
+        """
+        Whether the reflective surface *site* runs code that names nothing the file binds: it is a
+        direct `eval` call, or the callee of one, every text of whose code the call spells
+        (`refinery.lib.scripts.js.keys.spelled_code_texts`), and the program each text is names no
+        binding a lookup from the scope of the call finds (`names_a_suspected_program_spells`),
+        with no `with` body around the call, whose object may answer any of its names. The code
+        runs in the scope of the call, where it can reach a binding of the file by its name,
+        through the global object, or through code it builds, and the reading answers `None` for
+        the last two.
+        """
+        call = site if isinstance(site, JsCallExpression) else call_of(site)
+        if not isinstance(call, JsCallExpression) or not is_direct_eval_call(call) or not call.arguments:
+            return False
+        if (texts := spelled_code_texts(call.arguments[0])) is None:
+            return False
+        scope = self.scope_of(call)
+        cursor = scope
+        while cursor is not None:
+            if cursor.is_dynamic:
+                return False
+            cursor = cursor.parent
+        for text in texts:
+            if (names := names_a_suspected_program_spells(text, self.environment)) is None:
+                return False
+            if any(self.lookup(name, scope) is not None for name in names):
+                return False
+        return True
 
     def local_reachable_by_direct_eval(self, binding: Binding) -> bool:
         """

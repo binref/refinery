@@ -93,8 +93,9 @@ from test.lib.scripts.js.text import with_words
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.globalfinder import JsGlobalFinderInlining
+from refinery.lib.scripts.js.deobfuscation.objectfold import JsObjectFold
 from refinery.lib.scripts.js.model import static_string
-from refinery.lib.scripts.js.options import ExecutionModel
+from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 
@@ -5040,30 +5041,23 @@ class TestAnObjectWhoseMethodCodeRunFromATextCallsIsKept(TestBase):
             {label: [host_behavior(source)] * 2 for label, source in rows.items()},
         )
 
-    @todo
-    def test_the_suspecting_model_keeps_an_object_a_packed_body_reads(self):
-        rows = {
-            'a packed body whose text a property holds': (
-                "var t = { x: 5 }; var o = { body: 'return a + t.x' }; console.log(t.x);"
-                " var g = new Function('a', o.body); console.log(g(1));"
-            ),
-            'a packed body whose text an element holds': (
-                "var p = ['return a + t.x']; var t = { x: 5 }; console.log(t.x);"
-                " var g = new Function('a', p[0]); console.log(g(1));"
-            ),
-        }
-        self.assertEqual(
-            {label: host_behavior(folded(source, strict=True)) for label, source in rows.items()},
-            {label: host_behavior(source) for label, source in rows.items()},
-        )
 
-    @todo
-    def test_a_property_an_indirect_eval_writes_is_read_after_it(self):
-        source = "var t = { x: 5 }; var o = { body: 't.x = 9' }; console.log(t.x); (0, eval)(o.body); console.log(t.x);"
-        self.assertEqual(
-            [host_behavior(folded(source, strict=strict)) for strict in (False, True)],
-            [host_behavior(source)] * 2,
-        )
+class TestATextNamingANameThatHoldsTheGlobalObjectMayNameAnyGlobal(TestBase):
+
+    @backlog
+    def test_the_trusting_model_keeps_an_object_past_a_direct_eval_reading_it_through_a_holder(self):
+        source = inspect.cleandoc('''
+            var G = this;
+            var k = 'o';
+            var o = { p: 1 };
+            eval('SINK(G[k].p)');
+            SINK(o.p);
+        ''')
+        ast = JsParser(source).parse()
+        fold = JsObjectFold()
+        fold.options = DeobfuscationOptions(trust_eval=True)
+        fold.visit(ast)
+        self.assertEqual(JsSynthesizer().convert(ast), source)
 
 
 class TestAWildcardEntrypointKeepsOnlyTheFunctionsAHostCalls(TestBase):

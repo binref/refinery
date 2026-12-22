@@ -654,6 +654,17 @@ def _spelled_whole(argument: Node | None) -> bool:
     return static_string(choice) is not None
 
 
+def spelled_code_texts(argument: Node | None) -> tuple[str, ...] | None:
+    """
+    The texts the argument *argument* of a call that runs code may be (`code_texts`) where every
+    value it may give has one (`_spelled_whole`), and `None` where one has none: that value may be
+    any text. No fold changes a text the program spells, so nothing about the answer is assumed.
+    """
+    if not _spelled_whole(argument):
+        return None
+    return code_texts(argument, UNHELD)
+
+
 def call_code_texts(
     call: Node,
     index: int,

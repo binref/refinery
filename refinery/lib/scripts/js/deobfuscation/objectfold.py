@@ -137,6 +137,17 @@ def _build_property_map(
     return result
 
 
+def _code_it_cannot_read_may_name(model: SemanticModel, binding: Binding) -> bool:
+    """
+    Whether code the model cannot read may name *binding* where no reference the model records
+    stands (`refinery.lib.scripts.js.analysis.model.SemanticModel.reflection_surface_sites`), at a
+    site other than one running code that names nothing the file binds
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.runs_code_naming_nothing_of_the_file`).
+    An object such code may name cannot go, as the code would then find nothing under its name.
+    """
+    return not all(model.runs_code_naming_nothing_of_the_file(site) for site in model.reflection_surface_sites(binding))
+
+
 def _object_binds_this(prop_map: dict[str, Node]) -> bool:
     """
     Return whether any property value depends on `this` being supplied by the object, so that
@@ -608,6 +619,8 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
         if model.writes_of(binding) or model.singular_value(binding) is not init:
             return None
         if model.reached_from_outside(binding):
+            return None
+        if _code_it_cannot_read_may_name(model, binding):
             return None
         if not cache.effects.is_side_effect_free(init, {name.name}):
             return None
