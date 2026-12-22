@@ -3814,36 +3814,6 @@ class TestAStringTimerTheHostRefusesStillThrows(TestBase):
     pass
 
 
-A_FUNCTION_CALLED_THROUGH_THE_PACKED_ACCESSOR_OBJECT = {
-    'a function comparing this with the global object': Program(
-        a_program("""
-            Function("Q", "globalThis.helper = function () { return this === globalThis; }; console.log(Q['k']());")(
-              { get 'k'() { return helper; } }
-            );
-            """),
-        prints('false'),
-        Reading.COMMONJS,
-    ),
-}
-
-#: SECURITY: the packer's output for the program of the row above. It is only ever read as text and
-#: never run.
-PACKED_THIS = (
-    r'Function("cP2i872","globalThis[\"helper\"]=function(){return this===globalThis};return c'
-    r'onsole[\"log\"](cP2i872[\"JC7DQ0X\"]());")({get"JC7DQ0X"(){return helper}});'
-)
-
-
-@requires_node
-@one_expected_failure_per_program(A_FUNCTION_CALLED_THROUGH_THE_PACKED_ACCESSOR_OBJECT, todo)
-class TestAFunctionCalledThroughThePackedAccessorObjectKeepsItsReceiver(TestBase):
-
-    @backlog
-    def test_the_packers_own_output_does_not_call_the_function_bare(self):
-        output = deobfuscate_source(PACKED_THIS, execution=ExecutionModel.commonjs)
-        self.assertNotIn('helper()', output)
-
-
 A_FILE_AWAITING_AT_ITS_TOP_LEVEL = {
     'a payload only sloppy code runs as written': Program(
         a_program("""

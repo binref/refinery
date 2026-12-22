@@ -3912,6 +3912,47 @@ class TestAPackTheBareNamesDoNotReproduce(_ReflectionTest):
         source = 'Function("p", "console.log(p.e(\'typeof y\'));")({ get e() { return eval; } });'
         self.assertEqual(self._reflect(source), printed(source))
 
+    def test_a_call_through_a_getter_returning_a_function_that_reads_no_receiver_is_made_on_the_name(self):
+        source = (
+            'function twice(x) { return 2 * x; }'
+            ' Function("Q", "console.log(Q[\'k\'](2));")({ get \'k\'() { return twice; } });'
+        )
+        self.assertEqual(
+            self._reflect(source),
+            'function twice(x) {\n  return 2 * x;\n}\nconsole.log(twice(2));',
+        )
+
+
+A_FUNCTION_CALLED_THROUGH_THE_PACKED_ACCESSOR_OBJECT = {
+    'a function comparing this with the global object': Program(
+        a_program("""
+            Function("Q", "globalThis.helper = function () { return this === globalThis; }; console.log(Q['k']());")(
+              { get 'k'() { return helper; } }
+            );
+            """),
+        prints('false'),
+        Reading.COMMONJS,
+    ),
+}
+
+#: SECURITY: the packer's output for the program of the row above. It is only ever read as text and
+#: never run.
+PACKED_THIS = (
+    r'Function("cP2i872","globalThis[\"helper\"]=function(){return this===globalThis};return c'
+    r'onsole[\"log\"](cP2i872[\"JC7DQ0X\"]());")({get"JC7DQ0X"(){return helper}});'
+)
+
+
+@requires_node
+class TestAFunctionCalledThroughThePackedAccessorObjectKeepsItsReceiver(TestBase):
+
+    def test_the_deobfuscation_prints_what_the_program_prints(self):
+        each_program_still_prints_what_it_pins(self, A_FUNCTION_CALLED_THROUGH_THE_PACKED_ACCESSOR_OBJECT)
+
+    def test_the_packers_own_output_does_not_call_the_function_bare(self):
+        output = deobfuscate_source(PACKED_THIS, execution=ExecutionModel.commonjs)
+        self.assertNotIn('helper()', output)
+
 
 @requires_node
 class TestAConstructionWhoseTextClosesTheFunctionStillThrows(TestBase):

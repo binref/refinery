@@ -548,11 +548,34 @@ def _parse_built_function(parameters: str, body: str) -> tuple[JsScript, JsFunct
     return parsed, function
 
 
+def _calls_on_the_name_pass_no_receiver_it_reads(name: str, models: Iterable[SemanticModel]) -> bool:
+    """
+    Whether a call made on the name *name* runs what the name holds as a call through a getter of
+    the packing object runs it, which passes the object as `this`: every value the name holds in
+    each of *models* is a function that reads no receiver of its own (`references_receiver_this`),
+    and the values are complete, or no model binds the name but as one the host supplies and the
+    code never writes, as the `require` of a CommonJS file, which then names a function of the host.
+    """
+    for model in models:
+        if (binding := model.root_scope.bindings.get(name)) is None:
+            continue
+        if binding.supplied_by_host and not binding.writes:
+            continue
+        values, complete = model.binding_values(binding)
+        if not complete:
+            return False
+        for value in values:
+            if not isinstance(value, FUNCTION_NODES) or references_receiver_this(value):
+                return False
+    return True
+
+
 def _substitute_proxy_accesses(
     parsed: JsScript,
     body_model: SemanticModel,
     param_name: str,
     proxy: NameProxy,
+    model: SemanticModel,
 ) -> list[JsIdentifier] | None:
     """
     Replace every free `param[key]` access in the parsed code with what
@@ -562,7 +585,10 @@ def _substitute_proxy_accesses(
     function's own and is left alone, while a top-level binding of the name aliases the parameter
     itself, which no script splice reproduces, so it fails, as does a free use that is not a member
     access, since it uses the proxy object as a value. A call through a method reads the name after
-    its arguments, where the call on the bare name reads it before them, and fails too.
+    its arguments, where the call on the bare name reads it before them, and fails too. A call
+    through a getter passes the object as `this`, which the call on the name does not, and fails
+    where a function the name may hold, in the body or in the file *model* describes, reads its
+    receiver (`_calls_on_the_name_pass_no_receiver_it_reads`).
     """
     bound = body_model.root_scope.bindings.get(param_name)
     if bound is not None and bound.kind is not BindingKind.IMPLICIT_GLOBAL:
@@ -581,6 +607,11 @@ def _substitute_proxy_accesses(
             return None
         stand_in = proxy.stand_in(member)
         if stand_in is None or stand_in.late is not None:
+            return None
+        if stand_in.receiver and not all(
+            _calls_on_the_name_pass_no_receiver_it_reads(written.name, (body_model, model))
+            for written, _ in stand_in.names
+        ):
             return None
         _replace_in_parent(member, stand_in.node)
         replaced.extend(written for written, _ in stand_in.names)
@@ -650,7 +681,7 @@ def _try_unpack_function_constructor(
         return parsed, frozenset(), []
     body_model = build_semantic_model(parsed)
     originally_free = _body_free_names(body_model, parsed)
-    replaced = _substitute_proxy_accesses(parsed, body_model, param_name, proxy)
+    replaced = _substitute_proxy_accesses(parsed, body_model, param_name, proxy, model)
     if replaced is None:
         return None
     introduced = {ident.name for ident in replaced}
