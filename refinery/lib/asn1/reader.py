@@ -464,8 +464,10 @@ class _Decoder:
         fields = schema.fields
         if self.strict:
             children = node.children or []
+            if node.problem is not None or len(children) > len(fields):
+                raise _Mismatch(F'elements of the record at offset {node.start} do not line up')
             placement = _by_tag(fields, children)
-            if node.problem is not None or None in placement:
+            if None in placement:
                 raise _Mismatch(F'elements of the record at offset {node.start} do not line up')
             placed = set(placement)
             for index, field in enumerate(fields):
@@ -917,6 +919,14 @@ def decode(data: bytes | bytearray | memoryview, schema: SchemaType, strict: boo
         if strict:
             raise ASN1SchemaMismatch('no element to decode')
         return Decoding(view, None, None, [])
+    return _Decoder(view, strict).root(node, schema)
+
+
+def decode_element(view: memoryview, node: Node, schema: SchemaType, strict: bool = False) -> Decoding:
+    """
+    Decodes an element that `refinery.lib.asn1.tree.parse` read from the buffer by the schema, as
+    `decode` does; one element can be decoded by several schemas in turn.
+    """
     return _Decoder(view, strict).root(node, schema)
 
 

@@ -1,4 +1,12 @@
+import base64
+
+from refinery.lib.asn1 import reader, tree
+from refinery.lib.asn1.tree import parse
+from refinery.units.pattern import carve_der
+
+from ... import backlog, lines_executed, todo
 from .. import TestUnitBase
+from ..formats import test_pkcs7
 from . import DER_SEQUENCE
 
 
@@ -41,3 +49,55 @@ class TestCarveDER(TestUnitBase):
         self.assertListEqual(
             [result['start'] for result in results],
             [10, 10 + len(DER_SEQUENCE) + 5])
+
+    def test_a_streamed_cms_message_is_carved_whole(self):
+        data = bytes(10) + self.STREAMED_CMS + bytes(10)
+        self.assertListEqual(data | self.load() | [], [self.STREAMED_CMS])
+
+    def test_a_sequence_holding_an_end_of_contents_marker_is_not_carved(self):
+        data = bytes(3) + bytes.fromhex('30050201010000') + bytes(3)
+        self.assertListEqual(data | self.load() | [], [])
+
+    def test_a_sequence_whose_child_runs_past_its_end_is_not_carved(self):
+        data = bytes(3) + bytes.fromhex('3006020101020405') + bytes(3)
+        self.assertListEqual(data | self.load() | [], [])
+
+    @todo
+    def test_a_signature_longer_than_ten_kilobytes_is_carved_whole(self):
+        data = bytes(test_pkcs7.TestPKCS7.SIGNATURE1)
+        root = parse(memoryview(data))
+        assert root is not None
+        signature = data[:root.end]
+        self.assertGreater(len(signature), 10_000)
+        data = bytes(5) + signature + bytes(5)
+        self.assertEqual((data | self.load() | [])[0], signature)
+
+    @backlog
+    def test_the_work_of_carving_grows_linearly_with_the_input(self):
+        def work(count: int) -> int:
+            data = bytes.fromhex('0406308227000500') * count
+            return lines_executed(lambda: data | self.load() | [], carve_der, tree, reader)
+        self.assertWorkGrowsLinearly(work, 50)
+
+    STREAMED_CMS = base64.b64decode(
+        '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'
+    )

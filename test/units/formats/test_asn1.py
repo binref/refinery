@@ -3,6 +3,7 @@ import json
 import unittest
 
 from .. import TestUnitBase
+from . import test_pkcs7
 
 
 class TestASN1(TestUnitBase):
@@ -983,3 +984,30 @@ class TestASN1(TestUnitBase):
         # Inner is indefinite with only a=1 present (00 00 ends it); d=9 belongs to Root
         reader = ASN1Reader(bytes.fromhex('300a30800201010000020109'), bigendian=True)
         self.assertEqual(reader.decode_with_schema(schema), {'inner': {'a': 1}, 'd': 9})
+
+    def test_padding_after_the_element_does_not_change_the_format(self):
+        signature = bytes(test_pkcs7.TestPKCS7.SIGNATURE1)
+        for padding in (0, 7):
+            with self.subTest(padding=padding):
+                result = json.loads(bytes(self.load()(signature + bytes(padding))))
+                self.assertEqual(result['contentType'], 'signedData')
+                self.assertEqual(result['content']['signerInfos'][0]['version'], 1)
+
+    def test_every_level_of_a_nesting_is_shown(self):
+        self.assertEqual(self._decode('300730053003020101'), [[[1]]])
+
+    def test_a_bit_string_with_unused_bits_is_shown_as_its_bits(self):
+        self.assertEqual(self._decode('03020780'), '1')
+
+    def test_a_named_format_is_applied_to_data_that_no_format_fits_by_default(self):
+        self.assertEqual(self._decode('3006020105020103'), [5, 3])
+        self.assertEqual(self._decode('3006020105020103', format='RSAPublicKey'), {'modulus': 5, 'publicExponent': 3})
+
+    def test_a_named_format_keeps_what_does_not_fit_in_its_raw_form(self):
+        self.assertEqual(self._decode('30060201050101ff', format='RSAPublicKey'), {'modulus': 5, '...': [True]})
+
+    def test_format_names_ignore_case(self):
+        self.assertEqual(self._decode('3006020105020103', format='rsapublickey'), {'modulus': 5, 'publicExponent': 3})
+
+    def test_the_size_floor_of_a_format_is_compared_with_the_element_and_not_with_the_input(self):
+        self.assertEqual(self._decode('3006020105020103' + '00' * 40), [5, 3])
