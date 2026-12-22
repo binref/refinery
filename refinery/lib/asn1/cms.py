@@ -10,6 +10,7 @@ import hashlib
 from refinery.lib.asn1.defs import Certificate, ContentInfo, SignedContentInfo
 from refinery.lib.asn1.reader import Element, Items, Record, decode
 from refinery.lib.asn1.schema import Seq, Set
+from refinery.lib.asn1.tree import damaged
 from refinery.lib.asn1.values import BitString, Invalid, ObjectId, Time
 
 
@@ -83,7 +84,7 @@ def _json(item: object) -> object:
                 result[key] = _attributes(entry)
             else:
                 result[key] = _json(entry)
-        if schema is Certificate and not item.damaged:
+        if schema is Certificate and not damaged(item.node):
             node = item.node
             result['fingerprint'] = hashlib.sha1(item.view[node.start:node.end]).hexdigest()
         return result
@@ -109,10 +110,12 @@ def _json(item: object) -> object:
 def parse_content_info(data: bytes | bytearray | memoryview, signed: bool = False) -> dict:
     """
     Decode a PKCS#7/CMS ContentInfo and return it as data ready for JSON serialization. Damaged
-    parts are kept as far as their bytes allow; a certificate is annotated with its SHA-1
-    fingerprint only when nothing in it is damaged. Negative integers are converted to their
-    unsigned representation and integers beyond 64 bits to hexadecimal text. When `signed` is
-    set, the content is decoded as SignedData, whatever content type the ContentInfo names.
+    parts are kept as far as their bytes allow. A certificate is annotated with the SHA-1 of its
+    bytes as its fingerprint, unless they are not one well-formed element: when it is cut or its
+    lengths disagree with its contents, which bytes are the certificate is not known. Negative
+    integers are converted to their unsigned representation and integers beyond 64 bits to
+    hexadecimal text. When `signed` is set, the content is decoded as SignedData, whatever content
+    type the ContentInfo names.
     """
     result = decode(data, SignedContentInfo if signed else ContentInfo).value
     if not isinstance(result, Record):

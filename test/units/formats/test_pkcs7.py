@@ -115,6 +115,13 @@ class TestPKCS7(TestUnitBase):
         self.assertEqual(expected, self.FINGERPRINTS[2:])
         self.assertEqual([certificate['fingerprint'] for certificate in nested['content']['certificates']], expected)
 
+    def test_a_certificate_with_a_value_that_does_not_decode_keeps_its_fingerprint(self):
+        damaged = bytearray(self._signature())
+        damaged[damaged.index(b'DigiCert Inc')] = 0xE9
+        expected = [hashlib.sha1(certificate).hexdigest() for certificate in _der_certificates(bytes(damaged))]
+        self.assertNotEqual(expected, self.FINGERPRINTS)
+        self.assertEqual(self._fingerprints(bytes(damaged)), expected)
+
     def test_certificate_name_and_time_transforms(self):
         result = json.loads(self.load()(self.SIGNATURE1))
         tbs = result['content']['certificates'][0]['tbsCertificate']
@@ -199,7 +206,7 @@ class TestPKCS7(TestUnitBase):
         self.assertEqual(tbs['subject']['commonName'], 'DigiCert SHA2 Assured ID Timestamping CA')
         self.assertIn('subjectPublicKeyInfo', tbs)
         self.assertIn('extensions', tbs)
-        self.assertEqual(self._fingerprints(data), [self.FINGERPRINTS[0], None, *self.FINGERPRINTS[2:]])
+        self.assertEqual(self._fingerprints(data), [hashlib.sha1(certificate).hexdigest() for certificate in _der_certificates(data)])
         self.assertIn('sid', result['content']['signerInfos'][0])
 
     def test_fields_after_an_appended_element_are_kept(self):
@@ -211,7 +218,7 @@ class TestPKCS7(TestUnitBase):
         self.assertEqual(certificate['tbsCertificate']['subject']['commonName'], 'DigiCert Timestamp 2021')
         self.assertEqual(certificate['signatureAlgorithm']['algorithm'], 'sha256WithRSAEncryption')
         self.assertIn('signatureValue', certificate)
-        self.assertEqual(self._fingerprints(data), [None, *self.FINGERPRINTS[1:]])
+        self.assertEqual(self._fingerprints(data), [hashlib.sha1(certificate).hexdigest() for certificate in _der_certificates(data)])
 
     def test_a_certificate_length_one_byte_off_costs_no_other_certificate(self):
         data = self._signature()
