@@ -2056,6 +2056,15 @@ class TestAStringTimerCalledUnderAnotherNameRunsItsText(_EachModel):
                 "var k = 1; function later(t) { t('k = 2', 0); } later(setTimeout);"
                 " setTimeout(function () { console.log(k); }, 5);"
             ),
+            'a comma callee handing on a name holding the timer': (
+                "var k = 1; var s = setTimeout; (0, s)('k = 2', 0); setTimeout(function () { console.log(k); }, 5);"
+            ),
+            'a comma callee handing on the timer': (
+                "var k = 1; (0, setTimeout)('k = 2', 0); setTimeout(function () { console.log(k); }, 5);"
+            ),
+            'a callee storing the timer': (
+                "var k = 1; var s; (s = setTimeout)('k = 2', 0); setTimeout(function () { console.log(k); }, 5);"
+            ),
         })
 
 

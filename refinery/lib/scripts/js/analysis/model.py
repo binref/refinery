@@ -4255,23 +4255,37 @@ def timer_callee_name(callee: Node | None, assumptions: KeyAssumptions) -> str |
     one as the global object would report a surface for `this.setTimeout(f)` on any receiver at all
     - and a surface freezes every removal in the file it is found in.
 
-    Any other name reads as a timer an earlier round of the deobfuscation call found it may hold
-    (`refinery.lib.scripts.js.keys.KnownKeys.names_at`), and otherwise as none, which *assumptions*
-    records and checks where the name is the callee of a call
-    (`refinery.lib.scripts.js.keys.KeyAssumptions.check_callee`): `var s = setTimeout` makes
-    `s('code', 0)` a timer.
+    A form handing on the value of an operand (`forwarded_operands`, `_stored_values`) names a
+    timer one of its operands names, as `(0, setTimeout)` and `(s = setTimeout)` do. Any other name,
+    and such a form, reads as a timer an earlier round of the deobfuscation call found it may be
+    (`refinery.lib.scripts.js.keys.KnownKeys.names_at`), as the first of them by name where it may
+    be more than one, and otherwise as none, which *assumptions* records and checks where it is the
+    callee of a call (`refinery.lib.scripts.js.keys.KeyAssumptions.check_callee`):
+    `var s = setTimeout` makes `s('code', 0)` a timer.
     """
     callee = strip_parens(callee)
-    if isinstance(callee, JsIdentifier):
-        if callee.name in STRING_EVAL_NAMES:
-            return callee.name
-        if known := assumptions.known.names_at(callee) & STRING_EVAL_NAMES:
-            return min(known)
-        if (call := call_of(callee)) is not None:
-            assumptions.check_callee(callee, call, STRING_EVAL_NAMES, _timers_spelled)
+    if callee is None:
         return None
-    if isinstance(callee, JsMemberExpression) and _is_a_named_global_object_base(callee.object):
-        return code_key(callee, STRING_EVAL_NAMES, assumptions)
+    if isinstance(callee, JsMemberExpression):
+        if _is_a_named_global_object_base(callee.object):
+            return code_key(callee, STRING_EVAL_NAMES, assumptions)
+        return None
+    if isinstance(callee, JsIdentifier) and callee.name in STRING_EVAL_NAMES:
+        return callee.name
+    if isinstance(callee, JsAssignmentExpression):
+        operands = _stored_values(callee)
+    else:
+        operands = forwarded_operands(callee)
+    if operands is not None:
+        for operand in operands:
+            if (name := timer_callee_name(operand, assumptions)) is not None:
+                return name
+    elif not isinstance(callee, JsIdentifier):
+        return None
+    if known := assumptions.known.names_at(callee) & STRING_EVAL_NAMES:
+        return min(known)
+    if (call := call_of(callee)) is not None:
+        assumptions.check_callee(callee, call, STRING_EVAL_NAMES, _timers_spelled)
     return None
 
 
@@ -4796,6 +4810,7 @@ class StoredAnswers:
     table_ways: dict[JsObjectExpression, _Way | None] = field(default_factory=dict)
     direct_eval_sites: dict[Node, list[Node]] = field(default_factory=dict)
     unread_source_sites: dict[Node, list[Node]] = field(default_factory=dict)
+    timers_held: dict[Binding, frozenset[str]] = field(default_factory=dict)
 
 
 class SemanticModel:
@@ -6116,13 +6131,20 @@ class SemanticModel:
         The functions running a string of code the callee *callee* may be by what the program
         spells (`timer_callee_name`): those it names itself, through the forms that hand a value on,
         and those a name it may be holds (`_values_through_names`), as `s` is `setTimeout` after
-        `var s = setTimeout`.
+        `var s = setTimeout`. The answer for a name is found once for the version of the model, as
+        every call through the name asks it.
         """
+        binding = self.resolve(name) if isinstance(name := strip_parens(callee), JsIdentifier) else None
+        if binding is not None and (held := self._answers.timers_held.get(binding)) is not None:
+            return held
         found: set[str] = set()
         for value, _ in self._values_through_names(callee):
-            if (name := timer_callee_name(value, UNHELD)) is not None:
-                found.add(name)
-        return frozenset(found)
+            if (timer := timer_callee_name(value, UNHELD)) is not None:
+                found.add(timer)
+        timers = frozenset(found)
+        if binding is not None:
+            self._answers.timers_held[binding] = timers
+        return timers
 
     def _values_through_names(self, value: Node | None) -> Iterator[tuple[Node, bool]]:
         """

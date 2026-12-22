@@ -5066,6 +5066,34 @@ class TestATextANameHoldsThatNoPathHandsToTheEvalNamesNothing(TestBase):
 
 
 @requires_node
+class TestAStringTimerHeldWhereNoValueOfANameShowsItRunsItsText(TestBase):
+
+    @backlog
+    def test_the_deobfuscation_behaves_as_the_program_does(self):
+        rows = {
+            'a name destructured off the global object': (
+                "var { setTimeout: s } = globalThis; var k = 1; s('k = 2', 0);"
+                ' setTimeout(function () { console.log(k); }, 5);'
+            ),
+            'a name holding what a function returns': (
+                'function g() { return setTimeout; } var s = g(); var k = 1; s(\'k = 2\', 0);'
+                ' setTimeout(function () { console.log(k); }, 5);'
+            ),
+            'an entry of an object': (
+                "var o = { t: setTimeout }; var k = 1; o.t('k = 2', 0); setTimeout(function () { console.log(k); }, 5);"
+            ),
+            'an entry of an object holding a name holding the timer': (
+                "var s = setTimeout; var o = { f: s }; var k = 1; o.f('k = 2', 0);"
+                ' setTimeout(function () { console.log(k); }, 5);'
+            ),
+        }
+        self.assertEqual(
+            {label: [host_behavior(folded(source, strict=strict), prelude=STRING_TIMERS) for strict in (False, True)] for label, source in rows.items()},
+            {label: [host_behavior(source, prelude=STRING_TIMERS)] * 2 for label, source in rows.items()},
+        )
+
+
+@requires_node
 class TestAnObjectWhoseMethodCodeRunFromATextCallsIsKept(TestBase):
 
     @todo

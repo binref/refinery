@@ -369,8 +369,9 @@ class KeyAssumptions:
         forgotten or swept, those of the names what then stands as the callee of *call* may be are
         revealed under the place of *callee* (`KnownKeys.names_at`), as *spelled* reads them while
         the model is brought up to the tree, and as the model reads the values of names once it
-        stands for the tree (`sweep`).
+        stands for the tree (`sweep`). The assumption is recorded as `assume` records it.
         """
+        self.assume(callee, names)
         self._callees[callee] = (call, names, spelled)
 
     def take(self, assumptions: Iterable[tuple[Node, frozenset[str] | None]]) -> None:
