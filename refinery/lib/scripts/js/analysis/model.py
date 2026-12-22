@@ -4382,6 +4382,7 @@ class StoredAnswers:
     code_around_reads: dict[Binding, ReadNotes] = field(default_factory=dict)
     code_around_dynamic_references: dict[Binding, ReadNotes | None] = field(default_factory=dict)
     names_read: set[str] | None = None
+    names_with_bodies_create: frozenset[str] | None = None
     values_through_calls: dict[Binding, tuple[list[Node], bool]] = field(default_factory=dict)
     shown_calls: NotedAnswers[tuple[Node, bool], tuple[list[ShownCall], bool]] = field(default_factory=NotedAnswers)
     table_ways: dict[JsObjectExpression, _Way | None] = field(default_factory=dict)
@@ -4812,6 +4813,37 @@ class SemanticModel:
         """
         if (names := self._answers.names_read) is None:
             names = self._answers.names_read = names_read_in(self.root)
+        return names
+
+    def names_a_with_body_may_create(self) -> frozenset[str]:
+        """
+        The names under which a store in a `with` body may create a property of the global object:
+        a store into a bare name no binding resolves, which lands on the global object where the
+        `with` object holds no property of the name. The model gives such a name no binding
+        (`_create_implicit_globals`), so no reference of it records the store. Empty where the
+        program holds no `with` statement (`holds_a_with_statement`), which is all a question then
+        reads, and otherwise found by a walk of the whole program
+        (`_names_with_bodies_create`).
+        """
+        if not self.holds_a_with_statement():
+            return frozenset()
+        return self._names_with_bodies_create()
+
+    @read_path(ReadKind.WHOLE)
+    def _names_with_bodies_create(self) -> frozenset[str]:
+        """
+        The names `names_a_with_body_may_create` gives for a program holding a `with` statement,
+        found the first time they are asked and kept while the model is.
+        """
+        if (names := self._answers.names_with_bodies_create) is None:
+            names = self._answers.names_with_bodies_create = frozenset(
+                node.name for node in self.root.walk()
+                if isinstance(node, JsIdentifier)
+                and self.is_reference(node)
+                and reference_role(node) is not Role.READ
+                and self.resolve(node) is None
+                and stands_in_a_with_body(node)
+            )
         return names
 
     @read_path(ReadKind.RESOLUTION, subject='binding')

@@ -4,7 +4,7 @@ sample.
 """
 from __future__ import annotations
 
-from test import TestBase, todo
+from test import TestBase
 from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import (
     prints,
@@ -746,7 +746,6 @@ class TestTheDeobfuscationPrintsWhatTheProgramDoes(TestBase):
         rows = ANOTHER_BINDING_A_VAR_DOES_NOT_STORE_INTO
         self.assertEqual(what_each_deobfuscated_script_prints(rows), what_each_deobfuscated_script_pins(rows))
 
-    @todo
     def test_a_free_name_a_with_body_in_a_called_function_stores(self):
         rows = A_FREE_NAME_A_WITH_BODY_IN_A_CALLED_FUNCTION_STORES
         self.assertEqual(what_each_deobfuscated_script_prints(rows), what_each_deobfuscated_script_pins(rows))
