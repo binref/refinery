@@ -292,11 +292,38 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
                 "function dec(s) { return s.split('').reverse().join(''); } var k = 1;"
                 " function get() { return k; } Function('q', dec('q = k'))(2); console.log(get());"
             ),
-            'a callee folded into the intrinsic in the step that folds the method its text replaces': (
+        }, models=(False,))
+
+    def test_a_built_in_a_body_whose_text_a_later_fold_spells_replaces_is_not_folded(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a method of every string': (
+                "var o = { body: 'String.prototype.charAt = function () { return q; }' };"
+                " Function('q', o.body)('X'); console.log('abc'.charAt(0));"
+            ),
+            'a method of a namespace': (
+                "var o = { body: 'Math.floor = function () { return 7; }' }; Function(o.body)(); console.log(Math.floor(1.5));"
+            ),
+            'a global function': (
+                "var o = { body: 'escape = function () { return 7; }' }; Function(o.body)(); console.log(escape('a'));"
+            ),
+        }, models=(False,))
+
+    def test_a_decoded_text_replacing_the_decoder_that_decoded_it_is_decoded_once(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a text replacing the decoder that decoded it decoded twice': (
+                'function f() { return eval(atob('
+                "'YXRvYiA9IGZ1bmN0aW9uICgpIHsgcmV0dXJuICJjb25zb2xlLmxvZygyKSI7IH07IGNvbnNvbGUubG9nKDEpOw=='"
+                ')); } f(); f();'
+            ),
+        }, models=(False,))
+
+    def test_a_built_in_a_body_built_by_a_comma_callee_replaces_is_not_folded(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a method of every string': (
                 "(0, Function)('q', 'String.prototype.charAt = function () { return q; }')('X');"
                 " console.log('abc'.charAt(0));"
             ),
-        }, models=(False,))
+        })
 
     def test_a_host_function_a_body_calls_through_the_global_object_keeps_the_global_it_writes(self):
         self.assertEachModelBehavesAsTheProgramDoes({

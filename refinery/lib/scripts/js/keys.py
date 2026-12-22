@@ -279,7 +279,7 @@ class KeyAssumptions:
     def __init__(self, known: KnownKeys = NO_KNOWN_KEYS):
         self._names: dict[Node, frozenset[str] | None] = {}
         self._checked: dict[Node, tuple[Keyed, frozenset[str]]] = {}
-        self._texts: dict[Node, tuple[Node, int, Callable[[tuple[str, ...]], bool]]] = {}
+        self._texts: dict[Node, tuple[Node, int, Callable[[], bool]]] = {}
         self._revealed: dict[KeyPlace, frozenset[str]] = {}
         self.known = known
 
@@ -305,12 +305,12 @@ class KeyAssumptions:
             names = held[1] | names
         self._checked[key] = (owner, names)
 
-    def check_text(self, argument: Node, call: Node, index: int, matters: Callable[[tuple[str, ...]], bool]) -> None:
+    def check_text(self, argument: Node, call: Node, index: int, matters: Callable[[], bool]) -> None:
         """
         Record that an answer read the argument *argument*, the one at *index* of *call*, a call
         that runs code, as code it has no text of, and check it: where by the time the assumption is
-        forgotten or swept the argument reads as texts *matters* says code is read differently for,
-        they are revealed (`code_texts`, `KnownKeys.texts_at`).
+        forgotten or swept the argument reads as texts and *matters* says the code the call runs is
+        read differently now, they are revealed (`code_texts`, `KnownKeys.texts_at`).
         """
         self._texts[argument] = (call, index, matters)
 
@@ -390,20 +390,21 @@ class KeyAssumptions:
         argument: Node,
         call: Node,
         index: int,
-        matters: Callable[[tuple[str, ...]], bool],
+        matters: Callable[[], bool],
         root: Node,
     ) -> None:
         """
         Reveal the checked argument *argument*, the one at *index* of *call*, where *call* stands in
-        the tree at *root* and what stands there now reads as texts *matters* says matter
-        (`check_text`). An argument no parser placed is not revealed.
+        the tree at *root*, what stands there now reads as texts, and *matters* says the code the
+        call runs is read differently now (`check_text`). An argument no parser placed is not
+        revealed.
         """
         if (place := text_place(argument)) is None or tree_root(call) is not root:
             return
         arguments = getattr(call, 'arguments', ())
         if index >= len(arguments) or not (texts := code_texts(arguments[index], UNHELD)):
             return
-        if matters(texts):
+        if matters():
             self._revealed[place] = self._revealed.get(place, frozenset()) | frozenset(texts)
 
     def covers(self, other: KeyAssumptions) -> bool:
@@ -439,7 +440,7 @@ class _Unrecorded(KeyAssumptions):
     def check(self, key: Node, owner: Keyed, names: frozenset[str]) -> None:
         pass
 
-    def check_text(self, argument: Node, call: Node, index: int, matters: Callable[[tuple[str, ...]], bool]) -> None:
+    def check_text(self, argument: Node, call: Node, index: int, matters: Callable[[], bool]) -> None:
         pass
 
 
@@ -563,14 +564,14 @@ def call_code_texts(
     call: Node,
     index: int,
     assumptions: KeyAssumptions,
-    matters: Callable[[tuple[str, ...]], bool],
+    matters: Callable[[], bool],
 ) -> tuple[str, ...]:
     """
     The texts the argument at *index* of *call*, a call that runs code, may be (`code_texts`), with
     those an earlier round of the deobfuscation call found it reads as (`KnownKeys.texts_at`). Where
     a value it may give has no text, *assumptions* checks the argument
-    (`KeyAssumptions.check_text`): a fold that spells texts there that *matters* says code is read
-    differently for reveals them, and the round after this one knows them.
+    (`KeyAssumptions.check_text`): a fold that spells texts there, where *matters* then says the
+    code the call runs is read differently, reveals them, and the round after this one knows them.
     """
     arguments = getattr(call, 'arguments', ())
     if index >= len(arguments):

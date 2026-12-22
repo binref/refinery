@@ -96,6 +96,7 @@ from refinery.lib.scripts.js.builtins import OBJECT_PROTOTYPE_MEMBERS, PURE_INTR
 from refinery.lib.scripts.js.keys import (
     NO_IS_STRICTER,
     NO_KNOWN_KEYS,
+    UNHELD,
     KeyAssumptions,
     KnownKeys,
     accessor_install_method,
@@ -4321,20 +4322,29 @@ read as a text the parser does not read whole.
 """
 
 
-def _read_differently(declared: frozenset[str], texts: tuple[str, ...]) -> bool:
-    """
-    Whether code run from one of *texts*, which a fold spelled in an argument the trusting model
-    read as no text (`refinery.lib.scripts.js.keys.KeyAssumptions.check_text`), is read otherwise
-    than code it has no text of: the parser does not read the text whole, the code reaches beyond
-    the names it spells (`refinery.lib.scripts.js.analysis.texts.read_code`), or it names one of
-    *declared*, the names the program declared where the argument was read. Code naming nothing
-    the program declares, as code reading only built-ins does, was read rightly as inert.
-    """
-    for text in texts:
-        reading = read_code(text)
-        if reading is None or reading.escapes or not reading.names.isdisjoint(declared):
-            return True
+def _never() -> bool:
     return False
+
+
+def _read_differently(
+    declared: frozenset[str],
+    declared_now: Callable[[], frozenset[str]],
+    read_again: Callable[[], CodeReading | None],
+) -> bool:
+    """
+    Whether the code a site runs, read again (*read_again*) once a fold spelled a text in an
+    argument the trusting model read as no text
+    (`refinery.lib.scripts.js.keys.KeyAssumptions.check_text`), is read otherwise than code it has
+    no text of: the parser does not read it whole, it reaches beyond the names it spells
+    (`_read_source`, `_read_built_function`), or it names a binding the program declared where the
+    argument was read (*declared*) or declares now (*declared_now*). Code naming nothing the
+    program declares and reaching nothing beyond its names, as code reading only built-ins does,
+    was read rightly as inert.
+    """
+    reading = read_again()
+    if reading is None or reading.escapes:
+        return True
+    return not reading.names.isdisjoint(declared) or not reading.names.isdisjoint(declared_now())
 
 
 def _call_through_a_comma(node: Node) -> JsCallExpression | JsNewExpression | None:
@@ -4422,7 +4432,7 @@ def _read_built_function(
     kinds: Sequence[str],
     assumptions: KeyAssumptions,
     environment: HostEnvironment,
-    matters: Callable[[tuple[str, ...]], bool],
+    matters: Callable[[], bool],
 ) -> CodeReading | None:
     """
     What the function a constructor of one of *kinds* builds from the texts *call* hands it spells,
@@ -4457,7 +4467,7 @@ def _read_program(
     call: JsCallExpression,
     assumptions: KeyAssumptions,
     environment: HostEnvironment,
-    matters: Callable[[tuple[str, ...]], bool],
+    matters: Callable[[], bool],
 ) -> CodeReading | None:
     """
     What the program the text *call*, a call of `eval` or of a timer, hands on first spells, under
@@ -8585,7 +8595,6 @@ class SemanticModel:
         if not self.trust_eval:
             return None
         assumed = self.assumed_keys
-        environment = self.environment
         direct = False
         if isinstance(node, JsIdentifier):
             if not self._reads_reflective_intrinsic(node) or not self._surface_is_trusted(node):
@@ -8594,12 +8603,11 @@ class SemanticModel:
                 return None
             if not call.arguments:
                 return None
-            matters = functools.partial(_read_differently, self._declared_names())
             if node.name == 'Function':
-                reading = _read_built_function(call, ('function',), assumed, environment, matters)
+                reading = self._read_construction(call, ('function',), assumed)
                 immediate = call_of(call) is not None
             elif isinstance(call, JsCallExpression):
-                reading = _read_program(call, assumed, environment, matters)
+                reading = self._read_evaluation(call, assumed)
                 immediate = direct = True
             else:
                 return None
@@ -8611,14 +8619,13 @@ class SemanticModel:
                 or not call.arguments
             ):
                 return None
-            matters = functools.partial(_read_differently, self._declared_names())
             if key_is(node, _FUNCTION_KEY, NO_IS_STRICTER):
-                reading = _read_built_function(call, ('function',), assumed, environment, matters)
-            elif (reading := _read_built_function(call, FUNCTION_KINDS, assumed, environment, matters)) is None:
+                reading = self._read_construction(call, ('function',), assumed)
+            elif (reading := self._read_construction(call, FUNCTION_KINDS, assumed)) is None:
                 return None
             immediate = call_of(call) is not None
         elif isinstance(node, JsCallExpression) and _is_string_timer(node, assumed):
-            reading = _read_program(node, assumed, environment, functools.partial(_read_differently, self._declared_names()))
+            reading = self._read_evaluation(node, assumed)
             immediate = False
         else:
             return None
@@ -8629,21 +8636,53 @@ class SemanticModel:
         runs_here = immediate and not reading.leaves_code and reading.names.isdisjoint(STRING_EVAL_NAMES)
         return TextSite(node, runs_here, direct), reading.names
 
+    def _read_construction(
+        self,
+        call: JsCallExpression | JsNewExpression,
+        kinds: Sequence[str],
+        assumptions: KeyAssumptions,
+    ) -> CodeReading | None:
+        """
+        What the function the construction *call* builds of one of *kinds* spells
+        (`_read_built_function`), an argument without a text checked by *assumptions* against the
+        same reading made again (`_read_differently`).
+        """
+        environment = self.environment
+        again = functools.partial(_read_built_function, call, kinds, UNHELD, environment, _never)
+        matters = functools.partial(_read_differently, self._declared_names(), self._names_declared_now, again)
+        return _read_built_function(call, kinds, assumptions, environment, matters)
+
+    def _read_evaluation(self, call: JsCallExpression, assumptions: KeyAssumptions) -> CodeReading | None:
+        """
+        What the program the call *call* of `eval` or of a timer runs spells (`_read_program`), an
+        argument without a text checked by *assumptions* against the same reading made again
+        (`_read_differently`).
+        """
+        environment = self.environment
+        again = functools.partial(_read_program, call, UNHELD, environment, _never)
+        matters = functools.partial(_read_differently, self._declared_names(), self._names_declared_now, again)
+        return _read_program(call, assumptions, environment, matters)
+
     def _declared_names(self) -> frozenset[str]:
         """
         The names the program declares in any of its scopes, as the update in progress builds them,
-        found once for the update.
+        found once for the update (`_names_declared_now`).
         """
-        if (declared := self._update.declared) is not None:
-            return declared
+        if (declared := self._update.declared) is None:
+            self._update.declared = declared = self._names_declared_now()
+        return declared
+
+    def _names_declared_now(self) -> frozenset[str]:
+        """
+        The names the program declares in any of its scopes, as they stand.
+        """
         names: set[str] = set()
         scopes = [self.root_scope]
         while scopes:
             scope = scopes.pop()
             names.update(scope.bindings)
             scopes.extend(scope.children)
-        self._update.declared = declared = frozenset(names)
-        return declared
+        return frozenset(names)
 
     def _global_keys_read_at(self, node: Node) -> Iterator[str]:
         """
