@@ -3974,24 +3974,6 @@ class TestAStringRunByExecScriptRunsOnlyWhereTheHostDefinesIt(TestBase):
         )
 
 
-A_FOLD_RESTING_ON_SLOPPY_CODE_IN_AN_ES_MODULE = {
-    'a global finder returning this from a function called bare': Program(
-        a_program("""
-            function g() { var r; try { r = window; } catch (e) {} return r || this; }
-            console.log(g() === globalThis);
-            """),
-        prints('false'),
-        Reading.ES_MODULE,
-    ),
-}
-
-
-@requires_node
-@one_expected_failure_per_program(A_FOLD_RESTING_ON_SLOPPY_CODE_IN_AN_ES_MODULE, todo)
-class TestAFoldRestingOnSloppyCodeHoldsInAnEsModule(TestBase):
-    pass
-
-
 AN_ACCESSOR_BUILT_OVER_VALUES_IT_CLOSES_OVER = {
     'the name is read before the accessor is built': Program(
         a_program("""

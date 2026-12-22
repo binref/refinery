@@ -274,7 +274,7 @@ def _returns_what_may_be_the_global_object(function: Node) -> bool:
 
 def _may_be_global_valued(expression: Node | None) -> bool:
     """
-    Whether *expression* has a shape `_is_global_valued` may find to answer the global object, read
+    Whether *expression* has a shape `_GlobalValues.answers_it` may find to answer the global object, read
     off its code: `this`, a name, a call, or a choice between values of which one has such a shape.
     """
     expression = strip_parens(expression)
@@ -319,12 +319,8 @@ def _is_finder(
     if not _FinderThrowFreedom(func, model, effects, dominance).certifies():
         return False
     this_is_global = _receiver_is_global(func, model, called_bare=True, lexical=False)
-    taint = _global_taint(func, model, this_is_global)
-    return all(
-        ret.argument is not None
-        and _is_global_valued(ret.argument, func, model, taint, set(), this_is_global)
-        for ret in returns
-    )
+    values = _GlobalValues(func, model, this_is_global, set())
+    return all(ret.argument is not None and values.answers_it(ret.argument) for ret in returns)
 
 
 def _receiver_is_global(
@@ -346,82 +342,123 @@ def _receiver_is_global(
     return called_bare and not model.may_run_as_strict(function)
 
 
-def _is_global_valued(
-    expr: Node | None,
-    func: Node,
-    model: SemanticModel,
-    taint: set[int],
-    visiting: set[int],
-    this_is_global: bool,
-) -> bool:
+class _GlobalValues:
     """
-    Whether *expr*, evaluated in the code of *func*, answers the global object on every run that
-    reaches it. *this_is_global* is whether `this` does there (`_receiver_is_global`).
+    Which expressions of the code of *func* answer the global object under the reading of a
+    standard host the module documentation states, where *this_is_global* is whether `this` does
+    there (`_receiver_is_global`), and *visiting* holds the closures whose returns are judged further
+    up. A local of the code is one of its *holders* where a plain store gives it what answers the
+    object: in a standard host the finder trusts that store to have run where the local is read.
+    What an operator falls back on where its first operand gives no value is no such trust: the
+    code that spells a fallback says that the run may need it, so the fallback has to answer the
+    object as well, unless the first operand is one that is never without it.
     """
-    expr = strip_parens(expr)
-    if isinstance(expr, JsThisExpression):
-        return this_is_global
-    if isinstance(expr, JsIdentifier):
-        if names_this_realms_global_object(model, expr):
-            return True
-        binding = model.resolve(expr)
-        return binding is not None and id(binding) in taint
-    if isinstance(expr, JsLogicalExpression):
-        return (
-            _is_global_valued(expr.left, func, model, taint, visiting, this_is_global)
-            or _is_global_valued(expr.right, func, model, taint, visiting, this_is_global)
-        )
-    if isinstance(expr, JsConditionalExpression):
-        return (
-            _is_global_valued(expr.consequent, func, model, taint, visiting, this_is_global)
-            or _is_global_valued(expr.alternate, func, model, taint, visiting, this_is_global)
-        )
-    if isinstance(expr, JsCallExpression):
-        closures = _callee_closures(expr.callee, func, model)
-        called_bare = not isinstance(strip_parens(expr.callee), JsMemberExpression)
-        return bool(closures) and all(
-            _closure_returns_global(
-                closure,
-                model,
-                visiting,
-                _receiver_is_global(
-                    closure,
-                    model,
-                    called_bare=called_bare,
-                    lexical=this_is_global,
-                ),
-            )
-            for closure in closures
-        )
-    return False
 
-
-def _global_taint(func: Node, model: SemanticModel, this_is_global: bool) -> set[int]:
-    defs: list[tuple[Binding | None, Node | None]] = []
-    for node in walk_run(func):
-        if (
-            isinstance(node, JsVariableDeclarator)
-            and node.init is not None
-            and isinstance(node.id, JsIdentifier)
-        ):
-            defs.append((model.declarator_store_binding(node.id), node.init))
-        elif (
-            isinstance(node, JsAssignmentExpression)
-            and node.operator == '='
-            and isinstance(node.left, JsIdentifier)
-        ):
-            defs.append((model.resolve(node.left), node.right))
-    taint: set[int] = set()
-    changed = True
-    while changed:
-        changed = False
-        for binding, value in defs:
-            if binding is None or id(binding) in taint or not _binding_within(binding, func, model):
+    def __init__(self, func: Node, model: SemanticModel, this_is_global: bool, visiting: set[int]):
+        self.func = func
+        self.model = model
+        self.this_is_global = this_is_global
+        self.visiting = visiting
+        stores: list[tuple[Binding, Node | None]] = []
+        for node in walk_run(func):
+            if isinstance(node, JsVariableDeclarator) and node.init is not None and isinstance(node.id, JsIdentifier):
+                binding = model.declarator_store_binding(node.id)
+                value = node.init
+            elif isinstance(node, JsAssignmentExpression) and node.operator == '=' and isinstance(node.left, JsIdentifier):
+                binding = model.resolve(node.left)
+                value = node.right
+            else:
                 continue
-            if _is_global_valued(value, func, model, taint, set(), this_is_global):
-                taint.add(id(binding))
-                changed = True
-    return taint
+            if binding is not None and _binding_within(binding, func, model):
+                stores.append((binding, value))
+        self.holders: set[Binding] = set()
+        changed = True
+        while changed:
+            changed = False
+            for binding, value in stores:
+                if binding not in self.holders and self.answers_it(value):
+                    self.holders.add(binding)
+                    changed = True
+
+    def answers_it(self, expr: Node | None) -> bool:
+        """
+        Whether *expr* answers the global object: `this` where it is the object, a name of the
+        object, a holder, a call of closures that each answer it, a choice whose every value does,
+        `a && b` where `b` does, as a standard host passes the test `a` is, and `a || b` or `a ?? b`
+        where `a` is never without the object (`_never_without_it`), or where `a` answers the object
+        or no value (`answers_it_or_nothing`) and `b` answers it.
+        """
+        expr = strip_parens(expr)
+        if isinstance(expr, JsThisExpression):
+            return self.this_is_global
+        if isinstance(expr, JsIdentifier):
+            return names_this_realms_global_object(self.model, expr) or self.model.resolve(expr) in self.holders
+        if isinstance(expr, JsLogicalExpression):
+            if expr.operator == '&&':
+                return self.answers_it(expr.right)
+            if self._never_without_it(expr.left):
+                return True
+            return self.answers_it_or_nothing(expr.left) and self.answers_it(expr.right)
+        if isinstance(expr, JsConditionalExpression):
+            return self.answers_it(expr.consequent) and self.answers_it(expr.alternate)
+        if isinstance(expr, JsCallExpression):
+            closures = _callee_closures(expr.callee, self.func, self.model)
+            called_bare = not isinstance(strip_parens(expr.callee), JsMemberExpression)
+            return bool(closures) and all(
+                _closure_returns_global(
+                    closure,
+                    self.model,
+                    self.visiting,
+                    _receiver_is_global(
+                        closure,
+                        self.model,
+                        called_bare=called_bare,
+                        lexical=self.this_is_global,
+                    ),
+                )
+                for closure in closures
+            )
+        return False
+
+    def answers_it_or_nothing(self, expr: Node | None) -> bool:
+        """
+        Whether *expr* answers the global object (`answers_it`) or a falsy value: a falsy literal,
+        `a && b` where `b` does, since a falsy `a` is answered itself, and `a || b`, `a ?? b` and a
+        choice where every value does.
+        """
+        expr = strip_parens(expr)
+        if self.answers_it(expr) or _is_a_falsy_literal(expr):
+            return True
+        if isinstance(expr, JsLogicalExpression):
+            if expr.operator == '&&':
+                return self.answers_it_or_nothing(expr.right)
+            return self.answers_it_or_nothing(expr.left) and self.answers_it_or_nothing(expr.right)
+        if isinstance(expr, JsConditionalExpression):
+            return self.answers_it_or_nothing(expr.consequent) and self.answers_it_or_nothing(expr.alternate)
+        return False
+
+    def _never_without_it(self, expr: Node | None) -> bool:
+        """
+        Whether *expr* answers the global object with no trust in a store having run: `this` where
+        it is the object, or a name of the object.
+        """
+        expr = strip_parens(expr)
+        if isinstance(expr, JsThisExpression):
+            return self.this_is_global
+        return isinstance(expr, JsIdentifier) and names_this_realms_global_object(self.model, expr)
+
+
+def _is_a_falsy_literal(expr: Node | None) -> bool:
+    """
+    Whether *expr* is a literal of a falsy value: `false`, `null`, `0` or the empty string.
+    """
+    if isinstance(expr, JsBooleanLiteral):
+        return not expr.value
+    if isinstance(expr, JsNullLiteral):
+        return True
+    if isinstance(expr, JsNumericLiteral):
+        return expr.value == 0
+    return isinstance(expr, JsStringLiteral) and expr.value == ''
 
 
 def _callee_closures(callee: Node | None, func: Node, model: SemanticModel) -> list[Node]:
@@ -469,17 +506,12 @@ def _closure_returns_global(
         return False
     if id(closure) in visiting:
         return False
-    visiting = visiting | {id(closure)}
+    values = _GlobalValues(closure, model, this_is_global, visiting | {id(closure)})
     body = getattr(closure, 'body', None)
-    taint = _global_taint(closure, model, this_is_global)
     if isinstance(closure, JsArrowFunctionExpression) and not isinstance(body, JsBlockStatement):
-        return _is_global_valued(body, closure, model, taint, visiting, this_is_global)
+        return values.answers_it(body)
     returns = [node for node in walk_run(closure) if isinstance(node, JsReturnStatement)]
-    return bool(returns) and all(
-        ret.argument is not None
-        and _is_global_valued(ret.argument, closure, model, taint, visiting, this_is_global)
-        for ret in returns
-    )
+    return bool(returns) and all(ret.argument is not None and values.answers_it(ret.argument) for ret in returns)
 
 
 def _sole_value(binding: Binding | None, func: Node, model: SemanticModel) -> Node | None:

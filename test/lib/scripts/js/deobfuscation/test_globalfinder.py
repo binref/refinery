@@ -2,10 +2,18 @@ from __future__ import annotations
 
 import inspect
 
-from test import backlog, opportunity, skipped_without_batching
+from test import TestBase, backlog, opportunity, skipped_without_batching
+from test.lib.scripts import a_program
 from test.lib.scripts.guard import guarding
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.differential import before_and_after
+from test.lib.scripts.js.differential import (
+    Program,
+    Reading,
+    before_and_after,
+    each_program_still_prints_what_it_pins,
+    node_prints_what_each_program_pins,
+    prints,
+)
 from test.lib.scripts.js.node.oracle import requires_node
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
@@ -13,6 +21,28 @@ from refinery.lib.scripts.js.deobfuscation.globalfinder import JsGlobalFinderInl
 from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
+
+
+A_FINDER_FALLING_BACK_ON_ITS_THIS_IN_AN_ES_MODULE = {
+    'a global finder returning this from a function called bare': Program(
+        a_program("""
+            function g() { var r; try { r = window; } catch (e) {} return r || this; }
+            console.log(g() === globalThis);
+            """),
+        prints('false'),
+        Reading.ES_MODULE,
+    ),
+}
+
+
+@requires_node
+class TestAFinderFallingBackOnWhatIsNoGlobalObjectIsKept(TestBase):
+
+    def test_a_finder_falling_back_on_its_this_in_an_es_module_behaves_as_pinned(self):
+        each_program_still_prints_what_it_pins(self, A_FINDER_FALLING_BACK_ON_ITS_THIS_IN_AN_ES_MODULE)
+
+    def test_node_prints_what_the_es_module_finder_pins(self):
+        node_prints_what_each_program_pins(self, A_FINDER_FALLING_BACK_ON_ITS_THIS_IN_AN_ES_MODULE)
 
 
 class TestGlobalFinderInlining(TestJsDeobfuscator):
@@ -262,6 +292,28 @@ class TestGlobalFinderInlining(TestJsDeobfuscator):
             globalThis;
             '''
         ))
+
+    def test_an_and_answering_its_right_side_is_not_the_global_object_its_left_side_is(self):
+        source = inspect.cleandoc(
+            '''
+            function g() {
+              return globalThis && 5;
+            }
+            g();
+            '''
+        )
+        self.assertEqual(source, self._find(source))
+
+    def test_a_choice_of_which_one_value_is_no_global_object_is_not_the_global_object(self):
+        source = inspect.cleandoc(
+            '''
+            function g() {
+              return c ? globalThis : 5;
+            }
+            g();
+            '''
+        )
+        self.assertEqual(source, self._find(source))
 
     def test_a_finder_called_as_a_method_is_left_as_written(self):
         source = inspect.cleandoc(
