@@ -346,6 +346,22 @@ class TestObjectFold(TestJsDeobfuscator):
             with self.subTest(code=code):
                 self.assertEqual(F'{code}\nSINK(1);', self._objectfold(F'var o = {{ p: 1 }};\n{code}\nSINK(o.p);'))
 
+    def test_script_scope_object_not_folded_where_code_from_a_text_hands_the_file_a_code_runner(self):
+        for runner, call in (
+            ('var t = setTimeout; t', '''run()('o.p = 2', 0);'''),
+            ('require', '''run()('vm').runInThisContext('o.p = 2');'''),
+        ):
+            with self.subTest(runner=runner):
+                source = inspect.cleandoc(F'''
+                    function run() {{
+                      return (0, eval)('{runner}');
+                    }}
+                    var o = {{ p: 1 }};
+                    {call}
+                    SINK(o.p);
+                ''')
+                self.assertEqual(source, self._objectfold(source))
+
     def test_script_scope_object_not_folded_past_code_of_the_global_scope_that_may_name_it(self):
         for code in (
             '''(0, eval)('o.p = 2');''',

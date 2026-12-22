@@ -5060,6 +5060,50 @@ class TestATextNamingANameThatHoldsTheGlobalObjectMayNameAnyGlobal(TestBase):
         self.assertEqual(JsSynthesizer().convert(ast), source)
 
 
+@requires_node
+class TestAStackFrameHandsOutTheGlobalObjectAsItsReceiver(TestBase):
+
+    @backlog
+    def test_an_object_written_through_the_receiver_of_a_frame_is_kept(self):
+        source = (
+            'var o = { p: 1 }; Error.prepareStackTrace = function (e, s) { return s; };'
+            " var s = new Error().stack; s[0].getThis()['o'].p = 2; console.log(o.p);"
+        )
+        self.assertEqual(
+            [host_behavior(folded(source, strict=strict)) for strict in (False, True)],
+            [host_behavior(source)] * 2,
+        )
+
+
+class TestMarkupWrittenIntoADocumentMayRunHandlersNamingAnObject(TestBase):
+
+    @backlog
+    def test_an_object_a_handler_in_the_markup_names_is_kept(self):
+        source = inspect.cleandoc('''
+            var o = { p: 1 };
+            document.body.innerHTML = '<img src=x onerror="o.p = 2">';
+            SINK(o.p);
+        ''')
+        ast = JsParser(source).parse()
+        JsObjectFold().visit(ast)
+        self.assertEqual(JsSynthesizer().convert(ast), source)
+
+
+@requires_node
+class TestANameAPassDeclaresMayLandOnANameATextReads(TestBase):
+
+    @backlog
+    def test_a_direct_eval_reading_a_free_name_still_finds_none(self):
+        source = (
+            'function f() { var x = [1]; x.push(2); console.log(x.length); } f();'
+            " function g() { return eval('var y = typeof x; y'); } console.log(g());"
+        )
+        self.assertEqual(
+            [host_behavior(folded(source, strict=strict)) for strict in (False, True)],
+            [host_behavior(source)] * 2,
+        )
+
+
 class TestAWildcardEntrypointKeepsOnlyTheFunctionsAHostCalls(TestBase):
 
     @opportunity

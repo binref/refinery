@@ -4531,6 +4531,13 @@ function calling it; and `super`, which reads the prototype of the object holdin
 stores on its receiver.
 """
 
+_RUNNERS_HANDED_ON = STRING_EVAL_NAMES | frozenset({'require'})
+"""
+The host functions running code from a text that code built from a text may hand to the file:
+the model follows `var t = setTimeout` and `var r = require` written in the file, and nothing
+written in a text.
+"""
+
 _held_suspected_reaches: HeldBySource[bool] = HeldBySource()
 
 
@@ -4541,10 +4548,10 @@ def suspected_code_reaches_past_its_names(source: str, function: bool, environme
     builds (`refinery.lib.scripts.js.analysis.texts.built_function_source`): where the parser does
     not read it whole or it may reach the global object
     (`refinery.lib.scripts.js.analysis.texts.read_code`), the value it hands back counted; where it
-    spells `this` or `new.target`, which stand for what the code around it is given, or a name in
-    `_PAST_A_LOOKUP`; and where a semantic model of its own built in *environment* under the
-    suspecting model finds a reflective surface in it, through which it may build code naming
-    others.
+    spells `this` or `new.target`, which stand for what the code around it is given, a name in
+    `_PAST_A_LOOKUP`, or one in `_RUNNERS_HANDED_ON`; and where a semantic model of its own built
+    in *environment* under the suspecting model finds a reflective surface in it, through which it
+    may build code naming others.
     """
     held, found = _held_suspected_reaches.get(source, (function, environment))
     if held:
@@ -4552,7 +4559,7 @@ def suspected_code_reaches_past_its_names(source: str, function: bool, environme
     found = True
     if (reading := read_code(source, function, nested=True)) is not None and not reading.escapes:
         parsed = JsParser(from_code_units(source)).parse()
-        if reading.names.isdisjoint(_PAST_A_LOOKUP) and not any(
+        if reading.names.isdisjoint(_PAST_A_LOOKUP | _RUNNERS_HANDED_ON) and not any(
             isinstance(node, (JsThisExpression, JsMetaProperty)) for node in parsed.walk()
         ):
             from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
