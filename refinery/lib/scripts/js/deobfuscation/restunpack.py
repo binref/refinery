@@ -19,6 +19,7 @@ from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
     SemanticModel,
+    arguments_name_their_function,
     enclosing_operator,
     is_invocation_target,
     is_member_write_target,
@@ -32,9 +33,10 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     references_receiver_this,
     var_declaration,
 )
-from refinery.lib.scripts.js.deobfuscation.parameters import parameter_list
+from refinery.lib.scripts.js.deobfuscation.parameters import ParameterList, parameter_list
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
+    Expression,
     JsAssignmentExpression,
     JsBlockStatement,
     JsExpressionStatement,
@@ -303,15 +305,16 @@ def _remove_truncation(body: JsBlockStatement, length_access: JsMemberExpression
 class _Unpacking(NamedTuple):
     """
     What the decision on one masked function found: the function, the parameter count its
-    truncation names, the truncating member, every access of the rest array by key, and the
-    `length` its parameters have to keep, `None` where nothing can read it. Nodes and plain values
-    only, so the decision outlives the edits that the unpackings before it make.
+    truncation names, the truncating member, every access of the rest array by key, and how many
+    of the parameters are parameters of their own, those after them being the elements of a rest
+    pattern. Nodes and plain values only, so the decision outlives the edits that the unpackings
+    before it make.
     """
     fn: JsFunctionExpression | JsFunctionDeclaration
     param_count: int
     length_access: JsMemberExpression
     accesses: dict[str, list[JsMemberExpression]]
-    length: int | None
+    own: int
 
 
 class JsRestArrayUnpacking(BatchedUnitTransformer[_Unpacking]):
@@ -326,10 +329,14 @@ class JsRestArrayUnpacking(BatchedUnitTransformer[_Unpacking]):
     in the functions nested in it included, and the unpackings are made once the last look of the
     sweep ends, in the order of the looks, a function after the functions nested in it, as they are
     made without the batch. One unpacking edits only its own function: its parameters, the accesses
-    of its own rest array, its truncation and the locals it declares. No decision on another
-    function reads any of these, so deciding all of them first decides each as it would be decided
-    after the unpackings before it. The fresh names are chosen when a function is unpacked, against
-    the tree as it is then (`_names_to_avoid`).
+    of its own rest array, its truncation and the locals it declares. A decision on another
+    function reads none of these but one: whether every way to that function is a call the file
+    shows (`refinery.lib.scripts.js.analysis.model.SemanticModel.reached_only_by_shown_calls`),
+    which an unpacking turning a store of it on a rest array into a local can make so. Deciding
+    first then keeps a rest pattern holding its parameters where deciding after would not, which is
+    still sound, and `refinery.lib.scripts.js.deobfuscation.parameters.JsRestPatternParameters`
+    writes them as plain names in a later sweep. The fresh names are chosen when a function is
+    unpacked, against the tree as it is then (`_names_to_avoid`).
     """
 
     asks = True
@@ -407,7 +414,12 @@ class JsRestArrayUnpacking(BatchedUnitTransformer[_Unpacking]):
         `length` 0 its rest parameter gives it wherever a read of it may see the change
         (`refinery.lib.scripts.js.analysis.model.SemanticModel.reached_only_by_shown_calls`), and
         its parameters then stay in a rest pattern
-        (`refinery.lib.scripts.js.deobfuscation.parameters.parameter_list`).
+        (`refinery.lib.scripts.js.deobfuscation.parameters.parameter_list`). Unlike the rest
+        parameter, that pattern runs the iteration of an array at every call, which the program
+        must leave as the language has it there. A sloppy function left with no parameter gets an
+        `arguments` object whose `callee` is the function, where that of the rest parameter throws,
+        so one whose `arguments` may name it is left alone
+        (`refinery.lib.scripts.js.analysis.model.arguments_name_their_function`).
         """
         model = cache.model
         if len(fn.params) != 1:
@@ -448,11 +460,18 @@ class JsRestArrayUnpacking(BatchedUnitTransformer[_Unpacking]):
             return None
         if param_count > 0 and not any(str(i) in accesses for i in range(param_count)):
             return None
+        if param_count == 0 and arguments_name_their_function(fn):
+            return None
         length = None if model.reached_only_by_shown_calls(fn) else 0
-        return _Unpacking(fn, param_count, length_access, accesses, length)
+        shape = parameter_list([JsIdentifier(name=F'p{k}') for k in range(param_count)], fn, length)
+        if shape is None:
+            return None
+        if shape.tail and not cache.trust_at(fn.body.body[0]).chain(list):
+            return None
+        return _Unpacking(fn, param_count, length_access, accesses, len(shape.head))
 
     def _unpack(self, unpacking: _Unpacking) -> bool:
-        fn, param_count, length_access, accesses, length = unpacking
+        fn, param_count, length_access, accesses, own = unpacking
         assert isinstance(fn.body, JsBlockStatement)
         if not accesses:
             _remove_truncation(fn.body, length_access)
@@ -460,9 +479,8 @@ class JsRestArrayUnpacking(BatchedUnitTransformer[_Unpacking]):
             return True
         taken = self._names_to_avoid(fn.body, accesses)
         names = _generate_names(param_count, set(accesses.keys()), taken)
-        parameters = parameter_list([JsIdentifier(name=name) for name in names.params], fn, length)
-        if parameters is None:
-            return False
+        named: list[Expression] = [JsIdentifier(name=name) for name in names.params]
+        parameters = ParameterList(named[:own], [*named[own:]])
         self._minted[fn] = frozenset((*names.params, *names.local_names))
         for key, nodes in accesses.items():
             name = names.of_key[key]

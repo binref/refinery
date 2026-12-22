@@ -1121,14 +1121,75 @@ A_REST_ARRAY_UNPACKED_IN_A_FUNCTION_WHOSE_LENGTH_IS_READ = {
         prints('0'),
         Reading.COMMONJS,
     ),
+    'a program replacing the iteration of arrays': Program(
+        a_program("""
+            Array.prototype[Symbol.iterator] = function* () { yield 42; };
+            function add(...s) { s.length = 2; return s[0] + s[1]; }
+            console.log(add.length, add(1, 2));
+            """),
+        prints('0 3'),
+        Reading.COMMONJS,
+    ),
+}
+
+
+A_REST_ARRAY_UNPACKED_IN_A_FUNCTION_READING_THE_CALLEE_OF_ITS_ARGUMENTS = {
+    'no parameter left': Program(
+        a_program("""
+            function f(...s) {
+              s.length = 0;
+              try { arguments.callee; return 'read'; } catch (e) { return 'threw'; }
+            }
+            console.log(f());
+            """),
+        prints('threw'),
+        Reading.COMMONJS,
+    ),
+    'one parameter left': Program(
+        a_program("""
+            function f(...s) {
+              s.length = 1;
+              try { arguments.callee; return s[0]; } catch (e) { return 'threw'; }
+            }
+            console.log(f(1));
+            """),
+        prints('threw'),
+        Reading.COMMONJS,
+    ),
 }
 
 
 @requires_node
-class TestAnUnpackedRestParameterKeepsTheLengthOfTheFunction(TestBase):
+class TestARestArrayUnpackedInAFunctionWhoseLengthIsReadKeepsTheLength(TestBase):
 
     def test_node_prints_what_each_row_pins(self):
         node_prints_what_each_program_pins(self, A_REST_ARRAY_UNPACKED_IN_A_FUNCTION_WHOSE_LENGTH_IS_READ)
 
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         each_program_still_prints_what_it_pins(self, A_REST_ARRAY_UNPACKED_IN_A_FUNCTION_WHOSE_LENGTH_IS_READ)
+
+
+@requires_node
+class TestARestArrayUnpackedInAFunctionReadingTheCalleeOfItsArguments(TestBase):
+
+    def test_node_prints_what_each_row_pins(self):
+        node_prints_what_each_program_pins(self, A_REST_ARRAY_UNPACKED_IN_A_FUNCTION_READING_THE_CALLEE_OF_ITS_ARGUMENTS)
+
+    def test_the_deobfuscation_prints_what_the_program_prints(self):
+        each_program_still_prints_what_it_pins(self, A_REST_ARRAY_UNPACKED_IN_A_FUNCTION_READING_THE_CALLEE_OF_ITS_ARGUMENTS)
+
+
+class TestANestedRestArrayUnpackedBeforeItsHolder(TestBase):
+
+    def test_the_deobfuscation_gives_the_function_only_called_its_plain_parameter(self):
+        source = inspect.cleandoc(
+            """
+            var outer = function(...s) {
+              s.length = 1;
+              s.x = function(...t) { t.length = 1; t.a = t[0] + s[0]; return t.a; };
+              return s.x(2);
+            };
+            console.log(outer(1));
+            """
+        )
+        self.assertNotIn('...', deobfuscate_source(source))
