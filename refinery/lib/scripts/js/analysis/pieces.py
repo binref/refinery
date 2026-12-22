@@ -54,6 +54,7 @@ from refinery.lib.scripts.js.analysis.model import (
     object_leaves,
     pattern_binds_unread_names,
     pattern_identifiers,
+    presence_test,
     statement_list_holding,
     walk_skipping_functions,
 )
@@ -61,7 +62,6 @@ from refinery.lib.scripts.js.analysis.units import MODEL_UNITS, stands_at_the_to
 from refinery.lib.scripts.js.model import (
     JsArrowFunctionExpression,
     JsAssignmentExpression,
-    JsBinaryExpression,
     JsBlockStatement,
     JsCatchClause,
     JsClassDeclaration,
@@ -812,13 +812,12 @@ def hand_over_site(node: Node) -> bool:
     Whether *node* is a place where a call may be handed the global object or a use may see which
     names it carries: a name or a `this` an argument of a call may evaluate to
     (`refinery.lib.scripts.js.analysis.model.call_whose_argument_may_be`), a `for-in` statement, or
-    an `in` test.
+    a test whether an object carries a property
+    (`refinery.lib.scripts.js.analysis.model.presence_test`).
     """
     if isinstance(node, (JsIdentifier, JsThisExpression)):
         return call_whose_argument_may_be(node) is not None
-    if isinstance(node, JsBinaryExpression):
-        return node.operator == 'in'
-    return isinstance(node, JsForInStatement)
+    return isinstance(node, JsForInStatement) or presence_test(node) is not None
 
 
 def delete_site(node: Node | Region) -> TypeGuard[JsUnaryExpression]:

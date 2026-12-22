@@ -439,6 +439,23 @@ A_DECLARATION_SEEN_THROUGH_THE_GLOBAL_OBJECT: dict[str, Program] = {
         prints('true'),
         Reading.SCRIPT,
     ),
+    'a hasOwnProperty on it': Program(
+        a_program("""
+            var q = 1;
+            console.log(globalThis.hasOwnProperty('q'), q + 1);
+            """),
+        prints('true 2'),
+        Reading.SCRIPT,
+    ),
+    'a hasOwnProperty on it under a computed key': Program(
+        a_program("""
+            var q = 1;
+            var k = ['q'].join('');
+            console.log(globalThis.hasOwnProperty(k), q + 1);
+            """),
+        prints('true 2'),
+        Reading.SCRIPT,
+    ),
 }
 
 A_LISTING_OF_A_BUILTIN_THE_PROGRAM_REPLACES: dict[str, Program] = {
@@ -712,14 +729,6 @@ AN_ESCAPE_OF_THE_GLOBAL_OBJECT_SEEING_A_NAME: dict[str, Program] = {
             var q = 1;
             function seen() { for (var k in this) if (k === 'q') return true; return false; }
             console.log(seen(), q + 1);
-            """),
-        prints('true 2'),
-        Reading.SCRIPT,
-    ),
-    'a hasOwnProperty on it': Program(
-        a_program("""
-            var q = 1;
-            console.log(globalThis.hasOwnProperty('q'), q + 1);
             """),
         prints('true 2'),
         Reading.SCRIPT,

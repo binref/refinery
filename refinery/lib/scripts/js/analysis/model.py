@@ -3541,40 +3541,6 @@ class _PatternExposure(NamedTuple):
     rest: bool
 
 
-_ASKED_OF_THE_RECEIVER = frozenset({'hasOwnProperty', 'propertyIsEnumerable'})
-_ASKED_OF_THE_FIRST_ARGUMENT = {
-    'Object': frozenset({'hasOwn', 'getOwnPropertyDescriptor'}),
-    'Reflect': frozenset({'has', 'get', 'getOwnPropertyDescriptor'}),
-}
-
-
-def _object_and_key_a_call_asks_about(call: JsCallExpression) -> tuple[Node, str] | None:
-    """
-    The object a call asks about a property of and the key it spells, or `None`: a method asking
-    its receiver about a key, as `o.hasOwnProperty('k')` does, and a built-in asking its first
-    argument, as `Object.hasOwn(o, 'k')` and `Reflect.get(o, 'k')` do. Only the spelling is read;
-    a call that asks nothing about the key in the end has only made a property look watched.
-    """
-    callee = strip_parens(call.callee)
-    if not isinstance(callee, JsMemberExpression):
-        return None
-    method = key_text(callee)
-    if method in _ASKED_OF_THE_RECEIVER and call.arguments:
-        subject, argument = callee.object, call.arguments[0]
-    else:
-        owner = strip_parens(callee.object)
-        if (
-            not isinstance(owner, JsIdentifier)
-            or method not in _ASKED_OF_THE_FIRST_ARGUMENT.get(owner.name, ())
-            or len(call.arguments) < 2
-        ):
-            return None
-        subject, argument = call.arguments[0], call.arguments[1]
-    if subject is None or (key := expression_key(strip_parens(argument))) is None:
-        return None
-    return subject, key
-
-
 def _pattern_reflective_exposure(pattern: JsObjectPattern) -> _PatternExposure:
     """
     Classify an object pattern's reflective exposure. A property is read three ways: a precise
@@ -3903,6 +3869,58 @@ def call_whose_argument_may_be(node: Node) -> JsCallExpression | JsNewExpression
         cursor = parent
         parent = cursor.parent
     return None
+
+
+_PRESENCE_TESTS = frozenset({
+    'hasOwnProperty',
+    'propertyIsEnumerable',
+})
+"""
+The methods that ask their receiver whether it carries a property under the key they are given.
+"""
+
+
+def presence_test(node: Node | Region) -> tuple[Node, Node] | None:
+    """
+    The object and the key *node* asks whether that object carries a property under, or `None`
+    where it asks none: the `in` test `k in o`, and a call of a method that may ask its receiver
+    (`_PRESENCE_TESTS`, `key_may_be`), as `o.hasOwnProperty(k)` does and `o[m](k)` may. Only the
+    spelling is read: a method the program replaced may ask nothing, and taking it for a test then
+    only keeps a property watched.
+    """
+    if isinstance(node, JsBinaryExpression):
+        if node.operator != 'in' or node.left is None or node.right is None:
+            return None
+        return node.right, node.left
+    if not isinstance(node, JsCallExpression) or not node.arguments:
+        return None
+    callee = strip_parens(node.callee)
+    if (
+        not isinstance(callee, JsMemberExpression)
+        or callee.object is None
+        or not key_may_be(callee, _PRESENCE_TESTS)
+    ):
+        return None
+    return callee.object, node.arguments[0]
+
+
+def _names_an_object_may_be(node: Node | None) -> Iterator[JsIdentifier | JsThisExpression]:
+    """
+    The identifiers and `this` expressions among the nodes *node* may evaluate to through the
+    value-preserving forms a fold collapses
+    (`refinery.lib.scripts.js.analysis.intrinsics.denoting_leaves`). A member access within *node*
+    holds none of them: its value is a property read, which the model reads no further than
+    `SemanticModel.may_name_a_global` does, so a use of what it holds is a question about another
+    object. *node* itself may be the receiver of one around it, as `this` is in
+    `this.hasOwnProperty(k)`, and is still the object asked about.
+    """
+    from refinery.lib.scripts.js.analysis.intrinsics import denoting_leaves
+    whole = strip_parens(node)
+    for leaf in denoting_leaves(node):
+        if not isinstance(leaf, (JsIdentifier, JsThisExpression)):
+            continue
+        if leaf is whole or enclosing_member_access(leaf) is None:
+            yield leaf
 
 
 _KEY_LISTINGS = frozenset({
@@ -8243,13 +8261,12 @@ class SemanticModel:
         """
         The keys under which *node* reads the global object through the object: a member access
         that is no plain store, a `delete` and an update included, under a key the text spells, as
-        `globalThis.g`, `typeof this.g` or `delete window.g`; an `in` test under such a key, as
-        `'g' in globalThis`; and each property of an object pattern taking its value from the
-        object, as `var { g: q } = globalThis`. The base is one that may be the global object once
-        the program runs (`may_be_the_global_object`), the `this` of a function called without a
-        receiver among them. What the object carries under each key is seen there, and so it is by
-        a call asking the object about a key it spells (`_object_and_key_a_call_asks_about`), as
-        `globalThis.hasOwnProperty('g')` asks.
+        `globalThis.g`, `typeof this.g` or `delete window.g`; a test whether the object carries a
+        property under such a key (`presence_test`), as `'g' in globalThis` and `o.hasOwnProperty`
+        ask; and each property of an object pattern taking its value from the object, as
+        `var { g: q } = globalThis`. The base is one that may be the global object once the program
+        runs (`may_be_the_global_object`), the `this` of a function called without a receiver among
+        them. What the object carries under each key is seen there.
         """
         if isinstance(node, JsMemberExpression):
             if not self.may_be_the_global_object(node.object):
@@ -8257,10 +8274,11 @@ class SemanticModel:
             if is_simple_assignment_target(node) or (key := key_text(node)) is None:
                 return
             yield key
-        elif isinstance(node, JsBinaryExpression) and node.operator == 'in':
-            if not self.may_be_the_global_object(node.right):
+        elif (test := presence_test(node)) is not None:
+            subject, asked = test
+            if not self.may_be_the_global_object(subject):
                 return
-            if (key := expression_key(strip_parens(node.left))) is not None:
+            if (key := expression_key(strip_parens(asked))) is not None:
                 yield key
         elif isinstance(node, (JsVariableDeclarator, JsAssignmentExpression)):
             pattern, source = (node.id, node.init) if isinstance(node, JsVariableDeclarator) else (node.left, node.right)
@@ -8269,10 +8287,6 @@ class SemanticModel:
             for prop in pattern.properties:
                 if isinstance(prop, JsProperty) and (key := key_text(prop)) is not None:
                     yield key
-        elif isinstance(node, JsCallExpression) and (asked := _object_and_key_a_call_asks_about(node)):
-            subject, key = asked
-            if self.may_be_the_global_object(subject):
-                yield key
 
     def _install_at(self, node: Node, assumed: KeyAssumptions) -> GlobalInstalls | None:
         """
@@ -9916,19 +9930,18 @@ class SemanticModel:
         (`hand_over_site`), holds the object for `_hand_over_at` to judge, as far as the code of its
         unit tells: `_Holding.ALWAYS` where it does whatever the names holding the object are, or
         the bindings of which one holding the object makes it hold it, none where it never does. A
-        name or a `this` handed to a call is the one to hold it; for a `for-in` or an `in` test, any
-        of the values its object may evaluate to (`_global_object_subject`).
+        name or a `this` handed to a call is the one to hold it; for a `for-in` or a test whether
+        an object carries a property (`presence_test`), any of the values that object may evaluate
+        to (`_names_an_object_may_be`).
         """
-        from refinery.lib.scripts.js.analysis.intrinsics import denoting_leaves
         if isinstance(site, (JsIdentifier, JsThisExpression)):
             if call_whose_argument_may_be(site) is None:
                 return frozenset()
             leaves: list[Node] = [site]
-        elif isinstance(site, JsForInStatement) or isinstance(site, JsBinaryExpression) and site.operator == 'in':
-            leaves = [
-                leaf for leaf in denoting_leaves(site.right)
-                if isinstance(leaf, (JsIdentifier, JsThisExpression)) and enclosing_member_access(leaf) is None
-            ]
+        elif isinstance(site, JsForInStatement):
+            leaves = [*_names_an_object_may_be(site.right)]
+        elif (test := presence_test(site)) is not None:
+            leaves = [*_names_an_object_may_be(test[0])]
         else:
             return frozenset()
         needs: set[Binding] = set()
@@ -9965,7 +9978,8 @@ class SemanticModel:
         What the site *node* of the hand-overs of a piece (`hand_over_site`) does with the global
         object: hands it to a call that may read a property of it, lists its keys, enumerates its
         names, or asks whether it carries the name of a script binding that reaches it
-        (`_record_global_object_alias_references`).
+        (`presence_test`, `_record_global_object_alias_references`), which a key only the run
+        computes may be.
         """
         if isinstance(node, (JsIdentifier, JsThisExpression)):
             call = call_whose_argument_may_be(node)
@@ -9978,11 +9992,12 @@ class SemanticModel:
             return _HandOver()
         if isinstance(node, JsForInStatement):
             return _HandOver(seen=self._global_object_subject(node.right))
-        if isinstance(node, JsBinaryExpression) and node.operator == 'in':
-            subject = self._global_object_subject(node.right)
+        if (test := presence_test(node)) is not None:
+            tested, asked = test
+            subject = self._global_object_subject(tested)
             if subject is None:
                 return _HandOver()
-            key = expression_key(strip_parens(node.left))
+            key = expression_key(strip_parens(asked))
             if key is None:
                 return _HandOver(seen=subject)
             binding = self.root_scope.bindings.get(key)
@@ -10020,16 +10035,10 @@ class SemanticModel:
 
     def _global_object_subject(self, node: Node | None) -> JsIdentifier | JsThisExpression | None:
         """
-        The identifier or `this` holding the global object among the nodes *node* may evaluate to
-        through the value-preserving forms a fold collapses (`denoting_leaves`), or `None`. A
-        member access holds none of them: its value is a property read, which the model reads no
-        further than `may_name_a_global` does, so a use of what it holds is a question about
-        another object.
+        The identifier or `this` holding the global object among those *node* may evaluate to
+        (`_names_an_object_may_be`), or `None`.
         """
-        from refinery.lib.scripts.js.analysis.intrinsics import denoting_leaves
-        for leaf in denoting_leaves(node):
-            if not isinstance(leaf, (JsIdentifier, JsThisExpression)) or enclosing_member_access(leaf) is not None:
-                continue
+        for leaf in _names_an_object_may_be(node):
             if self._holds_the_global_object(leaf):
                 return leaf
         return None

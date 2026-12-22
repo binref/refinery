@@ -991,6 +991,47 @@ A_KEY_NAMED_LIKE_A_GLOBAL_THE_SCRIPT_READS_THROUGH_THE_GLOBAL_OBJECT = {
         prints('x', 'true'),
         Reading.SCRIPT,
     ),
+    'a namespace a borrowed hasOwnProperty asks the object about': Program(
+        a_program("""
+            var App = {};
+            App.name = 'x';
+            console.log(App.name);
+            console.log(Object.prototype.hasOwnProperty.call(globalThis, 'App'));
+            """),
+        prints('x', 'true'),
+        Reading.SCRIPT,
+    ),
+    'a namespace the object is asked about under a computed key': Program(
+        a_program("""
+            var App = {};
+            App.name = 'x';
+            var k = ['A', 'pp'].join('');
+            console.log(App.name);
+            console.log(globalThis.hasOwnProperty(k));
+            """),
+        prints('x', 'true'),
+        Reading.SCRIPT,
+    ),
+    'a namespace the object is asked whether it enumerates': Program(
+        a_program("""
+            var App = {};
+            App.name = 'x';
+            console.log(App.name);
+            console.log(globalThis.propertyIsEnumerable('App'));
+            """),
+        prints('x', 'true'),
+        Reading.SCRIPT,
+    ),
+    'a key the object is asked about under a computed key': Program(
+        a_program("""
+            var NS = {};
+            NS.g = 1;
+            var k = ['g'].join('');
+            console.log(NS.g, globalThis.hasOwnProperty(k));
+            """),
+        prints('1 false'),
+        Reading.SCRIPT,
+    ),
 }
 
 

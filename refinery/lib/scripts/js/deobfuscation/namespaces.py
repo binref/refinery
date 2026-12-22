@@ -284,8 +284,6 @@ class JsNamespaceFlattening(BatchedScopeUnitTransformer[_NamespacePlan]):
         props = set(accesses)
         if model.reached_from_outside(binding) or model.rewritable_by_code_it_cannot_read(binding):
             return None
-        if model.lands_where_the_program_reads(binding.name, binding.scope):
-            return None
         scope_obj = model.scope_of(scope)
         if scope_obj is None:
             return None
