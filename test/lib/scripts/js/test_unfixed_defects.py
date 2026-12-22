@@ -3190,8 +3190,6 @@ class TestAKeyNamedLikeAGlobalTheScriptReadsThroughTheGlobalObjectStaysOnTheName
     pass
 
 
-
-
 A_NAMESPACE_KEY_HOLDING_A_FUNCTION_THAT_NAMES_ITSELF_STORED_AGAIN = {
     'the function returns itself': Program(
         a_program("""

@@ -1251,6 +1251,17 @@ A_NAMESPACE_CODE_THE_FILE_CANNOT_READ_REACHES_IN_A_SCRIPT = {
         prints('x', 'x'),
         Reading.SCRIPT,
     ),
+    'replaced through a store on the global object under a key the program picks at runtime': Program(
+        a_program("""
+            var App = {};
+            App.v = 1;
+            var k = ['App'][0];
+            this[k] = { v: 2 };
+            console.log(App.v);
+            """),
+        prints('2'),
+        Reading.SCRIPT,
+    ),
 }
 
 
@@ -1258,7 +1269,9 @@ A_NAMESPACE_CODE_THE_FILE_CANNOT_READ_REACHES_IN_A_SCRIPT = {
 class TestANamespaceCodeTheFileCannotReadReachesStaysWhole(TestBase):
 
     def test_a_host_prints_what_each_program_pins(self):
-        node_prints_what_each_program_pins(self, A_NAMESPACE_CODE_THE_FILE_CANNOT_READ_REACHES_IN_A_SCRIPT)
+        rows = A_NAMESPACE_CODE_THE_FILE_CANNOT_READ_REACHES_IN_A_SCRIPT
+        node_prints_what_each_program_pins(self, rows)
 
     def test_each_program_still_prints_what_it_pins(self):
-        each_program_still_prints_what_it_pins(self, A_NAMESPACE_CODE_THE_FILE_CANNOT_READ_REACHES_IN_A_SCRIPT)
+        rows = A_NAMESPACE_CODE_THE_FILE_CANNOT_READ_REACHES_IN_A_SCRIPT
+        each_program_still_prints_what_it_pins(self, rows)

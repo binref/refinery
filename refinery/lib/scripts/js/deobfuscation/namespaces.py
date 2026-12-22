@@ -189,7 +189,9 @@ class JsNamespaceFlattening(BatchedScopeUnitTransformer[_NamespacePlan]):
     spells, each through the model's question that notes it. The decisions read the following
     model facts, and the batch's own edits leave each of them valid on the tree it writes:
 
-    - `refinery.lib.scripts.js.analysis.model.SemanticModel.reached_from_outside` and
+    - `refinery.lib.scripts.js.analysis.model.SemanticModel.reached_from_outside`,
+      `refinery.lib.scripts.js.analysis.model.SemanticModel.rewritable_by_code_it_cannot_read`,
+      under which code the model cannot read may name the namespace or replace it at any time, and
       `dynamic_references` over the namespace's binding. The batch neither adds a reference to a
       namespace variable, nor a `with` statement, a direct `eval` or a block function that may
       resolve one at runtime, nor hands one to a host — its rewrites remove the last references
@@ -277,7 +279,7 @@ class JsNamespaceFlattening(BatchedScopeUnitTransformer[_NamespacePlan]):
         ):
             return None
         props = set(accesses)
-        if model.reached_from_outside(binding) or model.reachable_by_opaque_reflection(binding):
+        if model.reached_from_outside(binding) or model.rewritable_by_code_it_cannot_read(binding):
             return None
         scope_obj = model.scope_of(scope)
         if scope_obj is None:

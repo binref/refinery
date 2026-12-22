@@ -482,7 +482,10 @@ class JsSimplifications(PinnedUnitTransformer):
         add a key to the value or delete one, as `eval(s)` with `s` spelling `delete X.k` does, so
         the membership is decided only where none of it may run before the `in` runs: its sites are
         tampering sites, which the oracle orders against *node*
-        (`refinery.lib.scripts.js.analysis.cache.ModelCache.builtins_intact_at`).
+        (`refinery.lib.scripts.js.analysis.cache.ModelCache.builtins_intact_at`). The oracle orders
+        every tampering site of the program and not only those that can name the binding, which
+        refuses some memberships no such code could change; that is the price of asking the one
+        ordering every anchored fold shares.
         """
         right = node.right
         if not isinstance(right, JsIdentifier):
@@ -490,7 +493,10 @@ class JsSimplifications(PinnedUnitTransformer):
         binding = self.model.resolve(right)
         if binding is None:
             return None
-        if self.model.reachable_by_opaque_reflection(binding) and not self.cache.builtins_intact_at(node):
+        if (
+            self.model.reachable_by_opaque_reflection(binding)
+            and not self.cache.builtins_intact_at(node)
+        ):
             return None
         bounded = self.model.reading_the_values_of(binding, lambda: self._bounded_members(binding))
         if bounded is None:
