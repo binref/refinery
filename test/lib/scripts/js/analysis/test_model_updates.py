@@ -460,6 +460,44 @@ class TestAKeptModelFollowsAnEdit(KeptAnalysisTest):
         model = _updated(source, edit)
         self.assertEqual([read for read in _bound(model, 'q').reads if isinstance(read, JsMemberExpression)], [])
 
+    def test_a_name_assigned_the_global_object_without_a_declaration_later_reads_a_global_through_a_member(self):
+        def edit(ast: JsScript) -> None:
+            assignment = _names(ast, 'w')[0].parent
+            assert assignment is not None
+            set_child(assignment, 'right', JsIdentifier(name='globalThis'))
+
+        source = '''
+            var q = 1;
+            w = {};
+            function f() { return w.q; }
+        '''
+        model = _updated(source, edit)
+        self.assertEqual(len([read for read in _bound(model, 'q').reads if isinstance(read, JsMemberExpression)]), 1)
+
+    def test_a_spelling_the_file_later_gives_the_global_object_through_it_passes_the_object_on(self):
+        source = '''
+            var q = 1;
+            var w = window || {};
+            function f() { return w.q; }
+        '''
+        model = _updated(source, lambda ast: _prepend(ast, 'globalThis.window = globalThis;'))
+        self.assertEqual(len([read for read in _bound(model, 'q').reads if isinstance(read, JsMemberExpression)]), 1)
+
+    def test_a_spelling_the_file_no_longer_gives_the_global_object_through_it_passes_no_object_on(self):
+        def edit(ast: JsScript) -> None:
+            member = _names(ast, 'window')[0].parent
+            assert member is not None and member.parent is not None
+            set_child(member.parent, 'right', JsObjectExpression())
+
+        source = '''
+            globalThis.window = globalThis;
+            var q = 1;
+            var w = window || {};
+            function f() { return w.q; }
+        '''
+        model = _updated(source, edit)
+        self.assertEqual([read for read in _bound(model, 'q').reads if isinstance(read, JsMemberExpression)], [])
+
     def test_a_function_moved_to_the_top_is_declared_at_the_top(self):
         def move(ast: JsScript) -> None:
             g = _function(ast, 'g')

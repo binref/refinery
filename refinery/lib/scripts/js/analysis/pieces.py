@@ -47,6 +47,7 @@ from refinery.lib.scripts.js.analysis.model import (
     declaration_under_export,
     hoists_its_functions,
     is_direct_eval_call,
+    is_global_object_base,
     is_unread_source,
     lets_another_module_run,
     lexically_declared_names,
@@ -668,6 +669,8 @@ class Piece:
     - *walk*: the nodes it covers;
     - *members*: the member accesses among them that may name a global (`member_site`);
     - *holder_stores*: the names it stores what may be the global object into (`holder_store`);
+    - *global_holder_stores*: its stores of what may be the global object into a property of a
+      spelling of the object (`global_holder_store`);
     - *hand_overs*: where the global object may be handed to a call or have its names seen
       (`hand_over_site`);
     - *deletes*: the deletions of a member (`delete_site`);
@@ -701,6 +704,7 @@ class Piece:
     walk: tuple[Node | Region, ...]
     members: tuple[JsMemberExpression | Region, ...]
     holder_stores: tuple[JsIdentifier, ...]
+    global_holder_stores: tuple[JsAssignmentExpression, ...]
     hand_overs: tuple[Node | Region, ...]
     deletes: tuple[JsUnaryExpression, ...]
     identifiers: tuple[JsIdentifier | Region, ...]
@@ -750,6 +754,9 @@ class _OpenPiece:
             walk=walk,
             members=tuple(item for item in walk if isinstance(item, Region) or member_site(item)),
             holder_stores=tuple(store for item in walk if (store := holder_store(item, stored)) is not None),
+            global_holder_stores=tuple(
+                store for item in walk if (store := global_holder_store(item, stored)) is not None
+            ),
             hand_overs=tuple(item for item in walk if isinstance(item, Region) or hand_over_site(item)),
             deletes=tuple(item for item in walk if delete_site(item)),
             identifiers=tuple(item for item in walk if isinstance(item, (Region, JsIdentifier))),
@@ -787,10 +794,8 @@ def member_site(node: Node | Region) -> TypeGuard[JsMemberExpression]:
 def holder_store(node: Node | Region, known: dict[Node, tuple[Node, ...]]) -> JsIdentifier | None:
     """
     The name *node* stores what may be the global object into: a declarator of a name or a plain
-    `=` to a name, where a node that may give the value its value
-    (`refinery.lib.scripts.js.analysis.model.object_leaves`, which *known* is handed to) is a name
-    or a `this`. Only such a value is the global object or passes on what another name holds
-    (`refinery.lib.scripts.js.analysis.model.SemanticModel.names_the_global_object`).
+    `=` to a name, where the value may pass the object on (`_may_pass_on_the_object`, which *known*
+    is handed to).
     """
     if isinstance(node, JsVariableDeclarator) and isinstance(node.id, JsIdentifier):
         target: Node | None = node.id
@@ -800,11 +805,41 @@ def holder_store(node: Node | Region, known: dict[Node, tuple[Node, ...]]) -> Js
         value = node.right
     else:
         return None
-    if not isinstance(target, JsIdentifier) or value is None:
+    if not isinstance(target, JsIdentifier) or not _may_pass_on_the_object(value, known):
         return None
-    if any(isinstance(leaf, (JsIdentifier, JsThisExpression)) for leaf in object_leaves(value, known)):
-        return target
-    return None
+    return target
+
+
+def global_holder_store(
+    node: Node | Region,
+    known: dict[Node, tuple[Node, ...]],
+) -> JsAssignmentExpression | None:
+    """
+    *node* where it is a plain `=` to a property of a spelling of the global object
+    (`refinery.lib.scripts.js.analysis.model.is_global_object_base`), whose value may pass the
+    object on (`_may_pass_on_the_object`, which *known* is handed to): a store into the global of
+    that name, as `globalThis.window = globalThis` stores into `window`.
+    """
+    if not isinstance(node, JsAssignmentExpression) or node.operator != '=':
+        return None
+    target = strip_parens(node.left)
+    if not isinstance(target, JsMemberExpression) or not is_global_object_base(target.object):
+        return None
+    if not _may_pass_on_the_object(node.right, known):
+        return None
+    return node
+
+
+def _may_pass_on_the_object(value: Node | None, known: dict[Node, tuple[Node, ...]]) -> bool:
+    """
+    Whether *value* may be the global object or pass on what another name holds
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.names_the_global_object`): a node that
+    may give it its value (`refinery.lib.scripts.js.analysis.model.object_leaves`, which *known* is
+    handed to) is a name or a `this`.
+    """
+    if value is None:
+        return False
+    return any(isinstance(leaf, (JsIdentifier, JsThisExpression)) for leaf in object_leaves(value, known))
 
 
 def hand_over_site(node: Node) -> bool:

@@ -744,8 +744,53 @@ AN_ESCAPE_OF_THE_GLOBAL_OBJECT_SEEING_A_NAME: dict[str, Program] = {
     ),
 }
 
+A_NAME_GIVEN_THE_GLOBAL_OBJECT_WITHOUT_A_DECLARATION: dict[str, Program] = {
+    'a guard reads the installed name': Program(
+        a_program("""
+            globalThis.window = globalThis;
+            var q = function (a) { console.log('q', a); };
+            var w = window || {};
+            w.q(1);
+            """),
+        prints('q 1'),
+        Reading.SCRIPT,
+    ),
+    'a guard reads the name installed through the this of the script': Program(
+        a_program("""
+            this.window = this;
+            var q = function (a) { console.log('q', a); };
+            var w = window || {};
+            w.q(1);
+            """),
+        prints('q 1'),
+        Reading.SCRIPT,
+    ),
+    'a name installed by assigning it undeclared': Program(
+        a_program("""
+            var q = 1;
+            w = globalThis;
+            w.q = 2;
+            console.log(q);
+            """),
+        prints('2'),
+        Reading.SCRIPT,
+    ),
+    'a copy of a name assigned undeclared': Program(
+        a_program("""
+            var q = 1;
+            w = globalThis;
+            var x = w;
+            x.q = 2;
+            console.log(q);
+            """),
+        prints('2'),
+        Reading.SCRIPT,
+    ),
+}
+
 EVERY_PROGRAM = {
     **A_DECLARATION_SEEN_THROUGH_THE_GLOBAL_OBJECT,
+    **A_NAME_GIVEN_THE_GLOBAL_OBJECT_WITHOUT_A_DECLARATION,
     **A_LISTING_OF_A_BUILTIN_THE_PROGRAM_REPLACES,
     **A_SPELLING_OF_THE_GLOBAL_OBJECT_GIVEN_ANOTHER_OBJECT,
     **AN_ESCAPE_OF_THE_GLOBAL_OBJECT_GIVING_A_WRONG_VALUE,
@@ -761,6 +806,9 @@ class TestADeclarationSeenThroughTheGlobalObjectStillPrintsWhatItPrints(TestBase
 
     def test_each_program_seen_through_the_global_object_still_prints_it(self):
         each_program_still_prints_what_it_pins(self, A_DECLARATION_SEEN_THROUGH_THE_GLOBAL_OBJECT)
+
+    def test_each_name_given_the_object_without_a_declaration_still_prints_it(self):
+        each_program_still_prints_what_it_pins(self, A_NAME_GIVEN_THE_GLOBAL_OBJECT_WITHOUT_A_DECLARATION)
 
     def test_each_listing_of_a_replaced_builtin_still_prints_it(self):
         each_program_still_prints_what_it_pins(self, A_LISTING_OF_A_BUILTIN_THE_PROGRAM_REPLACES)

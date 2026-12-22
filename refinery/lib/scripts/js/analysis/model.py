@@ -2920,6 +2920,9 @@ class _UnitLayers(NamedTuple):
       each with that spelling, `None` where the name stands past a `with`, and once for each such
       spelling the base may be (`object_leaves`);
     - *holders*: the bindings it stores what may be the global object into;
+    - *held_names*: the names of the globals it stores what may be the global object into through
+      a spelling of the object (`refinery.lib.scripts.js.analysis.pieces.global_holder_store`),
+      kept by name since a binding of the name may come or go while the unit stays as it is;
     - *held*: the bindings whose holding the global object decides whether a site of it may hand the
       object on (`SemanticModel._holding_needs`), and *held_always* whether a site does whatever
       the names holding it are;
@@ -2930,12 +2933,13 @@ class _UnitLayers(NamedTuple):
     reenters: bool
     deletes: tuple[tuple[JsMemberExpression, str | None], ...]
     holders: frozenset[Binding]
+    held_names: frozenset[str]
     held: frozenset[Binding]
     held_always: bool
     arguments: tuple[tuple[int, JsIdentifier], ...]
 
 
-_NO_LAYERS = _UnitLayers((), frozenset(), False, (), frozenset(), frozenset(), False, ())
+_NO_LAYERS = _UnitLayers((), frozenset(), False, (), frozenset(), frozenset(), frozenset(), False, ())
 
 
 class _Fact(enum.Enum):
@@ -3191,6 +3195,7 @@ class _KeptParts:
     deleting: set[Node] = field(default_factory=set)
     deleted: frozenset[str] = frozenset()
     holder_targets: _Index[Binding] = field(default_factory=_Index)
+    holder_names: _Index[str] = field(default_factory=_Index)
     holder_results: dict[Binding, tuple[bool, tuple[Binding, ...]]] = field(default_factory=dict)
     holders: frozenset[Binding] = frozenset()
     member_names: _Index[str] = field(default_factory=_Index)
@@ -8422,6 +8427,7 @@ class SemanticModel:
             refile = refile or bool(before.reflective)
             self._update.deletes_changed = self._update.deletes_changed or bool(before.deletes)
             holders_due.update(before.holders)
+            holders_due.update(self._globals_named(before.held_names))
             for binding in before.exports:
                 hold(binding)
             self._forget_layers(unit)
@@ -8432,6 +8438,7 @@ class SemanticModel:
             refile = refile or bool(part.reflective)
             self._update.deletes_changed = self._update.deletes_changed or bool(part.deletes)
             holders_due.update(part.holders)
+            holders_due.update(self._globals_named(part.held_names))
             for binding in part.exports:
                 hold(binding)
             self._record_layers(unit, part)
@@ -8483,6 +8490,10 @@ class SemanticModel:
             piece.runs_another_module,
             tuple(deletes),
             _frozen(holders),
+            _frozen([
+                name for store in piece.global_holder_stores
+                if (name := self._global_a_holder_store_names(store)) is not None
+            ]),
             _frozen(held),
             held_always,
             tuple(
@@ -8490,6 +8501,15 @@ class SemanticModel:
                 if isinstance(node, JsIdentifier) and node.name == 'arguments' and self.is_reference(node)
             ),
         )
+
+    def _globals_named(self, names: Iterable[str]) -> Iterator[Binding]:
+        """
+        The bindings of the scope of the script under *names*.
+        """
+        root = self.root_scope.bindings
+        for name in names:
+            if (binding := root.get(name)) is not None:
+                yield binding
 
     def _record_layers(self, unit: Node, part: _UnitLayers) -> None:
         """
@@ -8503,6 +8523,7 @@ class SemanticModel:
         if part.deletes:
             self._kept.deleting.add(unit)
         self._kept.holder_targets.record(unit, part.holders)
+        self._kept.holder_names.record(unit, part.held_names)
         self._kept.hand_over_held.record(unit, part.held)
         if part.held_always:
             self._kept.held_always.add(unit)
@@ -8518,6 +8539,7 @@ class SemanticModel:
         self._kept.reentering.discard(unit)
         self._kept.deleting.discard(unit)
         self._kept.holder_targets.forget(unit)
+        self._kept.holder_names.forget(unit)
         self._kept.hand_over_held.forget(unit)
         self._kept.held_always.discard(unit)
         self._kept.arguments_units.discard(unit)
@@ -9393,30 +9415,38 @@ class SemanticModel:
     def _bindings_holding_the_global_object(self) -> frozenset[Binding]:
         """
         Every binding the text gives the global object, directly or through any number of other
-        names, read from `binding_values` for each declared name that a value which may be the
-        object is stored into (`refinery.lib.scripts.js.analysis.pieces.holder_store`); no other
-        value is the object or a name passing it on. A value may be the object where a node that
-        may give it its value (`object_leaves`) is spelled as one, so that the guard `A || B` and
-        the choice `c ? A : B` a program writes to survive a host lacking the name it prefers may be
-        the object wherever `A` is. Such a node that is a name passes on whatever that name holds.
+        names, read from the values stored under each name that a value which may be the object is
+        stored into (`_values_a_holder_is_judged_by`); no other value is the object or a name
+        passing it on. A value may be the object where a node that may give it its value
+        (`object_leaves`) is spelled as one, so that the guard `A || B` and the choice `c ? A : B` a
+        program writes to survive a host lacking the name it prefers may be the object wherever `A`
+        is. Such a node that is a name passes on whatever that name holds.
 
         What each such name is given is kept across updates (`_holding_of`) and read again only for
-        the names a unit recorded again stores into, those whose record the update changed, and
-        every one where a spelling of the global object became an implicit global or stopped being
-        one; the names holding the object are found again from those where one changed. The names
-        that came to hold the object or stopped holding it are `_UpdateState.holders_flipped`.
+        the names a unit recorded again stores into, those whose record the update changed, those
+        of the scope of the script that came or changed under a name a store through the object
+        names, those the update dropped, and every one where a spelling of the global object became
+        an implicit global or stopped being one; the names holding the object are found again from
+        those where one changed. The
+        names that came to hold the object or stopped holding it are `_UpdateState.holders_flipped`.
         """
         candidates = self._kept.holder_targets.units
+        named = self._kept.holder_names.units
         results = self._kept.holder_results
         judge = self._update.holders_due
         judge.update(binding for binding in self._update.touched if binding in candidates)
-        if not self._update.root_names.isdisjoint(GLOBAL_OBJECT_ALIASES):
+        names: AbstractSet[str] | _Units[str] = self._update.root_names
+        if not names.isdisjoint(GLOBAL_OBJECT_ALIASES):
             judge.update(candidates)
             judge.update(results)
+            names = named
+        judge.update(self._globals_named(name for name in names if name in named))
+        judge.update(binding for binding in self._growth.bindings_dropped() if binding in results)
         changed = False
         stored: dict[Node, tuple[Node, ...]] = {}
         for binding in judge:
-            result = self._holding_of(binding, stored) if binding in candidates and binding.declarations else None
+            values = self._values_a_holder_is_judged_by(binding)
+            result = None if values is None else self._holding_of(values, stored)
             if result == results.get(binding):
                 continue
             changed = True
@@ -9443,28 +9473,80 @@ class SemanticModel:
         self._update.holders_flipped = found ^ before
         return found
 
+    def _values_a_holder_is_judged_by(self, binding: Binding) -> list[Node] | None:
+        """
+        The values the text stores under *binding* that decide whether it holds the global object
+        (`_holding_of`), or `None` where it is not judged. Where a unit stores what may be the
+        object into the name (`refinery.lib.scripts.js.analysis.pieces.holder_store`), those are
+        the values `binding_values` reads for a name the file declares, and for a name the file
+        only assigns without declaring it, as `w` in `w = globalThis`, the value of each plain `=`
+        to it (`stored_value`): a store through such a name reaches the object as surely as one
+        through a declared name, while what a read of it gives back is no question asked here.
+        The values stored into it through a spelling of the object are among them
+        (`_values_stored_through_the_object`), as `globalThis.window = globalThis` gives `window`
+        the object.
+        """
+        values: list[Node] | None = None
+        if binding in self._kept.holder_targets.units:
+            if binding.declarations:
+                values, _ = self.binding_values(binding, ignore_dynamic_rebinds=True)
+            elif binding.kind is BindingKind.IMPLICIT_GLOBAL:
+                values = [value for write in binding.writes if (value := stored_value(write)) is not None]
+        if (through := self._values_stored_through_the_object(binding)) is not None:
+            values = [*(values or ()), *through]
+        return values
+
+    def _values_stored_through_the_object(self, binding: Binding) -> list[Node] | None:
+        """
+        The values of the stores of what may be the global object into *binding* through a
+        spelling of the object (`_UnitLayers.held_names`), or `None` where no such store names it
+        or it is no property of the object (`reaches_global_object`). Whether a store through a
+        spelling writes the global of its name is read the way `global_alias_member_name` reads
+        it, which asks nothing of the names holding the object that these values decide.
+        """
+        units = self._kept.holder_names.units.get(binding.name)
+        if (
+            not units
+            or self.root_scope.bindings.get(binding.name) is not binding
+            or not self.reaches_global_object(binding)
+        ):
+            return None
+        return [
+            store.right for unit in units for store in self._pieces[unit].global_holder_stores
+            if store.right is not None and self._global_a_holder_store_names(store) == binding.name
+        ]
+
+    def _global_a_holder_store_names(self, store: JsAssignmentExpression) -> str | None:
+        """
+        The name of the global *store* writes, a store of what may be the global object through a
+        spelling of the object (`refinery.lib.scripts.js.analysis.pieces.global_holder_store`),
+        or `None` where the spelling denotes another object or the key is not spelled
+        (`global_alias_member_name`).
+        """
+        target = strip_parens(store.left)
+        if not isinstance(target, JsMemberExpression):
+            return None
+        return self.global_alias_member_name(target)
+
     def _holding_of(
         self,
-        binding: Binding,
+        values: list[Node],
         known: dict[Node, tuple[Node, ...]],
     ) -> tuple[bool, tuple[Binding, ...]]:
         """
-        Whether a value the text stores under *binding* may be the global object, and the declared
-        names whose values its values pass on (`_bindings_holding_the_global_object`). Each node
-        that may give a value its value is asked (`object_leaves`, which *known* is handed to), so
-        that a name given `typeof window !== 'undefined' ? window : globalThis` holds the object.
+        Whether one of *values*, stored under a name, may be the global object, and the names
+        whose values they pass on (`_bindings_holding_the_global_object`). Each node that may give
+        a value its value is asked (`object_leaves`, which *known* is handed to), so that a name
+        given `typeof window !== 'undefined' ? window : globalThis` holds the object.
         """
-        values, _ = self.binding_values(binding, ignore_dynamic_rebinds=True)
         direct = False
         sources: list[Binding] = []
         for value in values:
             for leaf in object_leaves(value, known):
                 if self._base_is_the_global_object(leaf):
                     direct = True
-                elif isinstance(leaf, JsIdentifier):
-                    source = self.resolve(leaf)
-                    if source is not None and source.kind is not BindingKind.IMPLICIT_GLOBAL:
-                        sources.append(source)
+                elif isinstance(leaf, JsIdentifier) and (source := self.resolve(leaf)) is not None:
+                    sources.append(source)
         return direct, tuple(sources)
 
     def _global_an_alias_write_creates(self, member: JsMemberExpression) -> str | None:

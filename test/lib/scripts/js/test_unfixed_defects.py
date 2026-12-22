@@ -2241,36 +2241,6 @@ class TestALongStringAnUnreadableEvalMayReplaceIsNotWrittenIntoTheAccessor(TestB
     pass
 
 
-A_NAME_THE_FILE_INSTALLS_ON_THE_GLOBAL_OBJECT = {
-    'a guard reads the installed name': Program(
-        a_program("""
-            globalThis.window = globalThis;
-            var q = function (a) { console.log('q', a); };
-            var w = window || {};
-            w.q(1);
-            """),
-        prints('q 1'),
-        Reading.SCRIPT,
-    ),
-    'a name installed by assigning it undeclared': Program(
-        a_program("""
-            var q = 1;
-            w = globalThis;
-            w.q = 2;
-            console.log(q);
-            """),
-        prints('2'),
-        Reading.SCRIPT,
-    ),
-}
-
-
-@requires_node
-@one_expected_failure_per_program(A_NAME_THE_FILE_INSTALLS_ON_THE_GLOBAL_OBJECT, todo)
-class TestANameTheFileInstallsOnTheGlobalObjectHoldsIt(TestBase):
-    pass
-
-
 A_DECLARATION_ALSO_READ_THROUGH_THE_GLOBAL_OBJECT = {
     'a namespace read through the object a sloppy function gets as its receiver': Program(
         a_program("""
