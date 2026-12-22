@@ -63,6 +63,7 @@ from refinery.lib.scripts.js.model import (
     JsObjectPattern,
     JsProperty,
     JsPropertyDefinition,
+    JsPropertyKind,
     JsRegExpLiteral,
     JsSequenceExpression,
     JsSpreadElement,
@@ -222,6 +223,26 @@ def _is_direct_callee(node: Node) -> bool:
     Whether *node*, through any parentheses, is the callee of a call.
     """
     return isinstance(call_of(node), JsCallExpression)
+
+
+def _owns_a_prototype(value: Node | None) -> bool:
+    """
+    Whether the literal *value* makes an object that owns a `prototype` the language gives it as a
+    plain object: a class, or a function that is no arrow and no method, and is a generator if it
+    is `async`. Any other function reads `prototype` off the objects it inherits from.
+    """
+    if isinstance(value, (JsClassDeclaration, JsClassExpression)):
+        return True
+    if not isinstance(value, (JsFunctionDeclaration, JsFunctionExpression)):
+        return False
+    holder = value.parent
+    is_a_method = isinstance(holder, JsMethodDefinition) or (
+        isinstance(holder, JsProperty)
+        and (holder.method or holder.kind is not JsPropertyKind.INIT)
+    )
+    if is_a_method:
+        return value.generator
+    return value.generator or not value.is_async
 
 
 def _stores_under_its_key(member: JsMemberExpression) -> bool:
@@ -786,10 +807,10 @@ class ConversionInstalls:
     def _prototype_holds_no_function(self, member: JsMemberExpression, depth: int) -> bool:
         """
         Whether `X.prototype` at *member* certainly holds no function: `X` is a trusted built-in
-        other than `Function`, or `X` names only function or class literals, whose `prototype` the
-        language gives as a plain object, and no code but what the reads of `X` show may replace it
-        (`_prototypes_of_hold_no_function`). The answer is the name's, so it is remembered per name
-        and depth.
+        other than `Function`, or `X` names only literals that own a `prototype` the language gives
+        as a plain object (`_owns_a_prototype`), and no code but what the reads of the function show
+        may replace it (`_prototypes_of_hold_no_function`). The answer is the name's, so it is
+        remembered per name and depth.
         """
         owner = strip_parens(member.object)
         trusted = self._effects.trusted_intrinsic(owner)
@@ -809,50 +830,76 @@ class ConversionInstalls:
     def _prototypes_of_hold_no_function(self, binding: Binding, depth: int) -> bool:
         """
         `_prototype_holds_no_function` for the `prototype` of every function the name *binding*
-        holds. The name holds only function or class literals; nothing reaches it where no read of
-        it stands and no `constructor` property escapes, as `_only_constructed` asks; no function it
-        holds is reached without its name
-        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reached_without_its_name`); and no
-        read hands the function to code that could replace its `prototype`
-        (`_read_keeps_the_prototype`).
+        holds. Every value of the name owns a `prototype` (`_owns_a_prototype`). The `prototype`
+        of a class can be neither written nor redefined, so a class keeps the one it was given. For
+        a function, nothing reaches the name where no read of it stands and no `constructor`
+        property escapes, as `_only_constructed` asks; the function is reached without a name
+        nowhere (`refinery.lib.scripts.js.analysis.model.SemanticModel.reached_without_its_name`);
+        and no read of a name holding it (`_names_holding`) hands it to code that could replace its
+        `prototype` (`_read_keeps_the_prototype`).
         """
         values, complete = self._model.values_through_calls(binding)
         if not complete or not values:
             return False
         literals = [strip_parens(value) for value in values]
-        if not all(isinstance(value, (*FUNCTION_NODES, JsClassDeclaration, JsClassExpression)) for value in literals):
+        if not all(_owns_a_prototype(value) for value in literals):
             return False
+        functions = [value for value in literals if isinstance(value, (JsFunctionDeclaration, JsFunctionExpression))]
+        if not functions:
+            return True
         if self._model.reached_without_a_read(binding) or self._model.constructors_may_escape():
             return False
-        if any(isinstance(value, FUNCTION_NODES) and self._model.reached_without_its_name(value) for value in literals):
-            return False
-        return all(self._read_keeps_the_prototype(read, depth) for read in binding.reads)
+        names: set[Binding] = {binding}
+        for function in functions:
+            if self._model.reached_without_its_name(function):
+                return False
+            holding = self._names_holding(function)
+            if holding is None:
+                return False
+            names.update(holding)
+        return all(self._read_keeps_the_prototype(read, depth) for name in names for read in name.reads)
+
+    def _names_holding(self, function: JsFunctionDeclaration | JsFunctionExpression) -> set[Binding] | None:
+        """
+        The names that hold *function* by its own spelling: every name a declaration gives it
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.function_names`), which for one
+        declared in a block includes the `var` Annex B copies it into, or the own name of a named
+        function expression; `None` where the model knows them not.
+        """
+        if isinstance(function, JsFunctionDeclaration):
+            names = self._model.function_names(function)
+            return None if names is None else set(names.bindings)
+        if function.id is None:
+            return set()
+        own = self._model.binding_of(function.id)
+        return None if own is None else {own}
 
     def _read_keeps_the_prototype(self, read: ReferenceNode, depth: int) -> bool:
         """
         Whether the read *read* of a name holding a function hands the function to no code that
         could replace its `prototype`: it constructs or calls the function, is the right of
-        `instanceof`, is a test, or is the object of a member access under a key the text spells
-        that no call takes as its callee, where an access writing `prototype` is the target of a
-        plain store of a value that holds no function.
+        `instanceof`, is a test that converts nothing (`read_is_only_tested`), or reads the
+        `prototype` without calling it, where a write of it is the target of a plain store of a
+        value that holds no function. A member access under any other key may run a getter or a
+        setter the function inherits, or a method it carries, with the function as the receiver.
         """
         parent = enclosing_operator(read)
         if isinstance(parent, (JsNewExpression, JsCallExpression)) and strip_parens(parent.callee) is read:
             return True
         if isinstance(parent, JsBinaryExpression) and parent.operator == 'instanceof' and strip_parens(parent.right) is read:
             return True
-        if read_is_only_tested(read):
+        if read_is_only_tested(read, loosely=False):
             return True
         if not isinstance(parent, JsMemberExpression) or strip_parens(parent.object) is not read:
             return False
-        if key_text(parent) is None:
+        if not key_is(parent, _PROTOTYPE, SETTLED_TREE):
             return False
         governor = enclosing_operator(parent)
         if isinstance(governor, JsCallExpression) and strip_parens(governor.callee) is parent:
             return False
         if isinstance(governor, JsTaggedTemplateExpression) and strip_parens(governor.tag) is parent:
             return False
-        if not key_is(parent, _PROTOTYPE, SETTLED_TREE) or not is_member_write_target(parent):
+        if not is_member_write_target(parent):
             return True
         return (
             isinstance(governor, JsAssignmentExpression)

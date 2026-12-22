@@ -2657,17 +2657,47 @@ class TestAFunctionHandedOnConvertsToItsTextUnlessAnInstallReachesIt(TestBase):
     def test_a_function_handed_on_is_refused_where_code_the_constructor_reaches_may_make_it_the_prototype(self):
         x = self.X
         for label, replace in {
-            'defineProperty': "Object.defineProperty(Foo, 'prototype', { value: g[0] });",
+            'defineProperty': 'Object.defineProperty(Foo, "prototype", { value: g[0] });',
             'assign': 'Object.assign(Foo, { prototype: g[0] });',
-            'Reflect.set': "Reflect.set(Foo, 'prototype', g[0]);",
+            'Reflect.set': 'Reflect.set(Foo, "prototype", g[0]);',
             'a helper given the constructor': 'function set(o, v) { o.prototype = v; } set(Foo, g[0]);',
             'a method called on the constructor': 'Foo.m = function () { this.prototype = g[0]; }; Foo.m();',
-            'a key known only at runtime': "var k = ['proto', 'type']; Foo[k.join('')] = g[0];",
+            'a key known only at runtime': 'var k = ["proto", "type"]; Foo[k.join("")] = g[0];',
         }.items():
             for first in ('', 'Foo.prototype = { b: 1 };'):
                 install = F'function Foo() {{}} {first} {replace} Foo.prototype.toString = {x};'
                 with self.subTest(label, replaced_first=bool(first)):
                     self.assertFalse(self._untouched_on_the_settled_tree(self.PREFIX, install, self.SHOW))
+
+    def test_a_function_handed_on_is_refused_where_code_running_on_the_constructor_may_make_it_the_prototype(self):
+        x = self.X
+        for label, install in {
+            'an inherited setter': (
+                'function Foo() {} Foo.__proto__ = { set x(v) { this.prototype = v; } }; Foo.x = g[0];'
+                F' Foo.prototype.toString = {x};'
+            ),
+            'a conversion a loose comparison runs': (
+                'function Foo() {} Foo.valueOf = function () { this.prototype = g[0]; return 1; }; Foo == 1;'
+                F' Foo.prototype.toString = {x};'
+            ),
+            'the own name of a function expression': (
+                'var Foo = function Bar() { Bar.prototype = g[0]; }; Foo();'
+                F' Foo.prototype.toString = {x};'
+            ),
+            'the other name of a function declared in a block': (
+                F'{{ function Foo() {{}} h(); Foo.prototype.toString = {x}; }}'
+                ' function h() { Foo.prototype = g[0]; }'
+            ),
+            'an arrow, which inherits its prototype': (
+                F'var Foo = () => 0; Foo.__proto__ = {{ prototype: g[0] }}; Foo.prototype.toString = {x};'
+            ),
+        }.items():
+            with self.subTest(label):
+                self.assertFalse(self._untouched_on_the_settled_tree(self.PREFIX, install, self.SHOW))
+
+    def test_a_function_handed_on_converts_to_its_text_beside_an_install_on_the_prototype_of_a_class(self):
+        install = F'class Foo {{}} Foo.prototype.toString = {self.X}; console.log(String(new Foo()));'
+        self.assertTrue(self._untouched_on_the_settled_tree(self.PREFIX, install, self.SHOW))
 
     def test_a_function_handed_on_converts_to_its_text_beside_a_delete_of_an_own_conversion(self):
         install = 'var m = { a: 1 }; delete m.toString; for (var k in m) g[0][k] = m[k];'

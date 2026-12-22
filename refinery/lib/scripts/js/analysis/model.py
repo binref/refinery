@@ -2131,22 +2131,24 @@ _TESTED_FORMS = (
 )
 
 
-def read_is_only_tested(node: Node) -> bool:
+def read_is_only_tested(node: Node, loosely: bool = True) -> bool:
     """
     Whether the value read at *node* is only tested: its type asked, negated, compared for equality,
     or used as the condition of a branch or a loop or as the left of `&&`, which is how a program
     detects a feature without taking it. A `&&` or `||` whose own value is tested in turn passes the
-    test on to its operands.
+    test on to its operands. Without *loosely*, a loose comparison (`==`, `!=`) is no test: it may
+    convert an object, which runs a method the object carries or inherits with the object as its
+    receiver.
     """
     parent = enclosing_operator(node)
     if isinstance(parent, JsUnaryExpression):
         return parent.operator in ('typeof', '!', 'void')
     if isinstance(parent, JsBinaryExpression):
-        return parent.operator in ('===', '!==', '==', '!=')
+        return parent.operator in (('===', '!==', '==', '!=') if loosely else ('===', '!=='))
     if isinstance(parent, JsLogicalExpression):
         if parent.operator == '&&' and strip_parens(parent.left) is node:
             return True
-        return read_is_only_tested(parent)
+        return read_is_only_tested(parent, loosely)
     if isinstance(parent, _TESTED_FORMS):
         return strip_parens(parent.test) is node
     return False
