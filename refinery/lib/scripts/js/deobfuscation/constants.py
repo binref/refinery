@@ -1234,10 +1234,11 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
         different binding there, so a global read at the definition becomes a local read once
         substituted — and, where that binding exists, must still hold the value it held
         (`ReachingModel.value_preserved`). A free name that stays free preserves its value by the
-        caller's `mutated` gate, which sees the stores of the scope, unless a store in a `with` body
-        anywhere may create it
-        (`refinery.lib.scripts.js.analysis.model.SemanticModel.names_a_with_body_may_create`): a
-        call between the definition and *use* may run that store. This is the twin of
+        caller's `mutated` gate, which sees the stores of the scope, unless a store in a
+        dynamically scoped region anywhere may create it
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.names_a_dynamic_scope_may_create`):
+        a call between the definition and *use* may run that store, and the refusal is made for the
+        whole program, without ordering such calls against the two. This is the twin of
         `JsCallWrapperInliner._forwarded_callee_reaches`, which guards the same capture for a
         forwarded callee.
         """
@@ -1248,7 +1249,7 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
             binding = model.resolve(ident)
             if model.lookup(ident.name, use_scope) is not binding:
                 return False
-            if binding is None and ident.name in model.names_a_with_body_may_create():
+            if binding is None and ident.name in model.names_a_dynamic_scope_may_create():
                 return False
             if binding is not None and not reaching.value_preserved(binding, value, use):
                 return False

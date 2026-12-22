@@ -14,6 +14,7 @@ from test.lib.scripts.js.differential import (
     what_each_script_prints,
 )
 from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.run import folded
 
 A_VAR_THAT_STORES_INTO_A_CATCH_PARAMETER = {
     'the only value of the var': (
@@ -695,6 +696,46 @@ A_FREE_NAME_A_WITH_BODY_IN_A_CALLED_FUNCTION_STORES = {
 }
 
 
+A_FREE_NAME_A_WITH_BODY_IN_A_CALLED_FUNCTION_STORES_ANOTHER_WAY = {
+    'the head of a for-in loop': (
+        a_program("""
+            function w(o) { with (o) { for (g in { a: 1 }); } }
+            function f() {
+              var b = typeof g;
+              w({});
+              return b;
+            }
+            console.log(f());
+        """),
+        prints('undefined'),
+    ),
+    'a destructuring': (
+        a_program("""
+            function w(o) { with (o) { [g] = [5]; } }
+            function f() {
+              var b = typeof g;
+              w({});
+              return b;
+            }
+            console.log(f());
+        """),
+        prints('undefined'),
+    ),
+}
+
+A_FREE_READ_BESIDE_A_WITH_BODY_STORING_INTO_A_LOCAL = a_program("""
+    function h(o) { var g; with (o) { g = 1; } }
+    function f(k) { var b = typeof g; k(); return b; }
+    console.log(f(function () { h({}); }));
+""")
+
+
+class TestAFreeReadBesideAWithBodyStoringIntoALocal(TestBase):
+
+    def test_the_read_moves_to_its_use(self):
+        self.assertNotIn('var b', folded(A_FREE_READ_BESIDE_A_WITH_BODY_STORING_INTO_A_LOCAL))
+
+
 @requires_node
 class TestNodePrintsWhatEachProgramPins(TestBase):
 
@@ -720,6 +761,10 @@ class TestNodePrintsWhatEachProgramPins(TestBase):
 
     def test_a_free_name_a_with_body_in_a_called_function_stores(self):
         rows = A_FREE_NAME_A_WITH_BODY_IN_A_CALLED_FUNCTION_STORES
+        self.assertEqual(what_each_script_prints(rows), what_each_script_pins(rows))
+
+    def test_a_free_name_a_with_body_in_a_called_function_stores_another_way(self):
+        rows = A_FREE_NAME_A_WITH_BODY_IN_A_CALLED_FUNCTION_STORES_ANOTHER_WAY
         self.assertEqual(what_each_script_prints(rows), what_each_script_pins(rows))
 
 
@@ -748,4 +793,8 @@ class TestTheDeobfuscationPrintsWhatTheProgramDoes(TestBase):
 
     def test_a_free_name_a_with_body_in_a_called_function_stores(self):
         rows = A_FREE_NAME_A_WITH_BODY_IN_A_CALLED_FUNCTION_STORES
+        self.assertEqual(what_each_deobfuscated_script_prints(rows), what_each_deobfuscated_script_pins(rows))
+
+    def test_a_free_name_a_with_body_in_a_called_function_stores_another_way(self):
+        rows = A_FREE_NAME_A_WITH_BODY_IN_A_CALLED_FUNCTION_STORES_ANOTHER_WAY
         self.assertEqual(what_each_deobfuscated_script_prints(rows), what_each_deobfuscated_script_pins(rows))
