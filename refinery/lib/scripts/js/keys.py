@@ -43,6 +43,7 @@ from refinery.lib.scripts.js.model import (
     JsCallExpression,
     JsConditionalExpression,
     JsIdentifier,
+    JsLogicalExpression,
     JsMemberExpression,
     JsMethodDefinition,
     JsNullLiteral,
@@ -466,19 +467,17 @@ def accessor_install_method(member: JsMemberExpression, assumptions: KeyAssumpti
 
 def code_texts(argument: Node | None, assumptions: KeyAssumptions) -> tuple[str, ...]:
     """
-    Every text the argument *argument* of a call that runs code may be, where the program spells
-    each: a string as `static_string` reads it, or either of two such strings a conditional chooses
-    between, as `c ? '' : 'run()'` is one of two. An argument one of whose choices has no text gives
-    none, and *assumptions* records that the choice was read as naming nothing, for any name: a fold
-    that writes a text there shows the model holding the answer code it did not read.
+    The texts the argument *argument* of a call that runs code may be that the program spells: a
+    string as `static_string` reads it, and the spelled texts of each value a conditional or a
+    logical operator may give, as `c ? '' : 'run()'` and `s || 'run()'` may give `'run()'`. A value
+    without a text gives none, and *assumptions* records that it was read as naming nothing, for any
+    name: a fold that writes a text there shows the model holding the answer code it did not read.
     """
     choice = strip_parens(argument)
     if isinstance(choice, JsConditionalExpression):
-        consequent = code_texts(choice.consequent, assumptions)
-        if not consequent:
-            return ()
-        alternate = code_texts(choice.alternate, assumptions)
-        return (*consequent, *alternate) if alternate else ()
+        return (*code_texts(choice.consequent, assumptions), *code_texts(choice.alternate, assumptions))
+    if isinstance(choice, JsLogicalExpression):
+        return (*code_texts(choice.left, assumptions), *code_texts(choice.right, assumptions))
     if (text := static_string(choice)) is not None:
         return (text,)
     if choice is not None:

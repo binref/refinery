@@ -62,6 +62,7 @@ from refinery.lib.scripts.js.analysis.tampering import (
     denotes_function_intrinsic,
     function_intrinsic_aliases,
 )
+from refinery.lib.scripts.js.analysis.texts import built_function_source
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     PinnedUnitTransformer,
     body_returns_undefined,
@@ -533,7 +534,7 @@ def _parse_built_function(parameters: str, body: str) -> tuple[JsScript, JsFunct
     the construction.
     """
     parsed = _try_parse(
-        F'(function ({parameters}\n) {{\n{body}\n}})',
+        built_function_source((parameters,), body),
         strict=False,
         module=False,
         context=function_context(False, False),

@@ -30,8 +30,8 @@ from __future__ import annotations
 
 import bisect
 import enum
-import functools
 import itertools
+import math
 import operator
 
 from dataclasses import dataclass, field, replace
@@ -57,6 +57,7 @@ from typing import (
 from refinery.lib.scripts import Node, Statement, is_attached, owning_field, tree_version, written_since
 from refinery.lib.scripts.analysis.units import UnitTree, UnitUpdate, covering_unit
 from refinery.lib.scripts.js.analysis.changes import ModelChange, ProgramFact, Published
+from refinery.lib.scripts.js.analysis.texts import FUNCTION_KINDS, CodeReading, built_function_source, read_code
 from refinery.lib.scripts.js.analysis.environment import (
     COMMONJS_WRAPPER_PARAMETERS,
     FileKind,
@@ -176,10 +177,8 @@ from refinery.lib.scripts.js.model import (
     value_is_discarded,
 )
 from refinery.lib.scripts.js.numbers import canonical_array_index
-from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.strict import joins_directive_prologue, strict_mode_at
 from refinery.lib.scripts.js.token import RESERVED_WORD_NAMES
-from refinery.lib.scripts.js.utf16 import from_code_units
 
 if TYPE_CHECKING:
     from refinery.lib.scripts.js.analysis.pieces import (
@@ -258,6 +257,8 @@ _NAME = frozenset({'name'})
 _REQUIRE = frozenset({'require'})
 _NEW_TARGET_KEYS_READ_IN_PLACE = frozenset({'prototype', 'name'})
 _TRUSTED_SURFACE_KEYS = frozenset({'Function', 'constructor'})
+
+_FUNCTION_KEY = frozenset({'Function'})
 
 _PATTERN_CONTAINERS = (
     JsArrayExpression,
@@ -2945,7 +2946,10 @@ class _UnitLayers(NamedTuple):
     - *held*: the bindings whose holding the global object decides whether a site of it may hand the
       object on (`SemanticModel._holding_needs`), and *held_always* whether a site does whatever
       the names holding it are;
-    - *arguments*: its references named `arguments`, each with its index among its identifiers.
+    - *arguments*: its references named `arguments`, each with its index among its identifiers;
+    - *text_sites*: the sites running code the trusting model reads from texts the program spells,
+      each with its index among the items of `Piece.walk` and the names those texts spell, `None`
+      where the parser does not read them whole (`SemanticModel._trusted_code_at`).
     """
     reflective: tuple[tuple[int, Node], ...]
     exports: frozenset[Binding]
@@ -2956,9 +2960,10 @@ class _UnitLayers(NamedTuple):
     held: frozenset[Binding]
     held_always: bool
     arguments: tuple[tuple[int, JsIdentifier], ...]
+    text_sites: tuple[tuple[int, TextSite, frozenset[str] | None], ...]
 
 
-_NO_LAYERS = _UnitLayers((), frozenset(), False, (), frozenset(), frozenset(), frozenset(), False, ())
+_NO_LAYERS = _UnitLayers((), frozenset(), False, (), frozenset(), frozenset(), frozenset(), False, (), ())
 
 
 class _Fact(enum.Enum):
@@ -2996,9 +3001,7 @@ class _UnitFacts(NamedTuple):
     a reader asks what the code installs (`SemanticModel.installs_in_code`); its declarators
     whose value is a read of `require` (*holders*,
     `SemanticModel._loads_through_names_holding_require`); the keys under which it reads the
-    global object (*global_keys*, `SemanticModel._global_keys_read_at`); and the sites that run
-    code the trusting model takes for inert from texts it reads, each with its index and the names
-    those texts spell (*text_sites*, `SemanticModel._names_a_trusted_text_spells_at`).
+    global object (*global_keys*, `SemanticModel._global_keys_read_at`).
     """
     facts: frozenset[_Fact]
     surfaces: tuple[tuple[int, Node], ...]
@@ -3010,10 +3013,9 @@ class _UnitFacts(NamedTuple):
     install_assumed: tuple[tuple[Node, frozenset[str] | None], ...]
     holders: tuple[JsVariableDeclarator, ...]
     global_keys: frozenset[str]
-    text_sites: tuple[tuple[int, Node, frozenset[str]], ...]
 
 
-_NO_FACTS = _UnitFacts(frozenset(), (), (), (), (), frozenset(), frozenset(), (), (), frozenset(), ())
+_NO_FACTS = _UnitFacts(frozenset(), (), (), (), (), frozenset(), frozenset(), (), (), frozenset())
 
 _HOST_PARTS = Published.DECLARED | Published.WRITES
 """
@@ -3049,7 +3051,6 @@ class _FactParts:
         self.read_as_global_code: tuple[tuple[JsIdentifier, str], ...] = ()
         self.opaque_writes: tuple[JsMemberExpression, ...] = ()
         self.code_loads: tuple[JsCallExpression, ...] = ()
-        self.text_sites: tuple[tuple[Node, frozenset[str]], ...] = ()
         self.holding: dict[Node, tuple[JsVariableDeclarator, ...]] = {}
         self._listing: set[Node] = set()
         self.moving: dict[Node, _UnitFacts | None] = {}
@@ -3093,7 +3094,7 @@ class _FactParts:
         if part.install_assumed:
             self.assuming.add(unit)
             self.untaken.add(unit)
-        if part.surfaces or part.opaque_writes or part.code_loads or part.text_sites:
+        if part.surfaces or part.opaque_writes or part.code_loads:
             self._listing.add(unit)
             self.moving.setdefault(unit, None)
         self.host_readers.record(unit, part.host_names)
@@ -3183,11 +3184,6 @@ class _FactParts:
             lambda part: part.code_loads,
             lambda load: placement.of_item(cast(Node, strip_parens(load.callee))),
         )
-        self.text_sites = merged(
-            self.text_sites,
-            lambda part: ((index, (site, names)) for index, site, names in part.text_sites),
-            lambda named: placement.of_item(named[0]),
-        )
 
 
 @dataclass(eq=False)
@@ -3203,8 +3199,10 @@ class _KeptParts:
     code of each function and of the script reads, with the codes whose object each binding is
     (*owning*); the references judged again as a whole at every update, through the global object
     handed on (*handed*, `_HandedReferences`) and of the copies Annex B makes (*copied*,
-    `_CopyReads`); and the units whose pieces hold declarators storing into another binding
-    (*storing*) or copies Annex B makes (*copying*), and those copies in order.
+    `_CopyReads`); the units whose pieces hold declarators storing into another binding
+    (*storing*) or copies Annex B makes (*copying*), and those copies in order; and the units
+    holding sites that run code read from texts the program spells (*texting*), with those sites
+    as filed (*text_sites*).
     """
     identifier_refs: _ReferenceGroup = field(default_factory=_ReferenceGroup)
     member_refs: _ReferenceGroup = field(default_factory=_ReferenceGroup)
@@ -3233,6 +3231,8 @@ class _KeptParts:
     copying: set[Node] = field(default_factory=set)
     copies: tuple[AnnexBCopy, ...] = ()
     arguments_units: set[Node] = field(default_factory=set)
+    texting: set[Node] = field(default_factory=set)
+    text_sites: TextSites = field(default_factory=lambda: _NO_TEXT_SITES)
     arguments_users: _Index[Node] = field(default_factory=_Index)
     receivers: dict[Node, tuple[Binding | None, tuple[Binding | None, ...] | None]] = field(default_factory=dict)
     owning: dict[Binding, set[Node]] = field(default_factory=dict)
@@ -4270,47 +4270,105 @@ def _is_string_timer(call: JsCallExpression, assumptions: KeyAssumptions) -> boo
     return not isinstance(call.arguments[0], (JsFunctionExpression, JsArrowFunctionExpression))
 
 
-def _sites_by_name(sites: Iterable[tuple[Node, frozenset[str]]]) -> Mapping[str, tuple[Node, ...]]:
+class TextSite(NamedTuple):
     """
-    For each name among the names of *sites*, the sites naming it, in the order *sites* holds them.
+    A site running code the trusting model reads from texts the program spells
+    (`SemanticModel._trusted_code_at`): its *node*; whether the code runs where the site stands
+    (*runs_here*), as a direct `eval` and a function built and called on the spot do, rather than
+    whenever a function built there or a timer runs it; and whether it is a direct `eval`
+    (*direct*), whose code runs in the scope of its function.
     """
-    by_name: dict[str, list[Node]] = {}
-    for site, names in sites:
-        for name in names:
-            by_name.setdefault(name, []).append(site)
-    return MappingProxyType({name: tuple(named) for name, named in by_name.items()})
+    node: Node
+    runs_here: bool
+    direct: bool
 
 
-@functools.lru_cache(maxsize=256)
-def _names_a_code_text_spells(text: str) -> frozenset[str]:
+@dataclass(frozen=True)
+class TextSites:
     """
-    Every name the code *text*, a string in code units, spells: the name of every identifier of
-    the program it parses as, those it binds itself and the names of properties among them, which
-    only ever makes a reader asking whether code names a binding answer yes more often. A text that
-    does not parse runs no code: the engine refuses it with a `SyntaxError`.
+    The sites running code the trusting model reads from texts the program spells, in source order:
+    for each name those texts spell, the sites spelling it (*named*); and the sites with a text the
+    parser does not read whole (*unread*), whose code may name anything.
     """
-    try:
-        parsed = JsParser(from_code_units(text)).parse()
-    except Exception:
-        return frozenset()
-    return frozenset(node.name for node in parsed.walk() if isinstance(node, JsIdentifier))
+    named: Mapping[str, tuple[TextSite, ...]]
+    unread: tuple[TextSite, ...]
+
+    @classmethod
+    def of(cls, sites: Iterable[tuple[TextSite, frozenset[str] | None]]) -> TextSites:
+        """
+        The record of *sites*, each a site with the names its texts spell, `None` where the parser
+        does not read them whole.
+        """
+        named: dict[str, list[TextSite]] = {}
+        unread: list[TextSite] = []
+        for site, names in sites:
+            if names is None:
+                unread.append(site)
+                continue
+            for name in names:
+                named.setdefault(name, []).append(site)
+        return cls(MappingProxyType({name: tuple(spelling) for name, spelling in named.items()}), tuple(unread))
 
 
-def _names_a_function_text_spells(texts: Sequence[Node | None], assumptions: KeyAssumptions) -> set[str]:
+_NO_TEXT_SITES = TextSites(MappingProxyType({}), ())
+
+_MOST_BUILT_FUNCTIONS = 16
+"""
+The most combinations of the choices of its texts a construction is read under; one with more is
+read as a text the parser does not read whole.
+"""
+
+
+def _joined(readings: Iterable[CodeReading]) -> CodeReading:
     """
-    Every name the texts *texts* handed to the `Function` constructor, or to the constructor of
-    another kind of function, spell: the last is the body, the others the parameters, each of
-    which parses as the parameters of a function, as the constructor parses it. A text without one
-    is recorded in *assumptions* (`refinery.lib.scripts.js.keys.code_texts`).
+    What code that may be any of the programs *readings* describe spells.
     """
     names: set[str] = set()
-    *parameters, body = texts
-    for parameter in parameters:
-        for text in code_texts(parameter, assumptions):
-            names.update(_names_a_code_text_spells(F'(function ({text}\n) {{}})'))
-    for text in code_texts(body, assumptions):
-        names.update(_names_a_code_text_spells(text))
-    return names
+    leaves_code = False
+    for reading in readings:
+        names.update(reading.names)
+        leaves_code = leaves_code or reading.leaves_code
+    return CodeReading(frozenset(names), leaves_code)
+
+
+def _read_built_function(
+    arguments: Sequence[Node | None],
+    kinds: Sequence[str],
+    assumptions: KeyAssumptions,
+) -> CodeReading | None:
+    """
+    What the function a constructor of one of *kinds* builds from the texts *arguments* spells, the
+    last the body and the others the parameters, as the language builds it
+    (`refinery.lib.scripts.js.analysis.texts.built_function_source`), under every choice of their
+    texts (`refinery.lib.scripts.js.keys.code_texts`). A text without one is read as an empty one, as
+    code the trusting model takes for inert, and recorded in *assumptions*. `None` where a choice
+    builds a function the parser reads under none of *kinds*, or where there are more choices than
+    `_MOST_BUILT_FUNCTIONS`.
+    """
+    choices = [code_texts(argument, assumptions) or ('',) for argument in arguments]
+    if math.prod(len(texts) for texts in choices) > _MOST_BUILT_FUNCTIONS:
+        return None
+    readings: list[CodeReading] = []
+    for *parameters, body in itertools.product(*choices):
+        read = [reading for kind in kinds if (reading := read_code(built_function_source(parameters, body, kind)))]
+        if not read:
+            return None
+        readings.extend(read)
+    return _joined(readings)
+
+
+def _read_program(argument: Node | None, assumptions: KeyAssumptions) -> CodeReading | None:
+    """
+    What the program a text handed to `eval` or to a timer is spells, under every choice of the text
+    (`refinery.lib.scripts.js.keys.code_texts`), `None` where the parser does not read one of them
+    whole. An argument without a text is recorded in *assumptions*.
+    """
+    readings: list[CodeReading] = []
+    for text in code_texts(argument, assumptions):
+        if (reading := read_code(text)) is None:
+            return None
+        readings.append(reading)
+    return _joined(readings)
 
 
 def _filed(sites: dict[Node, list[Node]]) -> Mapping[Node, tuple[Node, ...]]:
@@ -4408,9 +4466,7 @@ class ProgramFacts:
       (`SemanticModel.writes_a_trusted_root`);
     - *installs*: what the code installs (`SemanticModel.installs_in_code`);
     - *global_keys_read*: the keys under which the code reads the global object
-      (`SemanticModel.global_keys_read`);
-    - *trusted_text_sites*: for each name the texts of code the trusting model takes for inert
-      spell, the sites running such code that spell it (`SemanticModel.trusted_text_sites`).
+      (`SemanticModel.global_keys_read`).
     """
     reflection_surfaces: tuple[Node, ...]
     read_as_global_code: tuple[tuple[JsIdentifier, str], ...]
@@ -4427,7 +4483,6 @@ class ProgramFacts:
     trusted_roots_written: bool
     installs: GlobalInstalls
     global_keys_read: frozenset[str]
-    trusted_text_sites: Mapping[str, tuple[Node, ...]]
 
 
 @dataclass(frozen=True)
@@ -4436,8 +4491,10 @@ class ProgramLayers:
     The facts of a semantic model that read the whole program rather than one part of it, each the
     result of one step of the build. A step replaces the record with one that holds its result.
     *direct_eval_sites* and *unread_source_sites* hold, for the node of every scope that owns
-    variables, the direct `eval` calls and the unread spans of source text below it. *facts* is
-    `None` until the build has found them.
+    variables, the direct `eval` calls and the unread spans of source text below it.
+    *trusted_text_sites* holds the sites running code the trusting model reads from texts the
+    program spells (`SemanticModel.trusted_text_sites`), filed with those. *facts* is `None` until
+    the build has found them.
     """
     annex_b_copies: tuple[AnnexBCopy, ...] = ()
     global_object_holders: frozenset[Binding] = frozenset()
@@ -4446,6 +4503,7 @@ class ProgramLayers:
     direct_eval_sites: Mapping[Node, tuple[Node, ...]] = field(default_factory=lambda: _filed({}))
     unread_source_sites: Mapping[Node, tuple[Node, ...]] = field(default_factory=lambda: _filed({}))
     module_may_be_reentered: bool = False
+    trusted_text_sites: TextSites = field(default_factory=lambda: _NO_TEXT_SITES)
     facts: ProgramFacts | None = None
 
 
@@ -7122,31 +7180,40 @@ class SemanticModel:
         `reflection_can_reach` describes it.
         """
         if self._global_code_may_name(binding):
-            if self.has_reflection_surface() or binding.name in self.trusted_text_sites():
+            if self.has_reflection_surface() or binding.name in self.trusted_text_sites().named:
                 return True
             return self._global_object_may_hold(binding) and self.has_opaque_global_write()
         return self.reflection_can_reach_from_its_scope(binding)
 
     @read_path(ReadKind.PROGRAM, facts=(ProgramFact.TRUSTED_TEXT_SITES,))
-    def trusted_text_sites(self) -> Mapping[str, tuple[Node, ...]]:
+    def trusted_text_sites(self) -> TextSites:
         """
-        For each name the code the trusting model takes for inert spells where the program hands it
-        that code as text it spells (`_names_a_trusted_text_spells_at`), the sites running such code
-        that spell it, in source order: code global code runs may name the binding of that name
-        there, as a reflective surface may name any anywhere. A fact of the program
-        (`ProgramFacts`).
+        The sites running code the trusting model reads from texts the program spells
+        (`_trusted_code_at`), with the names those texts spell: code may name the binding of each of
+        them there, as a reflective surface may name any anywhere. Filed with the direct `eval`
+        sites, before any fact of the program is found (`ProgramLayers`).
         """
-        return self._facts().trusted_text_sites
+        return self._layers.trusted_text_sites
 
-    def _trusted_text_sites_naming(self, binding: Binding) -> tuple[Node, ...]:
+    def _trusted_text_sites_naming(self, binding: Binding) -> tuple[TextSite, ...]:
         """
-        The sites running code the trusting model reads from a text that spells the name of
-        *binding* (`trusted_text_sites`), where code global code runs can name it.
+        The sites running code the trusting model reads from texts the program spells that may name
+        *binding* (`trusted_text_sites`): those whose texts spell its name, where code global code
+        runs can name it, and the direct `eval` calls in its own function whose texts spell its name
+        or are not read whole, where code of its function can.
         """
+        sites = self.trusted_text_sites()
+        named = sites.named.get(binding.name, ())
         owner = binding.scope.var_scope
-        if owner is not None and binding.kind is not BindingKind.IMPLICIT_GLOBAL and not self._global_code_may_name(binding):
-            return ()
-        return self.trusted_text_sites().get(binding.name, ())
+        naming: list[TextSite] = []
+        if owner is None or binding.kind is BindingKind.IMPLICIT_GLOBAL or self._global_code_may_name(binding):
+            naming.extend(named)
+        if owner is not None and self._named_by_code_of_its_function(binding):
+            naming.extend(
+                site for site in (*named, *sites.unread)
+                if site.direct and site.node.is_descendant_of(owner.node)
+            )
+        return tuple(dict.fromkeys(naming))
 
     def reflection_can_reach_from_its_scope(self, binding: Binding) -> bool:
         """
@@ -7162,12 +7229,13 @@ class SemanticModel:
             return (
                 self.has_reflection_surface()
                 or self.has_opaque_global_write()
-                or binding.name in self.trusted_text_sites()
+                or binding.name in self.trusted_text_sites().named
             )
         return (
             bool(binding.dynamic_refs)
             or self._function_has_direct_eval(owner.node)
             or bool(self._unread_source_sites(owner.node))
+            or bool(self._trusted_text_sites_naming(binding))
         )
 
     def reachable_by_opaque_reflection(self, binding: Binding) -> bool:
@@ -7220,16 +7288,18 @@ class SemanticModel:
         running in the global scope and able to name any global; for a function-local, the direct
         `eval` sites in its owning function (`_direct_eval_sites`) and the spans of that function
         this model never read (`_unread_source_sites`), the only opaque surfaces that stand in the
-        local's own scope and can name it. A global also has the sites running code the trusting
-        model reads from a text that spells its name (`_trusted_text_sites_naming`). Empty exactly
-        when the binding is not opaque-reflection reachable. A `with` surface is not included — a
-        `with` that names the binding is attributed as a `dynamic_references` entry a caller
-        consults separately.
+        local's own scope and can name it. Either also has the sites running code the trusting
+        model reads from texts that may name it (`_trusted_text_sites_naming`), where the code is
+        built: code built there runs there or later, so a definition ranked before the site is
+        ranked before every run. Empty exactly when the binding is not opaque-reflection reachable.
+        A `with` surface is not included — a `with` that names the binding is attributed as a
+        `dynamic_references` entry a caller consults separately.
         """
         owner = binding.scope.var_scope
+        texts = [site.node for site in self._trusted_text_sites_naming(binding)]
         if owner is None or self._global_code_may_name(binding):
-            return [*self.opaque_reflection_sites(), *self._trusted_text_sites_naming(binding)]
-        return [*self._direct_eval_sites(owner.node), *self._unread_source_sites(owner.node)]
+            return [*self.opaque_reflection_sites(), *texts]
+        return [*self._direct_eval_sites(owner.node), *self._unread_source_sites(owner.node), *texts]
 
     def local_reachable_by_direct_eval(self, binding: Binding) -> bool:
         """
@@ -7371,13 +7441,14 @@ class SemanticModel:
     @read_path(
         ReadKind.VALUES,
         subject='binding',
-        facts=(ProgramFact.DIRECT_EVAL_SITES, ProgramFact.UNREAD_SOURCE_SITES),
+        facts=(ProgramFact.DIRECT_EVAL_SITES, ProgramFact.UNREAD_SOURCE_SITES, ProgramFact.TRUSTED_TEXT_SITES),
     )
     def binding_dynamic_rebind_sites(self, binding: Binding) -> list[Node] | None:
         """
-        The AST nodes at which a dynamic scope could rebind *binding*, or `None` for the one such
-        rebind that holds no node to order — the write a call makes on entry (`written_at_entry`),
-        which the text does not spell. The located form of
+        The AST nodes at which a dynamic scope could rebind *binding*, or `None` for a rebind that
+        holds no node to order: the write a call makes on entry (`written_at_entry`), which the text
+        does not spell, and one by code the trusting model reads from a text that runs at a point no
+        site places (`_text_kill_sites`), whose sites are a leg of their own. The located form of
         `binding_maybe_reassigned_dynamically`, which is re-derived from this answer, so the two
         can never disagree about which bindings are volatile: a consumer that gets a list holds a
         hazard per node, and one that gets `None` holds the nodeless kill. Each leg of the boolean
@@ -7404,8 +7475,10 @@ class SemanticModel:
     def _dynamic_rebind_sites_of(self, binding: Binding) -> list[Node] | None:
         if binding.written_at_entry:
             return None
+        if (texts := self._text_kill_sites(binding)) is None:
+            return None
         owner = binding.scope.var_scope
-        sites: list[Node] = list(binding.indefinite_writes)
+        sites: list[Node] = [*binding.indefinite_writes, *texts]
         if owner is not None and self._named_by_code_of_its_function(binding):
             sites.extend(self._direct_eval_sites(owner.node))
         if owner is None or self._global_code_may_name(binding):
@@ -7448,7 +7521,8 @@ class SemanticModel:
         existing `opaque_global_write_replacement_sites` answer is the whole of it, while a
         top-level `let`, `const` or `class` of a script, which no store into the object reaches,
         answers no site; either also changes where code the trusting model reads from a text that
-        spells its name runs (`_trusted_text_sites_naming`). A function-local can change value only
+        spells its name runs, and answers `None` where that code may run at a point no site places
+        (`_text_kill_sites`). A function-local can change value only
         through a surface standing in its own scope: a direct `eval` in its owning function or a
         span of that function this model never read (`reflection_surface_sites`), or a reference a
         `with` body resolves at runtime (`dynamic_references`). Every `with`-governed reference
@@ -7458,14 +7532,28 @@ class SemanticModel:
         definition against a use can also order the kill against; `None` is the volatility it
         cannot.
         """
+        if (texts := self._text_kill_sites(binding)) is None:
+            return None
         owner = binding.scope.var_scope
         if owner is None or self._global_object_may_hold(binding):
             if (sites := self.opaque_global_write_replacement_sites(binding)) is None:
                 return None
-            return [*sites, *self._trusted_text_sites_naming(binding)]
+            return [*sites, *texts]
         if self._global_code_may_name(binding):
-            return None if self.has_reflection_surface() else [*self._trusted_text_sites_naming(binding)]
+            return None if self.has_reflection_surface() else texts
         return self.reflection_surface_sites(binding) + self.dynamic_references(binding)
+
+    def _text_kill_sites(self, binding: Binding) -> list[Node] | None:
+        """
+        The sites at which code the trusting model reads from texts the program spells may change
+        the value of *binding* (`_trusted_text_sites_naming`), or `None` where such code may run at
+        a point no site places: a function built from texts and stored, a timer, or code that
+        leaves code behind (`TextSite.runs_here`).
+        """
+        sites = self._trusted_text_sites_naming(binding)
+        if not all(site.runs_here for site in sites):
+            return None
+        return [site.node for site in sites]
 
     @read_path(ReadKind.VALUES)
     def holds_what_the_host_passed(self, binding: Binding) -> bool:
@@ -8290,7 +8378,6 @@ class SemanticModel:
             parts.holds(_Fact.WRITES_A_TRUSTED_ROOT),
             parts.installs(),
             frozenset(parts.global_keys),
-            _sites_by_name(parts.text_sites),
         )
         self._layers = replace(self._layers, facts=facts)
 
@@ -8308,7 +8395,6 @@ class SemanticModel:
         hosts: set[Binding] = set()
         holders: list[JsVariableDeclarator] = []
         global_keys: set[str] = set()
-        text_sites: list[tuple[int, Node, frozenset[str]]] = []
         concatenations: list[JsBinaryExpression] = []
         keys: set[str] = set()
         assumed = KeyAssumptions()
@@ -8357,8 +8443,8 @@ class SemanticModel:
                 if isinstance(declarator := node.parent, JsVariableDeclarator) and declarator.init is node:
                     holders.append(declarator)
             global_keys.update(self._global_keys_read_at(node))
-            if spelled := self._names_a_trusted_text_spells_at(node):
-                text_sites.append((index, node, spelled))
+            if (code := self._trusted_code_at(node)) is not None and code[1] is None:
+                surfaces.append((index, node))
         if _Fact.CONSTRUCTOR_ESCAPES not in facts and concatenation_spells(concatenations, 'constructor'):
             facts.add(_Fact.CONSTRUCTOR_ESCAPES)
         return _UnitFacts(
@@ -8372,47 +8458,66 @@ class SemanticModel:
             assumed.items(),
             tuple(holders),
             _frozen(global_keys),
-            tuple(text_sites),
         )
 
-    def _names_a_trusted_text_spells_at(self, node: Node) -> frozenset[str]:
+    def _trusted_code_at(self, node: Node) -> tuple[TextSite, frozenset[str] | None] | None:
         """
-        The names the code run at *node* spells, where *node* is a surface the trusting model takes
-        for inert (`_surface_is_trusted`) and the code it runs is handed to it as text the program
-        spells (`refinery.lib.scripts.js.keys.code_texts`): every name in the code those texts
-        parse as, the parameters and body of a function built from texts included
-        (`_names_a_function_text_spells`, `_names_a_code_text_spells`). Code the trusting model can
-        read is no data it assumes inert: it reads and writes the names it spells wherever it stays
-        packed, so the site is one at which code may name each of them at runtime
+        The site *node* is, with the names the code it runs spells, where *node* is a surface the
+        trusting model takes for inert (`_surface_is_trusted`) and the code it runs is handed to it
+        as texts the program spells (`refinery.lib.scripts.js.keys.code_texts`); `None` for any
+        other node. The names are those of the code the texts are as the language builds it, under
+        every choice of the texts (`_read_program`, `_read_built_function`), and `None` where the
+        parser does not read that code whole: such code may name anything. That holds where the site
+        certainly builds code; the `constructor` of a value may build none, as that of a string or
+        of a regular expression builds neither from `'/'`, and a text there the parser does not read
+        is read as naming nothing. Code the trusting model
+        can read is no data it assumes inert: it reads and writes the names it spells wherever it
+        stays packed, so the site is one at which code may name each of them at runtime
         (`trusted_text_sites`). Outside the trusting model the surface is opaque and may name every
         global already.
+
+        The code runs at the site (`TextSite.runs_here`) where it is a direct `eval`, or a function
+        built and called on the spot, and leaves no code behind that may run later
+        (`refinery.lib.scripts.js.analysis.texts.CodeReading.leaves_code`).
         """
         if not self.trust_eval:
-            return frozenset()
+            return None
         assumed = self.assumed_keys
-        code: Node | None = None
+        direct = False
         if isinstance(node, JsIdentifier):
             if not self._reads_reflective_intrinsic(node) or not self._surface_is_trusted(node):
-                return frozenset()
+                return None
             if (call := call_of(node)) is None or not call.arguments:
-                return frozenset()
+                return None
             if node.name == 'Function':
-                return frozenset(_names_a_function_text_spells(call.arguments, assumed))
-            code = call.arguments[0]
+                reading = _read_built_function(call.arguments, ('function',), assumed)
+                immediate = call_of(call) is not None
+            else:
+                reading = _read_program(call.arguments[0], assumed)
+                immediate = direct = True
         elif isinstance(node, JsMemberExpression):
             if (
                 not self._surface_is_trusted(node)
-                or not _is_reflective_member(node, self.assumed_keys, frozenset())
+                or not _is_reflective_member(node, assumed, frozenset())
                 or (call := call_of(node)) is None
                 or not call.arguments
             ):
-                return frozenset()
-            return frozenset(_names_a_function_text_spells(call.arguments, assumed))
+                return None
+            if key_is(node, _FUNCTION_KEY, NO_IS_STRICTER):
+                reading = _read_built_function(call.arguments, ('function',), assumed)
+            elif (reading := _read_built_function(call.arguments, FUNCTION_KINDS, assumed)) is None:
+                return None
+            immediate = call_of(call) is not None
         elif isinstance(node, JsCallExpression) and _is_string_timer(node, assumed):
-            code = node.arguments[0]
+            reading = _read_program(node.arguments[0], assumed)
+            immediate = False
         else:
-            return frozenset()
-        return frozenset(name for text in code_texts(code, assumed) for name in _names_a_code_text_spells(text))
+            return None
+        if reading is None:
+            return TextSite(node, False, direct), None
+        if not reading.names:
+            return None
+        return TextSite(node, immediate and not reading.leaves_code, direct), reading.names
 
     def _global_keys_read_at(self, node: Node) -> Iterator[str]:
         """
@@ -8570,6 +8675,7 @@ class SemanticModel:
         pieces = self._pieces
         parts = self._kept.parts
         refile = any(unit in self._kept.reflecting for unit in self._update.reordered)
+        refile_texts = any(unit in self._kept.texting for unit in self._update.reordered)
         self._update.deletes_changed = not names.isdisjoint(GLOBAL_OBJECT_ALIASES)
         holders_due = self._update.holders_due = set()
         hold = self._growth.hold
@@ -8577,6 +8683,7 @@ class SemanticModel:
             if (before := parts.pop(unit, None)) is None:
                 continue
             refile = refile or bool(before.reflective)
+            refile_texts = refile_texts or bool(before.text_sites)
             self._update.deletes_changed = self._update.deletes_changed or bool(before.deletes)
             holders_due.update(before.holders)
             holders_due.update(self._globals_named(before.held_names))
@@ -8588,6 +8695,7 @@ class SemanticModel:
             if part != _NO_LAYERS:
                 parts[unit] = part
             refile = refile or bool(part.reflective)
+            refile_texts = refile_texts or bool(part.text_sites)
             self._update.deletes_changed = self._update.deletes_changed or bool(part.deletes)
             holders_due.update(part.holders)
             holders_due.update(self._globals_named(part.held_names))
@@ -8595,6 +8703,7 @@ class SemanticModel:
                 hold(binding)
             self._record_layers(unit, part)
         self._file_reflective_sites(refile)
+        self._file_text_sites(refile_texts)
         self._layers = replace(
             self._layers,
             direct_eval_sites=MappingProxyType(self._kept.eval_filed),
@@ -8649,6 +8758,10 @@ class SemanticModel:
                 (index, node) for index, node in enumerate(piece.identifiers)
                 if isinstance(node, JsIdentifier) and node.name == 'arguments' and self.is_reference(node)
             ),
+            tuple(
+                (index, *code) for index, node in enumerate(piece.walk)
+                if isinstance(node, Node) and (code := self._trusted_code_at(node)) is not None
+            ),
         )
 
     def _globals_named(self, names: Iterable[str]) -> Iterator[Binding]:
@@ -8678,6 +8791,8 @@ class SemanticModel:
             self._kept.held_always.add(unit)
         if part.arguments:
             self._kept.arguments_units.add(unit)
+        if part.text_sites:
+            self._kept.texting.add(unit)
 
     def _forget_layers(self, unit: Node) -> None:
         """
@@ -8692,6 +8807,27 @@ class SemanticModel:
         self._kept.hand_over_held.forget(unit)
         self._kept.held_always.discard(unit)
         self._kept.arguments_units.discard(unit)
+        self._kept.texting.discard(unit)
+
+    def _file_text_sites(self, refile: bool) -> None:
+        """
+        File the sites running code the trusting model reads from texts the program spells, in
+        source order (`trusted_text_sites`). Where no unit holding such a site changed, moved among
+        the others or was dropped, what was filed stays; where the record changes, the fact is noted
+        (`_UpdateState.refiled`).
+        """
+        if refile:
+            placement = _Placement(self, lambda piece: piece.walk)
+            parts = self._kept.parts
+            sites = sorted(
+                (((*placement(unit), index), (site, names)) for unit in self._kept.texting for index, site, names in parts[unit].text_sites),
+                key=_BY_PLACE,
+            )
+            record = TextSites.of(item for _, item in sites)
+            if record != self._kept.text_sites:
+                self._update.refiled.add(ProgramFact.TRUSTED_TEXT_SITES)
+                self._kept.text_sites = record
+        self._layers = replace(self._layers, trusted_text_sites=self._kept.text_sites)
 
     def _file_reflective_sites(self, refile: bool) -> None:
         """

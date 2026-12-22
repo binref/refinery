@@ -14,6 +14,7 @@ from test import (
     opportunity,
     processor_time_ratio,
     skipped_without_pin,
+    todo,
 )
 from test.lib.scripts.js.deobfuscation.dispatcher_programs import a_dispatcher
 from test.lib.scripts.js.node.oracle import STRING_TIMERS, behavior, host_behavior, requires_node
@@ -25,6 +26,10 @@ from refinery.lib.scripts.js.parser import JsParser
 _EITHER_MODEL = (False, True)
 
 _THE_SUSPECTING_MODEL = (True,)
+
+_A_FUNCTION_DECLARATION_A_BODY_OVERWRITES = (
+    "function k() { return 1; } var g = new Function('v', 'k = v'); g(function () { return 2; }); console.log(k());"
+)
 
 #: A host function the program calls by name, which writes a global the program reads.
 _A_HOST_FUNCTION_WRITING_RESULT = 'globalThis.hostRun = function () { globalThis.result = 42; };'
@@ -131,6 +136,94 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             'a default value beside a rest parameter': (
                 "var k = 5; var g = new Function('a = k, ...r', 'return a'); console.log(g());"
             ),
+            'a default value spread over two parameter texts': (
+                "var k = 5; console.log(Function('a = [k', ']', 'return a[0]')());"
+            ),
+        })
+
+    def test_a_top_level_name_a_body_writes_after_it_is_built_is_read_after_the_call(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a body stored and called after a write': (
+                "var k = 1; var g = new Function('a', 'k = a'); k = 3; g(2); console.log(k);"
+            ),
+            'a body built before the var it writes is declared': (
+                "var g = new Function('a', 'k = a'); var k = 1; g(2); console.log(k);"
+            ),
+            'a body called under another name': (
+                "var k = 1; var g = new Function('a', 'k = a'); var h = g; k = 3; h(2); console.log(k);"
+            ),
+            'a body called on the spot that returns a closure': (
+                "var k = 1; var h = new Function('a', 'return function () { k = a; }')(2); k = 3; h(); console.log(k);"
+            ),
+            'a string timer writing a var': (
+                "var k = 1; setTimeout('k = 2', 0); setTimeout(function () { console.log(k); }, 5);"
+            ),
+        })
+
+    def test_a_function_declaration_a_body_overwrites_is_called_after_the_call(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a function declaration a body overwrites': _A_FUNCTION_DECLARATION_A_BODY_OVERWRITES,
+        }, models=(False,))
+
+    @todo
+    def test_the_suspecting_model_calls_a_function_declaration_a_body_overwrites_after_the_call(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a function declaration a body overwrites': _A_FUNCTION_DECLARATION_A_BODY_OVERWRITES,
+            'a function declaration an unread text may overwrite': (
+                "function k() { return 1; } eval(process.argv[2] || 'k = function () { return 2; }'); console.log(k());"
+            ),
+        }, models=_THE_SUSPECTING_MODEL)
+
+    def test_a_top_level_name_a_body_of_another_kind_of_function_reads_is_kept(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a generator body': (
+                "var k = 5; var G = (function* () {}).constructor('yield k'); console.log(G().next().value);"
+            ),
+            'an async body': (
+                "var k = 5; (async function () {}).constructor('return await k')().then(function (v) { console.log(v); });"
+            ),
+        })
+
+    def test_a_top_level_name_a_body_spells_in_a_string_is_kept(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a key spelled as a string': (
+                "var k = 5; console.log(new Function('return this[\"k\"]')());"
+            ),
+            'a body a body builds': (
+                "var k = 1; var g = new Function('a', '(function () {})[\"constructor\"](\"b\", \"k = b\")(a)'); g(2);"
+                " console.log(k);"
+            ),
+            'code in a string storing code into a name': (
+                "let x = 5; var code = 'console.log(1)';"
+                " eval(process.argv.length > 99 ? '' : \"code = 'console.log(x)'\"); eval(code);"
+            ),
+        })
+
+    def test_a_top_level_name_a_choice_of_texts_reads_is_kept(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a text chosen beside one the file cannot read': (
+                "var k = 5; var x = process.argv[0]; console.log(Function(process.argv.length > 99 ? x : 'return k')());"
+            ),
+            'a text read after an or': (
+                "var k = 5; console.log(Function(process.argv[9] || 'return k')());"
+            ),
+        })
+
+    def test_a_body_the_parser_does_not_read_whole_keeps_every_global(self):
+        nested = '(' * 200 + 'k' + ')' * 200
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a body nested too deep': F"var k = 5; console.log(new Function('return {nested}')());",
+        })
+
+    def test_a_local_a_direct_eval_text_names_is_kept(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a local read by a chosen text': (
+                "function f() { var k = 5; var c = process.argv.length > 99; return eval(c ? 'k + 1' : 'k'); }"
+                " console.log(f());"
+            ),
+            'a local written by the text': (
+                "function f() { var loc = 1; var r = eval('loc = 2; 3'); return loc + r; } console.log(f());"
+            ),
         })
 
     def test_text_a_fold_spells_is_read(self):
@@ -177,7 +270,6 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             ),
         })
 
-    @backlog
     def test_a_write_the_code_makes_takes_effect_when_the_code_runs(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'a body writing a var': (
@@ -213,7 +305,6 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             ),
         })
 
-    @backlog
     def test_code_spelled_inside_the_code_keeps_its_role(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'an eval in a body, reading': (
@@ -253,7 +344,6 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             ),
         })
 
-    @backlog
     def test_global_code_spelled_inside_eval_code_finds_the_global_past_a_local(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'a body built in an eval, beside a var of the same name': (
@@ -813,7 +903,6 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             ),
         })
 
-    @backlog
     def test_a_pass_asking_about_one_name_sees_the_code_that_names_it(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'a global a function writes and a body reads': (

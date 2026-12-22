@@ -5042,6 +5042,27 @@ class TestAnUnpackedBodyKeepsItsOwnDeclarationsFromTheLaterScriptsOfThePage(Test
         )
 
 
+@requires_node
+class TestAnObjectWhoseMethodCodeRunFromATextCallsIsKept(TestBase):
+
+    @todo
+    def test_the_deobfuscation_behaves_as_the_program_does(self):
+        rows = {
+            'an eval of a text the file cannot read': (
+                "var out = []; var o = { m: function (x) { out.push(x); } }; o.m(1);"
+                " eval(['o.m', '(2)'].join(String(Date.now()).slice(0, 0))); console.log(out.join());"
+            ),
+            'a packed body': (
+                "var out = []; var o = { m: function (x) { out.push(x); } };"
+                " var g = new Function('a', 'o.m(a)'); o.m(1); g(2); console.log(out.join());"
+            ),
+        }
+        self.assertEqual(
+            {label: [host_behavior(folded(source, strict=strict)) for strict in (False, True)] for label, source in rows.items()},
+            {label: [host_behavior(source)] * 2 for label, source in rows.items()},
+        )
+
+
 class TestAWildcardEntrypointKeepsOnlyTheFunctionsAHostCalls(TestBase):
 
     @opportunity
@@ -5167,10 +5188,6 @@ A_TEXT_WRITTEN_INTO_A_NAME_BESIDE_ITS_DECLARED_TEXT = {
     ),
     'a store through the global object': (
         "let x = 5; var code = 'console.log(1)'; globalThis.code = 'console.log(x)'; eval(code);"
-    ),
-    'code in a string storing into the name': (
-        "let x = 5; var code = 'console.log(1)';"
-        " eval(process.argv.length > 99 ? '' : \"code = 'console.log(x)'\"); eval(code);"
     ),
     'a store on the global object under a key only the run knows': (
         "let x = 5; var code = 'console.log(1)'; var k = process.argv.length > 99 ? 'zzz' : 'code';"

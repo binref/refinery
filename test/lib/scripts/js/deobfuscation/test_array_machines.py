@@ -1129,15 +1129,15 @@ class TestArrayMachines(TestJsDeobfuscator):
             self._recovered(A_DEFAULT_THAT_IS_A_FUNCTION_WITHOUT_A_NAME),
         )
 
-    def test_a_default_that_runs_code_stays_in_the_argument_store_where_eval_is_trusted(self):
+    @requires_node
+    def test_a_default_whose_eval_text_names_a_parameter_keeps_what_the_program_prints_where_eval_is_trusted(self):
         ast = self._parse(A_DEFAULT_THAT_RUNS_CODE_READING_AN_ELEMENT)
         for transformer in (JsFunctionEvaluator, JsStateMachineUnflattening):
             instance = transformer()
             instance.options = DeobfuscationOptions(trust_eval=True)
             instance.visit(ast)
         recovered = JsSynthesizer().convert(ast)
-        self.assertNotIn('switch (sum(states))', recovered)
-        self.assertIn("[B.name, B.mark = eval('scope.B.name')] = r;", recovered)
+        self.assertEqual(behavior(recovered), behavior(A_DEFAULT_THAT_RUNS_CODE_READING_AN_ELEMENT))
 
     @opportunity
     def test_a_machine_whose_class_reads_its_instance_under_a_key_from_a_table_of_the_machine_is_recovered(self):
