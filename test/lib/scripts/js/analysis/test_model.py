@@ -663,7 +663,6 @@ class TestSemanticModel(TestBase):
                 ast, model = _model(source)
                 self.assertEqual(len(self._binding(ast, model, 'g').writes), 1)
 
-    @backlog
     def test_a_write_through_a_name_given_the_global_object_in_parentheses_records_on_the_global(self):
         for source in [
             'var g = 1; (w) = globalThis; w.g = 2;',

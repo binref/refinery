@@ -3998,7 +3998,7 @@ A_LENGTH_AN_UNPACKED_REST_PARAMETER_CHANGES = {
 
 
 @requires_node
-@one_expected_failure_per_program(A_LENGTH_AN_UNPACKED_REST_PARAMETER_CHANGES, todo)
+@one_expected_failure_per_program(A_LENGTH_AN_UNPACKED_REST_PARAMETER_CHANGES, backlog)
 class TestAnUnpackedRestParameterKeepsTheLengthOfTheFunction(TestBase):
     pass
 

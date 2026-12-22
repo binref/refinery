@@ -1541,6 +1541,14 @@ class TestConstantInlining(TestJsDeobfuscator):
                     console.log(a);
                     """
                 ),
+                inspect.cleandoc(
+                    """
+                    var a = 5;
+                    console.log(5);
+                    (a) = 9;
+                    console.log(9);
+                    """
+                ),
             ),
         )
 

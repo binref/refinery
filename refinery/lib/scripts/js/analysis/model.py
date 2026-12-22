@@ -1763,12 +1763,15 @@ def stored_value(write: Node) -> Node | None:
     """
     The value the store *write* makes, or `None` where it spells none: the right side of the plain
     `=` assignment it is the target of, or the value of the `var` declarator it is the whole target
-    of. The head of a `for-in` or `for-of` loop stores what the loop iterates over, whatever its
-    declarator spells, so it is no such value.
+    of, through any parentheses around the target, as `(w) = v` stores `v`. The head of a `for-in`
+    or `for-of` loop stores what the loop iterates over, whatever its declarator spells, so it is no
+    such value.
     """
     if not isinstance(write, JsIdentifier):
         return None
     parent = write.parent
+    while isinstance(parent, JsParenthesizedExpression):
+        parent = parent.parent
     if isinstance(parent, JsAssignmentExpression):
         if (
             parent.operator == '='
