@@ -10,6 +10,7 @@ import codecs
 import re
 
 from datetime import datetime, timedelta, timezone, tzinfo
+from typing import Iterator
 
 from refinery.lib.asn1.schema import BIT_STRING, GEN_TIME, OCTET_STRING, STRING_TYPES, UTC_TIME
 from refinery.lib.asn1.tree import Node, Problem
@@ -17,6 +18,12 @@ from refinery.lib.asn1.tree import Node, Problem
 MAX_ARC_BYTES = 20
 """
 The most bytes that one arc of an OBJECT IDENTIFIER may have.
+"""
+
+REAL_MANTISSA_BITS = 64
+"""
+The number of leading bits of the mantissa of a binary REAL that its value is computed from. The
+lowest of them is set when any bit after them is, so that the value rounds as the whole mantissa.
 """
 
 STRING_ENCODINGS = {
@@ -331,13 +338,19 @@ def _real(contents: memoryview) -> float:
         mantissa = int.from_bytes(contents[index:], 'big', signed=False)
         if mantissa == 0:
             return sign * 0.0
-        magnitude = exponent * (base.bit_length() - 1)
-        if magnitude > 1100:
+        shift = scale + exponent * (base.bit_length() - 1)
+        if (excess := mantissa.bit_length() - REAL_MANTISSA_BITS) > 0:
+            rest = mantissa & ((1 << excess) - 1)
+            mantissa = mantissa >> excess | int(rest != 0)
+            shift += excess
+        if shift > 1100:
             return sign * float('inf')
-        if magnitude < -1100:
+        if shift < -1100 - REAL_MANTISSA_BITS:
             return sign * 0.0
         try:
-            return float(sign * mantissa * 2 ** scale * base ** exponent)
+            if shift < 0:
+                return sign * (mantissa / (1 << -shift))
+            return sign * float(mantissa << shift)
         except OverflowError:
             return sign * float('inf')
     try:
@@ -390,20 +403,30 @@ def decode(number: int, contents: memoryview) -> Value:
     return text
 
 
+def pieces(node: Node) -> Iterator[Node]:
+    """
+    The pieces of a constructed string in the order of their contents, a constructed piece before
+    its own pieces.
+    """
+    stack = list(reversed(node.children or ()))
+    while stack:
+        piece = stack.pop()
+        yield piece
+        if piece.children is not None:
+            stack.extend(reversed(piece.children))
+
+
 def _joined(view: memoryview, node: Node, number: int) -> memoryview | Invalid:
     piece_number = BIT_STRING if number == BIT_STRING else OCTET_STRING
     whole = view[node.body:node.stop]
     joined = bytearray()
     unused = 0
-    stack = list(reversed(node.children or ()))
-    while stack:
-        piece = stack.pop()
+    for piece in pieces(node):
         if piece.problem is not None:
             return Invalid(whole, piece.problem)
         if piece.tag_class != 0 or piece.number != piece_number:
             return Invalid(whole, Problem.BAD_PIECE)
         if piece.children is not None:
-            stack.extend(reversed(piece.children))
             continue
         contents = view[piece.body:piece.stop]
         if piece_number == BIT_STRING:

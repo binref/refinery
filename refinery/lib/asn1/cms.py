@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import hashlib
 
-from refinery.lib.asn1.defs import Certificate, ContentInfo
+from refinery.lib.asn1.defs import Certificate, ContentInfo, SignedContentInfo
 from refinery.lib.asn1.reader import Element, Items, Record, decode
 from refinery.lib.asn1.schema import Seq, Set
 from refinery.lib.asn1.values import BitString, Invalid, ObjectId, Time
@@ -34,10 +34,17 @@ def _unsign(data):
 
 def _name(item: object) -> dict:
     result = {}
+    kept = []
     if isinstance(item, Items):
         for attribute in item:
             if isinstance(attribute, Record) and isinstance(oid := attribute.get('type'), ObjectId):
                 result[oid.name] = _json(attribute.get('value'))
+                if isinstance(extra := attribute.get('...'), list):
+                    kept.extend(_json(entry) for entry in extra)
+            else:
+                kept.append(_json(attribute))
+    if kept:
+        result['...'] = kept
     return result
 
 
@@ -57,6 +64,8 @@ def _attributes(item: object) -> object:
             entry['value'] = values[0]
         else:
             entry['values'] = values
+        if isinstance(extra := attribute.get('...'), list):
+            entry['...'] = [_json(kept) for kept in extra]
         result.append(entry)
     return result
 
@@ -97,14 +106,15 @@ def _json(item: object) -> object:
     return item
 
 
-def parse_content_info(data: bytes | bytearray | memoryview) -> dict:
+def parse_content_info(data: bytes | bytearray | memoryview, signed: bool = False) -> dict:
     """
     Decode a PKCS#7/CMS ContentInfo and return it as data ready for JSON serialization. Damaged
     parts are kept as far as their bytes allow; a certificate is annotated with its SHA-1
     fingerprint only when nothing in it is damaged. Negative integers are converted to their
-    unsigned representation and integers beyond 64 bits to hexadecimal text.
+    unsigned representation and integers beyond 64 bits to hexadecimal text. When `signed` is
+    set, the content is decoded as SignedData, whatever content type the ContentInfo names.
     """
-    result = decode(data, ContentInfo).value
+    result = decode(data, SignedContentInfo if signed else ContentInfo).value
     if not isinstance(result, Record):
         raise RuntimeError('The ContentInfo data did not parse as a dictionary.')
     converted = _json(result)

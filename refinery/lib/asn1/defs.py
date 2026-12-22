@@ -560,8 +560,17 @@ ECDSA_SIGNATURES: dict[str | bytes, SchemaType] = {
 The type of a signature value, by the signature algorithm: the ECDSA algorithms.
 """
 
+PRIVATE_KEYS: dict[str | bytes, SchemaType] = {
+    '1.2.840.113549.1.1.1' : RSAPrivateKey,
+    '1.2.840.10045.2.1'    : ECPrivateKey,
+}
+"""
+The type of the private key that a PKCS#8 PrivateKeyInfo holds, by its algorithm.
+"""
+
 declare(_x509['Extension'], 'extnValue', ANY)
 declare(_x509['SubjectPublicKeyInfo'], 'subjectPublicKey', {'1.2.840.113549.1.1.1': ANY}, 'algorithm.algorithm')
+declare(PrivateKeyInfo, 'privateKey', PRIVATE_KEYS, 'privateKeyAlgorithm.algorithm')
 declare(_x509['Certificate'], 'signatureValue', ECDSA_SIGNATURES, 'signatureAlgorithm.algorithm')
 declare(_x509['CertificateList'], 'signatureValue', ECDSA_SIGNATURES, 'signatureAlgorithm.algorithm')
 declare(_x509['CertificationRequest'], 'signature', ECDSA_SIGNATURES, 'signatureAlgorithm.algorithm')

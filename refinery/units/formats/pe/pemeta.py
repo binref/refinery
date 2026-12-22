@@ -276,10 +276,10 @@ class pemeta(JSONTableUnit):
         Extracts a JSON-serializable and human-readable dictionary with information about
         time stamp and code signing certificates that are attached to the input PE file.
         """
-        from refinery.units.formats.pkcs7 import pkcs7
+        from refinery.lib.asn1.cms import parse_content_info
 
         try:
-            signature = data | pkcs7 | json.loads
+            signature = parse_content_info(data, signed=True)
         except Exception as E:
             raise ValueError(F'PKCS7 parser failed with error: {E!s}')
 
@@ -289,16 +289,18 @@ class pemeta(JSONTableUnit):
         if timestamp_info is not None:
             info.update(timestamp_info)
 
-        try:
-            certificates = signature['content']['certificates']
-            signer_infos = signature['content']['signerInfos']
-        except KeyError:
+        content = signature.get('content')
+        if not isinstance(content, dict):
+            return info
+        certificates = content.get('certificates')
+        signer_infos = content.get('signerInfos')
+        if not isinstance(certificates, list) or not isinstance(signer_infos, list):
             return info
 
-        try:
-            signer_serials = {info['sid']['serialNumber']: info for info in signer_infos}
-        except KeyError:
-            return info
+        signer_serials = {}
+        for signer_info in signer_infos:
+            with suppress(KeyError, TypeError):
+                signer_serials[signer_info['sid']['serialNumber']] = signer_info
 
         signer_certificates = []
 

@@ -10,6 +10,7 @@ schema declares them to hold one.
 """
 from __future__ import annotations
 
+from bisect import bisect_right
 from typing import NamedTuple
 
 from refinery.lib.asn1.schema import (
@@ -38,15 +39,15 @@ from refinery.lib.asn1.tree import (
     CUT_PROBLEMS,
     TAG_CLASS_NAMES,
     Budget,
+    Contents,
     Node,
     Problem,
-    damaged,
     parse,
     peek,
 )
 from refinery.lib.asn1.values import BitString, Invalid, ObjectId, Time
 from refinery.lib.asn1.values import decode as decode_value
-from refinery.lib.asn1.values import problem_of, value
+from refinery.lib.asn1.values import pieces, problem_of, value
 
 
 class Issue(NamedTuple):
@@ -119,12 +120,18 @@ class Decoding(NamedTuple):
 
     def problems(self) -> list[Issue]:
         """
-        Every problem found while decoding, in the order of their offsets.
+        Every problem found while decoding, in the order of their offsets; a value that is held in
+        more than one place counts once.
         """
         found = list(self.issues)
         stack = [self.value]
+        seen: set[int] = set()
         while stack:
             item = stack.pop()
+            if isinstance(item, (dict, list)):
+                if id(item) in seen:
+                    continue
+                seen.add(id(item))
             if isinstance(item, Record):
                 found.extend(item.problems)
                 stack.extend(item.values())
@@ -154,6 +161,14 @@ class _Misfit(Exception):
 
 
 _FAILED = object()
+
+_READ_PAST = frozenset({
+    Problem.EOC_IN_DEFINITE,
+    Problem.LENGTH_CONFLICT,
+})
+"""
+The problems of an element after which the elements that follow it in its parent are still read.
+"""
 
 
 def _tag_test(schema: SchemaType) -> tuple[int | None, bool]:
@@ -298,39 +313,81 @@ def _conflicted(node: Node) -> bool:
     return node.problem is None and bool(children) and children[-1].problem in CUT_PROBLEMS
 
 
+def _joined_pieces(node: Node, skip: int) -> tuple[list[int], list[int]]:
+    """
+    Where the contents of each piece of a constructed string start when the pieces are joined, and
+    where they start in the buffer of the string, without the first `skip` bytes of each piece.
+    """
+    joined: list[int] = []
+    source: list[int] = []
+    size = 0
+    for piece in pieces(node):
+        if piece.children is None:
+            joined.append(size)
+            source.append(piece.body + skip)
+            size += piece.size - skip
+    return joined, source
+
+
 class _Decoder:
     """
     One decoding of one input. Strict checks, results and the endings chosen for elements whose
     length disagrees with their contents are kept for the decoding, so that each element is
-    checked and decoded at most once per type.
+    checked and decoded at most once per type. A decoder of declared contents that were joined
+    from the pieces of a constructed string reads their buffer and reports at offsets of the input.
+    The raw forms of elements found inside an explicit tag after its first one are collected for
+    the record whose fields are being decoded, one list per record on `strays`.
     """
     __slots__ = (
         'view',
         'budget',
         'strict',
+        'origin',
+        'strays',
         'strict_records',
         'tolerant_records',
         'strict_fields',
         'endings',
     )
 
-    def __init__(self, view: memoryview, strict: bool, parent: _Decoder | None = None):
+    def __init__(
+        self,
+        view: memoryview,
+        strict: bool,
+        parent: _Decoder | None = None,
+        pieces: tuple[list[int], list[int]] | None = None,
+    ):
         self.view = view
         self.strict = strict
         if parent is None:
+            self.origin: tuple[_Decoder, list[int], list[int]] | None = None
             self.budget = Budget()
+            self.strays: list[list[object]] = []
             self.strict_records: dict[tuple[object, Node], object] = {}
             self.tolerant_records: dict[tuple[object, Node], Record] = {}
             self.strict_fields: dict[tuple[F, Node], bool] = {}
             self.endings: dict[tuple[bool, object, Node], list[Node]] = {}
         else:
+            self.origin = (parent, *(pieces or ([0], [0])))
             self.budget = parent.budget
+            self.strays = parent.strays
             self.strict_records = parent.strict_records
             self.tolerant_records = parent.tolerant_records
             self.strict_fields = parent.strict_fields
             self.endings = parent.endings
 
+    def at(self, offset: int) -> int:
+        """
+        The offset in the input of an offset in the buffer that the decoder reads.
+        """
+        if (origin := self.origin) is None:
+            return offset
+        parent, joined, source = origin
+        index = bisect_right(joined, offset) - 1
+        return parent.at(source[index] + offset - joined[index])
+
     def report(self, issues: list[Issue] | None, offset: int, problem: Problem, detail: str = ''):
+        offset = self.at(offset)
         if self.strict:
             raise _Mismatch(F'{problem.value} at offset {offset}')
         if issues is not None:
@@ -344,9 +401,9 @@ class _Decoder:
             result = self.match(node, schema, issues)
         except _Misfit as misfit:
             if self.strict:
-                raise ASN1SchemaMismatch(F'{misfit.problem.value} at offset {node.start}')
-            issues.append(Issue(node.start, misfit.problem))
-            result = self.raw(node)
+                raise ASN1SchemaMismatch(F'{misfit.problem.value} at offset {self.at(node.start)}')
+            issues.append(Issue(self.at(node.start), misfit.problem))
+            result = self.any(node, issues)
         except _Mismatch as mismatch:
             raise ASN1SchemaMismatch(str(mismatch)) from mismatch
         return Decoding(self.view, node, result, issues)
@@ -373,17 +430,24 @@ class _Decoder:
     def any(self, node: Node, issues: list[Issue] | None) -> object:
         result = self.raw(node)
         if self.strict and is_damaged(result):
-            raise _Mismatch(F'damaged element at offset {node.start}')
+            raise _Mismatch(F'damaged element at offset {self.at(node.start)}')
         if (problem := problem_of(result)) is not None:
             self.report(issues, node.start, problem)
         return result
 
+    def unconstructed(self, node: Node, issues: list[Issue] | None) -> Invalid:
+        """
+        The value of an element of a constructed type that has no children: its contents and what
+        is wrong with them.
+        """
+        problem = node.problem or Problem.PRIMITIVE_CONSTRUCTED
+        self.report(issues, node.start, problem)
+        return Invalid(self.view[node.body:node.stop], problem)
+
     def primitive(self, node: Node, number: int, issues: list[Issue] | None) -> object:
         if number == SEQUENCE or number == SET:
             if node.children is None:
-                problem = node.problem or Problem.PRIMITIVE_CONSTRUCTED
-                self.report(issues, node.start, problem)
-                return Invalid(self.view[node.body:node.stop], problem)
+                return self.unconstructed(node, issues)
             return self.any(node, issues)
         if node.problem is None and node.children is None:
             result = decode_value(number, self.view[node.body:node.stop])
@@ -394,21 +458,40 @@ class _Decoder:
         return result
 
     def explicit(self, node: Node, schema: SchemaType, issues: list[Issue] | None) -> object:
-        children = node.children or ()
+        children = self.wrapped(node, schema)
+        if not fits_schema(schema, children[0]):
+            raise _Misfit(Problem.ELEMENT_OF_ANOTHER_TYPE)
+        return self.match(self.unwrap(node, children, issues), schema, issues)
+
+    def wrapped(self, node: Node, schema: SchemaType) -> list[Node]:
+        """
+        The elements inside an explicit tag around an element of the type, at least one. In
+        tolerant mode, one whose length disagrees with its contents ends where the type fits best.
+        """
+        children = node.children or [] if self.strict else self.resolved(node, None, schema)
+        if not children:
+            raise _Misfit(Problem.EXPLICIT_COUNT)
+        return children
+
+    def unwrap(self, node: Node, children: list[Node], issues: list[Issue] | None) -> Node:
+        """
+        The first element inside an explicit tag, which holds its value. The problems of the tag
+        are reported, and the raw forms of the elements after the first go to the record whose
+        fields are being decoded.
+        """
         if node.problem is not None:
             self.report(issues, node.start, node.problem)
-        if len(children) != 1:
-            if not children:
-                raise _Misfit(Problem.EXPLICIT_COUNT)
+        if len(children) > 1:
             self.report(issues, node.start, Problem.EXPLICIT_COUNT)
-        inner = children[0]
-        if not fits_schema(schema, inner):
-            raise _Misfit(Problem.ELEMENT_OF_ANOTHER_TYPE)
-        return self.match(inner, schema, issues)
+            if self.strays:
+                self.strays[-1].extend(self.any(extra, issues) for extra in children[1:])
+        return children[0]
 
     def implicit(self, node: Node, schema: SchemaType, issues: list[Issue] | None) -> object:
         if isinstance(schema, int):
             return self.primitive(node, schema, issues)
+        if isinstance(schema, (Seq, Set, SeqOf, SetOf)) and node.children is None:
+            return self.unconstructed(node, issues)
         if isinstance(schema, (Seq, Set)):
             return self.record(node, schema)
         if isinstance(schema, (SeqOf, SetOf)):
@@ -422,7 +505,7 @@ class _Decoder:
         if node.children is not None:
             result = self.raw_items(node)
             if self.strict and result.damaged:
-                raise _Mismatch(F'damaged element at offset {node.start}')
+                raise _Mismatch(F'damaged element at offset {self.at(node.start)}')
             return result
         if node.problem is not None:
             self.report(issues, node.start, node.problem)
@@ -443,7 +526,7 @@ class _Decoder:
         if self.strict:
             hit = self.strict_records.get(key)
             if hit is _FAILED:
-                raise _Mismatch(F'record at offset {node.start}')
+                raise _Mismatch(F'record at offset {self.at(node.start)}')
             if isinstance(hit, Record):
                 return hit
             try:
@@ -465,14 +548,14 @@ class _Decoder:
         if self.strict:
             children = node.children or []
             if node.problem is not None or len(children) > len(fields):
-                raise _Mismatch(F'elements of the record at offset {node.start} do not line up')
+                raise _Mismatch(F'elements of the record at offset {self.at(node.start)} do not line up')
             placement = _by_tag(fields, children)
             if None in placement:
-                raise _Mismatch(F'elements of the record at offset {node.start} do not line up')
+                raise _Mismatch(F'elements of the record at offset {self.at(node.start)} do not line up')
             placed = set(placement)
             for index, field in enumerate(fields):
                 if index not in placed and not field.optional:
-                    raise _Mismatch(F'field {field.name} missing at offset {node.start}')
+                    raise _Mismatch(F'field {field.name} missing at offset {self.at(node.start)}')
             return self._build(node, schema, placement, children)
         children = self.resolved(node, schema, None)
         placement = _by_tag(fields, children)
@@ -529,38 +612,45 @@ class _Decoder:
             self.report(problems, node.start, node.problem)
         fields = schema.fields
         extras: list[tuple[Node, bool]] = []
+        strays: list[object] = []
         damaged = False
         filled = 0
-        for child, index in zip(children, placement):
-            if index is None:
-                extras.append((child, False))
-                continue
-            for field in fields[filled:index]:
-                self._absent(result, field)
-            filled = index + 1
-            field = fields[index]
-            try:
-                item = self.field_value(field, child, result, problems)
-            except _Misfit as misfit:
-                self.report(problems, child.start, misfit.problem)
-                extras.append((child, True))
-                self._absent(result, field)
-                continue
-            result[field.name] = item
-            if type(item) is Record or type(item) is Element:
-                damaged = damaged or item.damaged
-            elif type(item) is Items:
-                damaged = damaged or item.damaged
-                if item.excluded:
-                    result.setdefault('...', []).extend(item.excluded)
+        self.strays.append(strays)
+        try:
+            for child, index in zip(children, placement):
+                if index is None:
+                    extras.append((child, False))
+                    continue
+                for field in fields[filled:index]:
+                    self._absent(result, field)
+                filled = index + 1
+                field = fields[index]
+                try:
+                    item = self.field_value(field, child, result, problems)
+                except _Misfit as misfit:
+                    self.report(problems, child.start, misfit.problem)
+                    extras.append((child, True))
+                    if not field.optional:
+                        self.report(problems, node.start, Problem.FIELD_MISSING, field.name)
+                    continue
+                result[field.name] = item
+                if type(item) is Record or type(item) is Element:
+                    damaged = damaged or item.damaged
+                elif type(item) is Items:
+                    damaged = damaged or item.damaged
+                    if item.excluded:
+                        result.setdefault('...', []).extend(item.excluded)
+        finally:
+            self.strays.pop()
         for field in fields[filled:]:
             self._absent(result, field)
-        if extras:
+        if extras or strays:
             raw = result.setdefault('...', [])
             for child, misfit in extras:
                 if not misfit:
                     self.report(problems, child.start, Problem.UNEXPECTED_ELEMENT)
-                raw.append(self.raw(child))
+                raw.append(self.any(child, problems))
+            raw.extend(strays)
         result.damaged = damaged or bool(problems)
         return result
 
@@ -591,7 +681,7 @@ class _Decoder:
                 item = self.match(child, element, problems)
             except _Misfit as misfit:
                 self.report(problems, child.start, misfit.problem)
-                result.excluded.append(self.raw(child))
+                result.excluded.append(self.any(child, problems))
                 continue
             if nested and isinstance(item, Items):
                 result.extend(item)
@@ -624,7 +714,7 @@ class _Decoder:
             return element
         if node.problem is not None:
             element = Element(node, tag, Invalid(view[node.body:node.stop], node.problem))
-            element.problems.append(Issue(node.start, node.problem))
+            element.problems.append(Issue(self.at(node.start), node.problem))
             element.damaged = True
             return element
         return Element(node, tag, view[node.body:node.stop])
@@ -632,12 +722,12 @@ class _Decoder:
     def raw_items(self, node: Node) -> Items:
         result = Items(node, self.view, ANY)
         if node.problem is not None:
-            result.problems.append(Issue(node.start, node.problem))
+            result.problems.append(Issue(self.at(node.start), node.problem))
         for child in node.children or ():
             item = self.raw(child)
             result.append(item)
             if (problem := problem_of(item)) is not None:
-                result.problems.append(Issue(child.start, problem))
+                result.problems.append(Issue(self.at(child.start), problem))
             elif is_damaged(item):
                 result.damaged = True
         if result.problems:
@@ -652,12 +742,16 @@ class _Decoder:
         node: Node,
         issues: list[Issue] | None,
     ) -> object:
-        if self.strict and node.problem is not None:
-            raise _Mismatch(F'{node.problem.value} at offset {node.start}')
+        schema = self._declared_schema(declared, record)
+        if field.explicit is not None:
+            inner = OCTET_STRING if isinstance(schema, Contains) else ANY if schema is None else schema
+            node = self.unwrap(node, self.wrapped(node, inner), issues)
+        elif self.strict and node.problem is not None:
+            raise _Mismatch(F'{node.problem.value} at offset {self.at(node.start)}')
         strict = self.strict
         self.strict = False
         try:
-            return self._declared(field, self._declared_schema(declared, record), node, issues)
+            return self._declared(field, schema, node, issues)
         finally:
             self.strict = strict
 
@@ -680,25 +774,25 @@ class _Decoder:
         return None
 
     def _declared(self, field: F, schema: SchemaType | None, node: Node, issues: list[Issue] | None) -> object:
+        """
+        The value of a declared field from its element, or from the element inside it where the
+        field is explicitly tagged.
+        """
         kind = field.type
         if field.explicit is not None:
-            children = node.children or ()
-            if len(children) != 1:
-                if not children:
-                    raise _Misfit(Problem.EXPLICIT_COUNT)
-                self.report(issues, node.start, Problem.EXPLICIT_COUNT)
-            inner = children[0]
             if isinstance(schema, Contains):
-                if inner.tag_class == 0 and inner.number == OCTET_STRING:
-                    if (result := self.contained(inner, schema.schema, issues, 0)) is not None:
+                if node.tag_class == 0 and node.number == OCTET_STRING:
+                    if (result := self.contained(node, schema.schema, issues, 0)) is not None:
                         return result
-                return self.any(inner, issues)
+                else:
+                    self.report(issues, node.start, Problem.ELEMENT_OF_ANOTHER_TYPE)
+                return self.any(node, issues)
             if schema is None:
-                return self.any(inner, issues)
-            if not fits_schema(schema, inner):
-                self.report(issues, inner.start, Problem.ELEMENT_OF_ANOTHER_TYPE)
-                return self.any(inner, issues)
-            return self.match(inner, schema, issues)
+                return self.any(node, issues)
+            if not fits_schema(schema, node):
+                self.report(issues, node.start, Problem.ELEMENT_OF_ANOTHER_TYPE)
+                return self.any(node, issues)
+            return self.match(node, schema, issues)
         if isinstance(kind, int) and kind in (OCTET_STRING, BIT_STRING):
             if schema is not None:
                 skip = 1 if kind == BIT_STRING else 0
@@ -706,23 +800,30 @@ class _Decoder:
                     return result
             return self.primitive(node, kind, issues)
         if isinstance(kind, (SeqOf, SetOf)):
+            if node.children is None:
+                return self.unconstructed(node, issues)
             if schema is None:
                 return self.items(node, kind.element)
             result = Items(node, self.view, kind)
-            for child in node.children or ():
+            problems = result.problems
+            if node.problem is not None:
+                self.report(problems, node.start, node.problem)
+            for child in self.resolved(node, None, schema):
                 if fits_schema(schema, child):
                     try:
-                        item = self.match(child, schema, result.problems)
+                        item = self.match(child, schema, problems)
                     except _Misfit as misfit:
-                        self.report(result.problems, child.start, misfit.problem)
-                        item = self.any(child, result.problems)
+                        self.report(problems, child.start, misfit.problem)
+                        item = self.any(child, problems)
                 else:
-                    self.report(result.problems, child.start, Problem.ELEMENT_OF_ANOTHER_TYPE)
-                    item = self.any(child, result.problems)
+                    self.report(problems, child.start, Problem.ELEMENT_OF_ANOTHER_TYPE)
+                    item = self.any(child, problems)
+                if type(item) is Items:
+                    result.excluded.extend(item.excluded)
                 result.append(item)
                 if is_damaged(item):
                     result.damaged = True
-            if result.problems:
+            if problems:
                 result.damaged = True
             return result
         if schema is None or not fits_schema(schema, node):
@@ -736,46 +837,50 @@ class _Decoder:
         Decodes the contents of a string element as the encoding of one element of the type; the
         contents are read once, and `None` is returned when they do not hold one whole element.
         """
-        if (declared := node.declared) is None:
-            declared = node.declared = self._read_contents(node, skip)
-        buffer, child = declared
-        if child is None:
+        if (contents := node.declared) is None or contents.skip != skip:
+            contents = node.declared = self._read_contents(node, skip)
+        if (child := contents.element) is None:
             self.report(issues, node.start, Problem.NOT_ONE_ELEMENT)
             return None
-        decoder = self if buffer is self.view else _Decoder(buffer, self.strict, self)
+        if contents.buffer is self.view:
+            decoder = self
+        else:
+            decoder = _Decoder(contents.buffer, self.strict, self, contents.pieces)
         if not fits_schema(schema, child):
-            self.report(issues, child.start, Problem.ELEMENT_OF_ANOTHER_TYPE)
+            decoder.report(issues, child.start, Problem.ELEMENT_OF_ANOTHER_TYPE)
             return None
         try:
             return decoder.match(child, schema, issues)
         except _Misfit as misfit:
-            self.report(issues, child.start, misfit.problem)
+            decoder.report(issues, child.start, misfit.problem)
             return None
 
-    def _read_contents(self, node: Node, skip: int) -> tuple[memoryview, Node | None]:
+    def _read_contents(self, node: Node, skip: int) -> Contents:
         if node.problem is not None:
-            return self.view, None
+            return Contents(skip, self.view, None, None)
         if node.children is None:
             buffer = self.view
             start = node.body + skip
             stop = node.stop
+            joined = None
             if skip and (start > stop or self.view[node.body] != 0):
-                return buffer, None
+                return Contents(skip, buffer, None, None)
         else:
             contents = value(self.view, node, BIT_STRING if skip else OCTET_STRING)
             if isinstance(contents, BitString):
                 if contents.unused:
-                    return self.view, None
+                    return Contents(skip, self.view, None, None)
                 contents = contents.data
             if not isinstance(contents, memoryview):
-                return self.view, None
+                return Contents(skip, self.view, None, None)
             buffer = contents
             start = 0
             stop = len(contents)
+            joined = _joined_pieces(node, skip)
         child = parse(buffer, start, stop, node.depth + 1, self.budget)
-        if child is None or child.end != stop or damaged(child):
-            return buffer, None
-        return buffer, child
+        if child is None or child.end != stop or child.problem is not None:
+            child = None
+        return Contents(skip, buffer, child, joined)
 
     def resolved(self, node: Node, schema: Seq | Set | None, element: SchemaType | None) -> list[Node]:
         """
@@ -849,7 +954,7 @@ class _Decoder:
                         child = self._ended(child, chosen, end)
             out.append(child)
             index = expectation.after(slot, index)
-            if child.problem is not None and child.problem is not Problem.LENGTH_CONFLICT:
+            if child.problem is not None and child.problem not in _READ_PAST:
                 break
             position = child.end
         return out

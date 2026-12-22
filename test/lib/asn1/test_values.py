@@ -104,6 +104,15 @@ class TestValues(TestBase):
     def test_a_relative_object_identifier(self):
         self.assertEqual(_value('0d03550403'), '85.4.3')
 
+    def test_a_binary_real_is_its_value_whatever_the_length_of_its_mantissa(self):
+        rows = [
+            ('09818d 81fc18 01' + '00' * 136 + '01', (2 ** 1096 + 1) / 2 ** 1000),
+            ('09819a 81fb82 01' + '00' * 149 + '01', (2 ** 1200 + 1) / 2 ** 1150),
+        ]
+        for encoded, expected in rows:
+            with self.subTest(expected):
+                self.assertEqual(_value(encoded), expected)
+
     def test_a_bit_string_keeps_its_unused_bits(self):
         result = _typed('0307040a3b5f291cd0', BitString)
         self.assertEqual(bytes(result.data), bytes.fromhex('0a3b5f291cd0'))

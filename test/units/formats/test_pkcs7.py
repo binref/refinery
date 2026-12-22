@@ -240,6 +240,39 @@ class TestPKCS7(TestUnitBase):
         for copy in copies:
             self.assertIsInstance(parse_content_info(copy), dict)
 
+    def test_an_element_after_the_values_of_a_signed_attribute_is_kept_under_three_dots(self):
+        data = self._signature()
+        path = [*_SIGNER, 3, 0]
+        attribute = _chain(data, path)[-1]
+        data = _spliced(data, path, attribute.stop, attribute.stop, bytes.fromhex('020105'))
+        signer = self._parse(data)['content']['signerInfos'][0]
+        self.assertEqual(signer['signedAttrs'][0], {'type': 'spcSpOpusInfo', 'value': {}, '...': [5]})
+
+    def test_an_element_after_the_value_of_a_name_attribute_is_kept_under_three_dots(self):
+        data = self._signature()
+        issuer = self._parse(data)['content']['certificates'][0]['tbsCertificate']['issuer']
+        path = [*_CERTIFICATES, 0, 0, 3, 0, 0]
+        attribute = _chain(data, path)[-1]
+        data = _spliced(data, path, attribute.stop, attribute.stop, bytes.fromhex('020105'))
+        self.assertEqual(self._parse(data)['content']['certificates'][0]['tbsCertificate']['issuer'], {**issuer, '...': [5]})
+
+    def test_a_name_attribute_of_a_malformed_type_is_kept_under_three_dots(self):
+        data = self._signature()
+        issuer = self._parse(data)['content']['certificates'][0]['tbsCertificate']['issuer']
+        oid = _chain(data, [*_CERTIFICATES, 0, 0, 3, 0, 0, 0])[-1]
+        damaged = bytearray(data)
+        damaged[oid.stop - 1] |= 0x80
+        expected = {key: entry for key, entry in issuer.items() if key != 'countryName'}
+        expected['...'] = [{'type': '550486', 'value': 'US'}]
+        self.assertEqual(self._parse(bytes(damaged))['content']['certificates'][0]['tbsCertificate']['issuer'], expected)
+
+    def test_a_tstinfo_damaged_inside_still_shows_its_fields(self):
+        token = bytes(self.TIMESTAMP_TOKEN_BER)
+        intact = self._parse(token)['content']['encapContentInfo']['eContent']
+        damaged = token.replace(bytes.fromhex('020803beac65af99c45f'), bytes.fromhex('020903beac65af99c45f'))
+        info = self._parse(damaged)['content']['encapContentInfo']['eContent']
+        self.assertEqual(info, {**intact, 'nonce': '03BEAC65AF99C45F'})
+
     SIGNATURE1 = lzma.decompress(base64.b85decode(
         B'{Wp48S^xk9=GL@E0stWa8~^|S5YJf5;5WAvF<k%{AcE^E=O>Sa;=U-fb<qk}DiB}`2VL~3W}sd*dR+R0{)~K^oc2*Lvmqciwus=;'
         B'sm$4Y-e_2Ow%TCECA2H@kVb$F_fq>39qg?kh@!XeN!LYVz`|`5m4QH}oamB5Ty=B+G;#9wtuyzEk=wq~jdMXm;q9B>@72FHwsMEA'

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import enum
 
+from typing import NamedTuple
+
 MAX_TAG_BYTES = 4
 """
 The most continuation bytes that a tag number may have after its first byte.
@@ -96,9 +98,8 @@ class Node:
     was closed, 0 otherwise). Constructed elements that were read have their children; primitive
     elements have none. The `depth` of the outermost element is zero. An element whose bytes are
     damaged has a `problem`. The flag `conflict` is set when the last child of one of the children
-    runs past the end of that child, so that its length disagrees with its contents. The element
-    read from contents that a schema declares to hold an encoding is kept in `declared`, together
-    with the buffer that its offsets refer to.
+    runs past the end of that child, so that its length disagrees with its contents. What was read
+    from contents that a schema declares to hold an encoding is kept in `declared`.
     """
     __slots__ = (
         'tag',
@@ -133,7 +134,7 @@ class Node:
         self.problem = problem
         self.depth = depth
         self.conflict = False
-        self.declared: tuple[memoryview, Node | None] | None = None
+        self.declared: Contents | None = None
 
     @property
     def tag_class(self) -> int:
@@ -173,6 +174,19 @@ class Node:
             F'<{TAG_CLASS_NAMES[self.tag_class]}-{self.number} at {self.start}: '
             F'{self.head}+{self.size}+{self.tail}{F" {self.problem.value}" if self.problem else ""}>'
         )
+
+
+class Contents(NamedTuple):
+    """
+    The element that the contents of a string element hold after `skip` leading bytes, or `None`
+    unless they hold exactly one whole element, and the buffer that its offsets refer to. The
+    contents of a constructed string are its pieces joined in a buffer of their own; `pieces` then
+    gives where each piece starts in that buffer and in the buffer of the string.
+    """
+    skip: int
+    buffer: memoryview
+    element: Node | None
+    pieces: tuple[list[int], list[int]] | None
 
 
 def _read(
@@ -240,7 +254,9 @@ def _read(
             if indefinite:
                 return pos, True, conflict
             out.append(Node(tag, start, head, 0, 0, None, Problem.EOC_IN_DEFINITE, depth))
-            return end, False, conflict
+            if once:
+                return pos, False, conflict
+            continue
         constructed = first & 0x20
         if size < 0:
             if not constructed:

@@ -2,12 +2,28 @@ from __future__ import annotations
 
 from refinery.lib.asn1 import reader, tree, values
 from refinery.lib.asn1.compiler import compile_asn1
-from refinery.lib.asn1.reader import decode, plain
-from refinery.lib.asn1.schema import ANY, BOOLEAN, INTEGER, OCTET_STRING, ASN1SchemaMismatch, F, Seq
-from refinery.lib.asn1.tree import Problem
+from refinery.lib.asn1.defs import ContentInfo
+from refinery.lib.asn1.reader import decode, decode_element, plain
+from refinery.lib.asn1.schema import (
+    ANY,
+    BIT_STRING,
+    BOOLEAN,
+    INTEGER,
+    OCTET_STRING,
+    OID,
+    ASN1SchemaMismatch,
+    Contains,
+    F,
+    Seq,
+    SeqOf,
+    SetOf,
+    declare,
+)
+from refinery.lib.asn1.tree import Problem, parse
 from refinery.lib.asn1.values import Invalid
 
-from ... import TestBase, lines_executed
+from ... import TestBase, backlog, lines_executed
+from ...units.formats import test_pkcs7
 
 _LISTS = compile_asn1("""
     Test DEFINITIONS ::= BEGIN
@@ -16,6 +32,15 @@ _LISTS = compile_asn1("""
         R ::= SEQUENCE { first SEQUENCE { x INTEGER }, second SEQUENCE { y BOOLEAN } }
     END
 """)
+
+_DECLARED_VALUES = Seq(F('type', OID), F('values', SetOf(ANY)))
+declare(_DECLARED_VALUES, 'values', {'1.2': INTEGER, '1.3': SeqOf(OID), '1.4': _LISTS['E']}, 'type')
+
+_DECLARED_VALUE = Seq(F('type', OID), F('value', ANY, explicit=0))
+declare(_DECLARED_VALUE, 'value', {'1.2': INTEGER, '1.3': Contains(INTEGER)}, 'type')
+
+_DECLARED_CONTENTS = Seq(F('a', OCTET_STRING))
+declare(_DECLARED_CONTENTS, 'a', ANY)
 
 
 def _decode(hex_input: str, schema, strict: bool = False):
@@ -118,3 +143,120 @@ class TestReader(TestBase):
             data = bytes.fromhex('3083') + len(body).to_bytes(3, 'big') + body
             return lines_executed(lambda: decode(data, _LISTS['L']), reader, tree, values)
         self.assertWorkGrowsLinearly(work, 200)
+
+    @backlog
+    def test_the_work_of_reading_a_list_whose_every_element_is_too_short_by_an_indefinite_part_grows_linearly(self):
+        def work(count: int) -> int:
+            body = bytes.fromhex('3003050030 800409000000') * count
+            data = bytes.fromhex('3083') + len(body).to_bytes(3, 'big') + body
+            return lines_executed(lambda: decode(data, _LISTS['L']), reader, tree, values)
+        self.assertWorkGrowsLinearly(work, 50)
+
+    def test_a_primitive_element_where_an_implicitly_tagged_list_is_expected_is_its_bytes_with_a_problem(self):
+        decoding = _decode('3005 8003 02012a', Seq(F('a', SetOf(INTEGER), implicit=0)))
+        self.assertEqual(plain(decoding.value), {'a': bytes.fromhex('02012a')})
+        self.assertEqual(_problems(decoding), [(2, Problem.PRIMITIVE_CONSTRUCTED, '')])
+
+    def test_a_primitive_element_where_an_implicitly_tagged_record_is_expected_is_its_bytes_with_a_problem(self):
+        decoding = _decode('3005 8003 02012a', Seq(F('a', Seq(F('x', INTEGER)), implicit=0)))
+        self.assertEqual(plain(decoding.value), {'a': bytes.fromhex('02012a')})
+        self.assertEqual(_problems(decoding), [(2, Problem.PRIMITIVE_CONSTRUCTED, '')])
+
+    def test_strict_decoding_raises_at_a_primitive_element_where_an_implicitly_tagged_list_is_expected(self):
+        with self.assertRaises(ASN1SchemaMismatch):
+            _decode('3005 8003 02012a', Seq(F('a', SetOf(INTEGER), implicit=0)), strict=True)
+
+    def test_elements_after_the_first_inside_an_explicit_tag_are_kept_under_three_dots(self):
+        decoding = _decode('300b 020101 a006 020105 020107', Seq(F('a', INTEGER), F('b', INTEGER, explicit=0)))
+        self.assertEqual(plain(decoding.value), {'a': 1, 'b': 5, '...': [7]})
+        self.assertEqual(_problems(decoding), [(5, Problem.EXPLICIT_COUNT, '')])
+
+    def test_strict_decoding_raises_at_an_explicit_tag_around_two_elements_of_declared_contents(self):
+        with self.assertRaises(ASN1SchemaMismatch):
+            _decode('300b 06012a a006 020105 020107', _DECLARED_VALUE, strict=True)
+
+    def test_elements_excluded_from_a_list_inside_declared_values_are_kept_under_three_dots(self):
+        decoding = _decode('300f 06012b 310a 3008 06012b 0c03414243', _DECLARED_VALUES)
+        self.assertEqual(plain(decoding.value), {'type': '1.3', 'values': [['1.3']], '...': ['ABC']})
+        self.assertEqual(_problems(decoding), [(12, Problem.ELEMENT_OF_ANOTHER_TYPE, '')])
+
+    def test_a_field_with_a_default_whose_element_is_of_another_type_is_absent(self):
+        decoding = _decode('3008 a003 0101ff 020105', Seq(F('v', INTEGER, explicit=0, default=0), F('n', INTEGER)))
+        self.assertEqual(plain(decoding.value), {'n': 5, '...': [{'tag': 'context-0', 'value': [True]}]})
+        self.assertEqual(_problems(decoding), [(2, Problem.ELEMENT_OF_ANOTHER_TYPE, '')])
+
+    def test_an_element_of_a_declared_list_whose_length_is_one_byte_too_short_is_read_whole(self):
+        decoding = _decode('3013 06012c 310e 3003050005003002050030020500', _DECLARED_VALUES)
+        self.assertEqual(plain(decoding.value), {'type': '1.4', 'values': [{'a': None, 'b': None}, {'a': None}, {'a': None}]})
+        self.assertEqual(_problems(decoding), [(7, Problem.LENGTH_CONFLICT, '')])
+
+    def test_an_element_inside_an_explicit_tag_whose_length_is_one_byte_too_short_is_read_whole(self):
+        decoding = _decode('3008 a006 300305000500', Seq(F('w', _LISTS['E'], explicit=0)))
+        self.assertEqual(plain(decoding.value), {'w': {'a': None, 'b': None}})
+        self.assertEqual(_problems(decoding), [(4, Problem.LENGTH_CONFLICT, '')])
+
+    def test_declared_contents_whose_element_is_damaged_inside_are_decoded_as_far_as_their_bytes_go(self):
+        decoding = _decode('300a 0408 3006 020101 020205', _DECLARED_CONTENTS)
+        self.assertEqual(plain(decoding.value), {'a': [1, bytes.fromhex('05')]})
+        self.assertEqual(_problems(decoding), [(9, Problem.CUT, '')])
+
+    def test_the_problem_of_an_explicit_tag_around_declared_contents_is_reported(self):
+        decoding = _decode('3008 06012a a004 020105', _DECLARED_VALUE)
+        self.assertEqual(plain(decoding.value), {'type': '1.2', 'value': 5})
+        self.assertEqual(_problems(decoding), [(5, Problem.CUT, '')])
+
+    def test_an_element_that_is_no_octet_string_where_declared_contents_need_one_is_reported(self):
+        decoding = _decode('3008 06012b a003 020105', _DECLARED_VALUE)
+        self.assertEqual(plain(decoding.value), {'type': '1.3', 'value': 5})
+        self.assertEqual(_problems(decoding), [(7, Problem.ELEMENT_OF_ANOTHER_TYPE, '')])
+
+    def test_the_problem_of_a_declared_list_is_reported(self):
+        decoding = _decode('3008 06012a 3104 020105', _DECLARED_VALUES)
+        self.assertEqual(plain(decoding.value), {'type': '1.2', 'values': [5]})
+        self.assertEqual(_problems(decoding), [(5, Problem.CUT, '')])
+
+    def test_problems_inside_joined_contents_are_reported_at_their_offsets_in_the_input(self):
+        decoding = _decode('300a 2408 04023002 04020600', _DECLARED_CONTENTS)
+        self.assertEqual(plain(decoding.value), {'a': [b'']})
+        self.assertEqual(_problems(decoding), [(10, Problem.BAD_OID, '')])
+
+    def test_a_malformed_time_inside_a_ber_timestamp_token_is_reported_at_its_offset_in_the_input(self):
+        data = bytearray(test_pkcs7.TestPKCS7.TIMESTAMP_TOKEN_BER)
+        offset = data.index(bytes.fromhex('180f') + b'20261222114838Z')
+        data[offset + 6] = ord('9')
+        self.assertEqual(_problems(decode(bytes(data), ContentInfo)), [(offset, Problem.MALFORMED_TIME, '')])
+
+    def test_each_problem_of_an_element_kept_under_three_dots_is_reported_once(self):
+        rows = [
+            (
+                '3007 3005 020101 8089',
+                Seq(F('a', SeqOf(INTEGER))),
+                [(7, Problem.ELEMENT_OF_ANOTHER_TYPE, ''), (7, Problem.LENGTH_TOO_LONG, '')],
+            ),
+            (
+                '3007 a006 0403414243',
+                Seq(F('a', INTEGER, explicit=0)),
+                [(0, Problem.FIELD_MISSING, 'a'), (2, Problem.CUT, ''), (2, Problem.ELEMENT_OF_ANOTHER_TYPE, '')],
+            ),
+            (
+                '3007 020101 0102ff00',
+                Seq(F('a', INTEGER)),
+                [(5, Problem.BOOLEAN_SIZE, ''), (5, Problem.UNEXPECTED_ELEMENT, '')],
+            ),
+        ]
+        for hex_input, schema, problems in rows:
+            with self.subTest(hex_input):
+                self.assertEqual(sorted(_problems(_decode(hex_input, schema)), key=str), sorted(problems, key=str))
+
+    def test_contents_read_as_declared_bits_and_as_declared_octets_are_read_by_each_type(self):
+        bits = Seq(F('a', BIT_STRING, implicit=0))
+        declare(bits, 'a', ANY)
+        octets = Seq(F('a', OCTET_STRING, implicit=0))
+        declare(octets, 'a', ANY)
+        view = memoryview(bytes.fromhex('3008 8006 00 3003020105'))
+        node = parse(view)
+        assert node is not None
+        self.assertEqual(plain(decode_element(view, node, bits).value), {'a': [5]})
+        decoding = decode_element(view, node, octets)
+        self.assertEqual(plain(decoding.value), {'a': bytes.fromhex('003003020105')})
+        self.assertEqual(_problems(decoding), [(2, Problem.NOT_ONE_ELEMENT, '')])

@@ -103,6 +103,11 @@ class TestTree(TestBase):
         root = _read('300400000200')
         self.assertIs(_children(root)[0].problem, Problem.EOC_IN_DEFINITE)
 
+    def test_elements_after_an_end_of_contents_marker_inside_definite_contents_are_read(self):
+        children = _children(_read('300a 0000 0c0448494445 0500'))
+        self.assertEqual([_layout(child) for child in children], [(2, 2, 0, 0), (4, 2, 4, 0), (10, 2, 0, 0)])
+        self.assertEqual([child.problem for child in children], [Problem.EOC_IN_DEFINITE, None, None])
+
     def test_an_indefinite_length_on_a_primitive_is_marked(self):
         self.assertIs(_read('048041420000').problem, Problem.INDEFINITE_PRIMITIVE)
 

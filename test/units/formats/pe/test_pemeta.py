@@ -80,6 +80,25 @@ class TestPEMeta(TestUnitBase):
         self.assertNotIn('Timestamp', info)
         self.assertEqual(info['Serial'], '0ce8111784c41955f33511aeb28c9ab8')
 
+    def test_a_damaged_content_type_costs_nothing_of_the_signature(self):
+        from refinery.units.formats.pe.pemeta import pemeta
+        data = bytearray(test_pkcs7.TestPKCS7.SIGNATURE1)
+        intact = pemeta.parse_signature(bytes(data))
+        data[14] = 0x05
+        self.assertEqual(pemeta.parse_signature(bytes(data)), intact)
+
+    def test_a_signer_identified_by_its_key_keeps_the_signing_time(self):
+        from refinery.units.formats.pe.pemeta import pemeta
+        data = bytes(test_pkcs7.TestPKCS7.SIGNATURE1)
+        signer = [1, 0, 4, 0]
+        sid = test_pkcs7._chain(data, [*signer, 1])[-1]
+        data = test_pkcs7._spliced(data, signer, sid.start, sid.end, bytes.fromhex('8014' + '11' * 20))
+        expected = {
+            'Timestamp': '2021-01-28 16:57:36+00:00',
+            'TimestampIssuer': 'DigiCert SHA2 Assured ID Timestamping CA',
+        }
+        self.assertEqual(pemeta.parse_signature(data), expected)
+
     def test_signature_reader_is_closed_after_use(self):
         from refinery.units.formats.pe.pesig import pesig
         data = self.download_sample('7fa4aeffba01ad34ed2fa4b77d3dee11fd881075f37a5b840e15ec86bef320ab')

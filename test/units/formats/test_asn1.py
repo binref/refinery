@@ -1011,3 +1011,20 @@ class TestASN1(TestUnitBase):
 
     def test_the_size_floor_of_a_format_is_compared_with_the_element_and_not_with_the_input(self):
         self.assertEqual(self._decode('3006020105020103' + '00' * 40), [5, 3])
+
+    def test_a_pkcs8_rsa_key_shows_the_key_it_holds(self):
+        from Cryptodome.PublicKey import RSA
+        key = RSA.generate(1024)
+        pkcs8 = json.loads(bytes(self.load()(key.export_key(format='DER', pkcs=8))))
+        pkcs1 = json.loads(bytes(self.load()(key.export_key(format='DER', pkcs=1))))
+        self.assertEqual(pkcs8['privateKey'], pkcs1)
+        self.assertEqual(int(pkcs1['modulus'], 16), key.n)
+
+    def test_a_pkcs8_ec_key_shows_the_key_it_holds(self):
+        from Cryptodome.PublicKey import ECC
+        key = ECC.generate(curve='P-256')
+        pkcs8 = json.loads(bytes(self.load()(key.export_key(format='DER'))))
+        sec1 = json.loads(bytes(self.load()(key.export_key(format='DER', use_pkcs8=False))))
+        del sec1['parameters']
+        self.assertEqual(pkcs8['privateKey'], sec1)
+        self.assertEqual(sec1['privateKey'], int(key.d).to_bytes(32, 'big').decode('latin1'))
