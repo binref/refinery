@@ -1465,3 +1465,10 @@ class TestAnAnchorRunsAtMostOnce(TestBase):
     def test_a_call_in_a_field_of_a_class_constructed_twice_runs_twice(self):
         ast = JsParser('function d(i) { return i; } class A { v = d(0); } new A(); new A();').parse()
         self.assertFalse(ModelCache(ast).tampering.at_most_once(_call_of_name(ast, 'd')))
+
+    def test_a_call_in_a_function_code_from_a_text_calls_again_may_run_twice(self):
+        for trust in (True, False):
+            with self.subTest(trust=trust):
+                ast = JsParser('''function d() { return 1; } function g() { d(); } g(); eval('g()');''').parse()
+                cache = ModelCache(ast, DeobfuscationOptions(trust_eval=trust))
+                self.assertFalse(cache.tampering.at_most_once(_call_of_name(ast, 'd')))

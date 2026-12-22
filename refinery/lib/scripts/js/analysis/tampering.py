@@ -1004,7 +1004,9 @@ class TamperingModel:
         code outside the file
         (`refinery.lib.scripts.js.analysis.model.SemanticModel.callable_from_outside`), a
         script-scope name under any opaque surface (executable text in the global scope can
-        re-invoke it by name), or a function-local name reflection can reach in its own scope. A
+        re-invoke it by name) or beside a text the trusting model reads that spells it
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reachable_by_opaque_reflection`),
+        or a function-local name reflection can reach in its own scope. A
         function whose enumeration is complete is one whose listed invocations are every way its
         body runs. Kept per function with the notes of what finding it read: the code around the
         function, what each of its names is, holds and where it is read, and the facts of the
@@ -1019,7 +1021,7 @@ class TamperingModel:
         for binding in () if names is None else names.bindings:
             owner = binding.scope.var_scope
             if owner is None or owner.kind is ScopeKind.SCRIPT:
-                if self.model.has_reflection_surface():
+                if self.model.has_reflection_surface() or self.model.reachable_by_opaque_reflection(binding):
                     return False
             elif self.model.reflection_can_reach(binding):
                 return False
