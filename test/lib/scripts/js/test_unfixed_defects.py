@@ -3928,23 +3928,6 @@ class TestAKeyWrittenIntoTheObjectPrototypeThroughAnotherObjectIsInherited(TestB
     pass
 
 
-A_TYPEOF_OF_A_PACKED_LOCAL_HOLDING_A_NAME_NOTHING_BINDS = {
-    'a local of a packed program holding require, run as an ES module': Program(
-        a_program("""
-            Function("p", "var r = p.r; console.log(typeof r)")({ get r() { return require; } });
-            """),
-        ('', 'ReferenceError'),
-        Reading.ES_MODULE,
-    ),
-}
-
-
-@requires_node
-@one_expected_failure_per_program(A_TYPEOF_OF_A_PACKED_LOCAL_HOLDING_A_NAME_NOTHING_BINDS, backlog)
-class TestATypeofOfAPackedLocalHoldingANameNothingBindsStillThrows(TestBase):
-    pass
-
-
 A_STRING_TIMER_THE_HOST_REFUSES = {
     'a string timer under Node': Program(
         a_program("""
@@ -4218,27 +4201,6 @@ A_FOLD_RESTING_ON_SLOPPY_CODE_IN_AN_ES_MODULE = {
 @requires_node
 @one_expected_failure_per_program(A_FOLD_RESTING_ON_SLOPPY_CODE_IN_AN_ES_MODULE, todo)
 class TestAFoldRestingOnSloppyCodeHoldsInAnEsModule(TestBase):
-    pass
-
-
-A_FILE_REQUIRED_THROUGH_ANOTHER_NAME = {
-    'a file required through a second name creates the name': Program(
-        a_program("""
-            var r = require;
-            r("fs").writeFileSync(r("path").join(__dirname, "win.js"), "global.window = 1;");
-            r("./win.js");
-            console.log(typeof window);
-            """),
-        prints('number'),
-        Reading.COMMONJS,
-        HostEnvironment.node,
-    ),
-}
-
-
-@requires_node
-@one_expected_failure_per_program(A_FILE_REQUIRED_THROUGH_ANOTHER_NAME, todo)
-class TestAFileRequiredThroughAnotherNameIsALoad(TestBase):
     pass
 
 

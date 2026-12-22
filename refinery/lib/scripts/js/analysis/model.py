@@ -2984,11 +2984,18 @@ class _UnitFacts(NamedTuple):
 
 _NO_FACTS = _UnitFacts(frozenset(), (), (), (), (), frozenset(), frozenset(), ())
 
-_HOST_PARTS = Published.DECLARED | Published.WRITES
+_HOST_PARTS = (
+    Published.DECLARED
+    | Published.WRITES
+    | Published.INDEFINITE_WRITES
+    | Published.DYNAMIC_REFS
+    | Published.STORED
+)
 """
 The parts of the published state of a binding that decide whether it holds what the host passed
-(`SemanticModel.may_hold_what_the_host_passed`): whether the host supplies it, which is part of
-what declares it, its declarations and its writes.
+(`SemanticModel.may_hold_what_the_host_passed`), or holds nothing but a read of `require`
+(`SemanticModel._require_an_alias_holds`): whether the host supplies it, which is part of what
+declares it, its declarations, every way it is stored into, and what its declaration stores.
 """
 
 
@@ -7577,9 +7584,10 @@ class SemanticModel:
     def _host_require_name(self, node: JsIdentifier | JsMemberExpression) -> JsIdentifier | None:
         """
         The name through which *node* may read the host's `require`: *node* itself where it is a
-        reference spelled `require`, and the `module` of the member `module.require`, which is the
-        same function; `None` for any other node. Whether the name holds what the host passed
-        decides whether *node* reads it (`may_hold_what_the_host_passed`).
+        reference spelled `require`, the `module` of the member `module.require`, which is the
+        same function, and the read of `require` a name holding nothing else holds
+        (`_require_an_alias_holds`); `None` for any other node. Whether the name holds what the host
+        passed decides whether *node* reads it (`may_hold_what_the_host_passed`).
         """
         if isinstance(node, JsMemberExpression):
             base = strip_parens(node.object)
@@ -7592,7 +7600,28 @@ class SemanticModel:
             return None
         if node.name == 'require' and self.is_reference(node):
             return node
-        return None
+        return self._require_an_alias_holds(node)
+
+    @read_path(ReadKind.VALUES)
+    def _require_an_alias_holds(self, node: JsIdentifier) -> JsIdentifier | None:
+        """
+        The read of `require` the name *node* refers to holds, where the name holds nothing else: a
+        binding declared once, by a declarator whose value is that read, as in `var r = require`,
+        and stored into in no other way, spelled or not. `None` for any other name. What this reads
+        of the binding is what a change of it publishes (`_HOST_PARTS`).
+        """
+        if not self.is_reference(node) or (binding := self.resolve(node)) is None:
+            return None
+        if binding.writes or binding.indefinite_writes or binding.dynamic_refs or len(binding.declarations) != 1:
+            return None
+        declaration = binding.declarations[0]
+        declarator = declaration.parent
+        if not isinstance(declarator, JsVariableDeclarator) or declarator.id is not declaration:
+            return None
+        value = strip_parens(declarator.init)
+        if not isinstance(value, JsIdentifier) or value.name != 'require' or not self.is_reference(value):
+            return None
+        return value
 
     def _loads_code_from_outside(self, node: JsIdentifier | JsMemberExpression, name: JsIdentifier) -> JsCallExpression | None:
         """
@@ -7601,9 +7630,10 @@ class SemanticModel:
         code (`specifier_loads_code`). *name* is the name through which *node* may read the host's
         `require` (`_host_require_name`), and it does where the name resolves to no binding or to
         the one the host passed that the file does not declare or assign. `None` where *node* is no
-        such callee. A `require` read for anything but a call is not followed: real programs hold
-        it under another name (`global.r = require`) and call it with built-in names, and a site at
-        every such read would order nothing after it.
+        such callee. A name holding nothing but a read of `require` is followed to its calls, each
+        of which is a site where it names a module that may run code; a `require` read for anything
+        else is not followed: real programs hold it under another name (`global.r = require`) and
+        call it with built-in names, and a site at every such read would order nothing after it.
         """
         if not self.may_hold_what_the_host_passed(name):
             return None
@@ -8062,6 +8092,8 @@ class SemanticModel:
             if isinstance(node, (JsIdentifier, JsMemberExpression)) and (name := self._host_require_name(node)) is not None:
                 if (binding := self.resolve(name)) is not None:
                     hosts.add(binding)
+                if name is not node and isinstance(node, JsIdentifier) and (alias := self.resolve(node)) is not None:
+                    hosts.add(alias)
                 if (load := self._loads_code_from_outside(node, name)) is not None:
                     loads.append((index, load))
         if _Fact.CONSTRUCTOR_ESCAPES not in facts and concatenation_spells(concatenations, 'constructor'):

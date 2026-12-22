@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, backlog
+from test import TestBase
 from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import (
     FileProgram,
+    Program,
     Reading,
+    each_program_still_prints_what_it_pins,
     each_reading_still_prints,
+    node_prints_what_each_program_pins,
     node_prints_what_each_row_pins,
     prints,
 )
@@ -201,6 +204,31 @@ A_PROGRAM_THAT_LOADS_CODE = {
 }
 
 
+A_FILE_REQUIRED_THROUGH_ANOTHER_NAME = {
+    'a file required through a second name creates the name': Program(
+        a_program("""
+            var r = require;
+            r("fs").writeFileSync(r("path").join(__dirname, "win.js"), "global.window = 1;");
+            r("./win.js");
+            console.log(typeof window);
+            """),
+        prints('number'),
+        Reading.COMMONJS,
+        HostEnvironment.node,
+    ),
+}
+
+
+@requires_node
+class TestAFileRequiredThroughAnotherNameIsALoad(TestBase):
+
+    def test_a_host_prints_what_each_program_pins(self):
+        node_prints_what_each_program_pins(self, A_FILE_REQUIRED_THROUGH_ANOTHER_NAME)
+
+    def test_each_program_still_prints_what_it_pins(self):
+        each_program_still_prints_what_it_pins(self, A_FILE_REQUIRED_THROUGH_ANOTHER_NAME)
+
+
 @requires_node
 class TestAProgramThatLoadsCodeStillPrintsWhatItPrints(TestBase):
 
@@ -250,7 +278,6 @@ class TestTheCallsThatLoadCode(TestBase):
     def test_a_require_the_file_declares_loads_nothing(self):
         self.assertCountEqual(self._loaded('function require(m) { return m; } require("./setup.js");'), [])
 
-    @backlog
     def test_a_require_held_under_another_name_loads_code(self):
         self.assertCountEqual(self._loaded('var r = require; r("./setup.js");'), ['./setup.js'])
 

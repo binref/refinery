@@ -3359,6 +3359,17 @@ A_TYPEOF_OF_A_LOCAL_HOLDING_A_NAME_NOTHING_BINDS = {
 }
 
 
+A_TYPEOF_OF_A_PACKED_LOCAL_HOLDING_A_NAME_NOTHING_BINDS = {
+    'a local of a packed program holding require, run as an ES module': Program(
+        a_program("""
+            Function("p", "var r = p.r; console.log(typeof r)")({ get r() { return require; } });
+            """),
+        ('', 'ReferenceError'),
+        Reading.ES_MODULE,
+    ),
+}
+
+
 @requires_node
 class TestATypeofOfALocalHoldingANameNothingBindsStillThrows(TestBase):
 
@@ -3367,6 +3378,12 @@ class TestATypeofOfALocalHoldingANameNothingBindsStillThrows(TestBase):
 
     def test_each_program_still_prints_what_it_pins(self):
         each_program_still_prints_what_it_pins(self, A_TYPEOF_OF_A_LOCAL_HOLDING_A_NAME_NOTHING_BINDS)
+
+    def test_a_host_prints_what_each_packed_program_pins(self):
+        node_prints_what_each_program_pins(self, A_TYPEOF_OF_A_PACKED_LOCAL_HOLDING_A_NAME_NOTHING_BINDS)
+
+    def test_each_packed_program_still_prints_what_it_pins(self):
+        each_program_still_prints_what_it_pins(self, A_TYPEOF_OF_A_PACKED_LOCAL_HOLDING_A_NAME_NOTHING_BINDS)
 
 
 A_GLOBAL_CODE_THE_FILE_CANNOT_READ_MAY_REWRITE_BEFORE_A_FUNCTION_READS_IT = {
