@@ -2630,30 +2630,6 @@ class TestAPackedAccessAWithObjectSuppliesStillGoesThroughTheProxy(TestBase):
     pass
 
 
-class TestAHandlerTheListedHostsDoNotCallIsKept(TestBase):
-
-    @todo
-    def test_a_fetch_handler_of_a_service_worker_is_kept_without_a_pin(self):
-        source = a_program("""
-            onfetch = function (event) { console.log(event.request.url); };
-            """)
-        self.assertIn('event.request.url', folded(source))
-
-    @todo
-    def test_a_connect_handler_of_a_shared_worker_is_kept_without_a_pin(self):
-        source = a_program("""
-            onconnect = function (event) { console.log(event.ports.length); };
-            """)
-        self.assertIn('event.ports.length', folded(source))
-
-    @todo
-    def test_a_touch_handler_stored_on_the_window_is_kept_for_a_browser(self):
-        source = a_program("""
-            window.ontouchstart = function (event) { console.log(event.touches.length); };
-            """)
-        self.assertIn('event.touches.length', folded(source, environment=HostEnvironment.browser))
-
-
 A_KEY_WRITTEN_WHERE_THE_IN_FOLD_DOES_NOT_LOOK = {
     a_program("""
         function t() { var X = {}; var Y = X; Y.k = 1; return 'k' in X; }

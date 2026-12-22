@@ -598,7 +598,69 @@ def _load_host_globals() -> dict[str, _HostGlobals]:
     }
 
 
+_TOUCH_EVENT_HANDLERS = frozenset({
+    'ontouchstart',
+    'ontouchend',
+    'ontouchmove',
+    'ontouchcancel',
+})
+"""
+The event handler attributes the Touch Events specification adds to `GlobalEventHandlers`, which
+the window of a browser with touch input holds; the window the host data was read out of had none.
+"""
+
+_OTHER_WORKERS = 'other workers'
+"""
+The host data entry of the global scopes of the workers no global object was read out of
+(`_OTHER_WORKER_EVENT_HANDLERS`).
+"""
+
+_OTHER_WORKER_EVENT_HANDLERS_DECLARED = frozenset({
+    'oninstall',
+    'onactivate',
+    'onfetch',
+    'onmessage',
+    'onmessageerror',
+    'onpush',
+    'onpushsubscriptionchange',
+    'onnotificationclick',
+    'onnotificationclose',
+    'onsync',
+    'onperiodicsync',
+    'onbackgroundfetchsuccess',
+    'onbackgroundfetchfail',
+    'onbackgroundfetchabort',
+    'onbackgroundfetchclick',
+    'oncanmakepayment',
+    'onpaymentrequest',
+    'oncontentdelete',
+    'oncookiechange',
+    'onconnect',
+})
+"""
+The event handler attributes of the global scopes of the workers no global object was read out of:
+a service worker, as `ServiceWorkerGlobalScope` declares them in the Service Workers specification
+and in the specifications extending it (Push API, Notifications API, Background Synchronization,
+Periodic Background Synchronization, Background Fetch, Payment Handler, Content Index, Cookie
+Store), and a shared worker, whose `SharedWorkerGlobalScope` declares `onconnect` in the HTML
+standard.
+"""
+
+
+def _with_handlers(properties: _HostGlobals, handlers: Iterable[str]) -> _HostGlobals:
+    """
+    The properties *properties* of a global object with the event handler attributes *handlers*
+    held as well, each an accessor a read of which gives back what was stored, as every handler the
+    host data records is (`HostPropertyKind.SETTER_STORED`).
+    """
+    own = dict(properties.own)
+    own.update(dict.fromkeys(handlers, HostPropertyKind.SETTER_STORED))
+    return _HostGlobals(own, properties.inherited)
+
+
 _HOST_GLOBALS = _load_host_globals()
+_HOST_GLOBALS['window'] = _with_handlers(_HOST_GLOBALS['window'], _TOUCH_EVENT_HANDLERS)
+_HOST_GLOBALS[_OTHER_WORKERS] = _with_handlers(_HostGlobals({}, {}), _OTHER_WORKER_EVENT_HANDLERS_DECLARED)
 
 
 class _GlobalObjects(NamedTuple):
@@ -638,8 +700,9 @@ def _event_handlers(host: str) -> frozenset[str]:
     The event handler attributes of the global object of *host*: properties whose value the host
     calls when the event they name fires, so a function a script stores in one runs with no call in
     the file. The set is every name starting with `on` the global object holds or inherits
-    (`_load_host_globals`). A name only another browser defines is missing, which keeps a store
-    into it dead.
+    (`_load_host_globals`), with the handlers the specifications add that the global objects read
+    out had none of (`_TOUCH_EVENT_HANDLERS`, `_OTHER_WORKER_EVENT_HANDLERS_DECLARED`). A name only
+    another browser defines is missing, which keeps a store into it dead.
     """
     return frozenset(name for part in _HOST_GLOBALS[host] for name in part if name.startswith('on'))
 
@@ -647,6 +710,8 @@ def _event_handlers(host: str) -> frozenset[str]:
 _WINDOW_EVENT_HANDLERS = _event_handlers('window')
 
 _WORKER_EVENT_HANDLERS = _event_handlers('worker')
+
+_OTHER_WORKER_EVENT_HANDLERS = _event_handlers(_OTHER_WORKERS)
 
 _WINDOW_ATTRIBUTES_READ_ON_STORE = frozenset({
     'location',
@@ -986,9 +1051,9 @@ _SPECS: dict[HostEnvironment, _EnvironmentSpec] = {
     HostEnvironment.universal: _EnvironmentSpec(
         GUARANTEED_GLOBALS,
         GUARANTEED_GLOBALS,
-        handlers=_WINDOW_EVENT_HANDLERS | _WORKER_EVENT_HANDLERS,
+        handlers=_WINDOW_EVENT_HANDLERS | _WORKER_EVENT_HANDLERS | _OTHER_WORKER_EVENT_HANDLERS,
         read_on_store=_WINDOW_ATTRIBUTES_READ_ON_STORE,
-        global_objects=_global_objects_of('window', 'worker', 'node'),
+        global_objects=_global_objects_of('window', 'worker', _OTHER_WORKERS, 'node'),
     ),
     HostEnvironment.node: _EnvironmentSpec(
         GUARANTEED_GLOBALS | _NODE_GLOBALS,
