@@ -8,6 +8,7 @@ from test.lib.scripts.js.differential import before_and_after
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.printing import printed
 
+from refinery.lib.scripts.js.deobfuscation.evaluator import JsFunctionEvaluator
 from refinery.lib.scripts.js.deobfuscation.iifeaccessor import JsIIFEAccessorPromoter
 
 
@@ -17,19 +18,47 @@ class _PromotionTest(TestJsDeobfuscator):
         return self._run_transformer(source, JsIIFEAccessorPromoter)
 
 
-@requires_node
+_AN_ACCESSOR_WHOSE_TEXT_THE_PROGRAM_PRINTS = inspect.cleandoc(
+    """
+    var get = function () { var data = [1, 2]; return function (i) { return data[i]; }; }();
+    function f() { return String(get); }
+    console.log(f(), get(0));
+    """
+)
+
+
 class TestAPromotedAccessorKeepsTheTextOfTheFunctionTheProgramHeld(_PromotionTest):
 
-    def test_a_program_printing_the_text_of_the_accessor_prints_it_after_the_deobfuscation(self):
-        source = inspect.cleandoc(
-            """
-            var get = function () { var data = [1, 2]; return function (i) { return data[i]; }; }();
-            function f() { return String(get); }
-            console.log(f(), get(0));
-            """
+    def test_the_accessor_whose_text_the_program_prints_is_promoted(self):
+        self.assertEqual(
+            printed(
+                """
+                function get(i) {
+                  var data = [1, 2];
+                  return data[i];
+                }
+                function f() {
+                  return String(get);
+                }
+                console.log(f(), get(0));
+                """
+            ),
+            self._promote(_AN_ACCESSOR_WHOSE_TEXT_THE_PROGRAM_PRINTS),
         )
+
+    @requires_node
+    def test_a_fold_after_the_promotion_prints_the_text_the_program_prints(self):
+        source = _AN_ACCESSOR_WHOSE_TEXT_THE_PROGRAM_PRINTS
+        promoted_and_folded = self._run_transformers(source, JsIIFEAccessorPromoter, JsFunctionEvaluator)
+        self.assertEqual(behavior(source), behavior(promoted_and_folded))
+
+    @requires_node
+    def test_a_program_printing_the_text_of_the_accessor_prints_it_after_the_deobfuscation(self):
         printed_by_node = ('function (i) { return data[i]; } 1\n', None)
-        self.assertEqual(before_and_after(source), (printed_by_node, printed_by_node))
+        self.assertEqual(
+            before_and_after(_AN_ACCESSOR_WHOSE_TEXT_THE_PROGRAM_PRINTS),
+            (printed_by_node, printed_by_node),
+        )
 
 
 class TestIIFEAccessorPromoter(_PromotionTest):

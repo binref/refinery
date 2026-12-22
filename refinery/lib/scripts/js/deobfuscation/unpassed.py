@@ -69,6 +69,7 @@ from refinery.lib.scripts.js.model import (
     sole_statement,
 )
 from refinery.lib.scripts.js.strict import directive_prologue
+from refinery.lib.scripts.js.values import function_source
 
 
 def _made_of_literals(node: Node | None) -> bool:
@@ -139,6 +140,10 @@ class _Local(NamedTuple):
     def declaration(self) -> Statement:
         """
         The declaration the parameter becomes, made of the nodes of the tree when the edit is made.
+        A declaration of a stored function records the text of the function the program stored
+        (`refinery.lib.scripts.js.values.function_source`), which is what the program answers where
+        it converts the function to a string; the store into the parameter named it as the
+        declaration does.
         """
         if (store := self.store) is not None:
             function = store.function
@@ -148,6 +153,7 @@ class _Local(NamedTuple):
                 body=function.body,
                 generator=function.generator,
                 is_async=function.is_async,
+                source_text=function_source(function),
             )
         declarator = JsVariableDeclarator(id=JsIdentifier(name=self.name), init=self.default)
         return JsVariableDeclaration(kind=JsVarKind.VAR, declarations=[declarator])

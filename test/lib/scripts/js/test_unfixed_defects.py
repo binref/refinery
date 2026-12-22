@@ -1189,6 +1189,40 @@ class TestAFunctionHandedOnIsConvertedToItsWrittenTextWhereNoFoldReachesIt(TestB
     pass
 
 
+A_FUNCTION_A_PASS_DECLARES_UNDER_A_NAME_THE_PROGRAM_NEVER_GAVE_IT = {
+    'an accessor a call hands back': Program(
+        inspect.cleandoc('''
+            var get = function () { var data = [1]; return function (i) { return data[i]; }; }();
+            console.log(JSON.stringify(get.name), get(0));
+        '''),
+        prints('"" 1'),
+    ),
+    'a function a namespace holds': Program(
+        inspect.cleandoc('''
+            var NS = {};
+            NS.W = function (a) { return a + 1; };
+            console.log(JSON.stringify(NS.W.name), NS.W(1));
+        '''),
+        prints('"" 2'),
+    ),
+    'a function a namespace holds once it was read': Program(
+        inspect.cleandoc('''
+            var NS = {};
+            console.log(NS.W);
+            NS.W = function (a) { return a; };
+            console.log(JSON.stringify(NS.W.name));
+        '''),
+        prints('undefined', '""'),
+    ),
+}
+
+
+@requires_node
+@one_expected_failure_per_program(A_FUNCTION_A_PASS_DECLARES_UNDER_A_NAME_THE_PROGRAM_NEVER_GAVE_IT, backlog)
+class TestAFunctionAPassDeclaresKeepsTheNameTheProgramGaveIt(TestBase):
+    pass
+
+
 A_FUNCTION_GIVEN_A_CONVERSION_UNDER_A_KEY_KNOWN_ONLY_AT_RUNTIME = {
     inspect.cleandoc('''
         function W(a) { return a + 1; }

@@ -824,12 +824,32 @@ A_FUNCTION_OF_A_NAMESPACE_CONVERTED_TO_ITS_TEXT = {
 }
 
 
-@requires_node
-class TestAFunctionAFlattenedNamespaceDeclaresKeepsItsText(TestBase):
+class TestAFunctionAFlattenedNamespaceDeclaresKeepsItsText(_FlatteningTest):
 
+    def test_the_flattening_declares_each_function_under_its_key(self):
+        rows = A_FUNCTION_OF_A_NAMESPACE_CONVERTED_TO_ITS_TEXT
+        declared = printed(
+            """
+            function W(a) {
+              return a + 1;
+            }
+            function f() {
+              var g = [W];
+              return String(g[0]);
+            }
+            console.log(f());
+            """
+        )
+        self.assertEqual(
+            {label: declared for label in rows},
+            {label: self._flatten(program.text) for label, program in rows.items()},
+        )
+
+    @requires_node
     def test_each_program_still_prints_the_text_it_was_written_with(self):
         each_program_still_prints_what_it_pins(self, A_FUNCTION_OF_A_NAMESPACE_CONVERTED_TO_ITS_TEXT)
 
+    @requires_node
     def test_node_prints_what_each_program_pins(self):
         node_prints_what_each_program_pins(self, A_FUNCTION_OF_A_NAMESPACE_CONVERTED_TO_ITS_TEXT)
 

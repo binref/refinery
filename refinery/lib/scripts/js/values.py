@@ -343,11 +343,11 @@ def recorded_function_name(func: JsFunctionNode) -> str | None:
     return func.source_name
 
 
-def name_where_nothing_names(func: JsFunctionNode) -> str:
+def name_where_nothing_names(func: JsFunctionExpression | JsArrowFunctionExpression) -> str:
     """
-    The `name` *func* has where the place holding it names no function, as a store into a property
-    or the value a call returns: the name a transform recorded (`recorded_function_name`), or else
-    the name it was written with, or else none.
+    The `name` the function expression *func* has where the place holding it names no function, as
+    a store into a property or the value a call returns: the name a transform recorded
+    (`recorded_function_name`), or else the name it was written with, or else none.
     """
     if (recorded := recorded_function_name(func)) is not None:
         return recorded
