@@ -5,7 +5,7 @@ from collections import Counter
 from refinery.lib.asn1.defs import ROOT_SCHEMAS
 from refinery.lib.asn1.reader import Decoding, Issue, decode_element, plain
 from refinery.lib.asn1.schema import ANY, ASN1SchemaMismatch
-from refinery.lib.asn1.tree import parse
+from refinery.lib.asn1.tree import Budget, parse
 from refinery.lib.types import Param
 from refinery.units import Arg
 from refinery.units.formats import JSONEncoderUnit
@@ -27,14 +27,15 @@ class asn1(JSONEncoderUnit):
     When a format is named, the input is decoded as that format as far as it fits: parts that do
     not fit it are shown in their raw form, under a key of three dots where they fit no field, and
     the log names them. Without a name, the unit uses the first of its formats that the input fits
-    without any problem: X.509 certificates, CRLs and certificate requests, PKCS#1, PKCS#7 and CMS,
-    PKCS#8, PKCS#12, EC private keys, RFC 3161 time stamps, OCSP and LDAP. Short structures can fit
-    a format that they are not, so the format chosen this way is a guess. When no format fits, the
-    raw form is shown: SEQUENCE and SET become lists, INTEGER becomes a number, OBJECT IDENTIFIER
-    becomes a resolved name, a BIT STRING with unused bits becomes the text of its bits, and
-    elements with other tags become objects with tag and value fields. The contents of strings are
-    never decoded as encodings in the raw form. Only the first element of the input is decoded;
-    bytes after it are reported in the log.
+    without any problem, except inside the nested encodings that the format declares, such as the
+    values of certificate extensions. The formats are X.509 certificates, CRLs and certificate
+    requests, PKCS#1, PKCS#7 and CMS, PKCS#8, PKCS#12, EC private keys, RFC 3161 time stamps, OCSP
+    and LDAP. Short structures can fit a format that they are not, so the format chosen this way
+    is a guess. When no format fits, the raw form is shown: SEQUENCE and SET become lists, INTEGER
+    becomes a number, OBJECT IDENTIFIER becomes a resolved name, a BIT STRING with unused bits
+    becomes the text of its bits, and elements with other tags become objects with tag and value
+    fields. The contents of strings are never decoded as encodings in the raw form. Only the first
+    element of the input is decoded; bytes after it are reported in the log.
     """
     def __init__(
         self,
@@ -47,7 +48,8 @@ class asn1(JSONEncoderUnit):
         super().__init__(format=format, encode=encode, digest=digest, arrays=arrays)
 
     def _decoded(self, view: memoryview) -> Decoding | None:
-        if (node := parse(view)) is None:
+        budget = Budget()
+        if (node := parse(view, budget=budget)) is None:
             return None
         if rest := view[node.end:]:
             if any(rest):
@@ -60,18 +62,18 @@ class asn1(JSONEncoderUnit):
             except KeyError:
                 raise ValueError(F'Unknown format: {name}')
             self.log_info(F'decoding as {name}')
-            return decode_element(view, node, schema)
+            return decode_element(view, node, schema, budget=budget)
         size = node.end - node.start
         for name, schema, floor in ROOT_SCHEMAS:
             if size < floor:
                 continue
             try:
-                decoding = decode_element(view, node, schema, strict=True)
+                decoding = decode_element(view, node, schema, strict=True, budget=budget)
             except ASN1SchemaMismatch:
                 continue
             self.log_info(F'decoded as {name}')
             return decoding
-        return decode_element(view, node, ANY)
+        return decode_element(view, node, ANY, budget=budget)
 
     def _report(self, problems: list[Issue]):
         for problem, count in Counter(issue.problem for issue in problems).most_common():

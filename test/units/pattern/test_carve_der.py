@@ -62,6 +62,22 @@ class TestCarveDER(TestUnitBase):
         data = bytes(3) + bytes.fromhex('3006020101020405') + bytes(3)
         self.assertListEqual(data | self.load() | [], [])
 
+    def test_a_sequence_holding_several_elements_below_a_tagged_wrapper_is_carved_whole(self):
+        rows = [
+            '300a a008 3006020101020102',
+            '3008 a006020101020102',
+            '3008 6106020101020102',
+        ]
+        for encoded in rows:
+            with self.subTest(encoded):
+                sequence = bytes.fromhex(encoded)
+                data = bytes(4) + sequence + bytes(4)
+                self.assertListEqual(data | self.load() | [], [sequence])
+
+    def test_a_sequence_holding_one_element_below_a_tagged_wrapper_is_not_carved(self):
+        data = bytes(4) + bytes.fromhex('3005 a003020101') + bytes(4)
+        self.assertListEqual(data | self.load() | [], [])
+
     @todo
     def test_a_signature_longer_than_ten_kilobytes_is_carved_whole(self):
         data = bytes(test_pkcs7.TestPKCS7.SIGNATURE1)

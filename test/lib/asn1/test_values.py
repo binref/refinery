@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import copy
+import pickle
+
 from typing import TypeVar
 
 from refinery.lib.asn1 import values
@@ -7,7 +10,7 @@ from refinery.lib.asn1.schema import GEN_TIME, UTC_TIME
 from refinery.lib.asn1.tree import Problem, parse
 from refinery.lib.asn1.values import BitString, Invalid, ObjectId, Time, problem_of, value
 
-from ... import TestBase, lines_executed
+from ... import TestBase, backlog, lines_executed
 
 _T = TypeVar('_T')
 
@@ -113,6 +116,12 @@ class TestValues(TestBase):
             with self.subTest(expected):
                 self.assertEqual(_value(encoded), expected)
 
+    @backlog
+    def test_a_real_that_the_standard_does_not_spell_is_invalid(self):
+        for encoded in ('090603315f303030', '090403696e66', '090144', '09028305'):
+            with self.subTest(encoded):
+                self.assertIsInstance(_value(encoded), Invalid)
+
     def test_a_bit_string_keeps_its_unused_bits(self):
         result = _typed('0307040a3b5f291cd0', BitString)
         self.assertEqual(bytes(result.data), bytes.fromhex('0a3b5f291cd0'))
@@ -180,6 +189,13 @@ class TestValues(TestBase):
         self.assertEqual((utc, utc.tag), ('210101120000Z', UTC_TIME))
         self.assertEqual((gen, gen.tag), ('20210101120000Z', GEN_TIME))
         self.assertEqual(utc.moment, gen.moment)
+
+    def test_a_copy_of_a_time_has_its_text_tag_and_moment(self):
+        time = _typed('170d3231303132383136353733365a', Time)
+        copies = [copy.copy(time), copy.deepcopy(time)]
+        copies.extend(pickle.loads(pickle.dumps(time, protocol)) for protocol in range(pickle.HIGHEST_PROTOCOL + 1))
+        for duplicate in copies:
+            self.assertEqual((duplicate, duplicate.tag, duplicate.moment), (time, UTC_TIME, time.moment))
 
     def test_utc_times_as_the_standard_writes_them(self):
         self.assertEqual(Time('8201021200Z', UTC_TIME).isoformat(), '1982-01-02 12:00:00+00:00')

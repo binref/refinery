@@ -198,13 +198,14 @@ def _read(
     budget: Budget,
     indefinite: bool = False,
     once: bool = False,
-    shallow: bool = False,
+    headers: Headers | None = None,
 ) -> tuple[int, bool, bool]:
     """
-    Reads elements from `pos` up to `end` into `out`, one if `once` is set, and without the
-    children of an element of definite length if `shallow` is set. Returns the offset where
-    reading stopped, whether it stopped at an end-of-contents marker, and whether one of the
-    elements read has a last child that runs past its end.
+    Reads elements from `pos` up to `end` into `out`, one if `once` is set. When `headers` are
+    given, elements are read without their children, and the end of an element of indefinite
+    length is found from them. Returns the offset where reading stopped, whether it stopped at an
+    end-of-contents marker, and whether one of the elements read has a last child that runs past
+    its end.
     """
     conflict = False
     while pos < end:
@@ -265,8 +266,13 @@ def _read(
             if depth >= MAX_DEPTH:
                 out.append(Node(tag, start, head, end - pos, 0, None, Problem.TOO_DEEP, depth))
                 return end, False, conflict
-            children: list[Node] = []
-            stop, closed, inner = _read(view, pos, end, depth + 1, children, budget, True)
+            if headers is None:
+                children = []
+                stop, closed, inner = _read(view, pos, end, depth + 1, children, budget, True)
+            else:
+                children = None
+                stop, closed = headers.run(pos, depth + 1)
+                inner = False
             if closed:
                 node = Node(tag, start, head, stop - 2 - pos, 2, children, None, depth)
             else:
@@ -287,7 +293,7 @@ def _read(
             if depth >= MAX_DEPTH:
                 out.append(Node(tag, start, head, stop - pos, 0, None, Problem.TOO_DEEP, depth))
                 return end, False, conflict
-            if shallow:
+            if headers is not None:
                 out.append(Node(tag, start, head, stop - pos, 0, None, problem, depth))
                 return stop, False, conflict
             children = []
@@ -328,14 +334,56 @@ def parse(
     return out[0]
 
 
-def peek(view: memoryview, start: int, end: int, depth: int, budget: Budget) -> Node:
+class Headers:
     """
-    Reads the header of the element at `start`, within the input up to `end`: the element has
-    no children unless its length is indefinite, which takes reading them to find its end.
+    Elements of an input read from their headers within its first `end` bytes. An element has no
+    children; where one of indefinite length ends is found from the headers of the elements in its
+    contents. Each offset is read once at each depth, so that the elements of the same contents
+    are read once however many of them are looked at.
     """
-    out: list[Node] = []
-    _read(view, start, end, depth, out, budget, once=True, shallow=True)
-    return out[0]
+    __slots__ = 'view', 'end', 'budget', 'nodes', 'runs'
+
+    def __init__(self, view: memoryview, end: int, budget: Budget):
+        self.view = view
+        self.end = end
+        self.budget = budget
+        self.nodes: dict[tuple[int, int], Node] = {}
+        self.runs: dict[tuple[int, int], tuple[int, bool]] = {}
+
+    def at(self, start: int, depth: int) -> Node:
+        """
+        The element at `start` of the given depth.
+        """
+        if (node := self.nodes.get((start, depth))) is None:
+            out: list[Node] = []
+            _read(self.view, start, self.end, depth, out, self.budget, once=True, headers=self)
+            node = self.nodes[start, depth] = out[0]
+        return node
+
+    def run(self, start: int, depth: int) -> tuple[int, bool]:
+        """
+        Where the contents of an element of indefinite length that start at `start` stop, with
+        elements of the given depth, and whether an end-of-contents marker closes them.
+        """
+        runs = self.runs
+        nodes = self.nodes
+        path: list[int] = []
+        position = start
+        while (result := runs.get((position, depth))) is None:
+            if position >= self.end:
+                result = position, False
+                break
+            path.append(position)
+            out: list[Node] = []
+            stop, closed, _ = _read(self.view, position, self.end, depth, out, self.budget, True, True, self)
+            if closed:
+                result = stop, True
+                break
+            nodes[position, depth] = out[0]
+            position = stop
+        for position in path:
+            runs[position, depth] = result
+        return result
 
 
 def damaged(node: Node) -> bool:

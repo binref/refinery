@@ -19,10 +19,10 @@ from refinery.lib.asn1.schema import (
     SetOf,
     declare,
 )
-from refinery.lib.asn1.tree import Problem, parse
+from refinery.lib.asn1.tree import Budget, Problem, parse
 from refinery.lib.asn1.values import Invalid
 
-from ... import TestBase, backlog, lines_executed
+from ... import TestBase, lines_executed
 from ...units.formats import test_pkcs7
 
 _LISTS = compile_asn1("""
@@ -144,13 +144,21 @@ class TestReader(TestBase):
             return lines_executed(lambda: decode(data, _LISTS['L']), reader, tree, values)
         self.assertWorkGrowsLinearly(work, 200)
 
-    @backlog
     def test_the_work_of_reading_a_list_whose_every_element_is_too_short_by_an_indefinite_part_grows_linearly(self):
         def work(count: int) -> int:
             body = bytes.fromhex('3003050030 800409000000') * count
             data = bytes.fromhex('3083') + len(body).to_bytes(3, 'big') + body
             return lines_executed(lambda: decode(data, _LISTS['L']), reader, tree, values)
         self.assertWorkGrowsLinearly(work, 50)
+
+    def test_the_node_budget_counts_the_elements_of_an_input_and_of_its_declared_contents_together(self):
+        view = memoryview(bytes.fromhex('300a 0408 3006 0500 0500 0500'))
+        budget = Budget(5)
+        node = parse(view, budget=budget)
+        assert node is not None
+        decoding = decode_element(view, node, _DECLARED_CONTENTS, budget=budget)
+        self.assertEqual(plain(decoding.value), {'a': [None, None, bytes.fromhex('0500')]})
+        self.assertEqual(_problems(decoding), [(10, Problem.BUDGET, '')])
 
     def test_a_primitive_element_where_an_implicitly_tagged_list_is_expected_is_its_bytes_with_a_problem(self):
         decoding = _decode('3005 8003 02012a', Seq(F('a', SetOf(INTEGER), implicit=0)))

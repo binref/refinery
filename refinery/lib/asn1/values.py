@@ -181,6 +181,9 @@ class Time(str):
         self.moment = _moment(text, tag)
         return self
 
+    def __reduce__(self) -> tuple[type[Time], tuple[str, int]]:
+        return type(self), (str(self), self.tag)
+
     def isoformat(self) -> str:
         """
         The moment in ISO 8601 form, or the text if it names no moment.

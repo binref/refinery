@@ -40,10 +40,10 @@ from refinery.lib.asn1.tree import (
     TAG_CLASS_NAMES,
     Budget,
     Contents,
+    Headers,
     Node,
     Problem,
     parse,
-    peek,
 )
 from refinery.lib.asn1.values import BitString, Invalid, ObjectId, Time
 from refinery.lib.asn1.values import decode as decode_value
@@ -97,7 +97,8 @@ class Items(list):
 class Element(dict):
     """
     The raw form of an element with a tag of a class other than universal: its tag as text and its
-    value, the contents of a primitive element or the raw forms of the children of a constructed one.
+    value, the contents of a primitive element or the raw forms of the children of a constructed
+    one.
     """
     __slots__ = 'node', 'problems', 'damaged'
 
@@ -354,14 +355,15 @@ class _Decoder:
         self,
         view: memoryview,
         strict: bool,
+        budget: Budget,
         parent: _Decoder | None = None,
         pieces: tuple[list[int], list[int]] | None = None,
     ):
         self.view = view
         self.strict = strict
+        self.budget = budget
         if parent is None:
             self.origin: tuple[_Decoder, list[int], list[int]] | None = None
-            self.budget = Budget()
             self.strays: list[list[object]] = []
             self.strict_records: dict[tuple[object, Node], object] = {}
             self.tolerant_records: dict[tuple[object, Node], Record] = {}
@@ -369,7 +371,6 @@ class _Decoder:
             self.endings: dict[tuple[bool, object, Node], list[Node]] = {}
         else:
             self.origin = (parent, *(pieces or ([0], [0])))
-            self.budget = parent.budget
             self.strays = parent.strays
             self.strict_records = parent.strict_records
             self.tolerant_records = parent.tolerant_records
@@ -845,7 +846,7 @@ class _Decoder:
         if contents.buffer is self.view:
             decoder = self
         else:
-            decoder = _Decoder(contents.buffer, self.strict, self, contents.pieces)
+            decoder = _Decoder(contents.buffer, self.strict, self.budget, self, contents.pieces)
         if not fits_schema(schema, child):
             decoder.report(issues, child.start, Problem.ELEMENT_OF_ANOTHER_TYPE)
             return None
@@ -900,7 +901,7 @@ class _Decoder:
         end = node.stop
         depth = node.depth + 1
         known = {child.start: child for child in node.children or ()}
-        heads: dict[int, Node] = {}
+        headers = Headers(view, end, budget)
         reached: dict[tuple[int, int], int] = {}
 
         def node_at(position: int) -> Node:
@@ -911,9 +912,7 @@ class _Decoder:
             return found
 
         def head_at(position: int) -> Node:
-            if (found := known.get(position) or heads.get(position)) is None:
-                found = heads[position] = peek(view, position, end, depth, budget)
-            return found
+            return known.get(position) or headers.at(position, depth)
 
         def reach(position: int, index: int) -> int:
             path: list[tuple[int, int]] = []
@@ -942,7 +941,7 @@ class _Decoder:
             child = node_at(position)
             slot = expectation.slot(child, index)
             if _conflicted(child):
-                plans = self._endings(child, expectation.shape(slot, child), end)
+                plans = self._endings(child, expectation.shape(slot, child), headers)
                 if plans:
                     following = expectation.after(slot, index)
                     best = reach(child.end, following)
@@ -959,8 +958,9 @@ class _Decoder:
             position = child.end
         return out
 
-    def _endings(self, node: Node, shape: _Shape, end: int) -> list[tuple[int, list[int]]]:
-        view = self.view
+    def _endings(self, node: Node, shape: _Shape, headers: Headers) -> list[tuple[int, list[int]]]:
+        end = headers.end
+        depth = node.depth + 1
         children = node.children
         assert children
         whole = children[:-1]
@@ -970,11 +970,11 @@ class _Decoder:
             plans.append((cut, []))
         if shape.kind == 'explicit':
             if not whole:
-                inner = peek(view, node.body, end, node.depth + 1, self.budget)
+                inner = headers.at(node.body, depth)
                 plans.append((inner.end, [node.body]))
         elif shape.kind == 'list':
             if shape.schema is not None:
-                part = peek(view, cut, end, node.depth + 1, self.budget)
+                part = headers.at(cut, depth)
                 if part.problem is None and fits_schema(shape.schema, part):
                     plans.append((part.end, [cut]))
         elif isinstance(record := shape.schema, (Seq, Set)):
@@ -984,7 +984,7 @@ class _Decoder:
             resume = cut
             planned: list[int] = []
             while index < len(fields) and resume < end:
-                part = peek(view, resume, end, node.depth + 1, self.budget)
+                part = headers.at(resume, depth)
                 slot = index
                 while slot < len(fields) and not fits(fields[slot], part):
                     slot += 1
@@ -1019,20 +1019,29 @@ def decode(data: bytes | bytearray | memoryview, schema: SchemaType, strict: boo
     problem outside declared contents.
     """
     view = memoryview(data)
-    node = parse(view, start)
+    budget = Budget()
+    node = parse(view, start, budget=budget)
     if node is None:
         if strict:
             raise ASN1SchemaMismatch('no element to decode')
         return Decoding(view, None, None, [])
-    return _Decoder(view, strict).root(node, schema)
+    return _Decoder(view, strict, budget).root(node, schema)
 
 
-def decode_element(view: memoryview, node: Node, schema: SchemaType, strict: bool = False) -> Decoding:
+def decode_element(
+    view: memoryview,
+    node: Node,
+    schema: SchemaType,
+    strict: bool = False,
+    budget: Budget | None = None,
+) -> Decoding:
     """
     Decodes an element that `refinery.lib.asn1.tree.parse` read from the buffer by the schema, as
-    `decode` does; one element can be decoded by several schemas in turn.
+    `decode` does; one element can be decoded by several schemas in turn. The elements read while
+    decoding count toward `budget`; given the budget that the element was read with, one budget
+    bounds the whole input.
     """
-    return _Decoder(view, strict).root(node, schema)
+    return _Decoder(view, strict, Budget() if budget is None else budget).root(node, schema)
 
 
 def plain(item: object) -> object:
@@ -1071,6 +1080,7 @@ class ASN1Reader:
             raise ValueError('ASN.1 encodings are big-endian.')
         self.view = memoryview(data)
         self.offset = 0
+        self.budget = Budget()
 
     def tell(self) -> int:
         return self.offset
@@ -1080,13 +1090,13 @@ class ASN1Reader:
         return len(self.view) - self.offset
 
     def _next(self) -> Node:
-        if (node := parse(self.view, self.offset)) is None:
+        if (node := parse(self.view, self.offset, budget=self.budget)) is None:
             raise EOFError('no element left to read')
         self.offset = node.end
         return node
 
     def read_tlv(self) -> object:
-        return plain(_Decoder(self.view, False).raw(self._next()))
+        return plain(_Decoder(self.view, False, self.budget).raw(self._next()))
 
     def decode_with_schema(self, schema: SchemaType) -> object:
-        return plain(_Decoder(self.view, True).root(self._next(), schema).value)
+        return plain(_Decoder(self.view, True, self.budget).root(self._next(), schema).value)

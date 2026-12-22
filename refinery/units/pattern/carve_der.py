@@ -13,7 +13,7 @@ The number of bytes after an offset within which an element at that offset is re
 def _holds_several_elements(node: Node) -> bool:
     while True:
         children = node.children
-        if children is None or node.tag_class != 0 or node.number in STRING_TYPES:
+        if children is None or (node.tag_class == 0 and node.number in STRING_TYPES):
             return False
         if len(children) != 1:
             return len(children) >= 2
