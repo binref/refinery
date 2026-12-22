@@ -159,6 +159,39 @@ class TestAFileRunningWhatItDoesNotHoldRunsForeignCode(TestBase):
             rows,
         )
 
+    def test_a_read_of_a_global_before_the_file_stores_into_it_runs_it(self):
+        rows = {
+            'NS = NS || {}; NS.go();': (True, True),
+            'window.NS = window.NS || {}; NS.go();': (True, True),
+            'var NS; NS = NS || {}; NS.go();': (True, False),
+            'var NS; if (!NS) NS = {}; NS.go();': (True, False),
+            'var NS = (function () { return NS || {}; })(); NS.go();': (True, False),
+            'var a = window.NS || {}; var NS = a; NS.go();': (True, True),
+            'NS.go(); var NS = {};': (True, False),
+        }
+        self.assertEqual(
+            {
+                source: (_runs_foreign_code(source), _runs_foreign_code(source, file_kind=FileKind.commonjs))
+                for source in rows
+            },
+            rows,
+        )
+
+    def test_a_read_of_a_global_after_the_file_stored_into_it_runs_none(self):
+        rows = {
+            'var NS = {}; NS.go();': (False, False),
+            'NS = {}; NS.go();': (False, False),
+            'var n = 1; n = n + 1; console.log(n);': (False, False),
+            "var NS = typeof NS === 'undefined' ? {} : 0; console.log(NS);": (False, False),
+        }
+        self.assertEqual(
+            {
+                source: (_runs_foreign_code(source), _runs_foreign_code(source, file_kind=FileKind.commonjs))
+                for source in rows
+            },
+            rows,
+        )
+
     def test_a_global_only_another_host_defines_runs_it_under_a_pin(self):
         self.assertFalse(_runs_foreign_code('console.log(document.title);'))
         self.assertTrue(_runs_foreign_code('console.log(document.title);', environment=HostEnvironment.node))

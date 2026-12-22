@@ -1202,3 +1202,19 @@ class TestANameStaysWhereTheFileCallsANamespaceALibraryMayHaveStored(TestBase):
 
     def test_the_name_stays_where_it_is_stored(self):
         self.assertIn('rr = v', folded(A_NAMESPACE_A_LIBRARY_MAY_HAVE_STORED_BEFORE_THE_FILE))
+
+    def test_the_name_stays_where_the_namespace_is_read_before_the_file_stores_it_in_any_way(self):
+        call = ' function f(v) { rr = v; NS.go(); return rr; } console.log(f(1));'
+        rows = [
+            'NS = NS || {};',
+            'window.NS = window.NS || {};',
+            'var NS; NS = NS || {};',
+            'var NS; if (!NS) NS = {};',
+            'var NS = (function () { return NS || {}; })();',
+            'var a = window.NS || {}; var NS = a;',
+            'NS.go(); var NS = {};',
+        ]
+        self.assertEqual(
+            {source: 'rr = v' in folded(source + call) for source in rows},
+            {source: True for source in rows},
+        )

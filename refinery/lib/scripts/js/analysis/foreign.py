@@ -13,13 +13,14 @@ so a shape found later is one more check there.
 """
 from __future__ import annotations
 
-from typing import Callable
+from typing import Callable, NamedTuple
 
 from refinery.lib.scripts import Node
+from refinery.lib.scripts.js.analysis.dominance import DominanceModel, build_dominance
 from refinery.lib.scripts.js.analysis.environment import FileKind
 from refinery.lib.scripts.js.analysis.model import (
-    FUNCTION_NODES,
     METHODS_RUNNING_A_FUNCTION,
+    Binding,
     BindingKind,
     Role,
     SemanticModel,
@@ -39,7 +40,6 @@ from refinery.lib.scripts.js.model import (
     JsStringLiteral,
     JsTemplateElement,
     JsUnaryExpression,
-    JsVariableDeclarator,
     strip_parens,
 )
 
@@ -66,9 +66,11 @@ break inside `javascript:` leave it a `javascript:` address.
 
 
 @read_path(ReadKind.WHOLE)
-def may_run_code_it_does_not_hold(model: SemanticModel) -> bool:
+def may_run_code_it_does_not_hold(model: SemanticModel, dominance: DominanceModel | None = None) -> bool:
     """
-    Whether the file of *model* may run code its text does not hold, in one of these shapes:
+    Whether the file of *model* may run code its text does not hold, in one of these shapes, where
+    *dominance* orders the stores of a global against its reads (built over *model* where none is
+    given):
 
     - a reflection surface: `eval`, `Function`, a string timer, `import()` or a `with`
       (`refinery.lib.scripts.js.analysis.model.SemanticModel.has_reflection_surface`);
@@ -85,8 +87,8 @@ def may_run_code_it_does_not_hold(model: SemanticModel) -> bool:
       which the trusting model takes for inert as it does the text handed to `eval`;
     - a use of a global that neither the file nor any host its environment covers defines
       (`_uses_a_global_nothing_defines`), which may be a function running any code, and a read of
-      a `var` of the script before the file stores into it, which answers what another script
-      stored there (`_reads_what_another_script_may_have_stored`).
+      a global of the file where no store the file makes into it has run, which answers what
+      another script stored there (`_reads_what_another_script_may_have_stored`).
 
     A method of these shapes is found wherever the file reads it to call it, in place or handed
     on: its `call`, `apply` and `bind`, and a name it is stored under, call it as it is called in
@@ -94,9 +96,10 @@ def may_run_code_it_does_not_hold(model: SemanticModel) -> bool:
     """
     if model.has_reflection_surface() or model.imports_code() or model.code_load_sites():
         return True
+    ordering = build_dominance(model) if dominance is None else dominance
     checks: list[Callable[[SemanticModel, Node], bool]] = [
         _uses_a_global_nothing_defines,
-        _reads_what_another_script_may_have_stored,
+        lambda model, node: _reads_what_another_script_may_have_stored(model, ordering, node),
         _requires_another_way,
         _loads_a_script,
         _runs_listeners,
@@ -115,77 +118,83 @@ def may_run_code_it_does_not_hold(model: SemanticModel) -> bool:
     return False
 
 
-def _uses_a_global_nothing_defines(model: SemanticModel, node: Node) -> bool:
+class _GlobalRead(NamedTuple):
     """
-    Whether *node* reads a global that neither the file nor any host its environment covers
-    defines (`refinery.lib.scripts.js.analysis.environment.HostEnvironment.has_a_global`): a bare
-    name no binding of the file resolves, or a member of the global object under a key no global
-    binding of the file has. A `typeof` of the name runs nothing. The global object is the one the
-    base is spelled as or a name the file gives it, read as narrowly as a reflection surface is
-    (`refinery.lib.scripts.js.analysis.model.is_global_object_base`): the `this` of a function is
-    the receiver of a method wherever the file has one, and a read of each would refuse every move.
-    Each node that may give the base its value is asked
+    The global a node reads: its *name*, and the *binding* of the file the read finds under it, or
+    `None` where the file has none.
+    """
+    name: str
+    binding: Binding | None
+
+
+def _global_read(model: SemanticModel, node: Node) -> _GlobalRead | None:
+    """
+    The global *node* reads, or `None` where it reads none: a bare name it reads, with the binding
+    the name resolves to, or a member of the global object under a key it names, with the binding
+    of the top scope under that key. A `typeof` of a name reads nothing that runs code. The global
+    object is the one the base is spelled as or a name the file gives it, read as narrowly as a
+    reflection surface is (`refinery.lib.scripts.js.analysis.model.is_global_object_base`): the
+    `this` of a function is the receiver of a method wherever the file has one, and a read of each
+    would refuse every move. Each node that may give the base its value is asked
     (`refinery.lib.scripts.js.analysis.model.object_leaves`).
     """
-    environment = model.environment
     if isinstance(node, JsMemberExpression):
         if is_member_write_target(node):
-            return False
+            return None
         if not any(
             is_global_object_base(leaf) or model.names_the_global_object(leaf)
             for leaf in object_leaves(node.object)
         ):
-            return False
-        name = key_named(node, model.assumed_keys)
-        if name is None or environment.has_a_global(name):
-            return False
-        binding = model.root_scope.bindings.get(name)
-        return binding is None or not model.reaches_global_object(binding)
+            return None
+        if (name := key_named(node, model.assumed_keys)) is None:
+            return None
+        return _GlobalRead(name, model.root_scope.bindings.get(name))
     if not isinstance(node, JsIdentifier) or not model.is_reference(node):
-        return False
+        return None
     if reference_role(node) is not Role.READ or _is_the_operand_of_typeof(node):
-        return False
-    return model.resolve(node) is None and not environment.has_a_global(node.name)
+        return None
+    return _GlobalRead(node.name, model.resolve(node))
 
 
-def _reads_what_another_script_may_have_stored(model: SemanticModel, node: Node) -> bool:
+def _uses_a_global_nothing_defines(model: SemanticModel, node: Node) -> bool:
     """
-    Whether *node* reads a `var` of a classic script in the value its declaration stores into it,
-    spelled by its name, as in `var NS = NS || {}`, or as a member of the global object, as in
-    `var NS = window.NS`. The declaration runs before the file stores anything under the name, so
-    the read answers what another script of the page stored there, which may be any object and
-    hold functions running any code.
+    Whether *node* reads a global (`_global_read`) that neither the file nor any host its
+    environment covers defines
+    (`refinery.lib.scripts.js.analysis.environment.HostEnvironment.has_a_global`): a bare name no
+    binding of the file resolves, or a member of the global object under a key no global binding of
+    the file has.
     """
-    if model.file_kind is not FileKind.script:
+    if (read := _global_read(model, node)) is None or model.environment.has_a_global(read.name):
         return False
-    if isinstance(node, JsMemberExpression):
-        if is_member_write_target(node) or not any(
-            is_global_object_base(leaf) or model.names_the_global_object(leaf)
-            for leaf in object_leaves(node.object)
-        ):
+    if read.binding is None:
+        return True
+    return isinstance(node, JsMemberExpression) and not model.reaches_global_object(read.binding)
+
+
+def _reads_what_another_script_may_have_stored(model: SemanticModel, dominance: DominanceModel, node: Node) -> bool:
+    """
+    Whether *node* reads a global of the file (`_global_read`) where no store the file makes into
+    it has run (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.runs_before`): a `var`
+    of a classic script, as in `var NS = NS || {}`, `var NS; if (!NS) NS = {}` or
+    `var a = window.NS`, or a name no declaration binds in a file of any kind, as in
+    `NS = NS || {}`. A bare `var NS;` stores nothing. Such a read answers what another script stored
+    under the name before the file ran, which may be any object and hold functions running any
+    code. A `var` of a module, and a `let`, `const`, `class` or function of the top scope, holds
+    nothing another script gave it, and a global a host the environment covers defines holds what
+    that host gives it.
+    """
+    if (read := _global_read(model, node)) is None or (binding := read.binding) is None:
+        return False
+    if model.environment.has_a_global(read.name):
+        return False
+    if binding.scope is not model.root_scope:
+        return False
+    if binding.kind is BindingKind.VAR:
+        if model.file_kind is not FileKind.script:
             return False
-        name = key_named(node, model.assumed_keys)
-    elif (
-        isinstance(node, JsIdentifier)
-        and model.is_reference(node)
-        and reference_role(node) is Role.READ
-        and not _is_the_operand_of_typeof(node)
-    ):
-        name = node.name
-    else:
+    elif binding.kind is not BindingKind.IMPLICIT_GLOBAL:
         return False
-    if name is None or (binding := model.root_scope.bindings.get(name)) is None:
-        return False
-    if binding.kind is not BindingKind.VAR:
-        return False
-    if isinstance(node, JsIdentifier) and model.resolve(node) is not binding:
-        return False
-    cursor = node
-    while (holder := cursor.parent) is not None and not isinstance(holder, FUNCTION_NODES):
-        if isinstance(holder, JsVariableDeclarator) and holder.init is cursor:
-            return isinstance(holder.id, JsIdentifier) and model.binding_of(holder.id) is binding
-        cursor = holder
-    return False
+    return not any(dominance.runs_before(store, node) for store in binding.store_sites)
 
 
 def _is_the_operand_of_typeof(node: Node) -> bool:

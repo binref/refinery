@@ -1874,7 +1874,7 @@ class EffectJudgments:
         """
         return self._answers.runs_code_it_does_not_hold.answer(
             None,
-            lambda _: may_run_code_it_does_not_hold(self.model),
+            lambda _: may_run_code_it_does_not_hold(self.model, self._dominance_model()),
         )
 
     @read_path(ReadKind.WRITTEN, subject='name')
