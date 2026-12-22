@@ -164,6 +164,12 @@ class TestAHandlerIsCalledOnlyByAHostThatHasIt(TestBase):
             """)
         self.assertIn('event.touches.length', folded(source, environment=HostEnvironment.browser))
 
+    def test_an_abort_payment_handler_of_a_service_worker_is_kept_without_a_pin(self):
+        source = a_program("""
+            onabortpayment = function (event) { console.log(event.type); };
+            """)
+        self.assertIn('event.type', folded(source))
+
     def test_a_fetch_handler_is_removed_for_node(self):
         source = a_program("""
             onfetch = function (event) { console.log(event.request.url); };

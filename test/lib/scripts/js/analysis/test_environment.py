@@ -215,6 +215,12 @@ class TestAGlobalIsANameSomeHostHasAPropertyUnder(TestBase):
         self.assertTrue(HostEnvironment.browser.has_a_global('document'))
         self.assertFalse(HostEnvironment.node.has_a_global('document'))
 
+    def test_what_only_a_service_worker_holds_is_a_global_without_a_pin(self):
+        for name in ('clients', 'registration', 'skipWaiting', 'FetchEvent'):
+            with self.subTest(name=name):
+                self.assertTrue(HostEnvironment.universal.has_a_global(name))
+                self.assertFalse(HostEnvironment.worker.has_a_global(name))
+
     def test_a_name_no_host_has_is_no_global(self):
         for environment in HostEnvironment:
             with self.subTest(environment=environment.name):

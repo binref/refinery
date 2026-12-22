@@ -46,7 +46,8 @@ class djs(IterativeDeobfuscator):
             'Pin the host the input runs in, so that the global names that host defines are assumed '
             'present and the reads that rely on them are resolved. The default is {default}, which '
             'assumes only the globals every host shares, so a host-conditional read such as window '
-            'or global is kept. Options are: {choices}.'))] = HostEnvironment.universal,
+            'or global is kept. The worker host is a dedicated worker; the default covers service '
+            'and shared workers. Options are: {choices}.'))] = HostEnvironment.universal,
         loaded: Param[bool, Arg.Switch('-l', help=(
             'Assume code may load the input and read what it exports: another file that requires it, '
             'as with the main file of a package, or the file itself through the module registry. '

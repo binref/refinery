@@ -612,38 +612,71 @@ the window of a browser with touch input holds; the window the host data was rea
 _OTHER_WORKERS = 'other workers'
 """
 The host data entry of the global scopes of the workers no global object was read out of
-(`_OTHER_WORKER_EVENT_HANDLERS`).
+(`_OTHER_WORKER_GLOBALS`).
 """
 
-_OTHER_WORKER_EVENT_HANDLERS_DECLARED = frozenset({
-    'oninstall',
-    'onactivate',
-    'onfetch',
-    'onmessage',
-    'onmessageerror',
-    'onpush',
-    'onpushsubscriptionchange',
-    'onnotificationclick',
-    'onnotificationclose',
-    'onsync',
-    'onperiodicsync',
-    'onbackgroundfetchsuccess',
-    'onbackgroundfetchfail',
-    'onbackgroundfetchabort',
-    'onbackgroundfetchclick',
-    'oncanmakepayment',
-    'onpaymentrequest',
-    'oncontentdelete',
-    'oncookiechange',
-    'onconnect',
-})
+_OTHER_WORKER_GLOBALS = _HostGlobals({
+    'ServiceWorkerGlobalScope': HostPropertyKind.VALUE,
+    'Client': HostPropertyKind.VALUE,
+    'Clients': HostPropertyKind.VALUE,
+    'WindowClient': HostPropertyKind.VALUE,
+    'ExtendableEvent': HostPropertyKind.VALUE,
+    'ExtendableMessageEvent': HostPropertyKind.VALUE,
+    'InstallEvent': HostPropertyKind.VALUE,
+    'FetchEvent': HostPropertyKind.VALUE,
+    'PushEvent': HostPropertyKind.VALUE,
+    'PushMessageData': HostPropertyKind.VALUE,
+    'PushSubscriptionChangeEvent': HostPropertyKind.VALUE,
+    'NotificationEvent': HostPropertyKind.VALUE,
+    'SyncEvent': HostPropertyKind.VALUE,
+    'PeriodicSyncEvent': HostPropertyKind.VALUE,
+    'BackgroundFetchEvent': HostPropertyKind.VALUE,
+    'BackgroundFetchUpdateUIEvent': HostPropertyKind.VALUE,
+    'CanMakePaymentEvent': HostPropertyKind.VALUE,
+    'PaymentRequestEvent': HostPropertyKind.VALUE,
+    'AbortPaymentEvent': HostPropertyKind.VALUE,
+    'ContentIndexEvent': HostPropertyKind.VALUE,
+    'ExtendableCookieChangeEvent': HostPropertyKind.VALUE,
+    'clients': HostPropertyKind.GETTER,
+    'registration': HostPropertyKind.GETTER,
+    'serviceWorker': HostPropertyKind.GETTER,
+    'cookieStore': HostPropertyKind.GETTER,
+    'skipWaiting': HostPropertyKind.VALUE,
+    'oninstall': HostPropertyKind.SETTER_STORED,
+    'onactivate': HostPropertyKind.SETTER_STORED,
+    'onfetch': HostPropertyKind.SETTER_STORED,
+    'onmessage': HostPropertyKind.SETTER_STORED,
+    'onmessageerror': HostPropertyKind.SETTER_STORED,
+    'onpush': HostPropertyKind.SETTER_STORED,
+    'onpushsubscriptionchange': HostPropertyKind.SETTER_STORED,
+    'onnotificationclick': HostPropertyKind.SETTER_STORED,
+    'onnotificationclose': HostPropertyKind.SETTER_STORED,
+    'onsync': HostPropertyKind.SETTER_STORED,
+    'onperiodicsync': HostPropertyKind.SETTER_STORED,
+    'onbackgroundfetchsuccess': HostPropertyKind.SETTER_STORED,
+    'onbackgroundfetchfail': HostPropertyKind.SETTER_STORED,
+    'onbackgroundfetchabort': HostPropertyKind.SETTER_STORED,
+    'onbackgroundfetchclick': HostPropertyKind.SETTER_STORED,
+    'oncanmakepayment': HostPropertyKind.SETTER_STORED,
+    'onpaymentrequest': HostPropertyKind.SETTER_STORED,
+    'onabortpayment': HostPropertyKind.SETTER_STORED,
+    'oncontentdelete': HostPropertyKind.SETTER_STORED,
+    'oncookiechange': HostPropertyKind.SETTER_STORED,
+    'SharedWorkerGlobalScope': HostPropertyKind.VALUE,
+    'name': HostPropertyKind.SETTER_STORED,
+    'close': HostPropertyKind.VALUE,
+    'onconnect': HostPropertyKind.SETTER_STORED,
+}, {})
 """
-The event handler attributes of the global scopes of the workers no global object was read out of:
-a service worker, as `ServiceWorkerGlobalScope` declares them in the Service Workers specification
-and in the specifications extending it (Push API, Notifications API, Background Synchronization,
-Periodic Background Synchronization, Background Fetch, Payment Handler, Content Index, Cookie
-Store), and a shared worker, whose `SharedWorkerGlobalScope` declares `onconnect` in the HTML
-standard.
+The properties the global scopes of the workers no global object was read out of hold, as the
+specifications declare them and of the kinds the global scope of the dedicated worker the host data
+was read out of has for members of the same declaration. A service worker: the attributes,
+operations and event handlers `ServiceWorkerGlobalScope` declares in the Service Workers
+specification and in the specifications extending it (Push API, Notifications API, Background
+Synchronization, Periodic Background Synchronization, Background Fetch, Payment Handler, Content
+Index, Cookie Store), with `onabortpayment` that Chromium ships, and the interfaces only a service
+worker exposes. A shared worker: what `SharedWorkerGlobalScope` declares in the HTML standard. What
+`WorkerGlobalScope` declares for every worker is inherited, as the dedicated worker inherits it.
 """
 
 
@@ -660,7 +693,13 @@ def _with_handlers(properties: _HostGlobals, handlers: Iterable[str]) -> _HostGl
 
 _HOST_GLOBALS = _load_host_globals()
 _HOST_GLOBALS['window'] = _with_handlers(_HOST_GLOBALS['window'], _TOUCH_EVENT_HANDLERS)
-_HOST_GLOBALS[_OTHER_WORKERS] = _with_handlers(_HostGlobals({}, {}), _OTHER_WORKER_EVENT_HANDLERS_DECLARED)
+_HOST_GLOBALS[_OTHER_WORKERS] = _OTHER_WORKER_GLOBALS
+"""
+The properties of the global object of each host (`_load_host_globals`), with what the
+specifications add that the global objects read out lack: the touch handlers of a window
+(`_TOUCH_EVENT_HANDLERS`) and the global scopes of service and shared workers
+(`_OTHER_WORKER_GLOBALS`).
+"""
 
 
 class _GlobalObjects(NamedTuple):
@@ -699,10 +738,9 @@ def _event_handlers(host: str) -> frozenset[str]:
     """
     The event handler attributes of the global object of *host*: properties whose value the host
     calls when the event they name fires, so a function a script stores in one runs with no call in
-    the file. The set is every name starting with `on` the global object holds or inherits
-    (`_load_host_globals`), with the handlers the specifications add that the global objects read
-    out had none of (`_TOUCH_EVENT_HANDLERS`, `_OTHER_WORKER_EVENT_HANDLERS_DECLARED`). A name only
-    another browser defines is missing, which keeps a store into it dead.
+    the file. The set is every name starting with `on` the global object holds or inherits in the
+    host data (`_HOST_GLOBALS`). A name only another browser defines is missing, which keeps a store
+    into it dead.
     """
     return frozenset(name for part in _HOST_GLOBALS[host] for name in part if name.startswith('on'))
 
@@ -964,8 +1002,8 @@ class HostEnvironment(enum.Enum):
     def has_a_global(self, name: str) -> bool:
         """
         Whether the global object of a host this one covers has a property *name* before a script
-        runs, its own or inherited, `Object.prototype` included, as `_load_host_globals` reads them
-        for a browser window, a dedicated worker and Node, or this host provides the name. A read of
+        runs, its own or inherited, `Object.prototype` included, as the host data records them for a
+        browser window, the workers and Node (`_HOST_GLOBALS`), or this host provides the name. A read of
         a global name none has finds what the file does not define, such as a function of a library
         a page loads. The Windows Script Host, which `universal` covers, is not read, and a name
         only it has answers no.
