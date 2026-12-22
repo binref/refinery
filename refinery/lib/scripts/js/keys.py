@@ -228,6 +228,13 @@ read whole as the code its call runs is data, and is left out.
 """
 
 
+CalleeNames = Callable[[Node], frozenset[str]]
+"""
+What a reader says the callee of a call may be among the names of functions that run a string of
+code (`KeyAssumptions.check_callee`).
+"""
+
+
 def spelled_texts(argument: Node) -> ArgumentTexts:
     """
     The texts the argument *argument* of a call that runs code spells (`code_texts`), as a reader
@@ -310,6 +317,7 @@ class KeyAssumptions:
         self._names: dict[Node, frozenset[str] | None] = {}
         self._checked: dict[Node, tuple[Keyed, frozenset[str]]] = {}
         self._texts: dict[Node, tuple[Node, int, TextMatters]] = {}
+        self._callees: dict[Node, tuple[Node, frozenset[str], CalleeNames]] = {}
         self._revealed: dict[KeyPlace, frozenset[str]] = {}
         self.declared: set[str] = set()
         self.known = known
@@ -354,6 +362,17 @@ class KeyAssumptions:
         """
         self._texts[argument] = (call, index, matters)
 
+    def check_callee(self, callee: Node, call: Node, names: frozenset[str], spelled: CalleeNames) -> None:
+        """
+        Record that an answer read the name *callee*, the callee of *call*, as none of *names*, the
+        names of functions that run a string of code, and check it: by the time the assumption is
+        forgotten or swept, those of the names what then stands as the callee of *call* may be are
+        revealed under the place of *callee* (`KnownKeys.names_at`), as *spelled* reads them while
+        the model is brought up to the tree, and as the model reads the values of names once it
+        stands for the tree (`sweep`).
+        """
+        self._callees[callee] = (call, names, spelled)
+
     def take(self, assumptions: Iterable[tuple[Node, frozenset[str] | None]]) -> None:
         """
         Record every assumption among *assumptions*, each a key and the names it is none of
@@ -388,6 +407,7 @@ class KeyAssumptions:
         names = self._names
         checked = self._checked
         texts = self._texts
+        callees = self._callees
         for key in keys:
             if isinstance(key, Node):
                 names.pop(key, None)
@@ -395,17 +415,24 @@ class KeyAssumptions:
                     self._reveal_where_read(key, *held, root)
                 if (text := texts.pop(key, None)) is not None and root is not None:
                     self._reveal_text_where_read(key, *text, root, spelled_texts)
+                if (callee := callees.pop(key, None)) is not None and root is not None:
+                    call, code_names, spelled = callee
+                    self._reveal_callee_where_read(key, call, code_names, root, spelled)
 
-    def sweep(self, root: Node, texts_of: Callable[[Node], ArgumentTexts]) -> None:
+    def sweep(self, root: Node, texts_of: Callable[[Node], ArgumentTexts], names_of: CalleeNames) -> None:
         """
         Reveal every checked key whose owner stands in the tree at *root* and now reads one of the
-        names it was assumed not to be (`check`), and every checked argument whose value may now
-        give texts that matter (`check_text`), as *texts_of* lists them for what stands there.
+        names it was assumed not to be (`check`), every checked argument whose value may now give
+        texts that matter (`check_text`), as *texts_of* lists them for what stands there, and every
+        checked callee that may now be one of the names it was assumed not to be
+        (`check_callee`), as *names_of* lists them.
         """
         for key, (owner, names) in list(self._checked.items()):
             self._reveal_where_read(key, owner, names, root)
         for argument, (call, index, matters) in list(self._texts.items()):
             self._reveal_text_where_read(argument, call, index, matters, root, texts_of)
+        for callee, (call, names, _) in list(self._callees.items()):
+            self._reveal_callee_where_read(callee, call, names, root, names_of)
 
     def drained(self) -> dict[KeyPlace, frozenset[str]]:
         """
@@ -450,6 +477,26 @@ class KeyAssumptions:
         if (texts.spelled or texts.held) and (revealed := matters(index, texts)):
             self._revealed[place] = self._revealed.get(place, frozenset()) | revealed
 
+    def _reveal_callee_where_read(
+        self,
+        callee: Node,
+        call: Node,
+        names: frozenset[str],
+        root: Node,
+        names_of: CalleeNames,
+    ) -> None:
+        """
+        Reveal those of *names* what stands as the callee of *call* now may be (*names_of*) under
+        the place of the checked callee *callee*, where *call* stands in the tree at *root*
+        (`check_callee`). A callee no parser placed is not revealed.
+        """
+        if (place := key_place(callee)) is None or tree_root(call) is not root:
+            return
+        if (now := getattr(call, 'callee', None)) is None:
+            return
+        if found := names_of(now) & names:
+            self._revealed[place] = self._revealed.get(place, frozenset()) | found
+
     def covers(self, other: KeyAssumptions) -> bool:
         """
         Whether this record holds every assumption *other* holds: each key *other* records, with
@@ -484,6 +531,9 @@ class _Unrecorded(KeyAssumptions):
         pass
 
     def check_text(self, argument: Node, call: Node, index: int, matters: TextMatters) -> None:
+        pass
+
+    def check_callee(self, callee: Node, call: Node, names: frozenset[str], spelled: CalleeNames) -> None:
         pass
 
 

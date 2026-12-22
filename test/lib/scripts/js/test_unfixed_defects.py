@@ -5066,18 +5066,6 @@ class TestATextANameHoldsThatNoPathHandsToTheEvalNamesNothing(TestBase):
 
 
 @requires_node
-class TestAStringTimerCalledUnderAnotherNameRunsItsText(TestBase):
-
-    @todo
-    def test_the_deobfuscation_behaves_as_the_program_does(self):
-        source = "var k = 1; var s = setTimeout; s('k = 2', 0); setTimeout(function () { console.log(k); }, 5);"
-        self.assertEqual(
-            [host_behavior(folded(source, strict=strict), prelude=STRING_TIMERS) for strict in (False, True)],
-            [host_behavior(source, prelude=STRING_TIMERS)] * 2,
-        )
-
-
-@requires_node
 class TestAnObjectWhoseMethodCodeRunFromATextCallsIsKept(TestBase):
 
     @todo

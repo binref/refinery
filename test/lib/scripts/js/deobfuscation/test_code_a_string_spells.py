@@ -2038,6 +2038,28 @@ class TestACallCodeInAStringMayMakeIsNotTakenForNone(_EachModel):
 
 
 @requires_node
+class TestAStringTimerCalledUnderAnotherNameRunsItsText(_EachModel):
+
+    def test_the_text_runs_as_the_program_runs_it(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a var holding the timer': (
+                "var k = 1; var s = setTimeout; s('k = 2', 0); setTimeout(function () { console.log(k); }, 5);"
+            ),
+            'a var holding the timer read off the global object': (
+                "var k = 1; var s = globalThis.setTimeout; s('k = 2', 0); setTimeout(function () { console.log(k); }, 5);"
+            ),
+            'a name chosen between the timer and another function': (
+                "var k = 1; var s = process.argv.length > 99 ? console.log : setTimeout; s('k = 2', 0);"
+                " setTimeout(function () { console.log(k); }, 5);"
+            ),
+            'a parameter handed the timer': (
+                "var k = 1; function later(t) { t('k = 2', 0); } later(setTimeout);"
+                " setTimeout(function () { console.log(k); }, 5);"
+            ),
+        })
+
+
+@requires_node
 class TestAStringTimerKeepsWhatCallerReads(_EachModel):
 
     @backlog

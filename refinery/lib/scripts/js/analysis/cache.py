@@ -548,14 +548,16 @@ class ModelCache(ModelCacheBase):
     def look_at_the_assumed_keys(self) -> None:
         """
         Bring the semantic model up to the tree as it stands and look once more at every key its
-        answers assumed away under which code may be built or run, and at every argument of a call
-        running code they read as no text, which the model now lists the texts of
-        (`refinery.lib.scripts.js.keys.KeyAssumptions.sweep`,
-        `refinery.lib.scripts.js.analysis.model.SemanticModel.texts_an_argument_may_give`), telling
-        the run what that reveals.
+        answers assumed away under which code may be built or run, at every argument of a call
+        running code they read as no text, which the model now lists the texts of, and at every
+        callee they read as no function running a string of code, which the model now lists what it
+        may be of (`refinery.lib.scripts.js.keys.KeyAssumptions.sweep`,
+        `refinery.lib.scripts.js.analysis.model.SemanticModel.texts_an_argument_may_give`,
+        `refinery.lib.scripts.js.analysis.model.SemanticModel.timers_a_callee_may_be`), telling the
+        run what that reveals.
         """
         model = self._semantic_model()
-        model.assumed_keys.sweep(self.root, model.texts_an_argument_may_give)
+        model.assumed_keys.sweep(self.root, model.texts_an_argument_may_give, model.timers_a_callee_may_be)
         self._take_reveals(model)
 
     def _take_reveals(self, model: SemanticModel) -> None:

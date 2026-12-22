@@ -4254,13 +4254,33 @@ def timer_callee_name(callee: Node | None, assumptions: KeyAssumptions) -> str |
     detector accepts it, but a `this` reaches every method of every object in the file, so reading
     one as the global object would report a surface for `this.setTimeout(f)` on any receiver at all
     - and a surface freezes every removal in the file it is found in.
+
+    Any other name reads as a timer an earlier round of the deobfuscation call found it may hold
+    (`refinery.lib.scripts.js.keys.KnownKeys.names_at`), and otherwise as none, which *assumptions*
+    records and checks where the name is the callee of a call
+    (`refinery.lib.scripts.js.keys.KeyAssumptions.check_callee`): `var s = setTimeout` makes
+    `s('code', 0)` a timer.
     """
     callee = strip_parens(callee)
     if isinstance(callee, JsIdentifier):
-        return callee.name if callee.name in STRING_EVAL_NAMES else None
+        if callee.name in STRING_EVAL_NAMES:
+            return callee.name
+        if known := assumptions.known.names_at(callee) & STRING_EVAL_NAMES:
+            return min(known)
+        if (call := call_of(callee)) is not None:
+            assumptions.check_callee(callee, call, STRING_EVAL_NAMES, _timers_spelled)
+        return None
     if isinstance(callee, JsMemberExpression) and _is_a_named_global_object_base(callee.object):
         return code_key(callee, STRING_EVAL_NAMES, assumptions)
     return None
+
+
+def _timers_spelled(callee: Node) -> frozenset[str]:
+    """
+    The timer the callee *callee* names as it is written (`timer_callee_name`), if any.
+    """
+    name = timer_callee_name(callee, UNHELD)
+    return frozenset() if name is None else frozenset((name,))
 
 
 def _is_string_timer(call: JsCallExpression, assumptions: KeyAssumptions) -> bool:
@@ -4268,13 +4288,11 @@ def _is_string_timer(call: JsCallExpression, assumptions: KeyAssumptions) -> boo
     Whether *call* is a timer/`execScript` invocation whose first argument is not a function literal,
     so it may evaluate a string of code. The callee may name the timer directly (`setTimeout(...)`) or
     through a global-object alias (`window.setTimeout(...)`), both of which reach the same evaluating
-    global (see `timer_callee_name`).
+    global, or be a name an earlier round found holding one (see `timer_callee_name`).
     """
-    if timer_callee_name(call.callee, assumptions) is None:
+    if not call.arguments or isinstance(call.arguments[0], (JsFunctionExpression, JsArrowFunctionExpression)):
         return False
-    if not call.arguments:
-        return False
-    return not isinstance(call.arguments[0], (JsFunctionExpression, JsArrowFunctionExpression))
+    return timer_callee_name(call.callee, assumptions) is not None
 
 
 class TextSite(NamedTuple):
@@ -6089,24 +6107,47 @@ class SemanticModel:
         """
         spelled: dict[str, None] = {}
         held: dict[str, None] = {}
+        for value, through_a_name in self._values_through_names(argument):
+            (held if through_a_name else spelled).update(dict.fromkeys(code_texts(value, UNHELD)))
+        return ArgumentTexts(tuple(spelled), tuple(held))
+
+    def timers_a_callee_may_be(self, callee: Node) -> frozenset[str]:
+        """
+        The functions running a string of code the callee *callee* may be by what the program
+        spells (`timer_callee_name`): those it names itself, through the forms that hand a value on,
+        and those a name it may be holds (`_values_through_names`), as `s` is `setTimeout` after
+        `var s = setTimeout`.
+        """
+        found: set[str] = set()
+        for value, _ in self._values_through_names(callee):
+            if (name := timer_callee_name(value, UNHELD)) is not None:
+                found.add(name)
+        return frozenset(found)
+
+    def _values_through_names(self, value: Node | None) -> Iterator[tuple[Node, bool]]:
+        """
+        Every expression the value *value* may evaluate to and that hands no value of another on
+        whole, with whether it is reached through a name: through the forms that hand a value on
+        (`forwarded_operands`, `_stored_values`), and from a name, which is one of them, through
+        every value the name may hold (`_values_a_name_may_hold`).
+        """
         seen: set[Binding] = set()
-        work: list[tuple[Node | None, bool]] = [(argument, False)]
+        work: list[tuple[Node | None, bool]] = [(value, False)]
         while work:
             node, through_a_name = work.pop()
             if node is None:
                 continue
             if isinstance(node, JsAssignmentExpression):
-                work.extend((value, through_a_name) for value in _stored_values(node))
+                work.extend((stored, through_a_name) for stored in _stored_values(node))
                 continue
             if (operands := forwarded_operands(node)) is not None:
                 work.extend((operand, through_a_name) for operand in operands)
                 continue
-            (held if through_a_name else spelled).update(dict.fromkeys(code_texts(node, UNHELD)))
+            yield node, through_a_name
             if not isinstance(node, JsIdentifier) or (binding := self.resolve(node)) is None or binding in seen:
                 continue
             seen.add(binding)
-            work.extend((value, True) for value in self._values_a_name_may_hold(binding))
-        return ArgumentTexts(tuple(spelled), tuple(held))
+            work.extend((held, True) for held in self._values_a_name_may_hold(binding))
 
     def _values_a_name_may_hold(self, binding: Binding) -> Iterator[Node | None]:
         """
