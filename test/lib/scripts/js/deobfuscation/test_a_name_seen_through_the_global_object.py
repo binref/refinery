@@ -20,6 +20,7 @@ from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import folded
 
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
+from refinery.lib.scripts.js.analysis.environment import HostEnvironment
 from refinery.lib.scripts.js.deobfuscation.unused import JsUnusedCodeRemoval
 from refinery.lib.scripts.js.model import JsFunctionDeclaration
 from refinery.lib.scripts.js.parser import JsParser
@@ -446,6 +447,28 @@ A_DECLARATION_SEEN_THROUGH_THE_GLOBAL_OBJECT: dict[str, Program] = {
             """),
         prints('true 2'),
         Reading.SCRIPT,
+    ),
+    'a namespace read through the window of the window in a browser': Program(
+        a_program("""
+            var App = {};
+            App.name = 'x';
+            console.log(App.name);
+            console.log(window.window.App.name);
+            """),
+        prints('x', 'x', 'onload=undefined'),
+        Reading.WINDOW,
+        HostEnvironment.browser,
+    ),
+    'a namespace read through the window of the window under a spelled key in a browser': Program(
+        a_program("""
+            var App = {};
+            App.name = 'x';
+            console.log(App.name);
+            console.log(window['window'].App.name);
+            """),
+        prints('x', 'x', 'onload=undefined'),
+        Reading.WINDOW,
+        HostEnvironment.browser,
     ),
     'a hasOwnProperty on it under a computed key': Program(
         a_program("""

@@ -33,6 +33,7 @@ from refinery.lib.scripts.js.analysis.changes import Published
 from refinery.lib.scripts.js.analysis.environment import COMMONJS_WRAPPER_PARAMETERS, FileKind
 from refinery.lib.scripts.js.analysis.evaluation import evaluated_later
 from refinery.lib.scripts.js.analysis.model import (
+    GLOBAL_OBJECT_ALIASES,
     AnnexBCopy,
     AnnexBTarget,
     Binding,
@@ -93,6 +94,7 @@ from refinery.lib.scripts.js.model import (
     JsWithStatement,
     strip_parens,
 )
+from refinery.lib.scripts.js.keys import key_may_be
 from refinery.lib.scripts.js.strict import has_parameter_expressions, prologue_end, strict_mode_at
 
 __all__ = [
@@ -781,13 +783,28 @@ class _OpenPiece:
 
 def member_site(node: Node | Region) -> TypeGuard[JsMemberExpression]:
     """
-    Whether *node* is a member access that may name a global: a node that may give its base its
-    value (`refinery.lib.scripts.js.analysis.model.object_leaves`) is a `this` or a name, which
-    every reading of a global through a member asks first
-    (`refinery.lib.scripts.js.analysis.model.SemanticModel.may_name_a_global`).
+    Whether *node* is a member access that may name a global: its base may be the global object as
+    far as the text tells (`_may_be_the_object`), which every reading of a global through a member
+    asks first (`refinery.lib.scripts.js.analysis.model.SemanticModel.may_name_a_global`).
     """
-    return isinstance(node, JsMemberExpression) and any(
-        isinstance(leaf, (JsIdentifier, JsThisExpression)) for leaf in object_leaves(node.object)
+    return isinstance(node, JsMemberExpression) and _may_be_the_object(node.object)
+
+
+def _may_be_the_object(node: Node | None) -> bool:
+    """
+    Whether *node* may be the global object as far as its text tells: a node that may give it its
+    value (`refinery.lib.scripts.js.analysis.model.object_leaves`) is a `this`, a name, or a
+    property of what may be the object under a key that may spell it, as `window.window` is
+    (`refinery.lib.scripts.js.analysis.model.GLOBAL_OBJECT_ALIASES`).
+    """
+    return any(
+        isinstance(leaf, (JsIdentifier, JsThisExpression))
+        or (
+            isinstance(leaf, JsMemberExpression)
+            and key_may_be(leaf, GLOBAL_OBJECT_ALIASES)
+            and _may_be_the_object(leaf.object)
+        )
+        for leaf in object_leaves(node)
     )
 
 

@@ -2253,17 +2253,6 @@ A_DECLARATION_ALSO_READ_THROUGH_THE_GLOBAL_OBJECT = {
         prints('x', 'x'),
         Reading.SCRIPT,
     ),
-    'a namespace read through the window of the window in a browser': Program(
-        a_program("""
-            var App = {};
-            App.name = 'x';
-            console.log(App.name);
-            console.log(window.window.App.name);
-            """),
-        prints('x', 'x', 'onload=undefined'),
-        Reading.WINDOW,
-        HostEnvironment.browser,
-    ),
 }
 
 
