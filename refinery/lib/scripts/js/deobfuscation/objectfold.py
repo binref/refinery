@@ -620,13 +620,13 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
             return None
         if model.reached_from_outside(binding):
             return None
-        if _code_it_cannot_read_may_name(model, binding):
-            return None
         if not cache.effects.is_side_effect_free(init, {name.name}):
             return None
         if not cache.effects.binding_is_immutable_container(binding, inert_methods=frozenset(prop_map)):
             return None
         if self._self_referential(model, binding, init) or self._unstable(model, cache, prop_map):
+            return None
+        if _code_it_cannot_read_may_name(model, binding):
             return None
         return self._inline_references(binding, prop_map, declarator)
 

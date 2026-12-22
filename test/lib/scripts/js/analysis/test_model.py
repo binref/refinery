@@ -1453,6 +1453,34 @@ class TestWhereADynamicScopeCouldRebindABinding(TestBase):
         self.assertEqual(sites, [])
 
 
+class TestWhetherCodeFromATextNamesNothingOfTheFile(TestBase):
+
+    def _answer(self, source: str) -> bool:
+        _, model = _model(source)
+        sites = model.opaque_reflection_sites()
+        self.assertEqual(len(sites), 1)
+        return model.runs_code_naming_nothing_of_the_file(sites[0])
+
+    def test_a_text_naming_only_names_the_file_does_not_bind_names_nothing_of_it(self):
+        self.assertTrue(self._answer('''var k = 1; eval('x');'''))
+
+    def test_a_text_naming_a_name_the_file_binds_names_it(self):
+        self.assertFalse(self._answer('''var x = 1; eval('x');'''))
+
+    def test_a_direct_eval_reads_the_names_of_the_function_it_stands_in(self):
+        self.assertFalse(self._answer('''function f(x) { return eval('x'); }'''))
+
+    def test_an_indirect_eval_reads_only_the_names_of_the_global_scope(self):
+        self.assertTrue(self._answer('''function f(x) { return (0, eval)('x'); }'''))
+
+    def test_a_site_the_model_never_read_may_name_anything(self):
+        _, model = _model('var x = 1;')
+        for code in ('''eval('y');''', '''(0, eval)('y');'''):
+            with self.subTest(code=code):
+                site = next(n for n in JsParser(code).parse().walk() if isinstance(n, JsIdentifier) and n.name == 'eval')
+                self.assertFalse(model.runs_code_naming_nothing_of_the_file(site))
+
+
 class TestFreeNameReachableByDirectEval(TestBase):
 
     def _reachable(self, source: str, name: str) -> bool:

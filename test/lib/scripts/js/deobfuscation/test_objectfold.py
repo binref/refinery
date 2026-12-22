@@ -20,7 +20,13 @@ from test.lib.scripts.js.differential import (
 )
 from test.lib.scripts.js.node.oracle import host_behavior, requires_node
 from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named, top_statement_replaced
-from test.lib.scripts.js.run import A_SMALL_FUNCTION, a_later_run_and_one_from_scratch, folded, lines_of_a_later_run, making_small_return_zero
+from test.lib.scripts.js.run import (
+    A_SMALL_FUNCTION,
+    a_later_run_and_one_from_scratch,
+    folded,
+    lines_of_a_later_run,
+    making_small_return_zero,
+)
 
 from refinery.lib.scripts import _remove_from_parent
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
@@ -297,8 +303,12 @@ class TestObjectFold(TestJsDeobfuscator):
 
     def test_method_forwarding_eval_into_a_callee_stays_indirect(self):
         self.assertEqual(
-            "function f() {\n  return (0, eval)('code');\n}",
-            self._objectfold("function f() { var o = { m: function (x) { return x; } }; return o.m(eval)('code'); }"),
+            inspect.cleandoc('''
+                function f() {
+                  return (0, eval)('code');
+                }
+            '''),
+            self._objectfold('''function f() { var o = { m: function (x) { return x; } }; return o.m(eval)('code'); }'''),
         )
 
     def test_method_forwarding_eval_into_a_read_stays_bare(self):
@@ -308,8 +318,45 @@ class TestObjectFold(TestJsDeobfuscator):
         )
 
     def test_a_script_scope_object_is_not_folded_past_an_eval_handed_on(self):
-        source = "var o = { m: function(x) {\n  return x;\n} };\no.m(eval)('code');"
+        source = inspect.cleandoc('''
+            var o = { m: function(x) {
+              return x;
+            } };
+            o.m(eval)('code');
+        ''')
         self.assertEqual(source, self._objectfold(source))
+
+    def test_an_object_a_direct_eval_in_its_method_reads_through_this_is_kept(self):
+        source = inspect.cleandoc('''
+            var o = { p: 1, m: function() {
+              return eval('this.p');
+            } };
+            SINK(o.m());
+        ''')
+        self.assertEqual(source, self._objectfold(source))
+
+    def test_script_scope_object_folds_past_code_of_the_global_scope_that_cannot_name_it(self):
+        for code in (
+            '''(0, eval)('x');''',
+            '''window.eval('x');''',
+            '''setTimeout('tick()', 10);''',
+            '''Function('a', 'return a')(2);''',
+            '''new Function('a', 'return a');''',
+        ):
+            with self.subTest(code=code):
+                self.assertEqual(F'{code}\nSINK(1);', self._objectfold(F'var o = {{ p: 1 }};\n{code}\nSINK(o.p);'))
+
+    def test_script_scope_object_not_folded_past_code_of_the_global_scope_that_may_name_it(self):
+        for code in (
+            '''(0, eval)('o.p = 2');''',
+            '''setTimeout('o.p = 2', 0);''',
+            '''Function('o', 'return o')(2);''',
+            '''setTimeout(T, 0);''',
+            '''eval('caller');''',
+        ):
+            with self.subTest(code=code):
+                source = F'var o = {{ p: 1 }};\n{code}\nSINK(o.p);'
+                self.assertEqual(source, self._objectfold(source))
 
     def test_regex_valued_property_not_folded(self):
         source = inspect.cleandoc(

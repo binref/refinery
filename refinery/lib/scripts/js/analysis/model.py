@@ -161,6 +161,7 @@ from refinery.lib.scripts.js.model import (
     JsLabeledStatement,
     JsLogicalExpression,
     JsMemberExpression,
+    JsMetaProperty,
     JsMethodDefinition,
     JsMethodKind,
     JsNewExpression,
@@ -4522,30 +4523,44 @@ def _read_source(source: str, function: bool, environment: HostEnvironment) -> C
     return reading
 
 
-_held_suspected_names: HeldBySource[frozenset[str] | None] = HeldBySource()
+_PAST_A_LOOKUP = frozenset({'arguments', 'caller', 'super'})
+"""
+The names through which code reaches what no lookup of a name it spells finds: the `arguments` of
+the function it runs in, which hold its parameters; the `caller` of a function, which is the
+function calling it; and `super`, which reads the prototype of the object holding a method and
+stores on its receiver.
+"""
+
+_held_suspected_reaches: HeldBySource[bool] = HeldBySource()
 
 
-def names_a_suspected_program_spells(source: str, environment: HostEnvironment) -> frozenset[str] | None:
+def suspected_code_reaches_past_its_names(source: str, function: bool, environment: HostEnvironment) -> bool:
     """
-    The names the program the source *source* is may read or write as the suspecting model reads
-    it, or `None` where it may name any: the names it spells
-    (`refinery.lib.scripts.js.analysis.texts.read_code`), where it reaches the global object under no
-    key it does not spell, the value it hands back counted as reaching it, and a semantic model of
-    its own built in *environment* under the suspecting model finds no reflective surface in it,
-    through which it may build code that names others.
+    Whether the code the source *source* is may reach more than what the names it spells name, as
+    the suspecting model reads it, where *function* says so the source of a function a constructor
+    builds (`refinery.lib.scripts.js.analysis.texts.built_function_source`): where the parser does
+    not read it whole or it may reach the global object
+    (`refinery.lib.scripts.js.analysis.texts.read_code`), the value it hands back counted; where it
+    spells `this` or `new.target`, which stand for what the code around it is given, or a name in
+    `_PAST_A_LOOKUP`; and where a semantic model of its own built in *environment* under the
+    suspecting model finds a reflective surface in it, through which it may build code naming
+    others.
     """
-    held, names = _held_suspected_names.get(source, environment)
+    held, found = _held_suspected_reaches.get(source, (function, environment))
     if held:
-        return names
-    names = None
-    if (reading := read_code(source, nested=True)) is not None and not reading.escapes:
-        from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
-        with apart():
-            model = build_semantic_model(JsParser(from_code_units(source)).parse(), environment, trust_eval=False)
-            if not model.has_reflection_surface():
-                names = reading.names
-    _held_suspected_names.put(source, environment, names)
-    return names
+        return bool(found)
+    found = True
+    if (reading := read_code(source, function, nested=True)) is not None and not reading.escapes:
+        parsed = JsParser(from_code_units(source)).parse()
+        if reading.names.isdisjoint(_PAST_A_LOOKUP) and not any(
+            isinstance(node, (JsThisExpression, JsMetaProperty)) for node in parsed.walk()
+        ):
+            from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
+            with apart():
+                model = build_semantic_model(parsed, environment, trust_eval=False)
+                found = model.has_reflection_surface() or model.spells_caller()
+    _held_suspected_reaches.put(source, (function, environment), found)
+    return found
 
 
 def _read_built_function(
@@ -7731,34 +7746,84 @@ class SemanticModel:
             return [*self.opaque_reflection_sites(), *texts]
         return [*self._direct_eval_sites(owner.node), *self._unread_source_sites(owner.node), *texts]
 
+    @read_path(ReadKind.STANDING)
     def runs_code_naming_nothing_of_the_file(self, site: Node) -> bool:
         """
-        Whether the reflective surface *site* runs code that names nothing the file binds: it is a
-        direct `eval` call, or the callee of one, every text of whose code the call spells
-        (`refinery.lib.scripts.js.keys.spelled_code_texts`), and the program each text is names no
-        binding a lookup from the scope of the call finds (`names_a_suspected_program_spells`),
-        with no `with` body around the call, whose object may answer any of its names. The code
-        runs in the scope of the call, where it can reach a binding of the file by its name,
-        through the global object, or through code it builds, and the reading answers `None` for
-        the last two.
+        Whether the reflective surface *site* runs code that names nothing the file binds: code
+        built from texts the site spells (`_code_run_at`), which reaches nothing past the names it
+        spells (`suspected_code_reaches_past_its_names`), none of them a name a lookup finds from
+        the scope the code runs in (`looked_up_from`), with no `with` body around a direct `eval`,
+        whose object may answer any of them. Code built from text reaches more only through a code
+        runner of the file, which is a surface of its own, and through the global object, which
+        the reading counts. A site the model never read is opaque.
         """
-        call = site if isinstance(site, JsCallExpression) else call_of(site)
-        if not isinstance(call, JsCallExpression) or not is_direct_eval_call(call) or not call.arguments:
+        if (code := self._code_run_at(site)) is None:
             return False
-        if (texts := spelled_code_texts(call.arguments[0])) is None:
+        call, scope, function, sources = code
+        if scope is None or not self.knows(call):
             return False
-        scope = self.scope_of(call)
+        read_the_code_of(self.unit_of(call))
         cursor = scope
         while cursor is not None:
             if cursor.is_dynamic:
                 return False
             cursor = cursor.parent
-        for text in texts:
-            if (names := names_a_suspected_program_spells(text, self.environment)) is None:
+        environment = self.environment
+        for source in sources:
+            if (reading := read_code(source, function, nested=True)) is None or reading.escapes:
                 return False
-            if any(self.lookup(name, scope) is not None for name in names):
+            if any(self.looked_up_from(name, scope) is not None for name in reading.names):
+                return False
+            if suspected_code_reaches_past_its_names(source, function, environment):
                 return False
         return True
+
+    def _code_run_at(self, site: Node) -> tuple[Node, Scope | None, bool, list[str]] | None:
+        """
+        The code the reflective surface *site* runs where the site builds it from texts it spells:
+        the call running it, the scope the code runs in, whether the code is a function a
+        constructor builds, and every source the code may be
+        (`refinery.lib.scripts.js.keys.spelled_code_texts`). A direct `eval` runs its code in the
+        scope of the call; an `eval` read and called on the spot and a string timer run theirs in
+        the global scope; a `Function` read and called or constructed on the spot builds a
+        function of the global scope from its texts
+        (`refinery.lib.scripts.js.analysis.texts.built_function_source`), the last the body and the
+        others its parameters, under every choice of them up to `_MOST_BUILT_FUNCTIONS`. `None` for
+        any other site, and where a value of an argument may be any text.
+        """
+        builds = False
+        if isinstance(site, JsCallExpression):
+            if is_direct_eval_call(site):
+                call: Node | None = site
+            elif _is_string_timer(site, UNHELD):
+                call = site
+            else:
+                return None
+        elif isinstance(site, JsIdentifier) and site.name in REFLECTIVE_INTRINSICS:
+            call = _call_through_a_comma(site)
+            builds = site.name == 'Function'
+        elif isinstance(site, JsMemberExpression) and key_is(site, REFLECTIVE_INTRINSICS, NO_IS_STRICTER):
+            call = call_of(site)
+            builds = key_is(site, _FUNCTION_KEY, NO_IS_STRICTER)
+        else:
+            return None
+        if not isinstance(call, (JsCallExpression, JsNewExpression)) or not call.arguments:
+            return None
+        if builds:
+            choices: list[tuple[str, ...]] = []
+            for argument in call.arguments:
+                if (texts := spelled_code_texts(argument)) is None:
+                    return None
+                choices.append(texts)
+            if math.prod(len(texts) for texts in choices) > _MOST_BUILT_FUNCTIONS:
+                return None
+            sources = [built_function_source(parameters, body) for *parameters, body in itertools.product(*choices)]
+        elif not isinstance(call, JsCallExpression) or (texts := spelled_code_texts(call.arguments[0])) is None:
+            return None
+        else:
+            sources = list(texts)
+        direct = is_direct_eval_call(call) and not builds
+        return call, self.scope_of(call) if direct else self.root_scope, builds, sources
 
     def local_reachable_by_direct_eval(self, binding: Binding) -> bool:
         """
