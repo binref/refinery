@@ -20,6 +20,7 @@ from refinery.lib.asn1.schema import (
     SetOf,
     Tagged,
 )
+from refinery.lib.asn1.values import OID_NAMES, STRING_ENCODINGS
 from refinery.lib.structures import StructReader
 
 if TYPE_CHECKING:
@@ -41,134 +42,11 @@ class ASN1Reader(StructReader[memoryview]):
 
     _EOC = object()
 
-    _STRING_ENCODINGS = {
-        12: 'utf-8',      # UTF8String
-        18: 'ascii',      # NumericString
-        19: 'ascii',      # PrintableString
-        20: 'latin-1',    # T61String / TeletexString
-        22: 'ascii',      # IA5String
-        23: 'ascii',      # UTCTime
-        24: 'ascii',      # GeneralizedTime
-        25: 'latin-1',    # GraphicString
-        26: 'ascii',      # VisibleString / ISO646String
-        27: 'latin-1',    # GeneralString
-        28: 'utf-32-be',  # UniversalString
-        30: 'utf-16-be',  # BMPString
-    }
+    _STRING_ENCODINGS = STRING_ENCODINGS
 
     _TAG_CLASS_NAMES = ('universal', 'application', 'context', 'private')
 
-    _OID_NAMES = {
-        '2.5.4.3'                    : 'commonName',
-        '2.5.4.4'                    : 'surname',
-        '2.5.4.5'                    : 'serialNumber',
-        '2.5.4.6'                    : 'countryName',
-        '2.5.4.7'                    : 'localityName',
-        '2.5.4.8'                    : 'stateOrProvinceName',
-        '2.5.4.9'                    : 'streetAddress',
-        '2.5.4.10'                   : 'organizationName',
-        '2.5.4.11'                   : 'organizationalUnitName',
-        '2.5.4.12'                   : 'title',
-        '2.5.4.17'                   : 'postalCode',
-        '2.5.4.42'                   : 'givenName',
-        '2.5.4.43'                   : 'initials',
-        '2.5.4.46'                   : 'dnQualifier',
-        '2.5.4.65'                   : 'pseudonym',
-        '2.5.29.14'                  : 'subjectKeyIdentifier',
-        '2.5.29.15'                  : 'keyUsage',
-        '2.5.29.17'                  : 'subjectAltName',
-        '2.5.29.18'                  : 'issuerAltName',
-        '2.5.29.19'                  : 'basicConstraints',
-        '2.5.29.20'                  : 'cRLNumber',
-        '2.5.29.21'                  : 'cRLReason',
-        '2.5.29.31'                  : 'cRLDistributionPoints',
-        '2.5.29.32'                  : 'certificatePolicies',
-        '2.5.29.33'                  : 'policyMappings',
-        '2.5.29.35'                  : 'authorityKeyIdentifier',
-        '2.5.29.36'                  : 'policyConstraints',
-        '2.5.29.37'                  : 'extKeyUsage',
-        '2.5.29.46'                  : 'freshestCRL',
-        '2.5.29.54'                  : 'inhibitAnyPolicy',
-        '1.3.6.1.5.5.7.1.1'          : 'authorityInfoAccess',
-        '1.3.6.1.5.5.7.1.11'         : 'subjectInfoAccess',
-        '1.3.6.1.5.5.7.48.1'         : 'ocsp',
-        '1.3.6.1.5.5.7.48.2'         : 'caIssuers',
-        '1.3.6.1.5.5.7.3.1'          : 'serverAuth',
-        '1.3.6.1.5.5.7.3.2'          : 'clientAuth',
-        '1.3.6.1.5.5.7.3.3'          : 'codeSigning',
-        '1.3.6.1.5.5.7.3.4'          : 'emailProtection',
-        '1.3.6.1.5.5.7.3.8'          : 'timeStamping',
-        '1.3.6.1.5.5.7.3.9'          : 'ocspSigning',
-        '1.2.840.113549.1.1.1'       : 'rsaEncryption',
-        '1.2.840.113549.1.1.5'       : 'sha1WithRSAEncryption',
-        '1.2.840.113549.1.1.7'       : 'rsaOAEP',
-        '1.2.840.113549.1.1.8'       : 'sha256WithRSAEncryption-mgf1',
-        '1.2.840.113549.1.1.10'      : 'rsaPSS',
-        '1.2.840.113549.1.1.11'      : 'sha256WithRSAEncryption',
-        '1.2.840.113549.1.1.12'      : 'sha384WithRSAEncryption',
-        '1.2.840.113549.1.1.13'      : 'sha512WithRSAEncryption',
-        '1.2.840.113549.1.1.14'      : 'sha224WithRSAEncryption',
-        '1.2.840.10045.2.1'          : 'ecPublicKey',
-        '1.2.840.10045.4.3.1'        : 'ecdsaWithSHA224',
-        '1.2.840.10045.4.3.2'        : 'ecdsaWithSHA256',
-        '1.2.840.10045.4.3.3'        : 'ecdsaWithSHA384',
-        '1.2.840.10045.4.3.4'        : 'ecdsaWithSHA512',
-        '1.3.101.110'                : 'x25519',
-        '1.3.101.111'                : 'x448',
-        '1.3.101.112'                : 'ed25519',
-        '1.3.101.113'                : 'ed448',
-        '1.2.840.10045.3.1.7'        : 'secp256r1',
-        '1.3.132.0.34'               : 'secp384r1',
-        '1.3.132.0.35'               : 'secp521r1',
-        '1.3.132.0.10'               : 'secp256k1',
-        '1.3.14.3.2.26'              : 'sha1',
-        '2.16.840.1.101.3.4.2.1'     : 'sha256',
-        '2.16.840.1.101.3.4.2.2'     : 'sha384',
-        '2.16.840.1.101.3.4.2.3'     : 'sha512',
-        '2.16.840.1.101.3.4.2.4'     : 'sha224',
-        '2.16.840.1.101.3.4.2.6'     : 'sha512-256',
-        '2.16.840.1.101.3.4.2.8'     : 'sha3-256',
-        '2.16.840.1.101.3.4.2.9'     : 'sha3-384',
-        '2.16.840.1.101.3.4.2.10'    : 'sha3-512',
-        '1.2.840.113549.1.7.1'       : 'data',
-        '1.2.840.113549.1.7.2'       : 'signedData',
-        '1.2.840.113549.1.7.3'       : 'envelopedData',
-        '1.2.840.113549.1.7.5'       : 'digestedData',
-        '1.2.840.113549.1.7.6'       : 'encryptedData',
-        '1.2.840.113549.1.9.1'       : 'emailAddress',
-        '1.2.840.113549.1.9.2'       : 'unstructuredName',
-        '1.2.840.113549.1.9.3'       : 'contentType',
-        '1.2.840.113549.1.9.4'       : 'messageDigest',
-        '1.2.840.113549.1.9.5'       : 'signingTime',
-        '1.2.840.113549.1.9.6'       : 'counterSignature',
-        '1.2.840.113549.1.9.14'      : 'extensionRequest',
-        '1.2.840.113549.1.9.15'      : 'smimeCapabilities',
-        '1.2.840.113549.1.12.1.3'    : 'pbeWithSHAAnd3KeyTripleDES',
-        '1.2.840.113549.1.12.1.6'    : 'pbeWithSHAAnd40BitRC2',
-        '1.2.840.113549.1.12.10.1.1' : 'keyBag',
-        '1.2.840.113549.1.12.10.1.2' : 'pkcs8ShroudedKeyBag',
-        '1.2.840.113549.1.12.10.1.3' : 'certBag',
-        '1.2.840.113549.1.12.10.1.5' : 'secretBag',
-        '1.2.840.113549.1.12.10.1.6' : 'safeContentsBag',
-        '2.16.840.1.101.3.4.1.2'     : 'aes128-CBC',
-        '2.16.840.1.101.3.4.1.6'     : 'aes128-GCM',
-        '2.16.840.1.101.3.4.1.22'    : 'aes192-CBC',
-        '2.16.840.1.101.3.4.1.26'    : 'aes192-GCM',
-        '2.16.840.1.101.3.4.1.42'    : 'aes256-CBC',
-        '2.16.840.1.101.3.4.1.46'    : 'aes256-GCM',
-        '1.2.840.113549.1.9.16.1.4'  : 'timestampToken',
-        '1.2.840.113549.1.9.16.2.12' : 'signingCertificate',
-        '0.9.2342.19200300.100.1.1'  : 'uid',
-        '0.9.2342.19200300.100.1.25' : 'domainComponent',
-        '1.3.6.1.4.1.311.20.2.3'     : 'userPrincipalName',
-        '1.3.6.1.4.1.311.60.2.1.3'   : 'jurisdictionCountry',
-        '1.3.6.1.4.1.311.2.1.12'     : 'spcSpOpusInfo',
-        '1.3.6.1.4.1.311.2.4.1'      : 'microsoftNestedSignature',
-        '1.2.840.113549.2.7'         : 'hmacWithSHA1',
-        '1.2.840.113549.2.9'         : 'hmacWithSHA256',
-        '1.2.840.113549.2.10'        : 'hmacWithSHA384',
-        '1.2.840.113549.2.11'        : 'hmacWithSHA512',
-    }
+    _OID_NAMES = OID_NAMES
 
     def __init__(
         self,
