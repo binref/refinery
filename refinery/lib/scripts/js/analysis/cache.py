@@ -538,7 +538,8 @@ class ModelCache(ModelCacheBase):
         """
         The semantic model, built or brought up to the tree as it stands; every key it revealed
         meanwhile (`refinery.lib.scripts.js.keys.KeyAssumptions.drained`) is told the run this cache
-        serves, and dropped outside one.
+        serves, and dropped outside one, and it keeps the names declared where an argument was read
+        as no text with the run (`refinery.lib.scripts.js.keys.KeyAssumptions.share`).
         """
         model = self._lazy('_model', lambda: ModelAssembler(self.root, self.model_options).build())
         self._take_reveals(model)
@@ -558,8 +559,12 @@ class ModelCache(ModelCacheBase):
         self._take_reveals(model)
 
     def _take_reveals(self, model: SemanticModel) -> None:
-        revealed = model.assumed_keys.drained()
-        if revealed and (keys := self.records.keys) is not None:
+        assumed = model.assumed_keys
+        revealed = assumed.drained()
+        if (keys := self.records.keys) is None:
+            return
+        assumed.share(keys.declared)
+        if revealed:
             keys.take(revealed)
 
     @property

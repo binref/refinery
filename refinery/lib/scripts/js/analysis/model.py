@@ -97,6 +97,7 @@ from refinery.lib.scripts.js.keys import (
     NO_IS_STRICTER,
     NO_KNOWN_KEYS,
     UNHELD,
+    ArgumentTexts,
     KeyAssumptions,
     KnownKeys,
     TextMatters,
@@ -120,6 +121,7 @@ from refinery.lib.scripts.js.lexer import is_identifier_name
 from refinery.lib.scripts.js.model import (
     ACCESSOR_INSTALL_METHODS,
     FUNCTION_NODES,
+    LOGICAL_ASSIGNMENT_OPERATORS,
     JsArrayExpression,
     JsArrayPattern,
     JsArrowFunctionExpression,
@@ -3264,8 +3266,8 @@ class _UpdateState:
     the facts of the program filed in place whose sites changed
     (`SemanticModel._file_reflective_sites`). *moved* holds, for each binding, the units whose
     record of its references changed in a group kept per unit (`note_moved`), and *rejudged* the
-    bindings whose references judged as a whole changed. *declared* holds, once a reader asked for
-    them, the names the program declares (`SemanticModel._declared_names`).
+    bindings whose references judged as a whole changed. *declared_noted* says whether the names the
+    program declares were kept with the key assumptions (`SemanticModel._note_the_declared_names`).
     """
     gone: list[Node] = field(default_factory=list)
     pieces_gone: list[Piece] = field(default_factory=list)
@@ -3286,7 +3288,7 @@ class _UpdateState:
     deletes_changed: bool = False
     published: int = 0
     stage: int = -1
-    declared: frozenset[str] | None = None
+    declared_noted: bool = False
 
     def note_moved(self, moving: Mapping[Binding, Collection[Node]]) -> None:
         """
@@ -4322,12 +4324,38 @@ _MOST_BUILT_FUNCTIONS = 16
 The most combinations of the choices of its texts a construction is read under where more than one
 of them has a choice; one with more is read as a text the parser does not read whole. One with a
 choice in a single text, as a helper handed a body by each of its calls is, is read under each
-choice: their number grows with the program, and only combinations grow faster.
+choice, up to `_MOST_CHOICES_OF_ONE_TEXT`: their number grows with the program, and only
+combinations grow faster.
+"""
+
+_MOST_CHOICES_OF_ONE_TEXT = 1 << 10
+"""
+The most choices a construction with a choice in a single text is read under (`_MOST_BUILT_FUNCTIONS`).
 """
 
 
-def _never(index: int, texts: tuple[str, ...]) -> bool:
-    return False
+def _never(index: int, texts: ArgumentTexts) -> frozenset[str]:
+    return frozenset()
+
+
+_STORING_WHOLE = frozenset({'='}) | LOGICAL_ASSIGNMENT_OPERATORS
+"""
+The operators of an assignment that stores its right side whole where it stores, as `=` does and a
+logical assignment does where it assigns at all.
+"""
+
+
+def _stored_values(assignment: JsAssignmentExpression) -> tuple[Node | None, ...]:
+    """
+    The operands whose value the assignment *assignment* may evaluate to and hand on whole: its
+    right side for `=`, either side for a logical assignment, and none for a compound one, whose
+    value no operand spells.
+    """
+    if assignment.operator == '=':
+        return (assignment.right,)
+    if assignment.operator in LOGICAL_ASSIGNMENT_OPERATORS:
+        return (assignment.left, assignment.right)
+    return ()
 
 
 GivenTexts = tuple[int, tuple[str, ...]]
@@ -4337,27 +4365,36 @@ argument reads as (`_read_program`, `_read_built_function`).
 """
 
 
-def _read_differently(
-    declared: frozenset[str],
+def _texts_read_differently(
+    assumptions: KeyAssumptions,
     declared_now: Callable[[], frozenset[str]],
     read_again: Callable[[GivenTexts], CodeReading | None],
     index: int,
-    texts: tuple[str, ...],
-) -> bool:
+    texts: ArgumentTexts,
+) -> frozenset[str]:
     """
-    Whether the code a site runs, read again (*read_again*) with the texts *texts* for the argument
-    at *index*, which the trusting model read as no text
-    (`refinery.lib.scripts.js.keys.KeyAssumptions.check_text`), is read otherwise than code it has
-    no text of: the parser does not read it whole, it reaches beyond the names it spells
-    (`_read_source`, `_read_built_function`), or it names a binding the program declared where the
-    argument was read (*declared*) or declares now (*declared_now*). Code naming nothing the
-    program declares and reaching nothing beyond its names, as code reading only built-ins does,
-    was read rightly as inert.
+    The texts *texts* the argument at *index* of a site may give, which the trusting model read as
+    no text (`refinery.lib.scripts.js.keys.KeyAssumptions.check_text`), where the code the site
+    runs, read again with them (*read_again*), is read otherwise than code it has no text of: the
+    parser does not read it whole, it reaches beyond the names it spells (`_read_source`,
+    `_read_built_function`), or it names a binding the program declared where an argument was read
+    so (`refinery.lib.scripts.js.keys.KeyAssumptions.declared`) or declares now (*declared_now*);
+    none otherwise. Code naming nothing the program declares and reaching nothing beyond its names,
+    as code reading only built-ins does, was read rightly as inert. A text a name holds that the
+    site does not read whole as the code it runs is data, and is left out.
     """
-    reading = read_again((index, texts))
-    if reading is None or reading.escapes:
-        return True
-    return not reading.names.isdisjoint(declared) or not reading.names.isdisjoint(declared_now())
+    held = tuple(text for text in texts.held if read_again((index, (text,))) is not None)
+    if not (chosen := (*texts.spelled, *held)):
+        return frozenset()
+    reading = read_again((index, chosen))
+    if (
+        reading is None
+        or reading.escapes
+        or not reading.names.isdisjoint(assumptions.declared)
+        or not reading.names.isdisjoint(declared_now())
+    ):
+        return frozenset(chosen)
+    return frozenset()
 
 
 def _call_through_a_comma(node: Node) -> JsCallExpression | JsNewExpression | None:
@@ -4458,12 +4495,14 @@ def _read_built_function(
     `await` the other kinds do not read. A text without one is read as an empty one, as code the
     trusting model takes for inert, and checked by *assumptions* for texts *matters* says code is
     read differently for. `None` where a choice builds a function the parser reads under none of
-    *kinds*, or where more than one text has a choice and they combine in more ways than
-    `_MOST_BUILT_FUNCTIONS`.
+    *kinds*, where more than one text has a choice and they combine in more ways than
+    `_MOST_BUILT_FUNCTIONS`, or where one has more choices than `_MOST_CHOICES_OF_ONE_TEXT`.
     """
     choices = [_texts_at(call, index, assumptions, matters, given) or ('',) for index in range(len(call.arguments))]
     varying = [len(texts) for texts in choices if len(texts) > 1]
     if len(varying) > 1 and math.prod(varying) > _MOST_BUILT_FUNCTIONS:
+        return None
+    if any(count > _MOST_CHOICES_OF_ONE_TEXT for count in varying):
         return None
     readings: list[CodeReading] = []
     for *parameters, body in itertools.product(*choices):
@@ -4477,14 +4516,6 @@ def _read_built_function(
             reading = reading._replace(escapes=True)
         readings.append(reading)
     return _joined(readings)
-
-
-def _reads_as_code(text: str) -> bool:
-    """
-    Whether the parser reads the text *text* whole as a program or as the body of a function
-    (`refinery.lib.scripts.js.analysis.texts.read_code`).
-    """
-    return read_code(text) is not None or read_code(built_function_source((), text), True) is not None
 
 
 def _texts_at(
@@ -4784,7 +4815,6 @@ class SemanticModel:
     _growth: Growth
     _recording_def_use: bool
     _built: bool
-    _declared_when_read: frozenset[str]
 
     def __init__(self, root: JsScript, options: ModelOptions):
         self.root = root
@@ -4805,7 +4835,6 @@ class SemanticModel:
         self._update = _UpdateState()
         self._recording_def_use = False
         self._built = False
-        self._declared_when_read = frozenset()
 
     @property
     def environment(self) -> HostEnvironment:
@@ -6049,44 +6078,44 @@ class SemanticModel:
                 passed.append(argument)
         return passed, complete
 
-    def texts_an_argument_may_give(self, argument: Node) -> tuple[str, ...]:
+    def texts_an_argument_may_give(self, argument: Node) -> ArgumentTexts:
         """
         The texts the program spells that the argument *argument* of a call that runs code may
         give, as the trusting model reads them once the model stands for the tree: those it spells
-        itself, through the forms that hand a value on (`forwarded_operands`), and where such a
-        value is a name, those of every value the name may hold (`_values_a_name_may_hold`) that
-        the parser reads whole as code (`_reads_as_code`). The trusting model takes code it has no
-        text of for inert, so a text spelled anywhere a value of the argument may come from is code
-        the call may run; a text a name holds that the parser does not read as code, as one a
-        decoder turns into code before the call, is data.
+        itself, through the forms that hand a value on (`forwarded_operands`, `_stored_values`),
+        and where such a value is a name, those every value the name may hold gives
+        (`_values_a_name_may_hold`). The trusting model takes code it has no text of for inert, so
+        a text spelled anywhere a value of the argument may come from is code the call may run.
         """
-        texts: dict[str, None] = {}
+        spelled: dict[str, None] = {}
+        held: dict[str, None] = {}
         seen: set[Binding] = set()
-        work: list[tuple[Node | None, bool]] = [(argument, True)]
+        work: list[tuple[Node | None, bool]] = [(argument, False)]
         while work:
-            node, spelled = work.pop()
+            node, through_a_name = work.pop()
             if node is None:
                 continue
-            if (operands := forwarded_operands(node)) is not None:
-                work.extend((operand, spelled) for operand in operands)
+            if isinstance(node, JsAssignmentExpression):
+                work.extend((value, through_a_name) for value in _stored_values(node))
                 continue
-            for text in code_texts(node, UNHELD):
-                if spelled or _reads_as_code(text):
-                    texts[text] = None
+            if (operands := forwarded_operands(node)) is not None:
+                work.extend((operand, through_a_name) for operand in operands)
+                continue
+            (held if through_a_name else spelled).update(dict.fromkeys(code_texts(node, UNHELD)))
             if not isinstance(node, JsIdentifier) or (binding := self.resolve(node)) is None or binding in seen:
                 continue
             seen.add(binding)
-            work.extend((value, False) for value in self._values_a_name_may_hold(binding))
-        return tuple(texts)
+            work.extend((value, True) for value in self._values_a_name_may_hold(binding))
+        return ArgumentTexts(tuple(spelled), tuple(held))
 
     def _values_a_name_may_hold(self, binding: Binding) -> Iterator[Node | None]:
         """
         Every value expression the program may store under *binding* whole: the initializer of a
         declarator storing into it (`stores_elsewhere`), the default of a parameter and what each
-        invocation of its function through a name holding it passes there
-        (`_arguments_passed_at`), the right side of each plain `=` written through a reference, a
-        write through an alias of the global object among them, and of each store into the global
-        object under a key only the runtime knows where the binding is a property of that object
+        invocation of its function passes there (`_arguments_passed_at`), the right side of each
+        assignment written through a reference that stores it whole (`_STORING_WHOLE`), a write
+        through an alias of the global object among them, and of each store into the global object
+        under a key only the runtime knows where the binding is a property of that object
         (`opaque_global_write_replacement_sites`). The walk reads the records of references the
         model keeps across its updates, so that asking it at the end of a round costs no answer an
         update dropped for code no edit touched.
@@ -6105,20 +6134,23 @@ class SemanticModel:
             targets.extend(self.opaque_global_write_replacement_sites(binding) or ())
         for target in targets:
             assignment = target.parent
-            if isinstance(assignment, JsAssignmentExpression) and assignment.operator == '=' and assignment.left is target:
+            if (
+                isinstance(assignment, JsAssignmentExpression)
+                and assignment.operator in _STORING_WHOLE
+                and assignment.left is target
+            ):
                 yield assignment.right
 
     def _arguments_passed_at(self, function: JsFunctionNode, position: int) -> Iterator[Node]:
         """
         What each invocation of *function*, or of the class it constructs, passes at *position*
-        (`_invocation`, `_passed_at`) where it is invoked as it is written or through a name
-        holding it: the name its declaration binds or a declarator or a plain `=` stores it under,
-        and in turn each name a read of one of those is stored under; a class extending it passes
-        what the `super` calls of its constructor pass, and one without a constructor of its own
-        what it is invoked with (`_super_calls`). A listing of what the calls
-        `arguments_through_calls` shows pass that reads the records of references the model keeps
-        across its updates; a call it does not find passes nothing here, as a value the trusting
-        model has no text of runs nothing.
+        (`_invocation`, `_passed_at`) where it is invoked as it is written or through a name or an
+        entry of an object holding it (`_names_holding`, `_entries_selecting`), and in turn through
+        the names and entries holding what such a read gives; a class extending it passes what the
+        `super` calls of its constructor pass, and one without a constructor of its own what it is
+        invoked with (`_super_calls`). A listing of what the calls `arguments_through_calls` shows
+        pass that reads the records of references the model keeps across its updates; a call it does
+        not find passes nothing here, as a value the trusting model has no text of runs nothing.
         """
         seen: set[Binding] = set()
         work: list[Node] = [constructed_class(function) or function]
@@ -6128,8 +6160,7 @@ class SemanticModel:
                 argument, _ = _passed_at(invocation[0], position)
                 if argument is not None:
                     yield argument
-                continue
-            if (extending := _extended_by(value)) is not None:
+            elif (extending := _extended_by(value)) is not None:
                 if (calls := _super_calls(extending)) is None:
                     work.append(extending)
                 for call in calls or ():
@@ -6137,30 +6168,58 @@ class SemanticModel:
                     if argument is not None:
                         yield argument
                 continue
-            binding = self._name_storing(value)
-            if binding is not None and binding not in seen:
-                seen.add(binding)
-                work.extend(binding.reads)
+            for binding in self._names_holding(value):
+                if binding not in seen:
+                    seen.add(binding)
+                    work.extend(binding.reads)
+            work.extend(self._entries_selecting(value, seen))
 
-    def _name_storing(self, value: Node) -> Binding | None:
+    def _names_holding(self, value: Node) -> Iterator[Binding]:
         """
-        The binding the value *value* is stored under whole: the one a function or class
-        declaration binds for what it declares, and the one a declarator storing into the `var` it
-        declares or a plain `=` to a name stores it in; `None` for any other value.
+        The bindings the value *value* is held under: the one a function or class declaration
+        binds for what it declares, the own name of a function or class expression, and the one a
+        declarator storing into the `var` it declares or a plain `=` to a name stores it in, through
+        any parentheses written around it.
         """
-        parent = value.parent
         if isinstance(value, (JsFunctionDeclaration, JsClassDeclaration)):
-            return None if value.id is None else self.binding_of(value.id)
-        if isinstance(parent, JsVariableDeclarator) and parent.init is value and isinstance(parent.id, JsIdentifier):
-            return None if self.stores_elsewhere(parent.id) else self.binding_of(parent.id)
-        if (
+            if value.id is not None and (binding := self.binding_of(value.id)) is not None:
+                yield binding
+            return
+        if isinstance(value, (JsFunctionExpression, JsClassExpression)) and value.id is not None:
+            if (binding := self.binding_of(value.id)) is not None:
+                yield binding
+        parent = enclosing_operator(value)
+        if isinstance(parent, JsVariableDeclarator) and strip_parens(parent.init) is value:
+            if isinstance(parent.id, JsIdentifier) and not self.stores_elsewhere(parent.id):
+                if (binding := self.binding_of(parent.id)) is not None:
+                    yield binding
+        elif (
             isinstance(parent, JsAssignmentExpression)
             and parent.operator == '='
-            and parent.right is value
+            and strip_parens(parent.right) is value
             and isinstance(parent.left, JsIdentifier)
         ):
-            return self.resolve(parent.left)
-        return None
+            if (binding := self.resolve(parent.left)) is not None:
+                yield binding
+
+    def _entries_selecting(self, value: Node, seen: set[Binding]) -> Iterator[Node]:
+        """
+        Every member access that reads the value *value* off an object literal holding it under a
+        key the text spells, through a name holding the literal (`_names_holding`), as `o.run` reads
+        the function of `var o = { run: function (s) { ... } }`. The names are added to *seen*.
+        """
+        entry = enclosing_operator(value)
+        if not isinstance(entry, JsProperty) or strip_parens(entry.value) is not value:
+            return
+        if (key := key_text(entry)) is None or not isinstance(table := entry.parent, JsObjectExpression):
+            return
+        for binding in self._names_holding(table):
+            if binding in seen:
+                continue
+            seen.add(binding)
+            for read in binding.reads:
+                if (access := enclosing_member_access(read)) is not None and key_text(access) == key:
+                    yield access
 
     @read_path(ReadKind.CALLS)
     def parameter_never_passed(self, binding: Binding, *, own_keys: bool = False) -> bool:
@@ -8802,36 +8861,43 @@ class SemanticModel:
         """
         What the function the construction *call* builds of one of *kinds* spells
         (`_read_built_function`), an argument without a text checked by *assumptions* against the
-        same reading made again (`_read_differently`).
+        same reading made again (`_texts_read_differently`).
         """
         environment = self.environment
         again = functools.partial(_read_built_function, call, kinds, UNHELD, environment, _never)
-        matters = functools.partial(_read_differently, self._declared_names(), self._names_declared_now, again)
-        return _read_built_function(call, kinds, assumptions, environment, matters)
+        return _read_built_function(call, kinds, assumptions, environment, self._text_matters(again))
 
     def _read_evaluation(self, call: JsCallExpression, assumptions: KeyAssumptions) -> CodeReading | None:
         """
         What the program the call *call* of `eval` or of a timer runs spells (`_read_program`), an
         argument without a text checked by *assumptions* against the same reading made again
-        (`_read_differently`).
+        (`_texts_read_differently`).
         """
         environment = self.environment
         again = functools.partial(_read_program, call, UNHELD, environment, _never)
-        matters = functools.partial(_read_differently, self._declared_names(), self._names_declared_now, again)
-        return _read_program(call, assumptions, environment, matters)
+        return _read_program(call, assumptions, environment, self._text_matters(again))
 
-    def _declared_names(self) -> frozenset[str]:
+    def _text_matters(self, again: Callable[[GivenTexts], CodeReading | None]) -> TextMatters:
         """
-        The names the program declares in any of its scopes, as the update in progress builds them,
-        found once for the update (`_names_declared_now`), with those it declared in every earlier
-        update of the model that asked: an argument a build read as no text is read so again by
-        each update that builds its unit again, and a declaration an update in between removed for
-        that reading is weighed as the first reading weighed it.
+        What the reading *again* of a site reveals of the texts an argument it read as no text may
+        give (`_texts_read_differently`), weighed against the names the program declared where an
+        argument was read so (`_note_the_declared_names`) and those it declares then.
         """
-        if (declared := self._update.declared) is None:
-            declared = self._declared_when_read = self._declared_when_read | self._names_declared_now()
-            self._update.declared = declared
-        return declared
+        self._note_the_declared_names()
+        return functools.partial(_texts_read_differently, self.assumed_keys, self._names_declared_now, again)
+
+    def _note_the_declared_names(self) -> None:
+        """
+        Keep the names the program declares in any of its scopes, as the update in progress builds
+        them, with the names declared where an argument was read as no text
+        (`refinery.lib.scripts.js.keys.KeyAssumptions.declared`), once for the update: an argument
+        a build read as no text is read so again by each update that builds its unit again, and a
+        declaration an update in between removed for that reading is weighed as the first reading
+        weighed it.
+        """
+        if not self._update.declared_noted:
+            self.assumed_keys.declared.update(self._names_declared_now())
+            self._update.declared_noted = True
 
     def _names_declared_now(self) -> frozenset[str]:
         """

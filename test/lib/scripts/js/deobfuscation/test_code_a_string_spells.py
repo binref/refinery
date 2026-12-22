@@ -333,6 +333,9 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
                 "let x = 5; var code = 'console.log(1)'; var k = process.argv.length > 99 ? 'zzz' : 'code';"
                 " this[k] = 'console.log(x)'; eval(code);"
             ),
+            'a logical assignment': (
+                "let x = 5; var code; code ??= 'console.log(x)'; eval(code);"
+            ),
         }, models=(False,))
 
     def test_a_helper_evaluating_its_parameter_keeps_what_the_texts_handed_to_it_read(self):
@@ -349,7 +352,26 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             'declaring parseInt': (
                 "function run(s) { eval(s); return parseInt('5'); } console.log(run('var parseInt = function () { return 9; }'));"
             ),
+            'a method of an object literal': (
+                "var o = { run: function (s) { eval(s); } }; var k = 1; o.run('k = 2'); console.log(k);"
+            ),
+            'a function expression calling itself by its own name': (
+                "var k = 5; (function r(s, n) { if (n) return r('console.log(k)', 0); eval(s); })('', 1);"
+            ),
+            'a helper stored in parentheses': (
+                "var k = 1; var run = (function (s) { eval(s); }); run('k = 2'); console.log(k);"
+            ),
         }, models=(False,))
+
+    def test_a_text_only_a_constructed_body_reads_does_not_stop_the_folds_beside_an_eval(self):
+        self.assertEqual(
+            folded(
+                "function ex(s, f) { return f ? Function(s)() : eval(s); } ex('return 1', 1); ex('1', 0);"
+                " console.log(parseInt('7'));",
+                strict=False,
+            ),
+            "function ex(s, f) {\n  return f ? Function(s)() : eval(s);\n}\nex('return 1', 1);\nex('1', 0);\nconsole.log(7);",
+        )
 
     def test_a_helper_handed_more_bodies_than_a_construction_combines_does_not_stop_the_folds(self):
         self.assertEqual(

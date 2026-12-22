@@ -210,7 +210,6 @@ def update_semantic_model(model: SemanticModel, changes: ChangeSet) -> SemanticM
 _ASKED = frozenset({
     '_answers',
     'assumed_keys',
-    '_declared_when_read',
 })
 
 _NOT_DUMPED = frozenset({
@@ -335,10 +334,9 @@ def semantic_models_agree(kept: SemanticModel, fresh: SemanticModel) -> bool:
     Whether *kept*, a model updated in place, holds what *fresh*, one built from scratch over the
     same tree, holds (`dump_semantic_model`), with what the code of each unit gives the facts of the
     program, which a kept model keeps across updates. The reuse check of the kept slot asks it
-    (`refinery.lib.scripts.modelcache.ModelCacheBase.check_reuse`). The answers a model stores, the
-    key assumptions they record and the names declared where they read an argument as no text grow
-    as the model is asked, and the check is made of a kept model that was asked questions before:
-    the answers and those names are left out, and of the assumptions the
+    (`refinery.lib.scripts.modelcache.ModelCacheBase.check_reuse`). The answers a model stores and
+    the key assumptions they record grow as the model is asked, and the check is made of a kept
+    model that was asked questions before: the answers are left out, and of the assumptions the
     kept model holds at least every one the fresh model holds. One that an answer asked before left
     behind makes a fold that spells its key renew the models, and no answer wrong. The kept model
     also still holds what the tests of each unit it did not record again assumed of a key, where it

@@ -5051,6 +5051,20 @@ class TestAnUnpackedBodyKeepsItsOwnDeclarationsFromTheLaterScriptsOfThePage(Test
         )
 
 
+class TestATextANameHoldsThatNoPathHandsToTheEvalNamesNothing(TestBase):
+
+    @backlog
+    def test_the_names_it_spells_are_folded_as_beside_a_text_naming_none(self):
+        self.assertEqual(
+            folded(
+                "var a = 1, b = 2; var p = 'a/b'; p = process.argv.length > 99 ? 'x' : 'console.log(1)'; eval(p);"
+                ' console.log(a + b);',
+                strict=False,
+            ),
+            "var p = 'a/b';\np = process.argv.length > 99 ? 'x' : 'console.log(1)';\neval(p);\nconsole.log(3);",
+        )
+
+
 @requires_node
 class TestAStringTimerCalledUnderAnotherNameRunsItsText(TestBase):
 
