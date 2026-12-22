@@ -3377,6 +3377,20 @@ class TestACallOfANameADirectEvalMayReassign(TestBase):
     def test_a_call_of_that_function_made_before_the_eval_clears(self):
         self.assertTrue(self._call_of_f_clears('var s; var g = function () { }; function f() { g(); } f(); eval(s);'))
 
+    def test_a_function_resuming_after_its_call_returned_calls_a_name_only_code_it_reads_may_rebind_as_it_reads_it(self):
+        for label, function in {
+            'async': 'async function f() { await 0; return h(); }',
+            'a generator': 'function* f() { yield h(); }',
+        }.items():
+            with self.subTest(label):
+                self.assertEqual(
+                    {
+                        'nothing else': _call_summary(F'function h() {{ return 1; }} {function} f();', 'f').calls_unknown,
+                        'an eval': _call_summary(F'var s; function h() {{ return 1; }} {function} f(); eval(s);', 'f').calls_unknown,
+                    },
+                    {'nothing else': False, 'an eval': True},
+                )
+
 
 class _Said(NamedTuple):
     flags: frozenset[str]

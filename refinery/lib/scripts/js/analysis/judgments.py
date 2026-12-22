@@ -1641,13 +1641,23 @@ class EffectJudgments:
         Whether *call* reads its callee through a name code running in the global scope may name
         (`refinery.lib.scripts.js.analysis.model.SemanticModel.global_code_finds`): code the model
         cannot read may give that name another function before the call reads it, which only the
-        point of the call can order (`refinery.lib.scripts.js.analysis.effects.EffectModel.call_clearable`).
+        point of the call can order
+        (`refinery.lib.scripts.js.analysis.effects.EffectModel.call_clearable`).
         """
         callee = call.tag if isinstance(call, JsTaggedTemplateExpression) else call.callee
         if not isinstance(callee, JsIdentifier):
             return False
         binding = self.model.resolve(callee)
         return binding is not None and self.model.global_code_finds(binding)
+
+    def code_may_rebind_a_global_name(self) -> bool:
+        """
+        Whether the program holds code the model cannot read that may give a name code in the
+        global scope finds another value: a reflection surface, a store on the global object under
+        a key only the runtime knows, or a text the trusting model reads that spells a name.
+        """
+        model = self.model
+        return model.has_reflection_surface() or model.has_opaque_global_write() or bool(model.trusted_text_sites().named)
 
     def calls_a_pure_intrinsic(
         self,

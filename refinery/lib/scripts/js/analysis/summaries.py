@@ -795,8 +795,10 @@ def last_step(judgments: EffectJudgments, func: Node, merged: EffectSummary) -> 
     can be called outside it
     (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments._keeps_its_closures`); and a run
     that wraps its return, which goes on after the call returned, calls what no call site can order
-    where it calls through a name code in the global scope may name. The step is asked again at
-    every update for the dead-zone answers it took (`update_summaries`).
+    where it calls through a name code in the global scope may name and the program holds code that
+    may rebind such a name
+    (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.code_may_rebind_a_global_name`).
+    The step is asked again at every update for the dead-zone answers it took (`update_summaries`).
     """
     model = judgments.model
     throws = merged.throws
@@ -824,10 +826,15 @@ def last_step(judgments: EffectJudgments, func: Node, merged: EffectSummary) -> 
             if owned and judgments._keeps_its_closures(func):
                 captured_writes = captured_writes - owned
                 written_bindings = written_bindings - owned
+        resumes_into_a_global_name = (
+            wraps
+            and merged.calls_through_a_global_name
+            and judgments.code_may_rebind_a_global_name()
+        )
     summary = _kept_summary(
         merged.writes_global,
         throws,
-        merged.calls_unknown or wraps and merged.calls_through_a_global_name,
+        merged.calls_unknown or resumes_into_a_global_name,
         merged.mutates_returned_local,
         wraps,
         captured_writes,

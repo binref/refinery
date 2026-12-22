@@ -1855,42 +1855,42 @@ class JsUnusedCodeRemoval(UnitTransformer):
                 for stmt in body
                 if not isinstance(stmt, JsFunctionDeclaration)
             }
+            clears: dict[str, bool] = {}
             extended = True
             while extended:
                 extended = False
                 for name, func in list(functions.items()):
                     if name in defunct:
                         continue
-                    assumed_pure = defunct
-                    if self.effects.summary_of(func).is_pure and self._each_call_clears(name, body):
-                        assumed_pure = defunct | {name}
-                    orphan = True
-                    has_reference = False
+                    referencing: list[JsExpressionStatement] = []
                     for stmt in body:
-                        if stmt is func:
-                            continue
                         if isinstance(stmt, JsFunctionDeclaration):
                             continue
-                        names_in_stmt = stmt_names.get(id(stmt), frozenset())
-                        if name not in names_in_stmt:
+                        if name not in stmt_names.get(id(stmt), frozenset()):
                             continue
-                        has_reference = True
-                        if stmt not in preserved:
-                            orphan = False
-                            break
-                        if not isinstance(stmt, JsExpressionStatement):
-                            orphan = False
-                            break
                         if (
-                            stmt.expression is None
+                            stmt not in preserved
+                            or not isinstance(stmt, JsExpressionStatement)
+                            or stmt.expression is None
                             or isinstance(stmt.expression, JsAssignmentExpression)
-                            or not self._is_removable(stmt.expression, assumed_pure)
                         ):
-                            orphan = False
                             break
-                    if orphan and has_reference:
-                        defunct.add(name)
-                        extended = True
+                        referencing.append(stmt)
+                    else:
+                        if not referencing:
+                            continue
+                        assumed_pure = defunct
+                        if self.effects.summary_of(func).is_pure:
+                            if name not in clears:
+                                clears[name] = self._each_call_clears(name, referencing)
+                            if clears[name]:
+                                assumed_pure = defunct | {name}
+                        if all(
+                            stmt.expression is not None and self._is_removable(stmt.expression, assumed_pure)
+                            for stmt in referencing
+                        ):
+                            defunct.add(name)
+                            extended = True
         statements = list(body)
         answering = (
             index
@@ -1913,16 +1913,15 @@ class JsUnusedCodeRemoval(UnitTransformer):
         if lists.apply():
             self.mark_changed()
 
-    def _each_call_clears(self, name: str, body: list[Statement]) -> bool:
+    def _each_call_clears(self, name: str, statements: list[JsExpressionStatement]) -> bool:
         """
-        Whether every call of *name* in the statements of *body* other than the function
-        declarations may be cleared where it stands (`_call_established`): a function the sweep
-        takes for pure is pure at each of its calls only where code the model cannot read leaves
-        the names its run reaches a function through holding it there.
+        Whether every call of *name* in *statements*, the statements of the list that name it, may
+        be cleared where it stands (`_call_established`): a function the sweep takes for pure is
+        pure at each of its calls only where code the model cannot read leaves the names its run
+        reaches a function through holding it there, and only where each call is past the dead zone
+        of every `let`, `const` or `class` it reads.
         """
-        for stmt in body:
-            if isinstance(stmt, JsFunctionDeclaration):
-                continue
+        for stmt in statements:
             for node in stmt.walk():
                 if (
                     isinstance(node, JsCallExpression)

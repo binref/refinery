@@ -635,10 +635,10 @@ class EffectModel(EffectJudgments):
         the callee itself excuses — and unless code the model cannot read leaves every name the
         call and its run reach a function through holding that function where the call runs
         (`_names_hold_their_functions`), as the trust at the call answers, which *trust* gives
-        where it is needed. Past that
-        gate, an inline function-expression callee (defined at the call site, hence always in
-        place) qualifies, and a call resolving to a single named local function qualifies when
-        *callee_established* accepts it; an unresolved or ambiguous callee does not.
+        where it is needed. Past that gate, an inline function-expression callee (defined at the
+        call site, hence always in place) qualifies, and a call resolving to a single named local
+        function qualifies when *callee_established* accepts it; an unresolved or ambiguous
+        callee does not.
 
         The resolution, the intrinsic case, the dead-zone gate, and the inline-callee case live
         here so callers supply only the ordering judgments their layer can make. An ordering-free
@@ -694,15 +694,6 @@ class EffectModel(EffectJudgments):
                 return False
             return (anchored or trust()).cleared
         return True
-
-    def code_may_rebind_a_global_name(self) -> bool:
-        """
-        Whether the program holds code the model cannot read that may give a name code in the
-        global scope finds another value: a reflection surface, a store on the global object under
-        a key only the runtime knows, or a text the trusting model reads that spells a name.
-        """
-        model = self.model
-        return model.has_reflection_surface() or model.has_opaque_global_write() or bool(model.trusted_text_sites().named)
 
     def _established_call_default(self, call: JsCallExpression | JsNewExpression) -> bool:
         """
