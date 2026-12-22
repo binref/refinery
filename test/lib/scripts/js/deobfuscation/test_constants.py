@@ -3348,6 +3348,14 @@ A_TYPEOF_OF_A_LOCAL_HOLDING_A_NAME_NOTHING_BINDS = {
             """),
         ('', 'ReferenceError'),
     ),
+    'a local of a function holding a global an assignment the run never makes creates': Program(
+        a_program("""
+            function f() { var r = g; return typeof r; }
+            function never() { g = 1; }
+            try { console.log(f()); } catch (e) { console.log(e.name); }
+            """),
+        prints('ReferenceError'),
+    ),
 }
 
 

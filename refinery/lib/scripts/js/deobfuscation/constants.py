@@ -103,14 +103,12 @@ class _CrossingRead(NamedTuple):
     """
     A read of a constant in a run other than the one of the scope declaring it, with what the code
     around it says: the computed member access it is the object of (*member*) and the constant the
-    access names (*element*), both `None` for a plain read, the run evaluating it (*run*), and
-    whether a `typeof` reads it (*by_typeof*, `_read_by_typeof`).
+    access names (*element*), both `None` for a plain read, and the run evaluating it (*run*).
     """
     node: JsIdentifier
     member: JsMemberExpression | None
     element: Node | None
     run: Node
-    by_typeof: bool
 
 
 class _DeclaratorRemoval(NamedTuple):
@@ -439,16 +437,13 @@ def _read_by_typeof(read: Node) -> bool:
 
 def _a_name_whose_read_may_throw(value: Node, model: SemanticModel) -> bool:
     """
-    Whether *value* is a name nothing resolves, bound neither by the file nor by every host the
-    environment covers (`refinery.lib.scripts.js.analysis.environment.HostEnvironment.provides`), so
-    that a read of it may throw a `ReferenceError`.
+    Whether *value* is a name a read of which may throw a `ReferenceError` where it stands
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.read_may_throw`): one nothing declares
+    and no host the environment covers guarantees, a global only an assignment creates, or one that
+    may be absent.
     """
     name = strip_parens(value)
-    return (
-        isinstance(name, JsIdentifier)
-        and model.resolve(name) is None
-        and not model.environment.provides(name.name)
-    )
+    return isinstance(name, JsIdentifier) and model.read_may_throw(name)
 
 
 def _read_runs_once_with(declarator: JsVariableDeclarator, read: Node) -> bool:
@@ -1123,7 +1118,7 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
                 run = runs.run_of(node)
                 if run is owner or model.is_shadowed(node.name, node, outer):
                     return
-                reads.append(_CrossingRead(node, member, element, run, _read_by_typeof(node)))
+                reads.append(_CrossingRead(node, member, element, run))
 
             model.reading_around_the_reads_of(binding, read_around)
             if not reads:
@@ -1150,8 +1145,6 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
                     and isinstance(entry.value, JsIdentifier)
                     and model.lookup(entry.value.name, model.scope_of(read.node)) is not None
                 ):
-                    continue
-                if read.by_typeof and _a_name_whose_read_may_throw(entry.value, model):
                     continue
                 substitutions.append(_Substitution(read.node, value, binding))
         return substitutions
