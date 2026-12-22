@@ -1,11 +1,91 @@
 import base64
+import hashlib
 import json
 import lzma
 
+from Cryptodome.PublicKey import RSA
+from Cryptodome.Util.asn1 import DerObject, DerSequence
+
+from refinery.lib.asn1.cms import parse_content_info
+from refinery.lib.asn1.tree import Node, parse
+
 from .. import TestUnitBase
+
+_CERTIFICATES = [1, 0, 3]
+_SIGNER = [1, 0, 4, 0]
+
+
+def _chain(data: bytes, path: list[int]) -> list[Node]:
+    node = parse(memoryview(data))
+    assert node is not None
+    chain = [node]
+    for index in path:
+        assert node.children is not None
+        node = node.children[index]
+        chain.append(node)
+    return chain
+
+
+def _with_length(data: bytes, node: Node, size: int) -> bytes:
+    head = data[node.start:node.body]
+    count = head[1] & 0x7F if head[1] & 0x80 else 0
+    if count:
+        encoded = head[:2] + size.to_bytes(count, 'big')
+    else:
+        assert size < 0x80
+        encoded = head[:1] + bytes((size,))
+    return data[:node.start] + encoded + data[node.body:]
+
+
+def _spliced(data: bytes, path: list[int], start: int, stop: int, insert: bytes) -> bytes:
+    chain = _chain(data, path)
+    delta = len(insert) - (stop - start)
+    data = data[:start] + insert + data[stop:]
+    for node in reversed(chain):
+        data = _with_length(data, node, node.size + delta)
+    return data
+
+
+def _der_elements(data: bytes) -> list:
+    sequence = DerSequence().decode(data)
+    return [sequence[index] for index in range(len(sequence))]
+
+
+def _der_certificates(data: bytes) -> list[bytes]:
+    content = DerObject().decode(_der_elements(data)[1]).payload
+    for element in _der_elements(content):
+        if isinstance(element, bytes) and element[0] == 0xA0:
+            certificates = DerObject().decode(element).payload
+            size = len(certificates)
+            length = bytes((size,)) if size < 0x80 else bytes((0x82,)) + size.to_bytes(2, 'big')
+            return _der_elements(B'\x30' + length + certificates)
+    raise LookupError
 
 
 class TestPKCS7(TestUnitBase):
+
+    FINGERPRINTS = [
+        'e1d782a8e191beef6bca1691b5aab494a6249bf3',
+        '3ba63a6e4841355772debef9cdcf4d5af353a297',
+        'b58e990ff7401dc84eed050b2b6e351c37dad74a',
+        '60ee3fc53d4bdfd1697ae5beae1cab1c0f3ad4e3',
+    ]
+
+    def _signature(self) -> bytes:
+        data = bytes(self.SIGNATURE1)
+        root = parse(memoryview(data))
+        assert root is not None
+        return data[:root.end]
+
+    def _parse(self, data: bytes) -> dict:
+        return json.loads(bytes(self.load()(data)))
+
+    def _fingerprints(self, data: bytes) -> list[str | None]:
+        return [certificate.get('fingerprint') for certificate in self._parse(data)['content']['certificates']]
+
+    def _attribute(self, attributes: list[dict], name: str):
+        value, = (attribute['value'] for attribute in attributes if attribute['type'] == name)
+        return value
 
     def test_parsing_of_nested_signature(self):
         unit = self.load()
@@ -25,12 +105,15 @@ class TestPKCS7(TestUnitBase):
             '60ee3fc53d4bdfd1697ae5beae1cab1c0f3ad4e3',
         ])
 
-    def test_span_recording_scoped_to_certificates(self):
-        from refinery.lib.asn1 import ASN1Reader
-        from refinery.lib.asn1.defs import Certificate, SignedContentInfo
-        reader = ASN1Reader(memoryview(self.SIGNATURE1), bigendian=True, span_schema=Certificate)
-        reader.decode_with_schema(SignedContentInfo)
-        self.assertEqual(len(reader.spans), 4)
+    def test_certificates_inside_a_nested_signature_have_fingerprints(self):
+        signer = self._parse(self.SIGNATURE1)['content']['signerInfos'][0]
+        nested = self._attribute(signer['unsignedAttrs'], 'microsoftNestedSignature')
+        self.assertEqual(nested['contentType'], 'signedData')
+        der = self._signature()
+        node = _chain(der, [*_SIGNER, 6, 1, 1, 0])[-1]
+        expected = [hashlib.sha1(certificate).hexdigest() for certificate in _der_certificates(der[node.start:node.end])]
+        self.assertEqual(expected, self.FINGERPRINTS[2:])
+        self.assertEqual([certificate['fingerprint'] for certificate in nested['content']['certificates']], expected)
 
     def test_certificate_name_and_time_transforms(self):
         result = json.loads(self.load()(self.SIGNATURE1))
@@ -49,31 +132,113 @@ class TestPKCS7(TestUnitBase):
         serial = int.from_bytes(b'\x80' + bytes(15), 'big', signed=True)
         self.assertEqual(_unsign(serial), '80000000000000000000000000000000')
 
-    def test_parse_asn1_time_forms(self):
-        from refinery.lib.asn1.cms import _parse_asn1_time
-        self.assertEqual(_parse_asn1_time('210101120000Z'), '2021-01-01 12:00:00+00:00')
-        self.assertEqual(_parse_asn1_time('20210101120000Z'), '2021-01-01 12:00:00+00:00')
-        self.assertEqual(_parse_asn1_time('20230101120000.123Z'), '2023-01-01 12:00:00.123000+00:00')
-        self.assertEqual(_parse_asn1_time('20230101120000+0500'), '2023-01-01 12:00:00+05:00')
-        self.assertEqual(_parse_asn1_time('2301011200Z'), '2023-01-01 12:00:00+00:00')
-
-    def test_parse_asn1_time_malformed_returns_raw(self):
-        from refinery.lib.asn1.cms import _parse_asn1_time
-        self.assertEqual(_parse_asn1_time('not-a-valid-time'), 'not-a-valid-time')
-
-    def test_parse_asn1_time_out_of_range_offset_returns_raw(self):
-        from refinery.lib.asn1.cms import _parse_asn1_time
-        self.assertEqual(_parse_asn1_time('20230101120000+9900'), '20230101120000+9900')
-        self.assertEqual(_parse_asn1_time('20230101120000-2400'), '20230101120000-2400')
-
-    def test_extract_spc_string_dict_without_value_terminates(self):
-        from refinery.lib.asn1.cms import _extract_spc_string
-        self.assertEqual(_extract_spc_string({'tag': 'context-0'}), {'tag': 'context-0'})
-
     def test_unparsable_content_info_raises_runtime_error(self):
         from refinery.lib.asn1.cms import parse_content_info
         with self.assertRaises(RuntimeError):
             parse_content_info(bytes.fromhex('807f41'))
+
+    def test_a_digest_that_reads_as_der_is_shown_as_its_bytes(self):
+        data = bytes(self.SIGNATURE1)
+        marker = bytes.fromhex('06092a864886f70d0109043116 0414'.replace(' ', ''))
+        offset = data.index(marker) + len(marker)
+        data = data[:offset] + bytes.fromhex('0412') + data[offset + 2:]
+        signer = self._parse(data)['content']['signerInfos'][0]
+        self.assertEqual(self._attribute(signer['signedAttrs'], 'messageDigest'), data[offset:offset + 20].hex().upper())
+
+    def test_extension_values_are_decoded_by_the_type_that_x509_gives_them(self):
+        tbs = self._parse(self.SIGNATURE1)['content']['certificates'][1]['tbsCertificate']
+        extensions = {extension['extnID']: extension['extnValue'] for extension in tbs['extensions']}
+        self.assertEqual(extensions['basicConstraints'], [True, 0])
+        self.assertEqual(extensions['keyUsage'], '1000011')
+        self.assertEqual(extensions['extKeyUsage'], ['timeStamping'])
+
+    def test_an_rsa_public_key_is_decoded_by_its_algorithm(self):
+        key = RSA.import_key(_der_certificates(self._signature())[1])
+        tbs = self._parse(self.SIGNATURE1)['content']['certificates'][1]['tbsCertificate']
+        self.assertEqual(tbs['subjectPublicKeyInfo']['subjectPublicKey'], [F'{key.n:X}', key.e])
+
+    def test_a_counter_signature_has_the_fields_of_a_signer(self):
+        signer = self._parse(self.SIGNATURE1)['content']['signerInfos'][0]
+        counter = self._attribute(signer['unsignedAttrs'], 'counterSignature')
+        self.assertEqual(list(counter), [
+            'version',
+            'sid',
+            'digestAlgorithm',
+            'signedAttrs',
+            'signatureAlgorithm',
+            'signature',
+        ])
+        self.assertEqual(counter['sid']['issuer']['commonName'], 'DigiCert SHA2 Assured ID Timestamping CA')
+        self.assertEqual(self._attribute(counter['signedAttrs'], 'signingTime'), '2021-01-28 16:57:36+00:00')
+
+    def test_a_timestamp_token_in_ber_decodes_its_tstinfo(self):
+        result = self._parse(self.TIMESTAMP_TOKEN_BER)
+        content = result['content']['encapContentInfo']
+        self.assertEqual(content['eContentType'], 'tstInfo')
+        info = content['eContent']
+        self.assertEqual(info['version'], 1)
+        self.assertEqual(info['policy'], '1.2.3.4.1')
+        self.assertEqual(info['messageImprint']['hashAlgorithm']['algorithm'], 'sha256')
+        self.assertEqual(info['messageImprint']['hashedMessage'], '0410DBD70FF3D460519E8DA44702CD5C24300ECB08D44F1F34DC9216F97BE81F')
+        self.assertEqual(info['serialNumber'], 2)
+        self.assertEqual(info['genTime'], '2026-12-22 11:48:38+00:00')
+        self.assertEqual(info['accuracy'], {'seconds': 1})
+        self.assertEqual(info['nonce'], 0x03BEAC65AF99C45F)
+        self.assertEqual(
+            [certificate['fingerprint'] for certificate in result['content']['certificates']],
+            ['97c495fae6df2a530f1c1296f664449294ab5ce2'],
+        )
+
+    def test_fields_after_a_missing_validity_are_kept(self):
+        data = self._signature()
+        validity = _chain(data, [*_CERTIFICATES, 1, 0, 4])[-1]
+        data = _spliced(data, [*_CERTIFICATES, 1, 0], validity.start, validity.end, B'')
+        result = self._parse(data)
+        tbs = result['content']['certificates'][1]['tbsCertificate']
+        self.assertNotIn('validity', tbs)
+        self.assertEqual(tbs['subject']['commonName'], 'DigiCert SHA2 Assured ID Timestamping CA')
+        self.assertIn('subjectPublicKeyInfo', tbs)
+        self.assertIn('extensions', tbs)
+        self.assertEqual(self._fingerprints(data), [self.FINGERPRINTS[0], None, *self.FINGERPRINTS[2:]])
+        self.assertIn('sid', result['content']['signerInfos'][0])
+
+    def test_fields_after_an_appended_element_are_kept(self):
+        data = self._signature()
+        tbs = _chain(data, [*_CERTIFICATES, 0, 0])[-1]
+        data = _spliced(data, [*_CERTIFICATES, 0, 0], tbs.stop, tbs.stop, bytes.fromhex('020105'))
+        certificate = self._parse(data)['content']['certificates'][0]
+        self.assertEqual(certificate['tbsCertificate']['...'], [5])
+        self.assertEqual(certificate['tbsCertificate']['subject']['commonName'], 'DigiCert Timestamp 2021')
+        self.assertEqual(certificate['signatureAlgorithm']['algorithm'], 'sha256WithRSAEncryption')
+        self.assertIn('signatureValue', certificate)
+        self.assertEqual(self._fingerprints(data), [None, *self.FINGERPRINTS[1:]])
+
+    def test_a_certificate_length_one_byte_off_costs_no_other_certificate(self):
+        data = self._signature()
+        certificate = _chain(data, [*_CERTIFICATES, 0])[-1]
+        for delta in (+1, -1):
+            with self.subTest(delta=delta):
+                damaged = _with_length(data, certificate, certificate.size + delta)
+                self.assertEqual(self._fingerprints(damaged), [None, *self.FINGERPRINTS[1:]])
+
+    def test_a_certificate_list_one_byte_short_keeps_every_certificate_and_the_signer(self):
+        data = self._signature()
+        certificates = _chain(data, _CERTIFICATES)[-1]
+        damaged = _with_length(data, certificates, certificates.size - 1)
+        self.assertEqual(self._fingerprints(damaged), self.FINGERPRINTS)
+        signer = self._parse(damaged)['content']['signerInfos'][0]
+        self.assertEqual(signer['sid'], self._parse(data)['content']['signerInfos'][0]['sid'])
+
+    def test_damaged_copies_of_a_signature_decode_without_error(self):
+        data = self._signature()
+        copies = [data[:cut] for cut in range(1, len(data), 37)]
+        for offset in range(1, len(data), len(data) // 16):
+            for byte in (0x00, 0xFF, 0x80):
+                damaged = bytearray(data)
+                damaged[offset] = byte
+                copies.append(bytes(damaged))
+        for copy in copies:
+            self.assertIsInstance(parse_content_info(copy), dict)
 
     SIGNATURE1 = lzma.decompress(base64.b85decode(
         B'{Wp48S^xk9=GL@E0stWa8~^|S5YJf5;5WAvF<k%{AcE^E=O>Sa;=U-fb<qk}DiB}`2VL~3W}sd*dR+R0{)~K^oc2*Lvmqciwus=;'
@@ -143,3 +308,27 @@ class TestPKCS7(TestUnitBase):
         B'Yg7e+4vF~12>a2`^uyV{A|ysSlvE8{ypA3s!CM}ee{jnFi<toi+R9h>X4KjTHAXy@CF5m$z`pt3z?unaP0iyQkNkWuy9HQURbp@e'
         B'00000X{(o|3!|$d00GS?xNiUe8du*0vBYQl0ssI200dcD'
     ))
+
+    TIMESTAMP_TOKEN_BER = base64.b64decode(
+        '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'
+    )

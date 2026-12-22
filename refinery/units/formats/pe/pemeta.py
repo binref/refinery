@@ -161,25 +161,36 @@ def _signature_value(doc: dict, require_type=None):
     return value[0]
 
 
-def _find_timestamps(entry) -> dict | None:
-    if isinstance(entry, dict):
-        try:
-            return {'Timestamp': _signature_value(entry, 'signingTime')}
-        except LookupError:
-            pass
-        for value in entry.values():
-            result = _find_timestamps(value)
-            if result is None:
+def _find_timestamps(signature: dict) -> dict | None:
+    """
+    The signing time that the primary signer signed, or else the one that a counter-signature of
+    the primary signer signed, and the common name of the issuer of the certificate that signed it.
+    Signatures nested inside the primary signer do not supply a signing time.
+    """
+    try:
+        signer = signature['content']['signerInfos'][0]
+    except (KeyError, IndexError, TypeError):
+        return None
+    if not isinstance(signer, dict):
+        return None
+    signers = [signer]
+    for attribute in signer.get('unsignedAttrs') or ():
+        if isinstance(attribute, dict) and attribute.get('type') == 'counterSignature':
+            signers.extend([attribute['value']] if 'value' in attribute else attribute.get('values', []))
+    for candidate in signers:
+        if not isinstance(candidate, dict):
+            continue
+        for signed in candidate.get('signedAttrs') or ():
+            if not isinstance(signed, dict):
                 continue
-            with suppress(KeyError):
-                result.setdefault('TimestampIssuer', entry['sid']['issuer']['commonName'])
-            return result
-    elif isinstance(entry, list):
-        for value in entry:
-            result = _find_timestamps(value)
-            if result is None:
+            try:
+                result = {'Timestamp': _signature_value(signed, 'signingTime')}
+            except LookupError:
                 continue
+            with suppress(KeyError, TypeError):
+                result['TimestampIssuer'] = candidate['sid']['issuer']['commonName']
             return result
+    return None
 
 
 def _code_pages(d: _PE.ResourceDirectory | _PE.ResourceData | _PE.ResourceNode):

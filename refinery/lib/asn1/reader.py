@@ -1,521 +1,977 @@
+"""
+Decodes the elements that `refinery.lib.asn1.tree` reads by the schemas of
+`refinery.lib.asn1.schema`. Decoding is strict or tolerant. Strict decoding raises
+`refinery.lib.asn1.schema.ASN1SchemaMismatch` at the first problem outside declared contents.
+Tolerant decoding keeps what it can and records each problem on the record or list it concerns: a
+field holds a value of its type or is absent, and an element that fits no field is kept in its raw
+form under the key `...`. An element whose length disagrees with its contents is ended where the
+schema lets the elements after it fit best. Contents are decoded as an encoding only where a
+schema declares them to hold one.
+"""
 from __future__ import annotations
 
-import codecs
-
-from collections import OrderedDict
-from typing import TYPE_CHECKING, Any
+from typing import NamedTuple
 
 from refinery.lib.asn1.schema import (
     _MISSING,
     ANY,
-    CLASS_UNIVERSAL,
+    BIT_STRING,
+    OCTET_STRING,
     SEQUENCE,
     SET,
+    STRING_TYPES,
     ASN1SchemaMismatch,
     Choice,
+    Contains,
+    Declared,
+    F,
+    Fit,
     SchemaType,
     Seq,
     SeqOf,
     Set,
     SetOf,
     Tagged,
+    expected_tag,
 )
-from refinery.lib.asn1.values import OID_NAMES, STRING_ENCODINGS
-from refinery.lib.structures import StructReader
+from refinery.lib.asn1.tree import (
+    CUT_PROBLEMS,
+    TAG_CLASS_NAMES,
+    Budget,
+    Node,
+    Problem,
+    damaged,
+    parse,
+    peek,
+)
+from refinery.lib.asn1.values import BitString, Invalid, ObjectId, Time
+from refinery.lib.asn1.values import decode as decode_value
+from refinery.lib.asn1.values import problem_of, value
 
-if TYPE_CHECKING:
-    ASN1Value = (
-        None
-        | bool
-        | int
-        | float
-        | str
-        | bytes
-        | list
-        | dict[str, Any]
-        | OrderedDict[str, Any]
-        | object
+
+class Issue(NamedTuple):
+    """
+    A problem found at an offset of the input, and the name of the field it concerns, if any.
+    """
+    offset: int
+    problem: Problem
+    detail: str = ''
+
+
+class Record(dict):
+    """
+    The value of a record: its fields by name. It carries the element it was decoded from, the
+    buffer that the offsets of that element refer to, its schema, the problems of the record
+    itself, and whether it or anything in it is damaged.
+    """
+    __slots__ = 'node', 'view', 'schema', 'problems', 'damaged'
+
+    def __init__(self, node: Node, view: memoryview, schema: Seq | Set):
+        super().__init__()
+        self.node = node
+        self.view = view
+        self.schema = schema
+        self.problems: list[Issue] = []
+        self.damaged = False
+
+
+class Items(list):
+    """
+    The value of a list, or the raw form of a constructed element: its elements in order. It
+    carries what a `Record` carries, and the raw forms of elements whose type is not that of the
+    list, which a record that holds the list keeps under the key `...`.
+    """
+    __slots__ = 'node', 'view', 'schema', 'problems', 'damaged', 'excluded'
+
+    def __init__(self, node: Node, view: memoryview, schema: SchemaType):
+        super().__init__()
+        self.node = node
+        self.view = view
+        self.schema = schema
+        self.problems: list[Issue] = []
+        self.damaged = False
+        self.excluded: list[object] = []
+
+
+class Element(dict):
+    """
+    The raw form of an element with a tag of a class other than universal: its tag as text and its
+    value, the contents of a primitive element or the raw forms of the children of a constructed one.
+    """
+    __slots__ = 'node', 'problems', 'damaged'
+
+    def __init__(self, node: Node, tag: str, inner: object):
+        super().__init__(tag=tag, value=inner)
+        self.node = node
+        self.problems: list[Issue] = []
+        self.damaged = False
+
+
+class Decoding(NamedTuple):
+    """
+    The result of decoding one element: the buffer, the element, its value, and the problems
+    found at the outermost level.
+    """
+    view: memoryview
+    node: Node | None
+    value: object
+    issues: list[Issue]
+
+    def problems(self) -> list[Issue]:
+        """
+        Every problem found while decoding, in the order of their offsets.
+        """
+        found = list(self.issues)
+        stack = [self.value]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, Record):
+                found.extend(item.problems)
+                stack.extend(item.values())
+            elif isinstance(item, Items):
+                found.extend(item.problems)
+                stack.extend(item)
+                stack.extend(item.excluded)
+            elif isinstance(item, Element):
+                found.extend(item.problems)
+                stack.append(item['value'])
+            elif isinstance(item, dict):
+                stack.extend(item.values())
+            elif isinstance(item, list):
+                stack.extend(item)
+        found.sort(key=lambda issue: issue.offset)
+        return found
+
+
+class _Mismatch(Exception):
+    pass
+
+
+class _Misfit(Exception):
+    def __init__(self, problem: Problem):
+        super().__init__(problem.value)
+        self.problem = problem
+
+
+_FAILED = object()
+
+
+def _tag_test(schema: SchemaType) -> tuple[int | None, bool]:
+    """
+    The tag that elements of the type carry, and whether it is compared regardless of whether the
+    element is constructed; no tag for types whose elements the tag alone does not decide.
+    """
+    if schema is ANY or isinstance(schema, Choice) or (tag := expected_tag(schema)) is None:
+        return None, False
+    return tag, isinstance(schema, int) and schema in STRING_TYPES or isinstance(schema, Tagged) and not schema.explicit
+
+
+def fits_schema(schema: SchemaType, node: Node) -> bool:
+    """
+    Whether the tag of the element fits the type.
+    """
+    tag, masked = _tag_test(schema)
+    if tag is None:
+        if isinstance(schema, Choice):
+            return choice_alternative(schema, node) is not None
+        return True
+    if masked:
+        return node.tag | 1 == tag | 1
+    return node.tag == tag
+
+
+def fits(field: F, node: Node) -> bool:
+    """
+    Whether the tag of the element fits the field.
+    """
+    kind, tag = field.fit
+    if kind is Fit.EXACT:
+        return node.tag == tag
+    if kind is Fit.MASKED:
+        return node.tag | 1 == tag | 1
+    if kind is Fit.ANY:
+        return True
+    schema = field.type
+    assert isinstance(schema, Choice)
+    return choice_alternative(schema, node) is not None
+
+
+def choice_alternative(choice: Choice, node: Node) -> F | None:
+    """
+    The first alternative of the CHOICE whose tag the element carries.
+    """
+    for alternative in choice.alternatives:
+        if fits(alternative, node):
+            return alternative
+    return None
+
+
+def is_damaged(item: object) -> bool:
+    """
+    Whether a decoded value is damaged or holds anything damaged.
+    """
+    if type(item) is Record or type(item) is Items or type(item) is Element:
+        return item.damaged
+    if type(item) is Invalid:
+        return True
+    if type(item) is Time:
+        return item.moment is None
+    return False
+
+
+def _by_tag(fields: tuple[F, ...], children: list[Node]) -> list[int | None]:
+    placement: list[int | None] = []
+    index = 0
+    for child in children:
+        slot = index
+        while slot < len(fields) and not fits(fields[slot], child):
+            slot += 1
+        if slot == len(fields):
+            placement.append(None)
+            continue
+        placement.append(slot)
+        index = slot + 1
+    return placement
+
+
+def _record_schema_of(schema: SchemaType, node: Node) -> Seq | Set | None:
+    if isinstance(schema, Choice):
+        alternative = choice_alternative(schema, node)
+        if alternative is None or alternative.explicit is not None:
+            return None
+        schema = alternative.type
+    if isinstance(schema, Tagged) and not schema.explicit:
+        schema = schema.inner
+    return schema if isinstance(schema, (Seq, Set)) else None
+
+
+class _Shape(NamedTuple):
+    kind: str
+    schema: SchemaType | None
+
+
+class _Expectation:
+    """
+    What the parts of a record or list are expected to be, for the comparison of endings of an
+    element whose length disagrees with its contents.
+    """
+    __slots__ = 'element', 'fields'
+
+    def __init__(self, schema: Seq | Set | None, element: SchemaType | None):
+        self.element = element
+        self.fields = schema.fields if schema is not None else None
+
+    def slot(self, node: Node, index: int) -> int | None:
+        if (fields := self.fields) is None:
+            return 0 if fits_schema(self.element, node) else None
+        for slot in range(index, len(fields)):
+            if fits(fields[slot], node):
+                return slot
+        return None
+
+    def after(self, slot: int | None, index: int) -> int:
+        if self.fields is None:
+            return 0
+        return index if slot is None else slot + 1
+
+    def shape(self, slot: int | None, node: Node) -> _Shape:
+        if (fields := self.fields) is None:
+            placed = self.element
+        elif slot is None:
+            return _Shape('list', None)
+        else:
+            field = fields[slot]
+            if field.explicit is not None:
+                return _Shape('explicit', None)
+            placed = field.type
+        if (record := _record_schema_of(placed, node)) is not None:
+            return _Shape('record', record)
+        if isinstance(placed, Tagged) and not placed.explicit:
+            placed = placed.inner
+        if isinstance(placed, (SeqOf, SetOf)):
+            return _Shape('list', placed.element)
+        return _Shape('list', None)
+
+
+def _conflicted(node: Node) -> bool:
+    children = node.children
+    return node.problem is None and bool(children) and children[-1].problem in CUT_PROBLEMS
+
+
+class _Decoder:
+    """
+    One decoding of one input. Strict checks, results and the endings chosen for elements whose
+    length disagrees with their contents are kept for the decoding, so that each element is
+    checked and decoded at most once per type.
+    """
+    __slots__ = (
+        'view',
+        'budget',
+        'strict',
+        'strict_records',
+        'tolerant_records',
+        'strict_fields',
+        'endings',
     )
 
-
-class ASN1Reader(StructReader[memoryview]):
-
-    _EOC = object()
-
-    _STRING_ENCODINGS = STRING_ENCODINGS
-
-    _TAG_CLASS_NAMES = ('universal', 'application', 'context', 'private')
-
-    _OID_NAMES = OID_NAMES
-
-    def __init__(
-        self,
-        data: memoryview | StructReader[memoryview],
-        bigendian: bool | None = None,
-        span_schema: SchemaType | None = None,
-    ):
-        super().__init__(data, bigendian)
-        self._span_schema = span_schema
-        self.spans: dict[int, tuple[int, int]] = {}
-
-    def _read_tag(self) -> tuple[int, bool, int]:
-        b = self.u8()
-        tag_class = (b >> 6) & 3
-        constructed = bool(b & 0x20)
-        tag_number = b & 0x1F
-        if tag_number == 0x1F:
-            tag_number = 0
-            while True:
-                b = self.u8()
-                tag_number = (tag_number << 7) | (b & 0x7F)
-                if not (b & 0x80):
-                    break
-        return tag_class, constructed, tag_number
-
-    def _read_length(self) -> int:
-        b = self.u8()
-        if b < 0x80:
-            return b
-        if b == 0x80:
-            return -1
-        n = b & 0x7F
-        length = 0
-        for _ in range(n):
-            length = (length << 8) | self.u8()
-        return length
-
-    def _read_children(self, length: int) -> list[ASN1Value]:
-        if length < 0:
-            children: list[ASN1Value] = []
-            while True:
-                item = self.read_tlv()
-                if item is self._EOC:
-                    break
-                children.append(item)
-            return children
-        end = self.tell() + length
-        children = []
-        while self.tell() < end:
-            children.append(self.read_tlv())
-        return children
-
-    @staticmethod
-    def _try_decode_nested(data: bytes) -> ASN1Value | None:
-        n = len(data)
-        if n < 2:
-            return None
-        i = 1
-        if (data[0] & 0x1F) == 0x1F:
-            while i < n and (data[i] & 0x80):
-                i += 1
-            i += 1
-        if i >= n:
-            return None
-        lb = data[i]
-        i += 1
-        if lb < 0x80:
-            total = i + lb
-        elif lb == 0x80:
-            total = -1
+    def __init__(self, view: memoryview, strict: bool, parent: _Decoder | None = None):
+        self.view = view
+        self.strict = strict
+        if parent is None:
+            self.budget = Budget()
+            self.strict_records: dict[tuple[object, Node], object] = {}
+            self.tolerant_records: dict[tuple[object, Node], Record] = {}
+            self.strict_fields: dict[tuple[F, Node], bool] = {}
+            self.endings: dict[tuple[bool, object, Node], list[Node]] = {}
         else:
-            nlen = lb & 0x7F
-            if i + nlen > n:
-                return None
-            total = i + nlen + int.from_bytes(data[i:i + nlen], 'big')
-        if total >= 0 and total != n:
-            # A definite-length TLV that does not frame the whole buffer can never
-            # satisfy the full-consumption check below, so skip the speculative parse.
-            return None
+            self.budget = parent.budget
+            self.strict_records = parent.strict_records
+            self.tolerant_records = parent.tolerant_records
+            self.strict_fields = parent.strict_fields
+            self.endings = parent.endings
+
+    def report(self, issues: list[Issue] | None, offset: int, problem: Problem, detail: str = ''):
+        if self.strict:
+            raise _Mismatch(F'{problem.value} at offset {offset}')
+        if issues is not None:
+            issues.append(Issue(offset, problem, detail))
+
+    def root(self, node: Node, schema: SchemaType) -> Decoding:
+        issues: list[Issue] = []
         try:
-            reader = ASN1Reader(memoryview(data), bigendian=True)
-            result = reader.read_tlv()
-            if result is not reader._EOC and reader.remaining_bytes == 0:
-                return result
-        except Exception:
-            pass
-        return None
+            if not fits_schema(schema, node):
+                raise _Misfit(Problem.NO_ALTERNATIVE if isinstance(schema, Choice) else Problem.ELEMENT_OF_ANOTHER_TYPE)
+            result = self.match(node, schema, issues)
+        except _Misfit as misfit:
+            if self.strict:
+                raise ASN1SchemaMismatch(F'{misfit.problem.value} at offset {node.start}')
+            issues.append(Issue(node.start, misfit.problem))
+            result = self.raw(node)
+        except _Mismatch as mismatch:
+            raise ASN1SchemaMismatch(str(mismatch)) from mismatch
+        return Decoding(self.view, node, result, issues)
 
-    @classmethod
-    def _decode_oid(cls, data: bytes | memoryview) -> str:
-        subids: list[int] = []
-        value = 0
-        for b in data:
-            value = (value << 7) | (b & 0x7F)
-            if not (b & 0x80):
-                subids.append(value)
-                value = 0
-        if not subids:
-            return ''
-        first = subids[0]
-        if first < 40:
-            components = [0, first]
-        elif first < 80:
-            components = [1, first - 40]
-        else:
-            components = [2, first - 80]
-        components.extend(subids[1:])
-        dotted = '.'.join(str(c) for c in components)
-        return cls._OID_NAMES.get(dotted, dotted)
+    def match(self, node: Node, schema: SchemaType, issues: list[Issue] | None) -> object:
+        if type(schema) is Seq or type(schema) is Set:
+            return self.record(node, schema)
+        if type(schema) is int:
+            return self.primitive(node, schema, issues)
+        if type(schema) is SeqOf or type(schema) is SetOf:
+            return self.items(node, schema.element)
+        if schema is ANY:
+            return self.any(node, issues)
+        if type(schema) is Choice:
+            if (alternative := choice_alternative(schema, node)) is None:
+                raise _Misfit(Problem.NO_ALTERNATIVE)
+            return self.field_value(alternative, node, None, issues)
+        if isinstance(schema, Tagged):
+            if schema.explicit:
+                return self.explicit(node, schema.inner, issues)
+            return self.implicit(node, schema.inner, issues)
+        return self.any(node, issues)
 
-    @staticmethod
-    def _decode_relative_oid(data: bytes | memoryview) -> str:
-        subids: list[int] = []
-        value = 0
-        for b in data:
-            value = (value << 7) | (b & 0x7F)
-            if not (b & 0x80):
-                subids.append(value)
-                value = 0
-        return '.'.join(str(c) for c in subids)
-
-    @staticmethod
-    def _decode_real(content: bytes | memoryview) -> float:
-        if not content:
-            return 0.0
-        fb = content[0]
-        if fb == 0x40:
-            return float('inf')
-        if fb == 0x41:
-            return float('-inf')
-        if fb == 0x42:
-            return float('nan')
-        if fb == 0x43:
-            return -0.0
-        if fb & 0x80:
-            sign = -1 if (fb & 0x40) else 1
-            base = [2, 8, 16, 2][(fb >> 4) & 3]
-            scale = (fb >> 2) & 3
-            ef = fb & 3
-            idx = 1
-            if ef < 3:
-                elen = ef + 1
-            elif idx < len(content):
-                elen = content[idx]
-                idx += 1
-            else:
-                return 0.0
-            exp = int.from_bytes(content[idx:idx + elen], 'big', signed=True)
-            idx += elen
-            n = int.from_bytes(content[idx:], 'big', signed=False)
-            if n == 0:
-                return sign * 0.0
-            magnitude = exp * (base.bit_length() - 1)
-            if magnitude > 1100:
-                return sign * float('inf')
-            if magnitude < -1100:
-                return sign * 0.0
-            try:
-                return float(sign * n * (2 ** scale) * (base ** exp))
-            except OverflowError:
-                return sign * float('inf')
-        try:
-            return float(codecs.decode(content[1:], 'ascii').replace(',', '.'))
-        except (ValueError, UnicodeDecodeError):
-            return 0.0
-
-    def _decode_universal_primitive(self, tag_number: int, content: bytes | memoryview) -> ASN1Value:
-        if tag_number == 1:  # BOOLEAN
-            return any(content)
-        if tag_number == 2:  # INTEGER
-            return int.from_bytes(content, 'big', signed=True) if content else 0
-        if tag_number == 3:  # BIT STRING
-            if not content:
-                return b''
-            unused = content[0]
-            payload = bytes(content[1:])
-            if unused == 0:
-                nested = self._try_decode_nested(payload)
-                if nested is not None:
-                    return nested
-            return payload
-        if tag_number == 4:  # OCTET STRING
-            content = bytes(content)
-            nested = self._try_decode_nested(content)
-            return nested if nested is not None else content
-        if tag_number == 5:  # NULL
-            return None
-        if tag_number == 6:  # OBJECT IDENTIFIER
-            return self._decode_oid(content)
-        if tag_number == 9:  # REAL
-            return self._decode_real(content)
-        if tag_number == 10:  # ENUMERATED
-            return int.from_bytes(content, 'big', signed=True) if content else 0
-        if tag_number == 13:  # RELATIVE-OID
-            return self._decode_relative_oid(content)
-        enc = self._STRING_ENCODINGS.get(tag_number)
-        if enc is not None:
-            try:
-                return bytes(content).decode(enc)
-            except UnicodeDecodeError:
-                return bytes(content)
-        return bytes(content)
-
-    @staticmethod
-    def _unwrap_single(children: list) -> ASN1Value:
-        if len(children) == 1 and isinstance(children[0], (list, dict)):
-            return children[0]
-        return children
-
-    def read_tlv(self) -> ASN1Value:
-        tag_class, constructed, tag_number = self._read_tag()
-
-        if tag_class == 0 and not constructed and tag_number == 0:
-            self._read_length()
-            return self._EOC
-
-        length = self._read_length()
-
-        if tag_class == 0:
-            if constructed:
-                return self._unwrap_single(self._read_children(length))
-            content = bytes(self.read_exactly(length)) if length > 0 else b''
-            return self._decode_universal_primitive(tag_number, content)
-
-        if constructed:
-            value = self._unwrap_single(self._read_children(length))
-        else:
-            content = bytes(self.read_exactly(length)) if length > 0 else b''
-            nested = self._try_decode_nested(content)
-            value = nested if nested is not None else content
-
-        return {'tag': F'{self._TAG_CLASS_NAMES[tag_class]}-{tag_number}', 'value': value}
-
-    def _expected_tag(self, schema_type: SchemaType) -> tuple[int, bool, int] | None:
-        if schema_type is ANY:
-            return None
-        if isinstance(schema_type, int):
-            constructed = schema_type in (SEQUENCE, SET)
-            return (CLASS_UNIVERSAL, constructed, schema_type)
-        if isinstance(schema_type, Seq):
-            return (CLASS_UNIVERSAL, True, SEQUENCE)
-        if isinstance(schema_type, Set):
-            return (CLASS_UNIVERSAL, True, SET)
-        if isinstance(schema_type, SeqOf):
-            return (CLASS_UNIVERSAL, True, SEQUENCE)
-        if isinstance(schema_type, SetOf):
-            return (CLASS_UNIVERSAL, True, SET)
-        if isinstance(schema_type, Tagged):
-            return (schema_type.tag_class, schema_type.explicit, schema_type.tag_num)
-        if isinstance(schema_type, Choice):
-            return None
-        return None
-
-    def _decode_schema_primitive(self, tag_number: int, length: int) -> ASN1Value:
-        content = bytes(self.read_exactly(length)) if length > 0 else b''
-        return self._decode_universal_primitive(tag_number, content)
-
-    def _skip_u16_padding(self):
-        if (zero := self.peek(2) == B'\0\0'):
-            self.skip(2)
-        return zero
-
-    def _decode_constructed_children(self, length: int, element_schema: SchemaType) -> list[ASN1Value]:
-        children: list[ASN1Value] = []
-        if length < 0:
-            while True:
-                if self.remaining_bytes >= 2 and self._skip_u16_padding():
-                    break
-                child = self.decode_with_schema(element_schema)
-                if child is self._EOC:
-                    break
-                children.append(child)
-        else:
-            end = self.tell() + length
-            while self.tell() < end:
-                children.append(self.decode_with_schema(element_schema))
-        if isinstance(element_schema, (SetOf, SeqOf)):
-            return [item for child in children for item in child]
-        return children
-
-    def _decode_seq(self, schema: Seq | Set, length: int) -> OrderedDict[str, ASN1Value]:
-        indefinite = length < 0
-        if indefinite:
-            end = self.tell() + self.remaining_bytes
-        else:
-            end = self.tell() + length
-        result: OrderedDict[str, ASN1Value] = OrderedDict()
-
-        eoc = False
-        for index, field in enumerate(schema.fields):
-            exhausted = self.tell() >= end
-            if not exhausted and indefinite and self.remaining_bytes >= 2:
-                exhausted = eoc = self._skip_u16_padding()
-            if exhausted:
-                for missing in schema.fields[index:]:
-                    if missing.default is not _MISSING:
-                        result[missing.name] = missing.default
-                    elif not missing.optional:
-                        raise ASN1SchemaMismatch(
-                            F'required field {missing.name!r} missing: no more data')
-                break
-
-            pos = self.tell()
-            tag_class, constructed, tag_number = self._read_tag()
-            fld_length = self._read_length()
-
-            matched = False
-            value: ASN1Value = None
-
-            if field.explicit is not None:
-                if tag_class == field.tag_class and tag_number == field.explicit and constructed:
-                    value = self.decode_with_schema(field.type)
-                    if fld_length < 0 and self.remaining_bytes >= 2:
-                        self._skip_u16_padding()
-                    matched = True
-            elif field.implicit is not None:
-                if tag_class == field.tag_class and tag_number == field.implicit:
-                    value = self._decode_implicit(field.type, fld_length, constructed)
-                    matched = True
-            else:
-                expected = self._expected_tag(field.type)
-                if expected is None:
-                    self.seekset(pos)
-                    if isinstance(field.type, Choice):
-                        value = self._decode_choice(field.type, end)
-                    else:
-                        value = self.read_tlv()
-                    matched = True
-                elif (tag_class, constructed, tag_number) == expected:
-                    value = self._decode_typed_body(field.type, fld_length, constructed)
-                    matched = True
-
-            if not matched:
-                self.seekset(pos)
-                if field.optional:
-                    if field.default is not _MISSING:
-                        result[field.name] = field.default
-                    continue
-                raise ASN1SchemaMismatch(
-                    F'required field {field.name!r}: expected tag mismatch')
-
-            result[field.name] = value
-
-        if indefinite and not eoc and self.remaining_bytes >= 2:
-            self._skip_u16_padding()
-
+    def any(self, node: Node, issues: list[Issue] | None) -> object:
+        result = self.raw(node)
+        if self.strict and is_damaged(result):
+            raise _Mismatch(F'damaged element at offset {node.start}')
+        if (problem := problem_of(result)) is not None:
+            self.report(issues, node.start, problem)
         return result
 
-    def _decode_implicit(self, schema_type: SchemaType, length: int, constructed: bool) -> ASN1Value:
-        if isinstance(schema_type, int):
-            if schema_type in (SEQUENCE, SET):
-                return self._decode_constructed_children(length, ANY)
-            return self._decode_schema_primitive(schema_type, length)
-        if isinstance(schema_type, (Seq, Set)):
-            return self._decode_seq(schema_type, length)
-        if isinstance(schema_type, SeqOf):
-            return self._decode_constructed_children(length, schema_type.element)
-        if isinstance(schema_type, SetOf):
-            return self._decode_constructed_children(length, schema_type.element)
-        if length < 0:
-            return self._read_children(length)
-        content = bytes(self.read_exactly(length)) if length > 0 else b''
-        nested = self._try_decode_nested(content)
-        return nested if nested is not None else content
+    def primitive(self, node: Node, number: int, issues: list[Issue] | None) -> object:
+        if number == SEQUENCE or number == SET:
+            if node.children is None:
+                problem = node.problem or Problem.PRIMITIVE_CONSTRUCTED
+                self.report(issues, node.start, problem)
+                return Invalid(self.view[node.body:node.stop], problem)
+            return self.any(node, issues)
+        if node.problem is None and node.children is None:
+            result = decode_value(number, self.view[node.body:node.stop])
+        else:
+            result = value(self.view, node, number)
+        if (problem := problem_of(result)) is not None:
+            self.report(issues, node.start, problem)
+        return result
 
-    def _decode_typed_body(self, schema_type: SchemaType, length: int, constructed: bool) -> ASN1Value:
-        if isinstance(schema_type, int):
-            if constructed:
-                return self._read_children(length)
-            return self._decode_schema_primitive(schema_type, length)
-        if isinstance(schema_type, (Seq, Set)):
-            return self._decode_seq(schema_type, length)
-        if isinstance(schema_type, SeqOf):
-            return self._decode_constructed_children(length, schema_type.element)
-        if isinstance(schema_type, SetOf):
-            return self._decode_constructed_children(length, schema_type.element)
-        if constructed:
-            return self._read_children(length)
-        content = bytes(self.read_exactly(length)) if length > 0 else b''
-        return self._decode_universal_primitive(0, content)
+    def explicit(self, node: Node, schema: SchemaType, issues: list[Issue] | None) -> object:
+        children = node.children or ()
+        if node.problem is not None:
+            self.report(issues, node.start, node.problem)
+        if len(children) != 1:
+            if not children:
+                raise _Misfit(Problem.EXPLICIT_COUNT)
+            self.report(issues, node.start, Problem.EXPLICIT_COUNT)
+        inner = children[0]
+        if not fits_schema(schema, inner):
+            raise _Misfit(Problem.ELEMENT_OF_ANOTHER_TYPE)
+        return self.match(inner, schema, issues)
 
-    def _decode_choice(self, schema: Choice, end: int | None = None) -> ASN1Value:
-        pos = self.tell()
-        tag_class, constructed, tag_number = self._read_tag()
-        fld_length = self._read_length()
-
-        has_untagged = False
-        for alt in schema.alternatives:
-            if alt.explicit is not None:
-                if tag_class == alt.tag_class and tag_number == alt.explicit and constructed:
-                    return self.decode_with_schema(alt.type)
-            elif alt.implicit is not None:
-                if tag_class == alt.tag_class and tag_number == alt.implicit:
-                    return self._decode_implicit(alt.type, fld_length, constructed)
-            else:
-                has_untagged = True
-                expected = self._expected_tag(alt.type)
-                if expected is None or (tag_class, constructed, tag_number) == expected:
-                    return self._decode_typed_body(alt.type, fld_length, constructed)
-
-        if not has_untagged:
-            raise ASN1SchemaMismatch(
-                F'no CHOICE alternative matched: class={tag_class} number={tag_number}')
-
-        self.seekset(pos)
-        return self.read_tlv()
-
-    def decode_with_schema(self, schema: SchemaType) -> ASN1Value:
-        if schema is not self._span_schema:
-            return self._decode_with_schema(schema)
-        start = self.tell()
-        value = self._decode_with_schema(schema)
-        if isinstance(value, (dict, list)):
-            self.spans[id(value)] = (start, self.tell())
-        return value
-
-    def _decode_with_schema(self, schema: SchemaType) -> ASN1Value:
-        if schema is ANY:
-            return self.read_tlv()
-
+    def implicit(self, node: Node, schema: SchemaType, issues: list[Issue] | None) -> object:
         if isinstance(schema, int):
-            tag_class, constructed, tag_number = self._read_tag()
-            length = self._read_length()
-            if tag_class != CLASS_UNIVERSAL or tag_number != schema:
-                raise ASN1SchemaMismatch(
-                    F'expected universal tag {schema}, got class={tag_class} number={tag_number}')
-            return self._decode_typed_body(schema, length, constructed)
-
-        if isinstance(schema, Seq):
-            tag_class, constructed, tag_number = self._read_tag()
-            length = self._read_length()
-            if tag_class != CLASS_UNIVERSAL or tag_number != SEQUENCE or not constructed:
-                raise ASN1SchemaMismatch(
-                    F'expected SEQUENCE, got class={tag_class} constructed={constructed} number={tag_number}')
-            return self._decode_seq(schema, length)
-
-        if isinstance(schema, Set):
-            tag_class, constructed, tag_number = self._read_tag()
-            length = self._read_length()
-            if tag_class != CLASS_UNIVERSAL or tag_number != SET or not constructed:
-                raise ASN1SchemaMismatch(
-                    F'expected SET, got class={tag_class} constructed={constructed} number={tag_number}')
-            return self._decode_seq(schema, length)
-
-        if isinstance(schema, SeqOf):
-            tag_class, constructed, tag_number = self._read_tag()
-            length = self._read_length()
-            if tag_class != CLASS_UNIVERSAL or tag_number != SEQUENCE or not constructed:
-                raise ASN1SchemaMismatch('expected SEQUENCE OF')
-            return self._decode_constructed_children(length, schema.element)
-
-        if isinstance(schema, SetOf):
-            tag_class, constructed, tag_number = self._read_tag()
-            length = self._read_length()
-            if tag_class != CLASS_UNIVERSAL or tag_number != SET or not constructed:
-                raise ASN1SchemaMismatch('expected SET OF')
-            return self._decode_constructed_children(length, schema.element)
-
+            return self.primitive(node, schema, issues)
+        if isinstance(schema, (Seq, Set)):
+            return self.record(node, schema)
+        if isinstance(schema, (SeqOf, SetOf)):
+            return self.items(node, schema.element)
         if isinstance(schema, Tagged):
-            tag_class, constructed, tag_number = self._read_tag()
-            length = self._read_length()
-            if tag_class != schema.tag_class or tag_number != schema.tag_num:
-                raise ASN1SchemaMismatch(
-                    F'expected tag [{schema.tag_num}], got class={tag_class} number={tag_number}')
             if schema.explicit:
-                return self.decode_with_schema(schema.inner)
-            return self._decode_implicit(schema.inner, length, constructed)
-
+                return self.explicit(node, schema.inner, issues)
+            return self.implicit(node, schema.inner, issues)
         if isinstance(schema, Choice):
-            return self._decode_choice(schema)
+            return self.match(node, schema, issues)
+        if node.children is not None:
+            result = self.raw_items(node)
+            if self.strict and result.damaged:
+                raise _Mismatch(F'damaged element at offset {node.start}')
+            return result
+        if node.problem is not None:
+            self.report(issues, node.start, node.problem)
+            return Invalid(self.view[node.body:node.stop], node.problem)
+        return self.view[node.body:node.stop]
 
-        raise ASN1SchemaMismatch(F'unknown schema type: {type(schema)}')
+    def field_value(self, field: F, node: Node, record: Record | None, issues: list[Issue] | None) -> object:
+        if (declared := field.declared) is not None:
+            return self.declared(field, declared, record, node, issues)
+        if field.explicit is not None:
+            return self.explicit(node, field.type, issues)
+        if field.implicit is not None:
+            return self.implicit(node, field.type, issues)
+        return self.match(node, field.type, issues)
+
+    def record(self, node: Node, schema: Seq | Set) -> Record:
+        key = (schema, node)
+        if self.strict:
+            hit = self.strict_records.get(key)
+            if hit is _FAILED:
+                raise _Mismatch(F'record at offset {node.start}')
+            if isinstance(hit, Record):
+                return hit
+            try:
+                result = self._record(node, schema)
+            except (_Mismatch, _Misfit):
+                self.strict_records[key] = _FAILED
+                raise
+            self.strict_records[key] = result
+            return result
+        if (hit := self.tolerant_records.get(key)) is not None:
+            return hit
+        if isinstance(hit := self.strict_records.get(key), Record):
+            return hit
+        result = self.tolerant_records[key] = self._record(node, schema)
+        return result
+
+    def _record(self, node: Node, schema: Seq | Set) -> Record:
+        fields = schema.fields
+        if self.strict:
+            children = node.children or []
+            placement = _by_tag(fields, children)
+            if node.problem is not None or None in placement:
+                raise _Mismatch(F'elements of the record at offset {node.start} do not line up')
+            placed = set(placement)
+            for index, field in enumerate(fields):
+                if index not in placed and not field.optional:
+                    raise _Mismatch(F'field {field.name} missing at offset {node.start}')
+            return self._build(node, schema, placement, children)
+        children = self.resolved(node, schema, None)
+        placement = _by_tag(fields, children)
+        result = self._build(node, schema, placement, children)
+        if result.damaged and children:
+            better = self._by_strict_match(fields, children)
+            if better != placement:
+                result = self._build(node, schema, better, children)
+        return result
+
+    def _by_strict_match(self, fields: tuple[F, ...], children: list[Node]) -> list[int | None]:
+        placement: list[int | None] = []
+        index = 0
+        for child in children:
+            chosen = None
+            first = None
+            for slot in range(index, len(fields)):
+                field = fields[slot]
+                if not fits(field, child):
+                    continue
+                if field.declared is not None or self.fits_strictly(field, child):
+                    chosen = slot
+                    break
+                if first is None:
+                    first = slot
+            if chosen is None:
+                chosen = first
+            placement.append(chosen)
+            if chosen is not None:
+                index = chosen + 1
+        return placement
+
+    def fits_strictly(self, field: F, node: Node) -> bool:
+        key = (field, node)
+        if (hit := self.strict_fields.get(key)) is not None:
+            return hit
+        strict = self.strict
+        self.strict = True
+        try:
+            self.field_value(field, node, None, None)
+        except (_Mismatch, _Misfit):
+            hit = False
+        else:
+            hit = True
+        finally:
+            self.strict = strict
+        self.strict_fields[key] = hit
+        return hit
+
+    def _build(self, node: Node, schema: Seq | Set, placement: list[int | None], children: list[Node]) -> Record:
+        result = Record(node, self.view, schema)
+        problems = result.problems
+        if node.problem is not None:
+            self.report(problems, node.start, node.problem)
+        fields = schema.fields
+        extras: list[tuple[Node, bool]] = []
+        damaged = False
+        filled = 0
+        for child, index in zip(children, placement):
+            if index is None:
+                extras.append((child, False))
+                continue
+            for field in fields[filled:index]:
+                self._absent(result, field)
+            filled = index + 1
+            field = fields[index]
+            try:
+                item = self.field_value(field, child, result, problems)
+            except _Misfit as misfit:
+                self.report(problems, child.start, misfit.problem)
+                extras.append((child, True))
+                self._absent(result, field)
+                continue
+            result[field.name] = item
+            if type(item) is Record or type(item) is Element:
+                damaged = damaged or item.damaged
+            elif type(item) is Items:
+                damaged = damaged or item.damaged
+                if item.excluded:
+                    result.setdefault('...', []).extend(item.excluded)
+        for field in fields[filled:]:
+            self._absent(result, field)
+        if extras:
+            raw = result.setdefault('...', [])
+            for child, misfit in extras:
+                if not misfit:
+                    self.report(problems, child.start, Problem.UNEXPECTED_ELEMENT)
+                raw.append(self.raw(child))
+        result.damaged = damaged or bool(problems)
+        return result
+
+    def _absent(self, result: Record, field: F):
+        if field.default is not _MISSING:
+            result[field.name] = field.default
+        elif not field.optional:
+            self.report(result.problems, result.node.start, Problem.FIELD_MISSING, field.name)
+
+    def items(self, node: Node, element: SchemaType) -> Items:
+        result = Items(node, self.view, element)
+        problems = result.problems
+        if node.problem is not None:
+            self.report(problems, node.start, node.problem)
+        children = node.children or [] if self.strict else self.resolved(node, None, element)
+        nested = isinstance(element, (SeqOf, SetOf))
+        tag, masked = _tag_test(element)
+        for child in children:
+            try:
+                if tag is None:
+                    fitting = fits_schema(element, child)
+                elif masked:
+                    fitting = child.tag | 1 == tag | 1
+                else:
+                    fitting = child.tag == tag
+                if not fitting:
+                    raise _Misfit(Problem.ELEMENT_OF_ANOTHER_TYPE)
+                item = self.match(child, element, problems)
+            except _Misfit as misfit:
+                self.report(problems, child.start, misfit.problem)
+                result.excluded.append(self.raw(child))
+                continue
+            if nested and isinstance(item, Items):
+                result.extend(item)
+                problems.extend(item.problems)
+                result.excluded.extend(item.excluded)
+                if item.damaged:
+                    result.damaged = True
+                continue
+            result.append(item)
+            if is_damaged(item):
+                result.damaged = True
+        if problems:
+            result.damaged = True
+        return result
+
+    def raw(self, node: Node) -> object:
+        """
+        The raw form of an element: what its bytes hold, read without a schema.
+        """
+        view = self.view
+        if node.tag_class == 0:
+            if node.children is None or node.number in STRING_TYPES:
+                return value(view, node)
+            return self.raw_items(node)
+        tag = F'{TAG_CLASS_NAMES[node.tag_class]}-{node.number}'
+        if node.children is not None:
+            inner = self.raw_items(node)
+            element = Element(node, tag, inner)
+            element.damaged = inner.damaged
+            return element
+        if node.problem is not None:
+            element = Element(node, tag, Invalid(view[node.body:node.stop], node.problem))
+            element.problems.append(Issue(node.start, node.problem))
+            element.damaged = True
+            return element
+        return Element(node, tag, view[node.body:node.stop])
+
+    def raw_items(self, node: Node) -> Items:
+        result = Items(node, self.view, ANY)
+        if node.problem is not None:
+            result.problems.append(Issue(node.start, node.problem))
+        for child in node.children or ():
+            item = self.raw(child)
+            result.append(item)
+            if (problem := problem_of(item)) is not None:
+                result.problems.append(Issue(child.start, problem))
+            elif is_damaged(item):
+                result.damaged = True
+        if result.problems:
+            result.damaged = True
+        return result
+
+    def declared(
+        self,
+        field: F,
+        declared: Declared,
+        record: Record | None,
+        node: Node,
+        issues: list[Issue] | None,
+    ) -> object:
+        if self.strict and node.problem is not None:
+            raise _Mismatch(F'{node.problem.value} at offset {node.start}')
+        strict = self.strict
+        self.strict = False
+        try:
+            return self._declared(field, self._declared_schema(declared, record), node, issues)
+        finally:
+            self.strict = strict
+
+    @staticmethod
+    def _declared_schema(declared: Declared, record: Record | None) -> SchemaType | None:
+        table = declared.table
+        if not declared.key:
+            return table
+        if not isinstance(table, dict):
+            return None
+        item: object = record
+        for part in declared.key:
+            if not isinstance(item, dict):
+                return None
+            item = item.get(part)
+        if isinstance(item, ObjectId):
+            return table.get(item)
+        if isinstance(item, memoryview):
+            return table.get(bytes(item))
+        return None
+
+    def _declared(self, field: F, schema: SchemaType | None, node: Node, issues: list[Issue] | None) -> object:
+        kind = field.type
+        if field.explicit is not None:
+            children = node.children or ()
+            if len(children) != 1:
+                if not children:
+                    raise _Misfit(Problem.EXPLICIT_COUNT)
+                self.report(issues, node.start, Problem.EXPLICIT_COUNT)
+            inner = children[0]
+            if isinstance(schema, Contains):
+                if inner.tag_class == 0 and inner.number == OCTET_STRING:
+                    if (result := self.contained(inner, schema.schema, issues, 0)) is not None:
+                        return result
+                return self.any(inner, issues)
+            if schema is None:
+                return self.any(inner, issues)
+            if not fits_schema(schema, inner):
+                self.report(issues, inner.start, Problem.ELEMENT_OF_ANOTHER_TYPE)
+                return self.any(inner, issues)
+            return self.match(inner, schema, issues)
+        if isinstance(kind, int) and kind in (OCTET_STRING, BIT_STRING):
+            if schema is not None:
+                skip = 1 if kind == BIT_STRING else 0
+                if (result := self.contained(node, schema, issues, skip)) is not None:
+                    return result
+            return self.primitive(node, kind, issues)
+        if isinstance(kind, (SeqOf, SetOf)):
+            if schema is None:
+                return self.items(node, kind.element)
+            result = Items(node, self.view, kind)
+            for child in node.children or ():
+                if fits_schema(schema, child):
+                    try:
+                        item = self.match(child, schema, result.problems)
+                    except _Misfit as misfit:
+                        self.report(result.problems, child.start, misfit.problem)
+                        item = self.any(child, result.problems)
+                else:
+                    self.report(result.problems, child.start, Problem.ELEMENT_OF_ANOTHER_TYPE)
+                    item = self.any(child, result.problems)
+                result.append(item)
+                if is_damaged(item):
+                    result.damaged = True
+            if result.problems:
+                result.damaged = True
+            return result
+        if schema is None or not fits_schema(schema, node):
+            if schema is not None:
+                self.report(issues, node.start, Problem.ELEMENT_OF_ANOTHER_TYPE)
+            return self.any(node, issues)
+        return self.match(node, schema, issues)
+
+    def contained(self, node: Node, schema: SchemaType, issues: list[Issue] | None, skip: int) -> object | None:
+        """
+        Decodes the contents of a string element as the encoding of one element of the type; the
+        contents are read once, and `None` is returned when they do not hold one whole element.
+        """
+        if (declared := node.declared) is None:
+            declared = node.declared = self._read_contents(node, skip)
+        buffer, child = declared
+        if child is None:
+            self.report(issues, node.start, Problem.NOT_ONE_ELEMENT)
+            return None
+        decoder = self if buffer is self.view else _Decoder(buffer, self.strict, self)
+        if not fits_schema(schema, child):
+            self.report(issues, child.start, Problem.ELEMENT_OF_ANOTHER_TYPE)
+            return None
+        try:
+            return decoder.match(child, schema, issues)
+        except _Misfit as misfit:
+            self.report(issues, child.start, misfit.problem)
+            return None
+
+    def _read_contents(self, node: Node, skip: int) -> tuple[memoryview, Node | None]:
+        if node.problem is not None:
+            return self.view, None
+        if node.children is None:
+            buffer = self.view
+            start = node.body + skip
+            stop = node.stop
+            if skip and (start > stop or self.view[node.body] != 0):
+                return buffer, None
+        else:
+            contents = value(self.view, node, BIT_STRING if skip else OCTET_STRING)
+            if isinstance(contents, BitString):
+                if contents.unused:
+                    return self.view, None
+                contents = contents.data
+            if not isinstance(contents, memoryview):
+                return self.view, None
+            buffer = contents
+            start = 0
+            stop = len(contents)
+        child = parse(buffer, start, stop, node.depth + 1, self.budget)
+        if child is None or child.end != stop or damaged(child):
+            return buffer, None
+        return buffer, child
+
+    def resolved(self, node: Node, schema: Seq | Set | None, element: SchemaType | None) -> list[Node]:
+        """
+        The children of the element, with an element whose length disagrees with its contents
+        ended where the parts after it fit their expected types farthest.
+        """
+        if not node.conflict:
+            return node.children or []
+        key = (element is None, schema if element is None else element, node)
+        if (hit := self.endings.get(key)) is None:
+            hit = self.endings[key] = self._resolve(node, _Expectation(schema, element))
+        return hit
+
+    def _resolve(self, node: Node, expectation: _Expectation) -> list[Node]:
+        view = self.view
+        budget = self.budget
+        end = node.stop
+        depth = node.depth + 1
+        known = {child.start: child for child in node.children or ()}
+        heads: dict[int, Node] = {}
+        reached: dict[tuple[int, int], int] = {}
+
+        def node_at(position: int) -> Node:
+            if (found := known.get(position)) is None:
+                found = parse(view, position, end, depth, budget)
+                assert found is not None
+                known[position] = found
+            return found
+
+        def head_at(position: int) -> Node:
+            if (found := known.get(position) or heads.get(position)) is None:
+                found = heads[position] = peek(view, position, end, depth, budget)
+            return found
+
+        def reach(position: int, index: int) -> int:
+            path: list[tuple[int, int]] = []
+            while True:
+                key = (position, index)
+                if (result := reached.get(key)) is not None:
+                    break
+                if position >= end:
+                    result = position
+                    break
+                path.append(key)
+                current = head_at(position)
+                slot = expectation.slot(current, index)
+                if slot is None or current.problem is not None:
+                    result = position
+                    break
+                position, index = current.end, expectation.after(slot, index)
+            for key in path:
+                reached[key] = result
+            return result
+
+        out: list[Node] = []
+        position = node.body
+        index = 0
+        while position < end:
+            child = node_at(position)
+            slot = expectation.slot(child, index)
+            if _conflicted(child):
+                plans = self._endings(child, expectation.shape(slot, child), end)
+                if plans:
+                    following = expectation.after(slot, index)
+                    best = reach(child.end, following)
+                    chosen = None
+                    for plan in plans:
+                        if (distance := reach(plan[0], following)) > best:
+                            best, chosen = distance, plan
+                    if chosen is not None:
+                        child = self._ended(child, chosen, end)
+            out.append(child)
+            index = expectation.after(slot, index)
+            if child.problem is not None and child.problem is not Problem.LENGTH_CONFLICT:
+                break
+            position = child.end
+        return out
+
+    def _endings(self, node: Node, shape: _Shape, end: int) -> list[tuple[int, list[int]]]:
+        view = self.view
+        children = node.children
+        assert children
+        whole = children[:-1]
+        cut = children[-1].start
+        plans: list[tuple[int, list[int]]] = []
+        if whole or shape.kind != 'explicit':
+            plans.append((cut, []))
+        if shape.kind == 'explicit':
+            if not whole:
+                inner = peek(view, node.body, end, node.depth + 1, self.budget)
+                plans.append((inner.end, [node.body]))
+        elif shape.kind == 'list':
+            if shape.schema is not None:
+                part = peek(view, cut, end, node.depth + 1, self.budget)
+                if part.problem is None and fits_schema(shape.schema, part):
+                    plans.append((part.end, [cut]))
+        elif isinstance(record := shape.schema, (Seq, Set)):
+            fields = record.fields
+            placement = _by_tag(fields, whole)
+            index = max((slot for slot in placement if slot is not None), default=-1) + 1
+            resume = cut
+            planned: list[int] = []
+            while index < len(fields) and resume < end:
+                part = peek(view, resume, end, node.depth + 1, self.budget)
+                slot = index
+                while slot < len(fields) and not fits(fields[slot], part):
+                    slot += 1
+                if slot == len(fields):
+                    break
+                planned.append(resume)
+                index = slot + 1
+                resume = part.end
+                if part.problem is not None:
+                    break
+            if planned:
+                plans.append((resume, planned))
+        return [plan for plan in plans if plan[0] != node.stop]
+
+    def _ended(self, node: Node, plan: tuple[int, list[int]], end: int) -> Node:
+        stop, planned = plan
+        children = node.children or []
+        parts = [] if planned and planned[0] == node.body else list(children[:-1])
+        for position in planned:
+            part = parse(self.view, position, end, node.depth + 1, self.budget)
+            assert part is not None
+            parts.append(part)
+        result = Node(node.tag, node.start, node.head, stop - node.body, 0, parts, Problem.LENGTH_CONFLICT, node.depth)
+        result.conflict = any(_conflicted(part) for part in parts)
+        return result
+
+
+def decode(data: bytes | bytearray | memoryview, schema: SchemaType, strict: bool = False, start: int = 0) -> Decoding:
+    """
+    Decodes the element at `start` by the schema. Strict decoding raises
+    `refinery.lib.asn1.schema.ASN1SchemaMismatch` unless the element fits the schema without a
+    problem outside declared contents.
+    """
+    view = memoryview(data)
+    node = parse(view, start)
+    if node is None:
+        if strict:
+            raise ASN1SchemaMismatch('no element to decode')
+        return Decoding(view, None, None, [])
+    return _Decoder(view, strict).root(node, schema)
+
+
+def plain(item: object) -> object:
+    """
+    A decoded value as plain Python data: records become dictionaries, lists become lists, an
+    OBJECT IDENTIFIER becomes its name, a time its text, a BIT STRING with unused bits the text of
+    its bits, and the contents of strings and malformed values become bytes.
+    """
+    if isinstance(item, Element):
+        return {'tag': item['tag'], 'value': plain(item['value'])}
+    if isinstance(item, dict):
+        return {key: plain(entry) for key, entry in item.items()}
+    if isinstance(item, list):
+        return [plain(entry) for entry in item]
+    if isinstance(item, ObjectId):
+        return item.name
+    if isinstance(item, Time):
+        return str(item)
+    if isinstance(item, BitString):
+        return item.bits if item.unused else bytes(item.data)
+    if isinstance(item, Invalid):
+        return bytes(item.data)
+    if isinstance(item, memoryview):
+        return bytes(item)
+    return item
+
+
+class ASN1Reader:
+    """
+    Reads one element after another from the input: `read_tlv` gives the raw form of the next
+    element, and `decode_with_schema` decodes it strictly by a schema, both as plain Python data.
+    ASN.1 encodings are big-endian; the argument `bigendian` is accepted for that value only.
+    """
+    def __init__(self, data: bytes | bytearray | memoryview, bigendian: bool = True):
+        if not bigendian:
+            raise ValueError('ASN.1 encodings are big-endian.')
+        self.view = memoryview(data)
+        self.offset = 0
+
+    def tell(self) -> int:
+        return self.offset
+
+    @property
+    def remaining_bytes(self) -> int:
+        return len(self.view) - self.offset
+
+    def _next(self) -> Node:
+        if (node := parse(self.view, self.offset)) is None:
+            raise EOFError('no element left to read')
+        self.offset = node.end
+        return node
+
+    def read_tlv(self) -> object:
+        return plain(_Decoder(self.view, False).raw(self._next()))
+
+    def decode_with_schema(self, schema: SchemaType) -> object:
+        return plain(_Decoder(self.view, True).root(self._next(), schema).value)

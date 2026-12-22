@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 from refinery.lib.asn1.compiler import compile_asn1
+from refinery.lib.asn1.schema import ANY, OCTET_STRING, OID, Contains, SchemaType, SeqOf, declare
 
 _x509 = compile_asn1("""
     PKIX1 DEFINITIONS EXPLICIT TAGS ::= BEGIN
@@ -153,11 +156,19 @@ _cms = compile_asn1("""
             unsignedAttrs      [1] IMPLICIT SET OF Attribute OPTIONAL
         }
 
+        CertificateChoices ::= CHOICE {
+            certificate         Certificate,
+            extendedCertificate [0] IMPLICIT ANY,
+            v1AttrCert          [1] IMPLICIT ANY,
+            v2AttrCert          [2] IMPLICIT ANY,
+            other               [3] IMPLICIT ANY
+        }
+
         SignedData ::= SEQUENCE {
             version          INTEGER,
             digestAlgorithms SET OF AlgorithmIdentifier,
             encapContentInfo EncapsulatedContentInfo,
-            certificates     [0] IMPLICIT SET OF Certificate OPTIONAL,
+            certificates     [0] IMPLICIT SET OF CertificateChoices OPTIONAL,
             crls             [1] IMPLICIT ANY OPTIONAL,
             signerInfos      SET OF SignerInfo
         }
@@ -202,30 +213,13 @@ _ec = compile_asn1("""
             publicKey  [1] EXPLICIT BIT STRING OPTIONAL
         }
 
+        ECDSASigValue ::= SEQUENCE {
+            r INTEGER,
+            s INTEGER
+        }
+
     END
 """)
-
-_spc = compile_asn1("""
-    SPC DEFINITIONS IMPLICIT TAGS ::= BEGIN
-        SpcString ::= CHOICE {
-            unicode [0] IMPLICIT BMPString,
-            ascii   [1] IMPLICIT IA5String
-        }
-        SpcSerializedObject ::= SEQUENCE {
-            classId        OCTET STRING,
-            serializedData OCTET STRING
-        }
-        SpcLink ::= CHOICE {
-            url      [0] IMPLICIT IA5String,
-            moniker  [1] IMPLICIT SpcSerializedObject,
-            file     [2] EXPLICIT SpcString
-        }
-        SpcSpOpusInfo ::= SEQUENCE {
-            programName [0] EXPLICIT SpcString OPTIONAL,
-            moreInfo    [1] EXPLICIT SpcLink OPTIONAL
-        }
-    END
-""", externals=_x509)
 
 _pkcs12 = compile_asn1("""
     PKCS12 DEFINITIONS IMPLICIT TAGS ::= BEGIN
@@ -278,8 +272,61 @@ _tsp = compile_asn1("""
             timeStampToken ContentInfo OPTIONAL
         }
 
+        Accuracy ::= SEQUENCE {
+            seconds INTEGER OPTIONAL,
+            millis  [0] INTEGER OPTIONAL,
+            micros  [1] INTEGER OPTIONAL
+        }
+
+        TSTInfo ::= SEQUENCE {
+            version        INTEGER,
+            policy         OBJECT IDENTIFIER,
+            messageImprint MessageImprint,
+            serialNumber   INTEGER,
+            genTime        GeneralizedTime,
+            accuracy       Accuracy OPTIONAL,
+            ordering       BOOLEAN DEFAULT FALSE,
+            nonce          INTEGER OPTIONAL,
+            tsa            [0] EXPLICIT ANY OPTIONAL,
+            extensions     [1] IMPLICIT Extensions OPTIONAL
+        }
+
     END
 """, externals={**_x509, **_cms})
+
+_spc = compile_asn1("""
+    SPC DEFINITIONS IMPLICIT TAGS ::= BEGIN
+        SpcString ::= CHOICE {
+            unicode [0] IMPLICIT BMPString,
+            ascii   [1] IMPLICIT IA5String
+        }
+        SpcSerializedObject ::= SEQUENCE {
+            classId        OCTET STRING,
+            serializedData OCTET STRING
+        }
+        SpcLink ::= CHOICE {
+            url      [0] IMPLICIT IA5String,
+            moniker  [1] IMPLICIT SpcSerializedObject,
+            file     [2] EXPLICIT SpcString
+        }
+        SpcSpOpusInfo ::= SEQUENCE {
+            programName [0] EXPLICIT SpcString OPTIONAL,
+            moreInfo    [1] EXPLICIT SpcLink OPTIONAL
+        }
+        SpcAttributeTypeAndOptionalValue ::= SEQUENCE {
+            type  OBJECT IDENTIFIER,
+            value ANY OPTIONAL
+        }
+        SpcIndirectDataContent ::= SEQUENCE {
+            data          SpcAttributeTypeAndOptionalValue,
+            messageDigest DigestInfo
+        }
+        SpcPeImageData ::= SEQUENCE {
+            flags BIT STRING OPTIONAL,
+            file  [0] EXPLICIT SpcLink OPTIONAL
+        }
+    END
+""", externals={**_x509, **_pkcs12})
 
 _ocsp = compile_asn1("""
     OCSP DEFINITIONS EXPLICIT TAGS ::= BEGIN
@@ -473,9 +520,60 @@ def _annotate(schema, **transforms: str):
 
 
 _annotate(_x509['TBSCertificate'], issuer='name', subject='name')
-_annotate(_x509['Validity'], notBefore='time', notAfter='time')
 _annotate(_cms['IssuerAndSerialNumber'], issuer='name')
 _annotate(_cms['SignerInfo'], signedAttrs='attributes', unsignedAttrs='attributes')
+
+TSTInfo = _tsp['TSTInfo']
+SignedData = _cms['SignedData']
+SignerInfo = _cms['SignerInfo']
+SpcIndirectDataContent = _spc['SpcIndirectDataContent']
+SpcPeImageData = _spc['SpcPeImageData']
+
+PAGE_HASHES_CLASS_ID = bytes.fromhex('a6b586d5b4a12466ae05a217da8e60d6')
+"""
+The class id of the `SpcSerializedObject` that holds the page hashes of an Authenticode signature.
+"""
+
+ATTRIBUTE_TYPES: dict[str | bytes, SchemaType] = {
+    '1.2.840.113549.1.9.3'       : OID,
+    '1.2.840.113549.1.9.4'       : OCTET_STRING,
+    '1.2.840.113549.1.9.5'       : _x509['Time'],
+    '1.2.840.113549.1.9.6'       : SignerInfo,
+    '1.2.840.113549.1.9.16.2.14' : ContentInfo,
+    '1.3.6.1.4.1.311.2.1.11'     : SeqOf(OID),
+    '1.3.6.1.4.1.311.2.1.12'     : SpcSpOpusInfo,
+    '1.3.6.1.4.1.311.2.4.1'      : ContentInfo,
+    '1.3.6.1.4.1.311.3.3.1'      : ContentInfo,
+}
+"""
+The types of the values of CMS attributes, by the attribute type.
+"""
+
+ECDSA_SIGNATURES: dict[str | bytes, SchemaType] = {
+    '1.2.840.10045.4.1'   : _ec['ECDSASigValue'],
+    '1.2.840.10045.4.3.1' : _ec['ECDSASigValue'],
+    '1.2.840.10045.4.3.2' : _ec['ECDSASigValue'],
+    '1.2.840.10045.4.3.3' : _ec['ECDSASigValue'],
+    '1.2.840.10045.4.3.4' : _ec['ECDSASigValue'],
+}
+"""
+The type of a signature value, by the signature algorithm: the ECDSA algorithms.
+"""
+
+declare(_x509['Extension'], 'extnValue', ANY)
+declare(_x509['SubjectPublicKeyInfo'], 'subjectPublicKey', {'1.2.840.113549.1.1.1': ANY}, 'algorithm.algorithm')
+declare(_x509['Certificate'], 'signatureValue', ECDSA_SIGNATURES, 'signatureAlgorithm.algorithm')
+declare(_x509['CertificateList'], 'signatureValue', ECDSA_SIGNATURES, 'signatureAlgorithm.algorithm')
+declare(_x509['CertificationRequest'], 'signature', ECDSA_SIGNATURES, 'signatureAlgorithm.algorithm')
+declare(SignerInfo, 'signature', ECDSA_SIGNATURES, 'signatureAlgorithm.algorithm')
+declare(_cms['Attribute'], 'attrValues', ATTRIBUTE_TYPES, 'attrType')
+declare(ContentInfo, 'content', {'1.2.840.113549.1.7.2': SignedData}, 'contentType')
+declare(_cms['EncapsulatedContentInfo'], 'eContent', {
+    '1.3.6.1.4.1.311.2.1.4'     : SpcIndirectDataContent,
+    '1.2.840.113549.1.9.16.1.4' : Contains(TSTInfo),
+}, 'eContentType')
+declare(_spc['SpcAttributeTypeAndOptionalValue'], 'value', {'1.3.6.1.4.1.311.2.1.15': SpcPeImageData}, 'type')
+declare(_spc['SpcSerializedObject'], 'serializedData', {PAGE_HASHES_CLASS_ID: ANY}, 'classId')
 
 ROOT_SCHEMAS = [
     ('SignedContentInfo', SignedContentInfo, 0),

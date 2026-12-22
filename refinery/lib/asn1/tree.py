@@ -53,6 +53,13 @@ class Problem(enum.Enum):
     MALFORMED_TIME = 'malformed time'
     BAD_PIECE = 'piece of a constructed string of another type'
     CONSTRUCTED_PRIMITIVE = 'constructed encoding of a primitive type'
+    PRIMITIVE_CONSTRUCTED = 'primitive encoding of a constructed type'
+    FIELD_MISSING = 'field missing'
+    UNEXPECTED_ELEMENT = 'element that fits no field'
+    ELEMENT_OF_ANOTHER_TYPE = 'element of another type'
+    NO_ALTERNATIVE = 'element that fits no alternative'
+    EXPLICIT_COUNT = 'explicit tag around other than one element'
+    NOT_ONE_ELEMENT = 'declared contents that are not one element'
 
 
 CUT_PROBLEMS = frozenset({
@@ -89,7 +96,9 @@ class Node:
     was closed, 0 otherwise). Constructed elements that were read have their children; primitive
     elements have none. The `depth` of the outermost element is zero. An element whose bytes are
     damaged has a `problem`. The flag `conflict` is set when the last child of one of the children
-    runs past the end of that child, so that its length disagrees with its contents.
+    runs past the end of that child, so that its length disagrees with its contents. The element
+    read from contents that a schema declares to hold an encoding is kept in `declared`, together
+    with the buffer that its offsets refer to.
     """
     __slots__ = (
         'tag',
@@ -101,6 +110,7 @@ class Node:
         'problem',
         'depth',
         'conflict',
+        'declared',
     )
 
     def __init__(
@@ -123,6 +133,7 @@ class Node:
         self.problem = problem
         self.depth = depth
         self.conflict = False
+        self.declared: tuple[memoryview, Node | None] | None = None
 
     @property
     def tag_class(self) -> int:
@@ -173,11 +184,13 @@ def _read(
     budget: Budget,
     indefinite: bool = False,
     once: bool = False,
+    shallow: bool = False,
 ) -> tuple[int, bool, bool]:
     """
-    Reads elements from `pos` up to `end` into `out`, one if `once` is set. Returns the offset
-    where reading stopped, whether it stopped at an end-of-contents marker, and whether one of
-    the elements read has a last child that runs past its end.
+    Reads elements from `pos` up to `end` into `out`, one if `once` is set, and without the
+    children of an element of definite length if `shallow` is set. Returns the offset where
+    reading stopped, whether it stopped at an end-of-contents marker, and whether one of the
+    elements read has a last child that runs past its end.
     """
     conflict = False
     while pos < end:
@@ -258,6 +271,9 @@ def _read(
             if depth >= MAX_DEPTH:
                 out.append(Node(tag, start, head, stop - pos, 0, None, Problem.TOO_DEEP, depth))
                 return end, False, conflict
+            if shallow:
+                out.append(Node(tag, start, head, stop - pos, 0, None, problem, depth))
+                return stop, False, conflict
             children = []
             inner = _read(view, pos, stop, depth + 1, children, budget)[2]
             node = Node(tag, start, head, stop - pos, 0, children, problem, depth)
@@ -294,3 +310,27 @@ def parse(
     out: list[Node] = []
     _read(view, start, end, depth, out, Budget() if budget is None else budget, once=True)
     return out[0]
+
+
+def peek(view: memoryview, start: int, end: int, depth: int, budget: Budget) -> Node:
+    """
+    Reads the header of the element at `start`, within the input up to `end`: the element has
+    no children unless its length is indefinite, which takes reading them to find its end.
+    """
+    out: list[Node] = []
+    _read(view, start, end, depth, out, budget, once=True, shallow=True)
+    return out[0]
+
+
+def damaged(node: Node) -> bool:
+    """
+    Whether the element or any element inside it has a problem.
+    """
+    stack = [node]
+    while stack:
+        node = stack.pop()
+        if node.problem is not None:
+            return True
+        if node.children:
+            stack.extend(node.children)
+    return False

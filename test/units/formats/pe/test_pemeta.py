@@ -1,5 +1,7 @@
 import json
+
 from ... import TestUnitBase
+from .. import test_pkcs7
 
 
 class TestPEMeta(TestUnitBase):
@@ -62,6 +64,21 @@ class TestPEMeta(TestUnitBase):
         self.assertIn('Signature', result)
         self.assertIn('Serial', result['Signature'])
         self.assertEqual(result['Signature']['Serial'], '0ce8111784c41955f33511aeb28c9ab8')
+
+    def test_the_signing_time_comes_from_the_counter_signature_of_the_primary_signer(self):
+        from refinery.units.formats.pe.pemeta import pemeta
+        info = pemeta.parse_signature(bytes(test_pkcs7.TestPKCS7.SIGNATURE1))
+        self.assertEqual(info['Timestamp'], '2021-01-28 16:57:36+00:00')
+        self.assertEqual(info['TimestampIssuer'], 'DigiCert SHA2 Assured ID Timestamping CA')
+
+    def test_a_signing_time_inside_a_nested_signature_is_not_the_file_signing_time(self):
+        from refinery.units.formats.pe.pemeta import pemeta
+        data = bytes(test_pkcs7.TestPKCS7.SIGNATURE1)
+        unsigned = [1, 0, 4, 0, 6]
+        counter = test_pkcs7._chain(data, [*unsigned, 0])[-1]
+        info = pemeta.parse_signature(test_pkcs7._spliced(data, unsigned, counter.start, counter.end, B''))
+        self.assertNotIn('Timestamp', info)
+        self.assertEqual(info['Serial'], '0ce8111784c41955f33511aeb28c9ab8')
 
     def test_signature_reader_is_closed_after_use(self):
         from refinery.units.formats.pe.pesig import pesig

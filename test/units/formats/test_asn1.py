@@ -246,13 +246,13 @@ class TestASN1(TestUnitBase):
         self.assertEqual(result['tag'], 'application-3')
         self.assertEqual(result['value'], [1])
 
-    def test_octet_string_with_nested_asn1(self):
+    def test_octet_string_holding_der_is_shown_as_its_bytes(self):
         result = self._decode('04053003020101')
-        self.assertEqual(result, [1])
+        self.assertEqual(result, '0\x03\x02\x01\x01')
 
-    def test_bit_string_with_nested_asn1(self):
+    def test_bit_string_holding_der_is_shown_as_its_bytes(self):
         result = self._decode('0306003003020101')
-        self.assertEqual(result, [1])
+        self.assertEqual(result, '0\x03\x02\x01\x01')
 
     def test_example_cms_signed_data(self):
         result = self._decode_b64(
@@ -398,17 +398,28 @@ class TestASN1(TestUnitBase):
         with self.assertRaises(ASN1SchemaMismatch):
             reader.decode_with_schema(schema)
 
-    def test_choice_fallback_to_tlv(self):
+    def test_strict_decoding_raises_when_no_choice_alternative_fits(self):
         from refinery.lib.asn1.reader import ASN1Reader
-        from refinery.lib.asn1.schema import Choice, F, INTEGER, OCTET_STRING
+        from refinery.lib.asn1.schema import ASN1SchemaMismatch, Choice, F, INTEGER, OCTET_STRING
         schema = Choice(
             F('num', INTEGER),
             F('str', OCTET_STRING),
         )
-        # BOOLEAN doesn't match INTEGER or OCTET STRING; falls back to read_tlv
         reader = ASN1Reader(bytes.fromhex('0101ff'))
-        result = reader.decode_with_schema(schema)
-        self.assertIs(result, True)
+        with self.assertRaises(ASN1SchemaMismatch):
+            reader.decode_with_schema(schema)
+
+    def test_tolerant_decoding_keeps_an_element_that_fits_no_choice_alternative_and_reports_it(self):
+        from refinery.lib.asn1.reader import decode, plain
+        from refinery.lib.asn1.schema import Choice, F, INTEGER, OCTET_STRING
+        from refinery.lib.asn1.tree import Problem
+        schema = Choice(
+            F('num', INTEGER),
+            F('str', OCTET_STRING),
+        )
+        decoding = decode(bytes.fromhex('0101ff'), schema)
+        self.assertIs(plain(decoding.value), True)
+        self.assertEqual([issue.problem for issue in decoding.problems()], [Problem.NO_ALTERNATIVE])
 
     def test_implicit_primitive_in_seq(self):
         from refinery.lib.asn1.reader import ASN1Reader
@@ -879,10 +890,14 @@ class TestASN1(TestUnitBase):
         """)
         self.assertEqual(result['DirectoryString'], 12)
 
-    def test_boolean_multibyte_is_true_when_any_byte_nonzero(self):
-        from refinery.lib.asn1.reader import ASN1Reader
+    def test_boolean_of_two_bytes_is_its_bytes_with_a_problem(self):
+        from refinery.lib.asn1.reader import ASN1Reader, decode
+        from refinery.lib.asn1.schema import ANY
+        from refinery.lib.asn1.tree import Problem
         reader = ASN1Reader(bytes.fromhex('0102ff00'))
-        self.assertIs(reader.read_tlv(), True)
+        self.assertEqual(reader.read_tlv(), b'\xff\x00')
+        decoding = decode(bytes.fromhex('0102ff00'), ANY)
+        self.assertEqual([issue.problem for issue in decoding.problems()], [Problem.BOOLEAN_SIZE])
 
     def test_real_nan(self):
         import math

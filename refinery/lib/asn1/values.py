@@ -11,17 +11,12 @@ import re
 
 from datetime import datetime, timedelta, timezone, tzinfo
 
-from refinery.lib.asn1.schema import BIT_STRING, GEN_TIME, OCTET_STRING, UTC_TIME
+from refinery.lib.asn1.schema import BIT_STRING, GEN_TIME, OCTET_STRING, STRING_TYPES, UTC_TIME
 from refinery.lib.asn1.tree import Node, Problem
 
 MAX_ARC_BYTES = 20
 """
 The most bytes that one arc of an OBJECT IDENTIFIER may have.
-"""
-
-STRING_TYPES = frozenset({3, 4, 7, 12, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30})
-"""
-The universal types that BER may encode as constructed strings.
 """
 
 STRING_ENCODINGS = {
@@ -228,9 +223,9 @@ def problem_of(value: object) -> Problem | None:
     """
     What is wrong with the value, if anything.
     """
-    if isinstance(value, Invalid):
+    if type(value) is Invalid:
         return value.problem
-    if isinstance(value, Time) and value.moment is None:
+    if type(value) is Time and value.moment is None:
         return Problem.MALFORMED_TIME
     return None
 
