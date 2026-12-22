@@ -2630,6 +2630,30 @@ class TestAFunctionHandedOnConvertsToItsTextUnlessAnInstallReachesIt(TestBase):
             with self.subTest(label):
                 self.assertFalse(self._untouched_on_the_settled_tree(self.PREFIX, install, self.SHOW))
 
+    def test_a_function_handed_on_converts_to_its_text_beside_an_install_on_a_prototype_replaced_by_an_object(self):
+        x = self.X
+        for label, install in {
+            'an object literal': F'function Foo() {{}} Foo.prototype = {{ bar: 1 }}; Foo.prototype.toString = {x};',
+            'Object.create': (
+                'function Base() {} function Foo() {} Foo.prototype = Object.create(Base.prototype);'
+                F' Foo.prototype.toString = {x};'
+            ),
+        }.items():
+            with self.subTest(label):
+                self.assertTrue(self._untouched_on_the_settled_tree(self.PREFIX, install, self.SHOW))
+
+    def test_a_function_handed_on_is_refused_where_a_replaced_prototype_may_be_it(self):
+        x = self.X
+        for label, install in {
+            'the function stored as the prototype': F'function Foo() {{}} Foo.prototype = g[0]; Foo.prototype.toString = {x};',
+            'a replaced Object.create': (
+                'Object.create = function (p) { return p; }; function Foo() {}'
+                F' Foo.prototype = Object.create(g[0]); Foo.prototype.toString = {x};'
+            ),
+        }.items():
+            with self.subTest(label):
+                self.assertFalse(self._untouched_on_the_settled_tree(self.PREFIX, install, self.SHOW))
+
     def test_a_function_handed_on_converts_to_its_text_beside_a_delete_of_an_own_conversion(self):
         install = 'var m = { a: 1 }; delete m.toString; for (var k in m) g[0][k] = m[k];'
         self.assertTrue(self._untouched_on_the_settled_tree(self.PREFIX, install, self.SHOW))

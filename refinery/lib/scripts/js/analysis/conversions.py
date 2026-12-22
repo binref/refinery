@@ -90,6 +90,7 @@ for it whatever its object.
 _TO_PRIMITIVE = frozenset({'toPrimitive'})
 _CALL_OR_APPLY = frozenset({'call', 'apply'})
 _PROTOTYPE = frozenset({'prototype'})
+_CREATE = frozenset({'create'})
 _SET = frozenset({'set'})
 _REFLECT = frozenset({'Reflect'})
 _BIND = frozenset({'bind'})
@@ -336,7 +337,7 @@ class ConversionInstalls:
         self._may_hold: dict[tuple[Binding, int], bool] = {}
         self._held: dict[tuple[Binding, int], frozenset[Node] | None] = {}
         self._fresh_receivers: dict[Node, bool] = {}
-        self._fresh_prototypes: dict[Binding, bool] = {}
+        self._prototypes_free_of_functions: dict[tuple[Binding, int], bool] = {}
         self._installer_aliases, self._installers_escape = self._collect_installer_aliases()
         self.reach = self._scan()
 
@@ -594,9 +595,10 @@ class ConversionInstalls:
         """
         Whether *node* may evaluate to a function. It certainly does not when it is a literal other
         than a function, an operator yielding a primitive, the global object, the result of a
-        built-in in `NON_FUNCTION_BUILDERS`, a `prototype` the language gave a function
-        (`_prototype_is_fresh`), a `this` only a constructor call supplies (`_this_is_fresh`), or a
-        name every value of which certainly holds none.
+        built-in in `NON_FUNCTION_BUILDERS`, or of `Object.create`, which builds a plain object
+        whatever prototype it is given, a `prototype` that holds no function
+        (`_prototype_holds_no_function`), a `this` only a constructor call supplies
+        (`_this_is_fresh`), or a name every value of which certainly holds none.
         """
         node = strip_parens(node)
         if node is None:
@@ -622,9 +624,16 @@ class ConversionInstalls:
                 and self._effects.trusted_intrinsic(callee.object) in NON_FUNCTION_BUILDERS
             ):
                 return False
+            if (
+                isinstance(node, JsCallExpression)
+                and isinstance(callee, JsMemberExpression)
+                and key_is(callee, _CREATE, SETTLED_TREE)
+                and self._effects.trusted_intrinsic(callee.object) == 'Object'
+            ):
+                return False
             return self._effects.trusted_intrinsic(node.callee) not in NON_FUNCTION_BUILDERS
         if isinstance(node, JsMemberExpression) and key_is(node, _PROTOTYPE, SETTLED_TREE):
-            return not self._prototype_is_fresh(node, depth)
+            return not self._prototype_holds_no_function(node, depth)
         if not isinstance(node, JsIdentifier):
             return True
         if self._effects.intrinsic_of(node) is GLOBAL_OBJECT:
@@ -770,12 +779,13 @@ class ConversionInstalls:
             return False
         return True
 
-    def _prototype_is_fresh(self, member: JsMemberExpression, depth: int) -> bool:
+    def _prototype_holds_no_function(self, member: JsMemberExpression, depth: int) -> bool:
         """
-        Whether `X.prototype` at *member* is the object the language gave the function `X`: `X`
-        holds only function or class literals and no write through `X`'s own name replaces
-        `X.prototype`, or `X` is a trusted built-in other than `Function`. The answer is the name's,
-        so it is remembered per name.
+        Whether `X.prototype` at *member* certainly holds no function: `X` is a trusted built-in
+        other than `Function`, or `X` holds only function or class literals, whose `prototype` the
+        language gives as a plain object, and every write through `X`'s own name that replaces
+        `X.prototype` is a plain store of a value that holds no function. The answer is the name's,
+        so it is remembered per name and depth.
         """
         owner = strip_parens(member.object)
         trusted = self._effects.trusted_intrinsic(owner)
@@ -786,11 +796,16 @@ class ConversionInstalls:
         binding = self._model.resolve(owner)
         if binding is None:
             return False
-        return self._remembered(self._fresh_prototypes, binding, lambda: self._prototype_of_is_fresh(binding))
+        return self._remembered(
+            self._prototypes_free_of_functions,
+            (binding, depth),
+            lambda: self._prototypes_of_hold_no_function(binding, depth),
+        )
 
-    def _prototype_of_is_fresh(self, binding: Binding) -> bool:
+    def _prototypes_of_hold_no_function(self, binding: Binding, depth: int) -> bool:
         """
-        `_prototype_is_fresh` for the `prototype` of every function the name *binding* holds.
+        `_prototype_holds_no_function` for the `prototype` of every function the name *binding*
+        holds.
         """
         values, complete = self._model.values_through_calls(binding)
         if not complete or not values:
@@ -800,9 +815,17 @@ class ConversionInstalls:
         for read in binding.reads:
             outer = enclosing_member_access(read)
             if (
-                outer is not None
-                and is_member_write_target(outer)
-                and key_is(outer, _PROTOTYPE, SETTLED_TREE)
+                outer is None
+                or not is_member_write_target(outer)
+                or not key_is(outer, _PROTOTYPE, SETTLED_TREE)
+            ):
+                continue
+            store = outer.parent
+            if (
+                not isinstance(store, JsAssignmentExpression)
+                or store.operator != '='
+                or strip_parens(store.left) is not outer
+                or self._may_hold_function(store.right, depth + 1)
             ):
                 return False
         return True

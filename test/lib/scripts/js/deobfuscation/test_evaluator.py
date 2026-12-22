@@ -2285,6 +2285,45 @@ A_FUNCTION_WITH_A_REST_PARAMETER_CONVERTED_TO_ITS_TEXT = {
 }
 
 
+A_FUNCTION_HANDED_ON_BESIDE_A_CONVERSION_ON_A_VALUE_READ_AS_ANY_FUNCTION = {
+    'a prototype replaced by an object literal': Program(
+        inspect.cleandoc('''
+            function W(a) { return a + 1; }
+            function Foo() {}
+            Foo.prototype = { bar: 1 };
+            Foo.prototype.toString = function () { return "foo"; };
+            console.log(String(new Foo()));
+            function f() { var g = [W]; return String(g[0]); }
+            console.log(f());
+        '''),
+        prints('foo', 'function W(a) { return a + 1; }'),
+    ),
+    'a prototype replaced by Object.create': Program(
+        inspect.cleandoc('''
+            function W(a) { return a + 1; }
+            function Base() {}
+            function Foo() {}
+            Foo.prototype = Object.create(Base.prototype);
+            Foo.prototype.toString = function () { return "foo"; };
+            console.log(String(new Foo()));
+            function f() { var g = [W]; return String(g[0]); }
+            console.log(f());
+        '''),
+        prints('foo', 'function W(a) { return a + 1; }'),
+    ),
+}
+
+
+@requires_node
+class TestAFunctionHandedOnConvertsToItsWrittenTextBesideAConversionOnAPrototypeTheProgramReplaced(TestBase):
+
+    def test_each_program_still_prints_what_it_pins(self):
+        each_program_still_prints_what_it_pins(self, A_FUNCTION_HANDED_ON_BESIDE_A_CONVERSION_ON_A_VALUE_READ_AS_ANY_FUNCTION)
+
+    def test_node_prints_what_each_program_pins(self):
+        node_prints_what_each_program_pins(self, A_FUNCTION_HANDED_ON_BESIDE_A_CONVERSION_ON_A_VALUE_READ_AS_ANY_FUNCTION)
+
+
 A_CALL_THROUGH_APPLY = {
     'an array with holes handed to a rest parameter': Program(
         a_program('''
