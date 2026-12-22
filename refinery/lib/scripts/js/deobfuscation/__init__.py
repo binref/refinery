@@ -93,6 +93,7 @@ class _TextSpelled:
             ))
         return self.length
 
+
 _pipeline = DeobfuscationPipeline(
     groups=[
         TransformerGroup(
