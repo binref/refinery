@@ -619,6 +619,7 @@ class EffectModel(EffectJudgments):
         call: JsCallExpression | JsNewExpression,
         callee_established: Callable[[Binding], bool],
         binding_established: Callable[[Binding], bool],
+        trust: Callable[[], AnchoredTrust] | None = None,
     ) -> bool:
         """
         Whether *call* may be cleared with respect to ordering — its callee in place before the
@@ -631,31 +632,77 @@ class EffectModel(EffectJudgments):
         the callee resolves to a function, and the call is refused unless every binding the
         callee's summary defers here is `binding_established` — a dead-zone read would throw a
         `ReferenceError` the deletion of the call would silently drop, which no establishment of
-        the callee itself excuses. Past that gate, an inline function-expression callee (defined
-        at the call site, hence always in place) qualifies, and a call resolving to a single
-        named local function qualifies when *callee_established* accepts it; an unresolved or
-        ambiguous callee does not.
+        the callee itself excuses — and unless code the model cannot read leaves every name the
+        call and its run reach a function through holding that function where the call runs
+        (`_names_hold_their_functions`), as the trust at the call answers, which *trust* gives
+        where it is needed. Past that
+        gate, an inline function-expression callee (defined at the call site, hence always in
+        place) qualifies, and a call resolving to a single named local function qualifies when
+        *callee_established* accepts it; an unresolved or ambiguous callee does not.
 
         The resolution, the intrinsic case, the dead-zone gate, and the inline-callee case live
         here so callers supply only the ordering judgments their layer can make. An ordering-free
         caller passes `binding_established = lambda binding: False`, which refuses any callee that
-        reads an outer lexical binding. This certifies establishment ONLY, not purity — a caller
-        deciding whether a call may be dropped must conjoin it with `is_pure_call`, as
-        `side_effect_free` does, since an established callee may still run an effectful body.
+        reads an outer lexical binding, and no *trust*, which refuses a call through a name such
+        code may rebind. This certifies establishment ONLY, not purity — a caller deciding whether
+        a call may be dropped must conjoin it with `is_pure_call`, as `side_effect_free` does,
+        since an established callee may still run an effectful body.
         """
         resolved = self._resolve_callee(call)
         if resolved is _PURE:
             return True
         if isinstance(resolved, Node):
-            deferred = self.summary_of(resolved).dead_zone_reads
+            summary = self.summary_of(resolved)
+            deferred = summary.dead_zone_reads
             if deferred and not all(binding_established(binding) for binding in deferred):
                 return False
             callee = call.callee
             if isinstance(strip_parens(callee), (JsFunctionExpression, JsArrowFunctionExpression)):
-                return True
+                return self._names_hold_their_functions(None, resolved, summary, trust)
             name = self.model.resolve(callee) if isinstance(callee, JsIdentifier) else None
-            return name is not None and callee_established(name)
+            return (
+                name is not None
+                and callee_established(name)
+                and self._names_hold_their_functions(name, resolved, summary, trust)
+            )
         return False
+
+    def _names_hold_their_functions(
+        self,
+        name: Binding | None,
+        function: Node,
+        summary: EffectSummary,
+        trust: Callable[[], AnchoredTrust] | None,
+    ) -> bool:
+        """
+        Whether, where the call the trust *trust* gives is anchored at runs, *name*, the name the
+        call reads its callee *function* through, still holds it, and so does every name the run
+        of the callee reaches a function through (`EffectSummary.calls_through_a_global_name`):
+        code the model cannot read may give such a name another function, and it does so only at
+        the sites the trust orders against the call. The trust is asked for only where such code
+        may rebind a name. Without a trust, a name such code may rebind refuses.
+        """
+        anchored: AnchoredTrust | None = None
+        if name is not None and self.model.rewritable_by_code_it_cannot_read(name):
+            if trust is None:
+                return False
+            anchored = trust()
+            if anchored.function(name) is not function:
+                return False
+        if summary.calls_through_a_global_name and self.code_may_rebind_a_global_name():
+            if trust is None:
+                return False
+            return (anchored or trust()).cleared
+        return True
+
+    def code_may_rebind_a_global_name(self) -> bool:
+        """
+        Whether the program holds code the model cannot read that may give a name code in the
+        global scope finds another value: a reflection surface, a store on the global object under
+        a key only the runtime knows, or a text the trusting model reads that spells a name.
+        """
+        model = self.model
+        return model.has_reflection_surface() or model.has_opaque_global_write() or bool(model.trusted_text_sites().named)
 
     def _established_call_default(self, call: JsCallExpression | JsNewExpression) -> bool:
         """

@@ -629,8 +629,11 @@ class JsUnusedCodeRemoval(UnitTransformer):
         when asked, places every such node where it was built. The one edit that does, a `return`
         whose value nothing reads becoming the statement of its expression
         (`_state_discarded_values`), is the sweep's last, after which no model of the sweep is
-        asked. The tampering model enumerates invocations over the live tree when asked, so it is
-        asked only by the first stage, before any edit.
+        asked. The tampering model is made before any edit, where the program holds code that
+        may rebind a global name, since the trust at a call it may drop asks it
+        (`_call_established`). It enumerates invocations over the live tree when asked, which
+        the sweep's removals only make fewer, and the sites it found at the start include every
+        one still standing, so a later answer is no more permissive than a rebuilt one.
         """
         if not isinstance(program, JsScript):
             return
@@ -642,6 +645,8 @@ class JsUnusedCodeRemoval(UnitTransformer):
             cache = model_cache(self, program)
             with cache.pinned():
                 cache.warm('_liveness')
+                if cache.effects.code_may_rebind_a_global_name():
+                    cache.tampering
                 self._cache = cache
                 self._sweep(program, due)
             pass_changed = self.changed
@@ -1207,12 +1212,17 @@ class JsUnusedCodeRemoval(UnitTransformer):
         runtime throw. A callee whose summary defers outer `let`/`const`/`class` reads
         (`EffectSummary.dead_zone_reads`) keeps its throw unless each such binding's declaration is
         guaranteed to have run before the call, so a dead store to a dead-zone reader is not
-        dropped.
+        dropped. Code the model cannot read leaves the names the call reaches a function through
+        holding it, as the trust at the call answers
+        (`refinery.lib.scripts.js.analysis.effects.EffectModel.call_clearable`).
         """
+        cache = self._cache
+        assert cache is not None
         return self.effects.call_clearable(
             call,
             lambda name: self.reaching.dominance.binding_established_before(name, call),
             lambda binding: self.reaching.dominance.past_dead_zone(binding, call),
+            lambda: cache.trust_at(call),
         )
 
     def _member_read_ok(self, member: JsMemberExpression) -> bool:
@@ -1852,7 +1862,7 @@ class JsUnusedCodeRemoval(UnitTransformer):
                     if name in defunct:
                         continue
                     assumed_pure = defunct
-                    if self.effects.summary_of(func).is_pure:
+                    if self.effects.summary_of(func).is_pure and self._each_call_clears(name, body):
                         assumed_pure = defunct | {name}
                     orphan = True
                     has_reference = False
@@ -1902,6 +1912,26 @@ class JsUnusedCodeRemoval(UnitTransformer):
                 lists.remove(functions[name])
         if lists.apply():
             self.mark_changed()
+
+    def _each_call_clears(self, name: str, body: list[Statement]) -> bool:
+        """
+        Whether every call of *name* in the statements of *body* other than the function
+        declarations may be cleared where it stands (`_call_established`): a function the sweep
+        takes for pure is pure at each of its calls only where code the model cannot read leaves
+        the names its run reaches a function through holding it there.
+        """
+        for stmt in body:
+            if isinstance(stmt, JsFunctionDeclaration):
+                continue
+            for node in stmt.walk():
+                if (
+                    isinstance(node, JsCallExpression)
+                    and isinstance(callee := node.callee, JsIdentifier)
+                    and callee.name == name
+                    and not self._call_established(node)
+                ):
+                    return False
+        return True
 
     def _dead_expression_may_go(
         self,

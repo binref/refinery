@@ -417,6 +417,7 @@ def summaries_by_round_robin(effects: EffectModel) -> dict[Node, EffectSummary]:
                     found.captured_writes,
                     found.written_bindings,
                     found.dead_zone_reads,
+                    found.calls_through_a_global_name,
                 )
                 callees = (summaries.get(callee, EffectSummary(calls_unknown=True)) for callee in found.callees.values())
                 summary, _ = last_step(effects, run, together((own, *callees)))

@@ -3361,10 +3361,21 @@ class TestWhatACallOfEachKindOfRunMayDo(TestBase):
 
 class TestACallOfANameADirectEvalMayReassign(TestBase):
 
-    @todo
-    def test_a_function_calling_a_name_a_direct_eval_of_the_script_may_reassign_may_run_anything(self):
-        summary = _call_summary('var s; var g = function () { }; function f() { g(); } eval(s); f();', 'f')
-        self.assertTrue(summary.calls_unknown)
+    @staticmethod
+    def _call_of_f_clears(source: str) -> bool:
+        ast = JsParser(source).parse()
+        cache = ModelCache(ast)
+        call = next(
+            node for node in ast.walk()
+            if isinstance(node, JsCallExpression) and isinstance(node.callee, JsIdentifier) and node.callee.name == 'f'
+        )
+        return cache.call_established(call)
+
+    def test_a_call_of_a_function_calling_a_name_a_direct_eval_of_the_script_may_reassign_first_may_run_anything(self):
+        self.assertFalse(self._call_of_f_clears('var s; var g = function () { }; function f() { g(); } eval(s); f();'))
+
+    def test_a_call_of_that_function_made_before_the_eval_clears(self):
+        self.assertTrue(self._call_of_f_clears('var s; var g = function () { }; function f() { g(); } f(); eval(s);'))
 
 
 class _Said(NamedTuple):

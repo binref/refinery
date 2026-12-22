@@ -91,7 +91,10 @@ class JsSingleUseFunctionInliner(UnitTransformer):
         The body gates hold what a splice at statement position cannot reproduce — a receiver,
         `arguments`, `new.target`, a strict prologue, a nested `return`, or a direct `eval` that
         resolves in the wrapper's scope rather than the script's — and the arguments of the call
-        must be droppable, since the call evaluates them and nothing reads them. The declaration
+        must be droppable, since the call evaluates them and nothing reads them. The call reaches
+        the declaration where it runs, as the trust at the call answers
+        (`refinery.lib.scripts.js.analysis.effects.AnchoredTrust.function`): code the model cannot
+        read may have given the name another function before. The declaration
         gate holds the move itself: every binding the body declares lands in the script's own scope
         without capturing or colliding, and no opaque surface stands anywhere that could re-invoke
         the wrapper by name once it is gone. A declaration that would land on a property of the
@@ -127,6 +130,8 @@ class JsSingleUseFunctionInliner(UnitTransformer):
         if model.reflection_surface_sites(binding):
             return False
         if not cache.tampering.at_most_once(call):
+            return False
+        if cache.trust_at(call).function(binding) is not declaration:
             return False
         if not all(
             cache.effects.is_side_effect_free(

@@ -776,6 +776,7 @@ class ModelCache(ModelCacheBase):
             call,
             lambda name: self.dominance.binding_established_before(name, call),
             lambda binding: self.dominance.past_dead_zone(binding, call),
+            lambda: self.trust_at(call),
         )
 
     def read_established(self, node: JsIdentifier) -> bool:

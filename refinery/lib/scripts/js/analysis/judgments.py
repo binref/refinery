@@ -1633,6 +1633,22 @@ class EffectJudgments:
             return self.unambiguous_function(self.model.resolve(callee))
         return None
 
+    def calls_through_a_global_name(
+        self,
+        call: JsCallExpression | JsNewExpression | JsTaggedTemplateExpression,
+    ) -> bool:
+        """
+        Whether *call* reads its callee through a name code running in the global scope may name
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.global_code_finds`): code the model
+        cannot read may give that name another function before the call reads it, which only the
+        point of the call can order (`refinery.lib.scripts.js.analysis.effects.EffectModel.call_clearable`).
+        """
+        callee = call.tag if isinstance(call, JsTaggedTemplateExpression) else call.callee
+        if not isinstance(callee, JsIdentifier):
+            return False
+        binding = self.model.resolve(callee)
+        return binding is not None and self.model.global_code_finds(binding)
+
     def calls_a_pure_intrinsic(
         self,
         call: JsCallExpression | JsNewExpression | JsTaggedTemplateExpression,

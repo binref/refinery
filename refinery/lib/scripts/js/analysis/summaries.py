@@ -176,6 +176,15 @@ class EffectSummary:
     dominance model whether every read of it runs past its declaration and a read that may land in
     the zone sets `throws`, the same ReferenceError the call would raise itself.
 
+    `calls_through_a_global_name` is deferred to the call site the same way: the run calls a
+    function it reached through a name code running in the global scope may name
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.global_code_finds`), which code the
+    model cannot read may give another function before the run reads it. Whether such code may run
+    before a call is the call site's ordering question
+    (`refinery.lib.scripts.js.analysis.effects.EffectModel.call_clearable`). A run that reads the
+    name after it resumed, in an `async` function or a generator, reads it at a point no call site
+    orders, so its last step sets `calls_unknown` instead.
+
     Four properties read these flags, and they are not a scale from strict to permissive — each answers a
     different question about a *different rewrite*, so a consumer picks by naming the rewrite it is about to
     perform rather than by how many flags a property excludes:
@@ -198,6 +207,7 @@ class EffectSummary:
     captured_writes: AbstractSet[Binding] = _NONE
     written_bindings: AbstractSet[Binding] = _NONE
     dead_zone_reads: AbstractSet[Binding] = _NONE
+    calls_through_a_global_name: bool = False
 
     def __post_init__(self):
         for name in _SETS:
@@ -337,11 +347,12 @@ class Effects(NamedTuple):
     captured_writes: frozenset[Binding] = _NONE
     written_bindings: frozenset[Binding] = _NONE
     dead_zone_reads: frozenset[Binding] = _NONE
+    calls_through_a_global_name: bool = False
 
 
 _NO_EFFECTS = Effects()
 
-_FLAGS_ONLY: dict[tuple[bool, bool, bool, bool], Effects] = {(False, False, False, False): _NO_EFFECTS}
+_FLAGS_ONLY: dict[tuple[bool, bool, bool, bool, bool], Effects] = {(False, False, False, False, False): _NO_EFFECTS}
 """
 One value for each combination of flags with no binding, which most units give a run.
 """
@@ -372,6 +383,7 @@ class _Gathered:
     captured_writes: set[Binding] = field(default_factory=set)
     written_bindings: set[Binding] = field(default_factory=set)
     dead_zone_reads: set[Binding] = field(default_factory=set)
+    calls_through_a_global_name: bool = False
     callees: dict[int, Node] = field(default_factory=dict)
 
     def contribution(self, run: Node) -> Contribution | None:
@@ -386,6 +398,7 @@ class _Gathered:
             self.captured_writes,
             self.written_bindings,
             self.dead_zone_reads,
+            self.calls_through_a_global_name,
         )
         if effects is _NO_EFFECTS and not self.callees:
             return None
@@ -404,12 +417,19 @@ def _frozen_effects(
     captured_writes: AbstractSet[Binding],
     written_bindings: AbstractSet[Binding],
     dead_zone_reads: AbstractSet[Binding],
+    calls_through_a_global_name: bool,
 ) -> Effects:
     if not (captured_writes or written_bindings or dead_zone_reads):
-        flags = (writes_global, throws, calls_unknown, mutates_returned_local)
+        flags = (writes_global, throws, calls_unknown, mutates_returned_local, calls_through_a_global_name)
         held = _FLAGS_ONLY.get(flags)
         if held is None:
-            held = _FLAGS_ONLY[flags] = Effects(*flags)
+            held = _FLAGS_ONLY[flags] = Effects(
+                writes_global,
+                throws,
+                calls_unknown,
+                mutates_returned_local,
+                calls_through_a_global_name=calls_through_a_global_name,
+            )
         return held
     return Effects(
         writes_global,
@@ -419,10 +439,11 @@ def _frozen_effects(
         _frozen(captured_writes),
         _frozen(written_bindings),
         _frozen(dead_zone_reads),
+        calls_through_a_global_name,
     )
 
 
-_FLAG_SUMMARIES: dict[tuple[bool, bool, bool, bool, bool], EffectSummary] = {}
+_FLAG_SUMMARIES: dict[tuple[bool, bool, bool, bool, bool, bool], EffectSummary] = {}
 """
 One summary for each combination of flags with no binding, which most runs have.
 """
@@ -437,16 +458,24 @@ def _kept_summary(
     captured_writes: AbstractSet[Binding],
     written_bindings: AbstractSet[Binding],
     dead_zone_reads: AbstractSet[Binding],
+    calls_through_a_global_name: bool,
 ) -> EffectSummary:
     """
     The summary of these fields as the summaries hold it once its last step is done: one value for
     every summary of the same flags and no binding.
     """
     if not (captured_writes or written_bindings or dead_zone_reads):
-        flags = (writes_global, throws, calls_unknown, mutates_returned_local, wraps_return)
+        flags = (writes_global, throws, calls_unknown, mutates_returned_local, wraps_return, calls_through_a_global_name)
         held = _FLAG_SUMMARIES.get(flags)
         if held is None:
-            held = _FLAG_SUMMARIES[flags] = EffectSummary(*flags)
+            held = _FLAG_SUMMARIES[flags] = EffectSummary(
+                writes_global,
+                throws,
+                calls_unknown,
+                mutates_returned_local,
+                wraps_return,
+                calls_through_a_global_name=calls_through_a_global_name,
+            )
         return held
     return EffectSummary(
         writes_global,
@@ -457,6 +486,7 @@ def _kept_summary(
         captured_writes,
         written_bindings,
         dead_zone_reads,
+        calls_through_a_global_name,
     )
 
 
@@ -507,7 +537,7 @@ class EffectPart(NamedTuple):
 _NO_PART = EffectPart((), None, (), _PLAIN)
 
 
-_FLAGS = ('writes_global', 'throws', 'calls_unknown', 'mutates_returned_local')
+_FLAGS = ('writes_global', 'throws', 'calls_unknown', 'mutates_returned_local', 'calls_through_a_global_name')
 
 _SETS = ('captured_writes', 'written_bindings', 'dead_zone_reads')
 
@@ -559,6 +589,7 @@ class _Input(Counter):
             captured_writes=sets['captured_writes'],
             written_bindings=sets['written_bindings'],
             dead_zone_reads=sets['dead_zone_reads'],
+            calls_through_a_global_name='calls_through_a_global_name' in self,
         )
 
 
@@ -728,6 +759,8 @@ def _account_node(
             return
         if isinstance(callee, Node):
             summary.callees.setdefault(id(callee), callee)
+            if not summary.calls_through_a_global_name and judgments.calls_through_a_global_name(node):
+                summary.calls_through_a_global_name = True
         else:
             summary.calls_unknown = True
     elif isinstance(node, JsImportExpression):
@@ -758,10 +791,12 @@ def last_step(judgments: EffectJudgments, func: Node, merged: EffectSummary) -> 
     its callees, with its sets frozen, and the notes of what the step read outside the run: a
     function that wraps its return says so; a read of a binding the run owns that may land in its
     dead zone throws, and the reads of the other bindings in their dead zones stay for the call site
-    to judge; and the writes of bindings the run owns are left out where no function made in the run
+    to judge; the writes of bindings the run owns are left out where no function made in the run
     can be called outside it
-    (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments._keeps_its_closures`). The step is
-    asked again at every update for the dead-zone answers it took (`update_summaries`).
+    (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments._keeps_its_closures`); and a run
+    that wraps its return, which goes on after the call returned, calls what no call site can order
+    where it calls through a name code in the global scope may name. The step is asked again at
+    every update for the dead-zone answers it took (`update_summaries`).
     """
     model = judgments.model
     throws = merged.throws
@@ -792,12 +827,13 @@ def last_step(judgments: EffectJudgments, func: Node, merged: EffectSummary) -> 
     summary = _kept_summary(
         merged.writes_global,
         throws,
-        merged.calls_unknown,
+        merged.calls_unknown or wraps and merged.calls_through_a_global_name,
         merged.mutates_returned_local,
         wraps,
         captured_writes,
         written_bindings,
         dead_zone_reads,
+        merged.calls_through_a_global_name,
     )
     return summary, notes if notes else None
 
@@ -1019,7 +1055,7 @@ def together(effects: Iterable[EffectSummary | Effects]) -> EffectSummary:
     its callees, before the last step of the run (`last_step`), which alone decides whether the run
     wraps its return: a callee wrapping its own return wraps nothing of its caller.
     """
-    writes_global = throws = calls_unknown = mutates_returned_local = False
+    writes_global = throws = calls_unknown = mutates_returned_local = calls_through_a_global_name = False
     captured_writes: set[Binding] = set()
     written_bindings: set[Binding] = set()
     dead_zone_reads: set[Binding] = set()
@@ -1028,6 +1064,7 @@ def together(effects: Iterable[EffectSummary | Effects]) -> EffectSummary:
         throws = throws or given.throws
         calls_unknown = calls_unknown or given.calls_unknown
         mutates_returned_local = mutates_returned_local or given.mutates_returned_local
+        calls_through_a_global_name = calls_through_a_global_name or given.calls_through_a_global_name
         captured_writes.update(given.captured_writes)
         written_bindings.update(given.written_bindings)
         dead_zone_reads.update(given.dead_zone_reads)
@@ -1040,6 +1077,7 @@ def together(effects: Iterable[EffectSummary | Effects]) -> EffectSummary:
         captured_writes,
         written_bindings,
         dead_zone_reads,
+        calls_through_a_global_name,
     )
 
 

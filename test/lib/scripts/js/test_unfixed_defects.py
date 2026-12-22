@@ -821,44 +821,6 @@ class TestADeadZoneReadReachedThroughACallStillThrows(TestBase):
         )
 
 
-A_DEAD_ASSIGNMENT_TO_A_DEAD_ZONE_READER = {
-    a_program("""
-        function f() { return this && q; }
-        var x;
-        x = f();
-        let q = 1;
-        console.log(2);
-    """): ('', 'ReferenceError'),
-    a_program("""
-        function f() { return this && q; }
-        var x;
-        x = [f()];
-        let q = 1;
-        console.log(2);
-    """): ('', 'ReferenceError'),
-    a_program("""
-        function g() { return this && q; }
-        function f() { return g(); }
-        var x;
-        x = f();
-        let q = 1;
-        console.log(2);
-    """): ('', 'ReferenceError'),
-}
-
-
-@requires_node
-class TestADeadAssignmentToADeadZoneReaderStillThrows(TestBase):
-
-    @backlog
-    def test_a_dead_assignment_call_to_a_dead_zone_reader_still_throws(self):
-        rows = A_DEAD_ASSIGNMENT_TO_A_DEAD_ZONE_READER
-        self.assertEqual(
-            {source: before_and_after(source) for source in rows},
-            {source: (answer, answer) for source, answer in rows.items()},
-        )
-
-
 A_FOLDED_MEMBER_BASE_IN_A_DEAD_ZONE = {
     a_program("""
         function f() { return o.x; }
@@ -5210,15 +5172,18 @@ class TestAWrapperAStoreUnderARuntimeKeyReplacesIsNotInlined(TestBase):
 
 
 @requires_node
-class TestTheSuspectingModelKeepsACallOfAFunctionCallingANameATextNothingDecidesMayReplace(TestBase):
+class TestAStoreUnderARuntimeKeyThroughTheThisACallReturnsReplacesAFunction(TestBase):
 
     @todo
-    def test_a_call_with_an_effect_stays(self):
+    def test_under_either_model(self):
         source = (
-            'var n = 0; var g = function () {}; function f() { g(); }'
-            " eval(process.argv.slice(99) + 'g = function () { n = 1; }'); f(); console.log(n);"
+            'function g() { return 1; } var G = (function () { return this; })();'
+            " G[process.argv.length > 99 ? 'z' : 'g'] = function () { return 2; }; console.log(g());"
         )
-        self.assertEqual(host_behavior(folded(source)), host_behavior(source))
+        self.assertEqual(
+            {strict: host_behavior(folded(source, strict=strict)) for strict in (False, True)},
+            {strict: host_behavior(source) for strict in (False, True)},
+        )
 
 
 @requires_node

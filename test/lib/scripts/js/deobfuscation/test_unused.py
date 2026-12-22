@@ -19,6 +19,7 @@ from test import (
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
+    before_and_after,
     each_program_still_prints,
     prints,
     what_each_deobfuscated_script_pins,
@@ -26,7 +27,7 @@ from test.lib.scripts.js.differential import (
     what_each_script_pins,
     what_each_script_prints,
 )
-from test.lib.scripts.js.node.oracle import JsEvaluation, behavior, completion_values, requires_node
+from test.lib.scripts.js.node.oracle import JsEvaluation, behavior, completion_values, host_behavior, requires_node
 from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named, printed, value_set
 from test.lib.scripts.js.run import deobfuscate_with_only, folded, lines_of_a_later_run
 from test.lib.scripts.keptcheck import KeptAnalysisTest
@@ -4933,4 +4934,116 @@ class TestADeadReadThroughANameHoldingTheGlobalObject(KeptAnalysisTest):
         self.assertIn(
             'g.Math',
             self._removed('function f() { var s = g.Math; return 1; } console.log(f()); var g = globalThis;'),
+        )
+
+
+A_CALL_THROUGH_A_NAME_A_STORE_UNDER_A_RUNTIME_KEY_MAY_REPLACE_FIRST = {
+    'the name the call reads': (
+        "var n = 0; function g() {} globalThis[process.argv.length > 99 ? 'z' : 'g'] = function () { n = 1; };"
+        ' g(); console.log(n);'
+    ),
+    'a name the callee reads': (
+        "var n = 0; function g() {} function f() { g(); } globalThis[process.argv.length > 99 ? 'z' : 'g'] ="
+        ' function () { n = 1; }; f(); console.log(n);'
+    ),
+}
+
+A_CALL_THROUGH_A_NAME_A_TEXT_NOTHING_DECIDES_MAY_REPLACE_FIRST = {
+    'an async callee reading the name once it resumed': (
+        'var n = 0; var g = function () {}; async function f() { await 0; g(); } f();'
+        " eval(process.argv.slice(99) + 'g = function () { n = 1; }');"
+        ' setTimeout(function () { console.log(n); }, 0);'
+    ),
+    'a callee a function calls': (
+        "var n = 0; var g = function () {}; eval(process.argv.slice(99) + 'g = function () { n = 1; }');"
+        ' (function () { var t; function f() { g(); } t = f(); return 1; })(); console.log(n);'
+    ),
+}
+
+
+@requires_node
+class TestACallThroughANameCodeItCannotReadMayReplaceFirstStays(TestBase):
+
+    def test_a_store_under_a_runtime_key_under_either_model(self):
+        for label, source in A_CALL_THROUGH_A_NAME_A_STORE_UNDER_A_RUNTIME_KEY_MAY_REPLACE_FIRST.items():
+            with self.subTest(label):
+                self.assertEqual(
+                    {strict: host_behavior(folded(source, strict=strict)) for strict in (False, True)},
+                    {strict: host_behavior(source) for strict in (False, True)},
+                )
+
+    def test_a_text_nothing_decides_under_the_suspecting_model(self):
+        for label, source in A_CALL_THROUGH_A_NAME_A_TEXT_NOTHING_DECIDES_MAY_REPLACE_FIRST.items():
+            with self.subTest(label):
+                self.assertEqual(host_behavior(folded(source, strict=True)), host_behavior(source))
+
+
+A_DEAD_ASSIGNMENT_TO_A_DEAD_ZONE_READER = {
+    a_program("""
+        function f() { return this && q; }
+        var x;
+        x = f();
+        let q = 1;
+        console.log(2);
+    """): ('', 'ReferenceError'),
+    a_program("""
+        function f() { return this && q; }
+        var x;
+        x = [f()];
+        let q = 1;
+        console.log(2);
+    """): ('', 'ReferenceError'),
+    a_program("""
+        function g() { return this && q; }
+        function f() { return g(); }
+        var x;
+        x = f();
+        let q = 1;
+        console.log(2);
+    """): ('', 'ReferenceError'),
+}
+
+
+@requires_node
+class TestADeadAssignmentToADeadZoneReaderStillThrows(TestBase):
+
+    def test_a_dead_assignment_call_to_a_dead_zone_reader_still_throws(self):
+        rows = A_DEAD_ASSIGNMENT_TO_A_DEAD_ZONE_READER
+        self.assertEqual(
+            {source: before_and_after(source) for source in rows},
+            {source: (answer, answer) for source, answer in rows.items()},
+        )
+
+
+@requires_node
+class TestTheSuspectingModelKeepsACallOfAFunctionCallingANameATextNothingDecidesMayReplace(TestBase):
+
+    def test_a_call_with_an_effect_stays(self):
+        source = (
+            'var n = 0; var g = function () {}; function f() { g(); }'
+            " eval(process.argv.slice(99) + 'g = function () { n = 1; }'); f(); console.log(n);"
+        )
+        self.assertEqual(host_behavior(folded(source)), host_behavior(source))
+
+
+class TestACallThroughANameCodeItCannotReadMayReplaceOnlyLaterFolds(TestBase):
+
+    def test_a_decoder_called_before_a_trailing_eval_of_an_alias_folds_under_either_model(self):
+        source = (
+            "var e = eval; function dec(s) { return s.split('').reverse().join(''); }"
+            " console.log(dec('cba')); e(process.argv.slice(99) + '');"
+        )
+        expected = printed(
+            """
+            var e = eval;
+            function dec(s) {
+              return s.split('').reverse().join('');
+            }
+            console.log('abc');
+            e(process.argv.slice(99) + '');
+            """
+        )
+        self.assertEqual(
+            {strict: folded(source, strict=strict) for strict in (False, True)},
+            {False: expected, True: expected},
         )
