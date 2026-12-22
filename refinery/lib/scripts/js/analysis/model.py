@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import bisect
 import enum
+import functools
 import itertools
 import math
 import operator
@@ -100,8 +101,8 @@ from refinery.lib.scripts.js.keys import (
     accessor_install_method,
     accessor_installs,
     call_argument,
+    call_code_texts,
     code_key,
-    code_texts,
     concatenation_spells,
     evaluates_to_a_primitive,
     expression_key,
@@ -3260,7 +3261,8 @@ class _UpdateState:
     the facts of the program filed in place whose sites changed
     (`SemanticModel._file_reflective_sites`). *moved* holds, for each binding, the units whose
     record of its references changed in a group kept per unit (`note_moved`), and *rejudged* the
-    bindings whose references judged as a whole changed.
+    bindings whose references judged as a whole changed. *declared* holds, once a reader asked for
+    them, the names the program declares (`SemanticModel._declared_names`).
     """
     gone: list[Node] = field(default_factory=list)
     pieces_gone: list[Piece] = field(default_factory=list)
@@ -3281,6 +3283,7 @@ class _UpdateState:
     deletes_changed: bool = False
     published: int = 0
     stage: int = -1
+    declared: frozenset[str] | None = None
 
     def note_moved(self, moving: Mapping[Binding, Collection[Node]]) -> None:
         """
@@ -4318,6 +4321,37 @@ read as a text the parser does not read whole.
 """
 
 
+def _read_differently(declared: frozenset[str], texts: tuple[str, ...]) -> bool:
+    """
+    Whether code run from one of *texts*, which a fold spelled in an argument the trusting model
+    read as no text (`refinery.lib.scripts.js.keys.KeyAssumptions.check_text`), is read otherwise
+    than code it has no text of: the parser does not read the text whole, the code reaches beyond
+    the names it spells (`refinery.lib.scripts.js.analysis.texts.read_code`), or it names one of
+    *declared*, the names the program declared where the argument was read. Code naming nothing
+    the program declares, as code reading only built-ins does, was read rightly as inert.
+    """
+    for text in texts:
+        reading = read_code(text)
+        if reading is None or reading.escapes or not reading.names.isdisjoint(declared):
+            return True
+    return False
+
+
+def _call_through_a_comma(node: Node) -> JsCallExpression | JsNewExpression | None:
+    """
+    The call or `new` *node* is the callee of (`call_of`), or the one whose callee is a comma
+    expression handing *node* on after literals, as `(0, Function)('return 1')` calls `Function`.
+    """
+    if (call := call_of(node)) is not None:
+        return call
+    sequence = node.parent
+    if not isinstance(sequence, JsSequenceExpression) or sequence.expressions[-1] is not node:
+        return None
+    if not all(isinstance(e, (JsNumericLiteral, JsStringLiteral)) for e in sequence.expressions[:-1]):
+        return None
+    return call_of(sequence)
+
+
 def _joined(readings: Iterable[CodeReading]) -> CodeReading:
     """
     What code that may be any of the programs *readings* describe spells.
@@ -4384,23 +4418,25 @@ def _read_source(source: str, function: bool, environment: HostEnvironment) -> C
 
 
 def _read_built_function(
-    arguments: Sequence[Node | None],
+    call: JsCallExpression | JsNewExpression,
     kinds: Sequence[str],
     assumptions: KeyAssumptions,
     environment: HostEnvironment,
+    matters: Callable[[tuple[str, ...]], bool],
 ) -> CodeReading | None:
     """
-    What the function a constructor of one of *kinds* builds from the texts *arguments* spells, the
-    last the body and the others the parameters, as the language builds it
+    What the function a constructor of one of *kinds* builds from the texts *call* hands it spells,
+    the last the body and the others the parameters, as the language builds it
     (`refinery.lib.scripts.js.analysis.texts.built_function_source`), under every choice of their
-    texts (`refinery.lib.scripts.js.keys.code_texts`), read in *environment* (`_read_source`) under
-    the first of *kinds* the parser reads it under: a body that reads as more than one kind reads
-    alike under each, but for a `yield` or an `await` the other kinds do not read. A text without
-    one is read as an empty one, as code the trusting model takes for inert, and recorded in
-    *assumptions*. `None` where a choice builds a function the parser reads under none of *kinds*,
-    or where there are more choices than `_MOST_BUILT_FUNCTIONS`.
+    texts (`refinery.lib.scripts.js.keys.call_code_texts`), read in *environment* (`_read_source`)
+    under the first of *kinds* the parser reads it under: a body that reads as more than one kind
+    reads alike under each, but for a `yield` or an `await` the other kinds do not read. A text
+    without one is read as an empty one, as code the trusting model takes for inert, and checked by
+    *assumptions* for texts *matters* says code is read differently for. `None` where a choice
+    builds a function the parser reads under none of *kinds*, or where there are more choices than
+    `_MOST_BUILT_FUNCTIONS`.
     """
-    choices = [code_texts(argument, assumptions) or ('',) for argument in arguments]
+    choices = [call_code_texts(call, index, assumptions, matters) or ('',) for index in range(len(call.arguments))]
     if math.prod(len(texts) for texts in choices) > _MOST_BUILT_FUNCTIONS:
         return None
     readings: list[CodeReading] = []
@@ -4417,15 +4453,20 @@ def _read_built_function(
     return _joined(readings)
 
 
-def _read_program(argument: Node | None, assumptions: KeyAssumptions, environment: HostEnvironment) -> CodeReading | None:
+def _read_program(
+    call: JsCallExpression,
+    assumptions: KeyAssumptions,
+    environment: HostEnvironment,
+    matters: Callable[[tuple[str, ...]], bool],
+) -> CodeReading | None:
     """
-    What the program a text handed to `eval` or to a timer is spells, under every choice of the text
-    (`refinery.lib.scripts.js.keys.code_texts`), read in *environment* (`_read_source`), `None`
-    where the parser does not read one of them whole. An argument without a text is recorded in
-    *assumptions*.
+    What the program the text *call*, a call of `eval` or of a timer, hands on first spells, under
+    every choice of the text (`refinery.lib.scripts.js.keys.call_code_texts`), read in *environment*
+    (`_read_source`), `None` where the parser does not read one of them whole. An argument without
+    a text is checked by *assumptions* for texts *matters* says code is read differently for.
     """
     readings: list[CodeReading] = []
-    for text in code_texts(argument, assumptions):
+    for text in call_code_texts(call, 0, assumptions, matters):
         if (reading := _read_source(text, False, environment)) is None:
             return None
         readings.append(reading)
@@ -8549,14 +8590,19 @@ class SemanticModel:
         if isinstance(node, JsIdentifier):
             if not self._reads_reflective_intrinsic(node) or not self._surface_is_trusted(node):
                 return None
-            if (call := call_of(node)) is None or not call.arguments:
+            if (call := _call_through_a_comma(node) if node.name == 'Function' else call_of(node)) is None:
                 return None
+            if not call.arguments:
+                return None
+            matters = functools.partial(_read_differently, self._declared_names())
             if node.name == 'Function':
-                reading = _read_built_function(call.arguments, ('function',), assumed, environment)
+                reading = _read_built_function(call, ('function',), assumed, environment, matters)
                 immediate = call_of(call) is not None
-            else:
-                reading = _read_program(call.arguments[0], assumed, environment)
+            elif isinstance(call, JsCallExpression):
+                reading = _read_program(call, assumed, environment, matters)
                 immediate = direct = True
+            else:
+                return None
         elif isinstance(node, JsMemberExpression):
             if (
                 not self._surface_is_trusted(node)
@@ -8565,13 +8611,14 @@ class SemanticModel:
                 or not call.arguments
             ):
                 return None
+            matters = functools.partial(_read_differently, self._declared_names())
             if key_is(node, _FUNCTION_KEY, NO_IS_STRICTER):
-                reading = _read_built_function(call.arguments, ('function',), assumed, environment)
-            elif (reading := _read_built_function(call.arguments, FUNCTION_KINDS, assumed, environment)) is None:
+                reading = _read_built_function(call, ('function',), assumed, environment, matters)
+            elif (reading := _read_built_function(call, FUNCTION_KINDS, assumed, environment, matters)) is None:
                 return None
             immediate = call_of(call) is not None
         elif isinstance(node, JsCallExpression) and _is_string_timer(node, assumed):
-            reading = _read_program(node.arguments[0], assumed, environment)
+            reading = _read_program(node, assumed, environment, functools.partial(_read_differently, self._declared_names()))
             immediate = False
         else:
             return None
@@ -8581,6 +8628,22 @@ class SemanticModel:
             return None
         runs_here = immediate and not reading.leaves_code and reading.names.isdisjoint(STRING_EVAL_NAMES)
         return TextSite(node, runs_here, direct), reading.names
+
+    def _declared_names(self) -> frozenset[str]:
+        """
+        The names the program declares in any of its scopes, as the update in progress builds them,
+        found once for the update.
+        """
+        if (declared := self._update.declared) is not None:
+            return declared
+        names: set[str] = set()
+        scopes = [self.root_scope]
+        while scopes:
+            scope = scopes.pop()
+            names.update(scope.bindings)
+            scopes.extend(scope.children)
+        self._update.declared = declared = frozenset(names)
+        return declared
 
     def _global_keys_read_at(self, node: Node) -> Iterator[str]:
         """

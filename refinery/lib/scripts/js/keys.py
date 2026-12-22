@@ -30,7 +30,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Iterable, Iterator, Mapping, NamedTuple
+from typing import Callable, Iterable, Iterator, Mapping, NamedTuple
 
 from refinery.lib.scripts import Node, tree_root
 from refinery.lib.scripts.js.model import (
@@ -164,15 +164,27 @@ def key_place(key: Node) -> KeyPlace | None:
     return key.offset, type(key).__name__
 
 
+def text_place(argument: Node) -> KeyPlace | None:
+    """
+    The place of the argument *argument* of a call that runs code, as the place of the texts it
+    reads as (`code_texts`): told apart from the place of a key expression standing at the same
+    offset (`key_place`). `None` where no parser read it.
+    """
+    if argument.offset < 0:
+        return None
+    return argument.offset, F'text {type(argument).__name__}'
+
+
 @dataclass(frozen=True, eq=False)
 class KnownKeys:
     """
     What the rounds of a deobfuscation call before the one in progress revealed (`KeyReveals`): for
-    the place of each key revealed (`key_place`), the names it read as. Every copy of a key keeps
-    its place and every round finds it again, which the identity of a node does not. Keys sharing a
-    place, as one in code parsed from a string and one of the file can, are known alike, which only
-    makes an answer of `code_key` stricter. A record is compared by its identity, as the options a
-    model is built under are (`refinery.lib.scripts.js.analysis.model.ModelOptions`).
+    the place of each key revealed (`key_place`), the names it read as, and for the place of each
+    argument of a call that runs code revealed (`text_place`), the texts it read as. Every copy of a
+    key keeps its place and every round finds it again, which the identity of a node does not. Keys
+    sharing a place, as one in code parsed from a string and one of the file can, are known alike,
+    which only makes an answer of `code_key` stricter. A record is compared by its identity, as the
+    options a model is built under are (`refinery.lib.scripts.js.analysis.model.ModelOptions`).
     """
     places: Mapping[KeyPlace, frozenset[str]]
 
@@ -181,6 +193,14 @@ class KnownKeys:
         The names the key expression *key* was revealed as, by its place.
         """
         if (place := key_place(key)) is None:
+            return frozenset()
+        return self.places.get(place, frozenset())
+
+    def texts_at(self, argument: Node) -> frozenset[str]:
+        """
+        The texts the argument *argument* of a call that runs code was revealed as, by its place.
+        """
+        if (place := text_place(argument)) is None:
             return frozenset()
         return self.places.get(place, frozenset())
 
@@ -253,11 +273,13 @@ class KeyAssumptions:
     one `key_named` read as naming nothing, with any name. The model is built knowing *known*, and
     holds every key `code_key` assumed away that it finds reading one of the names (`forget`,
     `sweep`) until the cache serving it takes them for the round of the call it serves (`drained`).
+    The arguments of calls that run code read as no text are checked alike (`check_text`).
     """
 
     def __init__(self, known: KnownKeys = NO_KNOWN_KEYS):
         self._names: dict[Node, frozenset[str] | None] = {}
         self._checked: dict[Node, tuple[Keyed, frozenset[str]]] = {}
+        self._texts: dict[Node, tuple[Node, int, Callable[[tuple[str, ...]], bool]]] = {}
         self._revealed: dict[KeyPlace, frozenset[str]] = {}
         self.known = known
 
@@ -282,6 +304,15 @@ class KeyAssumptions:
         if (held := self._checked.get(key)) is not None:
             names = held[1] | names
         self._checked[key] = (owner, names)
+
+    def check_text(self, argument: Node, call: Node, index: int, matters: Callable[[tuple[str, ...]], bool]) -> None:
+        """
+        Record that an answer read the argument *argument*, the one at *index* of *call*, a call
+        that runs code, as code it has no text of, and check it: where by the time the assumption is
+        forgotten or swept the argument reads as texts *matters* says code is read differently for,
+        they are revealed (`code_texts`, `KnownKeys.texts_at`).
+        """
+        self._texts[argument] = (call, index, matters)
 
     def take(self, assumptions: Iterable[tuple[Node, frozenset[str] | None]]) -> None:
         """
@@ -314,19 +345,25 @@ class KeyAssumptions:
         """
         names = self._names
         checked = self._checked
+        texts = self._texts
         for key in keys:
             if isinstance(key, Node):
                 names.pop(key, None)
                 if (held := checked.pop(key, None)) is not None and root is not None:
                     self._reveal_where_read(key, *held, root)
+                if (text := texts.pop(key, None)) is not None and root is not None:
+                    self._reveal_text_where_read(key, *text, root)
 
     def sweep(self, root: Node) -> None:
         """
         Reveal every checked key whose owner stands in the tree at *root* and now reads one of the
-        names it was assumed not to be (`check`).
+        names it was assumed not to be (`check`), and every checked argument that now reads as texts
+        that matter (`check_text`).
         """
         for key, (owner, names) in list(self._checked.items()):
             self._reveal_where_read(key, owner, names, root)
+        for argument, (call, index, matters) in list(self._texts.items()):
+            self._reveal_text_where_read(argument, call, index, matters, root)
 
     def drained(self) -> dict[KeyPlace, frozenset[str]]:
         """
@@ -347,6 +384,27 @@ class KeyAssumptions:
             return
         if tree_root(owner) is root:
             self._revealed[place] = self._revealed.get(place, frozenset()) | {text}
+
+    def _reveal_text_where_read(
+        self,
+        argument: Node,
+        call: Node,
+        index: int,
+        matters: Callable[[tuple[str, ...]], bool],
+        root: Node,
+    ) -> None:
+        """
+        Reveal the checked argument *argument*, the one at *index* of *call*, where *call* stands in
+        the tree at *root* and what stands there now reads as texts *matters* says matter
+        (`check_text`). An argument no parser placed is not revealed.
+        """
+        if (place := text_place(argument)) is None or tree_root(call) is not root:
+            return
+        arguments = getattr(call, 'arguments', ())
+        if index >= len(arguments) or not (texts := code_texts(arguments[index], UNHELD)):
+            return
+        if matters(texts):
+            self._revealed[place] = self._revealed.get(place, frozenset()) | frozenset(texts)
 
     def covers(self, other: KeyAssumptions) -> bool:
         """
@@ -379,6 +437,9 @@ class _Unrecorded(KeyAssumptions):
         pass
 
     def check(self, key: Node, owner: Keyed, names: frozenset[str]) -> None:
+        pass
+
+    def check_text(self, argument: Node, call: Node, index: int, matters: Callable[[tuple[str, ...]], bool]) -> None:
         pass
 
 
@@ -483,6 +544,43 @@ def code_texts(argument: Node | None, assumptions: KeyAssumptions) -> tuple[str,
     if choice is not None:
         assumptions.assume(choice, None)
     return ()
+
+
+def _spelled_whole(argument: Node | None) -> bool:
+    """
+    Whether every value the argument *argument* of a call that runs code may give has a text
+    (`code_texts`).
+    """
+    choice = strip_parens(argument)
+    if isinstance(choice, JsConditionalExpression):
+        return _spelled_whole(choice.consequent) and _spelled_whole(choice.alternate)
+    if isinstance(choice, JsLogicalExpression):
+        return _spelled_whole(choice.left) and _spelled_whole(choice.right)
+    return static_string(choice) is not None
+
+
+def call_code_texts(
+    call: Node,
+    index: int,
+    assumptions: KeyAssumptions,
+    matters: Callable[[tuple[str, ...]], bool],
+) -> tuple[str, ...]:
+    """
+    The texts the argument at *index* of *call*, a call that runs code, may be (`code_texts`), with
+    those an earlier round of the deobfuscation call found it reads as (`KnownKeys.texts_at`). Where
+    a value it may give has no text, *assumptions* checks the argument
+    (`KeyAssumptions.check_text`): a fold that spells texts there that *matters* says code is read
+    differently for reveals them, and the round after this one knows them.
+    """
+    arguments = getattr(call, 'arguments', ())
+    if index >= len(arguments):
+        return ()
+    argument = arguments[index]
+    texts = code_texts(argument, assumptions)
+    if not _spelled_whole(argument):
+        assumptions.check_text(argument, call, index, matters)
+    known = assumptions.known.texts_at(argument)
+    return (*texts, *sorted(known.difference(texts)))
 
 
 def string_spells(node: Node | None, name: str) -> bool:

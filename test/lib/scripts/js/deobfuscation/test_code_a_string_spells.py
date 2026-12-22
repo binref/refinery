@@ -278,6 +278,26 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             ),
         })
 
+    def test_a_name_a_body_whose_text_a_later_fold_spells_reads_is_kept(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a property holding the text, copied after the object it reads is folded': (
+                "var t = { x: 5 }; var o = { body: 'return a + t.x' }; console.log(t.x);"
+                " var g = new Function('a', o.body); console.log(g(1));"
+            ),
+            'an element holding the text, read after the object it reads is folded': (
+                "var p = ['return a + t.x']; var t = { x: 5 }; console.log(t.x);"
+                " var g = new Function('a', p[0]); console.log(g(1));"
+            ),
+            'a call answering the text, evaluated in the step that folds the name it writes': (
+                "function dec(s) { return s.split('').reverse().join(''); } var k = 1;"
+                " function get() { return k; } Function('q', dec('q = k'))(2); console.log(get());"
+            ),
+            'a callee folded into the intrinsic in the step that folds the method its text replaces': (
+                "(0, Function)('q', 'String.prototype.charAt = function () { return q; }')('X');"
+                " console.log('abc'.charAt(0));"
+            ),
+        }, models=(False,))
+
     def test_a_host_function_a_body_calls_through_the_global_object_keeps_the_global_it_writes(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'through its this under a computed key': (

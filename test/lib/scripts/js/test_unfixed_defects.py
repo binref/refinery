@@ -5077,6 +5077,14 @@ class TestAnObjectWhoseMethodCodeRunFromATextCallsIsKept(TestBase):
                 "var out = []; var o = { m: function (x) { out.push(x); } };"
                 " var g = new Function('a', 'o.m(a)'); o.m(1); g(2); console.log(out.join());"
             ),
+            'a packed body whose text a property holds': (
+                "var t = { x: 5 }; var o = { body: 'return a + t.x' }; console.log(t.x);"
+                " var g = new Function('a', o.body); console.log(g(1));"
+            ),
+            'a packed body whose text an element holds': (
+                "var p = ['return a + t.x']; var t = { x: 5 }; console.log(t.x);"
+                " var g = new Function('a', p[0]); console.log(g(1));"
+            ),
         }
         self.assertEqual(
             {label: [host_behavior(folded(source, strict=strict)) for strict in (False, True)] for label, source in rows.items()},
@@ -5534,35 +5542,6 @@ class TestTheTrustingModelFollowsATextAHelperHandsToAnEval(TestBase):
             ),
             'declaring parseInt': (
                 "function run(s) { eval(s); return parseInt('5'); } console.log(run('var parseInt = function () { return 9; }'));"
-            ),
-        }
-        self.assertEqual(
-            {label: host_behavior(folded(source, strict=False)) for label, source in rows.items()},
-            {label: host_behavior(source) for label, source in rows.items()},
-        )
-
-
-@requires_node
-class TestABodyWhoseTextAFoldSpellsKeepsTheNamesItReads(TestBase):
-
-    @todo
-    def test_a_name_the_file_reads_as_well(self):
-        rows = {
-            'a property holding the text, copied after the object it reads is folded': (
-                "var t = { x: 5 }; var o = { body: 'return a + t.x' }; console.log(t.x);"
-                " var g = new Function('a', o.body); console.log(g(1));"
-            ),
-            'an element holding the text, read after the object it reads is folded': (
-                "var p = ['return a + t.x']; var t = { x: 5 }; console.log(t.x);"
-                " var g = new Function('a', p[0]); console.log(g(1));"
-            ),
-            'a call answering the text, evaluated in the step that folds the name it writes': (
-                "function dec(s) { return s.split('').reverse().join(''); } var k = 1;"
-                " function get() { return k; } Function('q', dec('q = k'))(2); console.log(get());"
-            ),
-            'a callee folded into the intrinsic in the step that folds the method its text replaces': (
-                "(0, Function)('q', 'String.prototype.charAt = function () { return q; }')('X');"
-                " console.log('abc'.charAt(0));"
             ),
         }
         self.assertEqual(
