@@ -61,13 +61,16 @@ class Issue(NamedTuple):
 
 class Record(dict):
     """
-    The value of a record: its fields by name. It carries the element it was decoded from, the
-    buffer that the offsets of that element refer to, its schema, the problems of the record
-    itself, and whether it or anything in it is damaged.
+    The value of a record: its fields by name. The value of a CHOICE is a record that holds the
+    alternative under its name when a tag of its own tells that alternative apart, since the tag
+    does not show in the value; an alternative that its universal type tells apart is its value.
+    A record carries the element it was decoded from, the buffer that the offsets of that element
+    refer to, its schema, the problems of the record itself, and whether it or anything in it is
+    damaged.
     """
     __slots__ = 'node', 'view', 'schema', 'problems', 'damaged'
 
-    def __init__(self, node: Node, view: memoryview, schema: Seq | Set):
+    def __init__(self, node: Node, view: memoryview, schema: Seq | Set | Choice):
         super().__init__()
         self.node = node
         self.view = view
@@ -421,7 +424,13 @@ class _Decoder:
         if type(schema) is Choice:
             if (alternative := choice_alternative(schema, node)) is None:
                 raise _Misfit(Problem.NO_ALTERNATIVE)
-            return self.field_value(alternative, node, None, issues)
+            result = self.field_value(alternative, node, None, issues)
+            if alternative.implicit is None and alternative.explicit is None:
+                return result
+            chosen = Record(node, self.view, schema)
+            chosen[alternative.name] = result
+            chosen.damaged = is_damaged(result)
+            return chosen
         if isinstance(schema, Tagged):
             if schema.explicit:
                 return self.explicit(node, schema.inner, issues)

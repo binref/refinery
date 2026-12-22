@@ -26,9 +26,10 @@ class asn1(JSONEncoderUnit):
 
     When a format is named, the input is decoded as that format as far as it fits: parts that do
     not fit it are shown in their raw form, under a key of three dots where they fit no field, and
-    the log names them. Without a name, the unit uses the first of its formats that the input fits
-    without any problem, except inside the nested encodings that the format declares, such as the
-    values of certificate extensions. The formats are X.509 certificates, CRLs and certificate
+    the log names them. Where a format offers alternatives that a tag tells apart, the one found is
+    shown under its name. Without a name, the unit uses the first of its formats that the input
+    fits without any problem, except inside the nested encodings that the format declares, such as
+    the values of certificate extensions. The formats are X.509 certificates, CRLs and certificate
     requests, PKCS#1, PKCS#7 and CMS, PKCS#8, PKCS#12, EC private keys, RFC 3161 time stamps, OCSP
     and LDAP. Short structures can fit a format that they are not, so the format chosen this way
     is a guess. When no format fits, the raw form is shown: SEQUENCE and SET become lists, INTEGER

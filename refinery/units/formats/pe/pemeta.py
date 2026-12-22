@@ -150,6 +150,21 @@ def get_rich_info(vid: int) -> VersionInfo:
     return VersionInfo(pid, ver, err)
 
 
+_SPC_ALTERNATIVES = ('unicode', 'ascii', 'url', 'moniker', 'file')
+"""
+The names of the alternatives of an SpcString and of an SpcLink.
+"""
+
+
+def _spc_value(value):
+    """
+    What an SpcString or SpcLink holds, without the names of the alternatives that hold it.
+    """
+    while isinstance(value, dict) and len(value) == 1 and next(iter(value)) in _SPC_ALTERNATIVES:
+        value, = value.values()
+    return value
+
+
 def _signature_value(doc: dict, require_type=None):
     if require_type is not None:
         if doc.get('type', None) != require_type:
@@ -346,9 +361,9 @@ class pemeta(JSONTableUnit):
                     if not isinstance(auth, dict):
                         continue
                     with suppress(KeyError):
-                        cert_info.update(ProgramName=auth['programName'])
+                        cert_info.update(ProgramName=_spc_value(auth['programName']))
                     with suppress(KeyError):
-                        cert_info.update(MoreInfo=auth['moreInfo'])
+                        cert_info.update(MoreInfo=_spc_value(auth['moreInfo']))
                 try:
                     valid_since = crt['validity']['notBefore']
                     valid_until = crt['validity']['notAfter']

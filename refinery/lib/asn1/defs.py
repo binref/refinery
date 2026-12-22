@@ -423,9 +423,20 @@ _ocsp = compile_asn1("""
             byKey  [2] OCTET STRING
         }
 
+        RevokedInfo ::= SEQUENCE {
+            revocationTime   GeneralizedTime,
+            revocationReason [0] EXPLICIT ENUMERATED OPTIONAL
+        }
+
+        CertStatus ::= CHOICE {
+            good    [0] IMPLICIT NULL,
+            revoked [1] IMPLICIT RevokedInfo,
+            unknown [2] IMPLICIT NULL
+        }
+
         SingleResponse ::= SEQUENCE {
             certID           CertID,
-            certStatus       ANY,
+            certStatus       CertStatus,
             thisUpdate       GeneralizedTime,
             nextUpdate       [0] EXPLICIT GeneralizedTime OPTIONAL,
             singleExtensions [1] EXPLICIT Extensions OPTIONAL

@@ -183,7 +183,7 @@ class TestASN1(TestUnitBase):
         )
         self.assertIsInstance(result, dict)
         self.assertEqual(result['messageID'], 5)
-        self.assertEqual(result['protocolOp'], 'dc=example,dc=com')
+        self.assertEqual(result['protocolOp'], {'delRequest': 'dc=example,dc=com'})
         controls = result['controls']
         self.assertIsInstance(controls, list)
         self.assertEqual(len(controls), 1)
@@ -400,7 +400,7 @@ class TestASN1(TestUnitBase):
         )
         reader = ASN1Reader(bytes.fromhex('a00302012a'))
         result = reader.decode_with_schema(schema)
-        self.assertEqual(result, 42)
+        self.assertEqual(result, {'num': 42})
 
     def test_choice_all_tagged_mismatch(self):
         from refinery.lib.asn1.reader import ASN1Reader
@@ -1077,12 +1077,12 @@ class TestASN1(TestUnitBase):
         self.assertEqual(response['certs'], [self._decode(certificate.hex(), format='Certificate')])
         self.assertEqual(response['signatureAlgorithm']['algorithm'], 'sha256WithRSAEncryption')
         data = response['tbsResponseData']
-        self.assertEqual(data['responderID'], response['certs'][0]['tbsCertificate']['subject'])
+        self.assertEqual(data['responderID'], {'byName': response['certs'][0]['tbsCertificate']['subject']})
         self.assertEqual(data['producedAt'], _contents(produced).decode('ascii'))
         single_result, = data['responses']
         self.assertEqual(single_result['thisUpdate'], _contents(this_update).decode('ascii'))
         self.assertEqual(status, bytes.fromhex('8200'))
-        self.assertEqual(single_result['certStatus'], {'tag': 'context-2', 'value': ''})
+        self.assertEqual(single_result['certStatus'], {'unknown': None})
         self.assertEqual(single_result['certID']['issuerNameHash'], _contents(name_hash).decode('latin1'))
         self.assertEqual(single_result['certID']['issuerKeyHash'], _contents(key_hash).decode('latin1'))
         self.assertEqual(single_result['certID']['serialNumber'], response['certs'][0]['tbsCertificate']['serialNumber'])

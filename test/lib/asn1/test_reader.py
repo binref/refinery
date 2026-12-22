@@ -12,6 +12,7 @@ from refinery.lib.asn1.schema import (
     OCTET_STRING,
     OID,
     ASN1SchemaMismatch,
+    Choice,
     Contains,
     F,
     Seq,
@@ -150,6 +151,21 @@ class TestReader(TestBase):
             data = bytes.fromhex('3083') + len(body).to_bytes(3, 'big') + body
             return lines_executed(lambda: decode(data, _LISTS['L']), reader, tree, values)
         self.assertWorkGrowsLinearly(work, 50)
+
+    def test_an_alternative_that_a_tag_of_its_own_tells_apart_shows_under_its_name(self):
+        schema = Seq(F('c', Choice(F('a', INTEGER, implicit=0), F('b', INTEGER, implicit=1))))
+        self.assertEqual(plain(_decode('3003 810105', schema).value), {'c': {'b': 5}})
+
+    def test_an_alternative_that_its_universal_type_tells_apart_shows_as_its_value(self):
+        schema = Seq(F('c', Choice(F('n', INTEGER), F('s', OCTET_STRING))))
+        self.assertEqual(plain(_decode('3003 020105', schema).value), {'c': 5})
+
+    def test_a_damaged_value_of_a_named_alternative_marks_its_record_damaged(self):
+        schema = Seq(F('c', Choice(F('a', Seq(F('x', INTEGER)), implicit=0))))
+        decoding = _decode('3007 a005 020101 0500', schema)
+        self.assertEqual(plain(decoding.value), {'c': {'a': {'x': 1, '...': [None]}}})
+        assert isinstance(decoding.value, reader.Record)
+        self.assertTrue(decoding.value.damaged)
 
     def test_the_node_budget_counts_the_elements_of_an_input_and_of_its_declared_contents_together(self):
         view = memoryview(bytes.fromhex('300a 0408 3006 0500 0500 0500'))
