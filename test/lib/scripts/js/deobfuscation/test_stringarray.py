@@ -481,6 +481,13 @@ class TestStringArray(TestJsDeobfuscator):
     def test_string_array_rotated_by_the_programs_own_parse_int_prints_what_the_program_prints(self):
         each_program_still_prints(self, {_A_STRING_ARRAY_ROTATED_BY_THE_PROGRAMS_OWN_PARSE_INT: '5\n'})
 
+    @requires_node
+    def test_string_array_rotated_by_other_moves_prints_what_the_program_prints(self):
+        each_program_still_prints(self, {
+            _A_STRING_ARRAY_ROTATED_THE_OTHER_WAY: '5\n',
+            _A_STRING_ARRAY_ROTATED_BY_METHODS_THE_PROGRAM_REPLACED: '5\n',
+        })
+
     def test_string_array_constant_folded_checksum(self):
         result = self._deobfuscate(_FOLDED_CHECKSUM_SOURCE)
         self.assertEqual("console.log('test string');", result)
@@ -677,8 +684,45 @@ _A_STRING_ARRAY_ROTATED_BY_THE_PROGRAMS_OWN_PARSE_INT = a_program("""
     console[D(0)](D(2));
 """)
 
+_A_STRING_ARRAY_ROTATED_THE_OTHER_WAY = a_program("""
+    function A() { var s = ['5', 'x', '7', 'y', '7']; A = function () { return s; }; return A(); }
+    function D(i, k) { i = i - 0; var a = A(); var r = a[i]; return r; }
+    (function (get, target) {
+        var a = get();
+        while (!![]) {
+            try {
+                var c = parseInt(D(0));
+                if (c === target) break; else a['unshift'](a['pop']());
+            } catch (e) { a['unshift'](a['pop']()); }
+        }
+    }(A, 7));
+    console.log(D(1));
+""")
+
+_A_STRING_ARRAY_ROTATED_BY_METHODS_THE_PROGRAM_REPLACED = a_program("""
+    Array.prototype.shift = Array.prototype.pop;
+    Array.prototype.push = Array.prototype.unshift;
+    function A() { var s = ['5', 'x', '7', 'y', '7']; A = function () { return s; }; return A(); }
+    function D(i, k) { i = i - 0; var a = A(); var r = a[i]; return r; }
+    (function (get, target) {
+        var a = get();
+        while (!![]) {
+            try {
+                var c = parseInt(D(0));
+                if (c === target) break; else a['push'](a['shift']());
+            } catch (e) { a['push'](a['shift']()); }
+        }
+    }(A, 7));
+    console.log(D(1));
+""")
+
 
 class TestStringArrayShapesNoObfuscationEmits(TestBase):
+
+    @wontfix('no program loads code that replaces parseInt before the obfuscation rotates its strings')
+    def test_a_rotation_after_a_load_of_code_is_not_simulated(self):
+        source = "require('./patch');\n" + _A_CHECKSUM_READING_ITS_STRINGS_IN_BASE_10
+        self.assertIn('parseInt(', deobfuscate_source(source))
 
     @wontfix('the obfuscation declares each alias of the decoder first in the scope that calls it')
     def test_an_alias_called_before_its_declaration_runs(self):

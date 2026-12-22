@@ -26,6 +26,7 @@ from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
 from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
+    access_key,
     get_body,
     make_string_literal,
     nothing_still_names,
@@ -47,6 +48,7 @@ from refinery.lib.scripts.js.model import (
     JsFunctionExpression,
     JsIdentifier,
     JsIfStatement,
+    JsMemberExpression,
     JsNumericLiteral,
     JsParenthesizedExpression,
     JsReturnStatement,
@@ -379,13 +381,51 @@ def _find_rotation_iife(
             fn_body = fn.body
             if fn_body is None:
                 continue
-            if not any(isinstance(s, JsWhileStatement) for s in fn_body.body):
+            loops = [s for s in fn_body.body if isinstance(s, JsWhileStatement)]
+            if not loops or not all(_rotates_left(loop) for loop in loops):
                 continue
             target_param = None
             if len(fn.params) >= 2 and isinstance(fn.params[1], JsIdentifier):
                 target_param = fn.params[1].name
             return RotationIIFE(removable, target, fn_body.body, target_param)
     return None
+
+
+_ARRAY_MOVES = frozenset({'push', 'shift', 'unshift', 'pop', 'splice', 'reverse', 'sort', 'fill', 'copyWithin'})
+
+
+def _rotates_left(loop: JsWhileStatement) -> bool:
+    """
+    Whether every move *loop* makes on an array is the one a rotation is simulated as
+    (`_simulate_rotation`): the first element shifted off and pushed onto the end of the same
+    array, `a['push'](a['shift']())`. A loop that turns the array the other way, or orders it any
+    other way, is no rotation this module simulates.
+    """
+    shifted: set[int] = set()
+    moves: list[tuple[JsCallExpression, str]] = []
+    for node in loop.walk():
+        if not isinstance(node, JsCallExpression):
+            continue
+        callee = strip_parens(node.callee)
+        if isinstance(callee, JsMemberExpression) and (key := access_key(callee)) in _ARRAY_MOVES:
+            moves.append((node, key))
+    for call, key in moves:
+        if key != 'push':
+            continue
+        callee = strip_parens(call.callee)
+        if len(call.arguments) != 1 or not isinstance(callee, JsMemberExpression):
+            return False
+        inner = strip_parens(call.arguments[0])
+        if not isinstance(inner, JsCallExpression) or inner.arguments:
+            return False
+        shift = strip_parens(inner.callee)
+        if not isinstance(shift, JsMemberExpression) or access_key(shift) != 'shift':
+            return False
+        array, source = strip_parens(callee.object), strip_parens(shift.object)
+        if not isinstance(array, JsIdentifier) or not isinstance(source, JsIdentifier) or array.name != source.name:
+            return False
+        shifted.add(id(inner))
+    return bool(moves) and all(key == 'push' or id(call) in shifted for call, key in moves)
 
 
 class _EvalError(Exception):
@@ -982,9 +1022,10 @@ class JsStringArrayResolver(UnitTransformer):
         that *decoders* says reach an accessor, and parses numbers with the `parseInt` calls in it
         whose callee is the built-in where the rotation runs
         (`refinery.lib.scripts.js.analysis.cache.ModelCache.trust_at`): a program that declares a
-        `parseInt` of its own rotates its table by what that function answers. Where no rotation
-        is found, the literal already spells the order the accessors read, unless the model can
-        name a hand that reaches the array besides them.
+        `parseInt` of its own rotates its table by what that function answers. The rotation moves
+        the elements with the `push` and `shift` of arrays, which must be the built-ins there too.
+        Where no rotation is found, the literal already spells the order the accessors read, unless
+        the model can name a hand that reaches the array besides them.
         """
         model = models.model
         if rotation is None:
@@ -1003,6 +1044,8 @@ class JsStringArrayResolver(UnitTransformer):
             if (accessor := decoders.called_by(model, node)) is not None
         }
         trust = models.trust_at(rotation.node)
+        if not trust.prototype(list):
+            return None
         parse_int_calls = {
             id(node) for node in checksum.walk()
             if isinstance(node, JsCallExpression) and trust.intrinsic(node.callee) == 'parseInt'
@@ -1023,13 +1066,14 @@ class JsStringArrayResolver(UnitTransformer):
         body = get_body(scope)
         if body is None:
             return
-        model = model_cache(self, root).model
+        models = model_cache(self, root)
+        model = models.model
         accessors = _find_all_accessor_functions(model, body, array.name)
         if not accessors:
             return
         decoders = _find_decoders(model, scope, accessors)
         rotation = _find_rotation_iife(body, array.name)
-        resolved = self._strings_in_read_order(model_cache(self, root), array, accessors, decoders, rotation)
+        resolved = self._strings_in_read_order(models, array, accessors, decoders, rotation)
         if resolved is None:
             return
         infrastructure = _infrastructure_nodes(array, accessors, rotation, decoders)
