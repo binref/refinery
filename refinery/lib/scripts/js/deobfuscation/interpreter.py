@@ -182,6 +182,20 @@ class _ThrowSignal(Exception):
         self.value = value
 
 
+def _arguments_applied(array: Value) -> list[Value]:
+    """
+    The arguments `Function.prototype.apply` calls its function with, read from its second argument
+    *array*: none for `undefined` or `null`, and the elements of an array, each hole as `undefined`,
+    which is what reading the index of a hole gives. Any other value is refused: `apply` reads an
+    object of another kind as array-like, which this does not, and throws on a primitive.
+    """
+    if array is None or array is JS_NULL:
+        return []
+    if not isinstance(array, list):
+        raise InterpreterError
+    return [None if item is JS_HOLE else item for item in array]
+
+
 def _js_throw(name: str, message: str = '') -> None:
     """
     Signal a genuine JavaScript runtime exception (e.g. a `TypeError` or `RangeError`) that an
@@ -2684,8 +2698,7 @@ class JsInterpreter:
             if method_name == 'call':
                 return self._call_function(obj, args[1:] if len(args) > 1 else [])
             if method_name == 'apply':
-                actual_args = args[1] if len(args) > 1 and isinstance(args[1], list) else []
-                return self._call_function(obj, actual_args)
+                return self._call_function(obj, _arguments_applied(args[1] if len(args) > 1 else None))
         raise InterpreterError
 
     def _builtins_intact(self) -> bool:

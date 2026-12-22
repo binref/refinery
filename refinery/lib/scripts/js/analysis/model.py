@@ -199,7 +199,11 @@ from refinery.lib.scripts.js.model import (
 )
 from refinery.lib.scripts.js.numbers import canonical_array_index
 from refinery.lib.scripts.js.parser import JsParser
-from refinery.lib.scripts.js.strict import joins_directive_prologue, strict_mode_at
+from refinery.lib.scripts.js.strict import (
+    has_simple_parameters,
+    joins_directive_prologue,
+    strict_mode_at,
+)
 from refinery.lib.scripts.js.token import RESERVED_WORD_NAMES
 from refinery.lib.scripts.js.utf16 import from_code_units
 
@@ -3744,21 +3748,27 @@ def call_supplies_an_arguments_object(model: SemanticModel, fn: Node) -> bool:
     (`own_arguments_binding`), every reference reads it element-wise
     (`arguments_reads_only_elements`), and — where sloppy mode links the elements to the
     parameters, so a written parameter is a value read back off the object — no parameter is
-    written anywhere its name resolves to it. This is the admission every consumer shares: the
-    interpreter binds the name exactly under it, and a fold asking which names a call supplies
-    counts `arguments` only under it. A write to a parameter inside a nested function counts,
-    because the binding it writes is this function's parameter and not the nested one's own.
+    written anywhere its name resolves to it. Sloppy mode links them only for a simple parameter
+    list (`refinery.lib.scripts.js.strict.has_simple_parameters`); a list with a default, a rest
+    element or a pattern gets an object that holds the arguments the call passed, whatever the
+    body writes. This is the admission every consumer shares: the interpreter binds the name
+    exactly under it, and a fold asking which names a call supplies counts `arguments` only under
+    it. A write to a parameter inside a nested function counts, because the binding it writes is
+    this function's parameter and not the nested one's own.
     """
+    if not isinstance(fn, FUNCTION_NODES):
+        return False
     own = own_arguments_binding(model, fn)
     if own is None:
         return False
     if not arguments_reads_only_elements(own):
         return False
-    if not strict_at(fn) and fn.params:
-        for param in fn.params:
-            binding = model.binding_of(param)
-            if binding is None or binding.writes or binding.indefinite_writes:
-                return False
+    if strict_at(fn) or not has_simple_parameters(fn):
+        return True
+    for param in fn.params:
+        binding = model.binding_of(param) if isinstance(param, JsIdentifier) else None
+        if binding is None or binding.writes or binding.indefinite_writes:
+            return False
     return True
 
 

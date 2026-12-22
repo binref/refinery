@@ -2285,6 +2285,78 @@ A_FUNCTION_WITH_A_REST_PARAMETER_CONVERTED_TO_ITS_TEXT = {
 }
 
 
+A_CALL_THROUGH_APPLY = {
+    'an array with holes handed to a rest parameter': Program(
+        a_program('''
+            var g = function (...xs) { return xs.filter(function () { return true; }).length; };
+            function f() { var a = []; a[2] = 1; return g.apply(null, a); }
+            console.log(f());
+        '''),
+        prints('3'),
+    ),
+    'an array with holes handed to named parameters': Program(
+        a_program('''
+            var g = function (a, b) { return typeof a; };
+            function f() { var x = []; x[1] = 2; return g.apply(null, x); }
+            console.log(f());
+        '''),
+        prints('undefined'),
+    ),
+    'an object with a length': Program(
+        a_program('''
+            var g = function (...xs) { return xs.length; };
+            function f() { return g.apply(null, { length: 2 }); }
+            console.log(f());
+        '''),
+        prints('2'),
+    ),
+}
+
+AN_ARGUMENTS_OBJECT_OF_A_LIST_OF_PARAMETERS_THAT_ARE_NOT_ALL_NAMES = {
+    'beside a rest parameter': Program(
+        a_program('''
+            function s(a, ...xs) { return arguments.length; }
+            console.log(s(1, 2, 3));
+        '''),
+        prints('3'),
+    ),
+    'beside a default that the body overwrites': Program(
+        a_program('''
+            function s(a = 0) { a = 5; return arguments[0]; }
+            console.log(s(1));
+        '''),
+        prints('1'),
+    ),
+}
+
+
+@requires_node
+class TestACallThroughApplyHandsTheFunctionWhatTheArrayHolds(TestJsDeobfuscator):
+
+    def test_each_program_still_prints_what_it_pins(self):
+        each_program_still_prints_what_it_pins(self, A_CALL_THROUGH_APPLY)
+
+    def test_node_prints_what_each_program_pins(self):
+        node_prints_what_each_program_pins(self, A_CALL_THROUGH_APPLY)
+
+
+class TestTheArgumentsObjectOfAFunctionWhoseParametersAreNotAllNames(TestJsDeobfuscator):
+
+    def test_a_call_reading_how_many_arguments_it_was_given_beside_a_rest_parameter_is_folded(self):
+        self.assertEqual(
+            'SINK(3);',
+            self._deobfuscate('function s(a, ...xs) { return arguments.length; } SINK(s(1, 2, 3));'),
+        )
+
+    @requires_node
+    def test_each_program_still_prints_what_it_pins(self):
+        each_program_still_prints_what_it_pins(self, AN_ARGUMENTS_OBJECT_OF_A_LIST_OF_PARAMETERS_THAT_ARE_NOT_ALL_NAMES)
+
+    @requires_node
+    def test_node_prints_what_each_program_pins(self):
+        node_prints_what_each_program_pins(self, AN_ARGUMENTS_OBJECT_OF_A_LIST_OF_PARAMETERS_THAT_ARE_NOT_ALL_NAMES)
+
+
 class TestAFunctionGatheringItsArgumentsIntoARestParameter(TestJsDeobfuscator):
 
     def test_a_call_of_it_is_folded(self):
