@@ -83,6 +83,7 @@ from refinery.lib.scripts.js.model import (
     JsParenthesizedExpression,
     JsProperty,
     JsPropertyKind,
+    JsRestElement,
     JsReturnStatement,
     JsSequenceExpression,
     JsStringLiteral,
@@ -241,26 +242,51 @@ expression it cannot reduce, threw a JavaScript error, or ran past what Python c
 """
 
 
-def named_parameters(func: Node) -> list[tuple[str, Expression | None]] | None:
+class NamedParameters(NamedTuple):
     """
-    The parameters of *func* as the name each binds and the default it is given, or `None` where one
-    binds no single name: a pattern or a rest element. A default is evaluated when the call starts,
-    where an argument is missing or `undefined`, in a scope that holds the parameters before it, and
-    those after it only in their dead zone.
+    The parameters of a function as the names a call binds: each parameter before the rest element
+    as the name it binds and the default it is given (*named*), and the name the rest element
+    gathers the arguments after them into (*rest*), `None` where there is no rest element.
     """
-    parameters: list[tuple[str, Expression | None]] = []
+    named: list[tuple[str, Expression | None]]
+    rest: str | None
+
+    def names(self) -> set[str]:
+        """
+        Every name the parameters bind.
+        """
+        names = {name for name, _ in self.named}
+        if self.rest is not None:
+            names.add(self.rest)
+        return names
+
+
+def named_parameters(func: Node) -> NamedParameters | None:
+    """
+    The parameters of *func* as the names a call binds (`NamedParameters`), or `None` where one
+    binds no single name: a pattern, or a rest element of one. A default is evaluated when the call
+    starts, where an argument is missing or `undefined`, in a scope that holds the parameters before
+    it, and those after it only in their dead zone. The rest element, which the grammar admits only
+    last, is handed an array of the arguments after the named parameters.
+    """
+    named: list[tuple[str, Expression | None]] = []
+    rest: str | None = None
     for param in getattr(func, 'params', ()):
+        if rest is not None:
+            return None
         if isinstance(param, JsIdentifier):
-            parameters.append((param.name, None))
+            named.append((param.name, None))
         elif (
             isinstance(param, JsAssignmentPattern)
             and isinstance(param.left, JsIdentifier)
             and param.right is not None
         ):
-            parameters.append((param.left.name, param.right))
+            named.append((param.left.name, param.right))
+        elif isinstance(param, JsRestElement) and isinstance(param.argument, JsIdentifier):
+            rest = param.argument.name
         else:
             return None
-    return parameters
+    return NamedParameters(named, rest)
 
 
 def _to_index(value: Value) -> int:
@@ -1719,11 +1745,13 @@ class JsInterpreter:
         if parameters is None:
             raise InterpreterError
         self._env = {}
-        for i, (name, default) in enumerate(parameters):
+        for i, (name, default) in enumerate(parameters.named):
             value = arguments[i] if i < len(arguments) else None
             if value is None and default is not None:
                 value = self._eval_default(default)
             self._env[name] = value
+        if parameters.rest is not None:
+            self._env[parameters.rest] = list(arguments[len(parameters.named):])
         body = func.body
         for name in self._collect_hoisted_var_names(body):
             if name == 'arguments' and not isinstance(func, JsArrowFunctionExpression):
@@ -2874,9 +2902,9 @@ class JsInterpreter:
         a parameter runs in the call too, where the parameters are local and nothing the body
         declares is.
         """
-        parameters = named_parameters(func) or []
-        local_names: set[str] = {name for name, _ in parameters}
-        for _, default in parameters:
+        parameters = named_parameters(func)
+        local_names: set[str] = set() if parameters is None else parameters.names()
+        for _, default in () if parameters is None else parameters.named:
             if default is not None and self._writes_a_name_of_the_caller(default, local_names):
                 return True
         body = func.body

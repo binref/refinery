@@ -71,10 +71,7 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
         self.assertEqual(result, inspect.cleandoc(
             """
             function wrapper() {
-              var wrapper = function(...rest) {
-                return rest[0] + rest[1];
-              };
-              return wrapper(1, 2);
+              return 3;
             }
             """
         ))
@@ -84,10 +81,7 @@ class TestGeneratorCFFUnflattening(TestJsDeobfuscator):
         self.assertEqual(result, inspect.cleandoc(
             """
             function wrapper() {
-              var wrapper = function(...rest) {
-                return "resolved";
-              };
-              return wrapper(1, 2);
+              return 'resolved';
             }
             """
         ))

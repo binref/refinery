@@ -2036,17 +2036,6 @@ FLATTENED_TWICE = inspect.cleandoc(
 
 FLATTENED_TWICE_DEOBFUSCATED = inspect.cleandoc(
     """
-    function gzflAJ(iHnYV1, ...bL1h6a) {
-      var aHTZ_H;
-      aHTZ_H = iHnYV1;
-      for (const value of bL1h6a) {
-        aHTZ_H += value;
-      }
-      if (aHTZ_H > 10) {
-        return 'big ' + aHTZ_H;
-      }
-      return 'small ' + aHTZ_H;
-    }
     function aoaT3J6(CcHqMM, m2YDIuJ) {
       var N4Eemf;
       N4Eemf = 0;
@@ -2065,7 +2054,7 @@ FLATTENED_TWICE_DEOBFUSCATED = inspect.cleandoc(
       return x > 5;
     }));
     console.log('"a", "b"', '"1"/"2"/"3"');
-    console.log(gzflAJ(1, 2, 3), gzflAJ(5, 6));
+    console.log('small 6', 'big 11');
     console.log('6!', 'none!');
     """
 )
@@ -2746,17 +2735,6 @@ FLATTENED_TWICE_AGAIN = inspect.cleandoc(
 
 FLATTENED_TWICE_AGAIN_DEOBFUSCATED = inspect.cleandoc(
     """
-    function SjWnru4(BLmGHN, ...Kmjc_bL) {
-      var GphWaC;
-      GphWaC = BLmGHN;
-      for (const value of Kmjc_bL) {
-        GphWaC += value;
-      }
-      if (GphWaC > 10) {
-        return 'big ' + GphWaC;
-      }
-      return 'small ' + GphWaC;
-    }
     function Gb9Abz(OjjfsM, B_MNduh) {
       var hNiB2w;
       hNiB2w = 0;
@@ -2775,24 +2753,13 @@ FLATTENED_TWICE_AGAIN_DEOBFUSCATED = inspect.cleandoc(
       return x > 5;
     }));
     console.log('"a", "b"', '"1"/"2"/"3"');
-    console.log(SjWnru4(1, 2, 3), SjWnru4(5, 6));
+    console.log('small 6', 'big 11');
     console.log('6!', 'none!');
     """
 )
 
 FLATTENED_INTO_ONE_ARRAY_DEOBFUSCATED = inspect.cleandoc(
     """
-    function ejJdWE(vCQ8tv, ...ItWZ7r) {
-      var ITVgkA;
-      ITVgkA = vCQ8tv;
-      for (const value of ItWZ7r) {
-        ITVgkA += value;
-      }
-      if (ITVgkA > 10) {
-        return 'big ' + ITVgkA;
-      }
-      return 'small ' + ITVgkA;
-    }
     function Agwm_HD(a8EoG2, k_iFmV) {
       var UISsq7y;
       UISsq7y = 0;
@@ -2811,7 +2778,7 @@ FLATTENED_INTO_ONE_ARRAY_DEOBFUSCATED = inspect.cleandoc(
       return x > 5;
     }));
     console.log('"a", "b"', '"1"/"2"/"3"');
-    console.log(ejJdWE(1, 2, 3), ejJdWE(5, 6));
+    console.log('small 6', 'big 11');
     console.log('6!', 'none!');
     """
 )

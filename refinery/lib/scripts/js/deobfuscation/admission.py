@@ -135,12 +135,12 @@ def _is_value_closed(
     body = func.body
     if body is None:
         return True
-    local_names = {name for name, _ in parameters}
+    local_names = parameters.names()
     _collect_declared_names(body, local_names)
-    for position, (_, default) in enumerate(parameters):
+    for position, (_, default) in enumerate(parameters.named):
         if default is None:
             continue
-        earlier = {name for name, _ in parameters[:position]}
+        earlier = {name for name, _ in parameters.named[:position]}
         if not _default_is_value_closed(default, earlier, local_names, known, model):
             return False
     if isinstance(func, (JsFunctionDeclaration, JsFunctionExpression)) and isinstance(func.id, JsIdentifier):

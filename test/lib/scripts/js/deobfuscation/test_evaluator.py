@@ -9,7 +9,13 @@ from test import TestBase, backlog, opportunity, skipped_without_pin
 from test.lib.scripts import a_program
 from test.lib.scripts.guard import guarding
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.differential import before_and_after
+from test.lib.scripts.js.differential import (
+    Program,
+    before_and_after,
+    each_program_still_prints_what_it_pins,
+    node_prints_what_each_program_pins,
+    prints,
+)
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named, top_statement_replaced
 from test.lib.scripts.js.run import deobfuscate_source, folded, lines_of_a_later_run
@@ -2265,6 +2271,41 @@ class TestFunctionEvaluator(TestJsDeobfuscator):
             """
         )
         self.assertEqual(expected, result)
+
+
+A_FUNCTION_WITH_A_REST_PARAMETER_CONVERTED_TO_ITS_TEXT = {
+    'with rest parameters': Program(
+        inspect.cleandoc('''
+            function W(...args) { return args[0] + 1; }
+            function f() { var g = [W]; return String(g[0]); }
+            console.log(f());
+        '''),
+        prints('function W(...args) { return args[0] + 1; }'),
+    ),
+}
+
+
+class TestAFunctionGatheringItsArgumentsIntoARestParameter(TestJsDeobfuscator):
+
+    def test_a_call_of_it_is_folded(self):
+        self.assertEqual(
+            'SINK(6);',
+            self._deobfuscate('function s(a, ...xs) { return a + xs.length; } SINK(s(4, 5, 6));'),
+        )
+
+    def test_a_call_passing_nothing_to_the_rest_parameter_gives_it_an_empty_array(self):
+        self.assertEqual(
+            'SINK(0);',
+            self._deobfuscate('function s(a, ...xs) { return xs.length; } SINK(s(4));'),
+        )
+
+    @requires_node
+    def test_a_program_printing_its_text_still_prints_it(self):
+        each_program_still_prints_what_it_pins(self, A_FUNCTION_WITH_A_REST_PARAMETER_CONVERTED_TO_ITS_TEXT)
+
+    @requires_node
+    def test_node_prints_what_each_program_pins(self):
+        node_prints_what_each_program_pins(self, A_FUNCTION_WITH_A_REST_PARAMETER_CONVERTED_TO_ITS_TEXT)
 
 
 class TestAHofCallbackReadingADeadZoneBindingKeepsItsThrow(TestJsDeobfuscator):

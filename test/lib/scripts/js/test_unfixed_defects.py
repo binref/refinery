@@ -1142,14 +1142,6 @@ A_FUNCTION_HANDED_ON_WHERE_THE_FOLD_DOES_NOT_REACH = {
         '''),
         prints('1', 'function (a) { return a + 1; }'),
     ),
-    'with rest parameters': Program(
-        inspect.cleandoc('''
-            function W(...args) { return args[0] + 1; }
-            function f() { var g = [W]; return String(g[0]); }
-            console.log(f());
-        '''),
-        prints('function W(...args) { return args[0] + 1; }'),
-    ),
     'beside a class-inheritance helper': Program(
         inspect.cleandoc('''
             function W(a) { return a + 1; }
