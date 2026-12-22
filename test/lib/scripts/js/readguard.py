@@ -592,8 +592,17 @@ def _program_of(part: _Part) -> Node:
     older version of the tree than the one the look reads; its program is the same node.
     """
     if part.unit is None:
-        return part.model.root
+        return _root_of_the_model_of(part)
     return tree_root(part.unit)
+
+
+def _root_of_the_model_of(part: _Part) -> Node:
+    """
+    The root of the model *part* is computed under, read as a read of the check and not of what a
+    cache served: that model may describe an older version of the tree (`_program_of`).
+    """
+    with guard.exempting():
+        return part.model.root
 
 
 def _run_asked_of(element: Node) -> Node:
@@ -637,7 +646,9 @@ def _own_read(node: Node, name: str) -> bool:
     _unchecked[0] += 1
     try:
         if question.held is None:
-            question.held = _Held.of(_model_judging(question), question.subject, question.kind, question.path)
+            judging = _model_judging(question)
+            with guard.exempting() if judging is _part().model else contextlib.nullcontext():
+                question.held = _Held.of(judging, question.subject, question.kind, question.path)
         return question.held.holds(node, name)
     finally:
         _unchecked[0] -= 1
@@ -649,15 +660,20 @@ def _model_judging(question: _Question) -> SemanticModel:
     The model whose code tells what *question* reads under its note: the model the part is computed
     under, or, where pins hold nothing, the model the question was asked of where a cache served it
     for the same tree, which describes the tree as it stands once it moved during the sweep, as a
-    binding of such a model is judged (`_of_another_tree_or_built_where_pins_hold_nothing`).
+    binding of such a model is judged (`_of_another_tree_or_built_where_pins_hold_nothing`). The
+    model of the part may describe an older version of the tree (`_root_of_the_model_of`); the one
+    the question was asked of is read as any served model is.
     """
-    model = _part().model
+    part = _part()
+    model = part.model
     asked = question.asked_of
-    if asked is None or asked is model or ModelCache.holding:
-        return model
-    with guard.exempting():
-        other_tree = asked.root is not model.root
-    if other_tree or not guard.served(asked):
+    if (
+        asked is None
+        or asked is model
+        or ModelCache.holding
+        or asked.root is not _root_of_the_model_of(part)
+        or not guard.served(asked)
+    ):
         return model
     return asked
 
