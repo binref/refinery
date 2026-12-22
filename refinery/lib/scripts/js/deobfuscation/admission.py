@@ -1003,13 +1003,21 @@ class CallAdmission:
         holds the function before the call runs
         (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.callee_established_before`): a
         premature call reads a value that is absent, which the interpreted body must not silently
-        replace with a result. Whether the call stands in the function is read off the scopes around
-        the call, as the code around the unit holding the call.
+        replace with a result. The name holds the function where the call runs as the trust at the
+        call says (`refinery.lib.scripts.js.analysis.effects.AnchoredTrust.function`): code the
+        model cannot read that may run before the call may have given it another. Whether the call
+        stands in the function is read off the scopes around the call, as the code around the unit
+        holding the call.
         """
         func = self.effects.static_callee(call)
         if func is None or not self.is_pure(func):
             return None
         model = self.effects.model
+        name = strip_parens(call.callee)
+        if isinstance(name, JsIdentifier):
+            trust = self.trust_at(call) or self.effects.program_trust()
+            if trust.function(model.resolve(name)) is not func:
+                return None
         if model.reading_the_code_around(call, lambda: _stands_in(model, call, func)):
             return None
         if not self.cache.dominance.callee_established_before(call):

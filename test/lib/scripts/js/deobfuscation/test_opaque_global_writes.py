@@ -527,6 +527,30 @@ A_NAME_A_GLOBAL_WRITE_UNDER_A_RUNTIME_KEY_REPLACES = {
 }
 
 
+A_FUNCTION_A_STORE_UNDER_A_RUNTIME_KEY_REPLACES_BEFORE_ITS_CALL = {
+    'a function declared in a block, called through another function': (
+        "{ function g(a) { return a.split('').reverse().join(''); } }"
+        " globalThis[process.argv.length > 99 ? 'z' : 'g'] = function () { return 2; };"
+        " function f() { return g('olleh'); } console.log(f());"
+    ),
+}
+
+
+@requires_node
+class TestAFunctionAStoreUnderARuntimeKeyReplacesIsNotRunInItsPlace(TestBase):
+
+    def test_each_program_prints_what_it_printed_under_either_model(self):
+        rows = A_FUNCTION_A_STORE_UNDER_A_RUNTIME_KEY_REPLACES_BEFORE_ITS_CALL
+        self.assertEqual(
+            {
+                (label, strict): host_behavior(folded(source, strict=strict))
+                for label, source in rows.items()
+                for strict in (False, True)
+            },
+            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
+
+
 @requires_node
 class TestANameAGlobalWriteUnderARuntimeKeyReplacesIsNotReadAsItsDeclaration(TestBase):
 

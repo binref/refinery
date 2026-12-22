@@ -1352,13 +1352,8 @@ def unambiguous_function(
     """
     The module-scope form of
     `refinery.lib.scripts.js.analysis.effects.EffectModel.unambiguous_function`, which delegates
-    here. See that method for which bindings qualify. A binding code the model cannot read may
-    rebind (`refinery.lib.scripts.js.analysis.model.SemanticModel.rewritable_by_code_it_cannot_read`)
-    names no function: a direct `eval` of a text nothing decides may give a name of the script
-    another value, which no write the model records says.
+    here. See that method for which bindings qualify.
     """
-    if binding is None or model.rewritable_by_code_it_cannot_read(binding):
-        return None
     value = model.singular_value(binding)
     return value if isinstance(value, FUNCTION_NODES) else None
 

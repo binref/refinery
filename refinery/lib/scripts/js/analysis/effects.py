@@ -1104,14 +1104,19 @@ class AnchoredTrust:
 
     def function(self, binding: Binding | None) -> JsFunctionNode | None:
         """
-        `EffectModel.unambiguous_function` at the anchor: where the oracle vouches for it, no code
-        the model cannot read has run before the anchor, as its sites are tampering sites, and the
-        name holds the function its writes say (`EffectModel.function_of`).
+        `EffectModel.unambiguous_function` at the anchor. A name code the model cannot read may
+        rebind
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.rewritable_by_code_it_cannot_read`)
+        holds that function only where the oracle vouches for the anchor: the sites of such code
+        are tampering sites, so none of them runs before the anchor, and an interpreted run from the
+        anchor runs none of them.
         """
         effects = self._effects
-        if (function := effects.unambiguous_function(binding)) is not None:
-            return function
-        return effects.function_of(binding) if self.cleared else None
+        if binding is None or (function := effects.unambiguous_function(binding)) is None:
+            return None
+        if effects.model.rewritable_by_code_it_cannot_read(binding) and not self.cleared:
+            return None
+        return function
 
     def callee(self, node: JsCallExpression, receiver_type: type | None = None) -> bool:
         """

@@ -6961,7 +6961,16 @@ class SemanticModel:
         (`has_opaque_global_write`). These are the stores a complete `binding_values` answer leaves
         out for a binding of the script. Unlike `reflection_can_reach`, a `with` body is not
         counted: what one names is a dynamic reference, and `binding_maybe_reassigned_dynamically`
-        answers for the stores among them.
+        answers for the stores among them. A function declared in a block is rewritten wherever the
+        `var` Annex B copies it into is (`AnnexBCopy.observed`), as `reflection_can_reach` reads it.
+        """
+        return _itself_or_its_annex_b_copy(binding, self._rewritable_under_its_name)
+
+    @read_path(ReadKind.RESOLUTION, subject='binding')
+    def _rewritable_under_its_name(self, binding: Binding) -> bool:
+        """
+        Whether code this model cannot read may store a value into *binding* under its own name, as
+        `rewritable_by_code_it_cannot_read` describes it.
         """
         if self.reachable_by_opaque_reflection(binding):
             return True

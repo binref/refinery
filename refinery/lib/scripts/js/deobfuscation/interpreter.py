@@ -2160,11 +2160,12 @@ class JsInterpreter:
         (`refinery.lib.scripts.js.analysis.effects.AnchoredTrust.function`): a function declaration
         or a bare-assignment (`var f; f = function(){}`) resolves, but a name reassigned away from a
         value it already held stays unresolved, and so does a name code the model cannot read may
-        rebind before the anchor. When an *established* predicate was supplied, a resolved function is
-        returned only if it is in place at the point the predicate is asked for — a bare-assignment
-        or initializer function reached before its establishing node has run reads a temporal dead
-        zone or a hoisted `undefined` at runtime, so resolving it here would replace that throw with
-        a value. A hoisted function declaration is always established and passes unconditionally.
+        rebind before the anchor. When an *established* predicate was supplied, a resolved function
+        is returned only if it is in place at the point the predicate is asked for — a
+        bare-assignment or initializer function reached before its establishing node has run reads a
+        temporal dead zone or a hoisted `undefined` at runtime, so resolving it here would replace
+        that throw with a value. A hoisted function declaration is always established and passes
+        unconditionally.
 
         The point is the call being folded, which every read of the fold runs after, except for a
         function declared inside a function the fold has entered (`_bound_in_an_entered_function`).

@@ -5568,6 +5568,33 @@ class TestTheSuspectingModelKeepsWhatAGlobalHoldsWhereCodeItReadsAsOpaqueMayWrit
 
 
 @requires_node
+class TestAWrapperAStoreUnderARuntimeKeyReplacesIsNotInlined(TestBase):
+
+    @todo
+    def test_under_either_model(self):
+        source = (
+            "function g() { return 1; } globalThis[process.argv.length > 99 ? 'z' : 'g'] = function () { return 2; };"
+            ' console.log(g());'
+        )
+        self.assertEqual(
+            {strict: host_behavior(folded(source, strict=strict)) for strict in (False, True)},
+            {strict: host_behavior(source) for strict in (False, True)},
+        )
+
+
+@requires_node
+class TestTheSuspectingModelKeepsACallOfAFunctionCallingANameATextNothingDecidesMayReplace(TestBase):
+
+    @todo
+    def test_a_call_with_an_effect_stays(self):
+        source = (
+            'var n = 0; var g = function () {}; function f() { g(); }'
+            " eval(process.argv.slice(99) + 'g = function () { n = 1; }'); f(); console.log(n);"
+        )
+        self.assertEqual(host_behavior(folded(source)), host_behavior(source))
+
+
+@requires_node
 class TestTheSuspectingModelReadsANameOneCallDeclaresAsWrittenByAnotherTextOfThatCall(TestBase):
 
     def test_a_loop_running_a_loader_and_then_the_stage_it_fills(self):

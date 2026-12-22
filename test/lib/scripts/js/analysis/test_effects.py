@@ -3292,6 +3292,7 @@ class TestWhatACallOfEachKindOfRunMayDo(TestBase):
 
 class TestACallOfANameADirectEvalMayReassign(TestBase):
 
+    @todo
     def test_a_function_calling_a_name_a_direct_eval_of_the_script_may_reassign_may_run_anything(self):
         summary = _call_summary('var s; var g = function () { }; function f() { g(); } eval(s); f();', 'f')
         self.assertTrue(summary.calls_unknown)

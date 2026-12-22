@@ -12,7 +12,7 @@ from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import before_and_after
 from test.lib.scripts.js.node.oracle import behavior, requires_node
 from test.lib.scripts.js.printing import body_replaced, declarator_named, function_named, top_statement_replaced
-from test.lib.scripts.js.run import deobfuscate_source, lines_of_a_later_run
+from test.lib.scripts.js.run import deobfuscate_source, folded, lines_of_a_later_run
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 from refinery.lib.scripts import set_child_list
@@ -3119,3 +3119,32 @@ class TestAChainOfNamesEachGivenAJoinOfTheOneBefore(TestBase):
         finally:
             sys.setrecursionlimit(ambient)
         self.assertEqual(printed, F'console.log(\'x-y{tail}1\');')
+
+
+_A_CALL_BEFORE_CODE_THE_FILE_CANNOT_READ = {
+    'a store under a key the run supplies': (
+        "function d(s) { return s.split('').reverse().join(''); } console.log(d('olleh'));"
+        ' this[process.argv[2]] = 1;'
+    ),
+    'a call in a function before a store under a key the run supplies': (
+        "function d(s) { return s.split('').reverse().join(''); } function f() { return d('olleh'); }"
+        ' console.log(f()); this[process.argv[2]] = 1;'
+    ),
+    'a call in a function before an eval of a text the run supplies': (
+        "function d(s) { return s.split('').reverse().join(''); } function f() { return d('olleh'); }"
+        ' console.log(f()); eval(process.argv[2]);'
+    ),
+}
+
+
+class TestACallBeforeCodeTheFileCannotReadIsFolded(TestBase):
+
+    def test_the_call_folds_under_either_model(self):
+        self.assertEqual(
+            {
+                (label, strict): "console.log('hello');" in folded(source, strict=strict)
+                for label, source in _A_CALL_BEFORE_CODE_THE_FILE_CANNOT_READ.items()
+                for strict in (False, True)
+            },
+            {(label, strict): True for label in _A_CALL_BEFORE_CODE_THE_FILE_CANNOT_READ for strict in (False, True)},
+        )

@@ -996,14 +996,17 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
         reference cannot be ordered (its binding is reassigned or redeclared).
 
         A candidate a dynamic scope could rewrite is refused here
-        (`binding_maybe_reassigned_dynamically`), and so is one code the model cannot read may
-        rewrite
+        (`binding_maybe_reassigned_dynamically`): this consumer's ordering runs the value before an
+        *invocation*, and an invocation cannot be ordered against the site that rewrites the value
+        — a name read once can be stored and invoked arbitrarily later, past the hazard — so the
+        reads that fold on the located hazards are the same-function ones, which the reaching query
+        answers at the use itself. A candidate code the model cannot read may rewrite
         (`refinery.lib.scripts.js.analysis.model.SemanticModel.rewritable_by_code_it_cannot_read`),
-        as a string handed to a timer may before the callback handed to another runs: this
-        consumer's ordering runs the value before an *invocation*, and an invocation cannot be
-        ordered against the site that rewrites the value — a name read once can be stored and
-        invoked arbitrarily later, past the hazard — so the reads that fold on the located hazards
-        are the same-function ones, which the reaching query answers at the use itself.
+        as a string handed to a timer may before the callback handed to another runs, is inlined
+        only into a read the tampering oracle vouches for
+        (`refinery.lib.scripts.js.analysis.cache.ModelCache.builtins_intact_at`): the sites of such
+        code are tampering sites, and the oracle orders each against every invocation that may run
+        the read.
 
         The reads are those the model lists of each constant, the code around each read as the
         model's question about them reads it
@@ -1026,7 +1029,6 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
             binding: entry for binding, entry in constants.items()
             if not (
                 model.binding_maybe_reassigned_dynamically(binding)
-                or model.rewritable_by_code_it_cannot_read(binding)
                 or model.receives_a_copy(binding)
                 or (a_callee_is_unstated and effects.some_function_can_mutate(binding))
                 or any(effects.function_can_mutate(func, binding) for func in called_funcs)
@@ -1088,8 +1090,11 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
             if not reads:
                 continue
             intrinsic_alias, value = value_written(binding, entry)
+            rewritable = model.rewritable_by_code_it_cannot_read(binding)
             for read in reads:
                 if model.resolve(read.node) is not binding:
+                    continue
+                if rewritable and not cache.builtins_intact_at(read.node):
                     continue
                 if read.member is not None:
                     if (

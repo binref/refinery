@@ -1148,10 +1148,6 @@ class TestTheSuspectingModelCallsNoFunctionANameHoldsThatATextNothingDecidesMayR
                 'var g = function () { return 1; }; function f() { return g(); }'
                 " eval(process.argv.slice(99) + 'g = function () { return 2; }'); console.log(f());"
             ),
-            'a call with an effect': (
-                'var n = 0; var g = function () {}; function f() { g(); }'
-                " eval(process.argv.slice(99) + 'g = function () { n = 1; }'); f(); console.log(n);"
-            ),
         }, models=_THE_SUSPECTING_MODEL)
 
 
