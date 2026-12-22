@@ -3162,34 +3162,6 @@ class TestAnInstallerTakenByDestructuringIsSeen(TestBase):
         each_program_still_prints(self, AN_INSTALLER_TAKEN_BY_DESTRUCTURING)
 
 
-A_KEY_NAMED_LIKE_A_GLOBAL_THE_SCRIPT_READS_THROUGH_THE_GLOBAL_OBJECT = {
-    'through globalThis': Program(
-        a_program("""
-            var NS = {};
-            NS.g = 1;
-            console.log(NS.g, typeof globalThis.g);
-            """),
-        prints('1 undefined'),
-        Reading.SCRIPT,
-    ),
-    'through the this of the script': Program(
-        a_program("""
-            var NS = {};
-            NS.g = function () { return 1; };
-            console.log(NS.g(), typeof this.g);
-            """),
-        prints('1 undefined'),
-        Reading.SCRIPT,
-    ),
-}
-
-
-@requires_node
-@one_expected_failure_per_program(A_KEY_NAMED_LIKE_A_GLOBAL_THE_SCRIPT_READS_THROUGH_THE_GLOBAL_OBJECT, todo)
-class TestAKeyNamedLikeAGlobalTheScriptReadsThroughTheGlobalObjectStaysOnTheNamespace(TestBase):
-    pass
-
-
 A_NAMESPACE_KEY_HOLDING_A_FUNCTION_THAT_NAMES_ITSELF_STORED_AGAIN = {
     'the function returns itself': Program(
         a_program("""
@@ -3969,33 +3941,6 @@ class TestAFileDeclaringAWrapperNameAtItsTopStaysAnEsModule(TestBase):
             {label: row.read() for label, row in rows.items()},
             {label: row.required() for label, row in rows.items()},
         )
-
-
-A_FUNCTIONS_OWN_VARIABLE_LIFTED_INTO_A_SCRIPT = {
-    'a Function body': Program(
-        a_program("""
-            Function("var helper = [Date.now()]; helper.push(1); console.log(helper.length);")();
-            console.log(typeof globalThis.helper);
-            """),
-        prints('2', 'undefined'),
-        Reading.SCRIPT,
-    ),
-    'a function called once': Program(
-        a_program("""
-            function f() { var helper = [Date.now()]; helper.push(1); console.log(helper.length); }
-            f();
-            console.log(typeof globalThis.helper);
-            """),
-        prints('2', 'undefined'),
-        Reading.SCRIPT,
-    ),
-}
-
-
-@requires_node
-@one_expected_failure_per_program(A_FUNCTIONS_OWN_VARIABLE_LIFTED_INTO_A_SCRIPT, todo)
-class TestAFunctionsOwnVariableStaysOffTheGlobalObject(TestBase):
-    pass
 
 
 A_DIRECT_EVAL_DECLARING_A_FUNCTION_THE_FILE_DECLARES = {

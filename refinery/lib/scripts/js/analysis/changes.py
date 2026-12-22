@@ -149,6 +149,7 @@ class ProgramFact(enum.Enum):
     DECLARES_ONLY_FUNCTIONS = 'declares_only_functions'
     TRUSTED_ROOTS_WRITTEN = 'trusted_roots_written'
     INSTALLS = 'installs'
+    GLOBAL_KEYS_READ = 'global_keys_read'
 
 
 class EffectFact(enum.Enum):

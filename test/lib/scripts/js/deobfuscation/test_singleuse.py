@@ -2,8 +2,17 @@ from __future__ import annotations
 
 import inspect
 
-from test import opportunity
+from test import TestBase, opportunity
+from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
+from test.lib.scripts.js.differential import (
+    Program,
+    Reading,
+    each_program_still_prints_what_it_pins,
+    node_prints_what_each_program_pins,
+    prints,
+)
+from test.lib.scripts.js.node.oracle import requires_node
 
 from refinery.lib.scripts import EditJournal
 from refinery.lib.scripts.js.deobfuscation.singleuse import JsSingleUseFunctionInliner
@@ -527,3 +536,34 @@ class TestSingleUseFunctionInliner(TestJsDeobfuscator):
                 self.assertTrue(unwrapping.changed)
                 journal.undo()
                 self.assertEqual(JsSynthesizer().convert(ast), printed)
+
+
+A_FUNCTIONS_OWN_VARIABLE_LIFTED_INTO_A_SCRIPT = {
+    'a Function body': Program(
+        a_program("""
+            Function("var helper = [Date.now()]; helper.push(1); console.log(helper.length);")();
+            console.log(typeof globalThis.helper);
+            """),
+        prints('2', 'undefined'),
+        Reading.SCRIPT,
+    ),
+    'a function called once': Program(
+        a_program("""
+            function f() { var helper = [Date.now()]; helper.push(1); console.log(helper.length); }
+            f();
+            console.log(typeof globalThis.helper);
+            """),
+        prints('2', 'undefined'),
+        Reading.SCRIPT,
+    ),
+}
+
+
+@requires_node
+class TestAFunctionsOwnVariableStaysOffTheGlobalObject(TestBase):
+
+    def test_a_host_prints_what_each_program_pins(self):
+        node_prints_what_each_program_pins(self, A_FUNCTIONS_OWN_VARIABLE_LIFTED_INTO_A_SCRIPT)
+
+    def test_each_program_still_prints_what_it_pins(self):
+        each_program_still_prints_what_it_pins(self, A_FUNCTIONS_OWN_VARIABLE_LIFTED_INTO_A_SCRIPT)

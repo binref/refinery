@@ -2970,9 +2970,10 @@ class _UnitFacts(NamedTuple):
     loads code; the keys its calls of an installer install under; what the tests of what it
     installs assumed of each key among its nodes they could not read, as the key and the names it
     is none of (`refinery.lib.scripts.js.keys.KeyAssumptions.items`), which the model records where
-    a reader asks what the code installs (`SemanticModel.installs_in_code`); and its declarators
+    a reader asks what the code installs (`SemanticModel.installs_in_code`); its declarators
     whose value is a read of `require` (*holders*,
-    `SemanticModel._loads_through_names_holding_require`).
+    `SemanticModel._loads_through_names_holding_require`); and the keys under which it reads the
+    global object (*global_keys*, `SemanticModel._global_key_read_at`).
     """
     facts: frozenset[_Fact]
     surfaces: tuple[tuple[int, Node], ...]
@@ -2983,9 +2984,10 @@ class _UnitFacts(NamedTuple):
     install_keys: frozenset[str]
     install_assumed: tuple[tuple[Node, frozenset[str] | None], ...]
     holders: tuple[JsVariableDeclarator, ...]
+    global_keys: frozenset[str]
 
 
-_NO_FACTS = _UnitFacts(frozenset(), (), (), (), (), frozenset(), frozenset(), (), ())
+_NO_FACTS = _UnitFacts(frozenset(), (), (), (), (), frozenset(), frozenset(), (), (), frozenset())
 
 _HOST_PARTS = Published.DECLARED | Published.WRITES
 """
@@ -3012,6 +3014,7 @@ class _FactParts:
         self.of: dict[Node, _UnitFacts] = {}
         self.given: dict[_Fact, int] = dict.fromkeys(_Fact, 0)
         self.keys: dict[str, int] = {}
+        self.global_keys: dict[str, int] = {}
         self.assuming: set[Node] = set()
         self.untaken: set[Node] = set()
         self.taker: KeyAssumptions | None = None
@@ -3033,12 +3036,12 @@ class _FactParts:
             return
         for fact in part.facts:
             self.given[fact] -= 1
-        keys = self.keys
-        for key in part.install_keys:
-            if keys[key] > 1:
-                keys[key] -= 1
-            else:
-                del keys[key]
+        for counted, given in ((self.keys, part.install_keys), (self.global_keys, part.global_keys)):
+            for key in given:
+                if counted[key] > 1:
+                    counted[key] -= 1
+                else:
+                    del counted[key]
         self.assuming.discard(unit)
         self.untaken.discard(unit)
         if unit in self._listing:
@@ -3057,9 +3060,9 @@ class _FactParts:
         self.of[unit] = part
         for fact in part.facts:
             self.given[fact] += 1
-        keys = self.keys
-        for key in part.install_keys:
-            keys[key] = keys.get(key, 0) + 1
+        for counted, given in ((self.keys, part.install_keys), (self.global_keys, part.global_keys)):
+            for key in given:
+                counted[key] = counted.get(key, 0) + 1
         if part.install_assumed:
             self.assuming.add(unit)
             self.untaken.add(unit)
@@ -4272,7 +4275,9 @@ class ProgramFacts:
     - *declares_only_functions*: whether the top level holds function declarations and nothing else;
     - *trusted_roots_written*: whether the code writes a trusted built-in by its name
       (`SemanticModel.writes_a_trusted_root`);
-    - *installs*: what the code installs (`SemanticModel.installs_in_code`).
+    - *installs*: what the code installs (`SemanticModel.installs_in_code`);
+    - *global_keys_read*: the keys under which the code reads the global object
+      (`SemanticModel.global_keys_read`).
     """
     reflection_surfaces: tuple[Node, ...]
     read_as_global_code: tuple[tuple[JsIdentifier, str], ...]
@@ -4288,6 +4293,7 @@ class ProgramFacts:
     declares_only_functions: bool
     trusted_roots_written: bool
     installs: GlobalInstalls
+    global_keys_read: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -6319,12 +6325,17 @@ class SemanticModel:
         file as CommonJS, and a `var` of it starts out holding what the host passed rather than
         `undefined`.
 
-        None lands on a property of the global object a host reads (`lands_on_the_host`) either: a
-        `Function` body declaring `var onload` and spliced at the top would install a load handler
-        the window then calls once more. A pass that can give such a declaration another name asks
-        `lands_on_the_host` first and asks here about the name it chose.
+        None lands on a property of the global object a host reads (`lands_on_the_host`) or the
+        program reads through the object (`lands_where_the_program_reads`) either: a `Function`
+        body declaring `var onload` and spliced at the top would install a load handler the window
+        then calls once more, and one declaring `var helper` would show the program a
+        `globalThis.helper` it did not see. A pass that can give such a declaration another name
+        asks both first and asks here about the name it chose.
         """
-        if any(self.lands_on_the_host(name, scope) for name in names):
+        if any(
+            self.lands_on_the_host(name, scope) or self.lands_where_the_program_reads(name, scope)
+            for name in names
+        ):
             return False
         for name in names:
             binding = scope.bindings.get(name)
@@ -6520,6 +6531,30 @@ class SemanticModel:
             and not self.file_kind.scopes_declarations_to_the_file
             and (self.host_reaches_global(name) or self.environment.holds(name))
         )
+
+    def lands_where_the_program_reads(self, name: str, scope: Scope) -> bool:
+        """
+        Whether a `var` or function declaration of *name* in *scope* would be a property of the
+        global object the program reads through the object: *scope* is the top scope of a script,
+        and the program reads the object under the key *name* (`global_keys_read`), as
+        `typeof globalThis.g` does. A declaration that lands there in place of one that bound a
+        name of its own body, or of a key of an object, gives that read a value it did not see.
+        """
+        return (
+            scope is self.root_scope
+            and not self.file_kind.scopes_declarations_to_the_file
+            and name in self.global_keys_read()
+        )
+
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.GLOBAL_KEYS_READ,))
+    def global_keys_read(self) -> frozenset[str]:
+        """
+        The keys under which the program reads the global object through the object
+        (`_global_key_read_at`): what a declaration of the top scope of a script stores under one
+        of them is seen there, where no reference to the declaration shows it. A fact of the
+        program (`ProgramFacts`).
+        """
+        return self._facts().global_keys_read
 
     @read_path(ReadKind.RESOLUTION, subject='binding')
     def named_by_the_host(self, binding: Binding) -> bool:
@@ -8089,6 +8124,7 @@ class SemanticModel:
             bool(root.body) and not parts.holds(_Fact.NOT_A_FUNCTION),
             parts.holds(_Fact.WRITES_A_TRUSTED_ROOT),
             parts.installs(),
+            frozenset(parts.global_keys),
         )
         self._layers = replace(self._layers, facts=facts)
 
@@ -8105,6 +8141,7 @@ class SemanticModel:
         loads: list[tuple[int, JsCallExpression]] = []
         hosts: set[Binding] = set()
         holders: list[JsVariableDeclarator] = []
+        global_keys: set[str] = set()
         concatenations: list[JsBinaryExpression] = []
         keys: set[str] = set()
         assumed = KeyAssumptions()
@@ -8152,6 +8189,8 @@ class SemanticModel:
                     loads.append((index, load))
                 if isinstance(declarator := node.parent, JsVariableDeclarator) and declarator.init is node:
                     holders.append(declarator)
+            if (key := self._global_key_read_at(node)) is not None:
+                global_keys.add(key)
         if _Fact.CONSTRUCTOR_ESCAPES not in facts and concatenation_spells(concatenations, 'constructor'):
             facts.add(_Fact.CONSTRUCTOR_ESCAPES)
         return _UnitFacts(
@@ -8164,7 +8203,37 @@ class SemanticModel:
             _frozen(keys),
             assumed.items(),
             tuple(holders),
+            _frozen(global_keys),
         )
+
+    def _global_key_read_at(self, node: Node) -> str | None:
+        """
+        The key under which *node* reads the global object through the object, or `None`: a
+        member access that is no plain store, on a base that may be the global object as a
+        reflection surface reads it (`is_global_object_base`, `names_the_global_object`, asked of
+        each node that may give the base its value), under a key the text spells, as
+        `globalThis.g`, `this.g` at the top of a script or `typeof window.g`; and an `in` test of
+        the object under such a key, as `'g' in globalThis`. What the object carries under that
+        key is seen there.
+        """
+        if isinstance(node, JsMemberExpression):
+            if is_member_write_target(node):
+                return None
+            base = node.object
+            key = key_text(node)
+        elif isinstance(node, JsBinaryExpression) and node.operator == 'in':
+            base = node.right
+            key = expression_key(strip_parens(node.left))
+        else:
+            return None
+        if key is None:
+            return None
+        if not any(
+            is_global_object_base(leaf) or self.names_the_global_object(leaf)
+            for leaf in object_leaves(base)
+        ):
+            return None
+        return key
 
     def _install_at(self, node: Node, assumed: KeyAssumptions) -> GlobalInstalls | None:
         """

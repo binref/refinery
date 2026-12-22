@@ -932,6 +932,44 @@ class TestAKeyNamedLikeAGlobalTheProgramStoresIntoThroughTheGlobalObject(_Flatte
                 )
 
 
+A_KEY_NAMED_LIKE_A_GLOBAL_THE_SCRIPT_READS_THROUGH_THE_GLOBAL_OBJECT = {
+    'through globalThis': Program(
+        a_program("""
+            var NS = {};
+            NS.g = 1;
+            console.log(NS.g, typeof globalThis.g);
+            """),
+        prints('1 undefined'),
+        Reading.SCRIPT,
+    ),
+    'through the this of the script': Program(
+        a_program("""
+            var NS = {};
+            NS.g = function () { return 1; };
+            console.log(NS.g(), typeof this.g);
+            """),
+        prints('1 undefined'),
+        Reading.SCRIPT,
+    ),
+}
+
+
+@requires_node
+class TestAKeyNamedLikeAGlobalTheScriptReadsThroughTheGlobalObjectStaysOnTheNamespace(TestBase):
+
+    def test_a_host_prints_what_each_program_pins(self):
+        rows = A_KEY_NAMED_LIKE_A_GLOBAL_THE_SCRIPT_READS_THROUGH_THE_GLOBAL_OBJECT
+        node_prints_what_each_program_pins(self, rows)
+
+    def test_each_program_still_prints_what_it_pins(self):
+        rows = A_KEY_NAMED_LIKE_A_GLOBAL_THE_SCRIPT_READS_THROUGH_THE_GLOBAL_OBJECT
+        each_program_still_prints_what_it_pins(self, rows)
+
+    def test_the_key_stays_on_the_namespace(self):
+        rows = A_KEY_NAMED_LIKE_A_GLOBAL_THE_SCRIPT_READS_THROUGH_THE_GLOBAL_OBJECT
+        self.assertIn('NS.g', folded(rows['through globalThis'].text))
+
+
 class TestAKeyNamedLikeTheFunctionHoldingTheNamespace(_FlatteningTest):
 
     def test_a_key_named_like_the_function_declaration_holding_the_namespace_is_flattened(self):

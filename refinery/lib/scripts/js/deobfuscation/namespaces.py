@@ -168,9 +168,12 @@ class JsNamespaceFlattening(BatchedScopeUnitTransformer[_NamespacePlan]):
     Replace `NS.prop` member accesses with bare identifiers when `NS` is declared as an empty
     object literal and is only ever used via property access. Emits `var` declarations for the
     flattened property names. A property whose name conflicts with an existing variable in the
-    scope, or that a plain object inherits, is left on the namespace object. A property whose
-    variable would be the property of the global object a host reads becomes a variable of another
-    name (`_variable_names`). A namespace that a method may read through `this` is left whole. A
+    scope, or that a plain object inherits, is left on the namespace object, and so is one whose
+    variable the program reads through the global object
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.lands_where_the_program_reads`), as
+    `typeof globalThis.g` reads the one `NS.g` would become. A property whose variable would be
+    the property of the global object a host reads becomes a variable of another name
+    (`_variable_names`). A namespace that a method may read through `this` is left whole. A
     namespace may also be declared bare and made by one statement of its scope that runs at most
     once whenever the scope does, and before every access of the namespace (`_creation`):
 
@@ -296,7 +299,9 @@ class JsNamespaceFlattening(BatchedScopeUnitTransformer[_NamespacePlan]):
         flattenable = set(names) - conflicts - captured - inherited
         flattenable = {
             key for key in flattenable
-            if is_valid_identifier(names[key]) and not self.name_emitted_in(scope, names[key])
+            if is_valid_identifier(names[key])
+            and not self.name_emitted_in(scope, names[key])
+            and not model.lands_where_the_program_reads(names[key], scope_obj)
         }
         if not flattenable:
             return None

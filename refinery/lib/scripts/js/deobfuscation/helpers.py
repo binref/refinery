@@ -2497,19 +2497,29 @@ def name_off_the_host(
     """
     The name a declaration of *base* takes in *scope*, a scope of *model*: *base* itself where
     *taken* leaves it free and a declaration of it there is no property of the global object a
-    host reads (`refinery.lib.scripts.js.analysis.model.SemanticModel.lands_on_the_host`), and
-    otherwise the first suffix `fresh_name` finds that *taken* leaves free, or `None` where a host
-    reads that one as well. No host environment reads a name with a suffix, but a pattern the
-    analyst names entry points by holds for every suffix of a name it holds for, as `*` and `On*`
-    do, so the host is asked about the one suffix the search settles on: asked of every suffix,
-    the search would never end.
+    host or the program reads (`_lands_where_it_is_watched`), and otherwise the first suffix
+    `fresh_name` finds that *taken* leaves free, or `None` where one of them reads that one as
+    well. No host environment reads a name with a suffix, but a pattern the analyst names entry
+    points by holds for every suffix of a name it holds for, as `*` and `On*` do, so the host is
+    asked about the one suffix the search settles on: asked of every suffix, the search would
+    never end.
     """
-    if not taken(base) and not model.lands_on_the_host(base, scope):
+    if not taken(base) and not _lands_where_it_is_watched(model, base, scope):
         return base
     name = fresh_name(base, lambda candidate: candidate == base or taken(candidate))
-    if model.lands_on_the_host(name, scope):
+    if _lands_where_it_is_watched(model, name, scope):
         return None
     return name
+
+
+def _lands_where_it_is_watched(model: SemanticModel, name: str, scope: Scope) -> bool:
+    """
+    Whether a declaration of *name* in *scope* would be a property of the global object a host
+    reads (`refinery.lib.scripts.js.analysis.model.SemanticModel.lands_on_the_host`) or the
+    program reads through the object
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.lands_where_the_program_reads`).
+    """
+    return model.lands_on_the_host(name, scope) or model.lands_where_the_program_reads(name, scope)
 
 
 def host_landing_names(
@@ -2521,20 +2531,21 @@ def host_landing_names(
 ) -> dict[Binding, str] | None:
     """
     A new name for each of *bindings*, which *declared_by* holds, whose declaration would be a
-    property of the global object a host reads
-    (`refinery.lib.scripts.js.analysis.model.SemanticModel.lands_on_the_host`) once moved into the
-    scope of *model* that *landing* gives it, or `None` where one of them cannot take another name
-    (`binding_renamable`) or finds none (`name_off_the_host`). The declaration that bound a name of
-    its own scope keeps doing so under the new name, where the old one would store into what the
-    host reads: a `var location` lifted out of a function body would navigate the window. No
-    identifier of the trees in *text* spells a new name, nor does another binding here take it;
-    the trees are read only once a binding needs one.
+    property of the global object a host or the program reads (`_lands_where_it_is_watched`) once
+    moved into the scope of *model* that *landing* gives it, or `None` where one of them cannot
+    take another name (`binding_renamable`) or finds none (`name_off_the_host`). The declaration
+    that bound a name of its own scope keeps doing so under the new name, where the old one would
+    store into what the host reads, or show the program a value it did not see: a `var location`
+    lifted out of a function body would navigate the window, and a `var helper` beside a
+    `typeof globalThis.helper` would change what that answers. No identifier of the trees in
+    *text* spells a new name, nor does another binding here take it; the trees are read only once
+    a binding needs one.
     """
     chosen: dict[Binding, str] = {}
     spelled: set[str] | None = None
     for binding in bindings:
         scope = landing(binding)
-        if scope is None or not model.lands_on_the_host(binding.name, scope):
+        if scope is None or not _lands_where_it_is_watched(model, binding.name, scope):
             continue
         if not binding_renamable(binding, declared_by):
             return None
