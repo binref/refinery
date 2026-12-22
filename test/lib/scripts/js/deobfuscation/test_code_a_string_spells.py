@@ -209,6 +209,63 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             ),
         })
 
+    def test_a_built_in_a_body_replaces_is_not_folded_as_the_language_defines_it(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a global function replaced by its name': (
+                "var g = new Function('f', 'String = f'); g(function () { return 'X'; }); console.log(String(5));"
+            ),
+            'a global function replaced by its name, called on the spot': (
+                "new Function('f', 'escape = f')(function () { return 'X'; }); console.log(escape('a b'));"
+            ),
+            'a method installed through an installer held by a name': (
+                "new Function('f', 'var d = Object.defineProperty; d(String.prototype, \"split\", { value: f })')"
+                "(function () { return ['X']; }); console.log('a b'.split(' ')[0]);"
+            ),
+            'a method installed through an installer called by call': (
+                "new Function('f', 'Object.defineProperty.call(Object, String.prototype, \"split\", { value: f })')"
+                "(function () { return ['X']; }); console.log('a b'.split(' ')[0]);"
+            ),
+            'a method written through a prototype held by a name': (
+                "new Function('f', 'var p = String.prototype; p.split = f')(function () { return ['X']; });"
+                " console.log('a b'.split(' ')[0]);"
+            ),
+        })
+
+    def test_a_top_level_name_a_body_reads_through_its_this_under_a_runtime_key_is_kept(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a nested function answering the global object': (
+                "var k = 5; var g = new Function('a', 'var G = (function () { return this; })(); return a + G.k');"
+                " console.log(g(1));"
+            ),
+            'a stored body answering the global object': (
+                "var k = 5; var g = new Function('var f = Function(\"return this\"); return f().k'); console.log(g());"
+            ),
+            'a walk of its this': (
+                "var k = 5; var g = new Function('for (var p in this) if (p === \"k\") return this[p]; return 0');"
+                " console.log(g());"
+            ),
+            'its this read under a computed key': (
+                "var k = 5; var g = new Function('n', 'return this[n]'); console.log(g('k'));"
+            ),
+            'a host alias read under a computed key': (
+                "var k = 5; var g = new Function('n', 'var w = typeof window === \"object\" ? window : globalThis;"
+                " return w[n]'); console.log(g('k'));"
+            ),
+            'Reflect.get of its this': (
+                "var k = 5; var g = new Function('n', 'return Reflect.get(this, n)'); console.log(g('k'));"
+            ),
+            'a nested function reading its this under a computed key': (
+                "globalThis.x = 5; var g = new Function('a', 'return (function () { return this[a]; })()');"
+                " console.log(g('x'));"
+            ),
+            'the global object read off its this': (
+                "var k = 5; var g = new Function('n', 'return this.globalThis[n]'); console.log(g('k'));"
+            ),
+            'a timer run through its this': (
+                "var k = 1; new Function('this.setTimeout(\"k = 2\", 0)')(); setTimeout(function () { console.log(k); }, 5);"
+            ),
+        })
+
     def test_a_body_the_parser_does_not_read_whole_keeps_every_global(self):
         nested = '(' * 200 + 'k' + ')' * 200
         self.assertEachModelBehavesAsTheProgramDoes({
@@ -654,7 +711,6 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             ),
         })
 
-    @backlog
     def test_a_built_in_the_code_replaces_is_not_taken_for_one_that_runs_nothing(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'a method the code replaces, called for nothing': (
@@ -667,7 +723,6 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             ),
         })
 
-    @backlog
     def test_a_built_in_the_code_replaces_is_not_folded(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'a body replacing a method of String.prototype': (
@@ -733,7 +788,6 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             ),
         })
 
-    @backlog
     def test_a_method_every_object_has_that_the_code_replaces_is_not_folded(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'a getter installed on Object.prototype': (
@@ -879,7 +933,6 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             ),
         })
 
-    @backlog
     def test_code_this_analysis_cannot_read_or_that_opens_the_world_keeps_every_name(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'a body nested too deep for the parser': (
@@ -1793,7 +1846,6 @@ class TestAPassRemovingACallFrameKeepsWhatCallerReads(_EachModel):
 @requires_node
 class TestACallCodeInAStringMayMakeIsNotTakenForNone(_EachModel):
 
-    @backlog
     def test_a_call_of_a_function_through_call_the_code_replaces(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'the call of every function': (

@@ -33,8 +33,8 @@ from functools import partial
 
 from refinery.lib.scripts import Node, _remove_from_parent, is_attached
 from refinery.lib.scripts.js.analysis.cache import model_cache
+from refinery.lib.scripts.js.analysis.environment import SAME_REALM_GLOBAL_OBJECT_ALIASES
 from refinery.lib.scripts.js.analysis.model import (
-    SAME_REALM_GLOBAL_OBJECT_ALIASES,
     SemanticModel,
     call_of,
     enclosing_operator,

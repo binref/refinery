@@ -57,9 +57,17 @@ from typing import (
 from refinery.lib.scripts import Node, Statement, is_attached, owning_field, tree_version, written_since
 from refinery.lib.scripts.analysis.units import UnitTree, UnitUpdate, covering_unit
 from refinery.lib.scripts.js.analysis.changes import ModelChange, ProgramFact, Published
-from refinery.lib.scripts.js.analysis.texts import FUNCTION_KINDS, CodeReading, built_function_source, read_code
+from refinery.lib.scripts.js.analysis.texts import (
+    FUNCTION_KINDS,
+    CodeReading,
+    HeldBySource,
+    built_function_source,
+    read_code,
+)
 from refinery.lib.scripts.js.analysis.environment import (
     COMMONJS_WRAPPER_PARAMETERS,
+    GLOBAL_OBJECT_ALIASES,
+    STRING_EVAL_NAMES,
     FileKind,
     HostEnvironment,
     node_require_runs_no_code,
@@ -177,8 +185,10 @@ from refinery.lib.scripts.js.model import (
     value_is_discarded,
 )
 from refinery.lib.scripts.js.numbers import canonical_array_index
+from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.strict import joins_directive_prologue, strict_mode_at
 from refinery.lib.scripts.js.token import RESERVED_WORD_NAMES
+from refinery.lib.scripts.js.utf16 import from_code_units
 
 if TYPE_CHECKING:
     from refinery.lib.scripts.js.analysis.pieces import (
@@ -194,24 +204,6 @@ if TYPE_CHECKING:
 # function body. It is deliberately absent from FUNCTION_NODES so the effect model stays transparent to
 # it: its statements run once, at class-definition time, as part of the enclosing function.
 HOIST_BOUNDARY = FUNCTION_NODES + (JsStaticBlock,)
-
-#: The spellings of the global object that name *this* realm's, which is the one a file's own
-#: top-level declarations are properties of. `GLOBAL_OBJECT_ALIASES` knows two more, `top` and
-#: `frames`, deliberately absent here: which document's global object each names depends on where
-#: the file runs — `top` is another document's in a framed one, and both are read by the document a
-#: frame is embedded in — so a removal must not trust either to be this realm's, since deleting a
-#: write for want of a reader in this file deletes one another document reads. A removal keys on
-#: this set; a reading of what code may reach keys on the wider one.
-SAME_REALM_GLOBAL_OBJECT_ALIASES = frozenset({'globalThis', 'global', 'window', 'self'})
-
-GLOBAL_OBJECT_ALIASES = SAME_REALM_GLOBAL_OBJECT_ALIASES | frozenset({'top', 'frames'})
-
-
-TIMER_NAMES = frozenset({'setTimeout', 'setInterval', 'setImmediate'})
-
-SYNC_EVAL_NAMES = frozenset({'execScript'})
-
-STRING_EVAL_NAMES = TIMER_NAMES | SYNC_EVAL_NAMES
 
 REFLECTIVE_INTRINSICS = frozenset({'eval', 'Function'})
 
@@ -4325,47 +4317,105 @@ def _joined(readings: Iterable[CodeReading]) -> CodeReading:
     """
     names: set[str] = set()
     leaves_code = False
+    escapes = False
     for reading in readings:
         names.update(reading.names)
         leaves_code = leaves_code or reading.leaves_code
-    return CodeReading(frozenset(names), leaves_code)
+        escapes = escapes or reading.escapes
+    return CodeReading(frozenset(names), leaves_code, escapes)
+
+
+_held_reaches: HeldBySource[bool] = HeldBySource()
+
+
+def _reaches_beyond_its_names(source: str, function: bool, environment: HostEnvironment) -> bool:
+    """
+    Whether the code the source *source* is (`refinery.lib.scripts.js.analysis.texts.read_code`)
+    may do more than read and write the names it spells, as a semantic model of its own reads it
+    under the trusting model in *environment*: it may touch an intrinsic a fold trusts or holds a
+    reflective surface of its own (`refinery.lib.scripts.js.analysis.summaries.intrinsics_pristine`),
+    installs what a read of a global name may run
+    (`refinery.lib.scripts.js.analysis.summaries.global_installs`), binds or writes a global some
+    host the environment covers has (`HostEnvironment.has_a_global`), as `escape = f` replaces the
+    `escape` a fold trusts, or its write scan finds a key of a watched built-in written or a write
+    through a value no name leads to (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites`).
+    A site running such code may replace a built-in a fold trusts, so it is opaque. A built-in the
+    code hands back or hands to a function of the file is not: the trusting model accepts what the
+    program does with a value code from a text gives it, and the code of the file is scanned where
+    it stands.
+    """
+    held, found = _held_reaches.get(source, (function, environment))
+    if held:
+        return bool(found)
+    from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
+    from refinery.lib.scripts.js.analysis.intrinsics import build_intrinsic_writes
+    from refinery.lib.scripts.js.analysis.summaries import global_installs, intrinsics_pristine
+    with apart():
+        model = build_semantic_model(JsParser(from_code_units(source)).parse(), environment, trust_eval=True)
+        writes = build_intrinsic_writes(model)
+        found = (
+            not intrinsics_pristine(model)
+            or not global_installs(model).pristine
+            or any(environment.has_a_global(name) for name in model.root_scope.bindings)
+            or any(keys for keys in writes.keys.values())
+            or bool(writes.ownerless)
+        )
+    _held_reaches.put(source, (function, environment), found)
+    return found
+
+
+def _read_source(source: str, function: bool, environment: HostEnvironment) -> CodeReading | None:
+    """
+    What the code the source *source* is spells (`refinery.lib.scripts.js.analysis.texts.read_code`),
+    marked as escaping where it reaches beyond its names (`_reaches_beyond_its_names`).
+    """
+    if (reading := read_code(source, function)) is None:
+        return None
+    if not reading.escapes and _reaches_beyond_its_names(source, function, environment):
+        return reading._replace(escapes=True)
+    return reading
 
 
 def _read_built_function(
     arguments: Sequence[Node | None],
     kinds: Sequence[str],
     assumptions: KeyAssumptions,
+    environment: HostEnvironment,
 ) -> CodeReading | None:
     """
     What the function a constructor of one of *kinds* builds from the texts *arguments* spells, the
     last the body and the others the parameters, as the language builds it
     (`refinery.lib.scripts.js.analysis.texts.built_function_source`), under every choice of their
-    texts (`refinery.lib.scripts.js.keys.code_texts`). A text without one is read as an empty one, as
-    code the trusting model takes for inert, and recorded in *assumptions*. `None` where a choice
-    builds a function the parser reads under none of *kinds*, or where there are more choices than
-    `_MOST_BUILT_FUNCTIONS`.
+    texts (`refinery.lib.scripts.js.keys.code_texts`), read in *environment* (`_read_source`). A text
+    without one is read as an empty one, as code the trusting model takes for inert, and recorded
+    in *assumptions*. `None` where a choice builds a function the parser reads under none of
+    *kinds*, or where there are more choices than `_MOST_BUILT_FUNCTIONS`.
     """
     choices = [code_texts(argument, assumptions) or ('',) for argument in arguments]
     if math.prod(len(texts) for texts in choices) > _MOST_BUILT_FUNCTIONS:
         return None
     readings: list[CodeReading] = []
     for *parameters, body in itertools.product(*choices):
-        read = [reading for kind in kinds if (reading := read_code(built_function_source(parameters, body, kind)))]
+        read = [
+            reading for kind in kinds
+            if (reading := _read_source(built_function_source(parameters, body, kind), True, environment))
+        ]
         if not read:
             return None
         readings.extend(read)
     return _joined(readings)
 
 
-def _read_program(argument: Node | None, assumptions: KeyAssumptions) -> CodeReading | None:
+def _read_program(argument: Node | None, assumptions: KeyAssumptions, environment: HostEnvironment) -> CodeReading | None:
     """
     What the program a text handed to `eval` or to a timer is spells, under every choice of the text
-    (`refinery.lib.scripts.js.keys.code_texts`), `None` where the parser does not read one of them
-    whole. An argument without a text is recorded in *assumptions*.
+    (`refinery.lib.scripts.js.keys.code_texts`), read in *environment* (`_read_source`), `None`
+    where the parser does not read one of them whole. An argument without a text is recorded in
+    *assumptions*.
     """
     readings: list[CodeReading] = []
     for text in code_texts(argument, assumptions):
-        if (reading := read_code(text)) is None:
+        if (reading := _read_source(text, False, environment)) is None:
             return None
         readings.append(reading)
     return _joined(readings)
@@ -8483,6 +8533,7 @@ class SemanticModel:
         if not self.trust_eval:
             return None
         assumed = self.assumed_keys
+        environment = self.environment
         direct = False
         if isinstance(node, JsIdentifier):
             if not self._reads_reflective_intrinsic(node) or not self._surface_is_trusted(node):
@@ -8490,10 +8541,10 @@ class SemanticModel:
             if (call := call_of(node)) is None or not call.arguments:
                 return None
             if node.name == 'Function':
-                reading = _read_built_function(call.arguments, ('function',), assumed)
+                reading = _read_built_function(call.arguments, ('function',), assumed, environment)
                 immediate = call_of(call) is not None
             else:
-                reading = _read_program(call.arguments[0], assumed)
+                reading = _read_program(call.arguments[0], assumed, environment)
                 immediate = direct = True
         elif isinstance(node, JsMemberExpression):
             if (
@@ -8504,20 +8555,21 @@ class SemanticModel:
             ):
                 return None
             if key_is(node, _FUNCTION_KEY, NO_IS_STRICTER):
-                reading = _read_built_function(call.arguments, ('function',), assumed)
-            elif (reading := _read_built_function(call.arguments, FUNCTION_KINDS, assumed)) is None:
+                reading = _read_built_function(call.arguments, ('function',), assumed, environment)
+            elif (reading := _read_built_function(call.arguments, FUNCTION_KINDS, assumed, environment)) is None:
                 return None
             immediate = call_of(call) is not None
         elif isinstance(node, JsCallExpression) and _is_string_timer(node, assumed):
-            reading = _read_program(node.arguments[0], assumed)
+            reading = _read_program(node.arguments[0], assumed, environment)
             immediate = False
         else:
             return None
-        if reading is None:
+        if reading is None or reading.escapes:
             return TextSite(node, False, direct), None
         if not reading.names:
             return None
-        return TextSite(node, immediate and not reading.leaves_code, direct), reading.names
+        runs_here = immediate and not reading.leaves_code and reading.names.isdisjoint(STRING_EVAL_NAMES)
+        return TextSite(node, runs_here, direct), reading.names
 
     def _global_keys_read_at(self, node: Node) -> Iterator[str]:
         """

@@ -5110,40 +5110,6 @@ class TestAReadThroughTheGlobalObjectIsNoReadOfATopLevelLet(TestBase):
 class TestTheTrustingModelReadsCodeThroughWhichTheGlobalObjectEscapesAsOpaque(TestBase):
 
     @todo
-    def test_the_deobfuscation_behaves_as_the_program_does(self):
-        rows = {
-            'a nested function answering the global object': (
-                "var k = 5; var g = new Function('a', 'var G = (function () { return this; })(); return a + G.k');"
-                " console.log(g(1));"
-            ),
-            'a stored body answering the global object': (
-                "var k = 5; var g = new Function('var f = Function(\"return this\"); return f().k'); console.log(g());"
-            ),
-            'a walk of its this': (
-                "var k = 5; var g = new Function('for (var p in this) if (p === \"k\") return this[p]; return 0');"
-                " console.log(g());"
-            ),
-            'its this read under a computed key': (
-                "var k = 5; var g = new Function('n', 'return this[n]'); console.log(g('k'));"
-            ),
-            'a host alias read under a computed key': (
-                "var k = 5; var g = new Function('n', 'var w = typeof window === \"object\" ? window : globalThis;"
-                " return w[n]'); console.log(g('k'));"
-            ),
-            'Reflect.get of its this': (
-                "var k = 5; var g = new Function('n', 'return Reflect.get(this, n)'); console.log(g('k'));"
-            ),
-            'a nested function reading its this under a computed key': (
-                "globalThis.x = 5; var g = new Function('a', 'return (function () { return this[a]; })()');"
-                " console.log(g('x'));"
-            ),
-        }
-        self.assertEqual(
-            {label: host_behavior(folded(source, strict=False)) for label, source in rows.items()},
-            {label: host_behavior(source) for label, source in rows.items()},
-        )
-
-    @todo
     def test_a_host_function_the_code_calls_through_the_global_object_keeps_the_global_it_writes(self):
         host = 'globalThis.hostRun = function () { globalThis.result = 42; };'
         rows = {

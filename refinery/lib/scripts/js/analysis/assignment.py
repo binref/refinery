@@ -48,10 +48,9 @@ from refinery.lib.scripts.js.analysis.cfg import (
     build_control_flow_model,
     evaluated_part,
 )
+from refinery.lib.scripts.js.analysis.environment import GLOBAL_OBJECT_ALIASES, SAME_REALM_GLOBAL_OBJECT_ALIASES
 from refinery.lib.scripts.js.analysis.model import (
     FUNCTION_NODES,
-    GLOBAL_OBJECT_ALIASES,
-    SAME_REALM_GLOBAL_OBJECT_ALIASES,
     Binding,
     BindingKind,
     SemanticModel,

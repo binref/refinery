@@ -54,11 +54,11 @@ from refinery.lib.scripts import (
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.completion import definitely_answers_the_completion
 from refinery.lib.scripts.js.analysis.effects import side_effect_free
+from refinery.lib.scripts.js.analysis.environment import SAME_REALM_GLOBAL_OBJECT_ALIASES
 from refinery.lib.scripts.js.analysis.evaluation import optional_link_below, walk_scope
 from refinery.lib.scripts.js.analysis.intrinsics import ESCAPE_WATCHED_ROOTS, PROTOTYPE_OWNERS
 from refinery.lib.scripts.js.analysis.model import (
     FUNCTION_NODES,
-    SAME_REALM_GLOBAL_OBJECT_ALIASES,
     Binding,
     BindingKind,
     Role,

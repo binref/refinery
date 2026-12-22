@@ -17,10 +17,9 @@ from refinery.lib.scripts.js.analysis.assignment import DefiniteAssignmentModel
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import EffectModel
-from refinery.lib.scripts.js.analysis.environment import GUARANTEED_GLOBALS
+from refinery.lib.scripts.js.analysis.environment import GUARANTEED_GLOBALS, SAME_REALM_GLOBAL_OBJECT_ALIASES
 from refinery.lib.scripts.js.analysis.intrinsics import ESCAPE_WATCHED_ROOTS
 from refinery.lib.scripts.js.analysis.model import (
-    SAME_REALM_GLOBAL_OBJECT_ALIASES,
     Binding,
     ContainerRole,
     Role,

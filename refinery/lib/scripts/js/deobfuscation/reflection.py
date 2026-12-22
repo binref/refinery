@@ -39,10 +39,9 @@ from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.completion import reaches_script_completion
 from refinery.lib.scripts.js.analysis.effects import EffectModel, build_effects, side_effect_free
+from refinery.lib.scripts.js.analysis.environment import SYNC_EVAL_NAMES, TIMER_NAMES
 from refinery.lib.scripts.js.analysis.model import (
     REFLECTIVE_INTRINSICS,
-    SYNC_EVAL_NAMES,
-    TIMER_NAMES,
     Binding,
     BindingKind,
     Role,

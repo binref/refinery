@@ -61,10 +61,9 @@ from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import EffectModel
 from refinery.lib.scripts.js.analysis.liveness import LivenessModel
 from refinery.lib.scripts.js.analysis.localization import localization_target
+from refinery.lib.scripts.js.analysis.environment import GLOBAL_OBJECT_ALIASES, SAME_REALM_GLOBAL_OBJECT_ALIASES
 from refinery.lib.scripts.js.analysis.model import (
     FUNCTION_NODES,
-    GLOBAL_OBJECT_ALIASES,
-    SAME_REALM_GLOBAL_OBJECT_ALIASES,
     Binding,
     BindingKind,
     Scope,

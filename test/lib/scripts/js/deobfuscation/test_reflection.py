@@ -2932,7 +2932,6 @@ class TestAValueComputedWithABuiltinThatCodeFromAStringReplacedIsKept(TestBase):
     def test_with_no_surface_after_it_the_call_computing_with_split_is_not_folded_with_the_replaced_split(self):
         self.assertNotIn('\'x+y\'', folded(_A_CONSTRUCTION_REPLACING_SPLIT_THEN_A_CONSTRUCTION_CALLING_IT_AND_NO_SURFACE))
 
-    @todo
     @skipped_without_pin
     def test_the_trusting_model_does_not_fold_the_call_computing_with_split_with_the_replaced_split(self):
         for label, source in _A_CONSTRUCTION_REPLACING_SPLIT_THEN_A_CONSTRUCTION_CALLING_IT.items():
