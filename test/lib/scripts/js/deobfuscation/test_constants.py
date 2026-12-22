@@ -3340,6 +3340,27 @@ A_CONSTANT_READ_IN_A_STATIC_BLOCK_OF_A_NESTED_FUNCTION_AND_LEFT = {
 }
 
 
+A_TYPEOF_OF_A_LOCAL_HOLDING_A_NAME_NOTHING_BINDS = {
+    'a local at the top of the file': Program(
+        a_program("""
+            var r = someGlobal;
+            console.log(typeof r);
+            """),
+        ('', 'ReferenceError'),
+    ),
+}
+
+
+@requires_node
+class TestATypeofOfALocalHoldingANameNothingBindsStillThrows(TestBase):
+
+    def test_a_host_prints_what_each_program_pins(self):
+        node_prints_what_each_program_pins(self, A_TYPEOF_OF_A_LOCAL_HOLDING_A_NAME_NOTHING_BINDS)
+
+    def test_each_program_still_prints_what_it_pins(self):
+        each_program_still_prints_what_it_pins(self, A_TYPEOF_OF_A_LOCAL_HOLDING_A_NAME_NOTHING_BINDS)
+
+
 A_GLOBAL_CODE_THE_FILE_CANNOT_READ_MAY_REWRITE_BEFORE_A_FUNCTION_READS_IT = {
     'a string timer': (
         "var y = 1; setTimeout(process.argv.slice(99) + 'y = 2', 0); setTimeout(function () { console.log(y); }, 10);"

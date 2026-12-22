@@ -21,6 +21,7 @@ from refinery.lib.scripts.js.analysis.model import (
     BindingKind,
     Role,
     SemanticModel,
+    enclosing_operator,
     pattern_identifiers,
     reference_role,
     statement_list_of,
@@ -102,12 +103,14 @@ class _CrossingRead(NamedTuple):
     """
     A read of a constant in a run other than the one of the scope declaring it, with what the code
     around it says: the computed member access it is the object of (*member*) and the constant the
-    access names (*element*), both `None` for a plain read, and the run evaluating it (*run*).
+    access names (*element*), both `None` for a plain read, the run evaluating it (*run*), and
+    whether a `typeof` reads it (*by_typeof*, `_read_by_typeof`).
     """
     node: JsIdentifier
     member: JsMemberExpression | None
     element: Node | None
     run: Node
+    by_typeof: bool
 
 
 class _DeclaratorRemoval(NamedTuple):
@@ -413,6 +416,38 @@ def _declarator_may_go(binding: Binding, entry: _CandidateEntry, model: Semantic
         and not binding.seen_without_a_spelling
         and not model.reachable_by_opaque_reflection(binding)
         and not model.dynamic_references(binding)
+    )
+
+
+def _hides_a_throw_under_typeof(read: Node, value: Node, model: SemanticModel) -> bool:
+    """
+    Whether putting *value* where *read* stands turns a read that may throw into one that does not:
+    *read* is what a `typeof` reads (`_read_by_typeof`), and *value* is a name a read of which may
+    throw (`_a_name_whose_read_may_throw`).
+    """
+    return _read_by_typeof(read) and _a_name_whose_read_may_throw(value, model)
+
+
+def _read_by_typeof(read: Node) -> bool:
+    """
+    Whether *read* is what a `typeof` reads, which answers `'undefined'` for a name nothing resolves
+    where a read of the name throws a `ReferenceError`.
+    """
+    operator = enclosing_operator(read)
+    return isinstance(operator, JsUnaryExpression) and operator.operator == 'typeof'
+
+
+def _a_name_whose_read_may_throw(value: Node, model: SemanticModel) -> bool:
+    """
+    Whether *value* is a name nothing resolves, bound neither by the file nor by every host the
+    environment covers (`refinery.lib.scripts.js.analysis.environment.HostEnvironment.provides`), so
+    that a read of it may throw a `ReferenceError`.
+    """
+    name = strip_parens(value)
+    return (
+        isinstance(name, JsIdentifier)
+        and model.resolve(name) is None
+        and not model.environment.provides(name.name)
     )
 
 
@@ -864,6 +899,8 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
                 continue
             if not reaching.value_preserved(binding, entry.value, node):
                 continue
+            if _hides_a_throw_under_typeof(node, entry.value, model):
+                continue
             substitutions.append(_Substitution(node, value, binding))
 
         substitutions.extend(self._decide_const_across_functions(scope, constants, decl_ids, cache))
@@ -912,6 +949,8 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
             if self._too_long_to_repeat(binding, stored, model):
                 continue
             if not reaching.value_preserved(binding, stored, node):
+                continue
+            if _hides_a_throw_under_typeof(node, stored, model):
                 continue
             substitutions.append(_Substitution(node, value, binding, stored_again[binding]))
         return substitutions
@@ -1084,7 +1123,7 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
                 run = runs.run_of(node)
                 if run is owner or model.is_shadowed(node.name, node, outer):
                     return
-                reads.append(_CrossingRead(node, member, element, run))
+                reads.append(_CrossingRead(node, member, element, run, _read_by_typeof(node)))
 
             model.reading_around_the_reads_of(binding, read_around)
             if not reads:
@@ -1111,6 +1150,8 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
                     and isinstance(entry.value, JsIdentifier)
                     and model.lookup(entry.value.name, model.scope_of(read.node)) is not None
                 ):
+                    continue
+                if read.by_typeof and _a_name_whose_read_may_throw(entry.value, model):
                     continue
                 substitutions.append(_Substitution(read.node, value, binding))
         return substitutions
@@ -1176,6 +1217,8 @@ class JsConstantInlining(BatchedScopeUnitTransformer[_ScopePlan]):
             if not reaching.value_preserved(binding, entry.value, node):
                 continue
             if not self._free_variables_preserved(entry.value, node, model, reaching):
+                continue
+            if _hides_a_throw_under_typeof(node, entry.value, model):
                 continue
             substitutions.append(_Substitution(node, entry.value, binding))
         return _moving_each_conversion_once(substitutions, to_inline, effects)

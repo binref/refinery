@@ -3928,16 +3928,6 @@ class TestAKeyWrittenIntoTheObjectPrototypeThroughAnotherObjectIsInherited(TestB
     pass
 
 
-A_TYPEOF_OF_A_LOCAL_HOLDING_A_NAME_NOTHING_BINDS = {
-    'a local at the top of the file': Program(
-        a_program("""
-            var r = someGlobal;
-            console.log(typeof r);
-            """),
-        ('', 'ReferenceError'),
-    ),
-}
-
 A_TYPEOF_OF_A_PACKED_LOCAL_HOLDING_A_NAME_NOTHING_BINDS = {
     'a local of a packed program holding require, run as an ES module': Program(
         a_program("""
@@ -3947,12 +3937,6 @@ A_TYPEOF_OF_A_PACKED_LOCAL_HOLDING_A_NAME_NOTHING_BINDS = {
         Reading.ES_MODULE,
     ),
 }
-
-
-@requires_node
-@one_expected_failure_per_program(A_TYPEOF_OF_A_LOCAL_HOLDING_A_NAME_NOTHING_BINDS, todo)
-class TestATypeofOfALocalHoldingANameNothingBindsStillThrows(TestBase):
-    pass
 
 
 @requires_node
