@@ -2283,16 +2283,6 @@ A_DECLARATION_ALSO_READ_THROUGH_THE_GLOBAL_OBJECT = {
         prints('x', 'x'),
         Reading.SCRIPT,
     ),
-    'a namespace the object is asked whether it holds': Program(
-        a_program("""
-            var App = {};
-            App.name = 'x';
-            console.log(App.name);
-            console.log(globalThis.hasOwnProperty('App'));
-            """),
-        prints('x', 'true'),
-        Reading.SCRIPT,
-    ),
     'a namespace read through the window of the window in a browser': Program(
         a_program("""
             var App = {};

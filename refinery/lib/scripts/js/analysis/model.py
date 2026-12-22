@@ -3541,6 +3541,40 @@ class _PatternExposure(NamedTuple):
     rest: bool
 
 
+_ASKED_OF_THE_RECEIVER = frozenset({'hasOwnProperty', 'propertyIsEnumerable'})
+_ASKED_OF_THE_FIRST_ARGUMENT = {
+    'Object': frozenset({'hasOwn', 'getOwnPropertyDescriptor'}),
+    'Reflect': frozenset({'has', 'get', 'getOwnPropertyDescriptor'}),
+}
+
+
+def _object_and_key_a_call_asks_about(call: JsCallExpression) -> tuple[Node, str] | None:
+    """
+    The object a call asks about a property of and the key it spells, or `None`: a method asking
+    its receiver about a key, as `o.hasOwnProperty('k')` does, and a built-in asking its first
+    argument, as `Object.hasOwn(o, 'k')` and `Reflect.get(o, 'k')` do. Only the spelling is read;
+    a call that asks nothing about the key in the end has only made a property look watched.
+    """
+    callee = strip_parens(call.callee)
+    if not isinstance(callee, JsMemberExpression):
+        return None
+    method = key_text(callee)
+    if method in _ASKED_OF_THE_RECEIVER and call.arguments:
+        subject, argument = callee.object, call.arguments[0]
+    else:
+        owner = strip_parens(callee.object)
+        if (
+            not isinstance(owner, JsIdentifier)
+            or method not in _ASKED_OF_THE_FIRST_ARGUMENT.get(owner.name, ())
+            or len(call.arguments) < 2
+        ):
+            return None
+        subject, argument = call.arguments[0], call.arguments[1]
+    if subject is None or (key := expression_key(strip_parens(argument))) is None:
+        return None
+    return subject, key
+
+
 def _pattern_reflective_exposure(pattern: JsObjectPattern) -> _PatternExposure:
     """
     Classify an object pattern's reflective exposure. A property is read three ways: a precise
@@ -8213,7 +8247,9 @@ class SemanticModel:
         `'g' in globalThis`; and each property of an object pattern taking its value from the
         object, as `var { g: q } = globalThis`. The base is one that may be the global object once
         the program runs (`may_be_the_global_object`), the `this` of a function called without a
-        receiver among them. What the object carries under each key is seen there.
+        receiver among them. What the object carries under each key is seen there, and so it is by
+        a call asking the object about a key it spells (`_object_and_key_a_call_asks_about`), as
+        `globalThis.hasOwnProperty('g')` asks.
         """
         if isinstance(node, JsMemberExpression):
             if not self.may_be_the_global_object(node.object):
@@ -8233,6 +8269,10 @@ class SemanticModel:
             for prop in pattern.properties:
                 if isinstance(prop, JsProperty) and (key := key_text(prop)) is not None:
                     yield key
+        elif isinstance(node, JsCallExpression) and (asked := _object_and_key_a_call_asks_about(node)):
+            subject, key = asked
+            if self.may_be_the_global_object(subject):
+                yield key
 
     def _install_at(self, node: Node, assumed: KeyAssumptions) -> GlobalInstalls | None:
         """

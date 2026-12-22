@@ -971,6 +971,26 @@ A_KEY_NAMED_LIKE_A_GLOBAL_THE_SCRIPT_READS_THROUGH_THE_GLOBAL_OBJECT = {
         prints('2 undefined'),
         Reading.SCRIPT,
     ),
+    'a namespace the object is asked whether it holds': Program(
+        a_program("""
+            var App = {};
+            App.name = 'x';
+            console.log(App.name);
+            console.log(globalThis.hasOwnProperty('App'));
+            """),
+        prints('x', 'true'),
+        Reading.SCRIPT,
+    ),
+    'a namespace Reflect asks the object about': Program(
+        a_program("""
+            var App = {};
+            App.name = 'x';
+            console.log(App.name);
+            console.log(Reflect.has(globalThis, 'App'));
+            """),
+        prints('x', 'true'),
+        Reading.SCRIPT,
+    ),
 }
 
 
