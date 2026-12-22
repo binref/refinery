@@ -476,12 +476,21 @@ class JsSimplifications(PinnedUnitTransformer):
         function's. The chain asked about is the one the value starts with, so a name the tables
         list is answered only where every use of the value is one `_own_property_stores` reads:
         `Object.setPrototypeOf(o, null)` or `o.__proto__ = null` leaves no `toString` to find.
+
+        Code the model cannot read that may name the binding
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reachable_by_opaque_reflection`) may
+        add a key to the value or delete one, as `eval(s)` with `s` spelling `delete X.k` does, so
+        the membership is decided only where none of it may run before the `in` runs: its sites are
+        tampering sites, which the oracle orders against *node*
+        (`refinery.lib.scripts.js.analysis.cache.ModelCache.builtins_intact_at`).
         """
         right = node.right
         if not isinstance(right, JsIdentifier):
             return None
         binding = self.model.resolve(right)
         if binding is None:
+            return None
+        if self.model.reachable_by_opaque_reflection(binding) and not self.cache.builtins_intact_at(node):
             return None
         bounded = self.model.reading_the_values_of(binding, lambda: self._bounded_members(binding))
         if bounded is None:

@@ -13,6 +13,7 @@ from test.lib.scripts.js.differential import (
     before_and_after,
     each_program_still_prints,
     each_program_still_prints_what_it_pins,
+    node_prints_what_each_program_pins,
     prints,
 )
 from test.lib.scripts.js.node.oracle import behavior, requires_node
@@ -1218,3 +1219,46 @@ class TestANameStaysWhereTheFileCallsANamespaceALibraryMayHaveStored(TestBase):
             {source: 'rr = v' in folded(source + call) for source in rows},
             {source: True for source in rows},
         )
+
+
+A_NAMESPACE_CODE_THE_FILE_CANNOT_READ_REACHES_IN_A_SCRIPT = {
+    'through an indirect eval': Program(
+        a_program("""
+            var App = {};
+            App.v = 3;
+            console.log((0, eval)(process.argv[2] || 'App.v'));
+            """),
+        prints('3'),
+        Reading.SCRIPT,
+    ),
+    'through the Function constructor': Program(
+        a_program("""
+            var App = {};
+            App.v = 3;
+            console.log(Function(process.argv[2] || 'return App.v')());
+            """),
+        prints('3'),
+        Reading.SCRIPT,
+    ),
+    'through a key of the global object the program picks at runtime': Program(
+        a_program("""
+            var App = {};
+            App.name = 'x';
+            var k = ['App'][0];
+            console.log(App.name);
+            console.log(this[k].name);
+            """),
+        prints('x', 'x'),
+        Reading.SCRIPT,
+    ),
+}
+
+
+@requires_node
+class TestANamespaceCodeTheFileCannotReadReachesStaysWhole(TestBase):
+
+    def test_a_host_prints_what_each_program_pins(self):
+        node_prints_what_each_program_pins(self, A_NAMESPACE_CODE_THE_FILE_CANNOT_READ_REACHES_IN_A_SCRIPT)
+
+    def test_each_program_still_prints_what_it_pins(self):
+        each_program_still_prints_what_it_pins(self, A_NAMESPACE_CODE_THE_FILE_CANNOT_READ_REACHES_IN_A_SCRIPT)

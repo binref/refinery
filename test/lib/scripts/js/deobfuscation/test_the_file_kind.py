@@ -121,6 +121,7 @@ A_TOP_LEVEL_VARIABLE_A_DIRECT_EVAL_REACHES_IN_A_SCRIPT = as_classic_scripts({
         for label, row in A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION.items()
         if label != 'the long string of a slicing accessor'
     },
+    **A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES,
 })
 
 A_NAME_THE_WRAPPER_BINDS = {

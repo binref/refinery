@@ -277,7 +277,7 @@ class JsNamespaceFlattening(BatchedScopeUnitTransformer[_NamespacePlan]):
         ):
             return None
         props = set(accesses)
-        if model.reached_from_outside(binding) or model.local_reachable_by_direct_eval(binding):
+        if model.reached_from_outside(binding) or model.reachable_by_opaque_reflection(binding):
             return None
         scope_obj = model.scope_of(scope)
         if scope_obj is None:

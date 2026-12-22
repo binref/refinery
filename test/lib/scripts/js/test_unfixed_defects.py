@@ -44,7 +44,6 @@ from test.lib.scripts.js.deobfuscation.base91_programs import (
 )
 from test.lib.scripts.js.deobfuscation.file_kind_programs import (
     A_DIRECT_EVAL_IN_A_DEFAULT_DECLARING_A_NAME,
-    A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES,
     A_VARIABLE_AN_UNREADABLE_EVAL_ASSIGNS_READ_BY_A_FUNCTION,
 )
 from test.lib.scripts.js.deobfuscation.selfcheck_programs import (
@@ -2273,17 +2272,6 @@ class TestANameTheFileInstallsOnTheGlobalObjectHoldsIt(TestBase):
 
 
 A_DECLARATION_ALSO_READ_THROUGH_THE_GLOBAL_OBJECT = {
-    'a namespace read through a key of the object the program picks at runtime': Program(
-        a_program("""
-            var App = {};
-            App.name = 'x';
-            var k = ['App'][0];
-            console.log(App.name);
-            console.log(this[k].name);
-            """),
-        prints('x', 'x'),
-        Reading.SCRIPT,
-    ),
     'a namespace read through the object a sloppy function gets as its receiver': Program(
         a_program("""
             var App = {};
@@ -3174,17 +3162,6 @@ class TestAnInstallerTakenByDestructuringIsSeen(TestBase):
         each_program_still_prints(self, AN_INSTALLER_TAKEN_BY_DESTRUCTURING)
 
 
-A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES_IN_A_SCRIPT = as_classic_scripts(
-    A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES
-)
-
-
-@requires_node
-@one_expected_failure_per_program(A_NAMESPACE_AN_UNREADABLE_EVAL_CHANGES_IN_A_SCRIPT, todo)
-class TestANamespaceAnUnreadableEvalReachesStaysWhole(TestBase):
-    pass
-
-
 A_KEY_NAMED_LIKE_A_GLOBAL_THE_SCRIPT_READS_THROUGH_THE_GLOBAL_OBJECT = {
     'through globalThis': Program(
         a_program("""
@@ -3213,32 +3190,6 @@ class TestAKeyNamedLikeAGlobalTheScriptReadsThroughTheGlobalObjectStaysOnTheName
     pass
 
 
-A_NAMESPACE_CODE_FROM_A_STRING_READS_IN_A_SCRIPT = {
-    'through an indirect eval': Program(
-        a_program("""
-            var App = {};
-            App.v = 3;
-            console.log((0, eval)(process.argv[2] || 'App.v'));
-            """),
-        prints('3'),
-        Reading.SCRIPT,
-    ),
-    'through the Function constructor': Program(
-        a_program("""
-            var App = {};
-            App.v = 3;
-            console.log(Function(process.argv[2] || 'return App.v')());
-            """),
-        prints('3'),
-        Reading.SCRIPT,
-    ),
-}
-
-
-@requires_node
-@one_expected_failure_per_program(A_NAMESPACE_CODE_FROM_A_STRING_READS_IN_A_SCRIPT, todo)
-class TestANamespaceGlobalCodeFromAnUnreadableStringReachesStaysWhole(TestBase):
-    pass
 
 
 A_NAMESPACE_KEY_HOLDING_A_FUNCTION_THAT_NAMES_ITSELF_STORED_AGAIN = {
