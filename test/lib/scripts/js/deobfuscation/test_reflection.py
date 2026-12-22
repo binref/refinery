@@ -3922,6 +3922,29 @@ class TestAPackTheBareNamesDoNotReproduce(_ReflectionTest):
             'function twice(x) {\n  return 2 * x;\n}\nconsole.log(twice(2));',
         )
 
+    def test_a_call_through_a_getter_returning_a_function_that_may_read_its_receiver_stays_packed(self):
+        rows = [
+            'function f() { var helper = function () { return this === globalThis; };'
+            ' Function("Q", "console.log(Q[\'k\']());")({ get \'k\'() { return helper; } }); } f();',
+            'function helper() { return 1; }'
+            ' function f() { var helper = function () { return this === globalThis; };'
+            ' Function("Q", "console.log(Q[\'k\']());")({ get \'k\'() { return helper; } }); } f();',
+            'function helper(c) { return eval(c) === globalThis; }'
+            ' Function("Q", "console.log(Q[\'k\'](\'this\'));")({ get \'k\'() { return helper; } });',
+        ]
+        self.assertEqual(
+            {source: self._reflect(source) for source in rows},
+            {source: printed(source) for source in rows},
+        )
+
+    def test_a_call_through_a_getter_returning_a_host_name_the_file_declares_stays_packed(self):
+        source = (
+            'function require() { return this === globalThis; }'
+            ' Function("Q", "console.log(Q[\'k\']());")({ get \'k\'() { return require; } });'
+        )
+        output = deobfuscate_source(source, execution=ExecutionModel.commonjs)
+        self.assertIn("Q['k']()", output)
+
 
 A_FUNCTION_CALLED_THROUGH_THE_PACKED_ACCESSOR_OBJECT = {
     'a function comparing this with the global object': Program(

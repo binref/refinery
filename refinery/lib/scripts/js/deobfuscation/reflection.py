@@ -55,6 +55,7 @@ from refinery.lib.scripts.js.analysis.model import (
     name_uses_in_scope,
     reference_role,
     references_new_target,
+    walk_receiver_scope,
 )
 from refinery.lib.scripts.js.analysis.reads import ReadKind, apart
 from refinery.lib.scripts.js.analysis.tampering import (
@@ -548,26 +549,33 @@ def _parse_built_function(parameters: str, body: str) -> tuple[JsScript, JsFunct
     return parsed, function
 
 
-def _calls_on_the_name_pass_no_receiver_it_reads(name: str, models: Iterable[SemanticModel]) -> bool:
+def _holds_no_function_reading_its_receiver(binding: Binding | None, model: SemanticModel) -> bool:
     """
-    Whether a call made on the name *name* runs what the name holds as a call through a getter of
-    the packing object runs it, which passes the object as `this`: every value the name holds in
-    each of *models* is a function that reads no receiver of its own (`references_receiver_this`),
-    and the values are complete, or no model binds the name but as one the host supplies and the
-    code never writes, as the `require` of a CommonJS file, which then names a function of the host.
+    Whether a call made on a name of *binding* in the program *model* describes runs what it holds
+    as a call through a getter of the packing object runs it, which passes the object as `this`:
+    every value of the binding is a function that reads no receiver of its own, in its text or
+    through a direct `eval` (`_may_read_its_receiver`), and the values are complete; or nothing
+    binds the name but the host, which supplies it and the file neither declares nor writes, as the
+    `require` of a CommonJS file, and so it names a function of the host.
     """
-    for model in models:
-        if (binding := model.root_scope.bindings.get(name)) is None:
-            continue
-        if binding.supplied_by_host and not binding.writes:
-            continue
-        values, complete = model.binding_values(binding)
-        if not complete:
-            return False
-        for value in values:
-            if not isinstance(value, FUNCTION_NODES) or references_receiver_this(value):
-                return False
-    return True
+    if binding is None:
+        return True
+    if binding.supplied_by_host and not binding.writes and not binding.declarations:
+        return True
+    values, complete = model.binding_values(binding)
+    if not complete:
+        return False
+    return all(isinstance(value, FUNCTION_NODES) and not _may_read_its_receiver(value) for value in values)
+
+
+def _may_read_its_receiver(function: Node) -> bool:
+    """
+    Whether *function* may read its own `this`: its text does (`references_receiver_this`), or it
+    holds a direct `eval`, whose code sees the receiver of the function.
+    """
+    return references_receiver_this(function) or any(
+        is_direct_eval_call(node) for node in walk_receiver_scope(function)
+    )
 
 
 def _substitute_proxy_accesses(
@@ -587,8 +595,9 @@ def _substitute_proxy_accesses(
     access, since it uses the proxy object as a value. A call through a method reads the name after
     its arguments, where the call on the bare name reads it before them, and fails too. A call
     through a getter passes the object as `this`, which the call on the name does not, and fails
-    where a function the name may hold, in the body or in the file *model* describes, reads its
-    receiver (`_calls_on_the_name_pass_no_receiver_it_reads`).
+    where a function the name may hold reads its receiver (`_holds_no_function_reading_its_receiver`):
+    the name the getter reads, where it stands in the file *model* describes, and the name the
+    body's global code finds.
     """
     bound = body_model.root_scope.bindings.get(param_name)
     if bound is not None and bound.kind is not BindingKind.IMPLICIT_GLOBAL:
@@ -609,8 +618,9 @@ def _substitute_proxy_accesses(
         if stand_in is None or stand_in.late is not None:
             return None
         if stand_in.receiver and not all(
-            _calls_on_the_name_pass_no_receiver_it_reads(written.name, (body_model, model))
-            for written, _ in stand_in.names
+            _holds_no_function_reading_its_receiver(model.resolve(read), model)
+            and _holds_no_function_reading_its_receiver(body_model.root_scope.bindings.get(written.name), body_model)
+            for written, read in stand_in.names
         ):
             return None
         _replace_in_parent(member, stand_in.node)
