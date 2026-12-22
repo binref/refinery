@@ -99,11 +99,13 @@ from refinery.lib.scripts.js.keys import (
     UNHELD,
     KeyAssumptions,
     KnownKeys,
+    TextMatters,
     accessor_install_method,
     accessor_installs,
     call_argument,
     call_code_texts,
     code_key,
+    code_texts,
     concatenation_spells,
     evaluates_to_a_primitive,
     expression_key,
@@ -4317,23 +4319,34 @@ _NO_TEXT_SITES = TextSites(MappingProxyType({}), ())
 
 _MOST_BUILT_FUNCTIONS = 16
 """
-The most combinations of the choices of its texts a construction is read under; one with more is
-read as a text the parser does not read whole.
+The most combinations of the choices of its texts a construction is read under where more than one
+of them has a choice; one with more is read as a text the parser does not read whole. One with a
+choice in a single text, as a helper handed a body by each of its calls is, is read under each
+choice: their number grows with the program, and only combinations grow faster.
 """
 
 
-def _never() -> bool:
+def _never(index: int, texts: tuple[str, ...]) -> bool:
     return False
+
+
+GivenTexts = tuple[int, tuple[str, ...]]
+"""
+The texts given for the argument at an index of a call that runs code, read in place of what the
+argument reads as (`_read_program`, `_read_built_function`).
+"""
 
 
 def _read_differently(
     declared: frozenset[str],
     declared_now: Callable[[], frozenset[str]],
-    read_again: Callable[[], CodeReading | None],
+    read_again: Callable[[GivenTexts], CodeReading | None],
+    index: int,
+    texts: tuple[str, ...],
 ) -> bool:
     """
-    Whether the code a site runs, read again (*read_again*) once a fold spelled a text in an
-    argument the trusting model read as no text
+    Whether the code a site runs, read again (*read_again*) with the texts *texts* for the argument
+    at *index*, which the trusting model read as no text
     (`refinery.lib.scripts.js.keys.KeyAssumptions.check_text`), is read otherwise than code it has
     no text of: the parser does not read it whole, it reaches beyond the names it spells
     (`_read_source`, `_read_built_function`), or it names a binding the program declared where the
@@ -4341,7 +4354,7 @@ def _read_differently(
     program declares and reaching nothing beyond its names, as code reading only built-ins does,
     was read rightly as inert.
     """
-    reading = read_again()
+    reading = read_again((index, texts))
     if reading is None or reading.escapes:
         return True
     return not reading.names.isdisjoint(declared) or not reading.names.isdisjoint(declared_now())
@@ -4432,22 +4445,25 @@ def _read_built_function(
     kinds: Sequence[str],
     assumptions: KeyAssumptions,
     environment: HostEnvironment,
-    matters: Callable[[], bool],
+    matters: TextMatters,
+    given: GivenTexts | None = None,
 ) -> CodeReading | None:
     """
     What the function a constructor of one of *kinds* builds from the texts *call* hands it spells,
     the last the body and the others the parameters, as the language builds it
     (`refinery.lib.scripts.js.analysis.texts.built_function_source`), under every choice of their
-    texts (`refinery.lib.scripts.js.keys.call_code_texts`), read in *environment* (`_read_source`)
-    under the first of *kinds* the parser reads it under: a body that reads as more than one kind
-    reads alike under each, but for a `yield` or an `await` the other kinds do not read. A text
-    without one is read as an empty one, as code the trusting model takes for inert, and checked by
-    *assumptions* for texts *matters* says code is read differently for. `None` where a choice
-    builds a function the parser reads under none of *kinds*, or where there are more choices than
+    texts (`refinery.lib.scripts.js.keys.call_code_texts`), or of the texts *given* for one of
+    them, read in *environment* (`_read_source`) under the first of *kinds* the parser reads it
+    under: a body that reads as more than one kind reads alike under each, but for a `yield` or an
+    `await` the other kinds do not read. A text without one is read as an empty one, as code the
+    trusting model takes for inert, and checked by *assumptions* for texts *matters* says code is
+    read differently for. `None` where a choice builds a function the parser reads under none of
+    *kinds*, or where more than one text has a choice and they combine in more ways than
     `_MOST_BUILT_FUNCTIONS`.
     """
-    choices = [call_code_texts(call, index, assumptions, matters) or ('',) for index in range(len(call.arguments))]
-    if math.prod(len(texts) for texts in choices) > _MOST_BUILT_FUNCTIONS:
+    choices = [_texts_at(call, index, assumptions, matters, given) or ('',) for index in range(len(call.arguments))]
+    varying = [len(texts) for texts in choices if len(texts) > 1]
+    if len(varying) > 1 and math.prod(varying) > _MOST_BUILT_FUNCTIONS:
         return None
     readings: list[CodeReading] = []
     for *parameters, body in itertools.product(*choices):
@@ -4463,20 +4479,46 @@ def _read_built_function(
     return _joined(readings)
 
 
+def _reads_as_code(text: str) -> bool:
+    """
+    Whether the parser reads the text *text* whole as a program or as the body of a function
+    (`refinery.lib.scripts.js.analysis.texts.read_code`).
+    """
+    return read_code(text) is not None or read_code(built_function_source((), text), True) is not None
+
+
+def _texts_at(
+    call: Node,
+    index: int,
+    assumptions: KeyAssumptions,
+    matters: TextMatters,
+    given: GivenTexts | None,
+) -> tuple[str, ...]:
+    """
+    The texts the argument at *index* of *call*, a call that runs code, may be
+    (`refinery.lib.scripts.js.keys.call_code_texts`), or those *given* for it.
+    """
+    if given is not None and given[0] == index:
+        return given[1]
+    return call_code_texts(call, index, assumptions, matters)
+
+
 def _read_program(
     call: JsCallExpression,
     assumptions: KeyAssumptions,
     environment: HostEnvironment,
-    matters: Callable[[], bool],
+    matters: TextMatters,
+    given: GivenTexts | None = None,
 ) -> CodeReading | None:
     """
     What the program the text *call*, a call of `eval` or of a timer, hands on first spells, under
-    every choice of the text (`refinery.lib.scripts.js.keys.call_code_texts`), read in *environment*
-    (`_read_source`), `None` where the parser does not read one of them whole. An argument without
-    a text is checked by *assumptions* for texts *matters* says code is read differently for.
+    every choice of the text (`refinery.lib.scripts.js.keys.call_code_texts`) or of the texts
+    *given* for it, read in *environment* (`_read_source`), `None` where the parser does not read
+    one of them whole. An argument without a text is checked by *assumptions* for texts *matters*
+    says code is read differently for.
     """
     readings: list[CodeReading] = []
-    for text in call_code_texts(call, 0, assumptions, matters):
+    for text in _texts_at(call, 0, assumptions, matters, given):
         if (reading := _read_source(text, False, environment)) is None:
             return None
         readings.append(reading)
@@ -4742,6 +4784,7 @@ class SemanticModel:
     _growth: Growth
     _recording_def_use: bool
     _built: bool
+    _declared_when_read: frozenset[str]
 
     def __init__(self, root: JsScript, options: ModelOptions):
         self.root = root
@@ -4762,6 +4805,7 @@ class SemanticModel:
         self._update = _UpdateState()
         self._recording_def_use = False
         self._built = False
+        self._declared_when_read = frozenset()
 
     @property
     def environment(self) -> HostEnvironment:
@@ -6004,6 +6048,119 @@ class SemanticModel:
             else:
                 passed.append(argument)
         return passed, complete
+
+    def texts_an_argument_may_give(self, argument: Node) -> tuple[str, ...]:
+        """
+        The texts the program spells that the argument *argument* of a call that runs code may
+        give, as the trusting model reads them once the model stands for the tree: those it spells
+        itself, through the forms that hand a value on (`forwarded_operands`), and where such a
+        value is a name, those of every value the name may hold (`_values_a_name_may_hold`) that
+        the parser reads whole as code (`_reads_as_code`). The trusting model takes code it has no
+        text of for inert, so a text spelled anywhere a value of the argument may come from is code
+        the call may run; a text a name holds that the parser does not read as code, as one a
+        decoder turns into code before the call, is data.
+        """
+        texts: dict[str, None] = {}
+        seen: set[Binding] = set()
+        work: list[tuple[Node | None, bool]] = [(argument, True)]
+        while work:
+            node, spelled = work.pop()
+            if node is None:
+                continue
+            if (operands := forwarded_operands(node)) is not None:
+                work.extend((operand, spelled) for operand in operands)
+                continue
+            for text in code_texts(node, UNHELD):
+                if spelled or _reads_as_code(text):
+                    texts[text] = None
+            if not isinstance(node, JsIdentifier) or (binding := self.resolve(node)) is None or binding in seen:
+                continue
+            seen.add(binding)
+            work.extend((value, False) for value in self._values_a_name_may_hold(binding))
+        return tuple(texts)
+
+    def _values_a_name_may_hold(self, binding: Binding) -> Iterator[Node | None]:
+        """
+        Every value expression the program may store under *binding* whole: the initializer of a
+        declarator storing into it (`stores_elsewhere`), the default of a parameter and what each
+        invocation of its function through a name holding it passes there
+        (`_arguments_passed_at`), the right side of each plain `=` written through a reference, a
+        write through an alias of the global object among them, and of each store into the global
+        object under a key only the runtime knows where the binding is a property of that object
+        (`opaque_global_write_replacement_sites`). The walk reads the records of references the
+        model keeps across its updates, so that asking it at the end of a round costs no answer an
+        update dropped for code no edit touched.
+        """
+        for declaration in binding.declarations:
+            declarator = declaration.parent
+            if isinstance(declarator, JsVariableDeclarator) and declarator.id is declaration:
+                if not self.stores_elsewhere(declaration):
+                    yield declarator.init
+            elif (declared := _declared_parameter(declaration)) is not None:
+                function, position, default = declared
+                yield default
+                yield from self._arguments_passed_at(function, position)
+        targets: list[Node] = [*binding.writes, *binding.indefinite_writes]
+        if self._facts().opaque_global_writes:
+            targets.extend(self.opaque_global_write_replacement_sites(binding) or ())
+        for target in targets:
+            assignment = target.parent
+            if isinstance(assignment, JsAssignmentExpression) and assignment.operator == '=' and assignment.left is target:
+                yield assignment.right
+
+    def _arguments_passed_at(self, function: JsFunctionNode, position: int) -> Iterator[Node]:
+        """
+        What each invocation of *function*, or of the class it constructs, passes at *position*
+        (`_invocation`, `_passed_at`) where it is invoked as it is written or through a name
+        holding it: the name its declaration binds or a declarator or a plain `=` stores it under,
+        and in turn each name a read of one of those is stored under; a class extending it passes
+        what the `super` calls of its constructor pass, and one without a constructor of its own
+        what it is invoked with (`_super_calls`). A listing of what the calls
+        `arguments_through_calls` shows pass that reads the records of references the model keeps
+        across its updates; a call it does not find passes nothing here, as a value the trusting
+        model has no text of runs nothing.
+        """
+        seen: set[Binding] = set()
+        work: list[Node] = [constructed_class(function) or function]
+        while work:
+            value = work.pop()
+            if (invocation := _invocation(value)) is not None:
+                argument, _ = _passed_at(invocation[0], position)
+                if argument is not None:
+                    yield argument
+                continue
+            if (extending := _extended_by(value)) is not None:
+                if (calls := _super_calls(extending)) is None:
+                    work.append(extending)
+                for call in calls or ():
+                    argument, _ = _passed_at(ShownCall(call, call.arguments), position)
+                    if argument is not None:
+                        yield argument
+                continue
+            binding = self._name_storing(value)
+            if binding is not None and binding not in seen:
+                seen.add(binding)
+                work.extend(binding.reads)
+
+    def _name_storing(self, value: Node) -> Binding | None:
+        """
+        The binding the value *value* is stored under whole: the one a function or class
+        declaration binds for what it declares, and the one a declarator storing into the `var` it
+        declares or a plain `=` to a name stores it in; `None` for any other value.
+        """
+        parent = value.parent
+        if isinstance(value, (JsFunctionDeclaration, JsClassDeclaration)):
+            return None if value.id is None else self.binding_of(value.id)
+        if isinstance(parent, JsVariableDeclarator) and parent.init is value and isinstance(parent.id, JsIdentifier):
+            return None if self.stores_elsewhere(parent.id) else self.binding_of(parent.id)
+        if (
+            isinstance(parent, JsAssignmentExpression)
+            and parent.operator == '='
+            and parent.right is value
+            and isinstance(parent.left, JsIdentifier)
+        ):
+            return self.resolve(parent.left)
+        return None
 
     @read_path(ReadKind.CALLS)
     def parameter_never_passed(self, binding: Binding, *, own_keys: bool = False) -> bool:
@@ -8666,10 +8823,14 @@ class SemanticModel:
     def _declared_names(self) -> frozenset[str]:
         """
         The names the program declares in any of its scopes, as the update in progress builds them,
-        found once for the update (`_names_declared_now`).
+        found once for the update (`_names_declared_now`), with those it declared in every earlier
+        update of the model that asked: an argument a build read as no text is read so again by
+        each update that builds its unit again, and a declaration an update in between removed for
+        that reading is weighed as the first reading weighed it.
         """
         if (declared := self._update.declared) is None:
-            self._update.declared = declared = self._names_declared_now()
+            declared = self._declared_when_read = self._declared_when_read | self._names_declared_now()
+            self._update.declared = declared
         return declared
 
     def _names_declared_now(self) -> frozenset[str]:

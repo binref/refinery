@@ -5172,17 +5172,6 @@ A_TEXT_WRITTEN_INTO_A_NAME_BESIDE_ITS_DECLARED_TEXT = {
     'a loader the stage calls storing the next stage in a name the stage declares': (
         "var k = 5; function load() { next = 'console.log(k)'; } eval(\"var next = ''; load(); eval(next);\");"
     ),
-    'a store through the global object': (
-        "let x = 5; var code = 'console.log(1)'; globalThis.code = 'console.log(x)'; eval(code);"
-    ),
-    'a store on the global object under a key only the run knows': (
-        "let x = 5; var code = 'console.log(1)'; var k = process.argv.length > 99 ? 'zzz' : 'code';"
-        " globalThis[k] = 'console.log(x)'; eval(code);"
-    ),
-    'a store on the this of the script under a key only the run knows': (
-        "let x = 5; var code = 'console.log(1)'; var k = process.argv.length > 99 ? 'zzz' : 'code';"
-        " this[k] = 'console.log(x)'; eval(code);"
-    ),
 }
 
 
@@ -5535,31 +5524,6 @@ class TestTheTrustingModelFollowsAFunctionConstructorHandedOn(TestBase):
     def test_a_body_reading_the_name_that_holds_its_text_finds_it(self):
         source = "var s = 'return typeof s'; var f = new Function(s); console.log(f());"
         self.assertEqual(host_behavior(folded(source, strict=False)), host_behavior(source))
-
-
-@requires_node
-class TestTheTrustingModelFollowsATextAHelperHandsToAnEval(TestBase):
-
-    @todo
-    def test_the_deobfuscation_behaves_as_the_program_does(self):
-        rows = {
-            'writing a var of the file': (
-                "var k = 1; function run(s) { eval(s); } run('k = 2'); console.log(k);"
-            ),
-            'writing a local of the helper': (
-                "function run(s) { var t = 1; eval(s); return t; } console.log(run('t = 2'));"
-            ),
-            'a recursive helper': (
-                "function r(s, n) { return n ? r(s, n - 1) : eval(s); } var k = 5; console.log(r('k', 3));"
-            ),
-            'declaring parseInt': (
-                "function run(s) { eval(s); return parseInt('5'); } console.log(run('var parseInt = function () { return 9; }'));"
-            ),
-        }
-        self.assertEqual(
-            {label: host_behavior(folded(source, strict=False)) for label, source in rows.items()},
-            {label: host_behavior(source) for label, source in rows.items()},
-        )
 
 
 @requires_node

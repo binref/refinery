@@ -317,6 +317,67 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
             ),
         }, models=(False,))
 
+    def test_a_name_an_eval_runs_the_texts_of_keeps_what_each_text_reads(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a name written twice': (
+                "let x = 5; var code = 'console.log(1)'; if (process.argv.length > 0) code = 'console.log(x)'; eval(code);"
+            ),
+            'a store through the global object': (
+                "let x = 5; var code = 'console.log(1)'; globalThis.code = 'console.log(x)'; eval(code);"
+            ),
+            'a store on the global object under a key only the run knows': (
+                "let x = 5; var code = 'console.log(1)'; var k = process.argv.length > 99 ? 'zzz' : 'code';"
+                " globalThis[k] = 'console.log(x)'; eval(code);"
+            ),
+            'a store on the this of the script under a key only the run knows': (
+                "let x = 5; var code = 'console.log(1)'; var k = process.argv.length > 99 ? 'zzz' : 'code';"
+                " this[k] = 'console.log(x)'; eval(code);"
+            ),
+        }, models=(False,))
+
+    def test_a_helper_evaluating_its_parameter_keeps_what_the_texts_handed_to_it_read(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'writing a var of the file': (
+                "var k = 1; function run(s) { eval(s); } run('k = 2'); console.log(k);"
+            ),
+            'writing a local of the helper': (
+                "function run(s) { var t = 1; eval(s); return t; } console.log(run('t = 2'));"
+            ),
+            'a recursive helper': (
+                "function r(s, n) { return n ? r(s, n - 1) : eval(s); } var k = 5; console.log(r('k', 3));"
+            ),
+            'declaring parseInt': (
+                "function run(s) { eval(s); return parseInt('5'); } console.log(run('var parseInt = function () { return 9; }'));"
+            ),
+        }, models=(False,))
+
+    def test_a_helper_handed_more_bodies_than_a_construction_combines_does_not_stop_the_folds(self):
+        self.assertEqual(
+            folded(
+                "var k = 1; function mk(b) { return new Function(b); } var fs = [mk('return 1'), mk('return 2'),"
+                " mk('return 3'), mk('return 4'), mk('return 5'), mk('return 6'), mk('return 7'), mk('return 8'),"
+                " mk('return 9'), mk('return 10'), mk('return 11'), mk('return 12'), mk('return 13'), mk('return 14'),"
+                " mk('return 15'), mk('return 16'), mk('return 17'), mk(process.argv[9] || 'return k')];"
+                " console.log(fs.map(function (f) { return f(); }).join()); console.log(parseInt('7'));",
+                strict=False,
+            ),
+            "var k = 1;\nfunction mk(b) {\n  return new Function(b);\n}\nvar fs = [mk('return 1'), mk('return 2'),"
+            " mk('return 3'), mk('return 4'), mk('return 5'), mk('return 6'), mk('return 7'), mk('return 8'), mk(\n"
+            "  'return 9'\n), mk('return 10'), mk('return 11'), mk('return 12'), mk('return 13'), mk('return 14'),"
+            " mk('return 15'), mk('return 16'), mk('return 17'), mk(\n  process.argv[9] || 'return k'\n)];\n"
+            "console.log(fs.map(function(f) {\n  return f();\n}).join());\nconsole.log(7);",
+        )
+
+    def test_an_encoded_text_a_name_holds_before_its_eval_does_not_stop_the_folds(self):
+        self.assertEqual(
+            folded(
+                "var p = 'Y29uc29sZS5sb2coMSk='; if (process.argv.length > 0) p = atob(p); eval(p);"
+                " console.log(parseInt('7'));",
+                strict=False,
+            ),
+            "var p = 'Y29uc29sZS5sb2coMSk=';\nif (process.argv.length > 0) {\n  p = atob(p);\n}\neval(p);\nconsole.log(7);",
+        )
+
     def test_a_built_in_a_body_built_by_a_comma_callee_replaces_is_not_folded(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'a method of every string': (
@@ -1107,7 +1168,6 @@ class TestEitherModelReadsTheCodeAStringSpells(_EachModel):
 @requires_node
 class TestEitherModelReadsTheTextAHelperHandsToTheCodeItRuns(_EachModel):
 
-    @backlog
     def test_a_helper_handing_its_parameter_on_keeps_the_name_the_text_reads(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'a helper constructing from its parameter': (
@@ -1192,7 +1252,6 @@ class TestEitherModelReadsTheTextAHelperHandsToTheCodeItRuns(_EachModel):
             ),
         })
 
-    @backlog
     def test_each_call_of_a_helper_is_read_as_its_own_pairing_of_texts(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'one call of a one-text helper': (
@@ -1306,7 +1365,6 @@ class TestEitherModelReadsTheTextAHelperHandsToTheCodeItRuns(_EachModel):
 @requires_node
 class TestEitherModelReadsAChoiceBetweenTextsAsEachText(_EachModel):
 
-    @backlog
     def test_each_text_of_a_choice_is_read(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'an eval choosing between two texts': (
@@ -1549,7 +1607,6 @@ class TestTheSuspectingModelReadsNoTextANameHoldsThatOtherCodeMayReplace(_EachMo
 @requires_node
 class TestEitherModelRunsATextANameTheHostKeepsHoldsAsTheProgramDoes(_EachModel):
 
-    @backlog
     def test_a_text_held_by_a_name_a_window_keeps_runs_as_the_program_runs_it(self):
         self.assertEachModelBehavesAsTheProgramDoes({
             'the name of a window run by eval': "var key = 'secret'; var name = 'console.log(key)'; eval(name);",

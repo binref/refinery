@@ -210,6 +210,13 @@ NO_KNOWN_KEYS = KnownKeys(MappingProxyType({}))
 The `KnownKeys` of the first round of a call, and of every model built outside one.
 """
 
+TextMatters = Callable[[int, tuple[str, ...]], bool]
+"""
+What a reader of the code a call runs says of the texts given for the argument at an index which
+it read as no text: whether that code, read with them, is read otherwise
+(`KeyAssumptions.check_text`).
+"""
+
 
 class KeyReveals:
     """
@@ -279,7 +286,7 @@ class KeyAssumptions:
     def __init__(self, known: KnownKeys = NO_KNOWN_KEYS):
         self._names: dict[Node, frozenset[str] | None] = {}
         self._checked: dict[Node, tuple[Keyed, frozenset[str]]] = {}
-        self._texts: dict[Node, tuple[Node, int, Callable[[], bool]]] = {}
+        self._texts: dict[Node, tuple[Node, int, TextMatters]] = {}
         self._revealed: dict[KeyPlace, frozenset[str]] = {}
         self.known = known
 
@@ -305,12 +312,12 @@ class KeyAssumptions:
             names = held[1] | names
         self._checked[key] = (owner, names)
 
-    def check_text(self, argument: Node, call: Node, index: int, matters: Callable[[], bool]) -> None:
+    def check_text(self, argument: Node, call: Node, index: int, matters: TextMatters) -> None:
         """
         Record that an answer read the argument *argument*, the one at *index* of *call*, a call
         that runs code, as code it has no text of, and check it: where by the time the assumption is
-        forgotten or swept the argument reads as texts and *matters* says the code the call runs is
-        read differently now, they are revealed (`code_texts`, `KnownKeys.texts_at`).
+        forgotten or swept what stands there reads as texts and *matters* says the code the call
+        runs is read differently with them, they are revealed (`KnownKeys.texts_at`).
         """
         self._texts[argument] = (call, index, matters)
 
@@ -341,7 +348,9 @@ class KeyAssumptions:
         """
         Drop what the answers assumed of each node among *keys*, whose answers are worked out again.
         A checked key whose owner stands in the tree at *root* and now reads one of the names it was
-        assumed not to be is revealed first (`check`).
+        assumed not to be is revealed first (`check`), and so is a checked argument that now spells
+        texts that matter (`check_text`, `spelled_texts`): the model is being brought up to the
+        tree, and only what the tree spells can be read.
         """
         names = self._names
         checked = self._checked
@@ -352,18 +361,18 @@ class KeyAssumptions:
                 if (held := checked.pop(key, None)) is not None and root is not None:
                     self._reveal_where_read(key, *held, root)
                 if (text := texts.pop(key, None)) is not None and root is not None:
-                    self._reveal_text_where_read(key, *text, root)
+                    self._reveal_text_where_read(key, *text, root, spelled_texts)
 
-    def sweep(self, root: Node) -> None:
+    def sweep(self, root: Node, texts_of: Callable[[Node], tuple[str, ...]]) -> None:
         """
         Reveal every checked key whose owner stands in the tree at *root* and now reads one of the
-        names it was assumed not to be (`check`), and every checked argument that now reads as texts
-        that matter (`check_text`).
+        names it was assumed not to be (`check`), and every checked argument whose value may now
+        give texts that matter (`check_text`), as *texts_of* lists them for what stands there.
         """
         for key, (owner, names) in list(self._checked.items()):
             self._reveal_where_read(key, owner, names, root)
         for argument, (call, index, matters) in list(self._texts.items()):
-            self._reveal_text_where_read(argument, call, index, matters, root)
+            self._reveal_text_where_read(argument, call, index, matters, root, texts_of)
 
     def drained(self) -> dict[KeyPlace, frozenset[str]]:
         """
@@ -390,21 +399,22 @@ class KeyAssumptions:
         argument: Node,
         call: Node,
         index: int,
-        matters: Callable[[], bool],
+        matters: TextMatters,
         root: Node,
+        texts_of: Callable[[Node], tuple[str, ...]],
     ) -> None:
         """
         Reveal the checked argument *argument*, the one at *index* of *call*, where *call* stands in
-        the tree at *root*, what stands there now reads as texts, and *matters* says the code the
-        call runs is read differently now (`check_text`). An argument no parser placed is not
-        revealed.
+        the tree at *root*, what stands there now reads as texts (*texts_of*), and *matters* says
+        the code the call runs is read differently with them (`check_text`). An argument no parser
+        placed is not revealed.
         """
         if (place := text_place(argument)) is None or tree_root(call) is not root:
             return
         arguments = getattr(call, 'arguments', ())
-        if index >= len(arguments) or not (texts := code_texts(arguments[index], UNHELD)):
+        if index >= len(arguments) or not (texts := texts_of(arguments[index])):
             return
-        if matters():
+        if matters(index, texts):
             self._revealed[place] = self._revealed.get(place, frozenset()) | frozenset(texts)
 
     def covers(self, other: KeyAssumptions) -> bool:
@@ -440,7 +450,7 @@ class _Unrecorded(KeyAssumptions):
     def check(self, key: Node, owner: Keyed, names: frozenset[str]) -> None:
         pass
 
-    def check_text(self, argument: Node, call: Node, index: int, matters: Callable[[], bool]) -> None:
+    def check_text(self, argument: Node, call: Node, index: int, matters: TextMatters) -> None:
         pass
 
 
@@ -547,6 +557,14 @@ def code_texts(argument: Node | None, assumptions: KeyAssumptions) -> tuple[str,
     return ()
 
 
+def spelled_texts(argument: Node) -> tuple[str, ...]:
+    """
+    The texts the argument *argument* of a call that runs code spells (`code_texts`), as a reader
+    that records no assumption reads them.
+    """
+    return code_texts(argument, UNHELD)
+
+
 def _spelled_whole(argument: Node | None) -> bool:
     """
     Whether every value the argument *argument* of a call that runs code may give has a text
@@ -564,14 +582,15 @@ def call_code_texts(
     call: Node,
     index: int,
     assumptions: KeyAssumptions,
-    matters: Callable[[], bool],
+    matters: TextMatters,
 ) -> tuple[str, ...]:
     """
     The texts the argument at *index* of *call*, a call that runs code, may be (`code_texts`), with
     those an earlier round of the deobfuscation call found it reads as (`KnownKeys.texts_at`). Where
     a value it may give has no text, *assumptions* checks the argument
-    (`KeyAssumptions.check_text`): a fold that spells texts there, where *matters* then says the
-    code the call runs is read differently, reveals them, and the round after this one knows them.
+    (`KeyAssumptions.check_text`): texts a fold spells there, or that a value it gives may hold by
+    the end of the round, reveal themselves where *matters* says the code the call runs is read
+    differently with them, and the round after this one knows them.
     """
     arguments = getattr(call, 'arguments', ())
     if index >= len(arguments):
