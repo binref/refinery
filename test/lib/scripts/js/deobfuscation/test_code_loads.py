@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase
+from test import TestBase, backlog
 from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import (
     FileProgram,
@@ -280,6 +280,28 @@ class TestTheCallsThatLoadCode(TestBase):
 
     def test_a_require_held_under_another_name_loads_code(self):
         self.assertCountEqual(self._loaded('var r = require; r("./setup.js");'), ['./setup.js'])
+
+    def test_a_require_held_under_a_name_another_name_holds_loads_code(self):
+        rows = {
+            'var q = require; var r = q; r("./setup.js");': ['./setup.js'],
+            'var r = module.require; r("./setup.js"); r("fs");': ['./setup.js'],
+        }
+        self.assertEqual({source: self._loaded(source) for source in rows}, rows)
+
+    @backlog
+    def test_a_require_a_name_is_given_by_an_assignment_or_a_destructuring_loads_code(self):
+        rows = {
+            'var r; r = require; r("./setup.js");': ['./setup.js'],
+            'const { require: r } = module; r("./setup.js");': ['./setup.js'],
+        }
+        self.assertEqual({source: self._loaded(source) for source in rows}, rows)
+
+    def test_a_name_holding_require_and_another_value_loads_nothing(self):
+        rows = {
+            'var r = require; r = function (m) { return m; }; r("./setup.js");': [],
+            'var r = require; { function r(m) { return m; } } r("./setup.js");': [],
+        }
+        self.assertEqual({source: self._loaded(source) for source in rows}, rows)
 
     def test_the_require_of_the_module_object_loads_code(self):
         self.assertCountEqual(self._loaded('module.require("./setup.js"); module.require("fs");'), ['./setup.js'])

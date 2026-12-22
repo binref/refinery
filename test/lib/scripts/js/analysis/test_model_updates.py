@@ -1108,6 +1108,27 @@ class TestWhatCodeNoEditReachedGivesTheProgramAfterAnEditElsewhere(KeptAnalysisT
         _prepend(_body(ast, 'g'), 'require = function () {};')
         self.assertEqual(cache.model.code_load_sites(), [])
 
+    def test_a_call_through_a_name_loads_code_once_an_edit_elsewhere_gives_the_name_require(self):
+        ast = _parse('''
+            var r = q;
+            function f() { return r('./a'); }
+        ''')
+        cache = ModelCache(ast, DeobfuscationOptions(execution=ExecutionModel.commonjs))
+        self.assertEqual(cache.model.code_load_sites(), [])
+        set_child(_declarator(ast, 'r'), 'init', JsIdentifier(name='require'))
+        self.assertEqual(len(cache.model.code_load_sites()), 1)
+
+    def test_a_call_through_a_name_holding_require_loads_code_once_the_last_other_store_into_it_goes(self):
+        ast = _parse('''
+            var r = require;
+            function g() { r = 0; }
+            function f() { return r('./a'); }
+        ''')
+        cache = ModelCache(ast, DeobfuscationOptions(execution=ExecutionModel.commonjs))
+        self.assertEqual(cache.model.code_load_sites(), [])
+        _remove_from_parent(_body(ast, 'g').body[0])
+        self.assertEqual(len(cache.model.code_load_sites()), 1)
+
     def test_an_indirect_eval_of_a_wrapper_name_is_a_reflection_surface_once_a_function_elsewhere_reads_the_global_object_it_is_given(self):
         def edit(ast: JsScript) -> None:
             read = _statement('o.x;')

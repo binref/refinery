@@ -2967,10 +2967,12 @@ class _UnitFacts(NamedTuple):
     them with the name each reads, its stores on the global object under a key only the runtime
     resolves and its loads of code, each with its index among the items of `Piece.walk`, a load
     with that of what it calls; the bindings whose published state decides whether a call of it
-    loads code; the keys its calls of an installer install under; and what the tests of what it
+    loads code; the keys its calls of an installer install under; what the tests of what it
     installs assumed of each key among its nodes they could not read, as the key and the names it
     is none of (`refinery.lib.scripts.js.keys.KeyAssumptions.items`), which the model records where
-    a reader asks what the code installs (`SemanticModel.installs_in_code`).
+    a reader asks what the code installs (`SemanticModel.installs_in_code`); and its declarators
+    whose value is a read of `require` (*holders*,
+    `SemanticModel._loads_through_names_holding_require`).
     """
     facts: frozenset[_Fact]
     surfaces: tuple[tuple[int, Node], ...]
@@ -2980,22 +2982,16 @@ class _UnitFacts(NamedTuple):
     host_names: frozenset[Binding]
     install_keys: frozenset[str]
     install_assumed: tuple[tuple[Node, frozenset[str] | None], ...]
+    holders: tuple[JsVariableDeclarator, ...]
 
 
-_NO_FACTS = _UnitFacts(frozenset(), (), (), (), (), frozenset(), frozenset(), ())
+_NO_FACTS = _UnitFacts(frozenset(), (), (), (), (), frozenset(), frozenset(), (), ())
 
-_HOST_PARTS = (
-    Published.DECLARED
-    | Published.WRITES
-    | Published.INDEFINITE_WRITES
-    | Published.DYNAMIC_REFS
-    | Published.STORED
-)
+_HOST_PARTS = Published.DECLARED | Published.WRITES
 """
 The parts of the published state of a binding that decide whether it holds what the host passed
-(`SemanticModel.may_hold_what_the_host_passed`), or holds nothing but a read of `require`
-(`SemanticModel._require_an_alias_holds`): whether the host supplies it, which is part of what
-declares it, its declarations, every way it is stored into, and what its declaration stores.
+(`SemanticModel.may_hold_what_the_host_passed`): whether the host supplies it, which is part of
+what declares it, its declarations and its writes.
 """
 
 
@@ -3024,6 +3020,7 @@ class _FactParts:
         self.read_as_global_code: tuple[tuple[JsIdentifier, str], ...] = ()
         self.opaque_writes: tuple[JsMemberExpression, ...] = ()
         self.code_loads: tuple[JsCallExpression, ...] = ()
+        self.holding: dict[Node, tuple[JsVariableDeclarator, ...]] = {}
         self._listing: set[Node] = set()
         self.moving: dict[Node, _UnitFacts | None] = {}
 
@@ -3048,6 +3045,7 @@ class _FactParts:
             self._listing.discard(unit)
             self.moving.setdefault(unit, part)
         self.host_readers.forget(unit)
+        self.holding.pop(unit, None)
 
     def record(self, unit: Node, part: _UnitFacts) -> None:
         """
@@ -3069,6 +3067,8 @@ class _FactParts:
             self._listing.add(unit)
             self.moving.setdefault(unit, None)
         self.host_readers.record(unit, part.host_names)
+        if part.holders:
+            self.holding[unit] = part.holders
 
     def touch(self, unit: Node) -> None:
         """
@@ -7584,10 +7584,9 @@ class SemanticModel:
     def _host_require_name(self, node: JsIdentifier | JsMemberExpression) -> JsIdentifier | None:
         """
         The name through which *node* may read the host's `require`: *node* itself where it is a
-        reference spelled `require`, the `module` of the member `module.require`, which is the
-        same function, and the read of `require` a name holding nothing else holds
-        (`_require_an_alias_holds`); `None` for any other node. Whether the name holds what the host
-        passed decides whether *node* reads it (`may_hold_what_the_host_passed`).
+        reference spelled `require`, and the `module` of the member `module.require`, which is the
+        same function; `None` for any other node. Whether the name holds what the host passed
+        decides whether *node* reads it (`may_hold_what_the_host_passed`).
         """
         if isinstance(node, JsMemberExpression):
             base = strip_parens(node.object)
@@ -7600,28 +7599,72 @@ class SemanticModel:
             return None
         if node.name == 'require' and self.is_reference(node):
             return node
-        return self._require_an_alias_holds(node)
+        return None
 
     @read_path(ReadKind.VALUES)
-    def _require_an_alias_holds(self, node: JsIdentifier) -> JsIdentifier | None:
+    def _loads_through_names_holding_require(
+        self,
+        holders: Iterable[JsVariableDeclarator],
+    ) -> list[JsCallExpression]:
         """
-        The read of `require` the name *node* refers to holds, where the name holds nothing else: a
-        binding declared once, by a declarator whose value is that read, as in `var r = require`,
-        and stored into in no other way, spelled or not. `None` for any other name. What this reads
-        of the binding is what a change of it publishes (`_HOST_PARTS`).
+        The calls that load code through a name holding nothing but the host's `require`
+        (`_holds_nothing_but`): `var r = require`, `var r = module.require`, and a name declared to
+        hold such a name, as `r` in `var q = require, r = q`. *holders* are the declarators of the
+        program whose value is a read of `require` (`_UnitFacts.holders`); each call through such a
+        name is found the way a call of `require` is (`_loads_code_from_outside`). The calls are
+        found from the bindings as published when the facts of the program are, so no fact of a
+        unit rests on a declarator in another.
         """
-        if not self.is_reference(node) or (binding := self.resolve(node)) is None:
-            return None
-        if binding.writes or binding.indefinite_writes or binding.dynamic_refs or len(binding.declarations) != 1:
-            return None
-        declaration = binding.declarations[0]
-        declarator = declaration.parent
-        if not isinstance(declarator, JsVariableDeclarator) or declarator.id is not declaration:
-            return None
-        value = strip_parens(declarator.init)
-        if not isinstance(value, JsIdentifier) or value.name != 'require' or not self.is_reference(value):
-            return None
-        return value
+        held: list[tuple[Binding, JsIdentifier]] = []
+        seen: set[Binding] = set()
+        for declarator in holders:
+            value = strip_parens(declarator.init)
+            if not isinstance(value, (JsIdentifier, JsMemberExpression)) or (name := self._host_require_name(value)) is None:
+                continue
+            if not isinstance(declarator.id, JsIdentifier) or (binding := self.binding_of(declarator.id)) is None:
+                continue
+            if binding not in seen and self._holds_nothing_but(binding, declarator):
+                seen.add(binding)
+                held.append((binding, name))
+        loads: list[JsCallExpression] = []
+        while held:
+            binding, name = held.pop()
+            for read in binding.reads:
+                if not isinstance(read, JsIdentifier):
+                    continue
+                if (load := self._loads_code_from_outside(read, name)) is not None:
+                    loads.append(load)
+                    continue
+                declarator = read.parent
+                if (
+                    isinstance(declarator, JsVariableDeclarator)
+                    and declarator.init is read
+                    and isinstance(declarator.id, JsIdentifier)
+                    and (alias := self.binding_of(declarator.id)) is not None
+                    and alias not in seen
+                    and self._holds_nothing_but(alias, declarator)
+                ):
+                    seen.add(alias)
+                    held.append((alias, name))
+        return loads
+
+    @staticmethod
+    def _holds_nothing_but(binding: Binding, declarator: JsVariableDeclarator) -> bool:
+        """
+        Whether *binding* holds the value *declarator* gives it and nothing else: it is declared
+        there alone, its declarator stores into it, and nothing else stores into it, spelled or not,
+        before its scope runs or through an object handed on.
+        """
+        return (
+            binding.declarations == (declarator.id,)
+            and not binding.writes
+            and not binding.indefinite_writes
+            and not binding.dynamic_refs
+            and not binding.stored_elsewhere
+            and not binding.copies_received
+            and not binding.written_at_entry
+            and not binding.reachable_through_a_handed_object
+        )
 
     def _loads_code_from_outside(self, node: JsIdentifier | JsMemberExpression, name: JsIdentifier) -> JsCallExpression | None:
         """
@@ -7993,7 +8036,9 @@ class SemanticModel:
         changed: the part of a unit is found again where its record is due, where a binding one of
         its references reaches came to hold the global object or stopped holding it, and where a
         binding whose published state decides whether a call of it loads code changed in what that
-        decision reads (`_HOST_PARTS`).
+        decision reads (`_HOST_PARTS`). The loads through a name holding nothing but `require` are
+        found again at every update, from the declarators the parts hold and the bindings as
+        published (`_loads_through_names_holding_require`).
         """
         parts = self._kept.facts
         update = self._update
@@ -8014,11 +8059,21 @@ class SemanticModel:
             parts.record(unit, self._facts_in(pieces[unit]))
         for unit in update.reordered:
             parts.touch(unit)
-        parts.merge(_Placement(self, lambda piece: piece.walk))
+        placement = _Placement(self, lambda piece: piece.walk)
+        parts.merge(placement)
         root = self.root
         surfaces = parts.surfaces
         if is_unread_source(root):
             surfaces = (root, *surfaces)
+        code_loads = parts.code_loads
+        if parts.holding:
+            through = self._loads_through_names_holding_require(
+                declarator for holders in parts.holding.values() for declarator in holders
+            )
+            code_loads = tuple(sorted(
+                (*code_loads, *through),
+                key=lambda load: placement.of_item(cast(Node, strip_parens(load.callee))),
+            ))
         facts = ProgramFacts(
             surfaces,
             parts.read_as_global_code,
@@ -8030,7 +8085,7 @@ class SemanticModel:
             parts.holds(_Fact.SPELLS_CALLER),
             parts.holds(_Fact.CONSTRUCTOR_ESCAPES),
             parts.holds(_Fact.CONSTRUCTS_UNSEEN),
-            parts.code_loads,
+            code_loads,
             bool(root.body) and not parts.holds(_Fact.NOT_A_FUNCTION),
             parts.holds(_Fact.WRITES_A_TRUSTED_ROOT),
             parts.installs(),
@@ -8049,6 +8104,7 @@ class SemanticModel:
         writes: list[tuple[int, JsMemberExpression]] = []
         loads: list[tuple[int, JsCallExpression]] = []
         hosts: set[Binding] = set()
+        holders: list[JsVariableDeclarator] = []
         concatenations: list[JsBinaryExpression] = []
         keys: set[str] = set()
         assumed = KeyAssumptions()
@@ -8092,10 +8148,10 @@ class SemanticModel:
             if isinstance(node, (JsIdentifier, JsMemberExpression)) and (name := self._host_require_name(node)) is not None:
                 if (binding := self.resolve(name)) is not None:
                     hosts.add(binding)
-                if name is not node and isinstance(node, JsIdentifier) and (alias := self.resolve(node)) is not None:
-                    hosts.add(alias)
                 if (load := self._loads_code_from_outside(node, name)) is not None:
                     loads.append((index, load))
+                if isinstance(declarator := node.parent, JsVariableDeclarator) and declarator.init is node:
+                    holders.append(declarator)
         if _Fact.CONSTRUCTOR_ESCAPES not in facts and concatenation_spells(concatenations, 'constructor'):
             facts.add(_Fact.CONSTRUCTOR_ESCAPES)
         return _UnitFacts(
@@ -8107,6 +8163,7 @@ class SemanticModel:
             _frozen(hosts),
             _frozen(keys),
             assumed.items(),
+            tuple(holders),
         )
 
     def _install_at(self, node: Node, assumed: KeyAssumptions) -> GlobalInstalls | None:
