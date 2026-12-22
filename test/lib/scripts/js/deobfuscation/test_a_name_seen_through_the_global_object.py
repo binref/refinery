@@ -788,9 +788,36 @@ A_NAME_GIVEN_THE_GLOBAL_OBJECT_WITHOUT_A_DECLARATION: dict[str, Program] = {
     ),
 }
 
+A_NAME_GIVEN_THE_GLOBAL_OBJECT_IN_A_FORM_NO_HOLDER_READS: dict[str, Program] = {
+    'a logical assignment': Program(
+        a_program("""
+            var q = 1;
+            var w;
+            w ??= globalThis;
+            w.q = 2;
+            console.log(q);
+            """),
+        prints('2'),
+        Reading.SCRIPT,
+    ),
+    'a property stored through a name holding the object': Program(
+        a_program("""
+            var g = globalThis;
+            g.foo = g;
+            var q = 1;
+            var w = foo;
+            w.q = 2;
+            console.log(q);
+            """),
+        prints('2'),
+        Reading.SCRIPT,
+    ),
+}
+
 EVERY_PROGRAM = {
     **A_DECLARATION_SEEN_THROUGH_THE_GLOBAL_OBJECT,
     **A_NAME_GIVEN_THE_GLOBAL_OBJECT_WITHOUT_A_DECLARATION,
+    **A_NAME_GIVEN_THE_GLOBAL_OBJECT_IN_A_FORM_NO_HOLDER_READS,
     **A_LISTING_OF_A_BUILTIN_THE_PROGRAM_REPLACES,
     **A_SPELLING_OF_THE_GLOBAL_OBJECT_GIVEN_ANOTHER_OBJECT,
     **AN_ESCAPE_OF_THE_GLOBAL_OBJECT_GIVING_A_WRONG_VALUE,
@@ -820,6 +847,12 @@ class TestADeclarationSeenThroughTheGlobalObjectStillPrintsWhatItPrints(TestBase
 @requires_node
 @one_expected_failure_per_program(AN_ESCAPE_OF_THE_GLOBAL_OBJECT_GIVING_A_WRONG_VALUE, todo)
 class TestAWriteThroughAnEscapedGlobalObjectReachesTheDeclaration(TestBase):
+    pass
+
+
+@requires_node
+@one_expected_failure_per_program(A_NAME_GIVEN_THE_GLOBAL_OBJECT_IN_A_FORM_NO_HOLDER_READS, backlog)
+class TestANameGivenTheGlobalObjectInAnotherFormHoldsIt(TestBase):
     pass
 
 

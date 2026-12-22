@@ -653,6 +653,26 @@ class TestSemanticModel(TestBase):
         ast, model = _model('var g = 1; var w; function f() { w.g = 2; } w = globalThis; f();')
         self.assertEqual(len(self._binding(ast, model, 'g').writes), 1)
 
+    def test_a_write_through_a_name_given_the_global_object_records_on_the_global_however_the_name_is_given_it(self):
+        for source in [
+            'var g = 1; w = globalThis; w.g = 2;',
+            'var g = 1; globalThis.w = globalThis; w.g = 2;',
+            'var g = 1; (globalThis).w = globalThis; var x = w; x.g = 2;',
+        ]:
+            with self.subTest(source):
+                ast, model = _model(source)
+                self.assertEqual(len(self._binding(ast, model, 'g').writes), 1)
+
+    @backlog
+    def test_a_write_through_a_name_given_the_global_object_in_parentheses_records_on_the_global(self):
+        for source in [
+            'var g = 1; (w) = globalThis; w.g = 2;',
+            'var g = 1; var w; (w) = globalThis; w.g = 2;',
+        ]:
+            with self.subTest(source):
+                ast, model = _model(source)
+                self.assertEqual(len(self._binding(ast, model, 'g').writes), 1)
+
     def test_non_alias_member_write_does_not_create_global(self):
         ast, model = _model('obj.g = 99; g;')
         self.assertNotIn('g', model.root_scope.bindings)

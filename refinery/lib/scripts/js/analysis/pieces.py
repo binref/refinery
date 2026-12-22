@@ -818,7 +818,7 @@ def global_holder_store(
     *node* where it is a plain `=` to a property of a spelling of the global object
     (`refinery.lib.scripts.js.analysis.model.is_global_object_base`), whose value may pass the
     object on (`_may_pass_on_the_object`, which *known* is handed to): a store into the global of
-    that name, as `globalThis.window = globalThis` stores into `window`.
+    that name, as `self.window = self` stores into `window`.
     """
     if not isinstance(node, JsAssignmentExpression) or node.operator != '=':
         return None

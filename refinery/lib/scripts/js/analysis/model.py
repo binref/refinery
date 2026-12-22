@@ -2170,6 +2170,17 @@ def _lets_a_constructor_escape(node: Node) -> bool:
     return False
 
 
+def _key_a_store_spells(store: JsAssignmentExpression) -> str | None:
+    """
+    The key the member access *store* assigns to spells (`key_text`), or `None` where its target is
+    no member access or its key is not spelled.
+    """
+    target = strip_parens(store.left)
+    if not isinstance(target, JsMemberExpression):
+        return None
+    return key_text(target)
+
+
 def _declared_parameter(declaration: Node) -> tuple[JsFunctionNode, int, Node | None] | None:
     """
     The function whose parameter list declares the name *declaration* as a plain name, with or
@@ -2920,9 +2931,10 @@ class _UnitLayers(NamedTuple):
       each with that spelling, `None` where the name stands past a `with`, and once for each such
       spelling the base may be (`object_leaves`);
     - *holders*: the bindings it stores what may be the global object into;
-    - *held_names*: the names of the globals it stores what may be the global object into through
-      a spelling of the object (`refinery.lib.scripts.js.analysis.pieces.global_holder_store`),
-      kept by name since a binding of the name may come or go while the unit stays as it is;
+    - *held_names*: the keys it stores what may be the global object under through a spelling of
+      the object (`refinery.lib.scripts.js.analysis.pieces.global_holder_store`), as the text spells
+      them: a binding of the name may come or go and the spelling may come to denote another
+      object while the unit stays as it is, so both are asked when the store is judged;
     - *held*: the bindings whose holding the global object decides whether a site of it may hand the
       object on (`SemanticModel._holding_needs`), and *held_always* whether a site does whatever
       the names holding it are;
@@ -8490,10 +8502,7 @@ class SemanticModel:
             piece.runs_another_module,
             tuple(deletes),
             _frozen(holders),
-            _frozen([
-                name for store in piece.global_holder_stores
-                if (name := self._global_a_holder_store_names(store)) is not None
-            ]),
+            _frozen([name for store in piece.global_holder_stores if (name := _key_a_store_spells(store)) is not None]),
             _frozen(held),
             held_always,
             tuple(
@@ -9390,18 +9399,16 @@ class SemanticModel:
     def names_the_global_object(self, node: Node | None) -> bool:
         """
         Whether *node* is a name the file gives the global object, so a property read on it may be a
-        read of a global: one of the names `_bindings_holding_the_global_object` finds. ANY value of
-        `binding_values` being the object is enough, and completeness is not asked: the callers
-        record a reference, where one admission too many keeps a declaration and one refusal too
-        many deletes one, so admitting is this answer's safe direction — a name that held the object
-        on one branch of its life records the reads made through it even where another branch gave
-        it something else. Parentheses around the name are looked through, as they are for a name
-        spelled as the object (`is_global_object_base`).
-
-        A name the file never declares answers nothing, since `binding_values` declines for a
-        binding with no declaration: an implicit global the file assigns by name, and the binding
-        `_global_an_alias_write_creates` mints for a name the file installs on the global
-        object, whose value only a member access gives.
+        read of a global: one of the names `_bindings_holding_the_global_object` finds. ANY value
+        stored under the name being the object is enough (`_values_a_holder_is_judged_by`), and
+        completeness is not asked: the callers record a reference, where one admission too many
+        keeps a declaration and one refusal too many deletes one, so admitting is this answer's safe
+        direction — a name that held the object on one branch of its life records the reads made
+        through it even where another branch gave it something else. Parentheses around the name
+        are looked through, as they are for a name spelled as the object (`is_global_object_base`).
+        A name the file never declares counts as well: an implicit global the file assigns by name,
+        and the binding `_global_an_alias_write_creates` mints for a name the file installs on the
+        global object through a spelling of it.
 
         The values hold wherever the name is not in their temporal dead zone, and nothing here orders
         an establishing definition before the read. A caller driving a rewrite has to — and needs the
@@ -9427,8 +9434,8 @@ class SemanticModel:
         of the scope of the script that came or changed under a name a store through the object
         names, those the update dropped, and every one where a spelling of the global object became
         an implicit global or stopped being one; the names holding the object are found again from
-        those where one changed. The
-        names that came to hold the object or stopped holding it are `_UpdateState.holders_flipped`.
+        those where one changed. The names that came to hold the object or stopped holding it are
+        `_UpdateState.holders_flipped`.
         """
         candidates = self._kept.holder_targets.units
         named = self._kept.holder_names.units
@@ -9483,8 +9490,7 @@ class SemanticModel:
         to it (`stored_value`): a store through such a name reaches the object as surely as one
         through a declared name, while what a read of it gives back is no question asked here.
         The values stored into it through a spelling of the object are among them
-        (`_values_stored_through_the_object`), as `globalThis.window = globalThis` gives `window`
-        the object.
+        (`_values_stored_through_the_object`), as `self.window = self` gives `window` the object.
         """
         values: list[Node] | None = None
         if binding in self._kept.holder_targets.units:
@@ -9537,7 +9543,7 @@ class SemanticModel:
         Whether one of *values*, stored under a name, may be the global object, and the names
         whose values they pass on (`_bindings_holding_the_global_object`). Each node that may give
         a value its value is asked (`object_leaves`, which *known* is handed to), so that a name
-        given `typeof window !== 'undefined' ? window : globalThis` holds the object.
+        given the object on one branch of a choice, as `c ? window : self` gives it, holds it.
         """
         direct = False
         sources: list[Binding] = []
