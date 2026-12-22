@@ -61,6 +61,7 @@ from refinery.lib.scripts.js.analysis.model import (
     walk_skipping_functions,
 )
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS, stands_at_the_top
+from refinery.lib.scripts.js.keys import key_may_be
 from refinery.lib.scripts.js.model import (
     JsArrowFunctionExpression,
     JsAssignmentExpression,
@@ -94,7 +95,6 @@ from refinery.lib.scripts.js.model import (
     JsWithStatement,
     strip_parens,
 )
-from refinery.lib.scripts.js.keys import key_may_be
 from refinery.lib.scripts.js.strict import has_parameter_expressions, prologue_end, strict_mode_at
 
 __all__ = [

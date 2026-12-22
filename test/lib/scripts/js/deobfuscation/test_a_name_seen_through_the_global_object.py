@@ -835,6 +835,17 @@ A_NAME_GIVEN_THE_GLOBAL_OBJECT_IN_A_FORM_NO_HOLDER_READS: dict[str, Program] = {
         prints('2'),
         Reading.SCRIPT,
     ),
+    'a name given the window of the window in a browser': Program(
+        a_program("""
+            var App = {};
+            App.name = 'x';
+            var w = window.window;
+            console.log(w.App.name);
+            """),
+        prints('x', 'onload=undefined'),
+        Reading.WINDOW,
+        HostEnvironment.browser,
+    ),
 }
 
 EVERY_PROGRAM = {

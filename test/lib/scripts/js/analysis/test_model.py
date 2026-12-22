@@ -1058,6 +1058,18 @@ class TestSemanticModel(TestBase):
         self.assertFalse(model.has_reflection_surface())
         self.assertTrue(model.has_opaque_global_write())
 
+    def test_a_computed_write_into_a_property_of_a_methods_receiver_named_like_the_global_object_stores_none(self):
+        for key in ('frames', 'self', 'top', 'window'):
+            with self.subTest(key):
+                _, model = _model(F'function S() {{}} S.prototype.add = function (i, v) {{ this.{key}[i] = v; }};')
+                self.assertFalse(model.has_opaque_global_write())
+
+    def test_a_read_through_the_global_object_read_off_itself_records_on_the_global(self):
+        for base in ('globalThis.globalThis', 'globalThis.self.window', "globalThis['globalThis']"):
+            with self.subTest(base):
+                ast, model = _model(F'var g = {{}}; console.log({base}.g);')
+                self.assertEqual(len(self._binding(ast, model, 'g').reads), 1)
+
     def test_a_statically_keyed_global_write_is_neither_fact(self):
         _, model = _model("var g = globalThis; g['q'] = 1; globalThis.q = 2;")
         self.assertFalse(model.has_reflection_surface())

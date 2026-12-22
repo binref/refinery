@@ -9316,7 +9316,7 @@ class SemanticModel:
         """
         return self._global_member_name(
             member,
-            lambda base: self.may_be_the_global_object(base, assumptions),
+            lambda base: self._may_be_the_object_read_off_itself(base, assumptions),
             assumptions,
         )
 
@@ -9372,34 +9372,44 @@ class SemanticModel:
         binding = self.lookup(node.name, self._node_scope.get(node))
         return binding is not None and binding.is_implicit_global
 
-    def may_be_the_global_object(self, node: Node | None, assumptions: KeyAssumptions | None = None) -> bool:
+    def may_be_the_global_object(self, node: Node | None) -> bool:
         """
         Whether *node* may be the global object once the program runs, asked of each node that may
         give it its value (`object_leaves`): spelled as one and not bound to something else, a
-        receiver any call may supply (`this`), a name any value of which the file gives the
-        object, or a property of what may be the object under a key spelling it, as `window.window`
-        and `self.globalThis` read the object off itself. A key read as naming nothing is recorded
-        in *assumptions*, the record of whoever holds the answer, and in the model's own where no
-        other is given (`refinery.lib.scripts.js.keys.key_is`). The node-level form of the base
-        question `may_name_a_global` asks of a member access, so a consumer deciding whether a
-        write, an install, or a hand-over reached the global object shares this one reading rather
-        than each spelling a narrower one — the miss of one narrower spelling is how a written
-        global went unrecorded while the fold kept trusting it. This is `_holds_the_global_object`
-        widened by the receiver a call supplies, which `may_be_global_object_base` states, and by
-        the forms that hand a value on. Only a reader recording a reference asks this, and the
-        argument for admitting a receiver that turns out to be another object is written there.
+        receiver any call may supply (`this`), or a name any value of which the file gives the
+        object. The node-level form of the base question `may_name_a_global` asks of a member
+        access, so a consumer deciding whether a write, an install, or a hand-over reached the
+        global object shares this one reading rather than each spelling a narrower one — the miss of
+        one narrower spelling is how a written global went unrecorded while the fold kept trusting
+        it. This is `_holds_the_global_object` widened by the receiver a call supplies, which
+        `may_be_global_object_base` states, and by the forms that hand a value on. Only a reader
+        recording a reference asks this, and the argument for admitting a receiver that turns out to
+        be another object is written there.
         """
-        if assumptions is None:
-            assumptions = self.assumed_keys
         return any(
             (may_be_global_object_base(leaf) and not self._is_bound_here(leaf))
             or self._spelled_and_only_stored(leaf)
             or self.names_the_global_object(leaf)
-            or (
-                isinstance(leaf, JsMemberExpression)
-                and self.may_be_the_global_object(leaf.object, assumptions)
-                and key_is(leaf, GLOBAL_OBJECT_ALIASES, assumptions)
-            )
+            for leaf in object_leaves(node)
+        )
+
+    def _may_be_the_object_read_off_itself(self, node: Node | None, assumptions: KeyAssumptions) -> bool:
+        """
+        Whether *node* may be the global object (`may_be_the_global_object`) or a property of what
+        may be the object under a key spelling it, as `window.window` and `self.globalThis` read
+        the object off itself. A key read as naming nothing is recorded in *assumptions*, the record
+        of whoever holds the answer (`refinery.lib.scripts.js.keys.key_is`). Only the reader
+        recording a reference asks this (`may_name_a_global`): a receiver admitted for any `this`
+        makes `this.frames` one too, which only keeps a declaration there, and would make a store
+        through it a write that may replace any global elsewhere.
+        """
+        if self.may_be_the_global_object(node):
+            return True
+        return any(
+            isinstance(leaf, JsMemberExpression)
+            and key_may_be(leaf, GLOBAL_OBJECT_ALIASES)
+            and self._may_be_the_object_read_off_itself(leaf.object, assumptions)
+            and key_is(leaf, GLOBAL_OBJECT_ALIASES, assumptions)
             for leaf in object_leaves(node)
         )
 
