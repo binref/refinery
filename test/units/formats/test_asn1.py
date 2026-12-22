@@ -1087,6 +1087,20 @@ class TestASN1(TestUnitBase):
         self.assertEqual(single_result['certID']['issuerKeyHash'], _contents(key_hash).decode('latin1'))
         self.assertEqual(single_result['certID']['serialNumber'], response['certs'][0]['tbsCertificate']['serialNumber'])
 
+    def test_a_pkcs12_file_shows_the_certificate_and_the_key_in_its_plain_bags(self):
+        certificate_safe, key_safe = _elements(_contents(_contents(_elements(_elements(self.PKCS12_PLAIN)[1])[1])))
+        certificate_bag, = _elements(_contents(_contents(_elements(certificate_safe)[1])))
+        key_bag, = _elements(_contents(_contents(_elements(key_safe)[1])))
+        certificate = _contents(_contents(_elements(_contents(_elements(certificate_bag)[1]))[1]))
+        key = _contents(_elements(key_bag)[1])
+        certificate_result, key_result = self._decode(self.PKCS12_PLAIN.hex())['authSafe']['content']
+        bag, = certificate_result['content']
+        self.assertEqual(bag['bagId'], 'certBag')
+        self.assertEqual(bag['bagValue'], {'certId': 'x509Certificate', 'certValue': self._decode(certificate.hex(), format='Certificate')})
+        bag, = key_result['content']
+        self.assertEqual(bag['bagId'], 'keyBag')
+        self.assertEqual(bag['bagValue'], self._decode(key.hex(), format='PrivateKeyInfo'))
+
     PKCS12 = base64.b64decode(
         'MIIGjwIBAzCCBkUGCSqGSIb3DQEHAaCCBjYEggYyMIIGLjCCAuoGCSqGSIb3DQEHBqCCAtswggLXAgEAMIIC0AYJKoZIhvcNAQcB'
         'MF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBC4VY4rO/WygDssT6lkkI/fAgIIADAMBggqhkiG9w0CCQUAMB0GCWCGSAFl'
@@ -1126,4 +1140,27 @@ class TestASN1(TestUnitBase):
         'l8QDtzAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4GBAAJxfai+mdM7pBWD3DXqkVtxBIp5muHNLtnJcTbZZmdx//mT'
         'kxI24t4Pr+ryKw9z4AisB0BuQdvJZOxnzTQShVrPuzTP+PX+LYFLWTH2lU4aQUc8QzZm4sPD3z2S8ZlI3+etg9ZOTsKki1GNeKGk'
         'pm7KvnhiDMgSvVanH0e1x+WW'
+    )
+
+    PKCS12_PLAIN = base64.b64decode(
+        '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'
+        'n84RVY24BAjOwiUnqo6/GwICCAA='
     )
