@@ -2285,7 +2285,7 @@ A_FUNCTION_WITH_A_REST_PARAMETER_CONVERTED_TO_ITS_TEXT = {
 }
 
 
-A_FUNCTION_HANDED_ON_BESIDE_A_CONVERSION_ON_A_VALUE_READ_AS_ANY_FUNCTION = {
+A_FUNCTION_HANDED_ON_BESIDE_A_CONVERSION_ON_A_PROTOTYPE_THE_PROGRAM_REPLACED = {
     'a prototype replaced by an object literal': Program(
         inspect.cleandoc('''
             function W(a) { return a + 1; }
@@ -2318,10 +2318,10 @@ A_FUNCTION_HANDED_ON_BESIDE_A_CONVERSION_ON_A_VALUE_READ_AS_ANY_FUNCTION = {
 class TestAFunctionHandedOnConvertsToItsWrittenTextBesideAConversionOnAPrototypeTheProgramReplaced(TestBase):
 
     def test_each_program_still_prints_what_it_pins(self):
-        each_program_still_prints_what_it_pins(self, A_FUNCTION_HANDED_ON_BESIDE_A_CONVERSION_ON_A_VALUE_READ_AS_ANY_FUNCTION)
+        each_program_still_prints_what_it_pins(self, A_FUNCTION_HANDED_ON_BESIDE_A_CONVERSION_ON_A_PROTOTYPE_THE_PROGRAM_REPLACED)
 
     def test_node_prints_what_each_program_pins(self):
-        node_prints_what_each_program_pins(self, A_FUNCTION_HANDED_ON_BESIDE_A_CONVERSION_ON_A_VALUE_READ_AS_ANY_FUNCTION)
+        node_prints_what_each_program_pins(self, A_FUNCTION_HANDED_ON_BESIDE_A_CONVERSION_ON_A_PROTOTYPE_THE_PROGRAM_REPLACED)
 
 
 A_CALL_THROUGH_APPLY = {

@@ -67,6 +67,7 @@ from refinery.lib.scripts.js.model import (
     JsSequenceExpression,
     JsSpreadElement,
     JsStringLiteral,
+    JsTaggedTemplateExpression,
     JsTemplateLiteral,
     JsThisExpression,
     JsUnaryExpression,
@@ -593,12 +594,15 @@ class ConversionInstalls:
 
     def _may_hold_function(self, node: Node | None, depth: int = 0) -> bool:
         """
-        Whether *node* may evaluate to a function. It certainly does not when it is a literal other
-        than a function, an operator yielding a primitive, the global object, the result of a
-        built-in in `NON_FUNCTION_BUILDERS`, or of `Object.create`, which builds a plain object
-        whatever prototype it is given, a `prototype` that holds no function
-        (`_prototype_holds_no_function`), a `this` only a constructor call supplies
-        (`_this_is_fresh`), or a name every value of which certainly holds none.
+        Whether *node* may evaluate to a function. It certainly does not when it is one of these:
+
+        - a literal other than a function, or an operator yielding a primitive;
+        - the global object;
+        - the result of a built-in in `NON_FUNCTION_BUILDERS`, or of `Object.create`, which builds a
+          plain object whatever prototype it is given;
+        - a `prototype` that holds no function (`_prototype_holds_no_function`);
+        - a `this` only a constructor call supplies (`_this_is_fresh`);
+        - a name every value of which certainly holds none.
         """
         node = strip_parens(node)
         if node is None:
@@ -782,10 +786,10 @@ class ConversionInstalls:
     def _prototype_holds_no_function(self, member: JsMemberExpression, depth: int) -> bool:
         """
         Whether `X.prototype` at *member* certainly holds no function: `X` is a trusted built-in
-        other than `Function`, or `X` holds only function or class literals, whose `prototype` the
-        language gives as a plain object, and every write through `X`'s own name that replaces
-        `X.prototype` is a plain store of a value that holds no function. The answer is the name's,
-        so it is remembered per name and depth.
+        other than `Function`, or `X` names only function or class literals, whose `prototype` the
+        language gives as a plain object, and no code but what the reads of `X` show may replace it
+        (`_prototypes_of_hold_no_function`). The answer is the name's, so it is remembered per name
+        and depth.
         """
         owner = strip_parens(member.object)
         trusted = self._effects.trusted_intrinsic(owner)
@@ -805,30 +809,57 @@ class ConversionInstalls:
     def _prototypes_of_hold_no_function(self, binding: Binding, depth: int) -> bool:
         """
         `_prototype_holds_no_function` for the `prototype` of every function the name *binding*
-        holds.
+        holds. The name holds only function or class literals; nothing reaches it where no read of
+        it stands and no `constructor` property escapes, as `_only_constructed` asks; no function it
+        holds is reached without its name
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reached_without_its_name`); and no
+        read hands the function to code that could replace its `prototype`
+        (`_read_keeps_the_prototype`).
         """
         values, complete = self._model.values_through_calls(binding)
         if not complete or not values:
             return False
-        if not all(isinstance(strip_parens(value), (*FUNCTION_NODES, JsClassDeclaration, JsClassExpression)) for value in values):
+        literals = [strip_parens(value) for value in values]
+        if not all(isinstance(value, (*FUNCTION_NODES, JsClassDeclaration, JsClassExpression)) for value in literals):
             return False
-        for read in binding.reads:
-            outer = enclosing_member_access(read)
-            if (
-                outer is None
-                or not is_member_write_target(outer)
-                or not key_is(outer, _PROTOTYPE, SETTLED_TREE)
-            ):
-                continue
-            store = outer.parent
-            if (
-                not isinstance(store, JsAssignmentExpression)
-                or store.operator != '='
-                or strip_parens(store.left) is not outer
-                or self._may_hold_function(store.right, depth + 1)
-            ):
-                return False
-        return True
+        if self._model.reached_without_a_read(binding) or self._model.constructors_may_escape():
+            return False
+        if any(isinstance(value, FUNCTION_NODES) and self._model.reached_without_its_name(value) for value in literals):
+            return False
+        return all(self._read_keeps_the_prototype(read, depth) for read in binding.reads)
+
+    def _read_keeps_the_prototype(self, read: ReferenceNode, depth: int) -> bool:
+        """
+        Whether the read *read* of a name holding a function hands the function to no code that
+        could replace its `prototype`: it constructs or calls the function, is the right of
+        `instanceof`, is a test, or is the object of a member access under a key the text spells
+        that no call takes as its callee, where an access writing `prototype` is the target of a
+        plain store of a value that holds no function.
+        """
+        parent = enclosing_operator(read)
+        if isinstance(parent, (JsNewExpression, JsCallExpression)) and strip_parens(parent.callee) is read:
+            return True
+        if isinstance(parent, JsBinaryExpression) and parent.operator == 'instanceof' and strip_parens(parent.right) is read:
+            return True
+        if read_is_only_tested(read):
+            return True
+        if not isinstance(parent, JsMemberExpression) or strip_parens(parent.object) is not read:
+            return False
+        if key_text(parent) is None:
+            return False
+        governor = enclosing_operator(parent)
+        if isinstance(governor, JsCallExpression) and strip_parens(governor.callee) is parent:
+            return False
+        if isinstance(governor, JsTaggedTemplateExpression) and strip_parens(governor.tag) is parent:
+            return False
+        if not key_is(parent, _PROTOTYPE, SETTLED_TREE) or not is_member_write_target(parent):
+            return True
+        return (
+            isinstance(governor, JsAssignmentExpression)
+            and governor.operator == '='
+            and strip_parens(governor.left) is parent
+            and not self._may_hold_function(governor.right, depth + 1)
+        )
 
     def _is_global_reflect(self, node: Node | None) -> bool:
         node = strip_parens(node)
