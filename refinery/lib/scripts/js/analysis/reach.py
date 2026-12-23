@@ -448,13 +448,15 @@ class KeptReadTest:
     update asks again only the reads whose answers its changes reached and the reads of a binding in
     the units recording its references anew (`update`); the reads of a binding are walked again
     only where its references judged as a whole changed or where the read found failing passes now
-    or left it.
+    or left it. A binding no reader asks about any more is forgotten with the answers about its
+    reads (`forget`).
     """
 
     def __init__(self, index: NoteIndex, holder: Holder):
         self.reads: KeptAnswers[bool] = KeptAnswers(index, holder)
         self.failing: dict[Binding, Node | None] = {}
         self._asked: dict[Node, Binding] = {}
+        self._asked_of: dict[Binding, dict[Node, None]] = {}
 
     def passes(
         self,
@@ -464,13 +466,32 @@ class KeptReadTest:
         unit_of: Callable[[Node], Node | None],
     ) -> bool:
         """
-        Whether the read *read* of *binding* passes the test: the answer kept, where it was asked for
-        the same binding, or else the one *compute* works out (`KeptAnswers.answer`).
+        Whether the read *read* of *binding* passes the test: the answer kept, where it was asked
+        for the same binding, or else the one *compute* works out (`KeptAnswers.answer`).
         """
         if self._asked.get(read, binding) is not binding:
-            self.reads.forget(read)
+            self._forget_read(read)
         self._asked[read] = binding
+        self._asked_of.setdefault(binding, {})[read] = None
         return self.reads.answer(read, compute, unit_of)
+
+    def forget(self, binding: Binding) -> None:
+        """
+        Forget the answer about *binding* and the answers about every read asked for it.
+        """
+        self.failing.pop(binding, None)
+        for read in self._asked_of.pop(binding, ()):
+            self._asked.pop(read, None)
+            self.reads.forget(read)
+
+    def _forget_read(self, read: Node) -> Binding | None:
+        """
+        Forget the answer about *read*; the binding it was asked for, or `None` where none was kept.
+        """
+        self.reads.forget(read)
+        if (binding := self._asked.pop(read, None)) is not None:
+            self._asked_of.get(binding, {}).pop(read, None)
+        return binding
 
     def holds(self, binding: Binding, passes: Callable[[Node], bool]) -> bool:
         """
@@ -502,20 +523,18 @@ class KeptReadTest:
         """
         failing = self.failing
         for binding in report.dropped_bindings:
-            failing.pop(binding, None)
-        moved: dict[Binding, list[Node]] = {}
+            self.forget(binding)
+        forgotten: dict[Binding, list[Node]] = {}
         for read in reached:
-            self.reads.forget(read)
-            if (asker := self._asked.pop(read, None)) is not None and asker in failing:
-                moved.setdefault(asker, []).append(read)
+            if (asker := self._forget_read(read)) is not None and asker in failing:
+                forgotten.setdefault(asker, []).append(read)
+        recorded: dict[Binding, list[Node]] = {}
         for binding, units in anew.items():
             if binding in failing:
-                listed = moved.setdefault(binding, [])
-                for unit in units:
-                    listed.extend(model.reads_in(unit, binding))
-        judged = [binding for binding in report.rejudged_bindings if binding in failing]
+                recorded[binding] = [read for unit in units for read in model.reads_in(unit, binding)]
+        judged = {binding for binding in report.rejudged_bindings if binding in failing}
         changed: list[Binding] = []
-        for asked in dict.fromkeys((*moved, *judged)):
+        for asked in dict.fromkeys((*forgotten, *recorded, *judged)):
             asks = functools.partial(passes, asked)
             before = failing[asked]
             if before is not None and before in asked.reads and not asks(before):
@@ -523,8 +542,11 @@ class KeptReadTest:
             if before is not None or asked in judged:
                 now = _first_failing(asked.reads, asks)
             else:
-                reads = asked.reads
-                now = _first_failing((read for read in moved[asked] if read in reads), asks)
+                candidates = recorded.get(asked, [])
+                if again := forgotten.get(asked):
+                    current = set(asked.reads)
+                    candidates = [*candidates, *(read for read in again if read in current)]
+                now = _first_failing(candidates, asks)
             failing[asked] = now
             if (now is None) != (before is None):
                 changed.append(asked)
@@ -532,9 +554,9 @@ class KeptReadTest:
 
     def agrees_with(self, fresh: KeptReadTest) -> bool:
         """
-        Whether this test, kept across edits, gives the answers *fresh*, worked out from scratch over
-        the same program, gives: about every binding *fresh* asked, and about every read both asked
-        for the same binding.
+        Whether this test, kept across edits, gives the answers *fresh*, worked out from scratch
+        over the same program, gives: about every binding *fresh* asked, and about every read both
+        asked for the same binding.
         """
         mine = self.failing
         for binding, failing in fresh.failing.items():

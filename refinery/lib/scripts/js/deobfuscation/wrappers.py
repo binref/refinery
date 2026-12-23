@@ -157,10 +157,10 @@ class JsCallWrapperInliner(ReplacingUnitTransformer):
             return None
         if not isinstance(target := model.singular_value(binding), JsFunctionDeclaration):
             return None
-        if model.replaceable_by_an_opaque_global_write(binding) and not cache.builtins_intact_at(callee):
-            return None
         info = judged.wrapper(target, cache)
         if info is None or judged.forwards_to_itself(info, cache):
+            return None
+        if model.replaceable_by_an_opaque_global_write(binding) and not cache.builtins_intact_at(callee):
             return None
         effects = cache.effects
         if not cache.dominance.callee_established_before(call):

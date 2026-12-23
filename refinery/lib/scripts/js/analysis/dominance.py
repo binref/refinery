@@ -270,16 +270,18 @@ class DominanceModel(DominatorModel):
         """
         The counterpart of `_statement_completes_before` for a caller that has already located the
         two nodes in *graph*. Whether *a* can throw is asked of what its node evaluates
-        (`refinery.lib.scripts.js.analysis.cfg.evaluated_part`).
+        (`refinery.lib.scripts.js.analysis.cfg.evaluated_part`), which reads how the names in it
+        resolve and so the code around it.
         """
         if a is b or not self.dominates_node(graph, a, b, Projection.MAY):
             return False
         thrown = graph.reached_after_a_throw(a)
         if id(b) not in thrown:
             return True
-        return a.element is not None and self.model.statement_cannot_throw(
-            evaluated_part(graph, a.element)
-        )
+        if a.element is None or (part := evaluated_part(graph, a.element)) is None:
+            return False
+        model = self.model
+        return model.reading_the_code_around(part, lambda: model.statement_cannot_throw(part))
 
     @read_path(ReadKind.GRAPH)
     def runs_before_function(self, definition: Node, function: Node) -> bool:

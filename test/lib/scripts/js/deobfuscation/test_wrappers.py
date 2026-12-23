@@ -95,6 +95,34 @@ class TestCallWrapperInliner(TestJsDeobfuscator):
             ),
         )
 
+    @todo
+    def test_a_wrapper_called_in_a_branch_or_a_try_before_a_store_under_a_runtime_key_is_inlined(self):
+        for opening, closing in (('if (x) {', '}'), ('try {', '} catch (e) {}')):
+            with self.subTest(opening):
+                self.assertEqual(
+                    self._run_transformer(
+                        F'function w(a) {{ return t(a); }} {opening} t(1); {closing} globalThis[location.hash] = 0;',
+                        JsCallWrapperInliner,
+                    ),
+                    self._run_transformer(
+                        F'function w(a) {{ return t(a); }} {opening} w(1); {closing} globalThis[location.hash] = 0;',
+                        JsCallWrapperInliner,
+                    ),
+                )
+
+    @todo
+    def test_a_wrapper_called_in_a_loop_before_a_store_under_a_runtime_key_is_inlined(self):
+        self.assertEqual(
+            self._run_transformer(
+                'function w(a) { return t(a); } for (var i = 0; i < 2; i++) t(i); globalThis[location.hash] = 0;',
+                JsCallWrapperInliner,
+            ),
+            self._run_transformer(
+                'function w(a) { return t(a); } for (var i = 0; i < 2; i++) w(i); globalThis[location.hash] = 0;',
+                JsCallWrapperInliner,
+            ),
+        )
+
     def test_self_forwarding_wrapper_not_inlined(self):
         ast = JsParser('function W(a) { return W(a); } W(1);').parse()
         t = JsCallWrapperInliner()

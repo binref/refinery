@@ -17,6 +17,7 @@ of its notes what the model's index of the bindings each unit references finds
 from __future__ import annotations
 
 import enum
+import functools
 import typing
 
 from collections import Counter
@@ -793,7 +794,12 @@ def _account_binding_write(judgments: EffectJudgments, summary: _Gathered, bindi
         summary.captured_writes.add(binding)
 
 
-def last_step(judgments: EffectJudgments, func: Node, merged: EffectSummary) -> tuple[EffectSummary, ReadNotes | None]:
+def last_step(
+    judgments: EffectJudgments,
+    func: Node,
+    merged: EffectSummary,
+    zones: KeptReadTest | None = None,
+) -> tuple[EffectSummary, ReadNotes | None]:
     """
     The summary of the run of *func* from *merged*, the effects of its units and the summaries of
     its callees, with its sets frozen, and the notes of what the step read outside the run: a
@@ -806,8 +812,9 @@ def last_step(judgments: EffectJudgments, func: Node, merged: EffectSummary) -> 
     where it calls through a name code in the global scope may name and the program holds code that
     may rebind such a name
     (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.code_may_rebind_a_global_name`).
-    The step reads where the references of each binding whose dead zone it asks about stand; an
-    update makes it due where the answer about such a binding changed (`update_summaries`).
+    The step reads where the references of each binding whose dead zone it asks about stand, and
+    asks the test kept across edits *zones* where it is handed one; an update makes it due where the
+    answer about such a binding changed (`update_summaries`).
     """
     model = judgments.model
     throws = merged.throws
@@ -821,7 +828,7 @@ def last_step(judgments: EffectJudgments, func: Node, merged: EffectSummary) -> 
             wraps = True
         if func is not model.root and not (isinstance(func, FUNCTION_NODES) and is_generator_function(func)):
             for binding in dead_zone_reads:
-                if judgments._owns_binding(binding, func) and not judgments._binding_reads_past_dead_zone(binding):
+                if judgments._owns_binding(binding, func) and not judgments._binding_reads_past_dead_zone(binding, zones):
                     throws = True
             dead_zone_reads = {binding for binding in dead_zone_reads if not judgments._owns_binding(binding, func)}
         else:
@@ -1112,17 +1119,37 @@ def _counted(held: _Input | Contribution) -> _Input:
 def _step(judgments: EffectJudgments, composed: Summaries, run: Node) -> EffectSummary:
     """
     The summary of *run* from what its units give it and the summaries of its callees as they stand
-    (`last_step`), whose notes replace the ones of the step before.
+    (`last_step`), whose notes replace the ones of the step before. A binding the test of the dead
+    zone keeps an answer about is forgotten there once no last step reads where its references
+    stand (`_forget_zones_no_step_reads`).
     """
     held = composed.inputs.get(run)
     callees = (composed.summaries.get(callee, _UNKNOWN) if callee in composed.runs else _UNKNOWN for callee in _callees_of(held))
-    summary, notes = last_step(judgments, run, together((_merged(held), *callees)))
-    composed.index.drop((Holder.LAST_STEP, run), composed.steps.pop(run, None))
+    summary, notes = last_step(judgments, run, together((_merged(held), *callees)), composed.zones)
+    before = composed.steps.pop(run, None)
+    composed.index.drop((Holder.LAST_STEP, run), before)
     if notes is not None:
         settle_every_standing(notes, judgments.model.unit_of)
         composed.steps[run] = notes
         composed.index.take((Holder.LAST_STEP, run), notes)
+    if before is not None:
+        _forget_zones_no_step_reads(composed, before)
     return summary
+
+
+def _forget_zones_no_step_reads(composed: Summaries, before: ReadNotes) -> None:
+    """
+    Forget, in the test of the dead zone of *composed*, every binding of which the notes *before*
+    of a last step read where its references stand and no last step does any more.
+    """
+    zones = composed.zones
+    index = composed.index
+    for binding, kinds in before.flattened().bindings.items():
+        if ReadKind.REFERENCES not in kinds or binding not in zones.failing:
+            continue
+        held = index.held(binding, ReadKind.REFERENCES)
+        if held is None or not any(holder is Holder.LAST_STEP for holder, _ in index.owners_of(holders(held))):
+            zones.forget(binding)
 
 
 def _compute(
@@ -1179,7 +1206,6 @@ def build_summaries(judgments: EffectJudgments) -> Summaries:
     model = judgments.model
     root = model.root
     composed = Summaries()
-    judgments.zones = composed.zones
     composed.runs[root] = None
     for unit in model.pieces:
         if unit is not root and owns_a_run(unit):
@@ -1220,7 +1246,9 @@ def _steps_whose_zones_changed(
     model = judgments.model
     anew = model.units_recording_anew(report)
     due: set[Node] = set()
-    for binding in composed.zones.update(model, report, reads, anew, judgments._read_runs_past_dead_zone):
+    zones = composed.zones
+    passes = functools.partial(judgments._kept_read_runs_past_dead_zone, zones)
+    for binding in zones.update(model, report, reads, anew, passes):
         if (held := composed.index.held(binding, ReadKind.REFERENCES)) is not None:
             due.update(node for holder, node in composed.index.owners_of(holders(held)) if holder is Holder.LAST_STEP)
     return due
@@ -1236,13 +1264,13 @@ def update_summaries(judgments: EffectJudgments, composed: Summaries, changed: C
     (`refinery.lib.scripts.js.analysis.reach.reached`); the part of a dropped unit is forgotten.
     The last step of a run is due where those rules reach its notes, where the answer about the
     dead zone of a binding it took changed (`_steps_whose_zones_changed`), where the part of its
-    function gives another kind of run
-    (`EffectPart.kind`), and where a unit below it is new, was dropped, or stands under other runs
-    than before; the script owns nothing and is never due for that. The runs whose input changed,
-    the new runs, the runs whose last step is due, and every run that calls one of them, directly
-    or not, are visited by cycles of calls, callees first; a cycle is computed again where it holds
-    one of the first three or calls a run whose summary changed (`_compute`). The climbs that place
-    the units among the runs share what they passed (`runs_of_unit`, `_runs_around`).
+    function gives another kind of run (`EffectPart.kind`), and where a unit below it is new, was
+    dropped, or stands under other runs than before; the script owns nothing and is never due for
+    that. The runs whose input changed, the new runs, the runs whose last step is due, and every
+    run that calls one of them, directly or not, are visited by cycles of calls, callees first; a
+    cycle is computed again where it holds one of the first three or calls a run whose summary
+    changed (`_compute`). The climbs that place the units among the runs share what they passed
+    (`runs_of_unit`, `_runs_around`).
     """
     model = judgments.model
     root = model.root
@@ -1261,7 +1289,6 @@ def update_summaries(judgments: EffectJudgments, composed: Summaries, changed: C
         if unit is not root and owns_a_run(unit) and unit in model.pieces:
             composed.runs[unit] = None
             marked.add(unit)
-    judgments.zones = composed.zones
     due: list[Node] = []
     zones: list[Node] = []
     for holder, node in reached(composed.index, model, changed, INDEXED_KINDS):
@@ -1500,9 +1527,10 @@ def kept_effects_agree(kept: KeptEffects, fresh: KeptEffects) -> bool:
     same reads (`_covered`), the same counted input and callers of every run, the same summaries,
     last steps whose notes cover the same reads, the same runs around every unit, held in chains as
     many units stand in as in *fresh*, the answers of the test of the dead zone *fresh* gives
-    (`refinery.lib.scripts.js.analysis.reach.KeptReadTest.agrees_with`), and the same state served; and whether the index of the notes of *kept* is the one its notes make. Where
-    *kept* was served, the model records every key assumption of the fresh parts: *fresh* recorded
-    none of them in the model (`build_kept_effects`), so none hides one the model lost.
+    (`refinery.lib.scripts.js.analysis.reach.KeptReadTest.agrees_with`), and the same state
+    served; and whether the index of the notes of *kept* is the one its notes make. Where *kept*
+    was served, the model records every key assumption of the fresh parts: *fresh* recorded none of
+    them in the model (`build_kept_effects`), so none hides one the model lost.
     """
     mine, other = kept.composed, fresh.composed
     if mine.runs.keys() != other.runs.keys():

@@ -3987,6 +3987,19 @@ class TestTheKeptEffectModelAsksTheDeadZoneAgain(KeptAnalysisTest):
         set_child_list(value.body, 'body', list(JsParser('return c;').parse().body))
         self.assertTrue(cache.effects.summary_of(function_named(ast, 'f')).throws)
 
+    def test_a_name_the_declaration_of_a_const_reads_changing_its_kind_elsewhere_is_judged_as_afresh(self):
+        for before, after in (('var', 'let'), ('let', 'var')):
+            with self.subTest(before=before, after=after):
+                ast, cache = _kept(
+                    F'{before} x = 0; function k(v) {{ return v; }}'
+                    ' function f() { var n = 0; while (n < 2) { n = n + 1; try { const c = x; k(c); } catch (e) { } } } f();'
+                )
+                cache.effects
+                set_child_list(ast, 'body', [JsParser(F'{after} x = 0;').parse().body[0], *ast.body[1:]])
+                kept = cache.effects.summary_of(function_named(ast, 'f')).throws
+                fresh = build_effects(build_semantic_model(ast)).summary_of(function_named(ast, 'f')).throws
+                self.assertEqual(kept, fresh)
+
     def test_a_const_two_closures_read_in_its_dead_zone_throws_until_neither_reads_it_there(self):
         ast, cache = _kept(
             'function f() { k(); g(); const c = 1; function k() { return c; } function g() { return c; } return c; } f();'

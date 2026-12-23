@@ -765,6 +765,17 @@ class TestWrapperInliningWorkGrowsLinearlyWithTheSites(TestBase):
     def test_call_sites(self):
         self.assertWorkGrowsLinearly(_work_of(JsCallWrapperInliner, self._sites), 8)
 
+    @staticmethod
+    def _sites_before_stores(count: int) -> str:
+        stores = '\n'.join(F'globalThis[location.hash + {i}] = 0;' for i in range(count))
+        return F'{TestWrapperInliningWorkGrowsLinearlyWithTheSites._sites(count)}\n{stores}'
+
+    @todo
+    @skipped_without_pin
+    @skipped_without_batching
+    def test_call_sites_before_as_many_stores_under_a_runtime_key(self):
+        self.assertWorkGrowsLinearly(_work_of(JsCallWrapperInliner, self._sites_before_stores), 64)
+
     def test_holding_the_model_does_not_change_the_result(self):
         source = self._sites(8)
         with_pin = _transform_root_builds(JsCallWrapperInliner, source)[1]

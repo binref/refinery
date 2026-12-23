@@ -5222,6 +5222,50 @@ class TestAWrapperAStoreUnderARuntimeKeyReplacesIsNotInlined(TestBase):
 
 
 @requires_node
+class TestAWrapperCodeFromAnUnreadTextMayReplaceIsNotInlined(TestBase):
+
+    @todo
+    def test_under_the_suspecting_model(self):
+        source = (
+            'function t(a) { console.log(a); } function w(a) { return t(a); }'
+            " eval(process.argv[2] || 'w = function (a) { console.log(9); }'); w(1);"
+        )
+        self.assertEqual(host_behavior(folded(source, strict=True)), host_behavior(source))
+
+
+A_STORE_UNDER_A_RUNTIME_KEY_THROUGH_ANOTHER_SPELLING_OF_THE_GLOBAL_OBJECT = {
+    'a property of an object holding it': (
+        "function g() { return 1; } var o = { r: globalThis };"
+        " o.r[process.argv.length > 99 ? 'z' : 'g'] = function () { return 2; }; console.log(g());"
+    ),
+    'an element of an array holding it': (
+        "function g() { return 1; }"
+        " [globalThis][0][process.argv.length > 99 ? 'z' : 'g'] = function () { return 2; }; console.log(g());"
+    ),
+    'a name an array pattern gives it': (
+        "function g() { return 1; } var [G] = [globalThis];"
+        " G[process.argv.length > 99 ? 'z' : 'g'] = function () { return 2; }; console.log(g());"
+    ),
+    'a name an object pattern gives it': (
+        "function g() { return 1; } var { globalThis: G } = globalThis;"
+        " G[process.argv.length > 99 ? 'z' : 'g'] = function () { return 2; }; console.log(g());"
+    ),
+}
+
+
+@requires_node
+class TestAWrapperAStoreUnderARuntimeKeyThroughAnotherSpellingReplacesIsNotInlined(TestBase):
+
+    @wontfix('a store under a run-time key through these spellings of the global object is a shape made up for a review')
+    def test_under_either_model(self):
+        rows = A_STORE_UNDER_A_RUNTIME_KEY_THROUGH_ANOTHER_SPELLING_OF_THE_GLOBAL_OBJECT
+        self.assertEqual(
+            {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
+            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
+
+
+@requires_node
 class TestAStoreUnderARuntimeKeyThroughTheThisACallReturnsReplacesAFunction(TestBase):
 
     @todo

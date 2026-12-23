@@ -5255,9 +5255,9 @@ class SemanticModel:
     def units_recording_anew(self, report: ModelChange) -> dict[Binding, set[Node]]:
         """
         For every binding, the units whose record of its references the update reported by *report*
-        changed: those whose record of them moved in a group kept per unit (`ModelChange.moved_units`)
-        and those the update built again or made that reference it. A reference judged as a whole
-        is in none of them (`ModelChange.rejudged_bindings`).
+        changed: those whose record of them moved in a group kept per unit
+        (`ModelChange.moved_units`) and those the update built again or made that reference it. A
+        reference judged as a whole is in none of them (`ModelChange.rejudged_bindings`).
         """
         units: dict[Binding, set[Node]] = {binding: set(moved) for binding, moved in report.moved_units.items()}
         for unit in (*report.rebuilt_units, *report.new_units):
@@ -5720,12 +5720,20 @@ class SemanticModel:
         (`EffectSummary.dead_zone_reads`) — takes it from here rather than resolving a second
         time. Whether the read is in fact in the dead zone is an ordering question this layer
         does not answer — a caller's establishment proof (`ModelCache.read_established`) decides
-        it against the dominance model.
+        it against the dominance model. Whether the binding is lexical is read as what it is
+        (`_is_lexical`), which a declaration of another kind under its name changes.
         """
         if not self.is_reference(node) or reference_role(node) is Role.WRITE:
             return None
         binding = self.resolve(node)
-        return binding if binding is not None and binding.is_lexical else None
+        return binding if binding is not None and self._is_lexical(binding) else None
+
+    @read_path(ReadKind.RESOLUTION, subject='binding')
+    def _is_lexical(self, binding: Binding) -> bool:
+        """
+        Whether *binding* is a `let`, `const` or `class` binding (`Binding.is_lexical`).
+        """
+        return binding.is_lexical
 
     def read_may_raise_reference_error(self, node: JsIdentifier) -> bool:
         """
@@ -7635,10 +7643,11 @@ class SemanticModel:
         """
         Whether a store into the global object under a key only the runtime resolves may replace
         the value of *binding*: it is a property of the object in some way the file may run
-        (`_global_object_may_hold`), and the program makes such a store (`has_opaque_global_write`).
-        The one channel of code the model cannot read that a complete `binding_values` answer leaves
-        out and that sites locate; the other is reflective code, which may name the binding
-        (`reachable_by_opaque_reflection`).
+        (`_global_object_may_hold`), and the program makes such a store (`has_opaque_global_write`),
+        which may hold without a site to order, as a hand-over of the object to a callee that may
+        write it does (`opaque_global_write_sites`). One of the two channels of code the model cannot
+        read that a complete `binding_values` answer leaves out; the other is reflective code, which
+        may name the binding (`reachable_by_opaque_reflection`).
         """
         return self._global_object_may_hold(binding) and self.has_opaque_global_write()
 
