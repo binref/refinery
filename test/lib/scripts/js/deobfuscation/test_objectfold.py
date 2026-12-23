@@ -1876,6 +1876,14 @@ A_METHOD_A_NAME_HOLDS_READING_ITS_RECEIVER = {
     'a name given no value': (
         'var g; var o = { m: g }; try { o.m(); } catch (e) { console.log(e.message); }'
     ),
+    'a call under a key only the run knows': (
+        'function f() { return this; } var o = { f: f, s: \'a\' };'
+        ' var k = process.argv.length > 99 ? \'s\' : \'f\'; console.log(o[k]() === o, o.s);'
+    ),
+    'a store through the receiver of a call under a key only the run knows': (
+        'function f() { this.s = \'b\'; } var o = { f: f, s: \'a\' };'
+        ' var k = process.argv.length > 99 ? \'s\' : \'f\'; o[k](); console.log(o.s);'
+    ),
 }
 
 
@@ -1896,11 +1904,14 @@ class TestAMethodANameHoldsIsCalledOnItsObject(TestBase):
         )
 
     def test_the_suspecting_model_keeps_the_receiver_of_a_method_reading_it_through_a_direct_eval(self):
-        source = (
-            'function f(s) { return eval(s); } function w() { var o = { f: f }; return o.f("this") === o; }'
-            ' console.log(w());'
-        )
-        self.assertEqual(host_behavior(folded(source, strict=True)), host_behavior(source))
+        for source in (
+            'function f(s) { return eval(s); } function w() { var o = { f: f }; return o.f(\'this\') === o; }'
+            ' console.log(w());',
+            'function w() { var o = { m: function (s) { return eval(s); }, k: \'x\' };'
+            ' return [o.m(\'this\') === o, o.k]; } console.log(w());',
+        ):
+            with self.subTest(source):
+                self.assertEqual(host_behavior(folded(source, strict=True)), host_behavior(source))
 
 
 class TestAMethodReadingNoReceiverStillFolds(TestBase):
@@ -1918,9 +1929,19 @@ class TestAMethodReadingNoReceiverStillFolds(TestBase):
 
     def test_an_object_holding_an_arrow_still_folds(self):
         source = 'var g = () => 7; var o = { m: g, s: \'x\' }; console.log(o.m(), o.s);'
+        expected = 'console.log(7, \'x\');'
         self.assertEqual(
             {strict: folded(source, strict=strict) for strict in (False, True)},
-            {False: "console.log(7, 'x');", True: "console.log(7, 'x');"},
+            {False: expected, True: expected},
+        )
+
+    @opportunity
+    def test_an_object_holding_a_built_in_that_reads_no_receiver_still_folds(self):
+        source = 'var o = { f: String.fromCharCode, s: \'abc\' }; console.log(o.f(65), o.s);'
+        expected = 'console.log(\'A\', \'abc\');'
+        self.assertEqual(
+            {strict: folded(source, strict=strict) for strict in (False, True)},
+            {False: expected, True: expected},
         )
 
 

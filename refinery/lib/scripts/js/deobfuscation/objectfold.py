@@ -158,34 +158,35 @@ def _object_binds_this(prop_map: dict[str, Node]) -> bool:
     return any(references_receiver_this(value) for value in prop_map.values())
 
 
-def _a_method_call_may_lose_its_receiver(model: SemanticModel, binding: Binding, prop_map: dict[str, Node]) -> bool:
+def _a_method_call_may_hand_on_its_receiver(model: SemanticModel, binding: Binding, prop_map: dict[str, Node]) -> bool:
     """
-    Whether a method call on the object *binding* holds, `o.k()` under a key the fold rewrites,
-    hands its receiver to a value that may read it (`_may_read_its_receiver`): the fold turns
-    such a call into one without a receiver. A call under a key only the run knows is left as
-    written, and keeps its receiver.
+    Whether a method call on the object *binding* holds may call a value that reads the receiver
+    the call supplies (`_may_read_its_receiver`): a call the fold rewrites would supply none, and
+    one it leaves as written, under a key only the run knows or through a spelling of the global
+    object, hands the object to code that may change what its other reads answer. A key only the
+    run knows may be any of the keys.
     """
     answers: dict[str, bool] = {}
     for read in model.reads_of(binding):
         member = read.parent
         if not isinstance(member, JsMemberExpression) or member.object is not read or not is_invocation_target(member):
             continue
-        if (key := access_key(member)) is None or (value := prop_map.get(key)) is None:
-            continue
-        if key not in answers:
-            answers[key] = _may_read_its_receiver(model, value)
-        if answers[key]:
-            return True
+        key = access_key(member)
+        for called in list(prop_map) if key is None else [key] if key in prop_map else []:
+            if called not in answers:
+                answers[called] = _may_read_its_receiver(model, prop_map[called])
+            if answers[called]:
+                return True
     return False
 
 
 def _may_read_its_receiver(model: SemanticModel, value: Node) -> bool:
     """
-    Whether *value*, called as a method, may read the receiver the call supplies: a function that
-    reads it (`refinery.lib.scripts.js.analysis.model.SemanticModel.function_reads_its_receiver`),
-    a name that may hold such a function or a value other than a function written in the file, or
-    holds values not all known or none, and any other expression, which the fold would call as
-    written without the receiver.
+    Whether *value*, called as a method of the object holding it, may read the receiver the call
+    supplies: a function that reads it
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.function_reads_its_receiver`), a name
+    that may hold such a function or a value other than a function written in the file, or holds
+    values not all known or none, and any other expression, which may evaluate to such a function.
     """
     if isinstance(value, FUNCTION_NODES):
         return model.reading_the_code_below(value, partial(model.function_reads_its_receiver, value))
@@ -671,7 +672,7 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
                 return None
             if self._edited_around(model, binding, name, init, prop_map):
                 return _Renewal.DUE
-        if _a_method_call_may_lose_its_receiver(model, binding, prop_map):
+        if _a_method_call_may_hand_on_its_receiver(model, binding, prop_map):
             return None
         if model.writes_of(binding) or model.singular_value(binding) is not init:
             return None

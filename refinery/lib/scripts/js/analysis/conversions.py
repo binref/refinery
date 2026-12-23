@@ -36,7 +36,13 @@ from refinery.lib.scripts.js.analysis.model import (
     receiver_owner,
     reference_role,
 )
-from refinery.lib.scripts.js.keys import SETTLED_TREE, expression_key, installers_read, key_is, key_text
+from refinery.lib.scripts.js.keys import (
+    SETTLED_TREE,
+    expression_key,
+    installers_read,
+    key_is,
+    key_text,
+)
 from refinery.lib.scripts.js.model import (
     ACCESSOR_INSTALL_METHODS,
     CONVERSION_INSTALL_METHODS,

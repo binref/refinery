@@ -11567,14 +11567,18 @@ class SemanticModel:
         """
         Whether *function* reads the `this` its caller supplies. An arrow has none of its own and
         reads the enclosing one, so a receiver handed to it is never read; a regular function that
-        names `this` anywhere in its own receiver scope, or runs a direct `eval` that could, reads
-        it. The bound and the *visiting* set take a function that hands `this` on to itself, or a
-        chain too deep to follow, for a reader.
+        names `this` anywhere in its own receiver scope reads it, and so does one that runs a direct
+        `eval` there or holds a span there this model never read, either of which may name it. A
+        nested regular function has a receiver of its own. The bound and the *visiting* set take a
+        function that hands `this` on to itself, or a chain too deep to follow, for a reader.
         """
         if depth > _HANDED_OBJECT_OBSERVATION_DEPTH or id(function) in visiting:
             return True
         if isinstance(function, JsArrowFunctionExpression):
             return False
-        if self._function_has_direct_eval(function):
+        if any(
+            receiver_owner(site) is function
+            for site in (*self._direct_eval_sites(function), *self._unread_source_sites(function))
+        ):
             return True
         return any(isinstance(node, JsThisExpression) for node in walk_receiver_scope(function))
