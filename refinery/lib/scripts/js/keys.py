@@ -82,13 +82,15 @@ The nodes that name a property by a key: a member access, and a property of an o
 object pattern or a class.
 """
 
-STRINGS_READ_ANYWHERE = frozenset({'caller', 'constructor'})
+STRINGS_READ_ANYWHERE = frozenset({'arguments', 'caller', 'constructor'})
 """
 The names whose readers look at every string a program spells, keys among them: a string spelling
 `constructor` lets a constructor escape
-(`refinery.lib.scripts.js.analysis.model.SemanticModel.constructors_may_escape`), and one spelling
+(`refinery.lib.scripts.js.analysis.model.SemanticModel.constructors_may_escape`), one spelling
 `caller` may read the function that called another
-(`refinery.lib.scripts.js.analysis.model.SemanticModel.spells_caller`). A fold that spells one of
+(`refinery.lib.scripts.js.analysis.model.SemanticModel.spells_caller`), and one spelling
+`arguments` may read the `arguments` of the call of a function that runs
+(`refinery.lib.scripts.js.analysis.model.SemanticModel.spells_arguments`). A fold that spells one of
 them anywhere is checked by value against those answers, so their readers record no key
 (`string_spells`, `key_spells`, `concatenation_spells`).
 """
@@ -263,7 +265,7 @@ class KeyKind(NamedTuple):
         """
         if self.anything:
             return False
-        return all(text in _LENGTH or text == 'undefined' or _a_number_has(text) for text in self.texts)
+        return all(text in _LENGTH or _led_by_a_numeric(text) for text in self.texts)
 
 
 ANY_KEY = KeyKind(anything=True)
@@ -304,7 +306,7 @@ def element_read_kind(index: KeyKind, elements: KeyKind) -> KeyKind:
     for text in index.texts:
         if text in _LENGTH:
             kind = kind.united(NUMBER_KEY)
-        elif text == 'undefined' or _a_number_has(text):
+        elif _led_by_a_numeric(text):
             kind = kind.united(elements).united(KeyKind(undefined=True))
         else:
             return ANY_KEY

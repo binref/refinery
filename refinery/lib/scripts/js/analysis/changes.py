@@ -144,6 +144,7 @@ class ProgramFact(enum.Enum):
     OPAQUE_GLOBAL_WRITES = 'opaque_global_writes'
     DISPATCH_SURFACE = 'dispatch_surface'
     SPELLS_CALLER = 'spells_caller'
+    SPELLS_ARGUMENTS = 'spells_arguments'
     CONSTRUCTORS_ESCAPE = 'constructors_escape'
     CONSTRUCTS_UNSEEN = 'constructs_unseen'
     CODE_LOADS = 'code_loads'

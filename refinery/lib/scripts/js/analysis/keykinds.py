@@ -23,6 +23,7 @@ import weakref
 from dataclasses import dataclass, field
 from typing import Callable, Collection, Iterable, Iterator, NamedTuple
 
+from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.components import strongly_connected_components
 from refinery.lib.scripts.js.analysis.changes import Changed, ProgramFact, RecordChange
 from refinery.lib.scripts.js.analysis.model import (
@@ -168,22 +169,44 @@ def _key_fact(model: SemanticModel, binding: Binding, fact_of: FactOf, read: set
     (`refinery.lib.scripts.js.analysis.model.SemanticModel.entry_overwrite`) holds, wherever a key
     may read it, only what that store and the later writes give it
     (`refinery.lib.scripts.js.analysis.model.SemanticModel.values_past_entry`), whatever a call
-    passes; in the value of that store it reads what the call passed, which may be any key. A
-    parameter holds no `undefined` before a store, as a call gives it a value on entry. The
-    questions that read no fact of the program are asked first, so that only a binding whose values
-    are all spelled reads one.
+    passes; in the value of that store it reads what the call passed, which may be any key. Where
+    both readings hold, each part of the fact is taken from one that bounds it. A parameter holds no
+    `undefined` before a store, as a call gives it a value on entry, and a name no store gives a
+    value holds `undefined` alone. The questions that read no fact of the program are asked first,
+    so that only a binding whose values are all spelled reads one.
     """
     if binding.exported or model.dynamic_references(binding):
         return UNKNOWN_KEYS
+    readings: list[tuple[list, Node | None]] = []
     values, complete = model.values_through_calls(binding, compound_stores=True)
-    entry = None
-    if not complete and (entry := model.entry_overwrite(binding)) is not None:
+    if complete:
+        readings.append((values, None))
+    if (entry := model.entry_overwrite(binding)) is not None:
         values, complete = model.values_past_entry(binding, compound_stores=True)
-    if not complete or not values or model.rewritable_by_code_it_cannot_read(binding):
+        if complete:
+            readings.append((values, strip_parens(entry.right)))
+    if not readings or model.rewritable_by_code_it_cannot_read(binding):
         return UNKNOWN_KEYS
     name_kind, element_kind = _readers(model, fact_of, read)
-    entered = None if entry is None else strip_parens(entry.right)
+    facts = [_values_fact(model, binding, values, entered, name_kind, element_kind) for values, entered in readings]
+    return KeyFact(
+        next((fact.value for fact in facts if not fact.value.anything), ANY_KEY),
+        next((fact.elements for fact in facts if not fact.elements.anything), ANY_KEY),
+    )
 
+
+def _values_fact(
+    model: SemanticModel,
+    binding: Binding,
+    values: list,
+    entered: Node | None,
+    name_kind: NameKind,
+    element_kind: ElementKind,
+) -> KeyFact:
+    """
+    The fact of *binding* where it holds what *values* evaluate to, the value of the store that
+    overwrites a parameter on entry reading the parameter as any key where *entered* is that value.
+    """
     def passed_kind(identifier: JsIdentifier) -> KeyKind:
         return ANY_KEY if model.resolve(identifier) is binding else name_kind(identifier)
 
@@ -277,15 +300,17 @@ class KeyFacts:
         """
         return self.answers.get(binding, UNKNOWN_KEYS)
 
-    def agree(self, fresh: KeyFacts) -> bool:
+    def agree(self, fresh: KeyFacts, bindings: Iterable[Binding]) -> bool:
         """
-        Whether these facts, kept across updates, answer what *fresh*, built from scratch, answers,
-        and are answered again wherever those would be: every binding the answer of a binding in
-        *fresh* read, and everything it read of the model, is one these note it read, and the index
-        holds the notes these keep and no others. These may note more, as for a binding a rename took
-        out of the model with no update dropping it, which costs an answer given again and loses none.
+        Whether these facts, kept across updates, answer what *fresh*, built from scratch over the
+        model holding *bindings*, answers for each of them, and are answered again wherever those
+        would be: every binding the answer of a binding in *fresh* read, and everything it read of
+        the model, is one these note it read, and the index holds the notes these keep and no
+        others. These may hold more, as for a binding a rename took out of the model with no update
+        dropping it, which no reader asks about, and whose notes cost an answer given again and lose
+        none.
         """
-        if self.answers != fresh.answers:
+        if any(self.of(binding) != fresh.of(binding) for binding in bindings):
             return False
         for binding, read in fresh.reads.items():
             if not read <= self.reads.get(binding, frozenset()):
@@ -336,13 +361,13 @@ def update_key_facts(
     every binding whose notes name what changed in the model since the facts were answered
     (*since*, `refinery.lib.scripts.js.analysis.reach.reached_bindings`), and every binding reading
     one dropped, after finding again what each of these reads (`_discover`): what every one of them
-    read is released first, then each is found again, all in the order of their names and
-    declarations (`_in_order`), so that the work of the index of their notes hangs on no order a set
-    of bindings happens to keep. Each is answered with the whole strongly
-    connected component of the reads it stands in, from nothing up to the least fixpoint, so that a
-    fact that shrinks holds nothing up by a cycle, and after every binding it reads that is still
-    to be answered (`_Settling`); a reader outside the component is answered again only where an
-    answer of it moved. The bindings whose fact differs from the one they had before are returned.
+    read is released first, then each is found again, all in the order of their names and places
+    (`_in_order`), so that the work of the index of their notes hangs on no order a set of bindings
+    happens to keep. Each is answered with the whole strongly connected component of the reads it
+    stands in, from nothing up to the least fixpoint, so that a fact that shrinks holds nothing up
+    by a cycle, and after every binding it reads that is still to be answered (`_Settling`); a
+    reader outside the component is answered again only where an answer of it moved. The bindings
+    whose fact differs from the one they had before are returned.
     """
     facts.gone.update(dropped)
     asked: dict[Binding, None] = dict.fromkeys(changed)
@@ -361,10 +386,17 @@ def update_key_facts(
 
 def _in_order(bindings: Iterable[Binding]) -> list[Binding]:
     """
-    The bindings *bindings* by their names and the places of their declarations, an order that
-    hangs on the program alone.
+    The bindings *bindings* by their names, the places of their declarations and the place of the
+    node their scope belongs to, an order that hangs on the program alone.
     """
-    return sorted(bindings, key=lambda binding: (binding.name, [declaration.offset for declaration in binding.declarations]))
+    return sorted(bindings, key=_place)
+
+
+def _place(binding: Binding) -> tuple[str, list[int], int]:
+    """
+    Where *binding* stands, for `_in_order`.
+    """
+    return binding.name, [declaration.offset for declaration in binding.declarations], binding.scope.node.offset
 
 
 class _Settling:

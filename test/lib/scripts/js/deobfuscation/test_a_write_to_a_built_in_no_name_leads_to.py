@@ -37,6 +37,11 @@ A_CONVERSION_AFTER_A_WRITE_THROUGH_A_PROTOTYPE_NO_NAME_LEADS_TO = {
     'a function after a write under a key no conversion reads': (
         F'function W(a) {{ return a + 1; }} {_A_PROTOTYPE_NO_NAME_LEADS_TO}.x = 1; console.log(String(W));'
     ),
+    'a write through a key a function the body declares reads before the store of its parameter': (
+        'Function.prototype.valueOf = function () { return this(); };'
+        ' function a(k) { k = inner - 1; return 0; function inner() { [][k].join = function () { return \'J\'; }; return 0; } }'
+        ' a(\'__proto__\'); console.log([1] + \'\');'
+    ),
 }
 
 _A_CONSTRUCTOR_NO_NAME_LEADS_TO = '\'\'[(\'constr\' + ([] + []) + \'uctor\')]'

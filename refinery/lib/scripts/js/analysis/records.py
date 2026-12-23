@@ -794,7 +794,7 @@ def records_agree(kept: RecordState, fresh: RecordState) -> bool:
         return False
     if not _carried_alike(kept.names, fresh.names) or not _carried_alike(kept.unattributed, fresh.unattributed):
         return False
-    if not kept.keys.agree(fresh.keys):
+    if not kept.keys.agree(fresh.keys, _every_binding(fresh.model)):
         return False
     records = BindingRecords(fresh)
     if not all(records.one_function_holding(binding) is home for binding, home in kept.homes.items()):

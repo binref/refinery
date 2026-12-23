@@ -549,6 +549,8 @@ class TestTheGuardOfTheFolds(TestBase):
             'function a(k) { k = k - 1; return [1, 2][k]; } f(a); a(q);',
             'function a(k) { k = +k; return [1, 2][k]; } f(a);',
             'function a(k) { \'use strict\'; k = k - 0xa0; return [1, 2][k]; } f(a);',
+            'function a(k) { k = k - 1; return [1, 2][k]; } a(q);',
+            'function a(k, j) { k = k - j; return [1, 2][k]; } f(a);',
             'function a(k, x) { k = k - 0xa0; var l = [\'x\', \'y\'], v = l[k]; a.c = a.c || {}; a.c[k] = v; return v; } f(a);',
             (
                 'function a(k) { k = k - 0xa0; var l = [\'x\', \'y\'], s = l[0], m = k + s, v = a.c[m];'
@@ -567,6 +569,9 @@ class TestTheGuardOfTheFolds(TestBase):
             'function a(k) { f([][k]); k = k - 1; } f(a);',
             'function a(k) { k = k - 1; arguments[0] = \'__proto__\'; return [1, 2][k]; } f(a);',
             'function a(k) { k = k - 1; eval(s); return [1, 2][k]; } f(a);',
+            'function a(k) { k = inner - 1; return [1, 2][k]; function inner() { f([][k]); return 0; } } f(a);',
+            'function a(k) { k = k - 1; g(); return [1, 2][k]; } function g() { a.arguments[0] = \'__proto__\'; } f(a);',
+            'function a(k) { k = k - 1; g(); return [1, 2][k]; } function g() { f(a[\'argu\' + \'ments\']); } f(a);',
         ):
             with self.subTest(source=source):
                 self.assertFalse(self._followed(source))
@@ -577,6 +582,8 @@ class TestTheGuardOfTheFolds(TestBase):
             'var c = {}, n = q - 1; f(c[n + g()]);',
             'var c = {}, n = q - 1, s = g(); f(c[n + s + g()]);',
             'var c = {}, s = g(); f(c[void 0 + s]);',
+            'var c = {}, n, s = g(); f(c[n + s]);',
+            'var l = [\'log\', \'warn\']; f(console[l[\'1x\']]);',
         ):
             with self.subTest(source=source):
                 self.assertTrue(self._followed(source))
@@ -584,7 +591,6 @@ class TestTheGuardOfTheFolds(TestBase):
     def test_a_read_under_a_text_that_may_not_begin_with_a_number_is_handed_off(self):
         for source in (
             'var c = {}, s = g(); f(c[s + 1]);',
-            'var c = {}, n, s = g(); f(c[n + s]);',
             'var c = {}, n = q ? 1 : g(), s = g(); f(c[n + s]);',
             'var c = {}, s = g(); f(c[null + s]);',
         ):

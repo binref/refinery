@@ -2261,8 +2261,7 @@ _OPERATOR_PARTS = (
 def _made_of_operators(expression: Node) -> bool:
     """
     Whether *expression* is made of names, literals and operators alone, but `delete`: evaluating
-    it calls no function but those a conversion of what a name holds finds, which no code of the
-    function it stands in can be yet where it opens the body.
+    it calls no function but those a conversion of what a name holds finds.
     """
     return all(
         isinstance(node, _OPERATOR_PARTS) and not (isinstance(node, JsUnaryExpression) and node.operator == 'delete')
@@ -3223,6 +3222,7 @@ class _Fact(enum.Enum):
     IMPORTS_CODE = 'imports_code'
     DISPATCH_SURFACE = 'dispatch_surface'
     SPELLS_CALLER = 'spells_caller'
+    SPELLS_ARGUMENTS = 'spells_arguments'
     CONSTRUCTOR_ESCAPES = 'constructor_escapes'
     CONSTRUCTS_UNSEEN = 'constructs_unseen'
     NOT_A_FUNCTION = 'not_a_function'
@@ -5104,6 +5104,7 @@ class ProgramFacts:
     - *opaque_global_writes*: the stores on the global object under a key only the runtime resolves;
     - *dispatch_surface*: whether text reaches the prototype surface a dispatch walks;
     - *spells_caller*: whether the program may read the `caller` of a function;
+    - *spells_arguments*: whether the program may read the `arguments` of a function;
     - *constructors_escape*: whether a constructor may escape;
     - *constructs_unseen*: whether the program constructs a function without naming it;
     - *code_loads*: the calls by which `require` may load code the text does not hold;
@@ -5122,6 +5123,7 @@ class ProgramFacts:
     opaque_global_writes: tuple[JsMemberExpression, ...]
     dispatch_surface: bool
     spells_caller: bool
+    spells_arguments: bool
     constructors_escape: bool
     constructs_unseen: bool
     code_loads: tuple[Node, ...]
@@ -6518,12 +6520,15 @@ class SemanticModel:
         after the directive prologue, is the plain store `p = E`; the parameters of the function are
         plain names (`refinery.lib.scripts.js.strict.has_simple_parameters`), so that no default
         runs first or keeps a scope of its own; nothing else declares the name; and *E* is made of
-        names, literals and operators alone (`_made_of_operators`), so that nothing runs before the
-        store that could reach a function of the body, which alone could read the parameter. A read
-        of the parameter anywhere but in *E* sees the value of the store or of a later write
+        names, literals and operators alone (`_made_of_operators`), each name a parameter of the
+        function or one outside it, so that nothing runs before the store that could reach a
+        function of the body, which alone could read the parameter: a function the body declares is
+        made on entry, and converting it may call it. And the program may read the `arguments` of no
+        function (`spells_arguments`), through which JScript writes a parameter of the call running.
+        A read of the parameter anywhere but in *E* sees the value of the store or of a later write
         (`values_past_entry`).
         """
-        if len(binding.declarations) != 1:
+        if len(binding.declarations) != 1 or self.spells_arguments():
             return None
         declared = _declared_parameter(binding.declarations[0])
         if declared is None or not has_simple_parameters(function := declared[0]):
@@ -6544,6 +6549,15 @@ class SemanticModel:
             or not _made_of_operators(store.right)
         ):
             return None
+        own = {self.parameter_scope(function), self.function_scope(function)}
+        for node in store.right.walk():
+            if (
+                isinstance(node, JsIdentifier)
+                and (named := self.resolve(node)) is not None
+                and named.scope in own
+                and named.kind is not BindingKind.PARAM
+            ):
+                return None
         return store
 
     @read_path(ReadKind.VALUES, subject='binding')
@@ -7633,15 +7647,26 @@ class SemanticModel:
         """
         return self._facts().spells_caller
 
-    def _may_read_caller_at(self, node: Node) -> bool:
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.SPELLS_ARGUMENTS,))
+    def spells_arguments(self) -> bool:
         """
-        Whether *node* may read the `caller` of a function, in the sense of `spells_caller`.
+        Whether the program may read the `arguments` of a function, in the sense `spells_caller`
+        reads `caller`: outside strict mode `g.arguments` is the `arguments` object of the call of
+        `g` that is running, and in JScript writing an element of it writes the parameter it maps.
+        A program that spells the name only as the `arguments` of its own functions reads no such
+        property. A fact of the program (`ProgramFacts`).
+        """
+        return self._facts().spells_arguments
+
+    def _may_read_property_at(self, node: Node, name: str) -> bool:
+        """
+        Whether *node* may read the property *name* of a function, in the sense of `spells_caller`.
         """
         if isinstance(node, (JsStringLiteral, JsTemplateLiteral)):
-            return string_spells(node, 'caller')
+            return string_spells(node, name)
         if isinstance(node, JsMemberExpression) and node.computed:
-            return key_spells(node, 'caller')
-        if not isinstance(node, JsIdentifier) or node.name != 'caller':
+            return key_spells(node, name)
+        if not isinstance(node, JsIdentifier) or node.name != name:
             return False
         parent = node.parent
         if isinstance(parent, JsProperty) and isinstance(parent.parent, JsObjectPattern):
@@ -7986,14 +8011,18 @@ class SemanticModel:
         """
         The names of `refinery.lib.scripts.js.keys.STRINGS_READ_ANYWHERE` whose readers answer no
         for this program, so that a string spelling one anywhere would change an answer: one
-        spelling `constructor` lets a constructor escape (`constructors_may_escape`), and one
-        spelling `caller` may read the function that called another (`spells_caller`).
+        spelling `constructor` lets a constructor escape (`constructors_may_escape`), one spelling
+        `caller` may read the function that called another (`spells_caller`), and one spelling
+        `arguments` may read the `arguments` of the call of a function that runs
+        (`spells_arguments`).
         """
         unseen: set[str] = set()
         if not self.constructors_may_escape():
             unseen.add('constructor')
         if not self.spells_caller():
             unseen.add('caller')
+        if not self.spells_arguments():
+            unseen.add('arguments')
         return frozenset(unseen)
 
     def literal_shows_a_name(self, replaced: Node, text: str, string: bool) -> bool:
@@ -9449,6 +9478,7 @@ class SemanticModel:
             parts.opaque_writes,
             parts.holds(_Fact.DISPATCH_SURFACE),
             parts.holds(_Fact.SPELLS_CALLER),
+            parts.holds(_Fact.SPELLS_ARGUMENTS),
             parts.holds(_Fact.CONSTRUCTOR_ESCAPES),
             parts.holds(_Fact.CONSTRUCTS_UNSEEN),
             code_loads,
@@ -9496,8 +9526,10 @@ class SemanticModel:
                 writes.append((index, node))
             if self._reaches_dispatch_surface(node):
                 facts.add(_Fact.DISPATCH_SURFACE)
-            if self._may_read_caller_at(node):
+            if self._may_read_property_at(node, 'caller'):
                 facts.add(_Fact.SPELLS_CALLER)
+            if self._may_read_property_at(node, 'arguments'):
+                facts.add(_Fact.SPELLS_ARGUMENTS)
             if isinstance(node, JsBinaryExpression):
                 if node.operator == '+':
                     concatenations.append(node)
