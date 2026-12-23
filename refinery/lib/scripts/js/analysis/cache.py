@@ -385,6 +385,8 @@ class ModelCache(ModelCacheBase):
         """
         if fact is RunFact.FOLLOWED:
             return self.assuming or self.intrinsic_writes.followable
+        if fact is RunFact.BOUNDED:
+            return self.assuming or not self.intrinsic_writes.ownerless_unbounded
         settlement = self.records.settlement
         return settlement is not None and settlement.settled(tree_version(self.root))
 

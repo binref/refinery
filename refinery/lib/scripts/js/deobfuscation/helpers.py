@@ -460,9 +460,18 @@ def property_absent_from_written_chain(
     costs the pipeline a pass rather than an expression — namespace flattening and the dispatcher
     unwrapper — and the interpreter's anchored arm, whose justification is the tampering oracle
     having answered the reflection term at the anchor. Every caller that folds one expression takes
-    `property_provably_absent`, which keeps both arms and gains nothing by the weaker question.
+    `property_provably_absent`, which keeps both arms and gains nothing by the weaker question. A
+    write through a value no name leads to under a key the scan bounds is asked of *key* here as
+    well (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.key_unwritten_for_no_owner`),
+    since no name answers for it.
     """
-    return _absent(value_type, key, None if effects is None else effects.chain_roots_unwritten)
+    if effects is None:
+        return _absent(value_type, key, None)
+    return _absent(
+        value_type,
+        key,
+        lambda kind: effects.chain_roots_unwritten(kind) and effects.key_unwritten_for_no_owner(key),
+    )
 
 
 def property_is_inherited_from_an_intact_chain(

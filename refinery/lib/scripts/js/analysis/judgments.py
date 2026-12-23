@@ -254,6 +254,12 @@ like `_SPEC_GLOBAL_INTRINSICS`, but resting on that host assumption rather than 
 _GLOBAL_DATA_PROPERTIES = _SPEC_GLOBAL_INTRINSICS | _HOST_GLOBAL_INTRINSICS
 
 _POISON_PILL_PROPERTIES = frozenset({'caller', 'arguments', '__proto__'})
+
+_PROTOTYPE_REPLACING_KEY = '__proto__'
+"""
+The key a write through which replaces the prototype of what it writes, so that a read passing it
+then passes prototypes no question about the chain names.
+"""
 """
 Property names whose read is never treated as getter-free even off an otherwise trusted base. `caller`
 and `arguments` are the poison-pill accessors on strict and built-in functions — reading one may throw a
@@ -606,6 +612,17 @@ class RunRecords:
             return True
         self.refuse()
         return False
+
+    @read_path(ReadKind.RUN, yes=(RunFact.BOUNDED,), no=(RunFact.UNBOUNDED,))
+    def bounded(self, writes: IntrinsicWrites) -> bool:
+        """
+        Whether the write scan *writes*, as the run reads it, bounds the keys of every write it
+        makes through a value no name leads to
+        (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.ownerless_unbounded`). A
+        caller that refuses a fold because of a no tells the run (`RunRecords.refuse`); one that
+        asks only to learn whether a slower question is due tells nothing.
+        """
+        return not writes.ownerless_unbounded
 
     def refuse(self) -> None:
         """
@@ -1974,9 +1991,23 @@ class EffectJudgments:
         read, writes a computed key on, or installs a descriptor on from a value it cannot read —
         answers `True` for every key, and so does a name outside
         `refinery.lib.scripts.js.analysis.intrinsics.KEYED_WRITE_ROOTS`, which the scan records
-        nothing about at all.
+        nothing about at all. A write through a value no name leads to under a key the scan cannot
+        bound is no part of the answer, which every analysis kept across passes reads: a fold that
+        calls a method asks it apart (`keys_bounded`).
         """
         return self.intrinsic_writes.key_written(name, key)
+
+    def keys_bounded(self) -> bool:
+        """
+        Whether every write through a value no name leads to stores under keys the scan bounds
+        (`RunRecords.bounded`): one that may store under any key, as `[][k][q] = f` does for a `q`
+        that may hold anything, may have replaced any method a fold calls. Only a fold asks it, as
+        a question about the run; a no is told the run, which may assume the write stores nothing.
+        """
+        if self._records.bounded(self.intrinsic_writes):
+            return True
+        self._records.refuse()
+        return False
 
     def builtin_keys_unwritten(self, owner: str, keys: Iterable[str]) -> bool:
         """
@@ -2005,11 +2036,11 @@ class EffectJudgments:
         """
         Whether reading each hole of the array *values* off its chain gives `undefined`: the program
         writes none of the indices it has holes at on `Array.prototype` or `Object.prototype`, by
-        name or through a value no name leads to (`holes_unwritten`). Where it writes no index on
-        either at all, the elements are not looked at.
+        name or through a value no name leads to, and replaces neither prototype
+        (`holes_unwritten`). Where neither may supply any index, the elements are not looked at.
         """
         writes = self.intrinsic_writes
-        if not writes.indices_written('Array') and not writes.indices_written('Object'):
+        if not writes.index_may_be_supplied('Array') and not writes.index_may_be_supplied('Object'):
             return True
         return self.holes_unwritten(index for index, element in enumerate(values) if element is JS_HOLE)
 
@@ -2017,21 +2048,37 @@ class EffectJudgments:
         """
         Whether the program writes *key* on none of the prototypes a read of it off a value of
         *value_type* passes, the one that supplies the methods of the type and `Object.prototype`,
-        by name or through a value no name leads to (`builtin_keys_unwritten`). A type no built-in
-        owns the prototype of answers no.
+        by name or through a value no name leads to (`builtin_keys_unwritten`), and replaces none
+        of them through `__proto__`, after which the read passes prototypes no question names. A
+        type no built-in owns the prototype of answers no.
         """
         owner = PROTOTYPE_OWNERS.get(value_type.__name__)
         if owner is None:
             return False
-        return all(self.builtin_keys_unwritten(root, (key,)) for root in (owner, *INHERITED_CHAIN_ROOTS))
+        keys = (key, _PROTOTYPE_REPLACING_KEY)
+        return all(self.builtin_keys_unwritten(root, keys) for root in (owner, *INHERITED_CHAIN_ROOTS))
+
+    def key_unwritten_for_no_owner(self, key: str) -> bool:
+        """
+        Whether no write through a value no name leads to may store *key*, or replace a prototype
+        through `__proto__`, on a built-in object
+        (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.written_for_no_owner`): the
+        part of `chain_key_unwritten` that no question about names answers.
+        """
+        writes = self.intrinsic_writes
+        return not any(writes.written_for_no_owner('Object', each) for each in (key, _PROTOTYPE_REPLACING_KEY))
 
     def holes_unwritten(self, holes: Iterable[int]) -> bool:
         """
         Whether the program writes none of the indices *holes* of an array on the prototypes a read
-        of a hole reaches, `Array.prototype` and `Object.prototype` (`builtin_keys_unwritten`):
-        after `Object.prototype[0] = 'X'`, `[, 'a'].join('-')` gives `X-a`.
+        of a hole reaches, `Array.prototype` and `Object.prototype` (`builtin_keys_unwritten`), and
+        replaces neither through `__proto__`: after `Object.prototype[0] = 'X'`, `[, 'a'].join('-')`
+        gives `X-a`. An array without holes asks nothing.
         """
         keys = [str(index) for index in holes]
+        if not keys:
+            return True
+        keys.append(_PROTOTYPE_REPLACING_KEY)
         return self.builtin_keys_unwritten('Array', keys) and self.builtin_keys_unwritten('Object', keys)
 
     def typed_array_chain_unwritten(self) -> bool:
@@ -2652,11 +2699,12 @@ class EffectJudgments:
         """
         Whether the method the call through *callee* reads off the built-in *owner* names is one the
         program writes neither by name nor through a value no name leads to, with every key it reads
-        besides (`method_keys_unwritten`). A method under a key the text does not spell is no
-        built-in a fold looks up.
+        besides (`method_keys_unwritten`), and no write through such a value may store under any
+        key (`keys_bounded`). A method under a key the text does not spell is no built-in a fold
+        looks up.
         """
         method = key_text(callee)
-        return method is None or self.method_keys_unwritten(owner, method)
+        return method is None or self.method_keys_unwritten(owner, method) and self.keys_bounded()
 
     def _is_trusted_global_read(self, member: JsMemberExpression) -> bool:
         """

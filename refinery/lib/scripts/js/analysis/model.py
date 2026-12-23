@@ -1246,25 +1246,54 @@ def _prototype_surface_escapes(access: JsMemberExpression) -> bool:
     """
     Whether the prototype-surface value the member *access* yields can be written through or flow
     onward. The chain above it is climbed while its keys keep yielding the surface
-    (`_PROTOTYPE_KEEPING_KEYS`, and a key not statically known stays conservative); a write
-    reached on that climb lands on the surface and counts, and so does a chain result that is
-    neither invoked nor consumed as a bare verdict, since an escape may be the surface itself
-    under a new name. A read of any other key ends the climb holding an ordinary property, and a
-    write into the access's own key merely swaps one object's chain, so neither counts.
+    (`_prototype_surface_climbed`); a write reached on that climb lands on the surface and counts,
+    and so does a chain result that flows onward (`_prototype_surface_flows_onward`). A read of
+    any other key ends the climb holding an ordinary property, which does not count.
+    """
+    end, outer = _prototype_surface_climbed(access)
+    if outer is None:
+        return _flows_onward(end)
+    return is_member_write_target(outer)
+
+
+def _prototype_surface_flows_onward(access: JsMemberExpression) -> bool:
+    """
+    Whether the prototype-surface value the member *access* yields, or one the chain above it
+    yields while its keys keep yielding the surface (`_prototype_surface_climbed`), flows onward
+    as a value: it is neither invoked, nor written into, nor consumed as a bare verdict, since an
+    escape may be the surface itself under a new name. A write through it, as in
+    `[].constructor.prototype.x = 1`, lands on the surface and hands it to no code; the write scan
+    answers for what it stores (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites`).
+    """
+    end, outer = _prototype_surface_climbed(access)
+    return outer is None and _flows_onward(end)
+
+
+def _prototype_surface_climbed(access: JsMemberExpression) -> tuple[JsMemberExpression, JsMemberExpression | None]:
+    """
+    The chain above the member *access* climbed while its keys keep yielding a prototype surface
+    (`_PROTOTYPE_KEEPING_KEYS`, and a key not statically known stays conservative): the last
+    access of the climb, and the access of another key that ends it, or `None` where none does.
     """
     cursor: JsMemberExpression = access
     while True:
         outer = enclosing_member_access(cursor)
-        if outer is None:
-            if _is_invocation_of(enclosing_operator(cursor), cursor):
-                return False
-            if is_member_write_target(cursor):
-                return False
-            return not _read_forwards_no_alias(cursor)
-        if key_may_be(outer, _PROTOTYPE_KEEPING_KEYS):
-            cursor = outer
-            continue
-        return is_member_write_target(outer)
+        if outer is None or not key_may_be(outer, _PROTOTYPE_KEEPING_KEYS):
+            return cursor, outer
+        cursor = outer
+
+
+def _flows_onward(access: JsMemberExpression) -> bool:
+    """
+    Whether what the member *access* yields flows onward as a value: it is neither invoked, nor
+    the target of a write into its own key, which merely swaps one object's chain, nor consumed
+    as a bare verdict (`_read_forwards_no_alias`).
+    """
+    if _is_invocation_of(enclosing_operator(access), access):
+        return False
+    if is_member_write_target(access):
+        return False
+    return not _read_forwards_no_alias(access)
 
 
 def walk_skipping_functions(stmts: list) -> Iterator[Node]:
@@ -4580,12 +4609,13 @@ def _is_reflective_member(
 
     A `constructor` key is one more spelling of the read: what it hands out is a constructor — off
     a function value, the `Function` intrinsic itself — which compiles strings the way the named
-    intrinsic does. It counts where its yield flows onward (`_prototype_surface_escapes`), and where
-    it may build code from text where it is read, called with an argument directly or through
-    `call` or `apply`, or read for `bind`, off a value whose constructor may build code
+    intrinsic does. It counts where its yield flows onward (`_prototype_surface_flows_onward`), and
+    where it may build code from text where it is read, called with an argument directly or
+    through `call` or `apply`, or read for `bind`, off a value whose constructor may build code
     (`_builds_code_on_the_spot`); one feeding a further read of an ordinary key, such as
-    `.constructor.name`, is left uncounted. A key in *trusted*, which the model takes for no
-    surface (`SemanticModel.trust_eval`), counts for none.
+    `.constructor.name`, or a write through its prototype, as `[].constructor.prototype.x = 1`, is
+    left uncounted: neither hands the constructor to code. A key in *trusted*, which the model
+    takes for no surface (`SemanticModel.trust_eval`), counts for none.
     """
     if (
         key_text(member) is None
@@ -4599,7 +4629,7 @@ def _is_reflective_member(
     return (
         'constructor' not in trusted
         and key_may_be(member, _CONSTRUCTOR)
-        and (_prototype_surface_escapes(member) or _builds_code_on_the_spot(member))
+        and (_prototype_surface_flows_onward(member) or _builds_code_on_the_spot(member))
         and code_key(member, _CONSTRUCTOR, assumptions) is not None
     )
 
@@ -4852,8 +4882,9 @@ def _reaches_beyond_its_names(source: str, function: bool, environment: HostEnvi
     installs what a read of a global name may run
     (`refinery.lib.scripts.js.analysis.summaries.global_installs`), binds or writes a global some
     host the environment covers has (`HostEnvironment.has_a_global`), as `escape = f` replaces the
-    `escape` a fold trusts, or its write scan finds a key of a watched built-in written or a write
-    through a value no name leads to (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites`).
+    `escape` a fold trusts, or its write scan finds a key of a watched built-in written, a watched
+    built-in written under a key it cannot bound, or a write through a value no name leads to
+    (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites`).
     A site running such code may replace a built-in a fold trusts, so it is opaque. A built-in the
     code hands back or hands to a function of the file is not: the trusting model accepts what the
     program does with a value code from a text gives it, and the code of the file is scanned where
@@ -4872,8 +4903,9 @@ def _reaches_beyond_its_names(source: str, function: bool, environment: HostEnvi
             not intrinsics_pristine(model)
             or not global_installs(model).pristine
             or any(environment.has_a_global(name) for name in model.root_scope.bindings)
-            or any(keys for keys in writes.keys.values())
+            or any(keys is None or keys for keys in writes.keys.values())
             or writes.ownerless != NO_KEY
+            or writes.ownerless_unbounded
         )
     _held_reaches.put(source, (function, environment), found)
     return found

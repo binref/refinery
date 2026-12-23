@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Iterable, Iterator, Mapping, NamedTuple, Seque
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.units import covering_unit
+from refinery.lib.scripts.js.analysis.environment import HostEnvironment, typeof_of_global
 from refinery.lib.scripts.js.analysis.keykinds import FactOf, expression_key_kind, member_key_kind
 from refinery.lib.scripts.js.analysis.model import (
     _TESTED_FORMS,
@@ -255,11 +256,30 @@ The keys a method of an array writes on its receiver (`_ARRAY_RECEIVER_WRITING_M
 """
 
 
-def _is_an_index(key: str) -> bool:
+def _a_fold_may_trust(name: str, environment: HostEnvironment) -> bool:
     """
-    Whether *key* is an array index (`refinery.lib.scripts.js.numbers.canonical_array_index`).
+    Whether a fold may trust the global *name* as a built-in, and so rely on the program writing
+    it nowhere: a name the scan watches (`ESCAPE_WATCHED_ROOTS`), one the global object of a host
+    has (`refinery.lib.scripts.js.analysis.environment.HostEnvironment.has_a_global`), or one
+    whose `typeof` the host answers
+    (`refinery.lib.scripts.js.analysis.environment.typeof_of_global`). A fold trusts a name only
+    to run the built-in it names or to read what a host holds under it.
     """
-    return canonical_array_index(key) is not None
+    return (
+        name in ESCAPE_WATCHED_ROOTS
+        or environment.has_a_global(name)
+        or typeof_of_global(name, environment) is not None
+    )
+
+
+def _supplies_an_index(key: str) -> bool:
+    """
+    Whether writing *key* on an object may make it supply a value under an array index: *key* is
+    one (`refinery.lib.scripts.js.numbers.canonical_array_index`), or `__proto__`, which gives it
+    a prototype that may hold any.
+    """
+    return key == '__proto__' or canonical_array_index(key) is not None
+
 
 _PROTOTYPE_READERS = frozenset({'getPrototypeOf'})
 
@@ -383,19 +403,20 @@ class _BuiltinReach:
         for member in _written_members(_write_target(node)):
             if member.object is not None and self.unattributed(member.object):
                 stored = (stored or NO_KEY).united(member_key_kind(self.model, member, fact_of))
-        if isinstance(node, JsCallExpression):
-            callee = strip_parens(node.callee)
+        if isinstance(node, (JsCallExpression, JsTaggedTemplateExpression)):
+            callee = strip_parens(node.callee if isinstance(node, JsCallExpression) else node.tag)
             if isinstance(callee, JsMemberExpression) and callee.object is not None:
                 if key_may_be(callee, RECEIVER_WRITING_METHODS) and self._may_be_a_builtin(callee.object):
                     stored = (stored or NO_KEY).united(self._receiver_written(node, callee))
         return stored
 
-    def _receiver_written(self, call: JsCallExpression, callee: JsMemberExpression) -> KeyKind:
+    def _receiver_written(self, call: JsCallExpression | JsTaggedTemplateExpression, callee: JsMemberExpression) -> KeyKind:
         """
         The keys the method *callee* reads off its receiver may store there when *call* calls it,
-        for a method that may write its receiver (`stored_at`): the indices and `length` for a
-        method of an array, and the key of the first argument for an accessor installer
-        (`refinery.lib.scripts.js.model.RECEIVER_INSTALL_METHODS`).
+        or a tagged template does: the indices and `length` for a method of an array that writes
+        its receiver (`stored_at`), and the key of the first argument for an accessor installer
+        (`refinery.lib.scripts.js.model.RECEIVER_INSTALL_METHODS`), which for a tagged template is
+        the array of its strings.
         """
         fact_of = self.aliases.records.key_fact_of
         method = member_key_kind(self.model, callee, fact_of)
@@ -403,6 +424,8 @@ class _BuiltinReach:
         if method.may_be(_ARRAY_RECEIVER_WRITING_METHODS):
             written = _ELEMENTS_AND_LENGTH
         if method.may_be(RECEIVER_INSTALL_METHODS):
+            if isinstance(call, JsTaggedTemplateExpression):
+                return ANY_KEY
             first = call.arguments[0] if call.arguments else None
             if isinstance(first, JsSpreadElement):
                 return ANY_KEY
@@ -502,15 +525,17 @@ class IntrinsicWrites:
     (`_BuiltinReach.stored_at`), wherever the scan can bound them:
     `[].__proto__.__proto__.constructor = C` writes `constructor` on `Object.prototype` through a
     chain rooted at `Array`, `var o = {}; o.__proto__.x = 1` writes `x` through no root at all, and
-    `[][k].push(1)` writes an index and `length`. *followable* says whether the scan follows every
-    write the program makes on a built-in object, by name or by the keys *ownerless* bounds: no
-    write through such a value stores under a key the scan cannot bound (`a[i][j] = v` for an `i`
-    that may hold anything), none hands such a value off, no watched name is handed off, nor read
-    as a property and handed off or written through, where the scan records the escape by key
-    alone (`_KEY_RECORDED_ROOTS`), and, under the model that suspects code it cannot read, no call
-    runs through a key the reflection check leaves uncounted (`_constructs_through_an_unread_key`).
-    A fold that reads a built-in's chain or converts an object without spelling its owner asks it
-    on top of the questions about the keys it reads.
+    `[][k].push(1)` writes an index and `length`; *ownerless_unbounded* says whether such a write
+    stores under a key the scan cannot bound, as `a[i][j] = v` does for an `i` that may hold
+    anything, after which any key may be written on any built-in. *followable* says whether the
+    scan follows every write the program makes on a built-in object, by name or by the keys
+    *ownerless* bounds: no write stores under a key the scan cannot bound, no value that may be a
+    built-in object no name leads to is handed off, no watched name is handed off, nor read as a
+    property and handed off or written through, where the scan records the escape by key alone
+    (`_KEY_RECORDED_ROOTS`), and, under the model that suspects code it cannot read, no call runs
+    through a key the reflection check leaves uncounted (`_constructs_through_an_unread_key`). A
+    fold that reads a built-in's chain or converts an object without spelling its owner asks it on
+    top of the questions about the keys it reads.
 
     The three are produced together because they are read off the same nodes and must not
     disagree: a name recorded in one for a reason the other cannot express is a name one caller
@@ -526,6 +551,7 @@ class IntrinsicWrites:
     aliases: _IntrinsicAliases
     followable: bool
     ownerless: KeyKind
+    ownerless_unbounded: bool
     state: ScanState | None = None
 
     @read_path(ReadKind.WRITTEN, subject='name')
@@ -537,7 +563,9 @@ class IntrinsicWrites:
         that may be any built-in object, under a key the scan bounds (`ownerless`). A name whose
         written keys cannot be bounded answers `True` for every key, and so does a name outside
         `KEYED_WRITE_ROOTS`, which the scan records nothing about at all. A write through such a
-        value under a key the scan cannot bound is answered by `followable` alone. See
+        value under a key the scan cannot bound (`ownerless_unbounded`) is no part of the answer:
+        a fold asks it apart, as a question about the run
+        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.keys_bounded`). See
         `refinery.lib.scripts.js.analysis.effects.EffectModel.global_key_written` for why the
         question is asked of a name rather than of a receiver.
         """
@@ -547,19 +575,29 @@ class IntrinsicWrites:
         return keys is None or key in keys
 
     @read_path(ReadKind.WRITTEN, subject='name')
-    def indices_written(self, name: str) -> bool:
+    def written_for_no_owner(self, name: str, key: str) -> bool:
         """
-        Whether the program may write an array index on a built-in object of the global *name*, as
+        Whether a write through a value no name leads to may store *key* on a built-in object of
+        the global *name*, one the scan records keys for, under a key the scan bounds
+        (`ownerless`): the part of `key_written` no write by name answers.
+        """
+        return name in KEYED_WRITE_ROOTS and self.ownerless.may_be(frozenset({key}))
+
+    @read_path(ReadKind.WRITTEN, subject='name')
+    def index_may_be_supplied(self, name: str) -> bool:
+        """
+        Whether a built-in object of the global *name* may supply a value under an array index, as
         `key_written` answers for any one key: a key written on it, or one written through a value
-        no name leads to (`ownerless`), is or may be a canonical index, or its keys are unbounded.
+        no name leads to (`ownerless`), is or may be a canonical index or `__proto__`, which
+        replaces the prototype behind it, or its keys are unbounded.
         """
         if name not in KEYED_WRITE_ROOTS:
             return True
         ownerless = self.ownerless
-        if ownerless.numbers or ownerless.numeric_led or any(map(_is_an_index, ownerless.texts)):
+        if ownerless.numbers or ownerless.numeric_led or any(map(_supplies_an_index, ownerless.texts)):
             return True
         keys = self.keys.get(name, frozenset())
-        return keys is None or any(map(_is_an_index, keys))
+        return keys is None or any(map(_supplies_an_index, keys))
 
     @property
     def binding_records(self) -> BindingRecords:
@@ -646,11 +684,14 @@ class IntrinsicWrites:
 
     def records_more_than(self, other: WrittenRecord) -> bool:
         """
-        Whether this scan records a written name, a key written on a name, a name whose written
-        keys it cannot bound, or a key written through a value no name leads to (`ownerless`), that
-        the record *other* of another scan does not record.
+        Whether this scan records a written name a fold may trust as a built-in
+        (`_a_fold_may_trust`), a key written on a name, a name whose written keys it cannot bound,
+        or a key written through a value no name leads to (`ownerless`), that the record *other* of
+        another scan does not record. A name no fold trusts is one no fold relied on being
+        unwritten: `global._H = h`, which decoding a string reveals, writes a name nothing asks.
         """
-        if self.names - other.names:
+        environment = self.aliases.model.environment
+        if any(_a_fold_may_trust(name, environment) for name in self.names - other.names):
             return True
         for name, keys in self.keys.items():
             known = other.keys.get(name, frozenset())
@@ -735,8 +776,10 @@ class WriteSpeculation:
 
     def observe(self, writes: IntrinsicWrites) -> IntrinsicWrites:
         """
-        The build *writes* of the scan as the run reads it: presented as following every write
-        while the assumption holds, and as it is once the assumption is discharged. Raises
+        The build *writes* of the scan as the run reads it: presented as following every write,
+        and as writing through no name under no key it cannot bound
+        (`IntrinsicWrites.ownerless_unbounded`), while the assumption holds, and as it is once the
+        assumption is discharged. Raises
         `SpeculationRefuted` where *writes* records more than the build before it, and at every
         build once that has happened. The keys written for no owner (`IntrinsicWrites.ownerless`)
         are presented as they are: they are part of the record each fold reads, which no later
@@ -753,7 +796,7 @@ class WriteSpeculation:
         if writes.followable:
             self.state = SpeculationState.DISCHARGED
             return writes
-        return replace(writes, followable=True)
+        return replace(writes, followable=True, ownerless_unbounded=False)
 
 
 class UnfollowedWriteRefusals:
@@ -879,17 +922,19 @@ def composed_writes(model: SemanticModel, parts: Iterable[WrittenPart], aliases:
     """
     The scan of *model* whose parts are *parts*, read through the relation *aliases*: the names its
     scopes bind, whose keys a watched one of them leaves unbounded, and the union of the names, of
-    the keys of each name, of the keys written for no owner, and whether every part follows every
-    write it makes.
+    the keys of each name, of the keys written for no owner, whether a part writes for no owner
+    under a key it cannot bound, and whether every part follows every write it makes.
     """
     names: set[str] = set(bound_names(model))
     keys: dict[str, set[str] | None] = {name: None for name in names & KEYED_WRITE_ROOTS}
     followable = True
     ownerless = NO_KEY
+    ownerless_unbounded = False
     for part in parts:
         names.update(part.names)
         followable = followable and part.followable
         ownerless = ownerless.united(part.ownerless)
+        ownerless_unbounded = ownerless_unbounded or part.ownerless_unbounded
         for name, written in part.keys.items():
             if written is None:
                 keys[name] = None
@@ -901,6 +946,7 @@ def composed_writes(model: SemanticModel, parts: Iterable[WrittenPart], aliases:
         aliases,
         followable,
         ownerless,
+        ownerless_unbounded,
     )
 
 
@@ -910,7 +956,8 @@ class WrittenPart(NamedTuple):
     (`build_intrinsic_writes`): the names it writes, the keys it writes on each watched name, or
     `None` for a name whose keys it cannot bound, whether the scan follows every write it makes on
     a built-in object, what the keys may be it writes through a value that may be a built-in object
-    no name leads to (`IntrinsicWrites.ownerless`), and what its computation read outside the unit
+    no name leads to (`IntrinsicWrites.ownerless`) and whether it writes so under a key it cannot
+    bound (`IntrinsicWrites.ownerless_unbounded`), and what its computation read outside the unit
     (`refinery.lib.scripts.js.analysis.reads.ReadNotes`), or `None` where it read nothing beyond the
     built-in names of the bindings the code of the unit references and whether they may hold a
     built-in object no name leads to. It also holds what it assumed of each key among its nodes it
@@ -923,6 +970,7 @@ class WrittenPart(NamedTuple):
     keys: Mapping[str, frozenset[str] | None]
     followable: bool
     ownerless: KeyKind
+    ownerless_unbounded: bool
     notes: ReadNotes | None
     assumed: tuple[tuple[Node, frozenset[str] | None], ...]
 
@@ -931,7 +979,7 @@ _NO_NAMES: frozenset[str] = frozenset()
 
 _NO_KEYS: Mapping[str, frozenset[str] | None] = MappingProxyType({})
 
-_UNWRITTEN = WrittenPart(_NO_NAMES, _NO_KEYS, True, NO_KEY, None, ())
+_UNWRITTEN = WrittenPart(_NO_NAMES, _NO_KEYS, True, NO_KEY, False, None, ())
 
 INDEXED_KINDS = frozenset({ReadKind.NAMES, ReadKind.UNATTRIBUTED, ReadKind.KEYS})
 """
@@ -991,6 +1039,7 @@ def _written_part(
 
     followable = True
     ownerless = NO_KEY
+    ownerless_unbounded = False
 
     def record_escape(watched: frozenset[str]) -> None:
         nonlocal followable
@@ -1000,9 +1049,10 @@ def _written_part(
             followable = False
 
     def record_ownerless(stored: KeyKind) -> None:
-        nonlocal followable, ownerless
+        nonlocal followable, ownerless, ownerless_unbounded
         if stored.anything:
             followable = False
+            ownerless_unbounded = True
         else:
             ownerless = ownerless.united(stored)
 
@@ -1043,22 +1093,24 @@ def _written_part(
             continue
         if isinstance(node, JsCallExpression):
             for install in accessor_installs(node):
+                installed = ANY_KEY if install.key is None else KeyKind(frozenset({install.key}))
                 if install.target is None:
-                    followable = False
+                    record_ownerless(installed)
                     continue
                 record(aliases.names_at(install.target, assumed), install.key)
                 if reach.unattributed(install.target):
-                    record_ownerless(ANY_KEY if install.key is None else KeyKind(frozenset({install.key})))
+                    record_ownerless(installed)
                 if install.key is not None and model.may_be_the_global_object(install.target):
                     record(frozenset({install.key}), None)
     held = assumed.items()
-    if not names and not keys and followable and ownerless == NO_KEY and not held:
+    if not names and not keys and followable and ownerless == NO_KEY and not ownerless_unbounded and not held:
         return _UNWRITTEN
     return WrittenPart(
         frozenset(names) if names else _NO_NAMES,
         {name: None if written is None else frozenset(written) for name, written in keys.items()} if keys else _NO_KEYS,
         followable,
         ownerless,
+        ownerless_unbounded,
         None,
         held,
     )
@@ -1870,10 +1922,10 @@ def spelled_owners(node: Node, assumptions: KeyAssumptions) -> frozenset[str]:
     The scan attributes a write through such a spelling, a descriptor installed on it and its
     hand-off to the owner, as it attributes those of `Array.prototype` to `Array`, so that it
     records the same names and keys whether a program spells a built-in object through a literal or
-    names it. A write through a spelling stays one the scan does not follow for certain
-    (`_BuiltinReach`), whose certain key the scan also records for no owner
-    (`IntrinsicWrites.ownerless`): a program that replaced the mechanism the spelling goes through
-    writes elsewhere.
+    names it. A write through a spelling stays one the scan does not follow for certain by name
+    (`_BuiltinReach`): its keys count as written on every built-in object
+    (`IntrinsicWrites.ownerless`), since a program that replaced the mechanism the spelling goes
+    through writes elsewhere.
     """
     if isinstance(node, JsMemberExpression):
         if not key_may_be(node, PROTOTYPE_CHAIN_PROPERTIES):

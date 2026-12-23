@@ -1140,6 +1140,14 @@ class TestSemanticModel(TestBase):
         _, model = _model("t(''.__proto__.constructor.name);")
         self.assertFalse(model.has_reflection_surface())
 
+    def test_a_write_through_the_prototype_a_constructor_read_reaches_is_not_a_reflection_surface(self):
+        _, model = _model('(function () {}).constructor.prototype.y = 2;')
+        self.assertFalse(model.has_reflection_surface())
+
+    def test_a_constructor_read_through_a_prototype_handed_on_is_a_reflection_surface(self):
+        _, model = _model('t((function () {}).constructor.prototype.constructor);')
+        self.assertTrue(model.has_reflection_surface())
+
     def test_local_reachable_by_eval_inside_its_function(self):
         ast, model = _model("function f(){ var x; eval('x'); }")
         self.assertTrue(model.reflection_can_reach(model.binding_of(self._decl(ast, model, 'x'))))

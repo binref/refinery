@@ -105,14 +105,16 @@ class _Counts:
     (*written*); per name and key, the parts writing the key (*keys*); per name, the parts leaving
     its keys unbounded (*unbounded*); per part of a key kind (`_kind_parts`), the parts writing a
     key of that part for no owner (*ownerless*,
-    `refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.ownerless`); and the parts that do
-    not follow every write (*unfollowed*).
+    `refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.ownerless`); the parts writing for
+    no owner under a key they cannot bound (*ownerless_unbounded*); and the parts that do not follow
+    every write (*unfollowed*).
     """
     bound: Counter[str] = field(default_factory=Counter)
     written: Counter[str] = field(default_factory=Counter)
     keys: dict[str, Counter[str]] = field(default_factory=dict)
     unbounded: Counter[str] = field(default_factory=Counter)
     ownerless: Counter[str | _KindPart] = field(default_factory=Counter)
+    ownerless_unbounded: int = 0
     unfollowed: int = 0
 
     def add(self, part: WrittenPart, sign: int, touched: set[str]) -> None:
@@ -133,6 +135,9 @@ class _Counts:
             if not counts:
                 del self.keys[name]
         crossed = [counted(self.ownerless, item, sign) for item in _kind_parts(part.ownerless)]
+        if part.ownerless_unbounded:
+            self.ownerless_unbounded += sign
+            crossed.append(self.ownerless_unbounded == 0 or self.ownerless_unbounded == sign)
         if any(crossed):
             touched.update(KEYED_WRITE_ROOTS)
         if not part.followable:
@@ -173,6 +178,7 @@ class _Counts:
             and self.keys == other.keys
             and self.unbounded == other.unbounded
             and self.ownerless == other.ownerless
+            and self.ownerless_unbounded == other.ownerless_unbounded
             and self.unfollowed == other.unfollowed
         )
 
@@ -211,13 +217,19 @@ class ScanState:
     parts: dict[Node, WrittenPart]
     index: NoteIndex
     counts: _Counts
-    composed: tuple[frozenset[str], Mapping[str, frozenset[str] | None], bool, KeyKind]
+    composed: tuple[frozenset[str], Mapping[str, frozenset[str] | None], bool, KeyKind, bool]
     change: ScanChange
     recorded: bool
 
 
-def _composed(counts: _Counts) -> tuple[frozenset[str], Mapping[str, frozenset[str] | None], bool, KeyKind]:
-    return counts.names(), MappingProxyType(counts.keyed()), counts.unfollowed == 0, _kind_of(counts.ownerless)
+def _composed(counts: _Counts) -> tuple[frozenset[str], Mapping[str, frozenset[str] | None], bool, KeyKind, bool]:
+    return (
+        counts.names(),
+        MappingProxyType(counts.keyed()),
+        counts.unfollowed == 0,
+        _kind_of(counts.ownerless),
+        counts.ownerless_unbounded > 0,
+    )
 
 
 def build_scan(records: RecordState) -> ScanState:
@@ -299,15 +311,15 @@ def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
             counts.add(part, 1, touched)
         if state.recorded:
             record_assumptions(model, (state.parts[unit] for unit in due))
-    names, keys, followable, ownerless = state.composed
+    names, keys, followable, ownerless, ownerless_unbounded = state.composed
     if touched or followable != (counts.unfollowed == 0):
         state.composed = _composed(counts)
-    new_names, new_keys, new_followable, new_ownerless = state.composed
+    new_names, new_keys, new_followable, new_ownerless, new_ownerless_unbounded = state.composed
     changed_names = {
         name for name in touched
         if (name in names) != (name in new_names)
         or keys.get(name, ()) != new_keys.get(name, ())
-        or ownerless != new_ownerless and name in KEYED_WRITE_ROOTS
+        or (ownerless, ownerless_unbounded) != (new_ownerless, new_ownerless_unbounded) and name in KEYED_WRITE_ROOTS
     }
     change = ScanChange(frozenset(changed_names), followable != new_followable)
     state.change.later = change
@@ -329,7 +341,7 @@ def scans_agree(kept: ScanState, fresh: ScanState) -> bool:
     record = kept.records.model.assumed_keys
     for unit, part in kept.parts.items():
         other = fresh.parts[unit]
-        if (part.names, part.keys, part.followable, part.ownerless) != (other.names, other.keys, other.followable, other.ownerless):
+        if part[:5] != other[:5]:
             return False
         if (part.notes or ReadNotes()) != (other.notes or ReadNotes()):
             return False
@@ -338,7 +350,7 @@ def scans_agree(kept: ScanState, fresh: ScanState) -> bool:
     return (
         kept.composed[:1] == fresh.composed[:1]
         and dict(kept.composed[1]) == dict(fresh.composed[1])
-        and kept.composed[3] == fresh.composed[3]
+        and kept.composed[3:] == fresh.composed[3:]
     )
 
 
@@ -353,5 +365,6 @@ def served_scan(state: ScanState, records: BindingRecords) -> IntrinsicWrites:
     if not state.recorded:
         record_assumptions(state.records.model, state.parts.values())
         state.recorded = True
-    names, keys, followable, ownerless = state.composed
-    return IntrinsicWrites(names, dict(keys), _IntrinsicAliases(records.model, records), followable, ownerless, state)
+    names, keys, followable, ownerless, ownerless_unbounded = state.composed
+    aliases = _IntrinsicAliases(records.model, records)
+    return IntrinsicWrites(names, dict(keys), aliases, followable, ownerless, ownerless_unbounded, state)
