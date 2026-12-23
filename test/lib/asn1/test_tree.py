@@ -116,6 +116,48 @@ class TestTree(TestBase):
         self.assertIs(root.problem, Problem.MISSING_EOC)
         self.assertEqual([_layout(child) for child in _children(root)], [(2, 2, 1, 0)])
 
+    def test_a_zero_tag_with_a_zero_length_in_long_form_does_not_end_indefinite_contents(self):
+        root = _read('3080 020101 020102 008100')
+        self.assertIs(root.problem, Problem.MISSING_EOC)
+        self.assertEqual([_layout(child) for child in _children(root)], [(2, 2, 1, 0), (5, 2, 1, 0), (8, 3, 0, 0)])
+
+    def test_indefinite_contents_holding_a_zero_tag_with_a_zero_length_in_long_form_close_at_their_marker(self):
+        root = _read('3080 020101 020102 008100 0000')
+        self.assertIsNone(root.problem)
+        self.assertEqual(_layout(root), (0, 2, 9, 2))
+        self.assertEqual([_layout(child) for child in _children(root)], [(2, 2, 1, 0), (5, 2, 1, 0), (8, 3, 0, 0)])
+        self.assertEqual([child.problem for child in _children(root)], [None, None, None])
+
+    def test_a_zero_tag_number_in_high_tag_form_does_not_end_indefinite_contents(self):
+        root = _read('3080 1f0000 0000')
+        self.assertIsNone(root.problem)
+        self.assertEqual(_layout(root), (0, 2, 3, 2))
+        self.assertEqual([_layout(child) for child in _children(root)], [(2, 3, 0, 0)])
+
+    def test_the_tree_reads_every_header_starting_with_any_two_bytes_as_the_header_rule_reads_it(self):
+        disagreements = []
+        for first in range(0x100):
+            for second in range(0x100):
+                view = memoryview(bytes((first, second)) + bytes(0x80))
+                tag, head, size, marker, problem = tree._header(view, 0, len(view))
+                node = parse(view)
+                assert node is not None
+                if marker:
+                    problem = Problem.EOC_IN_DEFINITE
+                if size < 0 or problem is not None:
+                    size = node.size
+                if (node.tag, node.head, node.size, node.problem) != (tag, head, size, problem):
+                    disagreements.append(F'{first:02x}{second:02x}')
+        self.assertEqual(disagreements, [])
+
+    def test_the_header_rule_takes_exactly_two_zero_bytes_as_an_end_of_contents_marker(self):
+        markers = []
+        for header in ('0000', '008100', '00820000', '1f0000', '2000', '0080', '00'):
+            view = memoryview(bytes.fromhex(header))
+            if tree._header(view, 0, len(view))[3]:
+                markers.append(header)
+        self.assertEqual(markers, ['0000'])
+
     def test_nesting_beyond_one_hundred_levels_is_marked_without_exhausting_the_stack(self):
         node = parse(memoryview(bytes.fromhex('3080') * 500 + bytes(1000)))
         assert node is not None

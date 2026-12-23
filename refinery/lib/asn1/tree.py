@@ -189,6 +189,52 @@ class Contents(NamedTuple):
     pieces: tuple[list[int], list[int]] | None
 
 
+def _header(view: memoryview, pos: int, end: int) -> tuple[int, int, int, bool, Problem | None]:
+    """
+    Reads the header of the element at `pos` within the input up to `end`. Returns the tag as
+    `Node.tag` stores it, the length of the header, the length of the contents (-1 for an
+    indefinite length), whether the header is an end-of-contents marker, which it is exactly when
+    it is the two bytes `00 00`, and the problem that the header alone decides. The tag is zero
+    when the tag itself is damaged.
+    """
+    start = pos
+    first = view[pos]
+    pos += 1
+    number = first & 0x1F
+    if number == 0x1F:
+        number = 0
+        for _ in range(MAX_TAG_BYTES + 1):
+            if pos >= end:
+                return 0, pos - start, 0, False, Problem.TRUNCATED_TAG
+            byte = view[pos]
+            pos += 1
+            number = number << 7 | byte & 0x7F
+            if not byte & 0x80:
+                break
+        else:
+            return 0, pos - start, 0, False, Problem.TAG_TOO_LONG
+    tag = number << 3 | first >> 5
+    if pos >= end:
+        return tag, pos - start, 0, False, Problem.TRUNCATED_LENGTH
+    size = view[pos]
+    pos += 1
+    if size & 0x80:
+        count = size & 0x7F
+        if count == 0:
+            if not first & 0x20:
+                return tag, pos - start, -1, False, Problem.INDEFINITE_PRIMITIVE
+            size = -1
+        elif count > MAX_LENGTH_BYTES:
+            return tag, pos - start, 0, False, Problem.LENGTH_TOO_LONG
+        elif pos + count > end:
+            return tag, pos - start, 0, False, Problem.TRUNCATED_LENGTH
+        else:
+            size = int.from_bytes(view[pos:pos + count], 'big')
+            pos += count
+    head = pos - start
+    return tag, head, size, head == 2 and first == 0 and size == 0, None
+
+
 def _read(
     view: memoryview,
     pos: int,
@@ -215,43 +261,18 @@ def _read(
             return end, False, conflict
         budget.left -= 1
         first = view[pos]
-        pos += 1
-        number = first & 0x1F
-        if number == 0x1F:
-            number = 0
-            for _ in range(MAX_TAG_BYTES + 1):
-                if pos >= end:
-                    out.append(Node(0, start, pos - start, 0, 0, None, Problem.TRUNCATED_TAG, depth))
-                    return end, False, conflict
-                byte = view[pos]
-                pos += 1
-                number = number << 7 | byte & 0x7F
-                if not byte & 0x80:
-                    break
-            else:
-                out.append(Node(0, start, pos - start, 0, 0, None, Problem.TAG_TOO_LONG, depth))
+        if first & 0x1F != 0x1F and pos + 1 < end and (size := view[pos + 1]) < 0x80:
+            tag = (first & 0x1F) << 3 | first >> 5
+            head = 2
+            marker = not first and not size
+        else:
+            tag, head, size, marker, problem = _header(view, pos, end)
+            if problem is not None:
+                rest = end - pos - head if size < 0 else 0
+                out.append(Node(tag, start, head, rest, 0, None, problem, depth))
                 return end, False, conflict
-        tag = number << 3 | (first >> 6) << 1 | (first >> 5 & 1)
-        if pos >= end:
-            out.append(Node(tag, start, pos - start, 0, 0, None, Problem.TRUNCATED_LENGTH, depth))
-            return end, False, conflict
-        size = view[pos]
-        pos += 1
-        if size & 0x80:
-            count = size & 0x7F
-            if count == 0:
-                size = -1
-            elif count > MAX_LENGTH_BYTES:
-                out.append(Node(tag, start, pos - start, 0, 0, None, Problem.LENGTH_TOO_LONG, depth))
-                return end, False, conflict
-            elif pos + count > end:
-                out.append(Node(tag, start, pos - start, 0, 0, None, Problem.TRUNCATED_LENGTH, depth))
-                return end, False, conflict
-            else:
-                size = int.from_bytes(view[pos:pos + count], 'big')
-                pos += count
-        head = pos - start
-        if first == 0 and size == 0:
+        pos += head
+        if marker:
             if indefinite:
                 return pos, True, conflict
             out.append(Node(tag, start, head, 0, 0, None, Problem.EOC_IN_DEFINITE, depth))
@@ -260,9 +281,6 @@ def _read(
             continue
         constructed = first & 0x20
         if size < 0:
-            if not constructed:
-                out.append(Node(tag, start, head, end - pos, 0, None, Problem.INDEFINITE_PRIMITIVE, depth))
-                return end, False, conflict
             if depth >= MAX_DEPTH:
                 out.append(Node(tag, start, head, end - pos, 0, None, Problem.TOO_DEEP, depth))
                 return end, False, conflict
