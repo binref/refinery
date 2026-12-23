@@ -2140,22 +2140,21 @@ class EffectJudgments:
             return None
         return engine.function_text(function.name)
 
-    def array_iterator_conversion_untouched(self) -> bool:
+    def array_iterator_conversion_keys_unwritten(self) -> bool:
         """
         Whether converting an array iterator
         (`refinery.lib.scripts.js.values.ArrayIterator`) runs `Object.prototype.toString` and gives
-        `[object Array Iterator]`. The program may give `Object` no conversion key
+        `[object Array Iterator]` as far as the questions about names and keys tell: the program
+        may give `Object` no conversion key
         (`refinery.lib.scripts.js.analysis.conversions.CONVERSION_KEYS`) and write no `Iterator`,
-        whose prototype every array iterator inherits; no reflection surface may run a code string
-        that does either; and the scan has to follow every write on a built-in object, since the
-        prototype of every array iterator is reached through no name (asked last, as a no is told
-        the run).
+        whose prototype every array iterator inherits, and no reflection surface may run a code
+        string that does either. The prototype of every array iterator is reached through no name,
+        so a caller asks besides whether the scan follows every write on a built-in object
+        (`builtin_writes_followed`), last, as a no is told the run.
         """
         if self.model.has_reflection_surface() or self._name_written('Iterator'):
             return False
-        if any(self.global_key_written('Object', key) for key in CONVERSION_KEYS):
-            return False
-        return self.builtin_writes_followed()
+        return not any(self.global_key_written('Object', key) for key in CONVERSION_KEYS)
 
     def regexp_text(self, value: RegExpObject) -> str | None:
         """

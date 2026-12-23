@@ -325,7 +325,10 @@ def _converts_without_installed_code(
         if converts_uninterceptably(item):
             return True
         if isinstance(item, ArrayIterator):
-            return effects is not None and effects.array_iterator_conversion_untouched()
+            if effects is None or not effects.array_iterator_conversion_keys_unwritten():
+                return False
+            an_object_converts = True
+            return True
         if isinstance(item, RegExpObject):
             return False
         if isinstance(item, dict):

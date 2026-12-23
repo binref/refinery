@@ -1458,3 +1458,17 @@ class TestANamespaceReadsAKeyCodeHandedTheObjectConstructorGaveEveryObject(TestB
             {strict: behavior(folded(source, strict=strict)) for strict in (False, True)},
             {strict: behavior(source) for strict in (False, True)},
         )
+
+    @todo
+    def test_under_either_model_where_the_code_is_handed_the_prototype_through_no_name(self):
+        source = inspect.cleandoc('''
+            function w(P) { P.z = 9; }
+            function f() { return {}; }
+            w(f().__proto__);
+            function main() { var NS = {}; NS.a = process.argv.length; NS.b = 2; console.log(NS.a, NS.b, NS.z); }
+            main();
+        ''')
+        self.assertEqual(
+            {strict: behavior(folded(source, strict=strict)) for strict in (False, True)},
+            {strict: behavior(source) for strict in (False, True)},
+        )

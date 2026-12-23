@@ -59,7 +59,7 @@ from refinery.lib.scripts.js.model import (
 from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer, escape_js_string
-from refinery.lib.scripts.js.values import JS_NULL, JsBuffer, RegExpObject
+from refinery.lib.scripts.js.values import JS_NULL, ArrayIterator, JsBuffer, RegExpObject
 
 
 class TestDeobfuscationHelpers(TestJsDeobfuscator):
@@ -826,7 +826,7 @@ class TestABatchedUnitPassThatWalks(TestBase):
 
 
 def _tells_the_run_of_a_write_it_does_not_follow(source: str, ask: Callable[[EffectModel], object]) -> bool:
-    ast = JsParser(F'var c = {{}}; c[process.argv[2]][process.argv[3]] = 1;\n{source}').parse()
+    ast = JsParser(F'var c = {{}}; c[process.argv[2]][process.argv[3]] = 1; {source}').parse()
     refusals = UnfollowedWriteRefusals()
     ask(ModelCache(ast, DeobfuscationOptions(environment=HostEnvironment.node), refusals=refusals).effects)
     return refusals.refused
@@ -843,8 +843,8 @@ _A_FOLD_AND_A_WRITE_ANOTHER_OF_ITS_QUESTIONS_REFUSES = {
         lambda effects: effects.regexp_text(RegExpObject('a')),
         _A_REPLACED_OBJECT_CONVERSION,
     ),
-    'the text of an array iterator': (
-        lambda effects: effects.array_iterator_conversion_untouched(),
+    'an array iterator converted': (
+        lambda effects: coerces_uninterceptably(effects, ArrayIterator()),
         _A_REPLACED_OBJECT_CONVERSION,
     ),
     'the name of a built-in function': (
@@ -860,7 +860,7 @@ _A_FOLD_AND_A_WRITE_ANOTHER_OF_ITS_QUESTIONS_REFUSES = {
         _A_REPLACED_OBJECT_CONVERSION,
     ),
     'an object converted as an operand': (
-        lambda effects: converted_operand({}, lambda value: coerces_uninterceptably(effects, value), lambda: effects, gated=True),
+        lambda effects: converted_operand({}, lambda value: effects.conversion_keys_unwritten(dict), lambda: effects, gated=True),
         _A_REPLACED_OBJECT_CONVERSION,
     ),
     'a method an array inherits': (
@@ -885,3 +885,9 @@ class TestAFoldAsksWhetherEveryWriteIsFollowedOnlyWhereNothingElseRefuses(TestBa
             {label: _tells_the_run_of_a_write_it_does_not_follow(written, ask) for label, (ask, written) in rows.items()},
             {label: False for label in rows},
         )
+
+    def test_a_conversion_a_later_value_refuses_tells_the_run_of_no_write_it_does_not_follow(self):
+        self.assertFalse(_tells_the_run_of_a_write_it_does_not_follow(
+            '',
+            lambda effects: coerces_uninterceptably(effects, ArrayIterator(), {'toString': 1}),
+        ))

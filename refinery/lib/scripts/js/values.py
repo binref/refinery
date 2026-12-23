@@ -56,7 +56,7 @@ class ArrayIterator:
     gives a new one, equal only to itself. Its `typeof` is `'object'`, and converting it runs
     `Object.prototype.toString`, which writes `[object Array Iterator]` from the tag the prototype
     of every such iterator holds. Whether the program replaced either is the caller's question
-    (`refinery.lib.scripts.js.analysis.effects.EffectModel.array_iterator_conversion_untouched`).
+    (`refinery.lib.scripts.js.analysis.effects.EffectModel.array_iterator_conversion_keys_unwritten`).
     """
     __slots__ = ()
 
