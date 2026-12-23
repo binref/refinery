@@ -5233,6 +5233,26 @@ class TestAWrapperCodeFromAnUnreadTextMayReplaceIsNotInlined(TestBase):
         self.assertEqual(host_behavior(folded(source, strict=True)), host_behavior(source))
 
 
+A_FOLD_LANDING_AN_ANONYMOUS_FUNCTION_WHERE_A_STORE_NAMES_IT = {
+    'a comma': 'var g = (0, function () {}); console.log(JSON.stringify(g.name));',
+    'a conditional': 'var h = true ? function () {} : 0; console.log(JSON.stringify(h.name));',
+    'a logical or': 'var i = 0 || function () {}; console.log(JSON.stringify(i.name));',
+    'a comma stored by an assignment': 'var j; j = (0, function () {}); console.log(JSON.stringify(j.name));',
+}
+
+
+@requires_node
+class TestAFoldLeavesAFunctionItLandsWhereAStoreNamesItUnnamed(TestBase):
+
+    @backlog
+    def test_under_either_model(self):
+        rows = A_FOLD_LANDING_AN_ANONYMOUS_FUNCTION_WHERE_A_STORE_NAMES_IT
+        self.assertEqual(
+            {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
+            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
+
+
 @requires_node
 class TestAVarAnIndirectEvalDeclaresStaysDeletable(TestBase):
 
