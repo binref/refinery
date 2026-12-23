@@ -70,6 +70,7 @@ from refinery.lib.scripts.js.analysis.reads import (
     ReadKind,
     ReadNotes,
     apart,
+    notes_cover,
     noting,
     read_path,
     settle_every_standing,
@@ -850,6 +851,27 @@ class ChainFacts:
         self.reads.pop(binding, None)
         self.index.drop(BindingOwner(Holder.CHAINS, binding), self.notes.pop(binding, None))
 
+    def agree(self, fresh: ChainFacts) -> bool:
+        """
+        Whether these answers, kept across updates, give what *fresh*, given from scratch over the
+        same model, gives for every binding both answered, and are answered again wherever those
+        would be: every binding whose key fact an answer of *fresh* read, and everything it read of
+        the model, is one these note it read, and the index holds the notes these keep and no
+        others.
+        """
+        kept = self.answers
+        if any(kept[binding] != chains for binding, chains in fresh.answers.items() if binding in kept):
+            return False
+        for binding, read in fresh.reads.items():
+            if binding in kept and not read <= self.reads.get(binding, frozenset()):
+                return False
+        if not all(notes_cover(self.notes.get(binding), notes) for binding, notes in fresh.notes.items() if binding in kept):
+            return False
+        rebuilt = NoteIndex()
+        for binding, notes in self.notes.items():
+            rebuilt.take(BindingOwner(Holder.CHAINS, binding), notes)
+        return self.index.holdings() == rebuilt.holdings()
+
 
 def _update_chains(
     state: RecordState,
@@ -963,10 +985,7 @@ def records_agree(kept: RecordState, fresh: RecordState) -> bool:
         return False
     if not _carried_alike(kept.names, fresh.names) or not _carried_alike(kept.unattributed, fresh.unattributed):
         return False
-    if not _carried_alike(kept.owners, fresh.owners):
-        return False
-    kept_chains = kept.chains.answers
-    if any(kept_chains[binding] != chains for binding, chains in fresh.chains.answers.items() if binding in kept_chains):
+    if not _carried_alike(kept.owners, fresh.owners) or not kept.chains.agree(fresh.chains):
         return False
     if not kept.keys.agree(fresh.keys, _every_binding(fresh.model)):
         return False

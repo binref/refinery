@@ -36,7 +36,13 @@ from refinery.lib.scripts.js.analysis.model import (
     enclosing_operator,
 )
 from refinery.lib.scripts.js.analysis.reach import BindingOwner, Holder, NoteIndex, reached_bindings
-from refinery.lib.scripts.js.analysis.reads import Fact, ReadNotes, noting, settle_every_standing
+from refinery.lib.scripts.js.analysis.reads import (
+    Fact,
+    ReadNotes,
+    notes_cover,
+    noting,
+    settle_every_standing,
+)
 from refinery.lib.scripts.js.keys import (
     ANY_KEY,
     KEY_DEPTH,
@@ -327,28 +333,12 @@ class KeyFacts:
         for binding, read in fresh.reads.items():
             if not read <= self.reads.get(binding, frozenset()):
                 return False
-        if not all(_covers(self.notes.get(binding), notes) for binding, notes in fresh.notes.items()):
+        if not all(notes_cover(self.notes.get(binding), notes) for binding, notes in fresh.notes.items()):
             return False
         rebuilt = NoteIndex()
         for binding, notes in self.notes.items():
             rebuilt.take(BindingOwner(Holder.KEYS, binding), notes)
         return self.index.holdings() == rebuilt.holdings()
-
-
-def _covers(kept: ReadNotes | None, fresh: ReadNotes) -> bool:
-    """
-    Whether the notes *kept* note every read the notes *fresh* note.
-    """
-    theirs = fresh.flattened()
-    if kept is None:
-        return not theirs
-    mine = kept.flattened()
-    return mine.whole or (
-        not theirs.whole
-        and set(theirs.reads()) <= set(mine.reads())
-        and theirs.units <= mine.units
-        and theirs.facts <= mine.facts
-    )
 
 
 def build_key_facts(model: SemanticModel, bindings: Iterable[Binding]) -> KeyFacts:

@@ -522,6 +522,24 @@ def covers(walked: AbstractSet[Node], subject: Hashable, kind: ReadKind) -> bool
     return _at_or_below(node, walked)
 
 
+def notes_cover(kept: ReadNotes | None, fresh: ReadNotes) -> bool:
+    """
+    Whether the notes *kept*, of an answer kept across updates, note every read the notes *fresh*,
+    of the same answer given from scratch, note, so that whatever would answer the fresh one again
+    answers the kept one again. No notes cover only notes of no read.
+    """
+    theirs = fresh.flattened()
+    if kept is None:
+        return not theirs
+    mine = kept.flattened()
+    return mine.whole or (
+        not theirs.whole
+        and set(theirs.reads()) <= set(mine.reads())
+        and theirs.units <= mine.units
+        and theirs.facts <= mine.facts
+    )
+
+
 def settle_every_standing(notes: ReadNotes | None, unit_of: Callable[[Node], Node | None]) -> None:
     """
     Take, in *notes* and every note they took, the nodes whose standing was read as the units

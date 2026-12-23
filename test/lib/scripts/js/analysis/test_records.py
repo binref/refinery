@@ -351,6 +351,39 @@ class TestTheBuiltInsAVariableHoldingOneNoNameLeadsToMayHold(KeptAnalysisTest):
             var v6 = o6[k];
         '''), {name: EVERY_OWNER for name in ('v1', 'v2', 'v3', 'v4', 'v5', 'v6')})
 
+    def test_a_read_off_an_object_another_name_may_give_a_prototype_may_be_any_built_in(self):
+        self.assertEqual(self._owners('''
+            var K = process.argv[2] ? 'join' : 'constructor';
+            var o1 = {};
+            var q1 = (o1.__proto__ = {});
+            var v1 = o1[K];
+            var o2 = {};
+            o2.__proto__ = {};
+            var q2 = (o2.__proto__ ??= {});
+            var v2 = o2[K];
+            var o3 = {};
+            var d3;
+            o3.__proto__ = d3 = {};
+            var v3 = o3[K];
+            var d4;
+            var o4 = d4 = {};
+            var v4 = o4[K];
+            var n5 = 1;
+            var o5 = (n5 += []);
+            var v5 = o5[K];
+        '''), {name: EVERY_OWNER for name in ('v1', 'v2', 'v3', 'v4', 'v5')})
+
+    def test_a_store_that_sets_no_prototype_leaves_what_a_read_off_the_object_reaches(self):
+        self.assertEqual(self._owners('''
+            var K = process.argv[2] ? 'join' : 'constructor';
+            var t = [];
+            for (var i = 0; i < 3; i++) { t[i] = {}; }
+            var v1 = t[K];
+            var o = {};
+            o[process.argv[3]] = 0;
+            var v2 = o[K];
+        '''), {'v1': Owners.of(('Array', 'Object')), 'v2': Owners.of(('Object',))})
+
     def test_a_name_a_pattern_nested_in_another_takes_a_built_in_into_may_hold_any(self):
         self.assertEqual(self._owners('''
             var { [process.argv[2]]: v1 } = [];
@@ -365,7 +398,25 @@ class TestTheBuiltInsAVariableHoldingOneNoNameLeadsToMayHold(KeptAnalysisTest):
             var v3 = new Object(p);
             var v4 = [].valueOf.call(p);
             var v5 = Object.freeze(p);
-        '''), {name: Owners.of(('Array', 'Object')) for name in ('v1', 'v2', 'v3', 'v4', 'v5')})
+            var v6 = Object.freeze.call(null, p);
+        '''), {name: Owners.of(('Array', 'Object')) for name in ('v1', 'v2', 'v3', 'v4', 'v5', 'v6')})
+
+    def test_a_method_reading_a_prototype_or_handing_back_an_argument_called_through_call_or_apply_may_give_any(self):
+        self.assertEqual(self._owners('''
+            var p = [][process.argv[2]];
+            var v1 = Object.getPrototypeOf.call(null, []);
+            var v2 = Reflect.getPrototypeOf.apply(null, [[]]);
+            var v3 = Object.freeze.apply(null, [p]);
+        '''), {name: EVERY_OWNER for name in ('v1', 'v2', 'v3')})
+
+    def test_a_read_off_what_a_call_hands_back_may_be_any_built_in(self):
+        self.assertEqual(self._owners('''
+            var K = process.argv[2] ? 'join' : 'constructor';
+            var p = [][process.argv[2]];
+            var v1 = Object(p)[K];
+            var v2 = Object.freeze(p)[K];
+            var v3 = Object.assign(p, {})[K];
+        '''), {name: EVERY_OWNER for name in ('v1', 'v2', 'v3')})
 
     def test_a_kept_answer_follows_code_the_model_cannot_read_coming_and_going(self):
         ast = _parse('''

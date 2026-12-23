@@ -1155,7 +1155,7 @@ def installs_read_off(call: JsCallExpression, callee: JsMemberExpression, receiv
         return
     method = key_text(callee)
     if receiver and (method is None or method in RECEIVER_INSTALL_METHODS):
-        if _may_be_callable(call_argument(call, 1)):
+        if may_be_callable(call_argument(call, 1)):
             yield AccessorInstall(callee.object, None if method is None else _argument_key(call, 0))
     if method is None:
         descriptors = (call_argument(call, 1), call_argument(call, 2))
@@ -1199,9 +1199,10 @@ def _argument_key(call: JsCallExpression, index: int) -> str | None:
     return expression_key(argument)
 
 
-def _may_be_callable(argument: Node | None) -> bool:
+def may_be_callable(argument: Node | None) -> bool:
     """
-    Whether the argument *argument* may be a function.
+    Whether the argument *argument* may be a function: a receiver installer handed anything else
+    for its function throws and installs nothing (`accessor_installs`).
     """
     if argument is None:
         return False
