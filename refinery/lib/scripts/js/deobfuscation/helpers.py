@@ -84,7 +84,7 @@ from refinery.lib.scripts.js.builtins import (
     PROTOTYPE_METHODS,
 )
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
-from refinery.lib.scripts.js.keys import UNHELD, key_text
+from refinery.lib.scripts.js.keys import UNHELD, installer_read, key_text
 from refinery.lib.scripts.js.lexer import is_identifier_name
 from refinery.lib.scripts.js.model import (
     ACCESSOR_INSTALL_METHODS,
@@ -3160,23 +3160,24 @@ def value_landing(node: Node, root: Node | None = None) -> Landing | None:
 def _call_landing(call: JsCallExpression | JsNewExpression, part: Node) -> Landing:
     """
     Where the value at *part*, the callee or an argument of *call*, lands. An install is read the
-    way `refinery.lib.scripts.js.analysis.intrinsics` reads one: `defineProperty` and
+    way `refinery.lib.scripts.js.analysis.intrinsics` reads one, through a comma before the method
+    as well (`refinery.lib.scripts.js.keys.installer_read`): `defineProperty` and
     `defineProperties` install on their first argument, and `defineProperty` under the key its
     second one names, whatever object the method is read off; `__defineGetter__` and
     `__defineSetter__` install on the object they are read off, under the key their first argument
-    names.
+    names, and nowhere where a comma leaves them no receiver.
     """
     arguments = call.arguments
     if all(argument is not part for argument in arguments):
         return Landing.CALLEE
-    callee = strip_parens(call.callee)
-    if not isinstance(call, JsCallExpression) or not isinstance(callee, JsMemberExpression):
+    callee, through_a_comma = installer_read(call)
+    if not isinstance(call, JsCallExpression) or callee is None:
         return Landing.ARGUMENT
     method = key_text(callee)
     if method not in ACCESSOR_INSTALL_METHODS:
         return Landing.ARGUMENT
     if method.startswith('__define'):
-        return Landing.KEY if arguments[0] is part else Landing.ARGUMENT
+        return Landing.KEY if arguments[0] is part and not through_a_comma else Landing.ARGUMENT
     if arguments[0] is part:
         return Landing.INSTALL
     if method == 'defineProperty' and len(arguments) > 1 and arguments[1] is part:

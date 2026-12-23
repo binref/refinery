@@ -46,6 +46,7 @@ from refinery.lib.scripts.js.model import (
     JsLogicalExpression,
     JsMemberExpression,
     JsMethodDefinition,
+    JsNewExpression,
     JsNullLiteral,
     JsNumericLiteral,
     JsObjectExpression,
@@ -53,6 +54,7 @@ from refinery.lib.scripts.js.model import (
     JsProperty,
     JsPropertyDefinition,
     JsRegExpLiteral,
+    JsSequenceExpression,
     JsSpreadElement,
     JsStringLiteral,
     JsTemplateLiteral,
@@ -774,6 +776,23 @@ class AccessorInstall(NamedTuple):
     key: str | None
 
 
+def installer_read(call: JsCallExpression | JsNewExpression) -> tuple[JsMemberExpression | None, bool]:
+    """
+    The member access the callee of *call* reads the function it calls off, through parentheses
+    and the last operand of a comma, as `(0, Object.defineProperty)(...)` calls `defineProperty`,
+    with whether a comma stands between, which leaves the call no receiver; `None` where the callee
+    is no member access.
+    """
+    callee = strip_parens(call.callee)
+    through_a_comma = False
+    while isinstance(callee, JsSequenceExpression) and callee.expressions:
+        callee = strip_parens(callee.expressions[-1])
+        through_a_comma = True
+    if not isinstance(callee, JsMemberExpression):
+        return None, through_a_comma
+    return callee, through_a_comma
+
+
 def accessor_installs(call: JsCallExpression) -> Iterator[AccessorInstall]:
     """
     Every install of an accessor or a data descriptor *call* may make. A method key without a text
@@ -782,13 +801,16 @@ def accessor_installs(call: JsCallExpression) -> Iterator[AccessorInstall]:
     neither install is bounded to a key. An installer the call names installs where ECMA-262 lets
     it: `__defineGetter__` and `__defineSetter__` throw for an uncallable function (B.2.2.2), and
     `defineProperty` and `defineProperties` for a descriptor that is no object. A spread at or
-    before a position may put anything there; a spread target names no object.
+    before a position may put anything there; a spread target names no object. The installer may be
+    read through a comma (`installer_read`): `defineProperty` and `defineProperties` install on
+    their first argument whatever they are read off, and a receiver installer called without a
+    receiver throws, as it converts `undefined` to an object (B.2.2.2).
     """
-    callee = strip_parens(call.callee)
-    if not isinstance(callee, JsMemberExpression) or callee.object is None:
+    callee, through_a_comma = installer_read(call)
+    if callee is None or callee.object is None:
         return
     method = key_text(callee)
-    if method is None or method in RECEIVER_INSTALL_METHODS:
+    if not through_a_comma and (method is None or method in RECEIVER_INSTALL_METHODS):
         if _may_be_callable(call_argument(call, 1)):
             yield AccessorInstall(callee.object, None if method is None else _argument_key(call, 0))
     if method is None:

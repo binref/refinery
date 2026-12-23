@@ -1766,6 +1766,25 @@ AN_ACCESSOR_INSTALLED_ON_A_NAMESPACE_OBJECT = {
 }
 
 
+A_PROTOTYPE_INSTALLED_ON_THROUGH_A_CALL_OF_A_COMMA = {
+    'var B = {y: 1}; (0, Object.defineProperty)(Object.prototype, "k", {value: 1}); console.log(B.k);': '1\n',
+    'var B = {y: 1}; (0, Object.defineProperties)(Object.prototype, {k: {value: 1}}); console.log(B.k);': '1\n',
+    a_program("""
+        var A = {get: function (x, y) { return x[y]; }};
+        A.get(Object, "defineProperty")(Object.prototype, "k", {value: 1});
+        var B = {y: 1};
+        console.log(B.k);
+    """): '1\n',
+}
+
+
+@requires_node
+class TestAPrototypeInstalledOnThroughACallOfACommaIsStillRead(TestBase):
+
+    def test_each_program_still_prints_what_it_prints(self):
+        each_program_still_prints(self, A_PROTOTYPE_INSTALLED_ON_THROUGH_A_CALL_OF_A_COMMA)
+
+
 @requires_node
 class TestAnObjectCodeRunFromATextAPropertyHoldsReadsIsKept(TestBase):
 
