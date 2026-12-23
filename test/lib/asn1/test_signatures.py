@@ -35,6 +35,7 @@ ECDSA_SIGNER_TOKEN_TIME = datetime(2026, 12, 23, 18, 15, 38, tzinfo=timezone.utc
 
 _SIGNERS = [1, 0, 4]
 _CERTIFICATES = [1, 0, 3]
+_ENCAPSULATED_CONTENT = [1, 0, 2, 1]
 _SIGNATURE1_SIGNER = [1, 0, 4, 0]
 _SIGNATURE1_COUNTER_SIGNATURE_VALUES = [1, 0, 4, 0, 6, 0, 1]
 _SIGNATURE1_TIMESTAMP_CERTIFICATE = 0
@@ -237,6 +238,20 @@ class TestSignatures(TestBase):
         self.assertIsNone(verdict.certificate)
         self.assertEqual(verdict.failures, {Check.SIGNATURE: Failure.CERTIFICATE_MISSING})
         self.assertEqual(_signing_time(verdict), '210128165736Z')
+
+    def test_a_signer_whose_identifier_fits_no_field_is_malformed_and_keeps_its_time(self):
+        sid = _chain(SIGNATURE1, [*_SIGNATURE1_SIGNER, 1])[-1]
+        data = _spliced(SIGNATURE1, _SIGNATURE1_SIGNER, sid.start, sid.end, bytes.fromhex('020105'))
+        verdict = SignedMessage.read(data).check(0)
+        self.assertEqual(verdict.failures, {Check.SIGNATURE: Failure.MALFORMED})
+        self.assertEqual(_signing_time(verdict), '210128165736Z')
+
+    def test_a_content_that_fits_no_field_is_malformed_and_not_detached(self):
+        for content in (bytes.fromhex('a000'), bytes.fromhex('8000')):
+            with self.subTest(content.hex()):
+                verdict = SignedMessage.read(_with_element(SIGNATURE1, _ENCAPSULATED_CONTENT, content)).check(0)
+                self.assertEqual(verdict.failures, {Check.CONTENT_DIGEST: Failure.MALFORMED})
+                self.assertEqual(_signing_time(verdict), '210128165736Z')
 
     def test_keys_beyond_the_limits_of_openssl_are_not_used(self):
         for name, data, signer in (

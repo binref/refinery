@@ -24,6 +24,7 @@ from Cryptodome.Signature import DSS, pss
 
 from refinery.lib.asn1.defs import SignedContentInfo
 from refinery.lib.asn1.reader import Items, Record, decode, is_damaged
+from refinery.lib.asn1.schema import Choice
 from refinery.lib.asn1.tree import damaged
 from refinery.lib.asn1.values import BitString, ObjectId, Time
 
@@ -309,10 +310,13 @@ def _octets(record: Record, name: str) -> memoryview | None:
 
 def _sound(record: Record, name: str) -> bool:
     """
-    Whether a field is absent, or its value and its element are not damaged.
+    Whether a field is absent where its schema allows it, or its value and its element are not
+    damaged.
     """
     if name not in record:
-        return True
+        schema = record.schema
+        fields = schema.alternatives if isinstance(schema, Choice) else schema.fields
+        return any(field.name == name and field.optional for field in fields)
     if is_damaged(record[name]):
         return False
     return (node := record.element(name)) is None or not damaged(node)
@@ -751,8 +755,10 @@ def _timestamp(signer: Record, certificates: _Certificates) -> Timestamp | None:
 class SignedMessage:
     """
     A decoded CMS ContentInfo whose content is read as SignedData: the record, the type of the
-    encapsulated content, its bytes (`None` when they are not in the message), its decoded value,
-    the signers and the certificates. Nothing is verified until `SignedMessage.check` is asked.
+    encapsulated content, its bytes (`None` when they are not in the message or cannot be read),
+    its decoded value, the signers and the certificates. An element of the encapsulated content
+    that fits none of its fields makes the content unreadable, not detached. Nothing is verified
+    until `SignedMessage.check` is asked.
     """
     __slots__ = (
         'record',
@@ -782,6 +788,8 @@ class SignedMessage:
             if (octets := _octets(info, 'eContent')) is None:
                 failure = Failure.MALFORMED
             self.content = octets
+        elif info is not None and '...' in info:
+            failure = Failure.MALFORMED
         signers = signed_data.get('signerInfos') if signed_data is not None else None
         self.signers: list[object] = list(signers) if isinstance(signers, Items) else []
         self._content = _Content(self.content_type, self.content, failure)
