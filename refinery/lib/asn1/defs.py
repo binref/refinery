@@ -120,8 +120,29 @@ _rsa = compile_asn1("""
             publicExponent INTEGER
         }
 
+        RSASSA-PSS-params ::= SEQUENCE {
+            hashAlgorithm    [0] AlgorithmIdentifier OPTIONAL,
+            maskGenAlgorithm [1] AlgorithmIdentifier OPTIONAL,
+            saltLength       [2] INTEGER DEFAULT 20,
+            trailerField     [3] INTEGER DEFAULT 1
+        }
+
     END
 """, externals=_x509)
+
+_dsa = compile_asn1("""
+    PKIX1Algorithms88 DEFINITIONS EXPLICIT TAGS ::= BEGIN
+
+        Dss-Parms ::= SEQUENCE {
+            p INTEGER,
+            q INTEGER,
+            g INTEGER
+        }
+
+        DSAPublicKey ::= INTEGER
+
+    END
+""")
 
 _cms = compile_asn1("""
     CMS DEFINITIONS IMPLICIT TAGS ::= BEGIN
@@ -666,8 +687,29 @@ BAG_TYPES: dict[str | bytes, SchemaType] = {
 The type of the value of a PKCS#12 SafeBag, by its bag type.
 """
 
+ALGORITHM_PARAMETERS: dict[str | bytes, SchemaType] = {
+    '1.2.840.113549.1.1.8'  : _x509['AlgorithmIdentifier'],
+    '1.2.840.113549.1.1.10' : _rsa['RSASSA-PSS-params'],
+    '1.2.840.10040.4.1'     : _dsa['Dss-Parms'],
+}
+"""
+The type of the parameters of an algorithm, by the algorithm: the digest of MGF1, the parameters of
+RSASSA-PSS, and the domain of DSA.
+"""
+
+PUBLIC_KEYS: dict[str | bytes, SchemaType] = {
+    '1.2.840.113549.1.1.1'  : ANY,
+    '1.2.840.113549.1.1.10' : ANY,
+    '1.2.840.10040.4.1'     : _dsa['DSAPublicKey'],
+}
+"""
+The type of the public key that a SubjectPublicKeyInfo holds, by its algorithm: RSA keys for PKCS#1
+v1.5 and for RSASSA-PSS, shown as their two numbers, and DSA keys.
+"""
+
 declare(_x509['Extension'], 'extnValue', ANY)
-declare(_x509['SubjectPublicKeyInfo'], 'subjectPublicKey', {'1.2.840.113549.1.1.1': ANY}, 'algorithm.algorithm')
+declare(_x509['AlgorithmIdentifier'], 'parameters', ALGORITHM_PARAMETERS, 'algorithm')
+declare(_x509['SubjectPublicKeyInfo'], 'subjectPublicKey', PUBLIC_KEYS, 'algorithm.algorithm')
 declare(PrivateKeyInfo, 'privateKey', PRIVATE_KEYS, 'privateKeyAlgorithm.algorithm')
 declare(_x509['Certificate'], 'signatureValue', ECDSA_SIGNATURES, 'signatureAlgorithm.algorithm')
 declare(_x509['CertificateList'], 'signatureValue', ECDSA_SIGNATURES, 'signatureAlgorithm.algorithm')

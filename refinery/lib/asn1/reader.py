@@ -81,19 +81,31 @@ class Record(dict):
         self.problems: list[Issue] = []
         self.damaged = False
 
+    def _located(self, name: str) -> tuple[F, Node]:
+        schema = self.schema
+        fields = schema.alternatives if isinstance(schema, Choice) else schema.fields
+        for field, node in zip(fields, self.elements):
+            if node is not None and field.name == name:
+                return field, node
+        raise KeyError(name)
+
+    def element(self, name: str) -> Node | None:
+        """
+        The element that the field was decoded from, or `None` when the field has none.
+        """
+        try:
+            _, node = self._located(name)
+        except KeyError:
+            return None
+        return node
+
     def octets(self, name: str) -> memoryview | Invalid:
         """
         The bytes that the value of the field encodes: the contents of its element, inside its
         explicit tag, with the pieces of a constructed string joined; `Invalid` when the element
         is damaged. Raises `KeyError` when the field has no element.
         """
-        schema = self.schema
-        fields = schema.alternatives if isinstance(schema, Choice) else schema.fields
-        for field, node in zip(fields, self.elements):
-            if node is not None and field.name == name:
-                break
-        else:
-            raise KeyError(name)
+        field, node = self._located(name)
         view = self.view
         if (problem := first_problem(node)) is not None:
             return Invalid(view[node.body:node.stop], problem)
