@@ -5268,7 +5268,7 @@ A_STORE_UNDER_A_RUNTIME_KEY_THROUGH_ANOTHER_SPELLING_OF_THE_GLOBAL_OBJECT = {
 @requires_node
 class TestAWrapperAStoreUnderARuntimeKeyThroughAnotherSpellingReplacesIsNotInlined(TestBase):
 
-    @wontfix('a store under a run-time key through these spellings of the global object is a shape made up for a review')
+    @todo
     def test_under_either_model(self):
         rows = A_STORE_UNDER_A_RUNTIME_KEY_THROUGH_ANOTHER_SPELLING_OF_THE_GLOBAL_OBJECT
         self.assertEqual(
