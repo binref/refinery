@@ -993,6 +993,20 @@ def string_spells(node: Node | None, name: str) -> bool:
     return static_string(node) == name
 
 
+def same_key(first: Keyed, second: Keyed) -> bool:
+    """
+    Whether *first* and *second* certainly name the same key: the same `key_text`, or, for two
+    computed keys without one, the same name, as `c[k] = c[k] || {}` reads and stores under `k`.
+    """
+    if (text := key_text(second)) is not None:
+        return key_text(first) == text
+    if not first.computed or not second.computed:
+        return False
+    one = strip_parens(_key_of(first))
+    other = strip_parens(_key_of(second))
+    return isinstance(one, JsIdentifier) and isinstance(other, JsIdentifier) and one.name == other.name
+
+
 def key_spells(owner: Keyed, name: str) -> bool:
     """
     Whether the key *owner* names is certainly *name*, one of `STRINGS_READ_ANYWHERE`.

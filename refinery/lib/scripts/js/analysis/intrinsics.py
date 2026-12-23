@@ -61,12 +61,14 @@ from refinery.lib.scripts.js.builtins import (
 from refinery.lib.scripts.js.keys import (
     ANY_KEY,
     NO_KEY,
+    UNHELD,
     KeyAssumptions,
     KeyKind,
     accessor_installs,
     key_is,
     key_may_be,
     key_text,
+    same_key,
 )
 from refinery.lib.scripts.js.model import (
     ACCESSOR_INSTALL_METHODS,
@@ -311,17 +313,42 @@ it is given.
 """
 
 
-def _global_read_off_the_object(model: SemanticModel, member: JsMemberExpression) -> Binding | None:
+_INVOKING_METHODS = frozenset({'apply', 'call'})
+"""
+The methods of a function that call it with the receiver they are handed first.
+"""
+
+
+def _handed_back(model: SemanticModel, call: JsCallExpression | JsNewExpression) -> tuple[bool, list[Node | Binding]]:
     """
-    The binding of the global *member* may read off the global object, as `globalThis.x` and the
-    `this.x` of a script read the `x` a `var` declares
-    (`refinery.lib.scripts.js.analysis.model.SemanticModel.may_be_the_global_object`), where the
-    key of *member* has a text and the top of the program binds it.
+    Whether *call* is unattributed by itself, as a call of a method that may read a prototype is,
+    and otherwise the values it may hand back: the receiver of a method that may hand it back
+    (`_RECEIVER_RETURNING_METHODS`), and the first argument of a method that may hand that back
+    (`_FIRST_ARGUMENT_RETURNING_METHODS`, or `constructor`, which may be `Object`), of such a
+    method called through `call` or `apply`, and of `Object` called or constructed by its global
+    name. A first argument that is spread makes the call unattributed by itself.
     """
-    key = key_text(member)
-    if key is None or member.object is None or not model.may_be_the_global_object(member.object):
-        return None
-    return model.lookup(key, model.root_scope)
+    callee = strip_parens(call.callee)
+    handed: list[Node | Binding] = []
+    first = False
+    if isinstance(callee, JsMemberExpression):
+        if isinstance(call, JsCallExpression) and key_may_be(callee, _PROTOTYPE_READERS):
+            return True, []
+        if key_may_be(callee, _RECEIVER_RETURNING_METHODS) and callee.object is not None:
+            handed.append(callee.object)
+        first = key_may_be(callee, _FIRST_ARGUMENT_RETURNING_METHODS | _CONSTRUCTOR_KEY)
+        if not first and key_may_be(callee, _INVOKING_METHODS):
+            invoked = strip_parens(callee.object)
+            first = isinstance(invoked, JsMemberExpression) and key_may_be(invoked, _RECEIVER_RETURNING_METHODS)
+    elif isinstance(callee, JsIdentifier):
+        first = callee.name == 'Object' and model.resolve(callee) is None
+    if first and call.arguments:
+        argument = call.arguments[0]
+        if isinstance(argument, JsSpreadElement):
+            return True, []
+        handed.append(argument)
+    return False, handed
+
 
 _PROTOTYPE_KEY = frozenset({'prototype'})
 
@@ -351,14 +378,17 @@ class _BuiltinReach:
       keep): each may hand out a prototype or a function the language installed;
     - `prototype` read off an unattributed value;
     - a call of a method whose key may be `getPrototypeOf` (`refinery.lib.scripts.js.keys.key_may_be`);
+    - a call that may hand back an unattributed receiver or first argument (`_handed_back`);
     - a name of a binding that a declarator or an assignment stores an unattributed value into, or
       that a destructuring takes under a key the first arm counts;
     - an operand handed on unchanged by a logical operator, a conditional, a sequence or a plain
       assignment, where the operand is unattributed.
 
-    A fold leaves the set of unattributed values as it was or smaller: a key it collapses to a
-    string the first arm does not count takes a value out, and a forwarding form it removes is one
-    the search looked through.
+    A fold that collapses a key to a string the first arm does not count takes a value out, and a
+    forwarding form it removes is one the search looked through. A fold that writes a method a name
+    held into a call by its key, as inlining `var g = Object.getPrototypeOf; g(p)` does, may add
+    one: the writes through it are then new writes of the scan, which refute a run that assumed
+    the writes it does not follow write nothing (`IntrinsicWrites.records_more_than`).
 
     Whether a binding may hold an unattributed value is a fact the records of the bindings of the
     model keep (`refinery.lib.scripts.js.analysis.records.BindingRecords.may_hold_unattributed`):
@@ -1625,16 +1655,11 @@ def unattributed_sources(
     """
     Whether *value* is unattributed by itself (`_BuiltinReach`), and otherwise the values and the
     bindings it may take its value from: the binding a name resolves to, the value `prototype` is
-    read off, the global a read off a value that may be the global object names
-    (`refinery.lib.scripts.js.analysis.model.SemanticModel.may_name_a_global`), the receiver of a
-    call of a method that may hand it back (`_RECEIVER_RETURNING_METHODS`), the first argument of
-    a call that may hand that back (`_FIRST_ARGUMENT_RETURNING_METHODS`, and `Object` called by its
-    global name), and the operands a forwarding form hands on. A member read is unattributed by
-    itself where its key may name a member a built-in object hands out, which a key without a text
-    is asked through what the names it reads hold (*fact_of*,
-    `refinery.lib.scripts.js.analysis.keykinds.member_key_kind`); every binding whose fact that
-    reads is added to *read*, where given. So is a call whose first argument is spread, where that
-    argument may be handed back.
+    read off, what a call may hand back (`_handed_back`), and the operands a forwarding form hands
+    on. A member read is unattributed by itself where its key may name a member a built-in object
+    hands out, which a key without a text is asked through what the names it reads hold
+    (*fact_of*, `refinery.lib.scripts.js.analysis.keykinds.member_key_kind`); every binding whose
+    fact that reads is added to *read*, where given.
     """
     node = strip_parens(value)
     if isinstance(node, JsIdentifier):
@@ -1646,30 +1671,9 @@ def unattributed_sources(
             return True, []
         if key.may_be(_PROTOTYPE_KEY) and node.object is not None:
             return False, [node.object]
-        if (read_global := _global_read_off_the_object(model, node)) is not None:
-            return False, [read_global]
         return False, []
-    if isinstance(node, JsCallExpression):
-        callee = strip_parens(node.callee)
-        handed_back: list[Node | Binding] = []
-        if isinstance(callee, JsMemberExpression):
-            if key_may_be(callee, _PROTOTYPE_READERS):
-                return True, []
-            if key_may_be(callee, _RECEIVER_RETURNING_METHODS) and callee.object is not None:
-                handed_back.append(callee.object)
-            first_handed_back = key_may_be(callee, _FIRST_ARGUMENT_RETURNING_METHODS)
-        else:
-            first_handed_back = (
-                isinstance(callee, JsIdentifier)
-                and callee.name == 'Object'
-                and model.resolve(callee) is None
-            )
-        if first_handed_back and node.arguments:
-            first = node.arguments[0]
-            if isinstance(first, JsSpreadElement):
-                return True, []
-            handed_back.append(first)
-        return False, handed_back
+    if isinstance(node, (JsCallExpression, JsNewExpression)):
+        return _handed_back(model, node)
     sources: Sequence[Node | None] = ()
     if isinstance(node, JsLogicalExpression):
         sources = [node.left, node.right]
@@ -1896,8 +1900,11 @@ def _owner_search(
     """
     The search behind `value_owners` and, where *reaching*, behind `reach_off`: the owners found,
     the bindings whose owners join them, and, where *reaching*, whether a value was met whose
-    prototype nothing bounds, which `reach_off` reads as any built-in object. A stack replaces
-    recursion, so forms nested to any depth cost no depth.
+    prototype nothing bounds, which `reach_off` reads as any built-in object. Where *reaching*, a
+    member read or a call that is not unattributed by itself is such a value, as the object it
+    gives may be any the program built: `x.prototype` for an `x` holding `{prototype: []}`, or what
+    an own `valueOf` hands back. A stack replaces recursion, so forms nested to any depth cost no
+    depth.
     """
     owners = NO_OWNERS
     sources: dict[Binding, None] = {}
@@ -1930,6 +1937,10 @@ def _owner_search(
                     found = found.united(_BEHIND_A_BUILT_IN)
                 owners = owners.united(found)
                 sources.update(dict.fromkeys(also))
+            elif reaching and (root := _prototype_of_a_global(model, node)) is not None:
+                owners = owners.united(Owners.of((root,))).united(_BEHIND_A_BUILT_IN)
+            elif reaching and isinstance(node, (JsMemberExpression, JsCallExpression, JsNewExpression)):
+                return EVERY_OWNER, (), True
             elif items:
                 pending.extend(items)
             elif reaching:
@@ -1942,6 +1953,18 @@ def _owner_search(
         if owners.everywhere:
             return EVERY_OWNER, (), False
     return owners, tuple(sources), False
+
+
+def _prototype_of_a_global(model: SemanticModel, node: Node) -> str | None:
+    """
+    The watched root *node* reads the prototype of by its global name, as `Array.prototype` does.
+    """
+    if not isinstance(node, JsMemberExpression) or not key_is(node, _PROTOTYPE_KEY, UNHELD):
+        return None
+    base = strip_parens(node.object)
+    if isinstance(base, JsIdentifier) and base.name in ESCAPE_WATCHED_ROOTS and model.resolve(base) is None:
+        return base.name
+    return None
 
 
 def _name_an_assignment_stores(model: SemanticModel, node: Node) -> Binding | None:
@@ -1982,7 +2005,11 @@ def binding_chains(model: SemanticModel, binding: Binding, fact_of: FactOf, read
     a binding code the model cannot see may name or write
     (`refinery.lib.scripts.js.analysis.model.SemanticModel.rewritable_by_code_it_cannot_read`),
     and one some reference of which hands the value on, calls a method on it, or may store a
-    prototype into it nothing bounds (`_store_sets_no_other_prototype`), may inherit from any.
+    prototype into it nothing bounds (`_store_sets_no_other_prototype`), may inherit from any. So
+    may one that is given a prototype of its own and hands that prototype out, as a read under a
+    key that may be `__proto__` does, through which `c.__proto__.__proto__ = []` puts another
+    prototype behind it; the prototype a literal starts with is a built-in one, which a write
+    through such a read is recorded as a write on.
     """
     if binding.kind is BindingKind.PARAM or binding.exported or model.dynamic_references(binding):
         return EVERY_OWNER
@@ -1993,10 +2020,12 @@ def binding_chains(model: SemanticModel, binding: Binding, fact_of: FactOf, read
         return EVERY_OWNER
     roots: set[str] = set()
     for value in values:
-        found = _literal_chains(model, binding, value, fact_of, read)
+        found = _literal_chains(model, binding, value, fact_of, read, None)
         if found is None:
             return EVERY_OWNER
         roots.update(found)
+    given_a_prototype = False
+    handed_out = False
     for reference in model.references(binding):
         role = container_reference_role(reference)
         if role is ContainerRole.MEMBER_WRITE:
@@ -2004,9 +2033,27 @@ def binding_chains(model: SemanticModel, binding: Binding, fact_of: FactOf, read
             if stored is None:
                 return EVERY_OWNER
             roots.update(stored)
+            given_a_prototype = given_a_prototype or bool(stored)
         elif role not in _KEEPING_THE_PROTOTYPE:
             return EVERY_OWNER
+        handed_out = handed_out or _hands_the_prototype_out(reference)
+    if given_a_prototype and handed_out:
+        return EVERY_OWNER
     return Owners.of(roots)
+
+
+def _hands_the_prototype_out(reference: Node) -> bool:
+    """
+    Whether *reference* reads a key off the value its binding holds that may be `__proto__` and
+    uses what it gives, rather than storing under that key.
+    """
+    member = enclosing_operator(reference)
+    if not isinstance(member, JsMemberExpression) or strip_parens(member.object) is not reference:
+        return False
+    if not key_may_be(member, _PROTOTYPE_SETTING_KEY):
+        return False
+    store = enclosing_operator(member)
+    return not isinstance(store, JsAssignmentExpression) or strip_parens(store.left) is not member
 
 
 _KEEPING_THE_PROTOTYPE = frozenset({
@@ -2029,15 +2076,25 @@ def _literal_chains(
     value: Node,
     fact_of: FactOf,
     read: set[Binding],
+    store: JsMemberExpression | None,
 ) -> set[str] | None:
     """
     The owners of the prototypes the values *value* may evaluate to inherit from, for
-    `binding_chains`, or `None` where a value inherits from one nothing bounds.
+    `binding_chains`, or `None` where a value inherits from one nothing bounds. Where *value* is
+    what a store into the member *store* of the binding's value under a key that may be
+    `__proto__` stores, it becomes the prototype: a built-in object or a global name then gives
+    one nothing here bounds, and a read off the binding under the key of *store* gives the
+    prototype the value has already. Elsewhere a built-in object and a global name add nothing, as
+    `reach_off` asks about them apart, and neither does a read of the binding itself; a read of a
+    member off the binding gives one nothing bounds, as the member may hold any object.
     """
     roots: set[str] = set()
     pending: list[Node | None] = [value]
     while pending:
         if (leaf := strip_parens(pending.pop())) is None:
+            continue
+        if isinstance(leaf, JsAssignmentExpression) and leaf.operator in LOGICAL_ASSIGNMENT_OPERATORS:
+            pending.extend((leaf.left, leaf.right))
             continue
         if (operands := forwarded_operands(leaf)) is not None:
             pending.extend(operands)
@@ -2047,11 +2104,17 @@ def _literal_chains(
             continue
         if isinstance(leaf, JsIdentifier):
             source = model.resolve(leaf)
-            if source is binding or source is None and leaf.name in ESCAPE_WATCHED_ROOTS:
+            if source is binding:
+                continue
+            if store is None and source is None and leaf.name in ESCAPE_WATCHED_ROOTS:
                 continue
             return None
         if isinstance(leaf, JsMemberExpression) and _reads_off(model, leaf, binding):
-            continue
+            if store is not None and same_key(leaf, store):
+                continue
+            return None
+        if store is not None:
+            return None
         is_leaf, _ = unattributed_sources(model, leaf, fact_of, read)
         if not is_leaf:
             return None
@@ -2075,12 +2138,13 @@ def _store_sets_no_other_prototype(
 ) -> set[str] | None:
     """
     For a write through the reference *reference* into a member of what *binding* holds, the
-    owners of the prototypes it may give that value, for `binding_chains`, or `None` where it may
-    give one nothing bounds. A write into a member of a member gives the value no prototype, and
-    neither does a `delete`, an update or a compound store, none of which stores an object. A store
-    under a key that may be `__proto__` gives it the value it stores, which may be a plain literal
-    or a read off the binding itself, as `c[k] = c[k] || {}` stores; a destructuring or a loop head
-    storing there gives it a value nothing bounds.
+    owners of the prototypes it may give that value, for `binding_chains`, an empty set where it
+    gives it none, or `None` where it may give one nothing bounds. A write into a member of a
+    member gives the value no prototype, and neither does a `delete`, an update or a compound
+    store, none of which stores an object. A store under a key that may be `__proto__` gives it the
+    value it stores (`_literal_chains`), unless that is the value under the same key or another,
+    as `c[k] = c[k] || {}` stores, which under `__proto__` is the prototype the value has, never
+    nullish; a destructuring or a loop head storing there gives it a value nothing bounds.
     """
     member = enclosing_operator(reference)
     if not isinstance(member, JsMemberExpression) or not is_member_write_target(member):
@@ -2094,9 +2158,23 @@ def _store_sets_no_other_prototype(
         return None
     if store.operator != '=' and store.operator not in LOGICAL_ASSIGNMENT_OPERATORS:
         return set()
-    if store.right is None:
+    if (stored := strip_parens(store.right)) is None:
         return None
-    return _literal_chains(model, binding, store.right, fact_of, read)
+    if store.operator in ('||=', '??=') or _keeps_the_value_under_the_key(model, binding, stored, member):
+        return set()
+    return _literal_chains(model, binding, stored, fact_of, read, member)
+
+
+def _keeps_the_value_under_the_key(model: SemanticModel, binding: Binding, stored: Node, store: JsMemberExpression) -> bool:
+    """
+    Whether *stored*, stored under the key of *store*, is the value already under that key unless
+    that is falsy or nullish, as `c[k] || {}` is: under `__proto__` the store then keeps the
+    prototype the value has.
+    """
+    if not isinstance(stored, JsLogicalExpression) or stored.operator not in ('||', '??'):
+        return False
+    left = strip_parens(stored.left)
+    return isinstance(left, JsMemberExpression) and _reads_off(model, left, binding) and same_key(left, store)
 
 
 def binding_owner_values(model: SemanticModel, binding: Binding) -> tuple[list[Node], list[Node] | None]:

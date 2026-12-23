@@ -67,8 +67,9 @@ class Holder(enum.Enum):
     which reads every position the value reaches; a store on the global object, which reads where
     it stands; the places of a program, as its facts list them, held by its root; or an answer
     kept across edits about the node, such as whether a call of a function may be run. What a
-    binding holds as a key is held beside the binding (`BindingOwner`,
-    `refinery.lib.scripts.js.analysis.keykinds.KeyFacts`).
+    binding holds as a key, and the prototypes its values inherit from, are held beside the binding
+    (`BindingOwner`, `refinery.lib.scripts.js.analysis.keykinds.KeyFacts`,
+    `refinery.lib.scripts.js.analysis.records.ChainFacts`).
     """
     PART = 'part'
     LAST_STEP = 'last_step'
@@ -77,6 +78,7 @@ class Holder(enum.Enum):
     PLACES = 'places'
     ANSWER = 'answer'
     KEYS = 'keys'
+    CHAINS = 'chains'
 
 
 Owner = tuple[Holder, Node]

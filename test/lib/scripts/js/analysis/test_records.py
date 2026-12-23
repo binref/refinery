@@ -17,6 +17,7 @@ from refinery.lib.scripts import Node, _remove_from_parent, _replace_in_parent, 
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.changes import ModelChange, RecordChange, RecordGroup
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
+from refinery.lib.scripts.js.analysis.owners import EVERY_OWNER, Owners
 from refinery.lib.scripts.js.analysis.records import (
     RecordState,
     ReferenceTest,
@@ -283,6 +284,106 @@ class TestWhetherAVariableMayHoldABuiltInObjectNoNameLeadsTo(KeptAnalysisTest):
         groups = first.since().groups
         self.assertIn(RecordGroup.NAMES, groups[_bound(model, 'n')])
         self.assertIn(RecordGroup.UNATTRIBUTED, groups[_bound(model, 'q')])
+
+
+class TestTheBuiltInsAVariableHoldingOneNoNameLeadsToMayHold(KeptAnalysisTest):
+
+    def _owners(self, source: str) -> dict[str, Owners]:
+        cache = ModelCache(_parse(source))
+        model = cache.model
+        return {
+            name: cache.binding_records.unattributed_owners(binding)
+            for name, binding in model.root_scope.bindings.items()
+            if name.startswith('v')
+        }
+
+    def test_a_read_under_a_key_the_run_reads_off_each_kind_of_literal_reaches_its_prototype_and_that_of_every_object(self):
+        self.assertEqual(self._owners('''
+            var k = process.argv[2];
+            var v1 = ({})[k];
+            var v2 = [][k];
+            var v3 = ''[k];
+            var v4 = (function () {})[k];
+        '''), {
+            'v1': Owners.of(('Object',)),
+            'v2': Owners.of(('Array', 'Object')),
+            'v3': Owners.of(('Object', 'String')),
+            'v4': Owners.of(('Function', 'Object')),
+        })
+
+    def test_a_read_off_what_a_built_in_holds_also_reaches_what_stands_behind_every_built_in(self):
+        self.assertEqual(self._owners('''
+            var k = process.argv[2];
+            var v1 = [][k][k];
+            var v2 = Array.prototype[k];
+        '''), {
+            'v1': Owners.of(('Array', 'Function', 'Object')),
+            'v2': Owners.of(('Array', 'Function', 'Object')),
+        })
+
+    def test_a_read_off_an_object_a_cache_fills_under_keys_the_run_reads_reaches_only_the_prototype_of_every_object(self):
+        self.assertEqual(self._owners('''
+            var cache = {};
+            function put(a, b, x) { (cache[a] = cache[a] || {})[b] = x; }
+            var v = cache[process.argv[2]];
+        '''), {'v': Owners.of(('Object',))})
+
+    def test_a_read_off_an_object_whose_prototype_code_may_replace_may_be_any_built_in(self):
+        self.assertEqual(self._owners('''
+            var k = process.argv[2];
+            var o1 = { m: function () { this.__proto__ = []; } };
+            o1.m();
+            var v1 = o1[k];
+            var o2 = {};
+            o2.__proto__ = [].__proto__;
+            var v2 = o2[k];
+            var o3 = {};
+            o3.__proto__ = {};
+            o3.__proto__.__proto__ = [];
+            var v3 = o3[k];
+            var o4 = { a: [] };
+            o4 = o4.a;
+            var v4 = o4[k];
+            var o5 = { prototype: [] };
+            var v5 = o5.prototype[k];
+            var a = [];
+            var o6 = (a ||= {});
+            var v6 = o6[k];
+        '''), {name: EVERY_OWNER for name in ('v1', 'v2', 'v3', 'v4', 'v5', 'v6')})
+
+    def test_a_name_a_pattern_nested_in_another_takes_a_built_in_into_may_hold_any(self):
+        self.assertEqual(self._owners('''
+            var { [process.argv[2]]: v1 } = [];
+            var { a: { [process.argv[2]]: v2 } } = { a: [] };
+        '''), {'v1': Owners.of(('Array', 'Object')), 'v2': EVERY_OWNER})
+
+    def test_what_a_call_hands_back_holds_what_it_was_handed(self):
+        self.assertEqual(self._owners('''
+            var p = [][process.argv[2]];
+            var v1 = p.valueOf();
+            var v2 = Object(p);
+            var v3 = new Object(p);
+            var v4 = [].valueOf.call(p);
+            var v5 = Object.freeze(p);
+        '''), {name: Owners.of(('Array', 'Object')) for name in ('v1', 'v2', 'v3', 'v4', 'v5')})
+
+    def test_a_kept_answer_follows_code_the_model_cannot_read_coming_and_going(self):
+        ast = _parse('''
+            var k = process.argv[2];
+            var c = {};
+            var v = c[k];
+            function f() { }
+        ''')
+        cache = ModelCache(ast, DeobfuscationOptions(trust_eval=False))
+        binding = _bound(cache.model, 'v')
+        self.assertEqual(cache.binding_records.unattributed_owners(binding), Owners.of(('Object',)))
+        _prepend(_body(ast, 'f'), 'eval(process.argv[3]);')
+        binding = _bound(cache.model, 'v')
+        self.assertEqual(cache.binding_records.unattributed_owners(binding), EVERY_OWNER)
+        self.assertIn(RecordGroup.OWNERS, _groups(cache, binding))
+        set_child_list(_body(ast, 'f'), 'body', [])
+        binding = _bound(cache.model, 'v')
+        self.assertEqual(cache.binding_records.unattributed_owners(binding), Owners.of(('Object',)))
 
 
 class TestWhatTheLayerReportsOfTheKeysAVariableHolds(KeptAnalysisTest):

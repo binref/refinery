@@ -22,6 +22,7 @@ from typing import AbstractSet, Callable, Generic, Iterable, Iterator, Mapping, 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.components import strongly_connected_components
 from refinery.lib.scripts.js.analysis.changes import (
+    Changed,
     ModelChange,
     RecordChange,
     RecordGroup,
@@ -61,13 +62,17 @@ from refinery.lib.scripts.js.analysis.model import (
     is_member_write_target,
 )
 from refinery.lib.scripts.js.analysis.owners import EVERY_OWNER, NO_OWNERS, Owners, united_owners
+from refinery.lib.scripts.js.analysis.reach import BindingOwner, Holder, NoteIndex, reached_bindings
 from refinery.lib.scripts.js.analysis.reads import (
     KINDS_OF_GROUPS,
     PARTS_READ,
     KindOf,
     ReadKind,
+    ReadNotes,
     apart,
+    noting,
     read_path,
+    settle_every_standing,
 )
 from refinery.lib.scripts.js.builtins import PURE_INTRINSIC_ROOTS
 from refinery.lib.scripts.js.keys import key_may_be
@@ -213,7 +218,7 @@ class _Searched:
     sources: dict[Node, SourcesBelow] = field(default_factory=dict)
     unattributed: Mapping[Binding, bool] = field(default_factory=dict)
     names: Mapping[Binding, frozenset[str]] = field(default_factory=dict)
-    chains: dict[Binding, tuple[Owners, frozenset[Binding]]] = field(default_factory=dict)
+    chains: ChainFacts = field(default_factory=lambda: ChainFacts())
 
     def key_fact_of(self, binding: Binding) -> KeyFact:
         return self.keys.of(binding)
@@ -231,11 +236,7 @@ class _Searched:
         chains = self.chains
 
         def chains_of(binding: Binding, read: set[Binding]) -> Owners:
-            if (known := chains.get(binding)) is None:
-                found: set[Binding] = set()
-                known = chains[binding] = binding_chains(model, binding, self.key_fact_of, found), frozenset(found)
-            read.update(known[1])
-            return known[0]
+            return chains.of(model, binding, self.key_fact_of, read)
 
         return OwnerFacts(self.key_fact_of, self.may_hold_unattributed, self.names_of, chains_of)
 
@@ -277,9 +278,7 @@ class RecordState:
       (`BindingRecords.may_hold_unattributed`);
     - *owners*: the roots whose objects those may be (`BindingRecords.unattributed_owners`);
     - *chains*: for every binding a search of owners read off, the roots whose prototypes the values
-      it holds that are no built-in objects inherit from
-      (`refinery.lib.scripts.js.analysis.intrinsics.binding_chains`), with the bindings whose key
-      facts that read;
+      it holds that are no built-in objects inherit from (`ChainFacts`);
     - *tests*: for every binding and test a reader asked (`ReferenceTest`), a reference failing the
       test, or `None` where none does;
     - *copies*: for every copy Annex B makes, taken by what it copies, whether it stores the
@@ -297,7 +296,7 @@ class RecordState:
     keys: KeyFacts
     unattributed: CarriedFact[bool]
     owners: CarriedFact[Owners]
-    chains: dict[Binding, tuple[Owners, frozenset[Binding]]]
+    chains: ChainFacts
     tests: dict[tuple[Binding, ReferenceTest], _Failing | None]
     copies: dict[tuple, bool]
     homes: dict[Binding, Node | None]
@@ -791,8 +790,9 @@ def update_records(state: RecordState, changes: ChangeSet) -> RecordState:
     _carry(model, state.unattributed, _UNATTRIBUTED, report, note, searched, keys_changed)
     searched.names = state.names.answers
     searched.unattributed = state.unattributed.answers
+    searched.chains = state.chains
     carried = {binding for binding, group in groups.items() if group & (RecordGroup.NAMES | RecordGroup.UNATTRIBUTED)}
-    chains_changed = _update_chains(state, report, asked_keys, keys_changed, searched)
+    chains_changed = _update_chains(state, report, asked_keys, keys_changed, changed, searched)
     _carry(model, state.owners, _OWNERS, report, note, searched, {*keys_changed, *carried, *chains_changed})
     for key, stores in copies.items():
         if state.copies.get(key, stores) != stores:
@@ -807,32 +807,81 @@ def update_records(state: RecordState, changes: ChangeSet) -> RecordState:
     return state
 
 
+@dataclass(eq=False)
+class ChainFacts:
+    """
+    The roots whose prototypes the values a binding holds that are no built-in objects inherit
+    from (`refinery.lib.scripts.js.analysis.intrinsics.binding_chains`), for every binding a search
+    of owners asked about: *answers*, *reads* the bindings whose key facts each answer read, and
+    *notes* what each read of the model, such as its values, its references and whether code the
+    model cannot read may name it, held in *index* by the binding
+    (`refinery.lib.scripts.js.analysis.reach.BindingOwner`).
+    """
+    answers: dict[Binding, Owners] = field(default_factory=dict)
+    reads: dict[Binding, frozenset[Binding]] = field(default_factory=dict)
+    notes: dict[Binding, ReadNotes] = field(default_factory=dict)
+    index: NoteIndex = field(default_factory=NoteIndex)
+
+    def of(self, model: SemanticModel, binding: Binding, fact_of: Callable[[Binding], KeyFact], read: set[Binding]) -> Owners:
+        """
+        The answer for *binding*, found where none is kept; the bindings whose key facts it read
+        are added to *read*.
+        """
+        if (answer := self.answers.get(binding)) is None:
+            found: set[Binding] = set()
+            notes = ReadNotes()
+            with noting(notes):
+                answer = binding_chains(model, binding, fact_of, found)
+            settle_every_standing(notes, model.unit_of)
+            self.answers[binding] = answer
+            if found:
+                self.reads[binding] = frozenset(found)
+            if notes:
+                self.notes[binding] = notes
+                self.index.take(BindingOwner(Holder.CHAINS, binding), notes)
+        read.update(self.reads.get(binding, ()))
+        return answer
+
+    def forget(self, binding: Binding) -> None:
+        """
+        Drop the answer for *binding* and what it read.
+        """
+        self.answers.pop(binding, None)
+        self.reads.pop(binding, None)
+        self.index.drop(BindingOwner(Holder.CHAINS, binding), self.notes.pop(binding, None))
+
+
 def _update_chains(
     state: RecordState,
     report: ModelChange,
     asked: AbstractSet[Binding],
     keys_changed: AbstractSet[Binding],
+    changed: Changed,
     searched: _Searched,
 ) -> set[Binding]:
     """
-    Answer again the prototypes of the values of every binding a search of owners read them off
-    (`RecordState.chains`) where its values or references changed, which *asked* names, or a key
-    fact it read changed (*keys_changed*); forget those of a binding the model dropped; hand the
-    rest to *searched*, and give the bindings whose answer moved.
+    Answer again the prototypes of the values of every binding a search of owners asked about
+    (`ChainFacts`) where its values or references changed, which *asked* names, where its notes
+    name what changed in the model (*changed*,
+    `refinery.lib.scripts.js.analysis.reach.reached_bindings`), or where a key fact it read
+    changed (*keys_changed*); forget those of a binding the model dropped; and give the bindings
+    whose answer moved.
     """
+    model = state.model
     chains = state.chains
     for binding in report.dropped_bindings:
-        chains.pop(binding, None)
+        chains.forget(binding)
+    reached = reached_bindings(chains.index, model, changed.including(RecordChange()))
+    stale = [
+        binding for binding in chains.answers
+        if binding in asked or binding in reached or not chains.reads.get(binding, frozenset()).isdisjoint(keys_changed)
+    ]
     moved: set[Binding] = set()
-    stale = [binding for binding, (_, read) in chains.items() if binding in asked or not read.isdisjoint(keys_changed)]
     for binding in stale:
-        old, _ = chains[binding]
-        found: set[Binding] = set()
-        new = binding_chains(state.model, binding, searched.key_fact_of, found)
-        chains[binding] = new, frozenset(found)
-        if new != old:
+        old = chains.answers[binding]
+        chains.forget(binding)
+        if chains.of(model, binding, searched.key_fact_of, set()) != old:
             moved.add(binding)
-    searched.chains = chains
     return moved
 
 
@@ -916,7 +965,8 @@ def records_agree(kept: RecordState, fresh: RecordState) -> bool:
         return False
     if not _carried_alike(kept.owners, fresh.owners):
         return False
-    if any(kept.chains[binding] != chains for binding, chains in fresh.chains.items() if binding in kept.chains):
+    kept_chains = kept.chains.answers
+    if any(kept_chains[binding] != chains for binding, chains in fresh.chains.answers.items() if binding in kept_chains):
         return False
     if not kept.keys.agree(fresh.keys, _every_binding(fresh.model)):
         return False
