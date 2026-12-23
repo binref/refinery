@@ -115,12 +115,18 @@ class SzFile:
             def missing():
                 raise SzCorruptArchive(F'The header holds no data stream for {self.name}.')
             return missing
-        if (offset := self._offset) is None or (size := self.size) is None:
+        if (offset := self._offset) is None:
             def unlocated():
                 raise SzCorruptArchive(
                     F'The header stores no sizes for the substreams of folder {fi}, so the data of'
                     F' {self.name} cannot be located.')
             return unlocated
+        if (size := self.size) is None:
+            def unsized():
+                raise SzCorruptArchive(
+                    F'The stored sizes of the other substreams of folder {fi} exceed the folder, so'
+                    F' no data is left for {self.name}.')
+            return unsized
         archive = self._archive
         pw = password or archive._password
         claim = archive._folder_stream(fi, pw).claim(offset, size)

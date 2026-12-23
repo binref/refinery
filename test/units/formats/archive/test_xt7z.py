@@ -918,6 +918,17 @@ class TestUn7zDirect(TestUnitBase):
             [('testfile.txt', self.TESTFILE_CONTENT[:10]), ('testfile2.txt', self.TESTFILE_CONTENT[10:])],
         )
 
+    def test_a_last_substream_that_the_stored_sizes_leave_no_room_for_is_listed_and_cannot_be_extracted(self):
+        old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
+        two_substreams_then_one = bytes([0x0D, 0x02, 0x01])
+        first_substream_beyond_its_folder = bytes([0x09, 0x40])
+        new_header = old_header[:24] + two_substreams_then_one + first_substream_beyond_its_folder + old_header[34:]
+        first, second = SzArchive(self._rebuild_header(new_header)).files
+        self.assertEqual((first.name, codecs.decode(first.decompress())), ('testfile.txt', self.TESTFILE_CONTENT))
+        self.assertEqual((second.name, second.size), ('testfile2.txt', None))
+        with self.assertRaises(SzCorruptArchive):
+            second.decompress()
+
     def test_xt7z_raises_when_the_only_archive_in_the_input_is_corrupt(self):
         data = bytearray(base64.b64decode(self.PLAIN_HEADER))
         data[28] ^= 0xFF

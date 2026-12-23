@@ -210,7 +210,8 @@ class SubstreamsInfo:
 class UnpackStream:
     """
     A stream of data that a folder holds for one file. Its offset in the output of the folder and
-    its size are `None` when the header stores no sizes for the substreams of the folder.
+    its size are `None` when the header stores no sizes for the substreams of the folder. Only its
+    size is `None` when the stored sizes of the other substreams exceed the size of the folder.
     """
     folder_index: int
     index: int
@@ -290,10 +291,11 @@ class ArchiveHeader:
             return 0
         return self._folder_substream_count(folder_index)
 
-    def _folder_sizes(self, folder_index: int) -> list[int] | None:
+    def _folder_sizes(self, folder_index: int) -> list[int | None] | None:
         """
         The sizes of all substreams of the folder, or `None` when the folder has several substreams
-        and the header stores no sizes for them.
+        and the header stores no sizes for them. The size of the last substream is `None` when the
+        stored sizes of the others exceed the size of the folder.
         """
         folder = self.folders[folder_index]
         count = self._folder_substream_count(folder_index)
@@ -305,7 +307,8 @@ class ArchiveHeader:
             stored = _item(substreams.sizes, folder_index, [])
         if count == 0:
             return []
-        return [*stored, folder.main_unpack_size - sum(stored)]
+        rest = folder.main_unpack_size - sum(stored)
+        return [*stored, rest if rest >= 0 else None]
 
     def _folder_streams(self, folder_index: int, digest_index: int) -> Iterator[UnpackStream]:
         count = self._folder_substream_count(folder_index)
@@ -323,7 +326,8 @@ class ArchiveHeader:
         offset = 0
         for index, size in enumerate(sizes):
             yield UnpackStream(folder_index, index, offset, size, crc(index))
-            offset += size
+            if size is not None:
+                offset += size
 
     def packed_streams(self, archive: memoryview) -> list[list[memoryview]]:
         """
