@@ -25,16 +25,20 @@ class QRGrid(NamedTuple):
 
 
 def _binarize(image: Image) -> list[bytes]:
+    """
+    A pixel is dark when it is darker than its threshold: three parts the mean of a near window
+    and one part the mean of a window four times as wide. The near mean follows uneven lighting.
+    The far mean keeps both shades in the threshold where one shade fills the near window, as in
+    the dark center of a finder pattern that is drawn with large modules.
+    """
     from PIL import ImageChops, ImageFilter
     gray = image.convert('L')
     width, height = gray.size
-    block = max(width, height) // 8
-    if block < 7:
-        block = 7
-    if block % 2 == 0:
-        block += 1
-    mean = gray.filter(ImageFilter.BoxBlur(block // 2))
-    dark = ImageChops.subtract(mean, gray).point(lambda shortfall: 1 if shortfall else 0)
+    radius = max(3, max(width, height) // 16)
+    near_mean = gray.filter(ImageFilter.BoxBlur(radius))
+    far_mean = gray.filter(ImageFilter.BoxBlur(radius * 4))
+    threshold = ImageChops.blend(near_mean, far_mean, 0.25)
+    dark = ImageChops.subtract(threshold, gray).point(lambda shortfall: 1 if shortfall else 0)
     pixels = dark.tobytes()
     return [pixels[y * width:(y + 1) * width] for y in range(height)]
 

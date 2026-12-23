@@ -721,6 +721,21 @@ class TestQRLibrary(unittest.TestCase):
         big = base.resize((base.width * 8, base.height * 8), Image.NEAREST)
         self.assertEqual(qrlib.load(big), [b'A' * 120])
 
+    def test_version_1_codes_drawn_with_large_modules_decode_to_their_payloads(self):
+        from PIL import Image
+        codes = [
+            (_NUMERIC_V1_M, b'01234567890123'),
+            (_ALPHANUM_V1_L, b'HELLO WORLD'),
+            (_BYTE_V1_Q, b'binary\x00\xff'),
+            (_BYTE_V1_H, b'test'),
+        ]
+        for code, payload in codes:
+            base = _png(code).convert('L')
+            for scale in (3, 6, 10):
+                with self.subTest(payload=payload, scale=scale):
+                    big = base.resize((base.width * scale, base.height * scale), Image.Resampling.NEAREST)
+                    self.assertEqual(qrlib.load(big), [payload])
+
     def test_enlarged_image_decodes_to_the_same_payload_in_few_traced_bytes_per_pixel(self):
         from PIL import Image
         base = _png(_BYTE_V7_M).convert('L')
