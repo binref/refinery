@@ -30,17 +30,14 @@ from typing import (
 from refinery.lib.scripts import Node, Statement
 from refinery.lib.scripts.analysis.units import UnitTree, UnitUpdate
 from refinery.lib.scripts.js.analysis.changes import Published
-from refinery.lib.scripts.js.analysis.environment import (
-    COMMONJS_WRAPPER_PARAMETERS,
-    GLOBAL_OBJECT_ALIASES,
-    FileKind,
-)
+from refinery.lib.scripts.js.analysis.environment import COMMONJS_WRAPPER_PARAMETERS, FileKind
 from refinery.lib.scripts.js.analysis.evaluation import evaluated_later
 from refinery.lib.scripts.js.analysis.model import (
     AnnexBCopy,
     AnnexBTarget,
     Binding,
     BindingKind,
+    LeafKind,
     LexicalNameCache,
     ReferenceNode,
     Scope,
@@ -56,6 +53,7 @@ from refinery.lib.scripts.js.analysis.model import (
     lets_another_module_run,
     lexically_declared_names,
     loop_head_assigns,
+    object_leaf_kind,
     object_leaves,
     pattern_binds_unread_names,
     pattern_identifiers,
@@ -64,7 +62,6 @@ from refinery.lib.scripts.js.analysis.model import (
     walk_skipping_functions,
 )
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS, stands_at_the_top
-from refinery.lib.scripts.js.keys import key_may_be
 from refinery.lib.scripts.js.model import (
     JsArrowFunctionExpression,
     JsAssignmentExpression,
@@ -798,19 +795,12 @@ def member_site(node: Node | Region) -> TypeGuard[JsMemberExpression]:
 def _may_be_the_object(node: Node | None) -> bool:
     """
     Whether *node* may be the global object as far as its text tells: a node that may give it its
-    value (`refinery.lib.scripts.js.analysis.model.object_leaves`) is a `this`, a name, or a
-    property of what may be the object under a key that may spell it, as `window.window` is
-    (`refinery.lib.scripts.js.analysis.environment.GLOBAL_OBJECT_ALIASES`).
+    value (`refinery.lib.scripts.js.analysis.model.object_leaves`) is of a kind that may hand the
+    object on (`refinery.lib.scripts.js.analysis.model.object_leaf_kind`): a `this`, a name, a
+    property of what may be the object under a key that may spell it, as `window.window` is, or a
+    call supplying no receiver, whose value is what the function it runs returns.
     """
-    return any(
-        isinstance(leaf, (JsIdentifier, JsThisExpression))
-        or (
-            isinstance(leaf, JsMemberExpression)
-            and key_may_be(leaf, GLOBAL_OBJECT_ALIASES)
-            and _may_be_the_object(leaf.object)
-        )
-        for leaf in object_leaves(node)
-    )
+    return any(object_leaf_kind(leaf) is not None for leaf in object_leaves(node))
 
 
 def holder_store(node: Node | Region, known: dict[Node, tuple[Node, ...]]) -> JsIdentifier | None:
@@ -852,16 +842,25 @@ def global_holder_store(
     return node
 
 
+_PASSING_ON = frozenset({LeafKind.NAME, LeafKind.THIS, LeafKind.READ_OFF})
+"""
+The kinds of leaf a store into a name passes the global object on with
+(`refinery.lib.scripts.js.analysis.model.object_leaf_kind`), as the judgment of the names holding
+the object reads them.
+"""
+
+
 def _may_pass_on_the_object(value: Node | None, known: dict[Node, tuple[Node, ...]]) -> bool:
     """
     Whether *value* may be the global object or pass on what another name holds
     (`refinery.lib.scripts.js.analysis.model.SemanticModel.names_the_global_object`): a node that
     may give it its value (`refinery.lib.scripts.js.analysis.model.object_leaves`, which *known* is
-    handed to) is a name or a `this`.
+    handed to) is a name, a `this`, or the object read off itself (`_PASSING_ON`), which the
+    judgment of the names holding the object takes for the object as well.
     """
     if value is None:
         return False
-    return any(isinstance(leaf, (JsIdentifier, JsThisExpression)) for leaf in object_leaves(value, known))
+    return any(object_leaf_kind(leaf) in _PASSING_ON for leaf in object_leaves(value, known))
 
 
 def hand_over_site(node: Node) -> bool:

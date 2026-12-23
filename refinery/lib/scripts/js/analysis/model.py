@@ -3772,8 +3772,9 @@ def arguments_callee_is_its_function(model: SemanticModel, fn: Node, read: JsIde
         member = enclosing_member_access(reference)
         if member is None or is_member_write_target(member) or is_invocation_target(member):
             return False
-        key = key_text(member)
-        if key is None or key not in _CALLEE_OR_LENGTH and canonical_array_index(key) is None:
+        if (key := key_text(member)) is None:
+            return False
+        if not key_is(member, _CALLEE_OR_LENGTH, model.assumed_keys) and canonical_array_index(key) is None:
             return False
     for node in walk_receiver_scope(fn):
         if is_direct_eval_call(node):
@@ -3884,6 +3885,51 @@ def object_leaves(node: Node | None, known: dict[Node, tuple[Node, ...]] | None 
             operands = operands[1:]
         pending.extend(reversed(operands))
     return leaves
+
+
+class LeafKind(enum.Enum):
+    """
+    What a node that may give a value its value (`object_leaves`) is, as far as handing the global
+    object on goes, as its text tells: a name (*NAME*), a `this` (*THIS*), a property read under a
+    key that may spell the object off what may be the object, as `window.self` is (*READ_OFF*), or
+    a call that supplies no receiver, of a name, of a function written in place or of `(0, f)`,
+    whose value is what the function it runs returns (*BARE_CALL*). Every pre-filter of the units
+    and every reading of the model classify a leaf by this one rule (`object_leaf_kind`).
+    """
+    NAME = 'name'
+    THIS = 'this'
+    READ_OFF = 'read_off'
+    BARE_CALL = 'bare_call'
+
+
+def object_leaf_kind(leaf: Node) -> LeafKind | None:
+    """
+    The kind of the leaf *leaf* (`LeafKind`), or `None` where it hands no global object on.
+    """
+    if isinstance(leaf, JsIdentifier):
+        return LeafKind.NAME
+    if isinstance(leaf, JsThisExpression):
+        return LeafKind.THIS
+    if isinstance(leaf, JsMemberExpression):
+        if key_may_be(leaf, GLOBAL_OBJECT_ALIASES) and any(
+            object_leaf_kind(inner) is not None for inner in object_leaves(leaf.object)
+        ):
+            return LeafKind.READ_OFF
+        return None
+    if isinstance(leaf, JsCallExpression) and _supplies_no_receiver(leaf):
+        return LeafKind.BARE_CALL
+    return None
+
+
+def _supplies_no_receiver(call: JsCallExpression) -> bool:
+    """
+    Whether *call* runs what its callee evaluates to without a receiver: a name, a function written
+    in place, or either as the last of a sequence, as `(0, f)()` calls it.
+    """
+    callee = strip_parens(call.callee)
+    if isinstance(callee, JsSequenceExpression) and callee.expressions:
+        callee = strip_parens(callee.expressions[-1])
+    return isinstance(callee, (JsIdentifier, *FUNCTION_NODES))
 
 
 def may_be_spelled_as_the_global_object(node: Node | None) -> bool:
