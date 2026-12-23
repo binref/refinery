@@ -5692,7 +5692,7 @@ A_HOST_FUNCTION_WRITING_K = 'globalThis.hostRun = function () { globalThis.k = 9
 @requires_node
 class TestAFunctionTheFileCallsButDoesNotDefineMayWriteAVarTheFileDeclares(TestBase):
 
-    @todo
+    @wontfix('a function defined outside the file that overwrites a variable of the file by name is a made-up shape')
     def test_the_var_is_not_folded_under_either_model(self):
         rows = {
             'called by a body built from a string': (
