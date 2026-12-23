@@ -1003,35 +1003,7 @@ class TestABuiltinThatConvertsNoArgumentFoldsOverAnyObject(TestBase):
         self.assertEqual({source: folded(source) for source in rows}, rows)
 
 
-AN_ELEMENT_AN_ARRAY_METHOD_CONVERTS_THROUGH_A_REPLACED_CHAIN = {
-    'an object joined': Program(
-        inspect.cleandoc('''
-            Object.prototype.toString = function () { return 'x'; };
-            function f() { return [{}].join(''); }
-            console.log(f());
-        '''),
-        prints('x'),
-        Reading.SCRIPT,
-    ),
-}
-
-
-@requires_node
-@one_expected_failure_per_program(AN_ELEMENT_AN_ARRAY_METHOD_CONVERTS_THROUGH_A_REPLACED_CHAIN, backlog)
-class TestAnArrayMethodConvertingAnElementConsultsTheChainThatConvertsIt(TestBase):
-    pass
-
-
 A_FUNCTION_A_BUILTIN_CONVERTS_THROUGH_ITS_OWN_TOSTRING = {
-    'an array joining it': Program(
-        inspect.cleandoc('''
-            function W(a) { return a + 1; }
-            W.toString = function () { return "x"; };
-            function f() { return [W].join(''); }
-            console.log(f());
-        '''),
-        prints('x'),
-    ),
     'a computed key': Program(
         inspect.cleandoc('''
             function W(a) { return a + 1; }

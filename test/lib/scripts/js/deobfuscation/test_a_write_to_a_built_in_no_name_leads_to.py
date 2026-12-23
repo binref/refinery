@@ -68,6 +68,13 @@ AN_ELEMENT_AN_ARRAY_METHOD_CONVERTS_AFTER_A_WRITE_ITS_NAME_LEADS_TO = {
     'an object converted by the array': 'Object.prototype.toString = function () { return \'X\'; }; console.log([{}].toString());',
     'an object in a nested array': 'Object.prototype.toString = function () { return \'X\'; }; console.log([[{}]].join(\'-\'));',
     'a function joined': 'Function.prototype.toString = function () { return \'X\'; }; console.log([function () {}].join(\'\'));',
+    'an object joined inside a function': (
+        'Object.prototype.toString = function () { return \'x\'; }; function f() { return [{}].join(\'\'); } console.log(f());'
+    ),
+    'a function holding its own conversion joined': (
+        'function W(a) { return a + 1; } W.toString = function () { return \'x\'; };'
+        ' function f() { return [W].join(\'\'); } console.log(f());'
+    ),
 }
 
 A_KEY_CODE_THE_MODEL_CANNOT_READ_WRITES = {
@@ -192,7 +199,6 @@ class TestABuiltInCalledAfterAWriteThroughAValueNoNameLeadsToPrintsWhatTheProgra
 @requires_node
 class TestAnElementAnArrayMethodConvertsAfterAWriteItsNameLeadsToPrintsWhatTheProgramPrints(TestBase):
 
-    @todo
     def test_under_either_model(self):
         rows = AN_ELEMENT_AN_ARRAY_METHOD_CONVERTS_AFTER_A_WRITE_ITS_NAME_LEADS_TO
         self.assertEqual(

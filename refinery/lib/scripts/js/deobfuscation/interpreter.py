@@ -354,11 +354,13 @@ class RegisteredBuiltin(NamedTuple):
     marks a function that reads every argument as a string and as nothing else, so an argument
     converts as an operator converts an operand. *engine_written* marks a function whose answer the
     engine writes in its own way, as JScript writes the tags of the HTML methods in upper case, so
-    that only a host with one engine answers for it.
+    that only a host with one engine answers for it. *converts_elements* marks a method that
+    converts every element of its receiver as an operator converts an operand, as `join` does.
     """
     function: Callable
     reads_strings: bool
     engine_written: bool
+    converts_elements: bool
 
 
 BUILTIN_REGISTRY: dict[tuple, RegisteredBuiltin] = {}
@@ -418,9 +420,15 @@ def _as_a_value(fn: Callable) -> Callable:
     return as_a_value
 
 
-def _register(key: tuple, *, reads_strings: bool = False, engine_written: bool = False):
+def _register(
+    key: tuple,
+    *,
+    reads_strings: bool = False,
+    engine_written: bool = False,
+    converts_elements: bool = False,
+):
     def _decorator(fn: Callable):
-        BUILTIN_REGISTRY[key] = RegisteredBuiltin(_as_a_value(fn), reads_strings, engine_written)
+        BUILTIN_REGISTRY[key] = RegisteredBuiltin(_as_a_value(fn), reads_strings, engine_written, converts_elements)
         return fn
     return _decorator
 
@@ -817,13 +825,13 @@ def _arr_splice(arr: list, args: list[Value]) -> Value:
     return removed
 
 
-@_register((list, 'join'))
+@_register((list, 'join'), converts_elements=True)
 def _arr_join(arr: list, args: list[Value]) -> Value:
     sep = ',' if not args or args[0] is None else to_string(args[0])
     return joined_text((_array_element_string(v) for v in arr), sep)
 
 
-@_register((list, 'toString'))
+@_register((list, 'toString'), converts_elements=True)
 def _arr_to_string(arr: list, args: list[Value]) -> Value:
     return to_string(arr)
 
@@ -2681,6 +2689,8 @@ class JsInterpreter:
             if not self._prototype_is_intact(obj_type):
                 raise InterpreterError
             self._require_convertible_arguments(args)
+            if builtin.converts_elements and isinstance(obj, list):
+                self._require_convertible_arguments(obj)
             result = builtin.function(obj, args)
             if isinstance(obj, JsBuffer) and isinstance(result, list) and not isinstance(result, JsBuffer):
                 result = JsBuffer(result)
