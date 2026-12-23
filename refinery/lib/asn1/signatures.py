@@ -261,11 +261,15 @@ class _Refused(Exception):
         self.failure = failure
 
 
-class _Certificate(NamedTuple):
-    record: Record
-    issuer: memoryview | None
-    serial: int | None
-    key_identifier: memoryview | None
+class _Certificates(NamedTuple):
+    """
+    The certificates of a message, the first of them for each issuer and serial number and for each
+    key identifier, and the certificates of the enclosing message, which are looked up after them.
+    """
+    records: list[Record]
+    by_issuer: dict[tuple[bytes, int], Record]
+    by_key: dict[bytes, Record]
+    enclosing: _Certificates | None
 
 
 class _Content(NamedTuple):
@@ -344,21 +348,22 @@ def _key_identifier(tbs: Record) -> memoryview | None:
     return None
 
 
-def _certificate(item: object) -> _Certificate | None:
-    if not isinstance(item, Record) or not isinstance(tbs := item.get('tbsCertificate'), Record):
-        return None
-    serial = tbs.get('serialNumber')
-    return _Certificate(item, _encoding(tbs.get('issuer')), serial if type(serial) is int else None, _key_identifier(tbs))
-
-
-def _certificates(signed_data: Record | None) -> list[_Certificate]:
+def _certificates(signed_data: Record | None) -> _Certificates:
+    result = _Certificates([], {}, {}, None)
     items = signed_data.get('certificates') if signed_data is not None else None
-    if not isinstance(items, Items):
-        return []
-    return [certificate for certificate in map(_certificate, items) if certificate is not None]
+    for item in items if isinstance(items, Items) else ():
+        if not isinstance(item, Record) or not isinstance(tbs := item.get('tbsCertificate'), Record):
+            continue
+        result.records.append(item)
+        serial = tbs.get('serialNumber')
+        if (issuer := _encoding(tbs.get('issuer'))) is not None and type(serial) is int:
+            result.by_issuer.setdefault((bytes(issuer), serial), item)
+        if (key := _key_identifier(tbs)) is not None:
+            result.by_key.setdefault(bytes(key), item)
+    return result
 
 
-def _signer_certificate(certificates: list[_Certificate], signer: Record | None) -> Record | None:
+def _signer_certificate(certificates: _Certificates, signer: Record | None) -> Record | None:
     """
     The certificate that the identifier of the signer names: by issuer and serial number, compared
     byte for byte, or by key identifier.
@@ -369,17 +374,23 @@ def _signer_certificate(certificates: list[_Certificate], signer: Record | None)
     if 'subjectKeyIdentifier' in sid:
         if not isinstance(wanted := sid['subjectKeyIdentifier'], memoryview):
             return None
-        for certificate in certificates:
-            if certificate.key_identifier is not None and certificate.key_identifier == wanted:
-                return certificate.record
+        key = bytes(wanted)
+        table: _Certificates | None = certificates
+        while table is not None:
+            if (found := table.by_key.get(key)) is not None:
+                return found
+            table = table.enclosing
         return None
     issuer = _encoding(sid.get('issuer'))
     serial = sid.get('serialNumber')
     if issuer is None or type(serial) is not int:
         return None
-    for certificate in certificates:
-        if certificate.serial == serial and certificate.issuer is not None and certificate.issuer == issuer:
-            return certificate.record
+    named = bytes(issuer), serial
+    table = certificates
+    while table is not None:
+        if (found := table.by_issuer.get(named)) is not None:
+            return found
+        table = table.enclosing
     return None
 
 
@@ -638,7 +649,7 @@ def _check_signature(
 def _verdict(
     signer: object,
     role: Role,
-    certificates: list[_Certificate],
+    certificates: _Certificates,
     content: _Content,
     time: object = None,
     sole: bool = True,
@@ -679,13 +690,13 @@ def _stamps(timestamp: Timestamp) -> bool:
     return timestamp.bound and verdict is not None and verdict.verified and verdict.time is not None
 
 
-def _counter_signature(value: object, signature: memoryview | None, certificates: list[_Certificate]) -> Timestamp:
+def _counter_signature(value: object, signature: memoryview | None, certificates: _Certificates) -> Timestamp:
     content = _Content(None, signature, None if signature is not None else Failure.MALFORMED)
     verdict = _verdict(value, Role.COUNTER_SIGNATURE, certificates, content)
     return Timestamp(Role.COUNTER_SIGNATURE, verdict, signature is not None)
 
 
-def _token(value: object, signature: memoryview | None, certificates: list[_Certificate]) -> Timestamp:
+def _token(value: object, signature: memoryview | None, certificates: _Certificates) -> Timestamp:
     token = SignedMessage(value)
     info = token.encapsulated
     if token.content_type != _Oid.TST_INFO or not isinstance(info, Record):
@@ -694,7 +705,7 @@ def _token(value: object, signature: memoryview | None, certificates: list[_Cert
     verdict = _verdict(
         signer,
         Role.TOKEN,
-        token._certificates + certificates,
+        token._certificates._replace(enclosing=certificates),
         token._content,
         info.get('genTime'),
         len(token.signers) == 1,
@@ -712,7 +723,7 @@ def _token(value: object, signature: memoryview | None, certificates: list[_Cert
     return Timestamp(Role.TOKEN, verdict, bound)
 
 
-def _timestamp(signer: Record, certificates: list[_Certificate]) -> Timestamp | None:
+def _timestamp(signer: Record, certificates: _Certificates) -> Timestamp | None:
     """
     The timestamp of the signer: the first value of the first counter-signature or token among its
     unsigned attributes.
@@ -788,7 +799,7 @@ class SignedMessage:
         """
         The certificates of the message.
         """
-        return [certificate.record for certificate in self._certificates]
+        return list(self._certificates.records)
 
     def certificate(self, index: int) -> Record | None:
         """

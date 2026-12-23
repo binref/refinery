@@ -1,5 +1,6 @@
 import json
 
+from ....lib.asn1 import THREE_SIGNERS
 from ... import TestUnitBase
 from .. import test_pkcs7
 
@@ -96,8 +97,97 @@ class TestPEMeta(TestUnitBase):
         expected = {
             'Timestamp': '2021-01-28 16:57:36+00:00',
             'TimestampIssuer': 'DigiCert SHA2 Assured ID Timestamping CA',
+            'TimestampVerified': False,
+            'TimestampFlags': ['SIGNER_CERTIFICATE_MISSING'],
         }
         self.assertEqual(pemeta.parse_signature(data), expected)
+
+    def test_the_time_of_an_rfc3161_timestamp_token_is_the_signing_time(self):
+        for sha256, time, issuer in (
+            (
+                '2178989d216d0d62d354076e7fb172b6450695613bc971495e14a21a2d6a7603',
+                '2020-03-03 08:42:47+00:00',
+                'Symantec Time Stamping Services CA - G2',
+            ),
+            (
+                'c6bb166294257e53d0d4b9ef6fe362c8cbacef5ec2bd26f98c6d7043284dec73',
+                '2024-09-15 19:12:28+00:00',
+                'SSL.com Timestamping Issuing RSA CA R1',
+            ),
+            (
+                'cdbc92e0d280e54a66c347b0178d0b34a9ee8fc6c241ebfeb48bdcb31ddd774c',
+                '2022-09-30 06:57:08+00:00',
+                'GlobalSign Timestamping CA - SHA384 - G4',
+            ),
+            (
+                'dcbbae5a1c61dbbbb7dcd6dc5dd1eb1169f5329958d38b58c3fd9384081c9b78',
+                '2021-04-08 11:54:00.949000+00:00',
+                'Microsoft Time-Stamp PCA 2010',
+            ),
+        ):
+            with self.subTest(sha256):
+                result = json.loads(bytes(self.load()(self.download_sample(sha256))))
+                signature = result['Signature']
+                self.assertEqual(
+                    (signature['Timestamp'], signature['TimestampIssuer'], signature['TimestampVerified']),
+                    (time, issuer, True),
+                )
+                self.assertNotIn('TimestampFlags', signature)
+                self.assertEqual(result['TimeStamp']['Signed'], time)
+
+    def test_a_forged_counter_signature_time_is_shown_with_a_flag(self):
+        data = self.download_sample('480ca9086fd1999975c1c060a36c57a746f87e51681417d8c8b89648796f78ca')
+        self.assertEqual(data.count(B'131211205913Z'), 1)
+        result = json.loads(bytes(self.load()(data.replace(B'131211205913Z', B'141211205913Z'))))
+        signature = result['Signature']
+        self.assertEqual(signature['Timestamp'], '2014-12-11 20:59:13+00:00')
+        self.assertEqual(signature['TimestampVerified'], False)
+        self.assertEqual(signature['TimestampFlags'], ['TIMESTAMP_SIGNATURE_INVALID'])
+        self.assertEqual(result['TimeStamp']['Signed'], '2014-12-11 20:59:13+00:00')
+
+    def test_a_forged_timestamp_token_time_is_shown_with_a_flag(self):
+        data = self.download_sample('cdbc92e0d280e54a66c347b0178d0b34a9ee8fc6c241ebfeb48bdcb31ddd774c')
+        self.assertEqual(data.count(B'20220930065708Z'), 1)
+        result = json.loads(bytes(self.load()(data.replace(B'20220930065708Z', B'20230930065708Z'))))
+        signature = result['Signature']
+        self.assertEqual(signature['Timestamp'], '2023-09-30 06:57:08+00:00')
+        self.assertEqual(signature['TimestampVerified'], False)
+        self.assertEqual(signature['TimestampFlags'], ['TIMESTAMP_CONTENT_DIGEST_MISMATCH'])
+        self.assertEqual(result['TimeStamp']['Signed'], '2023-09-30 06:57:08+00:00')
+
+    def test_each_signer_named_by_its_key_identifier_shows_its_certificate(self):
+        from refinery.units.formats.pe.pemeta import pemeta
+        self.assertEqual(pemeta.parse_signature(THREE_SIGNERS), {
+            'Timestamp': '2026-12-23 14:51:07+00:00',
+            'TimestampIssuer': 'ecdsa-signer',
+            'TimestampVerified': True,
+            'Signer': [
+                {
+                    'Subject': 'ecdsa-signer',
+                    'ValidSince': '2026-12-23 14:51:06+00:00',
+                    'ValidUntil': '2036-12-20 14:51:06+00:00',
+                    'Serial': '16a4242cec58910fc1f4e784867d80cb313ca4ff',
+                    'Issuer': 'ecdsa-signer',
+                    'Fingerprint': '62cf40ffeb1960942eea2896adb61e5e652226fd',
+                },
+                {
+                    'Subject': 'dsa-signer',
+                    'ValidSince': '2026-12-23 14:51:07+00:00',
+                    'ValidUntil': '2036-12-20 14:51:07+00:00',
+                    'Serial': '7facad614662be066c63989eada0efb6d6ee2f98',
+                    'Issuer': 'dsa-signer',
+                    'Fingerprint': '08c13dbe33cab52ab598603f295a4a8aa7fe08da',
+                },
+                {
+                    'Subject': 'pss-signer',
+                    'ValidSince': '2026-12-23 14:51:06+00:00',
+                    'ValidUntil': '2036-12-20 14:51:06+00:00',
+                    'Serial': '3456e38df6b34f803fe3dea84c1edf06e8378684',
+                    'Issuer': 'pss-signer',
+                    'Fingerprint': 'd08d8dbdf2e1ad39cd784ca7493e8b721cefc1f1',
+                },
+            ],
+        })
 
     def test_signature_reader_is_closed_after_use(self):
         from refinery.units.formats.pe.pesig import pesig

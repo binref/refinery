@@ -1,5 +1,24 @@
 import json
+
+from refinery.lib.asn1 import reader, signatures, tree, values
+
 from ... import TestUnitBase
+from .... import lines_executed
+
+
+def _with_repeated_signature_entries(data: bytes, count: int) -> bytes:
+    result = bytearray(data)
+    start = 0
+    while (position := data.find(B'\xFA\xDE\x0C\xC0', start)) >= 0:
+        start = position + 1
+        total = int.from_bytes(data[position + 8:position + 12], 'big')
+        entries = [data[position + 12 + 8 * k:position + 20 + 8 * k] for k in range(total)]
+        signature, = (entry for entry in entries if entry[:4] == B'\0\1\0\0')
+        kept = [entry for entry in entries if entry[:4] != B'\0\0\0\0']
+        index = signature * count + B''.join(kept)
+        result[position + 8:position + 12] = (count + len(kept)).to_bytes(4, 'big')
+        result[position + 12:position + 12 + len(index)] = index
+    return bytes(result)
 
 
 class TestMachoMeta(TestUnitBase):
@@ -150,7 +169,7 @@ class TestMachoMeta(TestUnitBase):
             elif slice_index == 1:
                 self.assertEqual(pkcs7_signature_data['Timestamp'], '2023-03-13 06:41:01+00:00')
 
-            self.assertEqual(pkcs7_signature_data['TimestampIssuer'], 'Developer ID Certification Authority')
+            self.assertEqual(pkcs7_signature_data['TimestampIssuer'], 'Apple Timestamp Certification Authority')
             self.assertEqual(pkcs7_signature_data['Subject'], 'Developer ID Application: 3CX (33CF4654HL)')
             self.assertEqual(pkcs7_signature_data['SubjectLocation'], 'US')
             self.assertEqual(pkcs7_signature_data['ValidSince'], '2019-04-11 12:03:36+00:00')
@@ -158,6 +177,15 @@ class TestMachoMeta(TestUnitBase):
             self.assertEqual(pkcs7_signature_data['Issuer'], 'Developer ID Certification Authority')
             self.assertEqual(pkcs7_signature_data['Fingerprint'], '7df5ed6d71b296ed073a5b3efbcdc4c916ba41be')
             self.assertEqual(pkcs7_signature_data['Serial'], '4b0aaf622b260469')
+
+    def test_the_work_of_reading_the_signature_does_not_grow_with_repeated_signature_entries(self):
+        data = bytes(self.download_sample('a64fa9f1c76457ecc58402142a8728ce34ccba378c17318b3340083eeb7acc67'))
+        unit = self.load()
+
+        def work(count: int) -> int:
+            changed = _with_repeated_signature_entries(data, count)
+            return lines_executed(lambda: unit(changed), signatures, reader, tree, values)
+        self.assertWorkDoesNotGrow(work, 8)
 
     def test_linked_images(self):
         data = self.download_sample('38c9b858c32fcc6b484272a182ae6e7f911dea53a486396037d8f7956d2110be')

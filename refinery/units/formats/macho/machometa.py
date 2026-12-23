@@ -214,8 +214,13 @@ class machometa(JSONTableUnit):
         info = {}
         reader = StructReader(macho_image.code_signature.content)
         super_blob = SuperBlob(reader)
+        read: set[int] = set()
 
         for blob in super_blob.blobs:
+
+            if blob.type in read:
+                continue
+            read.add(blob.type)
 
             if blob.type == BlobType.CODEDIRECTORY:
                 codedirectory_blob = CodeDirectoryBlob.Parse(blob.data)

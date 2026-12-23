@@ -8,7 +8,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import Enum
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from refinery.lib import lief
 from refinery.lib.dotnet.header import DotNetHeader
@@ -21,6 +21,10 @@ from refinery.lib.types import Param
 from refinery.units import Arg
 from refinery.units.formats import JSONTableUnit
 from refinery.units.formats.pe import get_pe_size
+
+if TYPE_CHECKING:
+    from refinery.lib.asn1.reader import Record
+    from refinery.lib.asn1.signatures import SignedMessage, Verdict
 
 _PE = lief.PE
 _PE_Hdr = _PE.Header
@@ -165,47 +169,139 @@ def _spc_value(value):
     return value
 
 
-def _signature_value(doc: dict, require_type=None):
-    if require_type is not None:
-        if doc.get('type', None) != require_type:
-            raise LookupError
-    value = doc.get('value', None)
-    value = [value] if value else doc.get('values', [])
-    if not value:
-        raise LookupError
-    return value[0]
+_SPC_SP_OPUS_INFO = '1.3.6.1.4.1.311.2.1.12'
+"""
+The attribute type of the program name and the information link that Authenticode signs.
+"""
 
 
-def _find_timestamps(signature: dict) -> dict | None:
+def _issuer_name(verdict: Verdict) -> object:
     """
-    The signing time that the primary signer signed, or else the one that a counter-signature of
-    the primary signer signed, and the common name of the issuer of the certificate that signed it.
-    Signatures nested inside the primary signer do not supply a signing time.
+    The common name of the issuer of the certificate of a signer, or else of the issuer that the
+    identifier of the signer names.
     """
-    try:
-        signer = signature['content']['signerInfos'][0]
-    except (KeyError, IndexError, TypeError):
+    from refinery.lib.asn1.cms import json_data
+    from refinery.lib.asn1.reader import Record
+    if (certificate := verdict.certificate) is not None:
+        named = certificate.get('tbsCertificate')
+    elif isinstance(signer := verdict.signer, Record):
+        named = signer.get('sid')
+    else:
         return None
-    if not isinstance(signer, dict):
-        return None
-    signers = [signer]
-    for attribute in signer.get('unsignedAttrs') or ():
-        if isinstance(attribute, dict) and attribute.get('type') == 'counterSignature':
-            signers.extend([attribute['value']] if 'value' in attribute else attribute.get('values', []))
-    for candidate in signers:
-        if not isinstance(candidate, dict):
+    data = json_data(named) if isinstance(named, Record) else None
+    issuer = data.get('issuer') if isinstance(data, dict) else None
+    return issuer.get('commonName') if isinstance(issuer, dict) else None
+
+
+def _signature_flags(verdict: Verdict) -> list[str]:
+    """
+    One flag for each check that failed: `SIGNER_` and the failure for the signer, `TIMESTAMP_` and
+    the failure for the signer of its timestamp, and the failures of the timestamp itself.
+    """
+    from refinery.lib.asn1.signatures import Check
+    flags = [F'SIGNER_{failure.name}' for check, failure in verdict.failures.items() if check is not Check.TIMESTAMP]
+    if (stamp := verdict.timestamp) is not None and verdict.outcomes.get(Check.TIMESTAMP) is not None:
+        if stamp.verdict is None:
+            flags.append('TIMESTAMP_MALFORMED')
+        else:
+            if not stamp.bound:
+                flags.append('TIMESTAMP_NOT_BOUND')
+            flags.extend(F'TIMESTAMP_{failure.name}' for failure in stamp.verdict.failures.values())
+            if stamp.verdict.time is None:
+                flags.append('TIMESTAMP_TIME_MISSING')
+    return list(dict.fromkeys(flags))
+
+
+def _signing_time_info(verdict: Verdict) -> dict:
+    """
+    When the signer signed, as the signature tells it, whatever the checks say: the time of its
+    timestamp or else its own signing time, the issuer of the certificate that signed that time,
+    its own signing time as well when it has a timestamp, whether every check passed, and a flag
+    for each check that failed.
+    """
+    from refinery.lib.asn1.cms import json_data
+    if (time := verdict.signing_time) is None:
+        return {}
+    info: dict[str, object] = {'Timestamp': json_data(time)}
+    shown = verdict
+    if (stamp := verdict.timestamp) is not None and stamp.verdict is not None and stamp.verdict.time is not None:
+        shown = stamp.verdict
+    if (issuer := _issuer_name(shown)) is not None:
+        info['TimestampIssuer'] = issuer
+    if shown is not verdict and verdict.time is not None:
+        info['SigningTime'] = json_data(verdict.time)
+    info['TimestampVerified'] = verdict.verified
+    if flags := _signature_flags(verdict):
+        info['TimestampFlags'] = flags
+    return info
+
+
+def _serial(number: int) -> str:
+    """
+    A serial number in hexadecimal: the bytes of its encoding, without leading zeros.
+    """
+    if number < 0:
+        number += 1 << 8 * (((~number).bit_length() + 8) // 8)
+    return number.to_bytes((number.bit_length() + 7) // 8, 'big').hex()
+
+
+def _program_info(signer: object) -> dict:
+    """
+    The program name and the information link among the signed attributes of a signer.
+    """
+    from refinery.lib.asn1.cms import json_data
+    from refinery.lib.asn1.reader import Items, Record
+    info = {}
+    attributes = signer.get('signedAttrs') if isinstance(signer, Record) else None
+    for attribute in attributes if isinstance(attributes, Items) else ():
+        if not isinstance(attribute, Record) or attribute.get('attrType') != _SPC_SP_OPUS_INFO:
             continue
-        for signed in candidate.get('signedAttrs') or ():
-            if not isinstance(signed, dict):
-                continue
-            try:
-                result = {'Timestamp': _signature_value(signed, 'signingTime')}
-            except LookupError:
-                continue
-            with suppress(KeyError, TypeError):
-                result['TimestampIssuer'] = candidate['sid']['issuer']['commonName']
-            return result
-    return None
+        values = attribute.get('attrValues')
+        if not isinstance(values, Items) or not values or not isinstance(opus := json_data(values[0]), dict):
+            continue
+        if 'programName' in opus:
+            info.update(ProgramName=_spc_value(opus['programName']))
+        if 'moreInfo' in opus:
+            info.update(MoreInfo=_spc_value(opus['moreInfo']))
+    return info
+
+
+def _certificate_info(certificate: Record, signer: object) -> dict:
+    """
+    The subject, the program that the signer names, the validity, the serial number, the issuer and
+    the fingerprint of the certificate of a signer, as far as the certificate holds them.
+    """
+    from refinery.lib.asn1.cms import json_data
+    info = {}
+    data = json_data(certificate)
+    if not isinstance(data, dict) or not isinstance(tbs := data.get('tbsCertificate'), dict):
+        return info
+    if isinstance(subject := tbs.get('subject'), dict):
+        if 'commonName' in subject:
+            info.update(Subject=subject['commonName'])
+        if 'emailAddress' in subject:
+            info.update(SubjectEmail=subject['emailAddress'])
+        location = [subject.get(t, '') for t in ('localityName', 'stateOrProvinceName', 'countryName')]
+        if any(location):
+            info.update(SubjectLocation=', '.join(filter(None, location)))
+        if 'organizationName' in subject:
+            info.update(SubjectOrg=subject['organizationName'])
+    info.update(_program_info(signer))
+    validity = tbs.get('validity')
+    if isinstance(validity, dict) and 'notBefore' in validity and 'notAfter' in validity:
+        info.update(ValidSince=validity['notBefore'], ValidUntil=validity['notAfter'])
+    record = certificate.get('tbsCertificate')
+    serial = record.get('serialNumber') if isinstance(record, dict) else None
+    if type(serial) is int:
+        info.update(Serial=_serial(serial))
+    if isinstance(issuer := tbs.get('issuer'), dict):
+        if 'commonName' in issuer:
+            info.update(Issuer=issuer['commonName'])
+        if 'organizationName' in issuer:
+            info.update(IssuerOrg=issuer['organizationName'])
+    if 'fingerprint' in data:
+        info.update(Fingerprint=data['fingerprint'])
+    return info
 
 
 def _code_pages(d: _PE.ResourceDirectory | _PE.ResourceData | _PE.ResourceNode):
@@ -291,99 +387,33 @@ class pemeta(JSONTableUnit):
         Extracts a JSON-serializable and human-readable dictionary with information about
         time stamp and code signing certificates that are attached to the input PE file.
         """
-        from refinery.lib.asn1.cms import parse_content_info
+        from refinery.lib.asn1.signatures import SignedMessage
+        message = SignedMessage.read(data)
+        if message.record is None:
+            raise ValueError('The data is not a PKCS#7 ContentInfo.')
+        return cls.describe_signature(message)
 
-        try:
-            signature = parse_content_info(data, signed=True)
-        except Exception as E:
-            raise ValueError(F'PKCS7 parser failed with error: {E!s}')
-
+    @classmethod
+    def describe_signature(cls, message: SignedMessage) -> dict:
+        """
+        The information that `refinery.pemeta.parse_signature` extracts, from a decoded signature:
+        when its first signer signed, whatever the checks say, with a flag for each check that
+        failed, and the certificate of each signer.
+        """
         info = {}
-
-        timestamp_info = _find_timestamps(signature)
-        if timestamp_info is not None:
-            info.update(timestamp_info)
-
-        content = signature.get('content')
-        if not isinstance(content, dict):
-            return info
-        certificates = content.get('certificates')
-        signer_infos = content.get('signerInfos')
-        if not isinstance(certificates, list) or not isinstance(signer_infos, list):
-            return info
-
-        signer_serials = {}
-        for signer_info in signer_infos:
-            with suppress(KeyError, TypeError):
-                signer_serials[signer_info['sid']['serialNumber']] = signer_info
-
-        signer_certificates = []
-
-        for certificate in certificates:
-            with suppress(Exception):
-                crt = certificate['tbsCertificate']
-                serial = crt['serialNumber']
-                signer = signer_serials[serial]
-
-                if not isinstance(serial, int):
-                    try:
-                        serial = int(serial, 0)
-                    except ValueError:
-                        serial = int(serial, 16)
-
-                length, rest = divmod(serial.bit_length(), 8)
-                if rest > 0:
-                    length += 1
-                serial_bytes = serial.to_bytes(length, 'big', signed=(serial < 0))
-                if serial_bytes not in data:
-                    continue
-
-                serial = serial_bytes.hex().lower()
-
-                subject: dict = crt['subject']
-                location = [subject.get(t, '') for t in (
-                    'localityName', 'stateOrProvinceName', 'countryName')]
-                cert_info = {}
-                cert_info.update(Subject=subject['commonName'])
-                with suppress(KeyError):
-                    cert_info.update(SubjectEmail=subject['emailAddress'])
-                if any(location):
-                    cert_info.update(SubjectLocation=', '.join(filter(None, location)))
-                with suppress(KeyError):
-                    cert_info.update(SubjectOrg=subject['organizationName'])
-                for attr in signer['signedAttrs']:
-                    if attr['type'] != 'spcSpOpusInfo':
-                        continue
-                    try:
-                        auth = _signature_value(attr)
-                    except Exception:
-                        continue
-                    if not isinstance(auth, dict):
-                        continue
-                    with suppress(KeyError):
-                        cert_info.update(ProgramName=_spc_value(auth['programName']))
-                    with suppress(KeyError):
-                        cert_info.update(MoreInfo=_spc_value(auth['moreInfo']))
-                try:
-                    valid_since = crt['validity']['notBefore']
-                    valid_until = crt['validity']['notAfter']
-                except KeyError:
-                    pass
-                else:
-                    cert_info.update(ValidSince=valid_since, ValidUntil=valid_until)
-                cert_info.update(Serial=serial)
-                with suppress(KeyError):
-                    cert_info.update(Issuer=crt['issuer']['commonName'])
-                with suppress(KeyError):
-                    cert_info.update(IssuerOrg=crt['issuer']['organizationName'])
-                with suppress(KeyError):
-                    cert_info.update(Fingerprint=certificate['fingerprint'])
-                signer_certificates.append(cert_info)
-
-        if len(signer_certificates) == 1:
-            info.update(signer_certificates[0])
-        if len(signer_certificates) >= 2:
-            info['Signer'] = signer_certificates
+        if message.signers:
+            info.update(_signing_time_info(message.check(0)))
+        certificates = []
+        shown: set[int] = set()
+        for index, signer in enumerate(message.signers):
+            if (certificate := message.certificate(index)) is None or id(certificate) in shown:
+                continue
+            shown.add(id(certificate))
+            certificates.append(_certificate_info(certificate, signer))
+        if len(certificates) == 1:
+            info.update(certificates[0])
+        elif certificates:
+            info['Signer'] = certificates
         return info
 
     def _pe_characteristics(self, pe: _PE.Binary):
@@ -744,9 +774,11 @@ class pemeta(JSONTableUnit):
 
         if P or S:
             with suppress(Exception):
+                from refinery.lib.asn1.signatures import SignedMessage
                 from refinery.units.formats.pe.pesig import pesig
                 with data | pesig as signatures:
-                    signature = self.parse_signature(next(signatures))
+                    message = SignedMessage.read(next(signatures))
+                    signature = self.describe_signature(message)
 
         if signature:
             try:

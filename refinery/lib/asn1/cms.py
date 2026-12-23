@@ -39,11 +39,11 @@ def _name(item: object) -> dict:
     if isinstance(item, Items):
         for attribute in item:
             if isinstance(attribute, Record) and isinstance(oid := attribute.get('type'), ObjectId):
-                result[oid.name] = _json(attribute.get('value'))
+                result[oid.name] = json_data(attribute.get('value'))
                 if isinstance(extra := attribute.get('...'), list):
-                    kept.extend(_json(entry) for entry in extra)
+                    kept.extend(json_data(entry) for entry in extra)
             else:
-                kept.append(_json(attribute))
+                kept.append(json_data(attribute))
     if kept:
         result['...'] = kept
     return result
@@ -51,27 +51,31 @@ def _name(item: object) -> dict:
 
 def _attributes(item: object) -> object:
     if not isinstance(item, list):
-        return _json(item)
+        return json_data(item)
     result = []
     for attribute in item:
         if not isinstance(attribute, Record):
-            result.append(_json(attribute))
+            result.append(json_data(attribute))
             continue
         oid = attribute.get('attrType')
         values = attribute.get('attrValues', [])
-        values = [_json(entry) for entry in values] if isinstance(values, list) else [_json(values)]
-        entry: dict[str, object] = {'type': _json(oid)}
+        values = [json_data(entry) for entry in values] if isinstance(values, list) else [json_data(values)]
+        entry: dict[str, object] = {'type': json_data(oid)}
         if len(values) == 1:
             entry['value'] = values[0]
         else:
             entry['values'] = values
         if isinstance(extra := attribute.get('...'), list):
-            entry['...'] = [_json(kept) for kept in extra]
+            entry['...'] = [json_data(kept) for kept in extra]
         result.append(entry)
     return result
 
 
-def _json(item: object) -> object:
+def json_data(item: object) -> object:
+    """
+    A decoded value as data ready for JSON serialization, converted as `parse_content_info`
+    converts a ContentInfo.
+    """
     if type(item) is Record:
         schema = item.schema
         transforms = {field.name: field.transform for field in schema.fields} if isinstance(schema, (Seq, Set)) else {}
@@ -83,7 +87,7 @@ def _json(item: object) -> object:
             elif transform == 'attributes':
                 result[key] = _attributes(entry)
             else:
-                result[key] = _json(entry)
+                result[key] = json_data(entry)
         if schema is Certificate and not damaged(item.node):
             node = item.node
             result['fingerprint'] = hashlib.sha1(item.view[node.start:node.end]).hexdigest()
@@ -93,11 +97,11 @@ def _json(item: object) -> object:
     if type(item) is ObjectId:
         return item.name
     if type(item) is Items or type(item) is list:
-        return [_json(entry) for entry in item]
+        return [json_data(entry) for entry in item]
     if type(item) is memoryview or type(item) is bytes or type(item) is bytearray:
         return item.hex().upper()
     if type(item) is Element or type(item) is dict:
-        return {key: _json(entry) for key, entry in item.items()}
+        return {key: json_data(entry) for key, entry in item.items()}
     if type(item) is Time:
         return item.isoformat()
     if type(item) is BitString:
@@ -120,6 +124,6 @@ def parse_content_info(data: bytes | bytearray | memoryview, signed: bool = Fals
     result = decode(data, SignedContentInfo if signed else ContentInfo).value
     if not isinstance(result, Record):
         raise RuntimeError('The ContentInfo data did not parse as a dictionary.')
-    converted = _json(result)
+    converted = json_data(result)
     assert isinstance(converted, dict)
     return converted
