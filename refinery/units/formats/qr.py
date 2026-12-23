@@ -24,12 +24,12 @@ class qr(Unit):
         return Image
 
     def process(self, data):
-        from refinery.lib.qr import decode as decode_qr
+        from refinery.lib import qr
         try:
             img = self._image.open(MemoryFile(data, output=bytes))
         except ImportError:
             raise
         except Exception:
             raise ValueError('the input data is not recognized as an image')
-        for payload in decode_qr(img):
+        for payload in qr.load(img):
             yield payload

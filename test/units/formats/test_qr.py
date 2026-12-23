@@ -5,6 +5,8 @@ import io
 import tracemalloc
 import unittest
 
+import refinery.lib.qr as qrlib
+
 from .. import TestUnitBase
 
 _NUMERIC_V1_M = (
@@ -46,20 +48,6 @@ _DAMAGED_NUMERIC_V1_M = (
     'PtD4AaII4AIA/AACAEQAAb4INALC5AgA/5/+Ar/lyAIjzcQA6MZCAKPszgL1jEQA/4vOAIDFOgI+'
     'OTwC5PfIAaIu/gIAEcQCHO/EBMIbKAH/AP/IyiZK+4fQUwAAAABJRU5ErkJggg=='
 )
-
-
-def _decode_qr_image(image):
-    from refinery.lib.qr.decode import decode_qr_grid
-    from refinery.lib.qr.locate import locate_qr_codes
-    results = []
-    for grid in locate_qr_codes(image):
-        try:
-            payload = decode_qr_grid(grid.modules, grid.version)
-        except Exception:
-            continue
-        if payload:
-            results.append(payload)
-    return results
 
 
 def _png(b64: str):
@@ -223,11 +211,15 @@ class TestQRDecoder(TestUnitBase):
         self.assertEqual(
             test, 'https:''//''tolviaes''.''ru''.''com/MdsopLs/')
 
+    def test_every_image_of_one_run_is_decoded(self):
+        images = [base64.b64decode(_BYTE_V7_M), base64.b64decode(_NUMERIC_V1_M)]
+        self.assertEqual(images | self.load() | [], [b'A' * 120, b'01234567890123'])
+
 
 class TestQRLibrary(unittest.TestCase):
 
     def _decode_png(self, b64: str) -> list[bytes]:
-        return _decode_qr_image(_png(b64))
+        return qrlib.load(_png(b64))
 
     def test_numeric_mode(self):
         results = self._decode_png(_NUMERIC_V1_M)
@@ -262,7 +254,7 @@ class TestQRLibrary(unittest.TestCase):
     def test_no_qr_found(self):
         from PIL import Image
         img = Image.new('L', (50, 50), 255)
-        self.assertEqual(_decode_qr_image(img), [])
+        self.assertEqual(qrlib.load(img), [])
 
     def test_kanji_mode(self):
         from refinery.lib.qr.tables import ECLevel
@@ -325,7 +317,7 @@ class TestQRLibrary(unittest.TestCase):
     def test_decode_exception_is_skipped(self):
         from PIL import Image
         img = Image.new('L', (50, 50), 0)
-        self.assertEqual(_decode_qr_image(img), [])
+        self.assertEqual(qrlib.load(img), [])
 
     def test_rs_correct_no_errors(self):
         from refinery.lib.qr.correct import rs_correct
@@ -727,16 +719,16 @@ class TestQRLibrary(unittest.TestCase):
         from PIL import Image
         base = _png(_BYTE_V7_M).convert('L')
         big = base.resize((base.width * 8, base.height * 8), Image.NEAREST)
-        self.assertEqual(_decode_qr_image(big), [b'A' * 120])
+        self.assertEqual(qrlib.load(big), [b'A' * 120])
 
     def test_enlarged_image_decodes_to_the_same_payload_in_few_traced_bytes_per_pixel(self):
         from PIL import Image
         base = _png(_BYTE_V7_M).convert('L')
-        self.assertEqual(_decode_qr_image(base), [b'A' * 120])
+        self.assertEqual(qrlib.load(base), [b'A' * 120])
         big = base.resize((base.width * 20, base.height * 20), Image.Resampling.NEAREST)
         tracemalloc.start()
         try:
-            payloads = _decode_qr_image(big)
+            payloads = qrlib.load(big)
             _, peak = tracemalloc.get_traced_memory()
         finally:
             tracemalloc.stop()

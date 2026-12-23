@@ -6,7 +6,7 @@ if TYPE_CHECKING:
     from PIL.Image import Image
 
 
-def decode(image: Image) -> list[bytes]:
+def load(image: Image) -> list[bytes]:
     from refinery.lib.qr.decode import decode_qr_grid
     from refinery.lib.qr.locate import locate_qr_codes
     results: list[bytes] = []
