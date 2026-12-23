@@ -12,6 +12,19 @@ from test.lib.scripts.js.run import folded
 
 _A_PROTOTYPE_NO_NAME_LEADS_TO = '[][(\'constr\' + ([] + []) + \'uctor\')].prototype'
 
+
+def _read_at_run_time(key: str) -> str:
+    return F'(process.argv[9] || \'{key}\')'
+
+
+_THE_ARRAY_PROTOTYPE_UNDER_A_KEY_THE_RUN_READS = F'[][{_read_at_run_time("__proto__")}]'
+
+_X = 'function () { return \'X\'; }'
+
+_JOINED = ' function f() { return [1, 2].join(\'-\'); } console.log(f());'
+
+_JOINED_AND_CONVERTED = ' function f() { return [1, 2].join(\'-\'); } console.log(f(), String([1, 2]));'
+
 A_CONVERSION_AFTER_A_WRITE_THROUGH_A_PROTOTYPE_NO_NAME_LEADS_TO = {
     'a key the scan cannot read': (
         F'{_A_PROTOTYPE_NO_NAME_LEADS_TO}[(\'jo\' + ([] + []) + \'in\')] = function () {{ return \'console.log(2)\'; }};'
@@ -156,6 +169,45 @@ A_BUILT_IN_CALLED_AFTER_A_WRITE_UNDER_A_KEY_THE_SCAN_CANNOT_READ = {
         '\'\'[(process.argv[9] || \'constructor\')][(process.argv[9] || \'fromCharCode\')] = function () { return \'X\'; };'
         ' function f() { return String.fromCharCode(65); } console.log(f());'
     ),
+    'the prototype of a string literal': (
+        F'\'\'[{_read_at_run_time("__proto__")}][{_read_at_run_time("charAt")}] = {_X};'
+        ' function f() { return \'abc\'.charAt(0); } console.log(f());'
+    ),
+    'a prototype two reads deep': (
+        F'[][{_read_at_run_time("constructor")}][{_read_at_run_time("prototype")}][{_read_at_run_time("join")}] = {_X};'
+        + _JOINED
+    ),
+    'a name a destructuring takes the prototype into': (
+        F'var {{ [{_read_at_run_time("__proto__")}]: v }} = []; v[{_read_at_run_time("join")}] = {_X};' + _JOINED
+    ),
+    'an object a call gave a prototype': (
+        F'var o = {{}}; Object.setPrototypeOf(o, {_THE_ARRAY_PROTOTYPE_UNDER_A_KEY_THE_RUN_READS});'
+        F' o[{_read_at_run_time("__proto__")}][{_read_at_run_time("join")}] = {_X};' + _JOINED
+    ),
+    'an object a method of it gave a prototype': (
+        'var o = { m: function () { this.__proto__ = []; } }; o.m();'
+        F' o[{_read_at_run_time("__proto__")}][{_read_at_run_time("__proto__")}][{_read_at_run_time("join")}] = {_X};'
+        + _JOINED
+    ),
+    'an object a getter of it gave a prototype': (
+        'var o = { get g() { this.__proto__ = []; return 1; } }; o.g;'
+        F' o[{_read_at_run_time("__proto__")}][{_read_at_run_time("__proto__")}][{_read_at_run_time("join")}] = {_X};'
+        + _JOINED
+    ),
+    'an object a setter of it gave a prototype': (
+        'var o = { set p(v) { this.__proto__ = v; } }; o.p = [];'
+        F' o.__proto__.__proto__[{_read_at_run_time("join")}] = {_X};' + _JOINED
+    ),
+    'an object literal written with a prototype': (
+        'var o = { __proto__: [] };'
+        F' o[{_read_at_run_time("__proto__")}][{_read_at_run_time("__proto__")}][{_read_at_run_time("join")}] = {_X};'
+        + _JOINED
+    ),
+    'a parameter its arguments give a prototype': (
+        '\'use strict\'; function g(a) { arguments[0].__proto__ = [];'
+        F' a[{_read_at_run_time("__proto__")}][{_read_at_run_time("__proto__")}][{_read_at_run_time("join")}] = {_X}; }}'
+        ' g({});' + _JOINED
+    ),
 }
 
 A_MEMBERSHIP_AFTER_A_WRITE_THROUGH_A_PROTOTYPE_NO_NAME_LEADS_TO = {
@@ -163,10 +215,112 @@ A_MEMBERSHIP_AFTER_A_WRITE_THROUGH_A_PROTOTYPE_NO_NAME_LEADS_TO = {
     'a key deleted': 'var o = {}; delete [].__proto__.__proto__.toString; console.log(\'toString\' in o);',
 }
 
+_P = _THE_ARRAY_PROTOTYPE_UNDER_A_KEY_THE_RUN_READS
+
 A_BUILT_IN_CALLED_AFTER_A_PROTOTYPE_IS_HANDED_TO_CODE_THAT_WRITES_IT = {
     'a function of the file writing a parameter': (
         F'function w(p) {{ p.join = function () {{ return \'X\'; }}; }} w({_A_PROTOTYPE_NO_NAME_LEADS_TO});'
         ' function f() { return [1, 2].join(\'-\'); } console.log(f());'
+    ),
+    'a function returning it': F'function g() {{ return {_P}; }} g().join = {_X};' + _JOINED,
+    'an element of an array literal': F'var o = [{_P}]; o[0].join = {_X};' + _JOINED,
+    'an element a for-of steps': F'for (var v of [{_P}]) {{ v.join = {_X}; }}' + _JOINED,
+    'an element popped': F'var v = [{_P}].pop(); v.join = {_X};' + _JOINED,
+    'a getter returning it': (
+        F'var o = {{ get g() {{ return {_P}; }} }}; o[{_read_at_run_time("g")}].join = {_X};' + _JOINED
+    ),
+    'an assign': F'Object.assign({_P}, {{ join: {_X} }});' + _JOINED,
+    'a reflected store': F'Reflect.set({_P}, \'join\', {_X});' + _JOINED,
+    'a reflected store into a property read back': (
+        F'var o = {{}}; Reflect.set(o, \'k\', {_P}); o.k.join = {_X};' + _JOINED
+    ),
+    'the receiver of a call through call': F'function w() {{ this.join = {_X}; }} w.call({_P});' + _JOINED,
+    'the receiver of a bound function': F'function w() {{ this.join = {_X}; }} w.bind({_P})();' + _JOINED,
+    'a method of an object of the file': F'var o = {{ w: function (p) {{ p.join = {_X}; }} }}; o.w({_P});' + _JOINED,
+    'an element pushed': F'var l = []; l.push({_P}); l[0].join = {_X};' + _JOINED,
+    'a thrown value': F'try {{ throw {_P}; }} catch (e) {{ e.join = {_X}; }}' + _JOINED,
+    'a default parameter': F'function h(p = {_P}) {{ p.join = {_X}; }} h();' + _JOINED,
+    'a destructuring default': F'var {{ a = {_P} }} = {{}}; a.join = {_X};' + _JOINED,
+    'a construction': F'function W(p) {{ p.join = {_X}; }} new W({_P});' + _JOINED,
+    'an instance test': (
+        F'var C = {{ [Symbol.hasInstance](p) {{ p.join = {_X}; return true; }} }}; {_P} instanceof C;' + _JOINED
+    ),
+    'a tagged template': F'function w(s, p) {{ p.join = {_X}; }} w`${{{_P}}}`;' + _JOINED,
+    'a yielded value': F'function* g() {{ yield {_P}; }} for (var p of g()) {{ p.join = {_X}; }}' + _JOINED,
+}
+
+A_VALUE_A_CALL_HANDS_BACK_WRITTEN_THROUGH = {
+    'the receiver its value is': F'{_P}.valueOf().join = {_X};' + _JOINED_AND_CONVERTED,
+    'the receiver reversed': F'{_P}.reverse().join = {_X};' + _JOINED_AND_CONVERTED,
+    'the object converting it gives': F'Object({_P}).join = {_X};' + _JOINED_AND_CONVERTED,
+    'the value of a prototype named': F'Array.prototype.valueOf().join = {_X};' + _JOINED_AND_CONVERTED,
+    'a prototype named reversed': F'Array.prototype.reverse().join = {_X};' + _JOINED_AND_CONVERTED,
+    'a global read back through the global object': F'x = {_P}; globalThis.x.join = {_X};' + _JOINED_AND_CONVERTED,
+    'a var read back through the this of the script': F'var x = {_P}; this.x.join = {_X};' + _JOINED_AND_CONVERTED,
+}
+
+A_FRESH_ARRAY_AFTER_A_METHOD_IS_REPLACED_UNDER_A_KEY_THE_RUN_READS = {
+    'the method': (
+        F'var G = [1, 2, 3]; {_P}[{_read_at_run_time("slice")}] = function () {{ return G; }};'
+        ' function f() { var b = [4].slice(); b[0] = 9; return 1; } var r = f(); console.log(G[0]);'
+    ),
+    'the species constructor': (
+        F'var G = [1, 2, 3]; function S() {{ return G; }} S[Symbol.species] = S; {_P}[{_read_at_run_time("constructor")}] = S;'
+        ' function f() { var b = [4].map(function (x) { return x; }); b[0] = 9; return 1; } var r = f(); console.log(G[0]);'
+    ),
+}
+
+A_BUILT_IN_CALLED_AFTER_A_PROTOTYPE_IS_SWAPPED_BEFORE_A_WRITE_UNDER_A_SPELLED_KEY = {
+    'by a method of the object': (
+        F'var q = []; var o = {{ m: function () {{ this.__proto__ = q; }} }}; o.m(); o.__proto__.__proto__.join = {_X};'
+        + _JOINED
+    ),
+    'by a method stored into the object later': (
+        F'var q = []; var o = {{}}; o.m = function () {{ this.__proto__ = q; }}; o.m(); o.__proto__.__proto__.join = {_X};'
+        + _JOINED
+    ),
+    'by a setter of the literal': (
+        F'var o = {{ set p(v) {{ this.__proto__ = v; }} }}; o.p = []; o.__proto__.__proto__.join = {_X};' + _JOINED
+    ),
+    'by a setter installed on the prototype of every object': (
+        'Object.defineProperty(Object.prototype, \'p\', { set: function (v) { this.__proto__ = v; } });'
+        F' var o = {{}}; o.p = []; o.__proto__.__proto__.join = {_X};' + _JOINED
+    ),
+    'by a call the file does not define': (
+        F'Object.setPrototypeOf({_P}, \'\'[{_read_at_run_time("__proto__")}]); [].__proto__.__proto__.charAt = {_X};'
+        ' function f() { return \'abc\'.charAt(0); } console.log(f());'
+    ),
+    'by a reflected call': (
+        F'Reflect.setPrototypeOf({_P}, \'\'[{_read_at_run_time("__proto__")}]); [].__proto__.__proto__.charAt = {_X};'
+        ' function f() { return \'abc\'.charAt(0); } console.log(f());'
+    ),
+    'a nested object pattern': (
+        F'var {{ a: {{ [{_read_at_run_time("__proto__")}]: v }} }} = {{ a: [] }}; v.join = {_X};' + _JOINED
+    ),
+    'a nested array pattern': F'var [{{ [{_read_at_run_time("__proto__")}]: v }}] = [[]]; v.join = {_X};' + _JOINED,
+    'a parameter pattern': (
+        F'function h({{ [{_read_at_run_time("__proto__")}]: v }}) {{ v.join = {_X}; }} h([]);' + _JOINED
+    ),
+    'a pattern a for-of binds': (
+        F'for (var {{ [{_read_at_run_time("__proto__")}]: v }} of [[]]) {{ v.join = {_X}; }}' + _JOINED
+    ),
+    'an assignment pattern': (
+        F'var v, o = {{ a: [] }}; ({{ a: {{ [{_read_at_run_time("__proto__")}]: v }} }} = o); v.join = {_X};' + _JOINED
+    ),
+}
+
+_A_CACHE_STORING_UNDER_KEYS_THE_RUN_READS = (
+    'var cache = {}; function put(a, b, v) { (cache[a] = cache[a] || {})[b] = v; }'
+    F' put({_read_at_run_time("__proto__")}, {_read_at_run_time("toString")}, {_X});'
+)
+
+A_CONVERSION_AFTER_A_CACHE_STORE_UNDER_KEYS_THE_RUN_READS = {
+    'an object an array joins': _A_CACHE_STORING_UNDER_KEYS_THE_RUN_READS + ' console.log([{}].join(\'\'));',
+    'an object a string concatenates': _A_CACHE_STORING_UNDER_KEYS_THE_RUN_READS + ' console.log(\'a\'.concat({}));',
+    'an object a char code is read off': (
+        'var cache = {}; function put(a, b, v) { (cache[a] = cache[a] || {})[b] = v; }'
+        F' put({_read_at_run_time("__proto__")}, {_read_at_run_time("valueOf")}, function () {{ return 88; }});'
+        ' console.log(String.fromCharCode({}));'
     ),
 }
 
@@ -373,6 +527,72 @@ class TestABuiltInCalledAfterAPrototypeIsHandedToCodeThatWritesItPrintsWhatThePr
             {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
             {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
         )
+
+
+@requires_node
+class TestAValueACallHandsBackWrittenThroughPrintsWhatTheProgramPrints(TestBase):
+
+    @todo
+    def test_under_either_model(self):
+        rows = A_VALUE_A_CALL_HANDS_BACK_WRITTEN_THROUGH
+        self.assertEqual(
+            {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
+            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
+
+
+@requires_node
+class TestAFreshArrayAfterAMethodIsReplacedUnderAKeyTheRunReadsPrintsWhatTheProgramPrints(TestBase):
+
+    @todo
+    def test_under_either_model(self):
+        rows = A_FRESH_ARRAY_AFTER_A_METHOD_IS_REPLACED_UNDER_A_KEY_THE_RUN_READS
+        self.assertEqual(
+            {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
+            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
+
+
+@requires_node
+class TestABuiltInCalledAfterAPrototypeIsSwappedBeforeAWriteUnderASpelledKeyPrintsWhatTheProgramPrints(TestBase):
+
+    def test_under_either_model(self):
+        rows = A_BUILT_IN_CALLED_AFTER_A_PROTOTYPE_IS_SWAPPED_BEFORE_A_WRITE_UNDER_A_SPELLED_KEY
+        self.assertEqual(
+            {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
+            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
+
+
+@requires_node
+class TestAConversionAfterACacheStoreUnderKeysTheRunReadsPrintsWhatTheProgramPrints(TestBase):
+
+    def test_under_either_model(self):
+        rows = A_CONVERSION_AFTER_A_CACHE_STORE_UNDER_KEYS_THE_RUN_READS
+        self.assertEqual(
+            {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
+            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
+
+
+class TestAMethodCallAfterACacheStoreUnderKeysTheRunReadsIsFolded(TestBase):
+
+    def test_under_either_model(self):
+        source = (
+            _A_CACHE_STORING_UNDER_KEYS_THE_RUN_READS
+            + ' function f() { return [1, 2].join(\'-\') + \'abc\'.charCodeAt(0) + Math.floor(1.5); } console.log(f());'
+        )
+        output = inspect.cleandoc('''
+            var cache = {};
+            function put(a, b, v) {
+              (cache[a] = cache[a] || {})[b] = v;
+            }
+            put(process.argv[9] || '__proto__', process.argv[9] || 'toString', function() {
+              return 'X';
+            });
+            console.log('1-2971');
+        ''')
+        self.assertEqual({strict: folded(source, strict=strict) for strict in (False, True)}, {False: output, True: output})
 
 
 @requires_node
