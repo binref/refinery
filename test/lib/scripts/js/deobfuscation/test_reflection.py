@@ -161,6 +161,24 @@ class TestReflectionInlining(_ReflectionTest):
         )
         self.assertEqual(source, self._reflect(source))
 
+    def test_an_indirect_eval_through_a_name_holding_eval_is_inlined_and_the_name_retired(self):
+        self.assertEqual('var x = 1;', self._reflect("var e = eval; e('var x = 1;');"))
+
+    def test_an_indirect_eval_through_a_name_read_elsewhere_is_inlined_and_the_name_kept(self):
+        self.assertEqual('var e = eval;\nvar x = 1;\ng(e);', self._reflect("var e = eval; e('var x = 1;'); g(e);"))
+
+    def test_an_indirect_eval_through_a_name_holding_eval_and_another_value_is_kept(self):
+        source = "var e = eval;\nif (c) {\n  e = f;\n}\ne('var x = 1;');"
+        self.assertEqual(source, self._reflect(source))
+
+    def test_an_indirect_eval_through_a_name_before_it_holds_eval_is_kept(self):
+        source = "e('var x = 1;');\nvar e = eval;"
+        self.assertEqual(source, self._reflect(source))
+
+    def test_an_indirect_eval_through_a_name_after_a_store_under_a_runtime_key_is_kept(self):
+        source = "var e = eval;\nglobalThis[location.hash] = 0;\ne('var x = 1;');"
+        self.assertEqual(source, self._reflect(source))
+
     def test_indirect_eval_through_a_host_conditional_alias_is_kept(self):
         source = "window.eval('var x = 1;');"
         self.assertEqual(source, self._reflect(source))

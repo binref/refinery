@@ -314,46 +314,31 @@ class TestAnArgumentBoundToEvalStaysAnIndirectCall(TestJsDeobfuscator):
             ),
         )
 
-    @todo
     def test_the_wrapper_is_removed_once_nothing_calls_it(self):
-        self.assertEqual(
-            inspect.cleandoc(
-                """
-                function f() {
-                  var loc = 7;
-                  try {
-                    return (0, eval)('loc');
-                  } catch (e) {
-                    return e.constructor.name;
-                  }
-                }
-                console.log(f());
-                """
-            ),
-            self._run_transformers(
-                'function w(cb, s) { return cb(s); }'
-                ' function f(){ var loc = 7;'
-                " try { return w(eval, 'loc'); } catch (e) { return e.constructor.name; } }"
-                ' console.log(f());',
-                JsCallWrapperInliner,
-                JsUnusedCodeRemoval,
-            ),
+        source = (
+            'function w(cb, s) { return cb(s); }'
+            ' function f(){ var loc = 7;'
+            " try { return w(eval, 'loc'); } catch (e) { return e.constructor.name; } }"
+            ' console.log(f());'
         )
+        expected = inspect.cleandoc(
+            """
+            function f() {
+              try {
+                return loc;
+              } catch (e) {
+                return e.constructor.name;
+              }
+            }
+            console.log(f());
+            """
+        )
+        self.assertEqual({strict: folded(source, strict=strict) for strict in (False, True)}, {False: expected, True: expected})
 
-    @todo
     def test_a_function_nothing_calls_is_removed_beside_eval_called_under_another_name(self):
-        self.assertEqual(
-            inspect.cleandoc(
-                """
-                var e = eval;
-                e('console.log(1)');
-                """
-            ),
-            self._run_transformer(
-                "function unused() { return 2; } var e = eval; e('console.log(1)');",
-                JsUnusedCodeRemoval,
-            ),
-        )
+        source = "function unused() { return 2; } var e = eval; e('console.log(1)');"
+        expected = 'console.log(1);'
+        self.assertEqual({strict: folded(source, strict=strict) for strict in (False, True)}, {False: expected, True: expected})
 
 
 class TestAWrapperAroundADirectEvalStays(TestJsDeobfuscator):

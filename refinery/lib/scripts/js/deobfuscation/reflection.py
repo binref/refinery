@@ -1306,7 +1306,8 @@ class JsReflectionInlining(PinnedUnitTransformer):
     def _note_retirement(self, site: Node, binding: Binding | None) -> None:
         """
         Record that inlining the reflective call at *site* would retire the single-use temporary
-        *binding* — the local whose sole value is the `Function` construction the call invokes.
+        *binding* — the local whose sole value is the `Function` construction the call invokes, or
+        the `eval` it calls.
         The note is provisional: it is keyed by the site and only acted on once
         `_confirm_retirement` sees the inlining committed, so a resolution the caller declines (a
         body that could not be reduced to an expression, a statement `_sanitize_inlined_body`
@@ -1332,8 +1333,10 @@ class JsReflectionInlining(PinnedUnitTransformer):
     def _retire_consumed_temporaries(self, root: JsScript) -> None:
         """
         Drop the declarator of each single-assignment temporary whose construction invocations this
-        pass inlined and which nothing in the post-splice tree still names. The construction itself is
-        side-effect-free precisely because the inlining succeeded — `_resolve_reflected_body` parses the
+        pass inlined, or whose `eval` it called and this pass inlined the code of, and which nothing
+        in the post-splice tree still names. The read of `eval` is free of effects, and it is the one
+        surface whose code this pass read. The construction itself is side-effect-free precisely
+        because the inlining succeeded — `_resolve_reflected_body` parses the
         code and declines a body it cannot, so a construction whose body was inlined provably parses and
         cannot throw — which is the judgment `refinery.lib.scripts.js.analysis.effects.EffectModel`
         withholds from an intrinsic under a live reflection surface and only this pass, having parsed
@@ -1357,7 +1360,7 @@ class JsReflectionInlining(PinnedUnitTransformer):
         cache = model_cache(self, root)
         model = cache.model
         transparent: set[int] = set()
-        candidates: list[tuple[Binding, JsVariableDeclarator, JsCallExpression | JsNewExpression]] = []
+        candidates: list[tuple[Binding, JsVariableDeclarator, list[Expression]]] = []
         for declaration in self._retire_candidates.values():
             binding = model.binding_of(declaration)
             if binding is None or binding.exported or len(binding.declarations) != 1:
@@ -1367,13 +1370,15 @@ class JsReflectionInlining(PinnedUnitTransformer):
             declarator = binding.declarations[0].parent
             if not isinstance(declarator, JsVariableDeclarator) or declarator.init is None:
                 continue
-            construction = strip_parens(declarator.init)
-            if not isinstance(construction, (JsCallExpression, JsNewExpression)):
-                continue
-            transparent.add(id(construction.callee))
-            candidates.append((binding, declarator, construction))
+            value = strip_parens(declarator.init)
+            if isinstance(value, (JsCallExpression, JsNewExpression)):
+                transparent.add(id(value.callee))
+                candidates.append((binding, declarator, list(value.arguments)))
+            elif isinstance(value, JsIdentifier) and value.name == 'eval' and model.resolve(value) is None:
+                transparent.add(id(value))
+                candidates.append((binding, declarator, []))
         retired: list[JsVariableDeclarator] = []
-        for binding, declarator, construction in candidates:
+        for binding, declarator, arguments in candidates:
             if not nothing_still_names(model, [declarator]):
                 continue
             if model.reached_from_outside(binding):
@@ -1383,7 +1388,7 @@ class JsReflectionInlining(PinnedUnitTransformer):
                 for site in model.reflection_surface_sites(binding)
             ):
                 continue
-            if not all(_droppable(cache, argument) for argument in construction.arguments):
+            if not all(_droppable(cache, argument) for argument in arguments):
                 continue
             retired.append(declarator)
         for declarator in retired:
@@ -1920,6 +1925,9 @@ class JsReflectionInlining(PinnedUnitTransformer):
         code = _extract_indirect_eval_code(
             node, read_effect, alias_name=alias_name, free_global_name=free_global_name,
             eval_string=self._eval_string, base_droppable=self._base_droppable)
+        if code is None and (through := self._eval_through_a_name(node, root)) is not None:
+            code, temporary = through
+            self._note_retirement(site, temporary)
         if code is not None:
             parsed = self._resolve_reflected_body(
                 code, site, root, ReflectedScope.GLOBAL_EVAL, at_global_scope,
@@ -1927,6 +1935,37 @@ class JsReflectionInlining(PinnedUnitTransformer):
             return (ReflectedScope.GLOBAL_EVAL, parsed) if parsed is not None else None
         parsed = self._resolve_eval_wrapper_call(node, site, root)
         return (ReflectedScope.DIRECT_EVAL, parsed) if parsed is not None else None
+
+    def _eval_through_a_name(self, node: JsCallExpression, root: JsScript) -> tuple[str, Binding] | None:
+        """
+        The text *node* runs where it is an indirect `eval` through a name, as `var e = eval;
+        e(text)` is, with that name, or `None`: the callee is a name whose one value is the free
+        global `eval` (`refinery.lib.scripts.js.analysis.model.SemanticModel.singular_value`), in
+        place before the call
+        (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.binding_established_before`),
+        and no store under a key only the run knows may have replaced `eval` or the name by then
+        (`_no_opaque_global_write_before`).
+        """
+        callee = strip_parens(node.callee)
+        if node.optional or len(node.arguments) != 1 or not isinstance(callee, JsIdentifier):
+            return None
+        cache = model_cache(self, root)
+        model = cache.model
+        if (binding := model.resolve(callee)) is None:
+            return None
+
+        def holds_eval() -> bool:
+            value = model.singular_value(binding)
+            return (
+                isinstance(value, JsIdentifier)
+                and self._free_global(value) == 'eval'
+                and cache.dominance.binding_established_before(binding, node)
+            )
+        if not model.reading_the_values_of(binding, holds_eval) or not self._no_opaque_global_write_before(root, node):
+            return None
+        if (code := string_value(node.arguments[0]) or self._eval_string(node.arguments[0])) is None:
+            return None
+        return code, binding
 
     def _resolve_eval_wrapper_call(
         self,
