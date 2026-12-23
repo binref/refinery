@@ -1,4 +1,5 @@
 import datetime
+import tracemalloc
 
 from refinery.lib.dotnet.deserialize import BinaryFormatterParser, ClassWithMembersAndTypes, Overflow
 from refinery.lib.dotnet.header import Index, NetMetaDataTables, NetTable, ParserException
@@ -10,6 +11,7 @@ from refinery.lib.dotnet.signatures import (
     SentinelTypeSig,
     parse_signature,
 )
+from refinery.lib.structures import struct_to_json
 
 from .. import TestBase
 
@@ -20,6 +22,26 @@ BITMAP_RECORDS_BEFORE_DATA_ARRAY = bytes.fromhex(
     '6C69634B6579546F6B656E3D6230336635663766313164353061336105010000001553797374'
     '656D2E44726177696E672E4269746D61700100000004446174610702020000000903000000'
 )
+
+OBJECT_ARRAY_OF_SIX = bytes.fromhex(
+    '0001000000FFFFFFFF010000000000000010010000000600000006020000000566697273740D'
+    '050B'
+)
+
+INT_ARRAY_OF_TWO_BY_THREE = bytes.fromhex(
+    '0001000000FFFFFFFF0100000000000000070100000002020000000200000003000000000801'
+    '00000002000000030000000400000005000000060000000B'
+)
+
+
+def peak_memory_of_parsing(stream: bytes) -> int:
+    tracemalloc.start()
+    try:
+        BinaryFormatterParser(stream)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    return peak
 
 
 class TestDotNetParser(TestBase):
@@ -394,6 +416,35 @@ class TestDotNetParser(TestBase):
         stream = BITMAP_RECORDS_BEFORE_DATA_ARRAY.replace(B'Data\x07\x02', B'Data\x00\x12')
         with self.assertRaises(ParserException):
             BinaryFormatterParser(stream, dereference=False)
+
+    def test_binary_array_of_null_primitives_is_refused(self):
+        stream = INT_ARRAY_OF_TWO_BY_THREE.replace(
+            bytes.fromhex('03000000 00 08'),
+            bytes.fromhex('03000000 00 11'),
+        )
+        with self.assertRaises(ParserException):
+            BinaryFormatterParser(stream)
+
+    def test_null_run_longer_than_the_rest_of_its_array_fills_only_the_array(self):
+        stream = OBJECT_ARRAY_OF_SIX.replace(bytes.fromhex('0D 05 0B'), bytes.fromhex('0D FF 0B'))
+        self.assertEqual([struct_to_json(record) for record in BinaryFormatterParser(stream)], [
+            {'RootId': 1, 'HeadId': 0xFFFFFFFF, 'MajorVersion': 1, 'MinorVersion': 0},
+            ['first', None, None, None, None, None],
+        ])
+
+    def test_object_array_longer_than_the_stream_takes_little_memory(self):
+        stream = OBJECT_ARRAY_OF_SIX.replace(
+            bytes.fromhex('10 01000000 06000000'),
+            bytes.fromhex('10 01000000 00000001'),
+        )
+        self.assertLess(peak_memory_of_parsing(stream), 1 << 20)
+
+    def test_rectangular_array_larger_than_the_stream_takes_little_memory(self):
+        stream = INT_ARRAY_OF_TWO_BY_THREE.replace(
+            bytes.fromhex('02000000 03000000 00 08'),
+            bytes.fromhex('00100000 00100000 00 08'),
+        )
+        self.assertLess(peak_memory_of_parsing(stream), 1 << 20)
 
 
 class TestDotNetTables(TestBase):

@@ -13,19 +13,26 @@ from __future__ import annotations
 import enum
 
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
+from itertools import repeat
+from math import prod
 from typing import Any, TypeVar, overload
 
 from refinery.lib.dotnet.header import DotNetStruct, DotNetStructReader
 from refinery.lib.structures import EOF
 
 R = TypeVar('R', bound='Record')
+E = TypeVar('E', list, memoryview)
+
+Assignment = Callable[[Any], None]
 
 
 @dataclass
 class Context:
     object_catalogue: dict[int, Record]
-    unresolved_references: defaultdict[int, list[tuple[Record, str]]]
+    unresolved_references: defaultdict[int, list[Assignment]]
 
 
 class BinaryTypeCode(enum.IntEnum):
@@ -115,14 +122,14 @@ class Record(DotNetStruct):
 
     def __init__(self, reader: DotNetRsrcReader, context: Context, *args, **kwargs):
         self._context = context
-        self._subscribers = []
+        self._subscribers: list[Assignment] = []
         self._refcount = 0
 
         self._parse(reader, *args, **kwargs)
 
-        for parent, member_name in self._subscribers:
+        for assign in self._subscribers:
             self._refcount += 1
-            parent[member_name] = self.unpack()
+            assign(self.unpack())
 
         del self._subscribers
         del self._context
@@ -141,8 +148,11 @@ class Record(DotNetStruct):
 
     def _subrecord(self, reader: DotNetRsrcReader, record: type[Record] | None = None, *args, **kwargs):
         if record is None:
-            record = RecordsByTypeCode[reader.u8()]
+            return self._next_record(reader).unpack()
         return record(reader, self._context, *args, **kwargs).unpack()
+
+    def _next_record(self, reader: DotNetRsrcReader) -> Record:
+        return RecordsByTypeCode[reader.u8()](reader, self._context)
 
     def _binary_type(self, reader: DotNetRsrcReader, tc: BinaryTypeCode):
         if tc == BinaryTypeCode.Primitive:
@@ -173,20 +183,17 @@ class Record(DotNetStruct):
         else:
             self._subscribers.extend(unresolved)
 
-    def _deref(self, name: str, value):
-        if isinstance((ref := getattr(value, 'IdRef', None)), int):
-            if reference := self._context.object_catalogue.get(ref, None):
-                value = reference
-            else:
-                self._context.unresolved_references[ref].append((self, name))
+    def _deref(self, value, store: Callable[[Any, Any], None], key: str | int):
+        if not isinstance(value, MemberReference):
+            return value
+        if target := self._context.object_catalogue.get(value.IdRef, None):
+            return target
+        self._context.unresolved_references[value.IdRef].append(partial(store, key))
         return value
-
-    def __setitem__(self, name: str, value):
-        return super().__setattr__(name, value)
 
     def __setattr__(self, name: str, value):
         if not name.startswith('_'):
-            value = self._deref(name, value)
+            value = self._deref(value, super().__setattr__, name)
         return super().__setattr__(name, value)
 
     def _parse(self, reader: DotNetRsrcReader, *args, **kwargs):
@@ -199,10 +206,10 @@ class Record(DotNetStruct):
 
 
 class Null(Record):
-    pass
+    NullCount = 1
 
 
-class MethodReturn(Null):
+class MethodReturn(Record):
     pass
 
 
@@ -249,12 +256,9 @@ class ClassRecord(Record):
                 assert isinstance(info, PrimitiveTypeCode)
                 value = reader.read_dn_primitive_type(info)
             else:
-                value = self._deref(name, self._subrecord(reader))
+                value = self._deref(self._subrecord(reader), members.__setitem__, name)
             members[name] = value
         self.Members = members
-
-    def __setitem__(self, name: str, value):
-        self.Members[name] = value
 
 
 class MemberTypeInfo(Record):
@@ -337,40 +341,90 @@ class BinaryArrayType(enum.IntEnum):
     RectangularOffset = 5
 
 
-class BinaryArray(Record):
+def _nested(elements: E, lengths: list[int]) -> E | list:
+    if not elements or len(lengths) < 2:
+        return elements
+    width = lengths[-1]
+    rows: list = [elements[k:k + width] for k in range(0, len(elements), width)]
+    for length in reversed(lengths[1:-1]):
+        rows = [rows[k:k + length] for k in range(0, len(rows), length)]
+    return rows
+
+
+class ArrayRecord(Record):
+    def _parse_elements(
+        self,
+        reader: DotNetRsrcReader,
+        lengths: list[int],
+        primitive: PrimitiveTypeCode | None = None,
+    ):
+        count = prod(lengths)
+        if primitive is None:
+            elements, references = self._read_element_records(reader, count)
+            self.Value = values = _nested(elements, lengths)
+            self._resolve_references(values, references, lengths)
+        elif primitive == PrimitiveTypeCode.Byte:
+            self.Value = _nested(reader.read(count), lengths)
+        else:
+            elements = [reader.read_dn_primitive_type(primitive) for _ in range(count)]
+            self.Value = _nested(elements, lengths)
+
+    def _read_element_records(self, reader: DotNetRsrcReader, count: int):
+        elements: list[Any] = []
+        references: list[int] = []
+        while len(elements) < count:
+            record = self._next_record(reader)
+            if isinstance(record, Null):
+                elements.extend(repeat(None, min(record.NullCount, count - len(elements))))
+                continue
+            if isinstance(record, MemberReference):
+                references.append(len(elements))
+            elements.append(record.unpack())
+        return elements, references
+
+    def _resolve_references(self, values: list, references: list[int], lengths: list[int]):
+        strides = [prod(lengths[k:]) for k in range(1, len(lengths))]
+        for reference in references:
+            row, index = values, reference
+            for stride in strides:
+                outer, index = divmod(index, stride)
+                row = row[outer]
+            row[index] = self._deref(row[index], row.__setitem__, index)
+
+
+class BinaryArray(ArrayRecord):
     def _parse(self, reader: DotNetRsrcReader):
         self.ObjectId = reader.u32()
-        self.BinaryArrayTypeEnum = BinaryArrayType(reader.u8())
+        self.BinaryArrayTypeEnum = kind = BinaryArrayType(reader.u8())
         self.Rank = reader.u32()
         self.Lengths = [reader.u32() for _ in range(self.Rank)]
         self.LowerBounds = []
 
-        if self.BinaryArrayTypeEnum.name.endswith('Offset'):
+        if kind.name.endswith('Offset'):
             for _ in range(self.Rank):
                 self.LowerBounds.append(reader.u32())
 
         self.TypeEnum = tc = BinaryTypeCode(reader.u8())
+        self.AdditionalTypeInfo = info = self._binary_type(reader, tc)
+
+        if kind.name.startswith('Rectangular'):
+            lengths = self.Lengths
+        else:
+            lengths = self.Lengths[:1]
 
         if tc == BinaryTypeCode.Primitive:
-            value = reader.read_dn_primitive_type()
-        elif tc == BinaryTypeCode.SystemClass:
-            value = reader.read_dn_length_prefixed_string()
-        elif tc == BinaryTypeCode.Class:
-            value = self._subrecord(reader, ClassTypeInfo)
-        elif tc == BinaryTypeCode.PrimitiveArray:
-            value = reader.read_dn_primitive_type()
+            assert isinstance(info, PrimitiveTypeCode)
+            self._parse_elements(reader, lengths, info)
         else:
-            value = None
-
-        self.AdditionalTypeInfo = value
+            self._parse_elements(reader, lengths)
 
 
-class ObjectNullMultiple256(Record):
+class ObjectNullMultiple256(Null):
     def _parse(self, reader: DotNetRsrcReader):
         self.NullCount = reader.u8()
 
 
-class ObjectNullMultiple(Record):
+class ObjectNullMultiple(Null):
     def _parse(self, reader: DotNetRsrcReader):
         self.NullCount = reader.u32()
 
@@ -381,33 +435,23 @@ class MemberPrimitiveTyped(Record):
         self.Value = reader.read_dn_primitive_type(tc)
 
 
-class ArraySingleObject(Record):
+class ArraySingleObject(ArrayRecord):
     def _parse(self, reader: DotNetRsrcReader):
         self.ObjectId = reader.u32()
         self.Length = reader.u32()
-        self.Value = [self._subrecord(reader) for _ in range(self.Length)]
+        self._parse_elements(reader, [self.Length])
 
 
-class ArraySinglePrimitive(Record):
+class ArraySingleString(ArraySingleObject):
+    pass
+
+
+class ArraySinglePrimitive(ArrayRecord):
     def _parse(self, reader: DotNetRsrcReader):
         self.ObjectId = reader.u32()
         self.Length = reader.u32()
         self.PrimitiveType = tc = reader.read_dn_primitive_value_type()
-        if tc == PrimitiveTypeCode.Byte:
-            self.Value = reader.read(self.Length)
-        else:
-            self.Value = [
-                reader.read_dn_primitive_type(tc)
-                for _ in range(self.Length)
-            ]
-
-
-class ArraySingleString(Record):
-    def _parse(self, reader: DotNetRsrcReader):
-        self.ObjectId = reader.u32()
-        self.Length = reader.u32()
-        # TODO is this correct?
-        self.Value = [self._subrecord(reader) for _ in range(self.Length)]
+        self._parse_elements(reader, [self.Length], tc)
 
 
 class MsgFlags(enum.IntFlag):

@@ -5,7 +5,173 @@ import zlib
 from .... import TestUnitBase
 
 
+LIST_OF_FIVE_STRINGS = bytes.fromhex(
+    '0001000000FFFFFFFF010000000000000004010000007F53797374656D2E436F6C6C65637469'
+    '6F6E732E47656E657269632E4C69737460315B5B53797374656D2E537472696E672C206D7363'
+    '6F726C69622C2056657273696F6E3D342E302E302E302C2043756C747572653D6E6575747261'
+    '6C2C205075626C69634B6579546F6B656E3D623737613563353631393334653038395D5D0300'
+    '0000065F6974656D73055F73697A65085F76657273696F6E0600000808090200000005000000'
+    '0500000011020000000800000006030000000161060400000001620605000000016306060000'
+    '000164060700000001650D030B'
+)
+
+OBJECT_ARRAY_OF_SIX = bytes.fromhex(
+    '0001000000FFFFFFFF010000000000000010010000000600000006020000000566697273740D'
+    '050B'
+)
+
+OBJECT_ARRAY_OF_THREE_HUNDRED = bytes.fromhex(
+    '0001000000FFFFFFFF010000000000000010010000002C01000006020000000566697273740E'
+    '2B0100000B'
+)
+
+INT_ARRAY_OF_TWO_BY_THREE = bytes.fromhex(
+    '0001000000FFFFFFFF0100000000000000070100000002020000000200000003000000000801'
+    '00000002000000030000000400000005000000060000000B'
+)
+
+JAGGED_INT_ARRAY = bytes.fromhex(
+    '0001000000FFFFFFFF0100000000000000070100000001010000000200000007080902000000'
+    '09030000000F02000000020000000801000000020000000F0300000003000000080300000004'
+    '000000050000000B'
+)
+
+STREAM_HEADER = {
+    'Type': 'SerializedStreamHeader',
+    'Data': {
+        'RootId': 1,
+        'HeadId': 0xFFFFFFFF,
+        'MajorVersion': 1,
+        'MinorVersion': 0,
+    },
+}
+
+LIST_OF_FIVE_STRINGS_CLASS = {
+    'Type': 'SystemClassWithMembersAndTypes',
+    'Data': {
+        'ClassInfo': {
+            'ClassName': (
+                'System.Collections.Generic.List`1[[System.String, mscorlib, Version=4.0.0.0, '
+                'Culture=neutral, PublicKeyToken=b77a5c561934e089]]'
+            ),
+            'Members': ['_items', '_size', '_version'],
+        },
+        'MemberTypeInfo': {
+            'TypeCodes': ['StringArray', 'Primitive', 'Primitive'],
+            'TypeInfos': [None, 'Int32', 'Int32'],
+        },
+        'Members': {
+            '_items': ['a', 'b', 'c', 'd', 'e', None, None, None],
+            '_size': 5,
+            '_version': 5,
+        },
+    },
+}
+
+JAGGED_INT_ARRAY_OUTER = {
+    'Type': 'BinaryArray',
+    'Data': {
+        'BinaryArrayTypeEnum': 'Jagged',
+        'Rank': 1,
+        'Lengths': [2],
+        'LowerBounds': [],
+        'TypeEnum': 'PrimitiveArray',
+        'AdditionalTypeInfo': 'Int32',
+        'Value': [[1, 2], [3, 4, 5]],
+    },
+}
+
+
 class TestDotNetDeserializer(TestUnitBase):
+
+    def test_list_of_strings_shows_its_items_and_its_spare_capacity_as_nulls(self):
+        output = json.loads(LIST_OF_FIVE_STRINGS | self.load() | str)
+        self.assertEqual(output, [STREAM_HEADER, LIST_OF_FIVE_STRINGS_CLASS])
+
+    def test_list_of_strings_keeping_references_also_lists_its_item_array(self):
+        output = json.loads(LIST_OF_FIVE_STRINGS | self.load(dereference=False) | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            LIST_OF_FIVE_STRINGS_CLASS,
+            {
+                'Type': 'ArraySingleString',
+                'Data': {
+                    'Length': 8,
+                    'Value': ['a', 'b', 'c', 'd', 'e', None, None, None],
+                },
+            },
+        ])
+
+    def test_object_array_shows_a_short_null_run_as_that_many_nulls(self):
+        output = json.loads(OBJECT_ARRAY_OF_SIX | self.load() | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            {
+                'Type': 'ArraySingleObject',
+                'Data': {
+                    'Length': 6,
+                    'Value': ['first', None, None, None, None, None],
+                },
+            },
+        ])
+
+    def test_object_array_shows_a_long_null_run_as_that_many_nulls(self):
+        output = json.loads(OBJECT_ARRAY_OF_THREE_HUNDRED | self.load() | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            {
+                'Type': 'ArraySingleObject',
+                'Data': {
+                    'Length': 300,
+                    'Value': ['first', *[None] * 299],
+                },
+            },
+        ])
+
+    def test_rectangular_array_shows_its_values_row_by_row(self):
+        output = json.loads(INT_ARRAY_OF_TWO_BY_THREE | self.load() | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            {
+                'Type': 'BinaryArray',
+                'Data': {
+                    'BinaryArrayTypeEnum': 'Rectangular',
+                    'Rank': 2,
+                    'Lengths': [2, 3],
+                    'LowerBounds': [],
+                    'TypeEnum': 'Primitive',
+                    'AdditionalTypeInfo': 'Int32',
+                    'Value': [[1, 2, 3], [4, 5, 6]],
+                },
+            },
+        ])
+
+    def test_jagged_array_shows_its_inner_arrays(self):
+        output = json.loads(JAGGED_INT_ARRAY | self.load() | str)
+        self.assertEqual(output, [STREAM_HEADER, JAGGED_INT_ARRAY_OUTER])
+
+    def test_jagged_array_keeping_references_also_lists_its_inner_arrays(self):
+        output = json.loads(JAGGED_INT_ARRAY | self.load(dereference=False) | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            JAGGED_INT_ARRAY_OUTER,
+            {
+                'Type': 'ArraySinglePrimitive',
+                'Data': {
+                    'Length': 2,
+                    'PrimitiveType': 'Int32',
+                    'Value': [1, 2],
+                },
+            },
+            {
+                'Type': 'ArraySinglePrimitive',
+                'Data': {
+                    'Length': 3,
+                    'PrimitiveType': 'Int32',
+                    'Value': [3, 4, 5],
+                },
+            },
+        ])
 
     def test_real_world_01(self):
         from refinery.lib.id import get_structured_data_type, Fmt
@@ -55,12 +221,9 @@ class TestDotNetDeserializer(TestUnitBase):
             'SerializedStreamHeader',
             'BinaryLibrary',
             'SystemClassWithMembersAndTypes',
-            'MemberReference',
-            'ObjectNullMultiple256',
-            'ClassWithMembersAndTypes'
         ])
 
-        data = data[~0]['Data']['Members']
+        data = data[~0]['Data']['Members']['_items'][0]['Members']
 
         self.assertEqual(
             data['<Bundle>k__BackingField']['Members']['_downloadedChecksum'],
