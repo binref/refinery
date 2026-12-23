@@ -45,6 +45,24 @@ A_CONVERSION_AFTER_A_WRITE_THROUGH_A_PROTOTYPE_NO_NAME_LEADS_TO = {
     ),
 }
 
+A_READ_AFTER_A_WRITE_THROUGH_NO_NAME_UNDER_KEYS_THE_SCAN_BOUNDS = {
+    'a hole of an array an operator converts after a mutator stores an element': (
+        F'{_A_PROTOTYPE_NO_NAME_LEADS_TO}.push(1); console.log([, 2] + \'\');'
+    ),
+    'a converting unary operator after an accessor installer': (
+        F'{_A_PROTOTYPE_NO_NAME_LEADS_TO}.__defineGetter__(\'valueOf\', function () {{ return function () {{ return 7; }}; }});'
+        ' console.log(+[]);'
+    ),
+    'a member a read reaches on the chain': F'{_A_PROTOTYPE_NO_NAME_LEADS_TO}.zz = \'X\'; console.log([].zz);',
+    'the constructor a read reaches on the chain': (
+        F'{_A_PROTOTYPE_NO_NAME_LEADS_TO}.constructor = Object; console.log([].constructor === Array);'
+    ),
+    'the text of a built-in function after a write of its conversion': (
+        F'{_A_PROTOTYPE_NO_NAME_LEADS_TO}.constructor.prototype.toString = function () {{ return \'T\'; }};'
+        ' console.log(String(parseInt));'
+    ),
+}
+
 _A_CONSTRUCTOR_NO_NAME_LEADS_TO = '\'\'[(\'constr\' + ([] + []) + \'uctor\')]'
 
 A_BUILT_IN_CALLED_AFTER_A_WRITE_THROUGH_A_VALUE_NO_NAME_LEADS_TO = {
@@ -61,6 +79,49 @@ A_BUILT_IN_CALLED_AFTER_A_WRITE_THROUGH_A_VALUE_NO_NAME_LEADS_TO = {
     'an array the method returns, which a deleted call writes': (
         F'var G = [1, 2, 3]; {_A_PROTOTYPE_NO_NAME_LEADS_TO}.slice = function () {{ return G; }};'
         ' function f() { var b = [4].slice(); b[0] = 9; return 1; } var r = f(); console.log(G[0]);'
+    ),
+    'a function a constructor holds called under a key the code computes': (
+        F'{_A_CONSTRUCTOR_NO_NAME_LEADS_TO}.fromCharCode = function () {{ return \'Z\'; }};'
+        ' function f(k) { return String[k](65); } console.log(f(\'fromCharCode\'));'
+    ),
+    'a method another method runs': (
+        F'{_A_PROTOTYPE_NO_NAME_LEADS_TO}.join = function () {{ return \'X\'; }}; console.log([1, 2].toString());'
+    ),
+    'the step of an iterator a method runs': (
+        '[][Symbol.iterator]().__proto__.next = function () { return { done: true }; };'
+        ' function f() { return Array.from([1, 2]).length; } console.log(f());'
+    ),
+    'the decoder a method of a buffer runs': (
+        'Buffer.from(\'a\').__proto__.hexSlice = function () { return \'X\'; };'
+        ' function f() { return Buffer.from(\'ab\').toString(\'hex\'); } console.log(f());'
+    ),
+    'a method another method of a buffer runs': (
+        'Buffer.from(\'a\').__proto__.indexOf = function () { return -1; };'
+        ' function f() { return Buffer.from(\'ab\').includes(97); } console.log(f());'
+    ),
+    'the species a method of a buffer building one reads': (
+        'Buffer.from(\'a\').__proto__.constructor = 5;'
+        ' function f() { return Buffer.from(\'ab\').map(function (x) { return x; }).length; }'
+        ' try { console.log(f()); } catch (e) { console.log(\'T\'); }'
+    ),
+    'the decoder a conversion of a buffer runs': (
+        'Buffer.from(\'a\').__proto__.utf8Slice = function () { return \'X\'; };'
+        ' function f() { return Buffer.from(\'ab\') + \'\'; } console.log(f());'
+    ),
+}
+
+A_BUILT_IN_CALLED_AFTER_A_WRITE_UNDER_A_KEY_THE_SCAN_CANNOT_READ = {
+    'a method called on a literal': (
+        F'{_A_PROTOTYPE_NO_NAME_LEADS_TO}[(\'jo\' + ([] + []) + \'in\')] = function () {{ return \'X\'; }};'
+        ' function f() { return [1, 2].join(\'-\'); } console.log(f());'
+    ),
+    'a symbol a method building an array reads': (
+        F'{_A_PROTOTYPE_NO_NAME_LEADS_TO}[Symbol.isConcatSpreadable] = false;'
+        ' function f() { return [1, 2].concat([3]).length; } console.log(f());'
+    ),
+    'an element the method converts': (
+        F'{_A_PROTOTYPE_NO_NAME_LEADS_TO}.__proto__[(\'to\' + ([] + []) + \'String\')] = function () {{ return \'X\'; }};'
+        ' function f() { return [{}].toString(); } console.log(f());'
     ),
 }
 
@@ -84,6 +145,22 @@ A_HOLE_READ_AFTER_A_WRITE_UNDER_ITS_INDEX = {
         'Object.prototype[0] = \'X\'; function f() { return [[, \'a\']].join(\'\'); } console.log(f());'
     ),
     'an array a method joins': 'Object.prototype[0] = \'X\'; function f() { return [, \'a\'].join(\'-\'); } console.log(f());',
+    'an array a function fills, which a method joins': (
+        'Object.prototype[0] = \'X\'; function f() { var a = []; a[1] = \'a\'; return a.join(\'-\'); } console.log(f());'
+    ),
+    'an array a function fills, which a method converts': (
+        'Object.prototype[0] = \'X\'; function f() { var a = []; a[1] = \'a\'; return a.toString(); } console.log(f());'
+    ),
+    'an array a function fills, which a method reads an element of': (
+        'Object.prototype[0] = \'X\'; function f() { var a = []; a[1] = \'a\'; return a.at(0); } console.log(f());'
+    ),
+    'an array a function fills, which a method searches': (
+        'Object.prototype[0] = \'X\'; function f() { var a = []; a[1] = \'a\'; return a.includes(\'X\'); } console.log(f());'
+    ),
+    'an array a function fills, which a method copies': (
+        'Object.prototype[0] = \'X\'; function f() { var a = []; a[1] = \'a\'; return a.concat([1]).length + a.indexOf(\'X\'); }'
+        ' console.log(f());'
+    ),
 }
 
 A_KEY_CODE_THE_MODEL_CANNOT_READ_WRITES = {
@@ -194,10 +271,33 @@ class TestAConversionAfterAWriteThroughAPrototypeNoNameLeadsToPrintsWhatTheProgr
 
 
 @requires_node
+class TestAReadAfterAWriteThroughNoNameUnderKeysTheScanBoundsPrintsWhatTheProgramPrints(TestBase):
+
+    def test_under_either_model(self):
+        rows = A_READ_AFTER_A_WRITE_THROUGH_NO_NAME_UNDER_KEYS_THE_SCAN_BOUNDS
+        self.assertEqual(
+            {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
+            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
+
+
+@requires_node
 class TestABuiltInCalledAfterAWriteThroughAValueNoNameLeadsToPrintsWhatTheProgramPrints(TestBase):
 
     def test_under_either_model(self):
         rows = A_BUILT_IN_CALLED_AFTER_A_WRITE_THROUGH_A_VALUE_NO_NAME_LEADS_TO
+        self.assertEqual(
+            {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
+            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
+
+
+@requires_node
+class TestABuiltInCalledAfterAWriteUnderAKeyTheScanCannotReadPrintsWhatTheProgramPrints(TestBase):
+
+    @todo
+    def test_under_either_model(self):
+        rows = A_BUILT_IN_CALLED_AFTER_A_WRITE_UNDER_A_KEY_THE_SCAN_CANNOT_READ
         self.assertEqual(
             {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
             {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},

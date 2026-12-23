@@ -260,7 +260,7 @@ _EDITS_ELSEWHERE = {
         None,
         '''
         var q = {};
-        function f() { q.x = 1; }
+        function f() { q[k()] = 1; }
         function h() { return 0; }
         ''',
         lambda root: _replace_statement(root, 0, 'var q = [].constructor;'),
@@ -272,7 +272,7 @@ _EDITS_ELSEWHERE = {
         '''
         var q = {};
         var r = q;
-        function f() { r.x = 1; }
+        function f() { r[k()] = 1; }
         function h() { return 0; }
         ''',
         lambda root: _prepend(_body(root, 'h'), 'q = "".constructor.prototype;'),
@@ -825,7 +825,7 @@ class TestTheScanUnderASpeculation(KeptAnalysisTest):
     def test_the_keys_a_speculation_was_served_stay_what_they_were_when_the_scan_is_updated(self):
         ast = _parse('''
             var p = [].constructor;
-            function f() { p.x = 1; }
+            function f() { p.x = 1; var o = {}; o.__proto__[k()] = 1; }
             function g() { Object.prototype.a = 1; }
             function h() { return 0; }
         ''')
@@ -841,7 +841,7 @@ class TestTheScanUnderASpeculation(KeptAnalysisTest):
     def test_a_run_reading_the_model_alone_still_assumes_inside_a_pin_it_enters_after_an_edit_the_scan_would_refute(self):
         ast = _parse('''
             var p = [].constructor;
-            function f() { p.x = 1; }
+            function f() { p.x = 1; var o = {}; o.__proto__[k()] = 1; }
             function g() { Object.prototype.a = 1; }
             function h() { return 0; }
         ''')

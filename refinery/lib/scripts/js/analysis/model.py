@@ -95,6 +95,7 @@ from refinery.lib.scripts.js.analysis.units import MODEL_UNITS, stands_at_the_to
 from refinery.lib.scripts.js.builtins import OBJECT_PROTOTYPE_MEMBERS, PURE_INTRINSIC_ROOTS
 from refinery.lib.scripts.js.keys import (
     NO_IS_STRICTER,
+    NO_KEY,
     NO_KNOWN_KEYS,
     UNHELD,
     ArgumentTexts,
@@ -4872,7 +4873,7 @@ def _reaches_beyond_its_names(source: str, function: bool, environment: HostEnvi
             or not global_installs(model).pristine
             or any(environment.has_a_global(name) for name in model.root_scope.bindings)
             or any(keys for keys in writes.keys.values())
-            or bool(writes.ownerless)
+            or writes.ownerless != NO_KEY
         )
     _held_reaches.put(source, (function, environment), found)
     return found

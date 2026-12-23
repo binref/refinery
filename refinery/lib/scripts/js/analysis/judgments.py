@@ -70,7 +70,7 @@ from refinery.lib.scripts.js.analysis.reads import (
 )
 from refinery.lib.scripts.js.analysis.records import ReferenceTest
 from refinery.lib.scripts.js.builtins import (
-    ARRAY_SPECIES_METHODS,
+    METHOD_KEYS_READ,
     PURE_GLOBAL_FUNCTIONS,
     PURE_INTRINSIC_METHODS,
     PURE_INTRINSIC_ROOTS,
@@ -119,6 +119,7 @@ from refinery.lib.scripts.js.model import (
     value_is_discarded,
 )
 from refinery.lib.scripts.js.values import (
+    JS_HOLE,
     BuiltinFunction,
     RegExpObject,
 )
@@ -1990,14 +1991,39 @@ class EffectJudgments:
     def method_keys_unwritten(self, owner: str, method: str) -> bool:
         """
         Whether the program writes neither the method *method* of the built-in *owner* nor a key the
-        method reads besides (`builtin_keys_unwritten`): a method of `Array.prototype` building a
-        new array (`refinery.lib.scripts.js.builtins.ARRAY_SPECIES_METHODS`) reads the species of
-        its receiver through `constructor` and `__proto__`
-        (`refinery.lib.scripts.js.analysis.intrinsics.SPECIES_KEYS`).
+        method reads besides (`refinery.lib.scripts.js.builtins.METHOD_KEYS_READ`), by name or
+        through a value no name leads to (`builtin_keys_unwritten`): a method of `Array.prototype`
+        building a new array reads the species of its receiver through `constructor` and
+        `__proto__`, and `[1, 2].toString()` runs the `join` of the array.
         """
-        if owner == 'Array' and method in ARRAY_SPECIES_METHODS:
-            return self.builtin_keys_unwritten(owner, SPECIES_KEYS | {method})
-        return self.builtin_keys_unwritten(owner, (method,))
+        if not self.builtin_keys_unwritten(owner, (method,)):
+            return False
+        read = METHOD_KEYS_READ.get((owner, method), {})
+        return all(self.builtin_keys_unwritten(other, keys) for other, keys in read.items())
+
+    def array_holes_unwritten(self, values: list) -> bool:
+        """
+        Whether reading each hole of the array *values* off its chain gives `undefined`: the program
+        writes none of the indices it has holes at on `Array.prototype` or `Object.prototype`, by
+        name or through a value no name leads to (`holes_unwritten`). Where it writes no index on
+        either at all, the elements are not looked at.
+        """
+        writes = self.intrinsic_writes
+        if not writes.indices_written('Array') and not writes.indices_written('Object'):
+            return True
+        return self.holes_unwritten(index for index, element in enumerate(values) if element is JS_HOLE)
+
+    def chain_key_unwritten(self, value_type: type, key: str) -> bool:
+        """
+        Whether the program writes *key* on none of the prototypes a read of it off a value of
+        *value_type* passes, the one that supplies the methods of the type and `Object.prototype`,
+        by name or through a value no name leads to (`builtin_keys_unwritten`). A type no built-in
+        owns the prototype of answers no.
+        """
+        owner = PROTOTYPE_OWNERS.get(value_type.__name__)
+        if owner is None:
+            return False
+        return all(self.builtin_keys_unwritten(root, (key,)) for root in (owner, *INHERITED_CHAIN_ROOTS))
 
     def holes_unwritten(self, holes: Iterable[int]) -> bool:
         """
@@ -2008,12 +2034,12 @@ class EffectJudgments:
         keys = [str(index) for index in holes]
         return self.builtin_keys_unwritten('Array', keys) and self.builtin_keys_unwritten('Object', keys)
 
-    def borrowed_buffer_methods_unwritten(self) -> bool:
+    def typed_array_chain_unwritten(self) -> bool:
         """
-        Whether the methods a `Buffer` takes from `Uint8Array.prototype` and the prototype behind it
-        are still the language's: the program does not write `Uint8Array` by name. A write on that
-        chain through `Buffer` or through a value no name leads to is one `method_keys_unwritten`
-        answers of `Buffer`.
+        Whether the methods and conversion keys a `Buffer` takes from `Uint8Array.prototype` and the
+        prototype behind it are still the language's: the program does not write `Uint8Array` by
+        name. A write on that chain through `Buffer` or through a value no name leads to is one
+        `builtin_keys_unwritten` answers of `Buffer`.
         """
         return not self._name_written('Uint8Array')
 
@@ -2023,14 +2049,22 @@ class EffectJudgments:
         reads (`refinery.lib.scripts.js.analysis.conversions.CONVERSION_KEYS`), on the built-in that
         owns its prototype or on `Object`, by name or through a value no name leads to
         (`builtin_keys_unwritten`). An array converts through `join` as well, which reads the
-        indices *holes* of the array off its chain (`holes_unwritten`). A type no built-in owns the
+        indices *holes* of the array off its chain (`holes_unwritten`); a `Buffer` through the
+        decoder `Buffer.prototype.toString` runs and the conversion keys of the prototype of
+        `Uint8Array` behind it (`typed_array_chain_unwritten`). A type no built-in owns the
         prototype of answers no. A write under another key changes no conversion:
         `Object.prototype.helper = f` leaves `[{}] + ''` what the language says.
         """
         owner = PROTOTYPE_OWNERS.get(value_type.__name__)
         if owner is None:
             return False
-        keys = CONVERSION_KEYS | {'join'} if owner == 'Array' else CONVERSION_KEYS
+        keys = CONVERSION_KEYS
+        if owner == 'Array':
+            keys = keys | {'join'}
+        if owner == 'Buffer':
+            if not self.typed_array_chain_unwritten():
+                return False
+            keys = keys | METHOD_KEYS_READ[('Buffer', 'toString')]['Buffer']
         if not self.builtin_keys_unwritten(owner, keys) or not self.builtin_keys_unwritten('Object', CONVERSION_KEYS):
             return False
         return self.holes_unwritten(holes)
@@ -2047,10 +2081,12 @@ class EffectJudgments:
     def builtin_writes_followed(self) -> bool:
         """
         Whether every write the program makes on a built-in object is one the questions about names
-        see (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.followable`). A fold that
-        reads a built-in's chain or converts an object without spelling the owner of either asks
-        this beside `read_chain_intact`: `[].constructor.prototype.join = f` replaces the join of
-        every array while writing `Array` by no name. A no is noted on the run's record
+        and keys see (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.followable`):
+        `[].constructor.prototype.join = f` replaces the join of every array while writing `Array`
+        by no name, which `global_key_written` answers for `join`, but `[][k].join = f` for a `k`
+        that may hold anything stores under a key no question bounds. A fold that reads a built-in's
+        chain or converts an object without spelling the owner of either asks this beside the
+        questions about the keys it reads. A no is noted on the run's record
         (`refinery.lib.scripts.js.analysis.intrinsics.UnfollowedWriteRefusals`).
         """
         return self._records.followed(self.intrinsic_writes)
@@ -2063,9 +2099,10 @@ class EffectJudgments:
         runs
         `Function.prototype.toString` unless the program gave a conversion key
         (`refinery.lib.scripts.js.analysis.conversions.CONVERSION_KEYS`) to `Function.prototype`,
-        to `Object.prototype`, or to the constructor *function* names; a write to the function
-        through no name is one `builtin_writes_followed` refuses, and so is a write by a code
-        string a reflection surface may run.
+        to `Object.prototype`, or to the constructor *function* names, by name or through no name
+        (`global_key_written`); a write through no name under a key the scan cannot bound is one
+        `builtin_writes_followed` refuses, and so is a write by a code string a reflection surface
+        may run.
         """
         if not self.builtin_writes_followed() or self.model.has_reflection_surface():
             return None
@@ -2100,8 +2137,9 @@ class EffectJudgments:
         `None` where that host has no one engine or the conversion may run code the program
         installed. It runs `RegExp.prototype.toString`, which reads the getters of
         `_REGEXP_TEXT_KEYS`, unless the program writes one of those keys on `RegExp` or a conversion
-        key on `Object`; a write through no name is one `builtin_writes_followed` refuses, and so
-        is a write by a code string a reflection surface may run.
+        key on `Object`, by name or through no name (`global_key_written`); a write through no name
+        under a key the scan cannot bound is one `builtin_writes_followed` refuses, and so is a
+        write by a code string a reflection surface may run.
         """
         engine = self.model.environment.engine
         if engine is None or not self.builtin_writes_followed() or self.model.has_reflection_surface():
@@ -2115,10 +2153,11 @@ class EffectJudgments:
     def builtin_function_named(self, function: BuiltinFunction) -> bool:
         """
         Whether the built-in *function* still owns the `name` the language gave it: the program
-        writes no `name` key on the constructor *function* names, and none on any built-in through
-        no name (`builtin_writes_followed`).
+        writes no `name` key on the constructor *function* names, and none through a value no name
+        leads to, which `global_key_written` answers of `Function` as of every built-in; a write
+        through no name under a key the scan cannot bound is one `builtin_writes_followed` refuses.
         """
-        if not self.builtin_writes_followed():
+        if not self.builtin_writes_followed() or self.global_key_written('Function', 'name'):
             return False
         return not function.is_constructor or not self.global_key_written(function.name, 'name')
 
@@ -2127,10 +2166,13 @@ class EffectJudgments:
         Whether reading `constructor` off the built-in *function* gives `Function`: a function owns
         no `constructor`, so the read reaches `Function.prototype`, unless the program writes that
         key there or gives the function a `constructor` or a prototype of its own. Each is a write
-        on `Function` or on the constructor *function* names, or one through no name
+        on `Function` or on the constructor *function* names, by name or through no name
+        (`global_key_written`), or a write through no name under a key the scan cannot bound
         (`builtin_writes_followed`).
         """
-        if not self.builtin_writes_followed() or self.global_key_written('Function', 'constructor'):
+        if not self.builtin_writes_followed():
+            return False
+        if any(self.global_key_written('Function', key) for key in SPECIES_KEYS):
             return False
         if not function.is_constructor:
             return True

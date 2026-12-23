@@ -18,6 +18,7 @@ from test.lib.scripts.js.run import (
 
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.deobfuscation.protospelling import JsPrototypeSpellingNormalization
+from refinery.lib.scripts.js.keys import KeyKind
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 
@@ -696,7 +697,7 @@ class TestThePassWalksTheTreeOnce(TestBase):
         self.assertWorkGrowsLinearly(work, 20)
 
 
-def _written(source: str) -> tuple[frozenset[str], dict[str, frozenset[str] | None], frozenset[str]]:
+def _written(source: str) -> tuple[frozenset[str], dict[str, frozenset[str] | None], KeyKind]:
     writes = ModelCache(JsParser(source).parse()).intrinsic_writes
     return writes.names, writes.keys, writes.ownerless
 
@@ -712,8 +713,8 @@ class TestARewriteOfThePassRecordsWhatItsSpellingRecorded(TestBase):
             {source: (names, keys) for source, (names, keys, _) in before.items()},
         )
         self.assertEqual(
-            {source: after[source][2] - before[source][2] for source in rows},
-            {source: frozenset() for source in rows},
+            {source: after[source][2].within(before[source][2]) for source in rows},
+            {source: True for source in rows},
         )
 
 

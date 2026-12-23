@@ -68,7 +68,7 @@ _A_JUMP_PAST_THE_STORE_OF_X_IN_F = (
 )
 
 _A_TAMPER_A_FOLD_THAT_WAITS_FOR_IT_AND_A_FUNCTION_THAT_ASKS_NOTHING = (
-    'function tamper(f) { [].constructor.prototype.join = f; }'
+    'function tamper(f) { [].constructor.prototype[k()] = f; }'
     " function waits() { return 'later'; }"
     ' function plain() { return 1; }'
     ' console.log(waits(), plain());'
@@ -2359,7 +2359,7 @@ class TestTheLooksOfAUnitPass(TestBase):
 
     def test_a_look_that_asked_the_write_scan_about_a_name_is_taken_again_when_an_edit_changes_the_answer_while_the_run_assumes(self):
         ast = _parsed(
-            'function tamper(f) { [].constructor.prototype.join = f; }'
+            'function tamper(f) { [].constructor.prototype[k()] = f; }'
             ' function waits() { return \'later\'; } function held() { return \'held\'; }'
             ' function g() { Array.prototype.join = 1; } console.log(waits(), held(), g);'
         )
@@ -2436,7 +2436,7 @@ class TestTheLooksOfAUnitPass(TestBase):
 
     def test_a_pass_that_asked_the_write_scan_about_a_name_leaves_a_fold_standing_that_a_build_of_the_scan_between_edits_would_undo(self):
         source = (
-            'function tamper(f) { [].constructor.prototype.join = f; }'
+            'function tamper(f) { [].constructor.prototype[k()] = f; }'
             ' function waits() { return \'later\'; } function held() { return \'held\'; } console.log(waits(), held());'
         )
         printed = []
@@ -2713,7 +2713,7 @@ class TestTheCheckOfAUnitPass(TestBase):
 
     def test_keeps_a_fold_made_under_the_write_speculation_where_it_is_discharged_and_undoes_it_where_it_is_not(self):
         for others, printed in (
-            ((), "function tamper(f) { [].constructor.prototype.join = f; } function waits() { return 'later'; }"),
+            ((), "function tamper(f) { [].constructor.prototype[k()] = f; } function waits() { return 'later'; }"),
             ((_DroppingTheTamperOnceAFoldIsMade,), "function tamper(f) {} function waits() { return 'now'; }"),
         ):
             with self.subTest(others=[other.__name__ for other in others]):

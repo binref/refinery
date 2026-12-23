@@ -12,10 +12,12 @@ with the effect model (`refinery.lib.scripts.js.analysis.reach.NoteIndex`).
 """
 from __future__ import annotations
 
+import enum
+
 from collections import Counter
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Mapping
+from typing import Iterable, Iterator, Mapping
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.changes import (
@@ -38,6 +40,7 @@ from refinery.lib.scripts.js.analysis.intrinsics import (
 from refinery.lib.scripts.js.analysis.reach import Holder, NoteIndex, reached
 from refinery.lib.scripts.js.analysis.reads import ReadNotes, settle_every_standing
 from refinery.lib.scripts.js.analysis.records import BindingRecords, RecordState
+from refinery.lib.scripts.js.keys import KeyKind
 from refinery.lib.scripts.modelcache import ChangeSet
 
 __all__ = [
@@ -56,13 +59,52 @@ The states the write scan reads the reports of
 """
 
 
+class _KindPart(enum.Enum):
+    """
+    A part of a key kind (`refinery.lib.scripts.js.keys.KeyKind`) besides its texts, which the
+    counts of the scan count apart from every text (`_kind_parts`).
+    """
+    NUMBERS = 'numbers'
+    UNDEFINED = 'undefined'
+    NUMERIC_LED = 'numeric_led'
+
+
+def _kind_parts(kind: KeyKind) -> Iterator[str | _KindPart]:
+    """
+    The parts of *kind*, a key kind that holds no value of any kind (`KeyKind.anything`), which the
+    scan never records for no owner: each of its texts, and a `_KindPart` for each other kind of
+    value it holds.
+    """
+    yield from kind.texts
+    if kind.numbers:
+        yield _KindPart.NUMBERS
+    if kind.undefined:
+        yield _KindPart.UNDEFINED
+    if kind.numeric_led:
+        yield _KindPart.NUMERIC_LED
+
+
+def _kind_of(parts: Iterable[str | _KindPart]) -> KeyKind:
+    """
+    The key kind whose parts are *parts* (`_kind_parts`).
+    """
+    parts = set(parts)
+    return KeyKind(
+        frozenset(part for part in parts if isinstance(part, str)),
+        _KindPart.NUMBERS in parts,
+        _KindPart.UNDEFINED in parts,
+        numeric_led=_KindPart.NUMERIC_LED in parts,
+    )
+
+
 @dataclass(eq=False)
 class _Counts:
     """
     What the scan is composed from, counted so that a part computed again takes its old counts out
     and puts its new ones in: per name, the bindings of that name (*bound*) and the parts writing it
     (*written*); per name and key, the parts writing the key (*keys*); per name, the parts leaving
-    its keys unbounded (*unbounded*); per key, the parts writing it for no owner (*ownerless*,
+    its keys unbounded (*unbounded*); per part of a key kind (`_kind_parts`), the parts writing a
+    key of that part for no owner (*ownerless*,
     `refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.ownerless`); and the parts that do
     not follow every write (*unfollowed*).
     """
@@ -70,7 +112,7 @@ class _Counts:
     written: Counter[str] = field(default_factory=Counter)
     keys: dict[str, Counter[str]] = field(default_factory=dict)
     unbounded: Counter[str] = field(default_factory=Counter)
-    ownerless: Counter[str] = field(default_factory=Counter)
+    ownerless: Counter[str | _KindPart] = field(default_factory=Counter)
     unfollowed: int = 0
 
     def add(self, part: WrittenPart, sign: int, touched: set[str]) -> None:
@@ -90,10 +132,8 @@ class _Counts:
                 _move(counts, key, sign, touched, name)
             if not counts:
                 del self.keys[name]
-        crossed: set[str] = set()
-        for key in part.ownerless:
-            _move(self.ownerless, key, sign, crossed)
-        if crossed:
+        crossed = [counted(self.ownerless, item, sign) for item in _kind_parts(part.ownerless)]
+        if any(crossed):
             touched.update(KEYED_WRITE_ROOTS)
         if not part.followable:
             self.unfollowed += sign
@@ -171,13 +211,13 @@ class ScanState:
     parts: dict[Node, WrittenPart]
     index: NoteIndex
     counts: _Counts
-    composed: tuple[frozenset[str], Mapping[str, frozenset[str] | None], bool, frozenset[str]]
+    composed: tuple[frozenset[str], Mapping[str, frozenset[str] | None], bool, KeyKind]
     change: ScanChange
     recorded: bool
 
 
-def _composed(counts: _Counts) -> tuple[frozenset[str], Mapping[str, frozenset[str] | None], bool, frozenset[str]]:
-    return counts.names(), MappingProxyType(counts.keyed()), counts.unfollowed == 0, frozenset(counts.ownerless)
+def _composed(counts: _Counts) -> tuple[frozenset[str], Mapping[str, frozenset[str] | None], bool, KeyKind]:
+    return counts.names(), MappingProxyType(counts.keyed()), counts.unfollowed == 0, _kind_of(counts.ownerless)
 
 
 def build_scan(records: RecordState) -> ScanState:

@@ -375,7 +375,7 @@ class TestTheQuestionsAboutTheRun(TestBase):
     def test_a_run_asking_whether_the_scan_follows_every_write_notes_the_answer_it_got(self):
         for source, followed in (
             ('console.log([1, 2].join());', True),
-            ('function tamper(f) { [].constructor.prototype.join = f; } console.log([1, 2].join());', False),
+            ('function tamper(f) { [].constructor.prototype[k()] = f; } console.log([1, 2].join());', False),
         ):
             with self.subTest(source=source):
                 cache = ModelCache(_parsed(source), refusals=UnfollowedWriteRefusals())

@@ -227,6 +227,22 @@ class KeyKind(NamedTuple):
             numeric_led=self.numeric_led or other.numeric_led,
         )
 
+    def within(self, other: KeyKind) -> bool:
+        """
+        Whether every part of what this key may evaluate to is a part of what *other* may: its
+        texts are among those of *other*, and *other* holds each kind of value it holds. A text
+        that only a part of another kind of *other* covers answers no.
+        """
+        if other.anything:
+            return True
+        return (
+            not self.anything
+            and self.texts <= other.texts
+            and (other.numbers or not self.numbers)
+            and (other.undefined or not self.undefined)
+            and (other.numeric_led or not self.numeric_led)
+        )
+
     def may_be(self, names: frozenset[str]) -> bool:
         """
         Whether the key may be one of *names* as a property key.

@@ -415,13 +415,19 @@ class TestABufferConvertsToTheTextItsBytesDecodeTo(_InNode):
 class TestABufferMethodTakenFromUint8ArrayRunsTheReplacementTheProgramInstalls(TestJsDeobfuscator):
 
     def test_under_either_model(self):
-        source = (
-            'Uint8Array.prototype.join = function () { return \'X\'; };'
-            ' function f() { return Buffer.from(\'ab\').join(\'-\'); } console.log(f());'
-        )
+        rows = [
+            (
+                'Uint8Array.prototype.join = function () { return \'X\'; };'
+                ' function f() { return Buffer.from(\'ab\').join(\'-\'); } console.log(f());'
+            ),
+            (
+                'Uint8Array.prototype.valueOf = function () { return \'X\'; };'
+                ' function f() { return Buffer.from(\'ab\') + \'\'; } console.log(f());'
+            ),
+        ]
         self.assertEqual(
-            {strict: host_behavior(folded(source, strict=strict)) for strict in (False, True)},
-            {strict: host_behavior(source) for strict in (False, True)},
+            {(source, strict): host_behavior(folded(source, strict=strict)) for source in rows for strict in (False, True)},
+            {(source, strict): host_behavior(source) for source in rows for strict in (False, True)},
         )
 
 

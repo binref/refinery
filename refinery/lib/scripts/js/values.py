@@ -356,11 +356,20 @@ def name_where_nothing_names(func: JsFunctionExpression | JsArrowFunctionExpress
     return func.id.name
 
 
-def to_string(value: Value) -> str:
+MAX_VALUE_DEPTH = 200
+"""
+How deep arrays may hold arrays for a walk over a value to follow them: converting, flattening,
+checking or spelling an array nested deeper, or one that holds itself, is refused rather than run
+past the stack of Python, which would end every computation the walk runs inside.
+"""
+
+
+def to_string(value: Value, depth: int = 0) -> str:
     """
     Apply the ECMA-262 ToString abstract operation. A Buffer converts through its own `toString`,
     which decodes its bytes as UTF-8 and writes U+FFFD for each sequence that is not, as Node does;
-    any other array joins its elements (`joined_text`).
+    any other array joins its elements (`joined_text`). An array *depth* arrays deep converts its
+    elements one level deeper, and one past `MAX_VALUE_DEPTH` is approximated (`HostApproximated`).
     """
     if isinstance(value, str):
         return value
@@ -375,7 +384,9 @@ def to_string(value: Value) -> str:
     if isinstance(value, JsBuffer):
         return utf8_text(bytes(_to_int(v) & 0xFF for v in value))
     if isinstance(value, list):
-        return joined_text((_array_element_string(v) for v in value), ',')
+        if depth >= MAX_VALUE_DEPTH:
+            raise HostApproximated
+        return joined_text((_array_element_string(v, depth + 1) for v in value), ',')
     if isinstance(value, FUNCTION_NODES):
         return function_source(value)
     if isinstance(value, (BuiltinFunction, RegExpObject)):
@@ -393,16 +404,16 @@ def utf8_text(data: bytes) -> str:
     return to_code_units(data.decode('utf-8', 'replace'))
 
 
-def _array_element_string(value: Value) -> str:
+def _array_element_string(value: Value, depth: int = 0) -> str:
     """
     Stringify an array element for `Array.prototype.toString` / `join` / the string coercion of
     the whole array. JavaScript renders `null`, `undefined` and hole elements as the empty string
     (e.g. `[1, null, 2].toString()` is `'1,,2'`), unlike a top-level `String(null)` which is
-    `'null'`.
+    `'null'`. An element of an array *depth* arrays deep converts at that depth (`to_string`).
     """
     if value is None or value is JS_NULL or value is JS_HOLE:
         return ''
-    return to_string(value)
+    return to_string(value, depth)
 
 
 def _to_int(value: Value) -> int:

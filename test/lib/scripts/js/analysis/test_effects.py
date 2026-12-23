@@ -3902,7 +3902,7 @@ class TestTheKeptEffectModelAnswersAPass(KeptAnalysisTest):
         self.assertTrue(cache.effects.installed_under('NaN'))
 
     def test_a_second_cache_over_the_same_tree_notes_only_the_refusals_its_own_run_makes(self):
-        ast = JsParser('var p = [].constructor; function f() { p.x = 1; }').parse()
+        ast = JsParser('var p = [].constructor; function f() { p.x = 1; var o = {}; o.__proto__[k()] = 1; }').parse()
         first, second = UnfollowedWriteRefusals(), UnfollowedWriteRefusals()
         self.assertFalse(ModelCache(ast, refusals=first).effects.builtin_writes_followed())
         ModelCache(ast, refusals=second).effects

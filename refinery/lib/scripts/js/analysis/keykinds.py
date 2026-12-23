@@ -113,6 +113,18 @@ def member_key_kind(
     return _member_key(member, name_kind, element_kind, KEY_DEPTH)
 
 
+def expression_key_kind(model: SemanticModel, node: Node | None, fact_of: FactOf) -> KeyKind:
+    """
+    What the expression *node*, read as a property key, may evaluate to
+    (`refinery.lib.scripts.js.keys.expression_kind`), with the names and elements it reads answered
+    by *fact_of*; `undefined` where there is no expression, as for an argument a call leaves out.
+    """
+    if node is None:
+        return KeyKind(undefined=True)
+    name_kind, element_kind = _readers(model, fact_of, None)
+    return expression_kind(node, name_kind, element_kind, KEY_DEPTH)
+
+
 def _member_key(member: JsMemberExpression, name_kind: NameKind, element_kind: ElementKind, depth: int) -> KeyKind:
     """
     What the key of *member* may evaluate to, reading *depth* expressions deep at most

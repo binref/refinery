@@ -116,6 +116,7 @@ from refinery.lib.scripts.js.values import (
     GLOBAL_VALUE_NAMES,
     JS_HOLE,
     JS_NULL,
+    MAX_VALUE_DEPTH,
     UNARY_OPS,
     HostApproximated,
     JsBuffer,
@@ -253,20 +254,6 @@ INTERPRETATION_FAILURES = (
 """
 The ways a run of `JsInterpreter` ends without a value a caller can write down: it refused, met an
 expression it cannot reduce, threw a JavaScript error, or ran past what Python computes.
-"""
-
-_PAST_WHAT_PYTHON_COMPUTES = (
-    HostApproximated,
-    RecursionError,
-    ValueError,
-    OverflowError,
-)
-"""
-The ways a run of `JsInterpreter` goes past what Python computes: a value the host approximates
-(`refinery.lib.scripts.js.values.HostApproximated`), a recursion deeper than the stack of Python
-holds, or a number too large to convert. `JsInterpreter.execute` and `JsInterpreter.eval_expression`
-end the run there as a refusal, so that every caller that is told of a refusal is told of these:
-`[[[...]]].join('')` nested a thousand deep refuses its fold rather than end the deobfuscation.
 """
 
 
@@ -842,7 +829,7 @@ def _arr_splice(arr: list, args: list[Value]) -> Value:
 @_register((list, 'join'), converts_elements=True)
 def _arr_join(arr: list, args: list[Value]) -> Value:
     sep = ',' if not args or args[0] is None else to_string(args[0])
-    return joined_text((_array_element_string(v) for v in arr), sep)
+    return joined_text((_array_element_string(v, 1) for v in arr), sep)
 
 
 @_register((list, 'toString'), converts_elements=True)
@@ -939,7 +926,9 @@ def _arr_includes(arr: list, args: list[Value]) -> Value:
 def _arr_flat(arr: list, args: list[Value]) -> Value:
     depth = _index_or(args, 0, 1)
 
-    def _flatten(lst: list, d: int) -> list:
+    def _flatten(lst: list, d: int, nesting: int) -> list:
+        if nesting >= MAX_VALUE_DEPTH:
+            raise InterpreterError
         result: list = []
         for item in lst:
             # Flattening asks whether the array has a property at each index, at every level,
@@ -947,11 +936,11 @@ def _arr_flat(arr: list, args: list[Value]) -> Value:
             if item is JS_HOLE:
                 continue
             if isinstance(item, list) and d > 0:
-                result.extend(_flatten(item, d - 1))
+                result.extend(_flatten(item, d - 1, nesting + 1))
             else:
                 result.append(item)
         return result
-    return _flatten(arr, depth)
+    return _flatten(arr, depth, 0)
 
 
 @_register((list, 'fill'))
@@ -1754,14 +1743,16 @@ class JsInterpreter:
         it, which it notes as the code of the function where it reads a model
         (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_code_below`).
 
-        A run past what Python computes (`_PAST_WHAT_PYTHON_COMPUTES`), among them a text longer
-        than a fold builds, ends the run as a refusal, as it does an evaluation (`eval_expression`).
+        A value the host approximates (`refinery.lib.scripts.js.values.HostApproximated`), a text
+        longer than a fold builds or an array nested past what a walk over values follows
+        (`refinery.lib.scripts.js.values.MAX_VALUE_DEPTH`) among them, ends the run as a refusal, as
+        it does an evaluation (`eval_expression`).
         """
         try:
             if (model := self._model) is None:
                 return self._execute(func, arguments)
             return model.reading_the_code_below(func, lambda: self._execute(func, arguments))
-        except _PAST_WHAT_PYTHON_COMPUTES:
+        except HostApproximated:
             raise InterpreterError
 
     def _execute(
@@ -2680,6 +2671,9 @@ class JsInterpreter:
                     raise InterpreterError
                 if not self._callee_is_intact(node):
                     raise InterpreterError
+                effects = self._effects
+                if effects is not None and not effects.method_keys_unwritten(static_name, method_name):
+                    raise InterpreterError
                 self._require_convertible_values(args)
                 return builtin.function(args)
             raise InterpreterError
@@ -2700,16 +2694,17 @@ class JsInterpreter:
         if borrowed and method_name in _BUFFER_BORROWED_ARRAY_METHODS:
             builtin = registered_builtin((list, method_name), self._environment)
         if builtin is not None:
-            self._require_intact_method(obj_type, method_name, borrowed)
-            self._require_convertible_values(args)
+            self._require_intact_method(obj, method_name, borrowed)
             if builtin.converts_elements and isinstance(obj, list) and not isinstance(obj, JsBuffer):
-                self._require_convertible_values(obj)
+                self._require_convertible_values([*args, *obj])
+            else:
+                self._require_convertible_values(args)
             result = builtin.function(obj, args)
             if isinstance(obj, JsBuffer) and isinstance(result, list) and not isinstance(result, JsBuffer):
                 result = JsBuffer(result)
             return result
         if isinstance(obj, list) and method_name in _ARRAY_HOF_METHODS:
-            self._require_intact_method(obj_type, method_name, borrowed)
+            self._require_intact_method(obj, method_name, borrowed)
             result = self._eval_array_hof(obj, method_name, args)
             if isinstance(obj, JsBuffer) and isinstance(result, list) and method_name in _BUFFER_PRESERVING_HOFS:
                 result = JsBuffer(map(_buffer_byte, result))
@@ -2768,11 +2763,12 @@ class JsInterpreter:
 
     def _require_convertible_values(self, values: list[Value]) -> None:
         """
-        Refuse where a built-in of `BUILTIN_REGISTRY` may convert one of *values* by running code the
-        program installed: the arguments it is handed, any of which it may convert, as `Number([5])`
-        runs `Array.prototype.join`, or the elements of a receiver it converts
+        Refuse where a built-in of `BUILTIN_REGISTRY` may convert one of *values* by running code
+        the program installed: the arguments it is handed, any of which it may convert, as
+        `Number([5])` runs `Array.prototype.join`, and the elements of a receiver it converts
         (`RegisteredBuiltin.converts_elements`). Each is asked what an operand is asked
-        (`_require_uninterceptable`), all of them together, so a value two of them hold is asked once.
+        (`_require_uninterceptable`), all of them in one walk, so a value two of them hold is asked
+        once.
         """
         if not self._coerces_uninterceptably(*values):
             raise InterpreterError
@@ -2802,19 +2798,22 @@ class JsInterpreter:
             memo[value_type] = True if trust is None else trust.prototype(value_type)
         return memo[value_type]
 
-    def _require_intact_method(self, value_type: type, method: str, borrowed: bool) -> None:
+    def _require_intact_method(self, receiver: Value, method: str, borrowed: bool) -> None:
         """
-        Refuse where calling the method *method* by name on a receiver of *value_type* may not run
-        the built-in the language installs: the prototype that supplies the methods of the type is
-        written (`_prototype_is_intact`), the program may write the method or a key it reads
-        besides, by name or through a value no name leads to
-        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.method_keys_unwritten`), or a
+        Refuse where calling the method *method* by name on *receiver* may not run the built-in the
+        language installs, or may not read what the receiver holds: the prototype that supplies the
+        methods of its type is written (`_prototype_is_intact`); the program may write the method
+        or a key it reads besides, by name or through a value no name leads to
+        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.method_keys_unwritten`); a
         `Buffer` takes the method from the chain of a `Uint8Array.prototype` the program writes
         (*borrowed*,
-        `refinery.lib.scripts.js.analysis.judgments.EffectJudgments.borrowed_buffer_methods_unwritten`).
-        Without an effect model, the interpreter is used on one expression in isolation, and the
-        assumption is the caller's, as for `_callee_is_intact`.
+        `refinery.lib.scripts.js.analysis.judgments.EffectJudgments.typed_array_chain_unwritten`);
+        or an array has a hole where the program may write an index on its chain
+        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.array_holes_unwritten`). Without
+        an effect model, the interpreter is used on one expression in isolation, and the assumption
+        is the caller's, as for `_callee_is_intact`.
         """
+        value_type = type(receiver)
         if not self._prototype_is_intact(value_type):
             raise InterpreterError
         effects = self._effects
@@ -2823,7 +2822,9 @@ class JsInterpreter:
         owner = PROTOTYPE_OWNERS.get(value_type.__name__)
         if owner is None or not effects.method_keys_unwritten(owner, method):
             raise InterpreterError
-        if borrowed and not effects.borrowed_buffer_methods_unwritten():
+        if borrowed and not effects.typed_array_chain_unwritten():
+            raise InterpreterError
+        if isinstance(receiver, list) and not isinstance(receiver, JsBuffer) and not effects.array_holes_unwritten(receiver):
             raise InterpreterError
 
     def _chain_is_intact(self, value_type: type) -> bool:
@@ -3263,11 +3264,12 @@ class JsInterpreter:
 
     def eval_expression(self, expr) -> Value:
         """
-        The value *expr* evaluates to. A run past what Python computes
-        (`_PAST_WHAT_PYTHON_COMPUTES`), among them a text longer than a fold builds, ends the
-        evaluation as a refusal.
+        The value *expr* evaluates to. A value the host approximates
+        (`refinery.lib.scripts.js.values.HostApproximated`), a text longer than a fold builds or an
+        array nested past what a walk over values follows among them, ends the evaluation as a
+        refusal.
         """
         try:
             return self._eval(expr)
-        except _PAST_WHAT_PYTHON_COMPUTES:
+        except HostApproximated:
             raise InterpreterError

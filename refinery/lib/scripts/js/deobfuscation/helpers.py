@@ -164,6 +164,7 @@ from refinery.lib.scripts.js.values import (
     GLOBAL_VALUE_NAMES,
     JS_HOLE,
     JS_NULL,
+    MAX_VALUE_DEPTH,
     OBJECT_VALUE_TYPES,
     UNARY_OPS,
     ArrayIterator,
@@ -263,11 +264,12 @@ def coerces_uninterceptably(effects: EffectModel | None, *values: Value) -> bool
     none of `valueOf`, `toString` or `Symbol.toPrimitive` — this domain's objects are plain data
     dictionaries, so a program can have written one only as an own property — and the program
     writes none of the keys the conversion reads on the chain that would supply them, which
-    `refinery.lib.scripts.js.analysis.effects.EffectModel.conversion_untouched` answers. A
+    `refinery.lib.scripts.js.analysis.judgments.EffectJudgments.conversion_untouched` answers. A
     function is an object the program holds, and it may have given the function a conversion of
-    its own, which `refinery.lib.scripts.js.analysis.effects.EffectModel.function_conversion_untouched`
-    rules out. An array converts element-wise, so each element has to answer this question too,
-    and an array that holds itself is refused (`_converts_without_installed_code`).
+    its own, which
+    `refinery.lib.scripts.js.analysis.effects.EffectModel.function_conversion_untouched` rules
+    out. An array converts element-wise, so each element has to answer this question too, and an
+    array that holds itself is refused (`_converts_without_installed_code`).
 
     A caller with no effect model gets `False` for every object: the interpreter used on one
     expression in isolation cannot see the file the expression came from, and whether anything
@@ -283,9 +285,10 @@ def coerces_uninterceptably(effects: EffectModel | None, *values: Value) -> bool
 def coerces_uninterceptably_from_written_chain(effects: EffectModel | None, *values: Value) -> bool:
     """
     `coerces_uninterceptably` for a caller the tampering oracle has cleared at an anchor: the
-    chain is asked `EffectModel.conversion_keys_unwritten`, which leaves out the reflection term
-    the oracle's clearance replaced. A caller that has not asked the oracle takes
-    `coerces_uninterceptably` itself.
+    chain is asked
+    `refinery.lib.scripts.js.analysis.judgments.EffectJudgments.conversion_keys_unwritten`, which
+    leaves out the reflection term the oracle's clearance replaced. A caller that has not asked the
+    oracle takes `coerces_uninterceptably` itself.
     """
     return _converts_without_installed_code(
         effects,
@@ -302,16 +305,21 @@ def _converts_without_installed_code(
     """
     The walk `coerces_uninterceptably` and `coerces_uninterceptably_from_written_chain` share, which
     differ only in what *chain_untouched* asks of the keys a conversion of each object's type reads,
-    given the indices of the holes of an array, which its conversion reads off the chain. An array
+    given the indices of the holes of an array, which its conversion reads off the chain. Every
+    object asks as well whether the scan follows every write on a built-in object
+    (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.builtin_writes_followed`): a write
+    through a value no name leads to, under a key the scan cannot bound, may store any key a
+    conversion reads, as `[][k].prototype[q] = f` does for a `q` that may hold anything. An array
     converts element-wise, so its elements answer in turn. An array that holds itself at any depth
     is refused: asking its elements would never end, and what converting it gives is the engine's
-    cycle handling rather than anything the language says. An array reached along two paths, or
-    from two of *values*, is asked once.
+    cycle handling rather than anything the language says; so is one nested past
+    `refinery.lib.scripts.js.values.MAX_VALUE_DEPTH`. An array reached along two paths, or from
+    two of *values*, is asked once.
     """
     cleared: set[int] = set()
     entered: set[int] = set()
 
-    def answers(item: Value) -> bool:
+    def answers(item: Value, depth: int) -> bool:
         if converts_uninterceptably(item):
             return True
         if isinstance(item, ArrayIterator):
@@ -323,7 +331,7 @@ def _converts_without_installed_code(
                 return False
         elif not isinstance(item, OBJECT_VALUE_TYPES):
             return False
-        if effects is None:
+        if effects is None or not effects.builtin_writes_followed():
             return False
         holes = [index for index, element in enumerate(item) if element is JS_HOLE] if isinstance(item, list) else []
         if not chain_untouched(effects, type(item), holes):
@@ -335,15 +343,15 @@ def _converts_without_installed_code(
         key = id(item)
         if key in cleared:
             return True
-        if key in entered:
+        if key in entered or depth >= MAX_VALUE_DEPTH:
             return False
         entered.add(key)
-        if not all(answers(element) for element in item):
+        if not all(answers(element, depth + 1) for element in item):
             return False
         cleared.add(key)
         return True
 
-    return all(answers(value) for value in values)
+    return all(answers(value, 0) for value in values)
 
 
 class MemberRead(Enum):
@@ -545,7 +553,8 @@ def property_provably_absent(effects: EffectModel | None, value_type: type, key:
     answers `9`. The chain is read only where the scan follows every write to a built-in
     (`EffectModel.builtin_writes_followed`), as `inherited_member` reads it: a write through a
     value no name leads to, as `w(Object.prototype)` makes `o.k = 1` inside `w`, is attributed to
-    no name, so the chain of every type looks unwritten.
+    no name, so the chain of every type looks unwritten; one whose key the scan bounds is asked of
+    the key (`EffectModel.chain_key_unwritten`), as `[][k].prototype.z = 9` writes `z`.
 
     A caller with no effect model has nothing to consult and owns that assumption itself, the same
     way `EffectModel.trusted_intrinsic` leaves it with one. A `JsBuffer` is refused outright: its
@@ -555,7 +564,15 @@ def property_provably_absent(effects: EffectModel | None, value_type: type, key:
     """
     if effects is None:
         return _absent(value_type, key, None)
-    return _absent(value_type, key, lambda kind: effects.builtin_writes_followed() and effects.read_chain_intact(kind))
+    return _absent(
+        value_type,
+        key,
+        lambda kind: (
+            effects.builtin_writes_followed()
+            and effects.read_chain_intact(kind)
+            and effects.chain_key_unwritten(kind, key)
+        ),
+    )
 
 
 def _absent(value_type: type, key: str, chain_unchanged: Callable[[type], bool] | None) -> bool:
@@ -852,7 +869,7 @@ def replace_with_value(node: Node, result: object) -> bool:
     return True
 
 
-def value_to_node(value: object) -> Expression | None:
+def value_to_node(value: object, depth: int = 0) -> Expression | None:
     """
     Convert a Python value to the corresponding AST literal node, or `None` when the value has no
     literal form that denotes it faithfully. Refusing is always sound — the caller leaves the original
@@ -873,8 +890,11 @@ def value_to_node(value: object) -> Expression | None:
     A list holding a hole has no faithful literal: a hole is spelled by an elision, which a
     synthesized array literal writes as no element at all, so a hole at any depth — including
     one inside a nested list, where the residual would flip an `in` the hole answered — refuses
-    the whole value.
+    the whole value. So does a list or a dictionary *depth* levels deep where *depth* reaches
+    `refinery.lib.scripts.js.values.MAX_VALUE_DEPTH`.
     """
+    if isinstance(value, (list, dict)) and depth >= MAX_VALUE_DEPTH:
+        return None
     if isinstance(value, str):
         return make_string_literal(value)
     if isinstance(value, bool):
@@ -891,7 +911,7 @@ def value_to_node(value: object) -> Expression | None:
             return None
         elements: list[Expression | None] = []
         for item in value:
-            el = value_to_node(item)
+            el = value_to_node(item, depth + 1)
             if el is None:
                 return None
             elements.append(el)
@@ -901,7 +921,7 @@ def value_to_node(value: object) -> Expression | None:
         for k, v in value.items():
             if not isinstance(k, str):
                 return None
-            val_node = value_to_node(v)
+            val_node = value_to_node(v, depth + 1)
             if val_node is None:
                 return None
             properties.append(JsProperty(
@@ -1317,7 +1337,8 @@ def inherited_member(value: Value, key: str, effects: EffectModel) -> tuple[bool
     follow every write the program makes on a built-in object
     (`refinery.lib.scripts.js.analysis.effects.EffectModel.builtin_writes_followed`): the chain
     questions ask about names, and `[].constructor.prototype.x = 1` writes the chain of every array
-    through none.
+    through none, which only the key *key* is asked of
+    (`refinery.lib.scripts.js.analysis.effects.EffectModel.chain_key_unwritten`).
 
     On an intact chain (`refinery.lib.scripts.js.analysis.effects.EffectModel.read_chain_intact`),
     `constructor` is the constructor owning the prototype of the value's type. Where
@@ -1333,7 +1354,7 @@ def inherited_member(value: Value, key: str, effects: EffectModel) -> tuple[bool
     if isinstance(value, BuiltinFunction):
         return _builtin_function_member(value, key, effects)
     owner = PROTOTYPE_OWNERS.get(type(value).__name__)
-    if owner in CONSTRUCTORS and effects.read_chain_intact(type(value)):
+    if owner in CONSTRUCTORS and effects.read_chain_intact(type(value)) and effects.chain_key_unwritten(type(value), key):
         if key == 'constructor':
             return True, CONSTRUCTORS[owner]
         if owner not in PROTOTYPE_METHODS:
@@ -1366,6 +1387,8 @@ def _builtin_function_member(function: BuiltinFunction, key: str, effects: Effec
         return True, CONSTRUCTORS['Function']
     method = PROTOTYPE_FUNCTIONS.get(('Function', key))
     if method is None or not effects.read_chain_intact(JsFunctionExpression):
+        return False, None
+    if not effects.chain_key_unwritten(JsFunctionExpression, key):
         return False, None
     return True, method
 
