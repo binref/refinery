@@ -284,6 +284,44 @@ class TestBiffWorkbook(TestBase):
         with self.assertRaises(ExcelFormatError):
             open_workbook(bytes(modified))
 
+    def test_a_sheet_that_lists_itself_as_a_sheet_reads_like_the_original(self):
+        stream = bytes(OleFile(self.download_sample(FORMULA_TEST_SJMACHIN)).openstream('Workbook'))
+        _, _, _, boundsheet = next(r for r in _records(stream) if r[1] == 0x0085)
+        bof, = struct.unpack_from('<i', boundsheet)
+        position, _, length, _ = next(r for r in _records(stream) if r[0] > bof and r[1] == 0x0200)
+        self.assertEqual(length, len(boundsheet))
+        modified = bytearray(stream)
+        struct.pack_into('<H', modified, position, 0x0085)
+        modified[position + 4:position + 4 + length] = boundsheet
+        workbook = open_workbook(bytes(modified))
+        cells = {
+            (sheet.name, cell.row, cell.col): cell
+            for sheet in workbook.sheets()
+            for cell in sheet.cells()
+        }
+        self.assertEqual(cells, _cells(stream))
+        self.assertEqual(
+            [(sheet.name, sheet.kind) for sheet in workbook.sheets()],
+            [(sheet.name, sheet.kind) for sheet in open_workbook(stream).sheets()],
+        )
+
+    def test_a_date_mode_record_inside_a_sheet_keeps_the_epoch_of_the_workbook(self):
+        stream = bytes(OleFile(self.download_sample(FORMATE_BIFF8)).openstream('Workbook'))
+        _, _, _, boundsheet = next(r for r in _records(stream) if r[1] == 0x0085)
+        bof, = struct.unpack_from('<i', boundsheet)
+        position, _, _, body = next(r for r in _records(stream) if r[0] > bof and r[1] == 0x000F)
+        self.assertEqual(body, b'\x01\x00')
+        modified = bytearray(stream)
+        struct.pack_into('<H', modified, position, 0x0022)
+        workbook = open_workbook(bytes(modified))
+        cells = {
+            (sheet.name, cell.row, cell.col): cell
+            for sheet in workbook.sheets()
+            for cell in sheet.cells()
+        }
+        self.assertEqual(cells, _cells(stream))
+        self.assertEqual(workbook.date_mode_1904, open_workbook(stream).date_mode_1904)
+
 
 class TestSharedStringContinueRecords(TestBase):
     """

@@ -381,6 +381,7 @@ class BiffSheet(ExcelSheet):
                 raise ExcelFormatError(F'sheet {self.name!r} is not a worksheet substream')
         if workbook.version is BiffVersion.BIFF4W:
             workbook._reset_formats()
+        reads_workbook_state = workbook.version <= BiffVersion.BIFF4W
         eof_found = False
         while not eof_found:
             try:
@@ -396,7 +397,8 @@ class BiffSheet(ExcelSheet):
             elif opcode in _BIFF2_CELL_RECORDS and workbook.version < BiffVersion.BIFF3:
                 yield from self._biff2_record(opcode, body)
             else:
-                workbook._state_record(opcode, body, stream)
+                if reads_workbook_state:
+                    workbook._state_record(opcode, body, stream)
                 yield from self._cell_record(opcode, body, stream)
         if not eof_found:
             raise ExcelFormatError(F'sheet {self.name!r} has no EOF record')
@@ -570,16 +572,15 @@ class BiffWorkbook(ExcelWorkbook):
         self._format_count = 0
         self._xf_format_keys: list[int] = []
         self._ixfe: int | None = None
-        self._sheethdr_count = 0
-        self._sheets: list[BiffSheet] = []
-        self._all_sheet_names: list[str] = []
+        self._sheets: tuple[BiffSheet, ...] = ()
+        self._all_sheet_names: tuple[str, ...] = ()
         self._names: list[DefinedName] = []
         self._externsheet: list[tuple[int, int, int]] = []
         self._supbooks: list[_Supbook] = []
         self._whole_stream_sheet: BiffSheet | None = None
         if self.version < BiffVersion.BIFF4W:
             self._whole_stream_sheet = BiffSheet('Sheet 1', SheetKind.WORKSHEET, 0, self)
-            self._sheets.append(self._whole_stream_sheet)
+            self._sheets = (self._whole_stream_sheet,)
         else:
             try:
                 self._parse_globals(stream)
@@ -591,7 +592,8 @@ class BiffWorkbook(ExcelWorkbook):
     def sheets(self) -> Sequence[BiffSheet]:
         """
         All sheets of the workbook in document order; only worksheets and macrosheets
-        appear in this list.
+        appear in this list. The sheet table of the workbook globals is its only source, so
+        reading the cells of a sheet never changes it.
         """
         return self._sheets
 
@@ -647,10 +649,26 @@ class BiffWorkbook(ExcelWorkbook):
         raise ExcelFormatError('the OLE container has no workbook stream')
 
     def _parse_globals(self, stream: _RecordStream) -> None:
+        """
+        Read the workbook globals substream up to its EOF record. Its sheet table is the only
+        source of the sheets of the workbook: the BOUNDSHEET records and, in BIFF4W, the
+        SHEETHDR records that precede the sheet substreams embedded in the globals.
+        """
+        sheets: list[BiffSheet] = []
+        names: list[str] = []
+        headers = 0
         for opcode, body in stream:
             if opcode == _Record.EOF:
-                return
-            self._state_record(opcode, body, stream)
+                break
+            if opcode == _Record.BOUNDSHEET:
+                self._boundsheet(body, sheets, names)
+            elif opcode == _Record.SHEETHDR:
+                self._sheethdr(body, stream, sheets, headers)
+                headers += 1
+            else:
+                self._state_record(opcode, body, stream)
+        self._sheets = tuple(sheets)
+        self._all_sheet_names = tuple(names)
 
     def _state_record(
         self,
@@ -662,9 +680,7 @@ class BiffWorkbook(ExcelWorkbook):
         Handle a record that carries workbook-level state. For BIFF4W and earlier, such
         records also appear inside sheet substreams.
         """
-        if opcode == _Record.BOUNDSHEET:
-            self._boundsheet(body)
-        elif opcode == _Record.SST:
+        if opcode == _Record.SST:
             self._shared_strings = self._shared_string_table(body, stream)
         elif opcode == _Record.CODEPAGE:
             self._encoding = _encoding_of_codepage(_u16(body))
@@ -688,13 +704,11 @@ class BiffWorkbook(ExcelWorkbook):
             self._externsheet_record(body)
         elif opcode == _Record.SUPBOOK and self.version >= BiffVersion.BIFF8:
             self._supbook_record(body)
-        elif opcode == _Record.SHEETHDR:
-            self._sheethdr(body, stream)
 
-    def _boundsheet(self, body: memoryview) -> None:
+    def _boundsheet(self, body: memoryview, sheets: list[BiffSheet], names: list[str]) -> None:
         if self.version is BiffVersion.BIFF4W:
             name = self._decode_short_string(body, 0)
-            self._sheets.append(BiffSheet(name, SheetKind.WORKSHEET, -1, self))
+            sheets.append(BiffSheet(name, SheetKind.WORKSHEET, -1, self))
         else:
             offset, = struct.unpack_from('<i', body)
             kind = _SHEET_KINDS.get(body[5], SheetKind.OTHER)
@@ -702,9 +716,9 @@ class BiffWorkbook(ExcelWorkbook):
                 name = self._decode_unicode_string(body, 6, 1)
             else:
                 name = self._decode_short_string(body, 6)
-            self._all_sheet_names.append(name)
+            names.append(name)
             if kind in (SheetKind.WORKSHEET, SheetKind.MACROSHEET):
-                self._sheets.append(BiffSheet(name, kind, offset, self))
+                sheets.append(BiffSheet(name, kind, offset, self))
 
     def _name_record(self, body: memoryview) -> DefinedName:
         """
@@ -817,22 +831,28 @@ class BiffWorkbook(ExcelWorkbook):
             sheet = self._all_sheet_names[record.sheet]
         return XlDefinedName(name=record.name, sheet=sheet)
 
-    def _sheethdr(self, body: memoryview, stream: _RecordStream) -> None:
+    def _sheethdr(
+        self,
+        body: memoryview,
+        stream: _RecordStream,
+        sheets: list[BiffSheet],
+        index: int,
+    ) -> None:
         """
         Handle a BIFF4W sheet header, which announces the sheet substream that directly
-        follows it by its length in bytes. The workbook continues after that substream.
+        follows it by its length in bytes. The header at the given index among all sheet
+        headers locates the sheet at the same index of the boundsheet table when the names
+        agree and adds a sheet otherwise. The workbook continues after that substream.
         """
         length, = struct.unpack_from('<i', body)
         if length < 0:
             raise ExcelFormatError('a sheet header announces a negative substream length')
         name = self._decode_short_string(body, 4)
         position = stream.position
-        index = self._sheethdr_count
-        if index < len(self._sheets) and self._sheets[index].name == name:
-            self._sheets[index]._offset = position
+        if index < len(sheets) and sheets[index].name == name:
+            sheets[index]._offset = position
         else:
-            self._sheets.append(BiffSheet(name, SheetKind.WORKSHEET, position, self))
-        self._sheethdr_count += 1
+            sheets.append(BiffSheet(name, SheetKind.WORKSHEET, position, self))
         stream.position = position + length
 
     def _shared_string_table(self, body: memoryview, stream: _RecordStream) -> list[str]:
