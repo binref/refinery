@@ -1093,28 +1093,29 @@ def is_likely_vbe(data: buf):
     return True
 
 
+_JSON_TOKENS = (
+    RB'"(?:[^"\\\r\n]++|\\[^\r\n])*+"',
+    RB'true',
+    RB'false',
+    RB'null',
+    RB'[-+]?+(?:\d++(?:\.\d++)?+|\.\d++)(?:[eE][-+]?+\d++)?+',
+    RB'[{}\[\]:,]',
+)
+
+_JSON_TOKEN = B'|'.join(_JSON_TOKENS)
+
+_JSON = RB'\s*+(?:\{(?:\s*+(?:%s))*+(?<=\})|\[(?:\s*+(?:%s))*+(?<=\]))\s*+' % (_JSON_TOKEN, _JSON_TOKEN)
+
+
 def is_likely_json(data: buf):
     """
     A fast regular expression based check for whether the input looks like JSON. The expression
     checks whether the input is a sequence of valid JSON tokens: quoted strings, constants,
     integer and floating-point numbers, and control characters. To be explicit, note that this
     function cannot check for correct nesting, regular expressions are insufficient for this.
+    Every token is matched possessively, so the check takes time linear in the input size.
     """
-    _json = RB"""
-        \s*((                               # a sequence of the following tokens:
-           "([^"\\\r\n]|\\[^\r\n])*"        # a quoted string literal
-          | true                            # true
-          | false                           # false
-          | null                            # null
-          | [-+]?([1-9]\d*|0)               # an integer
-          | [-+]?\d*\.?\d+([eE][-+]?\d+)?   # a float
-          | [\{\}\[\]:,]                    # a structural token
-        # | //(.*?)\n                       # do not allow comments (line)
-        # | /\*.*?\*/                       # do not allow comments (block)
-        )\s*)*?
-    """
-    _json = RB'(?x)\s*(\{%s\})|(\[%s\])\s*' % (_json, _json)
-    return re.fullmatch(_json, data) is not None
+    return re.fullmatch(_JSON, data) is not None
 
 
 @_structural_check

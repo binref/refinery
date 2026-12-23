@@ -143,6 +143,22 @@ class TestIDLib(TestBase):
         result = idlib.get_structured_data_type(data)
         self.assertEqual(result, idlib.Fmt.JSON)
 
+    def test_json_object_followed_by_line_break(self):
+        for data in (b'{"key": "value"}\n', b'{"key": "value"}\r\n'):
+            self.assertEqual(idlib.get_structured_data_type(data), idlib.Fmt.JSON)
+
+    def test_json_array_after_line_break(self):
+        data = b'\n[1, 2, 3]'
+        self.assertEqual(idlib.get_structured_data_type(data), idlib.Fmt.JSON)
+
+    def test_bracketed_log_timestamp_is_not_json(self):
+        data = b'[2024-01-01 12:00:00.123456] started'
+        self.assertFalse(idlib.is_likely_json(data))
+
+    def test_truncated_json_array_of_numbers_is_not_json(self):
+        data = b'[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20'
+        self.assertFalse(idlib.is_likely_json(data))
+
     def test_structured_data_xml(self):
         data = b'<?xml version="1.0"?><root/>'
         result = idlib.get_structured_data_type(data)
