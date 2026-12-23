@@ -1100,7 +1100,10 @@ A_FUNCTION_HANDED_ON_WHERE_THE_FOLD_DOES_NOT_REACH = {
 
 
 @requires_node
-@one_expected_failure_per_program(A_FUNCTION_HANDED_ON_WHERE_THE_FOLD_DOES_NOT_REACH, todo)
+@one_expected_failure_per_program(
+    A_FUNCTION_HANDED_ON_WHERE_THE_FOLD_DOES_NOT_REACH,
+    wontfix('the output writes every function formatted, so the text a conversion left in it reads differs'),
+)
 class TestAFunctionHandedOnIsConvertedToItsWrittenTextWhereNoFoldReachesIt(TestBase):
     pass
 

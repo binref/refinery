@@ -50,9 +50,6 @@ A_CONVERSION_AFTER_A_WRITE_THROUGH_A_PROTOTYPE_NO_NAME_LEADS_TO = {
     'a tag the conversion of an object reads': (
         F'Object.getPrototypeOf({_A_PROTOTYPE_NO_NAME_LEADS_TO})[Symbol.toStringTag] = \'X\'; console.log(({{}}) + \'\');'
     ),
-    'a function after a write under a key no conversion reads': (
-        F'function W(a) {{ return a + 1; }} {_A_PROTOTYPE_NO_NAME_LEADS_TO}.x = 1; console.log(String(W));'
-    ),
 }
 
 A_WRITE_THROUGH_A_KEY_A_FUNCTION_THE_BODY_DECLARES_READS_BEFORE_THE_STORE_OF_ITS_PARAMETER = (
@@ -463,12 +460,23 @@ class TestAKeyACallPassesToAParameterWritesPrintsWhatTheProgramPrints(TestBase):
 @requires_node
 class TestAConversionAfterAWriteThroughAPrototypeNoNameLeadsToPrintsWhatTheProgramPrints(TestBase):
 
-    @todo
     def test_under_either_model(self):
         rows = A_CONVERSION_AFTER_A_WRITE_THROUGH_A_PROTOTYPE_NO_NAME_LEADS_TO
         self.assertEqual(
             {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
             {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
+
+
+@requires_node
+class TestAFunctionConvertedAfterAWriteUnderAKeyNoConversionReadsPrintsWhatTheProgramPrints(TestBase):
+
+    @wontfix('the output writes every function formatted, so the text a conversion left in it reads differs')
+    def test_under_either_model(self):
+        source = F'function W(a) {{ return a + 1; }} {_A_PROTOTYPE_NO_NAME_LEADS_TO}.x = 1; console.log(String(W));'
+        self.assertEqual(
+            {strict: host_behavior(folded(source, strict=strict)) for strict in (False, True)},
+            {strict: host_behavior(source) for strict in (False, True)},
         )
 
 
