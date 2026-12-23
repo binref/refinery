@@ -128,7 +128,7 @@ class ReadKind(enum.Enum):
     KEYS = 'keys'
     """
     What a value a binding holds, and an element of a list it holds, may evaluate to as a key
-    (`refinery.lib.scripts.js.analysis.records.BindingRecords.key_kind_of`).
+    (`refinery.lib.scripts.js.analysis.records.BindingRecords.key_fact_of`).
     """
     REFERENCES = 'references'
     """

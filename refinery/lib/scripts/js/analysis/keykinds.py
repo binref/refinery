@@ -291,29 +291,89 @@ def update_key_facts(
     Make *facts* those of *model* as it now stands: forget every binding in *dropped*, which no
     later update answers again (`KeyFacts.gone`), and answer again every binding in *changed*,
     every binding whose answer read a fact of the program in *program*, and every binding reading
-    one of these or one dropped, through chains of any length. The bindings whose fact changed are
-    returned.
+    one dropped. Each is answered with the whole strongly connected component of the reads it
+    stands in (`_component_of`), from nothing up to the least fixpoint, so that a fact that shrinks
+    holds nothing up by a cycle; the readers outside the component are answered again only where
+    an answer of it changed. The bindings whose fact changed are returned.
     """
     facts.gone.update(dropped)
-    pending = [*changed, *dropped]
+    asked: dict[Binding, None] = dict.fromkeys(changed)
     for fact in program:
-        pending.extend(facts.fact_readers.get(fact, ()))
+        asked.update(dict.fromkeys(facts.fact_readers.get(fact, ())))
     for binding in dropped:
         facts.answers.pop(binding, None)
+        asked.update(dict.fromkeys(facts.readers.pop(binding, ())))
         _release(facts, binding)
-    seen: set[Binding] = set()
-    asked: dict[Binding, None] = {}
+    stale = {binding for binding in asked if binding not in facts.gone}
+    pending = list(stale)
+    moved: set[Binding] = set()
     while pending:
         binding = pending.pop()
-        if binding in seen:
-            continue
-        seen.add(binding)
         if binding in facts.gone:
-            pending.extend(facts.readers.pop(binding, ()))
             continue
-        asked[binding] = None
-        pending.extend(facts.readers.get(binding, ()))
-    return _answer(model, facts, asked)
+        component = _component_of(model, facts, binding, stale)
+        for member in _answer_component(model, facts, component):
+            moved.add(member)
+            pending.extend(reader for reader in facts.readers.get(member, ()) if reader not in component)
+    return moved
+
+
+def _discover(model: SemanticModel, facts: KeyFacts, binding: Binding) -> None:
+    """
+    Find again what the answer of *binding* reads: answering every name and element it reads with
+    nothing, under which every operand it may read is read, keep the bindings and the facts of the
+    program it reads (`KeyFacts.reads`, `KeyFacts.facts`) and their readers.
+    """
+    read: set[Binding] = set()
+    notes = ReadNotes()
+    with noting(notes):
+        _key_fact(model, binding, lambda _: _NOTHING_YET, read)
+    _release(facts, binding)
+    if read:
+        facts.reads[binding] = frozenset(read)
+        for source in read:
+            facts.readers.setdefault(source, set()).add(binding)
+    program = frozenset(notes.flattened().facts)
+    if program and (binding.copies_made or binding.copies_received or binding.may_be_absent):
+        program |= _COPIES
+    if program:
+        facts.facts[binding] = program
+        for fact in program:
+            facts.fact_readers.setdefault(fact, set()).add(binding)
+
+
+def _component_of(model: SemanticModel, facts: KeyFacts, binding: Binding, stale: set[Binding]) -> list[Binding]:
+    """
+    The strongly connected component of the reads (`KeyFacts.reads`) that *binding* stands in:
+    the bindings it reads through chains of any length that read it back the same way. What a
+    binding in *stale* reads is found again first (`_discover`), and it leaves *stale*.
+    """
+    def reads_of(node: Binding) -> frozenset[Binding]:
+        if node in stale:
+            stale.discard(node)
+            _discover(model, facts, node)
+        return facts.reads.get(node, frozenset())
+
+    reached: set[Binding] = {binding}
+    pending = [binding]
+    back: dict[Binding, list[Binding]] = {}
+    while pending:
+        node = pending.pop()
+        for source in reads_of(node):
+            if source in facts.gone:
+                continue
+            back.setdefault(source, []).append(node)
+            if source not in reached:
+                reached.add(source)
+                pending.append(source)
+    component = {binding}
+    pending = [binding]
+    while pending:
+        for reader in back.get(pending.pop(), ()):
+            if reader not in component:
+                component.add(reader)
+                pending.append(reader)
+    return list(component)
 
 
 def _release(facts: KeyFacts, binding: Binding) -> None:
@@ -331,67 +391,56 @@ def _release(facts: KeyFacts, binding: Binding) -> None:
 
 def _answer(model: SemanticModel, facts: KeyFacts, asked: dict[Binding, None]) -> set[Binding]:
     """
-    Answer every binding in *asked* again: first find what each reads, answering every name and
-    element it reads with nothing, under which every operand it may read is read; then answer each
-    strongly connected component of those reads from nothing up to its least fixpoint, after every
-    component it reads. The bindings whose fact changed are returned.
+    Answer every binding in *asked* again: first find what each reads (`_discover`); then answer
+    each strongly connected component of those reads from nothing up to its least fixpoint, after
+    every component it reads (`_answer_component`). The bindings whose fact changed are returned.
     """
-    found: dict[Binding, frozenset[Binding]] = {}
     for binding in asked:
-        read: set[Binding] = set()
-        notes = ReadNotes()
-        with noting(notes):
-            _key_fact(model, binding, lambda _: _NOTHING_YET, read)
-        found[binding] = frozenset(read)
-        _release(facts, binding)
-        if read:
-            facts.reads[binding] = found[binding]
-            for source in read:
-                facts.readers.setdefault(source, set()).add(binding)
-        program = frozenset(notes.flattened().facts)
-        if program and (binding.copies_made or binding.copies_received or binding.may_be_absent):
-            program |= _COPIES
-        if program:
-            facts.facts[binding] = program
-            for fact in program:
-                facts.fact_readers.setdefault(fact, set()).add(binding)
-    answered: dict[Binding, KeyFact] = {}
+        _discover(model, facts, binding)
 
     def inside(binding: Binding) -> list[Binding]:
-        return [source for source in found[binding] if source in asked]
+        return [source for source in facts.reads.get(binding, ()) if source in asked]
 
-    for component in strongly_connected_components(asked, inside):
-        current = dict.fromkeys(component, _NOTHING_YET)
-
-        def fact_of(binding: Binding) -> KeyFact:
-            if (fact := current.get(binding)) is not None:
-                return fact
-            if (fact := answered.get(binding)) is not None:
-                return fact
-            return facts.of(binding)
-
-        members = set(component)
-        readers: dict[Binding, list[Binding]] = {}
-        for member in component:
-            for source in found[member]:
-                if source in members:
-                    readers.setdefault(source, []).append(member)
-        pending = list(component)
-        waiting = set(component)
-        while pending:
-            member = pending.pop()
-            waiting.discard(member)
-            fact = _key_fact(model, member, fact_of, None)
-            if fact == current[member]:
-                continue
-            current[member] = fact
-            for reader in readers.get(member, ()):
-                if reader not in waiting:
-                    waiting.add(reader)
-                    pending.append(reader)
-        answered.update(current)
     changed: set[Binding] = set()
-    for binding, fact in answered.items():
+    for component in strongly_connected_components(asked, inside):
+        changed.update(_answer_component(model, facts, component))
+    return changed
+
+
+def _answer_component(model: SemanticModel, facts: KeyFacts, component: list[Binding]) -> set[Binding]:
+    """
+    Answer the bindings of *component*, a strongly connected component of the reads, from nothing
+    up to their least fixpoint, every binding outside it answered by *facts*: a member is answered
+    again only where a member it reads moved. The answers are kept, and the members whose fact
+    changed returned.
+    """
+    current = dict.fromkeys(component, _NOTHING_YET)
+
+    def fact_of(binding: Binding) -> KeyFact:
+        if (fact := current.get(binding)) is not None:
+            return fact
+        return facts.of(binding)
+
+    readers: dict[Binding, list[Binding]] = {}
+    for member in component:
+        for source in facts.reads.get(member, ()):
+            if source in current:
+                readers.setdefault(source, []).append(member)
+    pending = list(component)
+    waiting = set(component)
+    while pending:
+        member = pending.pop()
+        waiting.discard(member)
+        fact = _key_fact(model, member, fact_of, None)
+        if fact == current[member]:
+            continue
+        current[member] = fact
+        for reader in readers.get(member, ()):
+            if reader not in waiting:
+                waiting.add(reader)
+                pending.append(reader)
+    changed: set[Binding] = set()
+    for binding, fact in current.items():
         if fact != facts.of(binding):
             changed.add(binding)
         if fact == UNKNOWN_KEYS:

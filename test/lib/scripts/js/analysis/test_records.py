@@ -724,6 +724,20 @@ class TestTheWorkOfTheLayer(KeptAnalysisTest):
 
         self.assertWorkGrowsLinearly(work, 100)
 
+    def test_an_edit_leaving_what_a_key_many_reads_name_holds_costs_the_layer_work_not_growing_with_them(self):
+        def work(count: int) -> int:
+            reads = ' '.join(F'var x{index} = o[h];' for index in range(count))
+            ast = _parse(F'var o = {{}}, h = 0; function e() {{ h = 1; }} {reads}')
+            cache = ModelCache(ast)
+            cache.binding_records
+            one = next(node for node in ast.walk() if isinstance(node, JsNumericLiteral) and node.value == 1)
+            _replace_in_parent(one, JsNumericLiteral(value=2, raw='2'))
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False), mock.patch.object(recordcheck, 'checking', [False]):
+                cache.model
+                return lines_executed(lambda: cache.binding_records)
+
+        self.assertLess(work(400) - work(100), 300)
+
     def test_a_reference_added_to_a_contained_variable_with_many_costs_the_layer_work_not_growing_with_them(self):
         def work(count: int) -> int:
             writes = ' '.join(F'function f{index}() {{ o.k{index} = 1; }}' for index in range(count))
