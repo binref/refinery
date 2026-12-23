@@ -6501,20 +6501,43 @@ class SemanticModel:
 
         The list is complete only when no call can come another way (`_calls_shown`) and every
         shown call passes an argument at the position, or the parameter has a default. Every
-        consumer reads a parameter through here, so none can forget a way a call comes. With
-        *compound_stores*, the values are read as `binding_values` reads them with it. Memoized per
-        binding and reading, with the notes of what finding the values read
+        consumer reads a parameter through here, so none can forget a way a call comes. A name more
+        than one parameter declares (`declared_by_more_than_one_parameter`) holds what the last of
+        them is passed, so it is read as `binding_values` reads it. With *compound_stores*, the
+        values are read as `binding_values` reads them with it. Memoized per binding and reading,
+        with the notes of what finding the values read
         (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`).
         """
         if binding is None or not binding.declarations:
             return self.binding_values(binding, compound_stores=compound_stores)
         declared = _declared_parameter(binding.declarations[0])
-        if declared is None:
+        if declared is None or self.declared_by_more_than_one_parameter(binding):
             return self.binding_values(binding, compound_stores=compound_stores)
         return self._answers.values_through_calls.answer(
             (binding, compound_stores),
             lambda _: self._find_values_through_calls(binding, declared, compound_stores),
         )
+
+    @read_path(ReadKind.VALUES, subject='binding')
+    def declared_by_more_than_one_parameter(self, binding: Binding) -> bool:
+        """
+        Whether more than one parameter of a list declares *binding*, as `function f(k, k)` may
+        outside strict code: the name holds what the last of them is passed.
+        """
+        return sum(_declared_parameter(declaration) is not None for declaration in binding.declarations) > 1
+
+    @read_path(ReadKind.VALUES, subject='binding')
+    def passed_through_its_arguments(self, binding: Binding) -> bool:
+        """
+        Whether what a call passes the parameter *binding* may be reached through the `arguments`
+        object of its function, which its own code reads (`references_own_arguments`): a reference
+        of the object reads or changes what the call passed with no reference of the parameter,
+        whatever the mode and the parameter list, where an element and the parameter hold the same
+        object.
+        """
+        if not binding.declarations or (declared := _declared_parameter(binding.declarations[0])) is None:
+            return False
+        return references_own_arguments(declared[0])
 
     def _find_values_through_calls(
         self,
@@ -6923,23 +6946,21 @@ class SemanticModel:
         reach it (`_names_calling`) is invoked (`_invocation_of`), only tested
         (`read_is_only_tested`), the whole value stored into one name (`name_holding`), which is
         then a name it is called through where the node gives the function rather than the table
-        holding it, or the `extends` clause of a class whose own constructor
-        makes the `super` calls shown, or which has none, so that its own calls are shown in turn;
-        the names of such a class are read the same way, since its prototype is the one it extends;
-        each name holds what it has to hold alone (`_Way`), and nothing reaches it where no read of
-        it stands
+        holding it, or the `extends` clause of a class whose own constructor makes the `super` calls
+        shown, or which has none, so that its own calls are shown in turn; the names of such a class
+        are read the same way, since its prototype is the one it extends; each name holds what it
+        has to hold alone (`_Way`), and nothing reaches it where no read of it stands
         (`reached_without_a_read`): it is neither exported nor written at entry nor reached through
         a handed object, by reflection, or by code outside the file; no class among them can be
-        constructed without its name
-        (`_constructed_without_its_name`); nothing reaches the function without its name
-        (`reached_without_its_name`); no class among them extends a constructor the program does
-        not declare (`_extends_beyond_the_program`), whose methods construct it; and where a shown
-        call constructs it, no construction is hidden (`constructions_may_be_hidden`), through an
-        escaping `constructor` property, a `new` of one, or `new.target`. A table read under a key
-        only the run knows (`_Way.unkeyed`) may select what the table inherits, `valueOf` handing it
-        back, so it is a way no call shows, unless *own_keys* has such a key taken for one of the
-        literal's own: an assumption only a caller that has argued it may make. Memoized per
-        function and assumption, with the notes of what finding the calls read
+        constructed without its name (`_constructed_without_its_name`); nothing reaches the function
+        without its name (`reached_without_its_name`); no class among them extends a constructor the
+        program does not declare (`_extends_beyond_the_program`), whose methods construct it; and
+        where a shown call constructs it, no construction is hidden (`constructions_may_be_hidden`),
+        through an escaping `constructor` property, a `new` of one, or `new.target`. A table read
+        under a key only the run knows (`_Way.unkeyed`) may select what the table inherits,
+        `valueOf` handing it back, so it is a way no call shows, unless *own_keys* has such a key
+        taken for one of the literal's own: an assumption only a caller that has argued it may make.
+        Memoized per function and assumption, with the notes of what finding the calls read
         (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`, `_find_calls_shown`).
         """
         return self._answers.shown_calls.answer(

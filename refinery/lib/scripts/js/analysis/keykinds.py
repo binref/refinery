@@ -9,9 +9,11 @@ out.
 
 The facts are a least fixpoint over the bindings, answered per strongly connected component of
 the bindings whose facts each one reads, every component after those it reads. A name holds
-`undefined` before its first store, which every value it holds is united with. An update answers
-again the bindings whose values or references changed, those the model made and those whose answer
-read a fact of the program that changed, each with the component it stands in, and a binding
+`undefined` before its first store, which every value it holds is united with; a parameter holds
+what every call of its function passes it. An update answers again the bindings whose values or
+references changed, those the model made and those whose answer read something of the model that
+changed, such as the calls of a function whose parameter it is, the code those calls stand in and
+the sites of code the model cannot read, each with the component it stands in, and a binding
 reading one of these only where an answer it reads moved.
 """
 from __future__ import annotations
@@ -25,6 +27,7 @@ from refinery.lib.scripts.analysis.components import strongly_connected_componen
 from refinery.lib.scripts.js.analysis.changes import Changed, ProgramFact, RecordChange
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
+    BindingKind,
     ContainerRole,
     ReferenceNode,
     SemanticModel,
@@ -158,7 +161,8 @@ def _key_fact(model: SemanticModel, binding: Binding, fact_of: FactOf, read: set
     scope may resolve to, and one code the model cannot read may store into
     (`refinery.lib.scripts.js.analysis.model.SemanticModel.rewritable_by_code_it_cannot_read`), as
     reflective code and a store into the global object under a key only the runtime knows may; and
-    where some value it may hold is not spelled (`SemanticModel.values_through_calls`, where an
+    where some value it may hold is not spelled
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.values_through_calls`, where an
     update and a compound assignment of the name spell the value they store, and a parameter holds
     what every call of its function passes it). The questions that read no fact of the program are
     asked first, so that only a binding whose values are all spelled reads one.
@@ -189,13 +193,18 @@ def _list_elements(
     array literal and every reference only reads an element or the length of it, consumes it for
     a verdict or stores a list into it (`_only_reads`): such a list is handed to no code, no method
     runs on it and no getter its prototypes may hold reads it, so its elements are those it was
-    written with. Any value otherwise, and where a list spreads.
+    written with. Any value otherwise, where a list spreads, and where the list is what a call
+    passes a parameter whose function reads its own `arguments`, through which a list is reached
+    with no reference of the parameter
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.passed_through_its_arguments`).
     """
     arrays: list[JsArrayExpression] = []
     for value in values:
         if not isinstance(value := strip_parens(value), JsArrayExpression):
             return ANY_KEY
         arrays.append(value)
+    if binding.kind is BindingKind.PARAM and model.passed_through_its_arguments(binding):
+        return ANY_KEY
     model.read_around_the_references_of(binding)
     if not all(_only_reads(reference, name_kind, element_kind) for reference in model.references(binding)):
         return ANY_KEY
@@ -258,16 +267,21 @@ class KeyFacts:
         """
         Whether these facts, kept across updates, answer what *fresh*, built from scratch, answers,
         and are answered again wherever those would be: every binding the answer of a binding in
-        *fresh* read, and everything it read of the model, is one these note it read. These may note
-        more, as for a binding a rename took out of the model with no update dropping it, which
-        costs an answer given again and loses none.
+        *fresh* read, and everything it read of the model, is one these note it read, and the index
+        holds the notes these keep and no others. These may note more, as for a binding a rename took
+        out of the model with no update dropping it, which costs an answer given again and loses none.
         """
         if self.answers != fresh.answers:
             return False
         for binding, read in fresh.reads.items():
             if not read <= self.reads.get(binding, frozenset()):
                 return False
-        return all(_covers(self.notes.get(binding), notes) for binding, notes in fresh.notes.items())
+        if not all(_covers(self.notes.get(binding), notes) for binding, notes in fresh.notes.items()):
+            return False
+        rebuilt = NoteIndex()
+        for binding, notes in self.notes.items():
+            rebuilt.take(BindingOwner(Holder.KEYS, binding), notes)
+        return self.index.holdings() == rebuilt.holdings()
 
 
 def _covers(kept: ReadNotes | None, fresh: ReadNotes) -> bool:

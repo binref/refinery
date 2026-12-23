@@ -794,6 +794,22 @@ class TestTheWorkOfTheLayer(KeptAnalysisTest):
 
         self.assertLess(work(400) - work(100), 300)
 
+    @backlog
+    def test_an_edit_beside_many_functions_a_table_holds_costs_the_layer_work_not_growing_with_them(self):
+        def work(count: int) -> int:
+            entries = ', '.join(F'e{index}: function (p) {{ return p; }}' for index in range(count))
+            calls = ' '.join(F't.e{index}(1);' for index in range(count))
+            ast = _parse(F'var t = {{ {entries} }}; {calls} function g() {{ var x = 7; return x; }}')
+            cache = ModelCache(ast)
+            cache.binding_records
+            seven = next(node for node in ast.walk() if isinstance(node, JsNumericLiteral) and node.value == 7)
+            _replace_in_parent(seven, JsNumericLiteral(value=8, raw='8'))
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False), mock.patch.object(recordcheck, 'checking', [False]):
+                cache.model
+                return lines_executed(lambda: cache.binding_records)
+
+        self.assertLess(work(400) - work(100), 300)
+
     @staticmethod
     def _work_after_a_key_moves(ast: JsScript) -> int:
         cache = ModelCache(ast)

@@ -2251,8 +2251,8 @@ class TestTheValuesAParameterReceivesThroughTheCallsShown(TestBase):
             'another parameter named caller' : ('function f(p, caller) { return p; } f(1); f(2);', ['1', '2']),
             'a name holding it'              : ('function f(p) { return p; } var g = f; g(1); f(2);', ['1', '2']),
             'a name assigned it'             : ('function f(p) { return p; } var g; g = f; g(1); f(2);', ['1', '2']),
-            'a name of a function holding it': ('function f(p) { return p; } (function () { var g = f; g(1); })(); f(2);', ['1', '2']),
-            'a name holding a name holding it': ('function f(p) { return p; } var g = f, h = g; h(1); g(2);', ['1', '2']),
+            'a local name holding it'        : ('function f(p) { return p; } (function () { var g = f; g(1); })(); f(2);', ['1', '2']),
+            'an alias of a name holding it'  : ('function f(p) { return p; } var g = f, h = g; h(1); g(2);', ['1', '2']),
             'a name holding an expression'   : ('var f = function (p) { return p; }; var g = f; g(1); f(2);', ['1', '2']),
             'a name holding it constructing' : ('function f(p) { this.p = p; } var g = f; new g(1); new f(2);', ['1', '2']),
             'the prototype of new.target'    : (
@@ -2294,9 +2294,9 @@ class TestTheValuesAParameterReceivesThroughTheCallsShown(TestBase):
                 ' class C extends B { constructor(p) { super(); } } new C(1);'
             ),
             'a subclass of a built-in'       : 'class C extends RegExp { constructor(p) { super(p); } } new C(1);',
-            'a name holding it written again': 'function f(p) { return p; } var g = f; g = h; g(2); f(1);',
+            'a name holding it stored again' : 'function f(p) { return p; } var g = f; g = h; g(2); f(1);',
             'a name holding it handed on'    : 'function f(p) { return p; } var g = f; [2].forEach(g); f(1);',
-            'a name holding it in a sequence': 'function f(p) { return p; } var g = (0, f); g(2); f(1);',
+            'a sequence stored into a name'  : 'function f(p) { return p; } var g = (0, f); g(2); f(1);',
             'a name holding a used store'    : 'function f(p) { return p; } var g, h = (g = f); g(2); f(1);',
             'a name holding it bound'        : 'function f(p) { return p; } var g = f; g.bind(null)(2); f(1);',
             'a name holding it reflected'    : 'function f(p) { return p; } (function () { var g = f; eval(s); })(); f(1);',
@@ -2306,6 +2306,28 @@ class TestTheValuesAParameterReceivesThroughTheCallsShown(TestBase):
                 values, complete = self._received(source)
                 self.assertFalse(complete)
                 self.assertIn('1', values)
+
+    @backlog
+    def test_the_values_a_parameter_of_a_table_entry_receives_do_not_depend_on_which_is_asked_first(self):
+        source = (
+            'var t = { a: function (p) { return t[p](); }, b: function (q) { return t[q](); }, c: function () { return 1; } };'
+            ' t.a(\'c\'); t.b(\'c\');'
+        )
+
+        def asked(order: tuple[str, ...]) -> dict[str, tuple[int, bool]]:
+            ast = JsParser(source).parse()
+            model = build_semantic_model(ast)
+            named = {
+                node.name: model.binding_of(node) for node in ast.walk_in_order()
+                if isinstance(node, JsIdentifier) and node.name in order and model.binding_of(node) is not None
+            }
+            answers: dict[str, tuple[int, bool]] = {}
+            for name in order:
+                values, complete = model.values_through_calls(named[name])
+                answers[name] = (len(values), complete)
+            return answers
+
+        self.assertEqual(asked(('p', 'q')), asked(('q', 'p')))
 
     def test_a_function_a_host_calls_through_a_name_holding_it_leaves_the_list_incomplete(self):
         values, complete = self._received('function f(p) { return p; } var install = f; f(1);', ('install',))

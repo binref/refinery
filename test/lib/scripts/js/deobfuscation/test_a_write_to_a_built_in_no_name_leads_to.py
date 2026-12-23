@@ -112,6 +112,17 @@ A_KEY_A_CALL_PASSES_TO_A_PARAMETER_WRITES = {
     'a callback': (
         'function a(k) { return [][k]; } [\'__proto__\'].map(a)[0].join = function () { return \'J\'; }; console.log([1] + \'\');'
     ),
+    'a list a call passes changed through the arguments': (
+        'function a(k) { \'use strict\'; arguments[0][0] = \'__proto__\'; return [][k[0]]; }'
+        ' a([\'x\']).join = function () { return \'J\'; }; console.log([1] + \'\');'
+    ),
+    'a list a call passes handed on through the arguments': (
+        'function b(l) { l[0] = \'__proto__\'; } function a(k) { \'use strict\'; b(arguments[0]); return [][k[0]]; }'
+        ' a([\'x\']).join = function () { return \'J\'; }; console.log([1] + \'\');'
+    ),
+    'a parameter named twice': (
+        'function a(k, k) { return [][k]; } a(0, \'__proto__\').join = function () { return \'J\'; }; console.log([1] + \'\');'
+    ),
 }
 
 

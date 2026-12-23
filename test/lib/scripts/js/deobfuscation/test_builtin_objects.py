@@ -530,9 +530,22 @@ class TestTheGuardOfTheFolds(TestBase):
             'function a(k = \'__proto__\') { return [1, 2][k]; } f(a(0), a());',
             'function a(k) { arguments[0] = \'__proto__\'; return [1, 2][k]; } f(a(0));',
             'function a(k) { k += \'oto__\'; return [1, 2][k]; } f(a(\'__pr\'));',
+            'function a(k, k) { return [1, 2][k]; } f(a(0, \'__proto__\'));',
         ):
             with self.subTest(source=source):
                 self.assertFalse(self._followed(source))
+
+    def test_a_read_under_an_element_of_a_list_a_call_passes_that_the_arguments_reach_is_handed_off(self):
+        for source in (
+            'function a(k) { \'use strict\'; arguments[0][0] = \'__proto__\'; return [1][k[0]]; } f(a([\'x\']));',
+            'function b(l) { l[0] = \'__proto__\'; } function a(k) { \'use strict\'; b(arguments[0]); return [1][k[0]]; } f(a([\'x\']));',
+            'function a(k, j = 0) { arguments[0][0] = \'__proto__\'; return [1][k[0]]; } f(a([\'x\']));',
+        ):
+            with self.subTest(source=source):
+                self.assertFalse(self._followed(source))
+
+    def test_a_read_under_an_element_of_a_list_every_call_passes_hands_nothing_off(self):
+        self.assertTrue(self._followed('function a(k) { return [1][k[0]]; } f(a([\'x\']), a([0]));'))
 
     def test_a_logical_assignment_hands_off_the_value_the_name_held(self):
         self.assertFalse(self._followed('var k = [].at; f(k ||= 1);'))
