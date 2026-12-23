@@ -617,37 +617,6 @@ class TestASelfCheckAsksAboutAConversionOnlyWhereNothingElseStopsTheFold(TestBas
         ''')
         self.assertFalse(self._waits(source))
 
-    @staticmethod
-    def _refuses_for_an_unfollowed_write(source: str) -> bool:
-        ast = JsParser(source).parse()
-        refusals = UnfollowedWriteRefusals()
-        transformer = JsSelfCheckFolding()
-        transformer.models = ModelCache(ast, refusals=refusals)
-        transformer.visit(ast)
-        return refusals.refused
-
-    def test_a_check_another_question_refuses_tells_the_run_of_no_write_it_does_not_follow(self):
-        unfollowed = 'var c = {}; c[process.argv[2]][process.argv[3]] = 1;'
-        sources = {
-            'a hash guard comparing against another constant': guarded(
-                DOUBLE,
-                'double',
-                42,
-                DOUBLE_42 + 1,
-                'console.log(guarded(21));',
-                before=unfollowed,
-            ),
-            'a line-break check over a function given its own conversion': checked(
-                r'var n = function () { const t = function () { const r = new RegExp("\n"); return r.test(n); }; '
-                r'if (t()) { console.log("tampered"); } }; n.toString = function () { return "\n"; }; return n();',
-                before=unfollowed,
-            ),
-        }
-        self.assertEqual(
-            {label: self._refuses_for_an_unfollowed_write(source) for label, source in sources.items()},
-            {label: False for label in sources},
-        )
-
     def test_a_hash_guard_comparing_against_another_constant_leaves_nothing_waiting(self):
         tail = inspect.cleandoc('''
             var keep = [double];
@@ -670,3 +639,75 @@ class TestASelfCheckAsksAboutAConversionOnlyWhereNothingElseStopsTheFold(TestBas
 
     def test_a_lone_hash_call_over_a_function_handed_on_waits_for_the_settled_tree(self):
         self.assertTrue(self._waits(A_LONE_HASH_CALL_OVER_A_FUNCTION_HANDED_ON))
+
+
+A_WRITE_THE_SCAN_DOES_NOT_FOLLOW = 'var c = {}; c[process.argv[2]][process.argv[3]] = 1;'
+
+
+class TestASelfCheckTellsTheRunOfAWriteItDoesNotFollowOnlyWhereNothingElseRefuses(TestBase):
+
+    @staticmethod
+    def _refuses_for_an_unfollowed_write(source: str) -> bool:
+        ast = JsParser(source).parse()
+        refusals = UnfollowedWriteRefusals()
+        transformer = JsSelfCheckFolding()
+        transformer.models = ModelCache(ast, refusals=refusals)
+        transformer.visit(ast)
+        return refusals.refused
+
+    def test_a_check_nothing_else_refuses_tells_the_run_of_a_write_it_does_not_follow(self):
+        sources = {
+            'a hash guard comparing against the hash': guarded(
+                DOUBLE,
+                'double',
+                42,
+                DOUBLE_42,
+                'console.log(guarded(21));',
+                before=A_WRITE_THE_SCAN_DOES_NOT_FOLLOW,
+            ),
+            'a line-break check': checked(before=A_WRITE_THE_SCAN_DOES_NOT_FOLLOW),
+            'a lone hash call': joined(
+                A_WRITE_THE_SCAN_DOES_NOT_FOLLOW,
+                run_once(OLD_HELPERS, PROGRAM, 'hashText(textOf(program), 25);', 'program();'),
+            ),
+        }
+        self.assertEqual(
+            {label: self._refuses_for_an_unfollowed_write(source) for label, source in sources.items()},
+            {label: True for label in sources},
+        )
+
+    def test_a_check_another_question_refuses_tells_the_run_of_no_write_it_does_not_follow(self):
+        sources = {
+            'a hash guard comparing against another constant': guarded(
+                DOUBLE,
+                'double',
+                42,
+                DOUBLE_42 + 1,
+                'console.log(guarded(21));',
+                before=A_WRITE_THE_SCAN_DOES_NOT_FOLLOW,
+            ),
+            'a line-break check over a function given its own conversion': checked(
+                r'var n = function () { const t = function () { const r = new RegExp("\n"); return r.test(n); }; '
+                r'if (t()) { console.log("tampered"); } }; n.toString = function () { return "\n"; }; return n();',
+                before=A_WRITE_THE_SCAN_DOES_NOT_FOLLOW,
+            ),
+            'a lone hash call whose match statics are read': joined(
+                A_WRITE_THE_SCAN_DOES_NOT_FOLLOW,
+                run_once(OLD_HELPERS, PROGRAM, 'hashText(textOf(program), 25);', 'program();'),
+                r'if (/(\d+)/.test("abc 123")) { console.log("$1=" + RegExp.$1); }',
+            ),
+            'a lone hash call over a function given its own conversion': joined(
+                A_WRITE_THE_SCAN_DOES_NOT_FOLLOW,
+                run_once(
+                    OLD_HELPERS,
+                    PROGRAM,
+                    'program.toString = function () { return "x"; };',
+                    'hashText(textOf(program), 25);',
+                    'program();',
+                ),
+            ),
+        }
+        self.assertEqual(
+            {label: self._refuses_for_an_unfollowed_write(source) for label, source in sources.items()},
+            {label: False for label in sources},
+        )

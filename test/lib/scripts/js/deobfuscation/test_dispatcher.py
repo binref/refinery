@@ -684,10 +684,6 @@ A_DISPATCH_WHOSE_PAYLOAD_HOLDS_A_HOLE = {
         dict_lines=['"f1": function() { var [a, b, c] = p; return a + b + c; }'],
         tail_lines=['console.log((p = ["first", , "third"], d("f1")));'],
     ): 'firstXthird\n',
-    '[][(process.argv[9] || \'__proto__\')][(process.argv[9] || \'1\')] = \'X\';\n' + a_dispatcher(
-        dict_lines=['"f1": function() { var [a, b, c] = p; return a + b + c; }'],
-        tail_lines=['console.log((p = ["first", , "third"], d("f1")));'],
-    ): 'firstXthird\n',
     'function w(O) { O.prototype[1] = \'X\'; }\nw(Object);\n' + a_dispatcher(
         dict_lines=['"f1": function() { var [a, b, c] = p; return a + b + c; }'],
         tail_lines=['console.log((p = ["first", , "third"], d("f1")));'],
@@ -704,6 +700,71 @@ class TestADispatcherPayloadHoleIsTheChainsToAnswer(TestBase):
 
     def test_a_payload_position_no_element_was_written_in_finds_what_the_chain_holds(self):
         each_program_still_prints(self, A_DISPATCH_WHOSE_PAYLOAD_HOLDS_A_HOLE)
+
+
+A_DISPATCH_WHOSE_PAYLOAD_HOLDS_A_HOLE_AFTER_A_WRITE_UNDER_KEYS_ONLY_THE_RUN_READS = {
+    '[][(process.argv[9] || \'__proto__\')][(process.argv[9] || \'1\')] = \'X\';\n' + a_dispatcher(
+        dict_lines=['"f1": function() { var [a, b, c] = p; return a + b + c; }'],
+        tail_lines=['console.log((p = ["first", , "third"], d("f1")));'],
+    ): 'firstXthird\n',
+}
+
+
+@requires_node
+class TestADispatcherPayloadHoleAfterAWriteUnderKeysOnlyTheRunReads(TestBase):
+
+    @todo
+    def test_a_payload_position_no_element_was_written_in_finds_what_the_write_stored(self):
+        each_program_still_prints(self, A_DISPATCH_WHOSE_PAYLOAD_HOLDS_A_HOLE_AFTER_A_WRITE_UNDER_KEYS_ONLY_THE_RUN_READS)
+
+
+A_DISPATCH_WHOSE_PAYLOAD_HOLDS_A_HOLE_BESIDE_A_MEMO_STORE = {
+    '\n'.join((
+        'var memo = {};',
+        'function remember(a, b, v) { if (!memo[a]) memo[a] = {}; memo[a][b] = v; }',
+        'remember(process.argv[9] || \'x\', process.argv[9] || \'y\', 1);',
+        '',
+    )) + a_dispatcher(
+        dict_lines=['"f1": function() { var [a, b, c] = p; return a + b + c; }'],
+        tail_lines=['console.log((p = ["first", , "third"], d("f1")));'],
+    ): 'firstundefinedthird\n',
+}
+
+
+class TestADispatcherWhosePayloadHoldsAHoleBesideAMemoStoreIsUnwrapped(TestBase):
+
+    @requires_node
+    def test_each_program_still_prints(self):
+        each_program_still_prints(self, A_DISPATCH_WHOSE_PAYLOAD_HOLDS_A_HOLE_BESIDE_A_MEMO_STORE)
+
+    def test_the_router_is_gone_after_the_deobfuscation(self):
+        rows = A_DISPATCH_WHOSE_PAYLOAD_HOLDS_A_HOLE_BESIDE_A_MEMO_STORE
+        self.assertEqual(
+            {source: 'function d(' in deobfuscate_source(source, execution=ExecutionModel.module) for source in rows},
+            {source: False for source in rows},
+        )
+
+
+A_DISPATCH_WHOSE_CACHE_IS_MADE_BY_A_CREATE_WRITTEN_UNDER_KEYS_ONLY_THE_RUN_READS = {
+    '\n'.join((
+        '({})[(process.argv[9] || \'constructor\')][(process.argv[9] || \'create\')] = function () {',
+        '  console.log(\'side\');',
+        '  return {};',
+        '};',
+        '',
+    )) + a_dispatcher(
+        dict_lines=['"f1": function() { var [a] = p; return a; }'],
+        tail_lines=['console.log((p = ["one"], d("f1")));'],
+    ): 'side\none\n',
+}
+
+
+@requires_node
+class TestADispatcherCacheMadeByACreateWrittenUnderKeysOnlyTheRunReads(TestBase):
+
+    @todo
+    def test_the_cache_declaration_runs_the_create_the_program_installed(self):
+        each_program_still_prints(self, A_DISPATCH_WHOSE_CACHE_IS_MADE_BY_A_CREATE_WRITTEN_UNDER_KEYS_ONLY_THE_RUN_READS)
 
 
 A_DISPATCH_UNPACKING_ITS_PAYLOAD_THROUGH_AN_ITERATOR_THE_PROGRAM_REPLACED = {

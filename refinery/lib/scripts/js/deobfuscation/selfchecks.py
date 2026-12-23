@@ -1014,11 +1014,13 @@ class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
         number is not the value the script ends on where that value is kept
         (`refinery.lib.scripts.js.options.preserves_script_return`).
 
-        Whether the match statics the call sets are read, and whether the program gave the function
-        a conversion of its own, are the caller's questions, in that order: a call the first one
-        keeps is not worth a run, and the second one is noted against the run wherever the tree is
-        not yet settled
-        (`refinery.lib.scripts.js.analysis.effects.EffectModel.function_conversion_untouched`).
+        Whether the match statics the call sets are read, whether the program gave the function a
+        conversion of its own, and whether the scan follows every write are the caller's questions,
+        in that order: a call the first one keeps is not worth a run, the second one is noted
+        against the run wherever the tree is not yet settled
+        (`refinery.lib.scripts.js.analysis.effects.EffectModel.function_conversion_untouched`), and
+        a no to the third is told the run
+        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.builtin_writes_followed`).
         """
         hashed = recognizer.hashed(self._hash_call(model, effects, dominance, statement.expression))
         if hashed is None or hashed.carries:

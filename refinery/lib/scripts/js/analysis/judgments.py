@@ -2124,11 +2124,11 @@ class EffectJudgments:
         `Function.prototype.toString` unless the program gave a conversion key
         (`refinery.lib.scripts.js.analysis.conversions.CONVERSION_KEYS`) to `Function.prototype`,
         to `Object.prototype`, or to the constructor *function* names, by name or through no name
-        (`global_key_written`); a write through no name under a key the scan cannot bound is one
-        `builtin_writes_followed` refuses, and so is a write by a code string a reflection surface
-        may run.
+        (`global_key_written`); a write by a code string a reflection surface may run is refused,
+        and so is a write through no name under a key the scan cannot bound
+        (`builtin_writes_followed`, asked last, as a no is told the run).
         """
-        if not self.builtin_writes_followed() or self.model.has_reflection_surface():
+        if self.model.has_reflection_surface():
             return None
         owners = ['Function', 'Object']
         if function.is_constructor:
@@ -2136,23 +2136,26 @@ class EffectJudgments:
         if any(self.global_key_written(owner, key) for owner in owners for key in CONVERSION_KEYS):
             return None
         engine = self.model.environment.engine
-        return None if engine is None else engine.function_text(function.name)
+        if engine is None or not self.builtin_writes_followed():
+            return None
+        return engine.function_text(function.name)
 
     def array_iterator_conversion_untouched(self) -> bool:
         """
         Whether converting an array iterator
         (`refinery.lib.scripts.js.values.ArrayIterator`) runs `Object.prototype.toString` and gives
-        `[object Array Iterator]`. The scan has to follow every write on a built-in object, since the
-        prototype of every array iterator is reached through no name; the program may give `Object`
-        no conversion key (`refinery.lib.scripts.js.analysis.conversions.CONVERSION_KEYS`) and write
-        no `Iterator`, whose prototype every array iterator inherits; and no reflection surface may
-        run a code string that does either.
+        `[object Array Iterator]`. The program may give `Object` no conversion key
+        (`refinery.lib.scripts.js.analysis.conversions.CONVERSION_KEYS`) and write no `Iterator`,
+        whose prototype every array iterator inherits; no reflection surface may run a code string
+        that does either; and the scan has to follow every write on a built-in object, since the
+        prototype of every array iterator is reached through no name (asked last, as a no is told
+        the run).
         """
-        if not self.builtin_writes_followed() or self.model.has_reflection_surface():
+        if self.model.has_reflection_surface() or self._name_written('Iterator'):
             return False
-        if self._name_written('Iterator'):
+        if any(self.global_key_written('Object', key) for key in CONVERSION_KEYS):
             return False
-        return not any(self.global_key_written('Object', key) for key in CONVERSION_KEYS)
+        return self.builtin_writes_followed()
 
     def regexp_text(self, value: RegExpObject) -> str | None:
         """
@@ -2161,16 +2164,18 @@ class EffectJudgments:
         `None` where that host has no one engine or the conversion may run code the program
         installed. It runs `RegExp.prototype.toString`, which reads the getters of
         `_REGEXP_TEXT_KEYS`, unless the program writes one of those keys on `RegExp` or a conversion
-        key on `Object`, by name or through no name (`global_key_written`); a write through no name
-        under a key the scan cannot bound is one `builtin_writes_followed` refuses, and so is a
-        write by a code string a reflection surface may run.
+        key on `Object`, by name or through no name (`global_key_written`); a write by a code string
+        a reflection surface may run is refused, and so is a write through no name under a key the
+        scan cannot bound (`builtin_writes_followed`, asked last, as a no is told the run).
         """
         engine = self.model.environment.engine
-        if engine is None or not self.builtin_writes_followed() or self.model.has_reflection_surface():
+        if engine is None or self.model.has_reflection_surface():
             return None
         if any(self.global_key_written('RegExp', key) for key in _REGEXP_TEXT_KEYS):
             return None
         if any(self.global_key_written('Object', key) for key in CONVERSION_KEYS):
+            return None
+        if not self.builtin_writes_followed():
             return None
         return engine.regexp_text(value.source)
 
@@ -2179,11 +2184,14 @@ class EffectJudgments:
         Whether the built-in *function* still owns the `name` the language gave it: the program
         writes no `name` key on the constructor *function* names, and none through a value no name
         leads to, which `global_key_written` answers of `Function` as of every built-in; a write
-        through no name under a key the scan cannot bound is one `builtin_writes_followed` refuses.
+        through no name under a key the scan cannot bound is one `builtin_writes_followed` refuses
+        (asked last, as a no is told the run).
         """
-        if not self.builtin_writes_followed() or self.global_key_written('Function', 'name'):
+        if self.global_key_written('Function', 'name'):
             return False
-        return not function.is_constructor or not self.global_key_written(function.name, 'name')
+        if function.is_constructor and self.global_key_written(function.name, 'name'):
+            return False
+        return self.builtin_writes_followed()
 
     def builtin_function_constructor_untouched(self, function: BuiltinFunction) -> bool:
         """
@@ -2192,15 +2200,13 @@ class EffectJudgments:
         key there or gives the function a `constructor` or a prototype of its own. Each is a write
         on `Function` or on the constructor *function* names, by name or through no name
         (`global_key_written`), or a write through no name under a key the scan cannot bound
-        (`builtin_writes_followed`).
+        (`builtin_writes_followed`, asked last, as a no is told the run).
         """
-        if not self.builtin_writes_followed():
-            return False
         if any(self.global_key_written('Function', key) for key in SPECIES_KEYS):
             return False
-        if not function.is_constructor:
-            return True
-        return not any(self.global_key_written(function.name, key) for key in SPECIES_KEYS)
+        if function.is_constructor and any(self.global_key_written(function.name, key) for key in SPECIES_KEYS):
+            return False
+        return self.builtin_writes_followed()
 
     def _prototypes_intact(self, owner: str, roots: frozenset[str], region: list[Node] | None = None) -> bool:
         """

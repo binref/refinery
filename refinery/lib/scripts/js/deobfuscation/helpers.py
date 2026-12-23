@@ -305,21 +305,23 @@ def _converts_without_installed_code(
     """
     The walk `coerces_uninterceptably` and `coerces_uninterceptably_from_written_chain` share, which
     differ only in what *chain_untouched* asks of the keys a conversion of each object's type reads,
-    given the indices of the holes of an array, which its conversion reads off the chain. Every
-    object asks as well whether the scan follows every write on a built-in object
-    (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.builtin_writes_followed`): a write
-    through a value no name leads to, under a key the scan cannot bound, may store any key a
-    conversion reads, as `[][k].prototype[q] = f` does for a `q` that may hold anything. An array
-    converts element-wise, so its elements answer in turn. An array that holds itself at any depth
-    is refused: asking its elements would never end, and what converting it gives is the engine's
-    cycle handling rather than anything the language says; so is one nested past
-    `refinery.lib.scripts.js.values.MAX_VALUE_DEPTH`. An array reached along two paths, or from
-    two of *values*, is asked once.
+    given the indices of the holes of an array, which its conversion reads off the chain. Where an
+    object converts, the walk asks as well whether the scan follows every write on a built-in
+    object (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.builtin_writes_followed`,
+    once and last, as a no is told the run): a write through a value no name leads to, under a key
+    the scan cannot bound, may store any key a conversion reads, as `[][k].prototype[q] = f` does
+    for a `q` that may hold anything. An array converts element-wise, so its elements answer in
+    turn. An array that holds itself at any depth is refused: asking its elements would never end,
+    and what converting it gives is the engine's cycle handling rather than anything the language
+    says; so is one nested past `refinery.lib.scripts.js.values.MAX_VALUE_DEPTH`. An array reached
+    along two paths, or from two of *values*, is asked once.
     """
     cleared: set[int] = set()
     entered: set[int] = set()
+    an_object_converts = False
 
     def answers(item: Value, depth: int) -> bool:
+        nonlocal an_object_converts
         if converts_uninterceptably(item):
             return True
         if isinstance(item, ArrayIterator):
@@ -331,13 +333,14 @@ def _converts_without_installed_code(
                 return False
         elif not isinstance(item, OBJECT_VALUE_TYPES):
             return False
-        if effects is None or not effects.builtin_writes_followed():
+        if effects is None:
             return False
         holes = [index for index, element in enumerate(item) if element is JS_HOLE] if isinstance(item, list) else []
         if not chain_untouched(effects, type(item), holes):
             return False
         if isinstance(item, FUNCTION_NODES) and not effects.function_conversion_untouched(item):
             return False
+        an_object_converts = True
         if not isinstance(item, list):
             return True
         key = id(item)
@@ -351,7 +354,9 @@ def _converts_without_installed_code(
         cleared.add(key)
         return True
 
-    return all(answers(value, 0) for value in values)
+    if not all(answers(value, 0) for value in values):
+        return False
+    return not an_object_converts or effects is not None and effects.builtin_writes_followed()
 
 
 class MemberRead(Enum):
@@ -1305,8 +1310,9 @@ def converted_operand(
     (`refinery.lib.scripts.js.analysis.effects.EffectModel.builtin_function_text`). Any other
     object converts where *uninterceptable* vouches for its conversion and, where *gated*, where
     the scan follows every write the program makes on a built-in object
-    (`refinery.lib.scripts.js.analysis.effects.EffectModel.builtin_writes_followed`), which a
-    binary operator and a key ask; a unary operator asks *uninterceptable* alone.
+    (`refinery.lib.scripts.js.analysis.effects.EffectModel.builtin_writes_followed`, asked last, as
+    a no is told the run), which a binary operator and a key ask; a unary operator asks
+    *uninterceptable* alone.
     """
     if isinstance(value, BuiltinFunction):
         text = None if effects is None else effects().builtin_function_text(value)
@@ -1316,9 +1322,9 @@ def converted_operand(
         return (False, None) if text is None else (True, text)
     if converts_uninterceptably(value):
         return True, value
-    if gated and (effects is None or not effects().builtin_writes_followed()):
-        return False, None
     if not uninterceptable(value):
+        return False, None
+    if gated and (effects is None or not effects().builtin_writes_followed()):
         return False, None
     return True, value
 
@@ -1363,9 +1369,9 @@ def inherited_member(value: Value, key: str, effects: EffectModel) -> tuple[bool
     What the prototype chain of *value*, which does not own *key*, answers for a read of it, as
     `(True, value)`, or `(False, None)` where nothing decides it. Every answer needs the scan to
     follow every write the program makes on a built-in object
-    (`refinery.lib.scripts.js.analysis.effects.EffectModel.builtin_writes_followed`): the chain
-    questions ask about names, and `[].constructor.prototype.x = 1` writes the chain of every array
-    through none, which only the key *key* is asked of
+    (`refinery.lib.scripts.js.analysis.effects.EffectModel.builtin_writes_followed`, asked last, as
+    a no is told the run): the chain questions ask about names, and `[].constructor.prototype.x = 1`
+    writes the chain of every array through none, which only the key *key* is asked of
     (`refinery.lib.scripts.js.analysis.effects.EffectModel.chain_key_unwritten`).
 
     On an intact chain (`refinery.lib.scripts.js.analysis.effects.EffectModel.read_chain_intact`),
@@ -1377,8 +1383,17 @@ def inherited_member(value: Value, key: str, effects: EffectModel) -> tuple[bool
     prototype of the chain holds is `undefined` (`property_provably_absent`). A function the
     language installs answers only for the keys `_builtin_function_member` reads.
     """
-    if not effects.builtin_writes_followed():
+    known, member = _chain_member(value, key, effects)
+    if not known or not effects.builtin_writes_followed():
         return False, None
+    return True, member
+
+
+def _chain_member(value: Value, key: str, effects: EffectModel) -> tuple[bool, Value]:
+    """
+    What the prototype chain of *value* answers for a read of *key* by the questions about names
+    and keys alone, for `inherited_member`, which asks whether the scan follows every write after.
+    """
     if isinstance(value, BuiltinFunction):
         return _builtin_function_member(value, key, effects)
     owner = PROTOTYPE_OWNERS.get(type(value).__name__)
