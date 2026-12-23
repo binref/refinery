@@ -493,7 +493,7 @@ class DelayedArgumentDispatch:
         self.default = method
         self.handlers = {}
         self.final = {}
-        self.units = {}
+        self.units: dict[tuple[_UnitReference, tuple[str, ...]], Unit] = {}
 
     @staticmethod
     def _unit_reference(modifier: str) -> _UnitReference | None:
@@ -502,21 +502,20 @@ class DelayedArgumentDispatch:
             return None
         return _UnitReference(name, bool(sign))
 
-    def _get_unit(self, name: str, *args) -> Unit | None:
-        empty, rev, name = normalize_to_identifier(name).rpartition(_REVERSE_SIGN)
-        if empty:
+    def _get_unit(self, modifier: str, *args: str) -> Unit | None:
+        if (reference := self._unit_reference(modifier)) is None:
             return None
-        uhash = hash((name,) + args)
-        if uhash in self.units:
-            return self.units[uhash]
+        key = (reference, args)
+        if (unit := self.units.get(key)) is not None:
+            return unit
         from refinery import load
-        unit = load(name)
-        unit = unit and unit.assemble(*args).log_detach()
-        if rev == _REVERSE_SIGN:
+        if (unit_type := load(reference.name)) is None:
+            return None
+        unit = unit_type.assemble(*args).log_detach()
+        if reference.reverse:
             unit = -unit
-        if unit is not None:
-            unit.args.squeeze = True
-        self.units[uhash] = unit
+        unit.args.squeeze = True
+        self.units[key] = unit
         return unit
 
     def knows(self, modifier: str) -> bool:

@@ -300,6 +300,13 @@ class TestArgumentFormats(TestBase):
             argformats.multibin('!h:h:DEADBEEF'),
             b'DEADBEEF')
 
+    def test_reversed_name_that_is_no_unit_is_read_as_text(self):
+        self.assertEqual(argformats.multibin('!nosuchunit:abc'), b'!nosuchunit:abc')
+
+    def test_a_unit_and_its_reverse_stay_distinct_handlers_within_one_process(self):
+        results = [argformats.multibin(e) for e in ['!b64:foo', 'b64:Zm9v', '!b64:foo']]
+        self.assertEqual(results, [b'Zm9v', b'foo', b'Zm9v'])
+
     def test_option_factory_distinguishes_values_and_case_sensitivity(self):
         strict = argformats.OptionFactory({'CBC': 2, 'ECB': 1})
         shifted = argformats.OptionFactory({'CBC': 99, 'ECB': 1})
