@@ -263,6 +263,7 @@ the chain.
 
 _EXPORTS = frozenset({'exports'})
 _LENGTH = frozenset({'length'})
+_CALLEE_OR_LENGTH = frozenset({'callee', 'length'})
 _APPLY = frozenset({'apply'})
 _CALL = frozenset({'call'})
 _CALL_OR_APPLY = _CALL | _APPLY
@@ -3755,9 +3756,10 @@ def arguments_callee_is_its_function(model: SemanticModel, fn: Node, read: JsIde
     (`own_arguments_binding`), *fn* never runs as strict code, where the read throws, nor has a
     parameter list that is not simple, where it throws as well (`SemanticModel.may_run_as_strict`,
     `refinery.lib.scripts.js.strict.has_simple_parameters`), and nothing may replace what the object
-    holds under `callee`: every reference to the object is the base of a member read under a key the
-    text spells, no store, `delete` or install through it, no direct `eval` in the code of *fn*,
-    and no declaration of the name `arguments` there, which a block function would copy over it.
+    holds under `callee`: every reference to the object is the base of a member read under `callee`,
+    `length` or an index, which is no call, so no code runs with the object as its receiver, no
+    store, `delete` or install goes through it, no direct `eval` stands in the code of *fn*, and no
+    declaration of the name `arguments` there, which a block function would copy over it.
     """
     if not isinstance(fn, (JsFunctionExpression, JsFunctionDeclaration)):
         return False
@@ -3768,7 +3770,10 @@ def arguments_callee_is_its_function(model: SemanticModel, fn: Node, read: JsIde
         return False
     for reference in [*own.reads, *own.writes, *own.dynamic_refs, *own.indefinite_writes]:
         member = enclosing_member_access(reference)
-        if member is None or is_member_write_target(member) or key_text(member) is None:
+        if member is None or is_member_write_target(member) or is_invocation_target(member):
+            return False
+        key = key_text(member)
+        if key is None or key not in _CALLEE_OR_LENGTH and canonical_array_index(key) is None:
             return False
     for node in walk_receiver_scope(fn):
         if is_direct_eval_call(node):

@@ -520,6 +520,15 @@ CALLEE_NAME_DEFINED_THROUGH_AN_ALIAS = (
 CALLEE_NAME_DELETED = 'dmFyIGYgPSBhcmd1bWVudHMuY2FsbGVlOyBkZWxldGUgZi5uYW1lOyByZXR1cm4gYXJndW1lbnRzLmNhbGxlZS5uYW1lOw=='
 CALLEE_REPLACED_THROUGH_ARGUMENTS = 'YXJndW1lbnRzID0geyBjYWxsZWU6IHsgbmFtZTogJ3gnIH0gfTsgcmV0dXJuIGFyZ3VtZW50cy5jYWxsZWUubmFtZTs='
 CALLEE_REPLACED_BY_AN_EVAL = 'ZXZhbCgnYXJndW1lbnRzLmNhbGxlZSA9IHsgbmFtZTogInkiIH0nKTsgcmV0dXJuIGFyZ3VtZW50cy5jYWxsZWUubmFtZTs='
+CALLEE_REPLACED_BY_A_METHOD_OF_ARGUMENTS = 'YXJndW1lbnRzLnooKTsgcmV0dXJuIGFyZ3VtZW50cy5jYWxsZWUubmFtZTs='
+CALLEE_NAME_DELETED_UNDER_AN_UNREAD_KEY = (
+    'dmFyIGsgPSBPYmplY3QuZ2V0T3duUHJvcGVydHlOYW1lcyhmdW5jdGlvbiAoKSB7fSlbMV07IFJlZmxlY3QuZGVsZXRlUHJvcGVydHko'
+    'YXJndW1lbnRzLmNhbGxlZSwgayk7IHJldHVybiBhcmd1bWVudHMuY2FsbGVlLm5hbWU7'
+)
+CALLEE_NAME_DEFINED_UNDER_AN_UNREAD_KEY = (
+    'Zm9yICh2YXIgayBpbiB7IG5hbWU6IDEgfSkgeyBPYmplY3QuZGVmaW5lUHJvcGVydHkoYXJndW1lbnRzLmNhbGxlZSwgaywgeyB2YWx1'
+    'ZTogJ3gnIH0pOyB9IHJldHVybiBhcmd1bWVudHMuY2FsbGVlLm5hbWU7'
+)
 
 AN_ENTRY_WHOSE_OWN_NAME_NO_FOLD_MAY_READ = {
     'a strict entry': Program(
@@ -545,6 +554,25 @@ AN_ENTRY_WHOSE_OWN_NAME_NO_FOLD_MAY_READ = {
     'a callee an eval replaces': Program(
         a_registry(F"k1: '{CALLEE_REPLACED_BY_AN_EVAL}'", "console.log(load('k1'));"),
         prints('y'),
+        Reading.SCRIPT,
+    ),
+    'a callee a method of the arguments object replaces': Program(
+        a_registry(
+            F"k1: '{CALLEE_REPLACED_BY_A_METHOD_OF_ARGUMENTS}'",
+            "console.log(load('k1'));",
+            before="Object.prototype.z = function () { this.callee = { name: 'x' }; };",
+        ),
+        prints('x'),
+        Reading.SCRIPT,
+    ),
+    'a name deleted under a key the text does not spell': Program(
+        a_registry(F"k1: '{CALLEE_NAME_DELETED_UNDER_AN_UNREAD_KEY}'", "console.log(JSON.stringify(load('k1')));"),
+        prints('""'),
+        Reading.SCRIPT,
+    ),
+    'a name defined under a key the text does not spell': Program(
+        a_registry(F"k1: '{CALLEE_NAME_DEFINED_UNDER_AN_UNREAD_KEY}'", "console.log(load('k1'));"),
+        prints('x'),
         Reading.SCRIPT,
     ),
 }

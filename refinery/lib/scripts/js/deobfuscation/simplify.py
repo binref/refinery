@@ -1061,9 +1061,9 @@ class JsSimplifications(PinnedUnitTransformer):
 
     def _folded_own_name(self, node: JsMemberExpression) -> Node | None:
         """
-        The name a function was recorded with (`refinery.lib.scripts.js.values.recorded_function_name`)
-        where *node* reads it as `arguments.callee.name` in its own code: `arguments.callee` answers
-        the function
+        The name a function was recorded with
+        (`refinery.lib.scripts.js.values.recorded_function_name`) where *node* reads it as
+        `arguments.callee.name` in its own code: `arguments.callee` answers the function
         (`refinery.lib.scripts.js.analysis.model.arguments_callee_is_its_function`) and no code may
         give it another name
         (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.function_keeps_its_name`). A

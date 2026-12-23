@@ -118,14 +118,28 @@ class InstallFamily(NamedTuple):
 
 
 CONVERSIONS = InstallFamily(
-    CONVERSION_KEYS, _TO_PRIMITIVE, CONVERSION_INSTALL_METHODS, frozenset({'set'}), stored=True, deleted=False, owned=False)
+    keys=CONVERSION_KEYS,
+    symbols=_TO_PRIMITIVE,
+    methods=CONVERSION_INSTALL_METHODS,
+    reflected=frozenset({'set'}),
+    stored=True,
+    deleted=False,
+    owned=False,
+)
 """
 The conversions of a function: an own `toString`, `valueOf` or `Symbol.toPrimitive`, or a new
 prototype.
 """
 
 NAMES = InstallFamily(
-    frozenset({'name'}), frozenset(), ACCESSOR_INSTALL_METHODS, frozenset({'deleteProperty'}), stored=False, deleted=True, owned=True)
+    keys=frozenset({'name'}),
+    symbols=frozenset(),
+    methods=ACCESSOR_INSTALL_METHODS,
+    reflected=frozenset({'deleteProperty'}),
+    stored=False,
+    deleted=True,
+    owned=True,
+)
 """
 The `name` of a function, which a plain store leaves as it is, since the property is not writable,
 and which an installer redefines and a `delete` takes away, leaving the empty one of
@@ -493,9 +507,10 @@ class ConversionInstalls:
 
     def spells_key(self, node: Node | None) -> bool | None:
         """
-        Whether the key expression *node* spells a conversion key: `True`, `False` when it spells
-        another key, `None` when it is known only at runtime. A member read named `toPrimitive`
-        counts whatever its object, and so does a name destructured from that key. A conditional is
+        Whether the key expression *node* spells a key of the family (`InstallFamily.keys`): `True`,
+        `False` when it spells another key, `None` when it is known only at runtime. A member read
+        named after one of its symbols, as `toPrimitive` is, counts whatever its object, and so does a
+        name destructured from that key. A conditional is
         read through its branches the way a name is read through its values (`_key_of_name`), and
         an element of a function's own `arguments` through the arguments its calls pass there.
         """
@@ -589,7 +604,7 @@ class ConversionInstalls:
                 atoms: Iterable[Binding | _ArgumentAt | bool | None]
                 if source is not name and source in self._keys:
                     atoms = (self._keys[source],)
-                elif isinstance(source, Binding) and _destructured_key(source) == 'toPrimitive':
+                elif isinstance(source, Binding) and _destructured_key(source) in self._family.symbols:
                     return True
                 else:
                     if isinstance(source, Binding):
@@ -1199,11 +1214,15 @@ class ConversionInstalls:
         copies: list[Node | None],
     ) -> bool:
         """
-        `_collect_install_sites` for the one installer *installer* the call *call* may run.
+        `_collect_install_sites` for the one installer *installer* the call *call* may run. Where
+        every function owns a property of the family already (`InstallFamily.owned`), a key the scan
+        cannot read may be one of its keys, so the call installs there as surely as one spelling it.
         """
+        unread = self._family.owned
         if installer in RECEIVER_INSTALL_METHODS:
             callee = strip_parens(call.callee)
-            if isinstance(callee, JsMemberExpression) and self.install_spelled(call, installer, -1) is True:
+            spelled = self.install_spelled(call, installer, -1)
+            if isinstance(callee, JsMemberExpression) and (spelled is True or unread and spelled is None):
                 sites.append(callee.object)
             return False
         arguments, hidden = _spread_out(call.arguments)
@@ -1213,7 +1232,7 @@ class ConversionInstalls:
                     return True
                 continue
             spelled = self.install_spelled(call, installer, target)
-            if spelled is True:
+            if spelled is True or unread and spelled is None:
                 sites.append(arguments[target])
             elif spelled is None and target == 0 and self._copies_a_source(installer, arguments, hidden):
                 copies.append(arguments[target])
