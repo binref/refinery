@@ -287,6 +287,15 @@ class TestAccessExtractor(TestUnitBase):
         ]
         self.assertEqual(self._extract(looped), expected)
 
+    def test_a_memo_chain_longer_than_the_length_its_value_declares_ends_at_that_length(self):
+        data = self.download_sample('1858693a66aafdacf78a254d5c392e6165b909696d1ed953d93610f4e6be7126')
+        shortened = self._patched(data, 0x35FDF, 20000, 2000)
+        expected = [
+            (path, b'ABCDEFGHIJ' * 100 if path == 'LargeData/0/LongMemo' else chunk)
+            for path, chunk in self._extract(data)
+        ]
+        self.assertEqual(self._extract(shortened), expected)
+
     def test_an_index_count_the_table_definition_cannot_hold_leaves_the_output_unchanged(self):
         data = self.download_sample('3dd8253db12a8f799efd3daba79533df3df259db43d0daaed369335012d609a4')
         patched = self._patched(data, 46 * 0x1000 + 0x2F, 0, 0xFFFFFFFF)

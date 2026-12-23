@@ -1094,7 +1094,7 @@ class AccessDatabase:
                 return None
             memo_data = result
         else:
-            memo_data = self._read_lval_chain(record_pointer)
+            memo_data = self._read_lval_chain(record_pointer, memo_length)
 
         if not memo_data:
             return None
@@ -1102,15 +1102,16 @@ class AccessDatabase:
             return bytes(memo_data)
         return _parse_type(ColumnType.TEXT, memo_data, len(memo_data), self._is_v3)
 
-    def _read_lval_chain(self, record_pointer: int) -> memoryview:
+    def _read_lval_chain(self, record_pointer: int, length: int) -> memoryview:
         parts = bytearray()
         visited: set[int] = set()
-        while record_pointer and record_pointer not in visited:
+        while record_pointer and record_pointer not in visited and len(parts) < length:
             visited.add(record_pointer)
             if (record := self._get_overflow_record(record_pointer)) is None:
                 break
             record_pointer, = struct.unpack_from('<I', record, 0)
             parts.extend(record[4:])
+        del parts[length:]
         return memoryview(parts)
 
     def _get_overflow_record(self, record_pointer: int) -> memoryview | None:
