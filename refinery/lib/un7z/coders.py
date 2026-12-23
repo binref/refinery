@@ -426,32 +426,47 @@ def _filter_riscv(data: bytes | bytearray | memoryview, props: bytes) -> bytearr
     return buf
 
 
+_AES_CYCLES_POWER_MAX = 24
+_AES_CYCLES_POWER_NO_HASHING = 0x3F
+
+
+def _derive_aes256sha256_key(cycles_power: int, salt: bytes, password: bytes) -> bytes:
+    key_material = salt + password
+    if cycles_power == _AES_CYCLES_POWER_NO_HASHING:
+        return key_material[:32].ljust(32, b'\0')
+    if cycles_power > _AES_CYCLES_POWER_MAX:
+        raise SzUnsupportedMethod(F'AES-256-SHA-256 key derivation with 2^{cycles_power} rounds is not supported.')
+    h = hashlib.sha256()
+    for i in range(1 << cycles_power):
+        h.update(key_material)
+        h.update(i.to_bytes(8, 'little'))
+    return h.digest()
+
+
 def _decrypt_aes256sha256(
     data: bytes | bytearray | memoryview,
     props: bytes,
     password: str | bytes,
 ) -> bytes:
-    if len(props) < 2:
-        raise SzCorruptArchive('AES-256-SHA-256 properties too short.')
-    first_byte = props[0]
-    num_cycles_power = first_byte & 0x3F
-    salt_size = ((first_byte >> 7) & 1) + (props[1] >> 4)
-    iv_size = ((first_byte >> 6) & 1) + (props[1] & 0x0F)
-    prop_data = props[2:]
-    salt = bytes(prop_data[:salt_size])
-    iv = bytes(prop_data[salt_size:salt_size + iv_size])
-    iv = iv + b'\x00' * (16 - len(iv))
+    cycles_power = 0
+    salt = iv = b''
+    if props:
+        first_byte = props[0]
+        cycles_power = first_byte & 0x3F
+        if first_byte & 0xC0:
+            if len(props) < 2:
+                raise SzCorruptArchive('AES-256-SHA-256 properties too short.')
+            salt_size = ((first_byte >> 7) & 1) + (props[1] >> 4)
+            iv_size = ((first_byte >> 6) & 1) + (props[1] & 0x0F)
+            prop_data = props[2:]
+            salt = bytes(prop_data[:salt_size])
+            iv = bytes(prop_data[salt_size:salt_size + iv_size])
+    iv = iv.ljust(16, b'\0')
     if isinstance(password, str):
         password = password.encode('utf-16-le')
     elif isinstance(password, (bytes, bytearray, memoryview)):
         password = bytes(password).decode('utf-8').encode('utf-16-le')
-    key_material = salt + password
-    num_rounds = 1 << num_cycles_power
-    h = hashlib.sha256()
-    for i in range(num_rounds):
-        h.update(key_material)
-        h.update(i.to_bytes(8, 'little'))
-    key = h.digest()
+    key = _derive_aes256sha256_key(cycles_power, salt, password)
     try:
         from Cryptodome.Cipher import AES
     except ImportError:

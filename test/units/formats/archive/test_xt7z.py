@@ -18,7 +18,10 @@ from refinery.lib.un7z import (
     SzPasswordRequired,
     SzUnsupportedMethod,
 )
+from Cryptodome.Cipher import AES
+
 from refinery.lib.un7z.coders import (
+    CODEC_AES256SHA256,
     CODEC_ARM,
     CODEC_ARM64,
     CODEC_ARMT,
@@ -38,6 +41,16 @@ def _filter_empty_input(codec_id: bytes, properties: bytes) -> bytes:
     coder = Coder(codec_id=codec_id, num_in_streams=1, num_out_streams=1, properties=properties)
     folder = Folder(coders=[coder], bind_pairs=[], packed_indices=[0], unpack_sizes=[0])
     return bytes(decompress_folder(folder, [memoryview(b'')]))
+
+
+_SIMPLE_ARCHIVE_AES_PROPERTIES = bytes.fromhex('530ff859ee94e504551ff3b54819ac695c2a')
+_SIMPLE_ARCHIVE_AES_STREAM = bytes.fromhex('c146592b709c30a2a8228c2cae121d12a8b7e36a6bf6176bcd246146c870dfa4')
+
+
+def _aes_decrypt(properties: bytes, password: str = 'boom') -> bytes:
+    coder = Coder(codec_id=CODEC_AES256SHA256, num_in_streams=1, num_out_streams=1, properties=properties)
+    folder = Folder(coders=[coder], bind_pairs=[], packed_indices=[0], unpack_sizes=[len(_SIMPLE_ARCHIVE_AES_STREAM)])
+    return bytes(decompress_folder(folder, [memoryview(_SIMPLE_ARCHIVE_AES_STREAM)], password))
 
 
 class Test7zipFileExtractor(TestUnitBase):
@@ -554,6 +567,25 @@ class TestUn7zDirect(TestUnitBase):
         ar = SzArchive(data)
         with self.assertRaises(SzPasswordRequired):
             ar.files[0].decompress()
+
+    def test_aes_cycle_power_above_24_is_unsupported(self):
+        for power in (25, 62):
+            properties = bytes([0x40 | power]) + _SIMPLE_ARCHIVE_AES_PROPERTIES[1:]
+            with self.assertRaises(SzUnsupportedMethod):
+                _aes_decrypt(properties)
+
+    def test_aes_cycle_power_63_uses_the_padded_password_as_key(self):
+        properties = bytes([0x40 | 63]) + _SIMPLE_ARCHIVE_AES_PROPERTIES[1:]
+        key = 'boom'.encode('utf-16le').ljust(32, b'\0')
+        iv = _SIMPLE_ARCHIVE_AES_PROPERTIES[2:]
+        expected = AES.new(key, AES.MODE_CBC, iv).decrypt(_SIMPLE_ARCHIVE_AES_STREAM)
+        self.assertEqual(_aes_decrypt(properties), expected)
+
+    def test_aes_one_byte_properties_have_no_salt_and_no_iv(self):
+        self.assertEqual(_aes_decrypt(bytes([0x01])), _aes_decrypt(bytes([0x41, 0x00, 0x00])))
+
+    def test_aes_empty_properties_mean_one_round_without_salt_and_iv(self):
+        self.assertEqual(_aes_decrypt(b''), _aes_decrypt(bytes([0x40, 0x00, 0x00])))
 
     def test_directory_entry_returns_empty(self):
         data = base64.b64decode(self.DIR_ARCHIVE)
