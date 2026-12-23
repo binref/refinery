@@ -1,7 +1,7 @@
 import datetime
 
 from refinery.lib.dotnet.deserialize import BinaryFormatterParser, ClassWithMembersAndTypes, Overflow
-from refinery.lib.dotnet.header import Index, NetMetaDataTables, NetTable
+from refinery.lib.dotnet.header import Index, NetMetaDataTables, NetTable, ParserException
 from refinery.lib.dotnet.resources import NetManifestResource, DotNetStructReader
 from refinery.lib.dotnet.signatures import (
     ArrayTypeSig,
@@ -12,6 +12,14 @@ from refinery.lib.dotnet.signatures import (
 )
 
 from .. import TestBase
+
+
+BITMAP_RECORDS_BEFORE_DATA_ARRAY = bytes.fromhex(
+    '0001000000FFFFFFFF01000000000000000C020000005153797374656D2E44726177696E672C'
+    '2056657273696F6E3D322E302E302E302C2043756C747572653D6E65757472616C2C20507562'
+    '6C69634B6579546F6B656E3D6230336635663766313164353061336105010000001553797374'
+    '656D2E44726177696E672E4269746D61700100000004446174610702020000000903000000'
+)
 
 
 class TestDotNetParser(TestBase):
@@ -366,6 +374,26 @@ class TestDotNetParser(TestBase):
         result = BinaryFormatterParser(truncated, dereference=False)
         self.assertEqual(len(result), 1)
         self.assertIsInstance(result[0], Overflow)
+
+    def test_array_of_null_primitives_is_refused(self):
+        stream = BITMAP_RECORDS_BEFORE_DATA_ARRAY + bytes.fromhex('0F030000000300000011')
+        with self.assertRaises(ParserException):
+            BinaryFormatterParser(stream, dereference=False)
+
+    def test_array_of_string_primitives_is_refused(self):
+        stream = BITMAP_RECORDS_BEFORE_DATA_ARRAY + bytes.fromhex('0F030000000300000012')
+        with self.assertRaises(ParserException):
+            BinaryFormatterParser(stream, dereference=False)
+
+    def test_member_of_primitive_type_null_is_refused(self):
+        stream = BITMAP_RECORDS_BEFORE_DATA_ARRAY.replace(B'Data\x07\x02', B'Data\x00\x11')
+        with self.assertRaises(ParserException):
+            BinaryFormatterParser(stream, dereference=False)
+
+    def test_member_of_primitive_type_string_is_refused(self):
+        stream = BITMAP_RECORDS_BEFORE_DATA_ARRAY.replace(B'Data\x07\x02', B'Data\x00\x12')
+        with self.assertRaises(ParserException):
+            BinaryFormatterParser(stream, dereference=False)
 
 
 class TestDotNetTables(TestBase):

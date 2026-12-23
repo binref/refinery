@@ -87,6 +87,12 @@ class DotNetRsrcReader(DotNetStructReader):
             self._dn_raise(F'Invalid type {t} for string value with code.')
         return self.read_dn_length_prefixed_string()
 
+    def read_dn_primitive_value_type(self):
+        tc = PrimitiveTypeCode(self.u8())
+        if tc in (PrimitiveTypeCode.Null, PrimitiveTypeCode.LengthPrefixedString):
+            self._dn_raise(F'Invalid type {tc.name} for a primitive value.')
+        return tc
+
     def read_dn_primitive_type(self, tc: PrimitiveTypeCode | None = None):
         if tc is None:
             tc = PrimitiveTypeCode(self.u8())
@@ -140,7 +146,7 @@ class Record(DotNetStruct):
 
     def _binary_type(self, reader: DotNetRsrcReader, tc: BinaryTypeCode):
         if tc == BinaryTypeCode.Primitive:
-            return PrimitiveTypeCode(reader.u8())
+            return reader.read_dn_primitive_value_type()
         if tc == BinaryTypeCode.SystemClass:
             return reader.read_dn_length_prefixed_string()
         if tc == BinaryTypeCode.Class:
@@ -386,7 +392,7 @@ class ArraySinglePrimitive(Record):
     def _parse(self, reader: DotNetRsrcReader):
         self.ObjectId = reader.u32()
         self.Length = reader.u32()
-        self.PrimitiveType = tc = PrimitiveTypeCode(reader.u8())
+        self.PrimitiveType = tc = reader.read_dn_primitive_value_type()
         if tc == PrimitiveTypeCode.Byte:
             self.Value = reader.read(self.Length)
         else:
