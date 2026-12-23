@@ -32,6 +32,7 @@ from test.lib.scripts.js.run import deobfuscate_source
 
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
+from refinery.lib.scripts.js.analysis.intrinsics import UnfollowedWriteRefusals
 from refinery.lib.scripts.js.deobfuscation.selfchecks import JsSelfCheckFolding
 from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
@@ -615,6 +616,37 @@ class TestASelfCheckAsksAboutAConversionOnlyWhereNothingElseStopsTheFold(TestBas
             console.log(saved.length);
         ''')
         self.assertFalse(self._waits(source))
+
+    @staticmethod
+    def _refuses_for_an_unfollowed_write(source: str) -> bool:
+        ast = JsParser(source).parse()
+        refusals = UnfollowedWriteRefusals()
+        transformer = JsSelfCheckFolding()
+        transformer.models = ModelCache(ast, refusals=refusals)
+        transformer.visit(ast)
+        return refusals.refused
+
+    def test_a_check_another_question_refuses_tells_the_run_of_no_write_it_does_not_follow(self):
+        unfollowed = 'var c = {}; c[process.argv[2]][process.argv[3]] = 1;'
+        sources = {
+            'a hash guard comparing against another constant': guarded(
+                DOUBLE,
+                'double',
+                42,
+                DOUBLE_42 + 1,
+                'console.log(guarded(21));',
+                before=unfollowed,
+            ),
+            'a line-break check over a function given its own conversion': checked(
+                r'var n = function () { const t = function () { const r = new RegExp("\n"); return r.test(n); }; '
+                r'if (t()) { console.log("tampered"); } }; n.toString = function () { return "\n"; }; return n();',
+                before=unfollowed,
+            ),
+        }
+        self.assertEqual(
+            {label: self._refuses_for_an_unfollowed_write(source) for label, source in sources.items()},
+            {label: False for label in sources},
+        )
 
     def test_a_hash_guard_comparing_against_another_constant_leaves_nothing_waiting(self):
         tail = inspect.cleandoc('''

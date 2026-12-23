@@ -780,6 +780,7 @@ class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
                 if model.reading_the_whole_program(
                     partial(effects.function_conversion_untouched, subject, (hashed.subject,))
                 )
+                and effects.builtin_writes_followed()
             ]
         if folds or alone:
             self._submit(_Folds(program, folds, decided, alone, statics))
@@ -863,6 +864,8 @@ class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
             return []
         if not effects.function_conversion_untouched(value, (subject,)):
             return []
+        if not effects.builtin_writes_followed():
+            return []
         return calls
 
     @staticmethod
@@ -874,16 +877,16 @@ class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
         store a key the conversion reads
         (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.conversion_keys_unwritten`),
         or the `test` the check calls, or a key that reads besides
-        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.method_keys_unwritten`), and
-        the scan follows every write
-        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.builtin_writes_followed`). The
-        last is asked last, since a no to it is told the run.
+        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.method_keys_unwritten`). None
+        of these tells the run anything, so the caller asks them before the questions that do: the
+        conversion of the function itself, which may wait for the settled tree, and whether the
+        scan follows every write
+        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.builtin_writes_followed`).
         """
         return (
             effects.read_chain_intact(function_type)
             and effects.conversion_keys_unwritten(function_type)
             and effects.method_keys_unwritten('RegExp', 'test')
-            and effects.builtin_writes_followed()
         )
 
     @staticmethod
@@ -961,6 +964,8 @@ class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
             return None
         if not effects.function_conversion_untouched(subject, (hashed.subject,)):
             return None
+        if not effects.builtin_writes_followed():
+            return None
         return declarator, hashed
 
     @staticmethod
@@ -972,13 +977,13 @@ class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
     ) -> JsFunctionNode | None:
         """
         The function whose text *hashed* hashes, when it and every helper the hash runs are in place
-        before the call, a property read on it runs nothing, no write may replace the `toString` the
-        helpers call on it
-        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.method_keys_unwritten`), and
-        the scan follows every write, as a write under a key it cannot bound may replace any method
-        the helpers call
+        before the call, a property read on it runs nothing, and no write may replace the
+        `toString` the helpers call on it
+        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.method_keys_unwritten`).
+        Whether the scan follows every write, as a write under a key it cannot bound may replace any
+        method the helpers call, is the callers' last question
         (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.builtin_writes_followed`),
-        asked last, since a no to it is told the run.
+        since a no to it is told the run.
         """
         subject_binding, subject = recognizer.function_held_by(hashed.subject)
         if subject_binding is None or subject is None:
@@ -988,7 +993,7 @@ class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
                 return None
         if not effects.read_chain_intact(type(subject)):
             return None
-        if not effects.method_keys_unwritten('Function', 'toString') or not effects.builtin_writes_followed():
+        if not effects.method_keys_unwritten('Function', 'toString'):
             return None
         return subject
 

@@ -4,7 +4,7 @@ import inspect
 
 from typing import Callable
 
-from test import TestBase, backlog, lines_executed, opportunity, skipped_without_pin
+from test import TestBase, backlog, lines_executed, opportunity, skipped_without_pin, todo
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import (
@@ -1446,3 +1446,15 @@ class TestANamespaceCodeTheFileCannotReadReachesStaysWhole(TestBase):
     def test_each_program_still_prints_what_it_pins(self):
         rows = A_NAMESPACE_CODE_THE_FILE_CANNOT_READ_REACHES_IN_A_SCRIPT
         each_program_still_prints_what_it_pins(self, rows)
+
+
+@requires_node
+class TestANamespaceReadsAKeyCodeHandedTheObjectConstructorGaveEveryObject(TestBase):
+
+    @todo
+    def test_under_either_model(self):
+        source = 'function w(O) { O.prototype.z = 9; } w(Object); var NS = {}; NS.a = 1; NS.b = 2; console.log(NS.a, NS.b, NS.z);'
+        self.assertEqual(
+            {strict: behavior(folded(source, strict=strict)) for strict in (False, True)},
+            {strict: behavior(source) for strict in (False, True)},
+        )

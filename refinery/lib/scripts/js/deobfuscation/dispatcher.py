@@ -790,11 +790,11 @@ def _holes_read_undefined(cache: ModelCache, elements: list[Expression | None]) 
     payload array, so what it finds is whatever `Array.prototype` answers there, and a file that
     wrote that prototype by name, wrote the index on it, handed it to code that may write any key,
     or wrote the index through a value no name leads to, answers something else
-    (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.holes_unwritten`). A hole behind a
-    spread stands at an index the literal does not show, so such a payload is refused. Whether the
-    scan follows every write is not asked, as
-    `refinery.lib.scripts.js.deobfuscation.helpers.property_absent_from_written_chain` does not ask
-    it.
+    (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.holes_unwritten`), and so may a
+    write under a key the scan cannot bound, which leaves it not following every write
+    (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.builtin_writes_followed`, asked
+    last, as a no is told the run). A hole behind a spread stands at an index the literal does not
+    show, so such a payload is refused. A payload without holes asks nothing.
     """
     holes: list[int] = []
     for index, element in enumerate(elements):
@@ -805,7 +805,9 @@ def _holes_read_undefined(cache: ModelCache, elements: list[Expression | None]) 
     if not holes:
         return True
     effects = cache.effects
-    return effects.chain_roots_unwritten(list) and effects.holes_unwritten(holes)
+    if not effects.chain_roots_unwritten(list) or not effects.holes_unwritten(holes):
+        return False
+    return effects.builtin_writes_followed()
 
 
 def _read_dispatch(

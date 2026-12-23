@@ -5,7 +5,7 @@ import time
 
 from typing import Callable
 
-from test import TestBase, backlog, opportunity, skipped_without_pin, wontfix
+from test import TestBase, backlog, opportunity, skipped_without_pin, todo, wontfix
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.deobfuscation.dispatcher_programs import (
     A_LENGTH_HELPER,
@@ -684,6 +684,10 @@ A_DISPATCH_WHOSE_PAYLOAD_HOLDS_A_HOLE = {
         dict_lines=['"f1": function() { var [a, b, c] = p; return a + b + c; }'],
         tail_lines=['console.log((p = ["first", , "third"], d("f1")));'],
     ): 'firstXthird\n',
+    '[][(process.argv[9] || \'__proto__\')][(process.argv[9] || \'1\')] = \'X\';\n' + a_dispatcher(
+        dict_lines=['"f1": function() { var [a, b, c] = p; return a + b + c; }'],
+        tail_lines=['console.log((p = ["first", , "third"], d("f1")));'],
+    ): 'firstXthird\n',
     'function w(O) { O.prototype[1] = \'X\'; }\nw(Object);\n' + a_dispatcher(
         dict_lines=['"f1": function() { var [a, b, c] = p; return a + b + c; }'],
         tail_lines=['console.log((p = ["first", , "third"], d("f1")));'],
@@ -700,6 +704,22 @@ class TestADispatcherPayloadHoleIsTheChainsToAnswer(TestBase):
 
     def test_a_payload_position_no_element_was_written_in_finds_what_the_chain_holds(self):
         each_program_still_prints(self, A_DISPATCH_WHOSE_PAYLOAD_HOLDS_A_HOLE)
+
+
+A_DISPATCH_UNPACKING_ITS_PAYLOAD_THROUGH_AN_ITERATOR_THE_PROGRAM_REPLACED = {
+    'Array.prototype[Symbol.iterator] = function* () { yield \'X\'; };\n' + a_dispatcher(
+        dict_lines=['"f1": function() { var [a, b, c] = p; return a + b + c; }'],
+        tail_lines=['console.log((p = ["first", "second", "third"], d("f1")));'],
+    ): 'Xundefinedundefined\n',
+}
+
+
+@requires_node
+class TestADispatcherUnpacksItsPayloadAsTheIteratorOfAnArrayDoes(TestBase):
+
+    @todo
+    def test_an_unpacking_moved_into_parameters_steps_the_iterator_the_program_installed(self):
+        each_program_still_prints(self, A_DISPATCH_UNPACKING_ITS_PAYLOAD_THROUGH_AN_ITERATOR_THE_PROGRAM_REPLACED)
 
 
 A_DISPATCH_WRITTEN_INTO_ANOTHER_DISPATCHS_PAYLOAD = {
