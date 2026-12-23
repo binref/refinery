@@ -191,9 +191,9 @@ class JsSimplifications(PinnedUnitTransformer):
     Two edits do show the models a fact the held ones lack: a string written where an answer assumed
     a key it could not read is none of the names its reader looked for, or a string spelling a name
     whose readers look at every string, which any fold collapsing a key may write (`visit`,
-    `refinery.lib.scripts.js.analysis.model.SemanticModel.literal_shows_a_name`); and the
-    name of a constructor written where the scan then records a write or a hand-off through it. Such
-    a fold renews the models before the next decision (`cache`).
+    `refinery.lib.scripts.js.analysis.model.SemanticModel.literal_shows_a_name`); and the name of a
+    constructor written where the scan then records a write or a hand-off through it. Such a fold
+    renews the models before the next decision (`cache`).
 
     The same argument covers the freshness the effect model reports for a container base. A binding
     is judged fresh only when this pass owns every value it takes, and the pass adds no value to any
@@ -263,10 +263,10 @@ class JsSimplifications(PinnedUnitTransformer):
         Visit *node*, and make a renewal due where the replacement a fold returns for it reads as a
         key *node* did not read as, a string, a number, a boolean or `null`, and that key shows the
         held models a fact
-        (`refinery.lib.scripts.js.analysis.model.SemanticModel.literal_shows_a_name`). Every fold
-        returns its replacement through
-        here, so a key that `String.fromCharCode`, a `join`, a sequence or a conditional collapses
-        to is seen as surely as one an operator computes. The dispatch of
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.literal_shows_a_name`): every fold
+        returns its replacement through here, so a key that `String.fromCharCode`, a `join`, a
+        sequence or a conditional collapses to is seen as surely as one an operator computes. The
+        dispatch of
         `refinery.lib.scripts.Visitor.visit` is written out rather than called, so that a deep tree
         costs this pass no more stack than it costs any other transform.
 

@@ -952,6 +952,9 @@ def _written_part(
             continue
         if isinstance(node, JsCallExpression):
             for install in accessor_installs(node):
+                if install.target is None:
+                    followable = False
+                    continue
                 record(aliases.names_at(install.target, assumed), install.key)
                 if install.key is not None and reach.unattributed(install.target):
                     ownerless.add(install.key)

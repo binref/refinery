@@ -954,6 +954,15 @@ A_COPY_THAT_SHOWS_THE_MODELS_A_FACT = (
     ' var B = {y: 1}; console.log(B.y, t(function (s) { return s; }));',
     'function f() { var O = {a: function () { FREE = 1; }, n: 1}; O.a(); return O.n; }'
     ' function g() { var P = {b: FREE, m: 2}; return P.b; } f(); console.log(g());',
+    'var A = {f: function (x, y) { return x + y; }}; Object[A.f("define", "Property")](Object.prototype, "q", {value: 1});'
+    ' var B = {y: 1}; console.log(B.q);',
+    'function m() { var A = {f: function (x, y) { return x + y; }}; return ("constr" + "uc") + A.f("t", "or"); }'
+    ' var B = {y: 1}; console.log(B.y, m());',
+    'var C = {x: 1}; var w = globalThis; function f() { var O = {a: w, n: 1}; return ("C" in O.a) + O.n; } console.log(f(), C.x);',
+    'var C = {x: 1}; var w = globalThis; function f() { var O = {a: w, n: 0}; var s = 0; for (var k in O.a) { if (k === "C") s++; }'
+    ' return s + O.n; } console.log(f(), C.x);',
+    'var C = {x: 1}; var w = globalThis; function f() { var O = {a: w, n: 0}; var c = {...O.a}; return ("C" in c) + O.n; }'
+    ' console.log(f(), C.x);',
 )
 
 

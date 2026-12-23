@@ -75,6 +75,7 @@ from refinery.lib.scripts.js.keys import (
     NO_IS_STRICTER,
     KeyAssumptions,
     KeyReveals,
+    installers_read,
     key_is,
     key_may_be,
     key_text,
@@ -2322,23 +2323,28 @@ class EffectJudgments:
     def _call_use(self, call: JsCallExpression, read: Node, depth: int) -> FunctionUse:
         """
         `_function_read_use` for a function read as the callee or an argument of *call*. A call
-        through a key known only at runtime may run an installer, and so is a `CONVERSION`.
+        through a key known only at runtime, which the callee may read through the forms that hand
+        a value on (`refinery.lib.scripts.js.keys.installers_read`), may run an installer, and so is
+        a `CONVERSION`, as is a call of an installer that may install a conversion on the function.
         """
         callee = strip_parens(call.callee)
         if callee is read:
             return FunctionUse.IN_PLACE
-        if isinstance(callee, JsMemberExpression) and key_text(callee) is None:
+        if any(key_text(member) is None for member, _ in installers_read(call)):
             return FunctionUse.CONVERSION
         if (installs := self.conversion_installs) is None:
             return FunctionUse.CONVERSION
-        installer = installs.installer_of_call(call)
-        if installer is not None:
+        installers = installs.installers_of_call(call)
+        if installers:
             for target, argument in enumerate(call.arguments):
                 argument = strip_parens(argument)
                 if isinstance(argument, JsSpreadElement):
                     break
                 if argument is read:
-                    return self._install_use(call, installer, target)
+                    uses = {self._install_use(call, installer, target) for installer in installers}
+                    if FunctionUse.CONVERSION in uses or len(uses) > 1:
+                        return FunctionUse.CONVERSION
+                    return uses.pop()
             return FunctionUse.CONVERSION
         if self.trusted_intrinsic(call.callee) == 'String':
             return FunctionUse.IN_PLACE

@@ -86,7 +86,9 @@ from refinery.lib.scripts.js.model import (
     JsImportDeclaration,
     JsLabeledStatement,
     JsMemberExpression,
+    JsObjectExpression,
     JsPropertyDefinition,
+    JsSpreadElement,
     JsStaticBlock,
     JsSwitchCase,
     JsSwitchStatement,
@@ -866,12 +868,14 @@ def hand_over_site(node: Node) -> bool:
     """
     Whether *node* is a place where a call may be handed the global object or a use may see which
     names it carries: a name or a `this` an argument of a call may evaluate to
-    (`refinery.lib.scripts.js.analysis.model.call_whose_argument_may_be`), a `for-in` statement, or
-    a test whether an object carries a property
-    (`refinery.lib.scripts.js.analysis.model.presence_test`).
+    (`refinery.lib.scripts.js.analysis.model.call_whose_argument_may_be`), a `for-in` statement, an
+    object spread into an object literal, which copies every name it carries, or a test whether an
+    object carries a property (`refinery.lib.scripts.js.analysis.model.presence_test`).
     """
     if isinstance(node, (JsIdentifier, JsThisExpression)):
         return call_whose_argument_may_be(node) is not None
+    if isinstance(node, JsSpreadElement):
+        return isinstance(node.parent, JsObjectExpression)
     return isinstance(node, JsForInStatement) or presence_test(node) is not None
 
 

@@ -105,11 +105,14 @@ from refinery.lib.scripts.js.keys import (
     accessor_installs,
     call_argument,
     call_code_texts,
+    call_reading_an_installer,
     code_key,
     code_texts,
     concatenation_spells,
     evaluates_to_a_primitive,
     expression_key,
+    installers_read,
+    installs_read_off,
     key_is,
     key_may_be,
     key_named,
@@ -2249,15 +2252,17 @@ def opaque_global_write(member: JsMemberExpression, may_be_global: Callable[[Nod
     string literal (`window[expr] = x`), or a call of *member* that installs on such a value under
     a key it does not bound (`refinery.lib.scripts.js.keys.accessor_installs`), as
     `globalThis.__defineGetter__(k, f)` does for a `k` the text does not spell and
-    `Object.defineProperties(globalThis, d)` does for any.
+    `Object.defineProperties(globalThis, d)` does for any, read through the forms that hand the
+    installer on as well (`refinery.lib.scripts.js.keys.call_reading_an_installer`), and an
+    install on an object the call names nowhere, which may be the global object.
     """
     if is_member_write_target(member):
         return key_text(member) is None and may_be_global(member.object)
-    call = call_of(member)
-    if not isinstance(call, JsCallExpression):
+    call = call_reading_an_installer(member)
+    if call is None:
         return False
     return any(
-        install.key is None and may_be_global(install.target)
+        install.key is None and (install.target is None or may_be_global(install.target))
         for install in accessor_installs(call)
     )
 
@@ -9174,29 +9179,32 @@ class SemanticModel:
         What *node* installs that a read or a store of a global name may run, as far as its code
         tells (`installs_in_code`), recording what it assumes of a key it cannot read in *assumed*,
         or `None` where it installs nothing. A member naming an installer
-        (`refinery.lib.scripts.js.keys.accessor_install_method`) installs under the keys of its
-        call; a computed key that names no installer statically is not one. The installer called
-        otherwise than as the callee of its member, a call spreading its arguments from the first
-        on, which names no object the install is made on, an install without a key, a pattern
-        binding an installer out of an object (`_destructures_an_installer`), and a write of
-        `__proto__` on what may be the global object, which swaps in a prototype that may carry an
-        inherited setter, install under keys no one bounds.
+        (`refinery.lib.scripts.js.keys.accessor_install_method`) installs under the keys of the
+        call its callee reads the installer off it in, through the forms that hand it on
+        (`refinery.lib.scripts.js.keys.call_reading_an_installer`); a computed key that names no
+        installer statically is not one. The installer read otherwise than as what a call calls, a
+        call spreading its arguments from the first on, which names no object the install is made
+        on, an install without a key, a pattern binding an installer out of an object
+        (`_destructures_an_installer`), and a write of `__proto__` on what may be the global object,
+        which swaps in a prototype that may carry an inherited setter, install under keys no one
+        bounds.
         """
         if _destructures_an_installer(node, assumed):
             return ANY_INSTALL
         if not isinstance(node, JsMemberExpression):
             return None
         if accessor_install_method(node, assumed) is not None:
-            call = enclosing_operator(node)
-            if not isinstance(call, JsCallExpression) or strip_parens(call.callee) is not node:
-                return ANY_INSTALL
-            if isinstance(call_argument(call, 0), JsSpreadElement):
+            call = call_reading_an_installer(node)
+            if call is None or isinstance(call_argument(call, 0), JsSpreadElement):
                 return ANY_INSTALL
             keys: set[str] = set()
-            for install in accessor_installs(call):
-                if install.key is None:
-                    return ANY_INSTALL
-                keys.add(install.key)
+            for callee, receiver in installers_read(call):
+                if callee is not node:
+                    continue
+                for install in installs_read_off(call, callee, receiver):
+                    if install.key is None:
+                        return ANY_INSTALL
+                    keys.add(install.key)
             return GlobalInstalls(False, frozenset(keys))
         if (
             is_member_write_target(node)
@@ -10468,11 +10476,29 @@ class SemanticModel:
         sources: list[Binding] = []
         for value in values:
             for leaf in object_leaves(value, known):
-                if self._base_is_the_global_object(leaf):
+                if self._base_is_the_global_object(leaf) or self._reads_the_global_object_off_itself(leaf):
                     direct = True
                 elif isinstance(leaf, JsIdentifier) and (source := self.resolve(leaf)) is not None:
                     sources.append(source)
         return direct, tuple(sources)
+
+    def _reads_the_global_object_off_itself(self, node: Node | None) -> bool:
+        """
+        Whether *node* reads the global object off itself under keys it spells: a chain of member
+        accesses, each under a spelling of the object (`GLOBAL_OBJECT_ALIASES`), on the object
+        under the narrow reading (`_base_is_the_global_object`), as `window.self` and
+        `globalThis.globalThis` do. A key only the runtime resolves is read as none of them, which
+        the model records (`refinery.lib.scripts.js.keys.key_is`): a name given `window[k]` would
+        otherwise hold the object wherever an obfuscator reads a global under a decoded key.
+        """
+        node = strip_parens(node)
+        while isinstance(node, JsMemberExpression):
+            if not key_is(node, GLOBAL_OBJECT_ALIASES, self.assumed_keys):
+                return False
+            node = strip_parens(node.object)
+            if self._base_is_the_global_object(node):
+                return True
+        return False
 
     def _global_an_alias_write_creates(self, member: JsMemberExpression) -> str | None:
         """
@@ -10937,9 +10963,9 @@ class SemanticModel:
         (`hand_over_site`), holds the object for `_hand_over_at` to judge, as far as the code of its
         unit tells: `_Holding.ALWAYS` where it does whatever the names holding the object are, or
         the bindings of which one holding the object makes it hold it, none where it never does. A
-        name or a `this` handed to a call is the one to hold it; for a `for-in` or a test whether
-        an object carries a property (`presence_test`), any of the values that object may evaluate
-        to (`_names_an_object_may_be`).
+        name or a `this` handed to a call is the one to hold it; for a `for-in`, an object spread
+        into an object literal, or a test whether an object carries a property (`presence_test`),
+        any of the values that object may evaluate to (`_names_an_object_may_be`).
         """
         if isinstance(site, (JsIdentifier, JsThisExpression)):
             if call_whose_argument_may_be(site) is None:
@@ -10947,6 +10973,8 @@ class SemanticModel:
             leaves: list[Node] = [site]
         elif isinstance(site, JsForInStatement):
             leaves = [*_names_an_object_may_be(site.right)]
+        elif isinstance(site, JsSpreadElement):
+            leaves = [*_names_an_object_may_be(site.argument)]
         elif (test := presence_test(site)) is not None:
             leaves = [*_names_an_object_may_be(test[0])]
         else:
@@ -10984,7 +11012,8 @@ class SemanticModel:
         """
         What the site *node* of the hand-overs of a piece (`hand_over_site`) does with the global
         object: hands it to a call that may read a property of it, lists its keys, enumerates its
-        names, or asks whether it carries the name of a script binding that reaches it
+        names, copies them into an object literal (`{...window}`), or asks whether it carries the
+        name of a script binding that reaches it
         (`presence_test`, `_record_global_object_alias_references`), which a key only the run
         computes may be.
         """
@@ -10999,6 +11028,8 @@ class SemanticModel:
             return _HandOver()
         if isinstance(node, JsForInStatement):
             return _HandOver(seen=self._global_object_subject(node.right))
+        if isinstance(node, JsSpreadElement):
+            return _HandOver(seen=self._global_object_subject(node.argument))
         if (test := presence_test(node)) is not None:
             tested, asked = test
             subject = self._global_object_subject(tested)

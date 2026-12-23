@@ -769,48 +769,85 @@ def spelled_upward(node: Node, text: str, string: bool) -> Iterator[tuple[Node, 
 
 class AccessorInstall(NamedTuple):
     """
-    An install a call may make: *target* is the expression naming the object it installs on, and
-    *key* the property it installs, `None` where the install is not bounded to one key.
+    An install a call may make: *target* is the expression naming the object it installs on,
+    `None` where the call names it nowhere, as a spread of its arguments does, and *key* the
+    property it installs, `None` where the install is not bounded to one key.
     """
-    target: Node
+    target: Node | None
     key: str | None
 
 
-def installer_read(call: JsCallExpression | JsNewExpression) -> tuple[JsMemberExpression | None, bool]:
+def installers_read(call: JsCallExpression | JsNewExpression) -> list[tuple[JsMemberExpression, bool]]:
     """
-    The member access the callee of *call* reads the function it calls off, through parentheses
-    and the last operand of a comma, as `(0, Object.defineProperty)(...)` calls `defineProperty`,
-    with whether a comma stands between, which leaves the call no receiver; `None` where the callee
-    is no member access.
+    Every member access the callee of *call* may read the function it calls off, through the forms
+    that hand a value on: parentheses, the last operand of a comma, either operand of `||`, `&&`
+    and `??`, and either branch of a conditional, as `(0, o.f)(...)` calls `o.f`; each with
+    whether the call keeps the object of the access as its receiver, which only parentheses do.
     """
-    callee = strip_parens(call.callee)
-    through_a_comma = False
-    while isinstance(callee, JsSequenceExpression) and callee.expressions:
-        callee = strip_parens(callee.expressions[-1])
-        through_a_comma = True
-    if not isinstance(callee, JsMemberExpression):
-        return None, through_a_comma
-    return callee, through_a_comma
+    found: list[tuple[JsMemberExpression, bool]] = []
+    pending: list[tuple[Node | None, bool]] = [(call.callee, True)]
+    while pending:
+        node, receiver = pending.pop()
+        node = strip_parens(node)
+        if isinstance(node, JsMemberExpression):
+            found.append((node, receiver))
+        elif isinstance(node, JsSequenceExpression):
+            if node.expressions:
+                pending.append((node.expressions[-1], False))
+        elif isinstance(node, JsLogicalExpression):
+            pending.extend(((node.left, False), (node.right, False)))
+        elif isinstance(node, JsConditionalExpression):
+            pending.extend(((node.consequent, False), (node.alternate, False)))
+    return found
+
+
+def call_reading_an_installer(member: JsMemberExpression) -> JsCallExpression | None:
+    """
+    The call whose callee may read the function it calls off *member* (`installers_read`), or
+    `None` where no call does.
+    """
+    cursor: Node = member
+    while (parent := cursor.parent) is not None:
+        if isinstance(parent, JsSequenceExpression):
+            if not parent.expressions or parent.expressions[-1] is not cursor:
+                return None
+        elif isinstance(parent, JsConditionalExpression):
+            if parent.test is cursor:
+                return None
+        elif not isinstance(parent, (JsParenthesizedExpression, JsLogicalExpression)):
+            break
+        cursor = parent
+    if isinstance(parent, JsCallExpression) and parent.callee is cursor:
+        return parent
+    return None
 
 
 def accessor_installs(call: JsCallExpression) -> Iterator[AccessorInstall]:
     """
-    Every install of an accessor or a data descriptor *call* may make. A method key without a text
-    may be any installer, so such a call may install on its receiver, where its second argument
-    may be a function, and on its first argument, where the second or the third may be an object;
-    neither install is bounded to a key. An installer the call names installs where ECMA-262 lets
-    it: `__defineGetter__` and `__defineSetter__` throw for an uncallable function (B.2.2.2), and
-    `defineProperty` and `defineProperties` for a descriptor that is no object. A spread at or
-    before a position may put anything there; a spread target names no object. The installer may be
-    read through a comma (`installer_read`): `defineProperty` and `defineProperties` install on
-    their first argument whatever they are read off, and a receiver installer called without a
-    receiver throws, as it converts `undefined` to an object (B.2.2.2).
+    Every install of an accessor or a data descriptor *call* may make, for each installer its
+    callee may read (`installers_read`). A method key without a text may be any installer, so such
+    a call may install on its receiver, where its second argument may be a function, and on its
+    first argument, where the second or the third may be an object; neither install is bounded to
+    a key. An installer the call names installs where ECMA-262 lets it: `__defineGetter__` and
+    `__defineSetter__` throw for an uncallable function (B.2.2.2), and `defineProperty` and
+    `defineProperties` for a descriptor that is no object. `defineProperty` and `defineProperties`
+    install on their first argument whatever they are read off, and a receiver installer called
+    without its receiver throws, as it converts `undefined` to an object (B.2.2.2). A spread at or
+    before a position may put anything there, so a spread target names the object nowhere.
     """
-    callee, through_a_comma = installer_read(call)
-    if callee is None or callee.object is None:
+    for callee, receiver in installers_read(call):
+        yield from installs_read_off(call, callee, receiver)
+
+
+def installs_read_off(call: JsCallExpression, callee: JsMemberExpression, receiver: bool) -> Iterator[AccessorInstall]:
+    """
+    The installs *call* may make where its callee reads the installer off *callee*, keeping its
+    object as the receiver where *receiver* says so (`accessor_installs`).
+    """
+    if callee.object is None:
         return
     method = key_text(callee)
-    if not through_a_comma and (method is None or method in RECEIVER_INSTALL_METHODS):
+    if receiver and (method is None or method in RECEIVER_INSTALL_METHODS):
         if _may_be_callable(call_argument(call, 1)):
             yield AccessorInstall(callee.object, None if method is None else _argument_key(call, 0))
     if method is None:
@@ -825,10 +862,13 @@ def accessor_installs(call: JsCallExpression) -> Iterator[AccessorInstall]:
     else:
         return
     target = call_argument(call, 0)
-    if target is None or isinstance(target, JsSpreadElement):
+    if target is None:
         return
     if any(_may_be_object(descriptor) for descriptor in descriptors):
-        yield AccessorInstall(target, key)
+        if isinstance(target, JsSpreadElement):
+            yield AccessorInstall(None, None)
+        else:
+            yield AccessorInstall(target, key)
 
 
 def call_argument(call: JsCallExpression, index: int) -> Node | None:

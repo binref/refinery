@@ -27,7 +27,6 @@ from refinery.lib.scripts.js.analysis.model import (
     Role,
     Scope,
     SemanticModel,
-    enclosing_operator,
     is_direct_eval_call,
     is_use_position,
     reference_role,
@@ -274,9 +273,10 @@ def _copy_is_inert(held: ModelCache, value: Node, landing: Landing | None, *, ha
     - Anywhere else, a value that is no literal may show them something.
 
     Wherever it lands, a copy that completes a constant string shows them that string where a
-    reader looks at every string; a direct copy asks that of the semantic model
-    (`refinery.lib.scripts.js.analysis.model.SemanticModel.literal_shows_a_name`), an inlined call
-    of the code it wrote (`_joins_a_string_read_anywhere`).
+    reader looks at every string or where an answer assumed it away; a direct copy and the whole
+    of an inlined call ask that of the semantic model
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.literal_shows_a_name`), and an inlined
+    call asks it of the strings inside the code it wrote as well (`_spells_a_string_read_anywhere`).
     """
     if landing is None or landing is Landing.ELSEWHERE:
         return True
@@ -330,29 +330,21 @@ def _an_inlined_call_is_inert(held: ModelCache, func: JsFunctionExpression, call
     return True
 
 
-def _joins_a_string_read_anywhere(node: Node, unseen: frozenset[str]) -> bool:
+def _spells_a_string_read_anywhere(node: Node, unseen: frozenset[str]) -> bool:
     """
-    Whether *node*, code a fold just wrote, holds or stands in a concatenation the models read as
-    a string they read every string for, one of *unseen*, the names whose readers still answer no
-    (`refinery.lib.scripts.js.analysis.model.SemanticModel.strings_still_unseen`). While a piece of
-    it was a member access, they read it as no string at all; read as one, any other string shows
-    them nothing where it lands as no key, and a key is no landing of code an inlined call writes
-    that this asks about (`_an_inlined_call_is_inert`). The concatenations around *node*, each
-    before those it holds, and the ones in it are read once, from the inside out
-    (`refinery.lib.scripts.js.keys.concatenation_spells`), so a chain of copied pieces costs each
-    piece the length of the chain rather than its square.
+    Whether *node*, code an inlined call writes, holds a concatenation, or a part of one, that the
+    models read as a string they read every string for, one of *unseen*, the names whose readers
+    still answer no (`refinery.lib.scripts.js.analysis.model.SemanticModel.strings_still_unseen`).
+    While a piece of it was a parameter, they read it as no string at all. The concatenations are
+    read once, from the inside out (`refinery.lib.scripts.js.keys.concatenation_spells`), so a
+    chain costs its length rather than its square. What the whole of *node* completes where it
+    stands is asked of the semantic model where *node* reads as one string
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.literal_shows_a_name`); where it reads
+    as none, no concatenation around it does either.
     """
     if not unseen:
         return False
-    around: list[JsBinaryExpression] = []
-    parent = enclosing_operator(node)
-    while isinstance(parent, JsBinaryExpression) and parent.operator == '+':
-        around.append(parent)
-        parent = enclosing_operator(parent)
-    concatenations = [
-        *reversed(around),
-        *(joined for joined in node.walk() if isinstance(joined, JsBinaryExpression) and joined.operator == '+'),
-    ]
+    concatenations = [joined for joined in node.walk() if isinstance(joined, JsBinaryExpression) and joined.operator == '+']
     return any(concatenation_spells(concatenations, name) for name in unseen)
 
 
@@ -446,9 +438,12 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
       the next object. The inlined calls of one object all read the facts as they stand after its
       copies, so a fact one call shows the models is not seen by a later call of the same object
       (`test_unfixed_defects.TestACallOfAnObjectSeesWhatAnEarlierCallOfItShowed`). Between a copy
-      and the next renewal, the pass compares only where the names of a value resolve at the
-      literal and at the reference. A copy changes what a name resolves to only at the global
-      scope, which both reach alike.
+      and the next renewal, the pass compares where the names of a value resolve at the literal
+      and at the reference, and judges the next copies of the object on the held models: what a
+      key or a string reveals of the answers (`literal_shows_a_name`), and whether the scan follows
+      a value only through bindings, each asked of code that stood in the tree those models
+      describe. A copy changes what a name resolves to only at the global scope, which both reach
+      alike.
     """
 
     walks = False
@@ -989,10 +984,13 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
         if replacement is not None:
             model = answers.model
             inert = _an_inlined_call_is_inert(self.held_models(), value, call)
-            unseen = model.strings_still_unseen()
             replacement = spelled_for_the_callee_position(call, replacement, model.stands_in_a_with_body)
+            if inert and (text := expression_key(replacement)) is not None:
+                inert = not model.literal_shows_a_name(call, text, static_string(replacement) is not None)
+            if inert:
+                inert = not _spells_a_string_read_anywhere(replacement, model.strings_still_unseen())
             self._replace(model, call, replacement)
-            return inert and not _joins_a_string_read_anywhere(replacement, unseen)
+            return inert
         if _function_observes_its_identity(value):
             return None
         return self._copy(answers, member, value)

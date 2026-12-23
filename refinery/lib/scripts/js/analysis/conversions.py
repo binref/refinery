@@ -36,7 +36,7 @@ from refinery.lib.scripts.js.analysis.model import (
     receiver_owner,
     reference_role,
 )
-from refinery.lib.scripts.js.keys import SETTLED_TREE, expression_key, key_is, key_text
+from refinery.lib.scripts.js.keys import SETTLED_TREE, expression_key, installers_read, key_is, key_text
 from refinery.lib.scripts.js.model import (
     CONVERSION_INSTALL_METHODS,
     RECEIVER_INSTALL_METHODS,
@@ -371,18 +371,28 @@ class ConversionInstalls:
         """
         return self._model.reading_the_whole_program(lambda: self.reach is None or function in self.reach)
 
-    def installer_of_call(self, call: JsCallExpression) -> str | None:
+    def installers_of_call(self, call: JsCallExpression) -> list[str]:
         """
-        The installer *call* runs, by its method name (`Reflect.set` for that one), or `None`.
+        The installers *call* may run, by their method names (`Reflect.set` for that one): those
+        its callee may read off a member (`refinery.lib.scripts.js.keys.installers_read`), a
+        receiver installer only where the call keeps its receiver, as one called without it throws,
+        or the one a name it calls holds.
         """
         callee = strip_parens(call.callee)
-        if isinstance(callee, JsMemberExpression):
-            return self._installer_key(callee)
         if isinstance(callee, JsIdentifier):
             binding = self._model.resolve(callee)
-            if binding is not None:
-                return self._model.reading_the_whole_program(lambda: self._installer_aliases.get(binding))
-        return None
+            if binding is None:
+                return []
+            installer = self._model.reading_the_whole_program(lambda: self._installer_aliases.get(binding))
+            return [] if installer is None else [installer]
+        installers: list[str] = []
+        for member, receiver in installers_read(call):
+            installer = self._installer_key(member)
+            if installer is None or installer in installers:
+                continue
+            if receiver or installer not in RECEIVER_INSTALL_METHODS:
+                installers.append(installer)
+        return installers
 
     def install_spelled(self, call: JsCallExpression, installer: str, target: int) -> bool | None:
         """
@@ -1061,9 +1071,10 @@ class ConversionInstalls:
         if isinstance(node, JsMemberExpression):
             return _stores_under_its_key(node) and self.spells_member_key(node.property, node.computed) is True
         if isinstance(node, JsCallExpression):
-            installer = self.installer_of_call(node)
-            return installer is not None and any(
-                self.install_spelled(node, installer, target) is True for target in (-1, 0, 3)
+            return any(
+                self.install_spelled(node, installer, target) is True
+                for installer in self.installers_of_call(node)
+                for target in (-1, 0, 3)
             )
         return False
 
@@ -1119,12 +1130,25 @@ class ConversionInstalls:
     ) -> bool:
         """
         Add the receivers the installer call *call* installs a conversion on to *sites*, and those
-        it copies onto from a source the scan cannot read to *copies*. Answers whether the call may
-        install on any function: a spread hides which value it installs on.
+        it copies onto from a source the scan cannot read to *copies*, for each installer it may run
+        (`installers_of_call`). Answers whether the call may install on any function: a spread
+        hides which value it installs on.
         """
-        installer = self.installer_of_call(call)
-        if installer is None:
-            return False
+        anywhere = False
+        for installer in self.installers_of_call(call):
+            anywhere = self._collect_installs_of(call, installer, sites, copies) or anywhere
+        return anywhere
+
+    def _collect_installs_of(
+        self,
+        call: JsCallExpression,
+        installer: str,
+        sites: list[Node | None],
+        copies: list[Node | None],
+    ) -> bool:
+        """
+        `_collect_install_sites` for the one installer *installer* the call *call* may run.
+        """
         if installer in RECEIVER_INSTALL_METHODS:
             callee = strip_parens(call.callee)
             if isinstance(callee, JsMemberExpression) and self.install_spelled(call, installer, -1) is True:

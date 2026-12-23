@@ -1493,7 +1493,6 @@ A_PROTOTYPE_WRITTEN_THROUGH_THE_GLOBAL_OBJECT = {
 @requires_node
 class TestAPrototypeWrittenThroughTheGlobalObjectIsStillWritten(TestBase):
 
-    @backlog
     def test_a_prototype_written_through_the_global_object_answers_the_read(self):
         each_program_still_prints(self, A_PROTOTYPE_WRITTEN_THROUGH_THE_GLOBAL_OBJECT)
 
@@ -3027,7 +3026,6 @@ AN_INSTALLER_TAKEN_BY_DESTRUCTURING = {
 @requires_node
 class TestAnInstallerTakenByDestructuringIsSeen(TestBase):
 
-    @backlog
     def test_the_install_is_seen(self):
         each_program_still_prints(self, AN_INSTALLER_TAKEN_BY_DESTRUCTURING)
 

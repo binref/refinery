@@ -719,7 +719,7 @@ AN_ESCAPE_OF_THE_GLOBAL_OBJECT_GIVING_A_WRONG_VALUE: dict[str, Program] = {
     ),
 }
 
-AN_ESCAPE_OF_THE_GLOBAL_OBJECT_SEEING_A_NAME: dict[str, Program] = {
+A_SPREAD_OF_THE_GLOBAL_OBJECT_SEEING_A_NAME: dict[str, Program] = {
     'a spread of it': Program(
         a_program("""
             var q = 1;
@@ -729,6 +729,10 @@ AN_ESCAPE_OF_THE_GLOBAL_OBJECT_SEEING_A_NAME: dict[str, Program] = {
         prints('1 2'),
         Reading.SCRIPT,
     ),
+}
+
+
+AN_ESCAPE_OF_THE_GLOBAL_OBJECT_SEEING_A_NAME: dict[str, Program] = {
     'a listing of the this of a function': Program(
         a_program("""
             var q = 1;
@@ -876,6 +880,9 @@ class TestADeclarationSeenThroughTheGlobalObjectStillPrintsWhatItPrints(TestBase
 
     def test_each_spelling_given_another_object_still_prints_it(self):
         each_program_still_prints_what_it_pins(self, A_SPELLING_OF_THE_GLOBAL_OBJECT_GIVEN_ANOTHER_OBJECT)
+
+    def test_a_spread_of_the_object_still_prints_it(self):
+        each_program_still_prints_what_it_pins(self, A_SPREAD_OF_THE_GLOBAL_OBJECT_SEEING_A_NAME)
 
 
 @requires_node

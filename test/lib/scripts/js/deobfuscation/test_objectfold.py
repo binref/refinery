@@ -1773,6 +1773,12 @@ A_COPY_THAT_SHOWS_THE_MODELS_A_FACT = {
     ' p(); console.log(C.x);': '5\n',
     'function f() { var O = {a: function () { FREE = 1; }, n: 1}; O.a(); return O.n; }'
     ' function g() { var P = {b: FREE, m: 2}; return P.b; } f(); console.log(g());': '1\n',
+    'var C = {x: 1}; var w = globalThis; function f() { var O = {a: w, n: 1}; return ("C" in O.a) + O.n; }'
+    ' console.log(f(), C.x);': '2 1\n',
+    'var C = {x: 1}; var w = globalThis; function f() { var O = {a: w, n: 0}; var s = 0;'
+    ' for (var k in O.a) { if (k === "C") s++; } return s + O.n; } console.log(f(), C.x);': '1 1\n',
+    'var C = {x: 1}; var w = globalThis; function f() { var c = {...w}; return "C" in c; } console.log(f(), C.x);': 'true 1\n',
+    'var C = {x: 1}; function f() { var t = globalThis.globalThis; t.C = {x: 5}; } f(); console.log(C.x);': '5\n',
 }
 
 
@@ -1800,6 +1806,24 @@ class TestAPrototypeInstalledOnThroughACallOfACommaIsStillRead(TestBase):
 
     def test_each_program_still_prints_what_it_prints(self):
         each_program_still_prints(self, A_PROTOTYPE_INSTALLED_ON_THROUGH_A_CALL_OF_A_COMMA)
+
+
+A_PROTOTYPE_WRITTEN_WHERE_NO_NAME_LEADS = {
+    'function w(o) { o.k = 1; } w(Object.prototype); var B = {y: 1}; console.log(B.k);': '1\n',
+    'var d = Object.defineProperty; d(Object.prototype, "k", {value: 1}); var B = {y: 1}; console.log(B.k);': '1\n',
+    'Object.assign(Object.prototype, {k: 1}); var B = {y: 1}; console.log(B.k);': '1\n',
+    'var c; (c || Object.defineProperty)(Object.prototype, "k", {value: 1}); var B = {y: 1}; console.log(B.k);': '1\n',
+    'var c = 1; (c ? Object.defineProperty : 0)(Object.prototype, "k", {value: 1}); var B = {y: 1}; console.log(B.k);': '1\n',
+    'Object.defineProperty(...[Object.prototype, "k", {value: 1}]); var B = {y: 1}; console.log(B.k);': '1\n',
+    'var o = {k: 1}; try { (0, o.__defineGetter__)("k", function () { return 2; }); } catch (e) {} console.log(o.k);': '1\n',
+}
+
+
+@requires_node
+class TestAPrototypeWrittenWhereNoNameLeadsIsStillRead(TestBase):
+
+    def test_each_program_still_prints_what_it_prints(self):
+        each_program_still_prints(self, A_PROTOTYPE_WRITTEN_WHERE_NO_NAME_LEADS)
 
 
 @requires_node

@@ -84,7 +84,7 @@ from refinery.lib.scripts.js.builtins import (
     PROTOTYPE_METHODS,
 )
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
-from refinery.lib.scripts.js.keys import UNHELD, installer_read, key_text
+from refinery.lib.scripts.js.keys import UNHELD, installers_read, key_text
 from refinery.lib.scripts.js.lexer import is_identifier_name
 from refinery.lib.scripts.js.model import (
     ACCESSOR_INSTALL_METHODS,
@@ -539,7 +539,10 @@ def property_provably_absent(effects: EffectModel | None, value_type: type, key:
     `undefined` for it would contradict `typeof`. And the chain has to still be the one the language
     describes, which only *effects* can say — `Object.prototype.z = 9` puts a name there that no
     table here lists, so deciding from the tables alone answers `undefined` where the program
-    answers `9`.
+    answers `9`. The chain is read only where the scan follows every write to a built-in
+    (`EffectModel.builtin_writes_followed`), as `inherited_member` reads it: a write through a
+    value no name leads to, as `w(Object.prototype)` makes `o.k = 1` inside `w`, is attributed to
+    no name, so the chain of every type looks unwritten.
 
     A caller with no effect model has nothing to consult and owns that assumption itself, the same
     way `EffectModel.trusted_intrinsic` leaves it with one. A `JsBuffer` is refused outright: its
@@ -547,7 +550,9 @@ def property_provably_absent(effects: EffectModel | None, value_type: type, key:
     on one. So is every receiver this file enumerates no surface for — a function, a number — since
     the arms below name the three that have one and nothing else falls through them.
     """
-    return _absent(value_type, key, None if effects is None else effects.read_chain_intact)
+    if effects is None:
+        return _absent(value_type, key, None)
+    return _absent(value_type, key, lambda kind: effects.builtin_writes_followed() and effects.read_chain_intact(kind))
 
 
 def _absent(value_type: type, key: str, chain_unchanged: Callable[[type], bool] | None) -> bool:
@@ -3113,9 +3118,11 @@ def value_landing(node: Node, root: Node | None = None) -> Landing | None:
       A string there makes the access or the install one of the property it names.
     - `Landing.INSTALL`: the object a descriptor install is handed, the first argument of
       `Object.defineProperty` and of its kin.
-    - `Landing.ARGUMENT`: any other argument of a call or `new`. The scan reads an intrinsic handed
-      over as one that escapes, and the semantic model reads the global object as one the callee
-      may write a global through.
+    - `Landing.ARGUMENT`: any other argument of a call or `new`, and an object the program lists
+      or asks a name of: the right side of `in`, what a `for-in` walks, and an object spread into
+      an object literal. The scan reads an intrinsic handed over as one that escapes, and the
+      semantic model reads the global object as one the callee may write a global through, or as
+      one whose names the program sees (`SemanticModel._hand_over_at`).
     - `Landing.CALLEE`: the function a call or `new` invokes, which the semantic model reads by
       its name where that name runs a string of code.
     - `Landing.ELSEWHERE`: anywhere else, such as an operand, a test, an element of a literal, or a
@@ -3133,6 +3140,12 @@ def value_landing(node: Node, root: Node | None = None) -> Landing | None:
             return Landing.KEY if parent.computed else Landing.ELSEWHERE
         if isinstance(parent, (JsCallExpression, JsNewExpression)):
             return _call_landing(parent, cursor)
+        if isinstance(parent, JsBinaryExpression) and parent.operator == 'in':
+            return Landing.ARGUMENT if parent.right is cursor else Landing.ELSEWHERE
+        if isinstance(parent, JsForInStatement):
+            return Landing.ARGUMENT if parent.right is cursor else Landing.ELSEWHERE
+        if isinstance(parent, JsSpreadElement) and isinstance(parent.parent, JsObjectExpression):
+            return Landing.ARGUMENT
         if isinstance(parent, JsVariableDeclarator):
             return Landing.BINDING if parent.init is cursor else Landing.ELSEWHERE
         if isinstance(parent, JsAssignmentExpression):
@@ -3160,24 +3173,37 @@ def value_landing(node: Node, root: Node | None = None) -> Landing | None:
 def _call_landing(call: JsCallExpression | JsNewExpression, part: Node) -> Landing:
     """
     Where the value at *part*, the callee or an argument of *call*, lands. An install is read the
-    way `refinery.lib.scripts.js.analysis.intrinsics` reads one, through a comma before the method
-    as well (`refinery.lib.scripts.js.keys.installer_read`): `defineProperty` and
+    way `refinery.lib.scripts.js.analysis.intrinsics` reads one, for each installer the callee may
+    read (`refinery.lib.scripts.js.keys.installers_read`): `defineProperty` and
     `defineProperties` install on their first argument, and `defineProperty` under the key its
     second one names, whatever object the method is read off; `__defineGetter__` and
     `__defineSetter__` install on the object they are read off, under the key their first argument
-    names, and nowhere where a comma leaves them no receiver.
+    names, and nowhere where the call leaves them no receiver. Where the installers the callee may
+    read give the value more than one landing, it lands where the models read the most of it: an
+    install over a key over an argument.
     """
     arguments = call.arguments
     if all(argument is not part for argument in arguments):
         return Landing.CALLEE
-    callee, through_a_comma = installer_read(call)
-    if not isinstance(call, JsCallExpression) or callee is None:
+    if not isinstance(call, JsCallExpression):
         return Landing.ARGUMENT
+    landings = {_installer_landing(callee, receiver, arguments, part) for callee, receiver in installers_read(call)}
+    for landing in (Landing.INSTALL, Landing.KEY):
+        if landing in landings:
+            return landing
+    return Landing.ARGUMENT
+
+
+def _installer_landing(callee: JsMemberExpression, receiver: bool, arguments: list[Expression], part: Node) -> Landing:
+    """
+    Where the value at *part*, one of *arguments*, lands where the call reads its function off
+    *callee*, keeping its object as the receiver where *receiver* says so (`_call_landing`).
+    """
     method = key_text(callee)
     if method not in ACCESSOR_INSTALL_METHODS:
         return Landing.ARGUMENT
     if method.startswith('__define'):
-        return Landing.KEY if arguments[0] is part and not through_a_comma else Landing.ARGUMENT
+        return Landing.KEY if arguments[0] is part and receiver else Landing.ARGUMENT
     if arguments[0] is part:
         return Landing.INSTALL
     if method == 'defineProperty' and len(arguments) > 1 and arguments[1] is part:
