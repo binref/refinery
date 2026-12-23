@@ -48,7 +48,14 @@ from refinery.lib.scripts.js.analysis.model import (
     is_delete_operand,
     is_member_write_target,
 )
-from refinery.lib.scripts.js.analysis.reads import KINDS_OF_GROUPS, PARTS_READ, KindOf, ReadKind, apart, read_path
+from refinery.lib.scripts.js.analysis.reads import (
+    KINDS_OF_GROUPS,
+    PARTS_READ,
+    KindOf,
+    ReadKind,
+    apart,
+    read_path,
+)
 from refinery.lib.scripts.js.builtins import PURE_INTRINSIC_ROOTS
 from refinery.lib.scripts.js.keys import key_may_be
 from refinery.lib.scripts.js.model import JsFunctionDeclaration, JsIdentifier, JsMemberExpression
@@ -606,9 +613,9 @@ def update_records(state: RecordState, changes: ChangeSet) -> RecordState:
         if state.copies.get(key, stores) != stores:
             note(key[2], RecordGroup.VALUES)
     state.copies = copies
-    built = _built_referencing(model, report)
-    _update_tests(state, report, built, note)
-    _update_homes(state, report, built, note)
+    anew = model.units_recording_anew(report)
+    _update_tests(state, report, anew, note)
+    _update_homes(state, report, anew, note)
     change = RecordChange(MappingProxyType(groups), report.facts)
     state.change.later = change
     state.change = change
@@ -616,35 +623,23 @@ def update_records(state: RecordState, changes: ChangeSet) -> RecordState:
     return state
 
 
-def _built_referencing(model: SemanticModel, report: ModelChange) -> dict[Binding, set[Node]]:
-    """
-    For every binding a unit the update built again or made references, those units.
-    """
-    built: dict[Binding, set[Node]] = {}
-    for unit in (*report.rebuilt_units, *report.new_units):
-        if unit in model.pieces:
-            for binding in model._bindings_referenced_in(unit):
-                built.setdefault(binding, set()).add(unit)
-    return built
-
-
 def _update_homes(
     state: RecordState,
     report: ModelChange,
-    built: Mapping[Binding, set[Node]],
+    anew: Mapping[Binding, set[Node]],
     note: Callable[[Binding, RecordGroup], None],
 ) -> None:
     """
     Find again the one function holding every reference of a binding a reader asked
-    (`BindingRecords.one_function_holding`) where a reference of it moved, stands in a unit built
-    again or made in *built*, or is judged as a whole and changed, and where the model publishes a
-    change of it; note the group of each answer that changed, and forget the answer for a binding
-    the model dropped.
+    (`BindingRecords.one_function_holding`) where a unit records its references anew (*anew*,
+    `refinery.lib.scripts.js.analysis.model.SemanticModel.units_recording_anew`), where its
+    references judged as a whole changed, and where the model publishes a change of it; note the
+    group of each answer that changed, and forget the answer for a binding the model dropped.
     """
     homes = state.homes
     for binding in report.dropped_bindings:
         homes.pop(binding, None)
-    reached = {*report.published_bindings, *report.moved_units, *built, *report.rejudged_bindings}
+    reached = {*report.published_bindings, *anew, *report.rejudged_bindings}
     for binding in reached:
         if binding not in homes:
             continue
@@ -657,19 +652,19 @@ def _update_homes(
 def _update_tests(
     state: RecordState,
     report: ModelChange,
-    built: Mapping[Binding, set[Node]],
+    anew: Mapping[Binding, set[Node]],
     note: Callable[[Binding, RecordGroup], None],
 ) -> None:
     """
-    Check again every test a reader asked of a binding a reference of which moved, stands in a unit
-    built again or made in *built*, or is judged as a whole and changed, and note the group of each
-    test that flipped; forget every test of a binding the model dropped. The tests of no other
-    binding are looked at.
+    Check again every test a reader asked of a binding a unit records the references of anew
+    (*anew*, `refinery.lib.scripts.js.analysis.model.SemanticModel.units_recording_anew`) or whose
+    references judged as a whole changed, and note the group of each test that flipped; forget
+    every test of a binding the model dropped. The tests of no other binding are looked at.
     """
     model = state.model
     dropped = report.dropped_bindings
     tests = state.tests
-    reached = {*dropped, *report.moved_units, *built, *report.rejudged_bindings}
+    reached = {*dropped, *anew, *report.rejudged_bindings}
     for key in [(binding, test) for binding in reached for test in ReferenceTest]:
         if key not in tests:
             continue
@@ -677,7 +672,7 @@ def _update_tests(
         if binding in dropped:
             del tests[key]
             continue
-        units = {*report.moved_units.get(binding, ()), *built.get(binding, ())}
+        units = anew.get(binding, set())
         judged = binding in report.rejudged_bindings
         if not units and not judged:
             continue

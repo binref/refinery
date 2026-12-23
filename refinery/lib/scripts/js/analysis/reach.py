@@ -11,9 +11,10 @@ run with a last step of its own, and each holds notes of its own.
 from __future__ import annotations
 
 import enum
+import functools
 
 from dataclasses import dataclass, field
-from typing import AbstractSet, Callable, Generic, Hashable, Iterable, Iterator, TypeVar
+from typing import AbstractSet, Callable, Generic, Hashable, Iterable, Iterator, Mapping, TypeVar
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.changes import (
@@ -37,6 +38,7 @@ from refinery.lib.scripts.js.analysis.reads import (
 __all__ = [
     'Holder',
     'KeptAnswers',
+    'KeptReadTest',
     'NoteIndex',
     'Owner',
     'REFERENCED_KINDS',
@@ -431,6 +433,121 @@ class KeptAnswers(Generic[_Answer]):
 
     def __len__(self) -> int:
         return len(self._answers)
+
+
+def _first_failing(reads: Iterable[Node], passes: Callable[[Node], bool]) -> Node | None:
+    return next((read for read in reads if not passes(read)), None)
+
+
+class KeptReadTest:
+    """
+    A test over the reads of the bindings a state kept across edits asks it of, which holds for a
+    binding where every read of it passes. The answer for each read is kept with the notes of what
+    working it out read (*reads*, `KeptAnswers`) and with the binding it was asked for, and for each
+    binding asked, the first read found failing, or `None` where every read passes (*failing*). An
+    update asks again only the reads whose answers its changes reached and the reads of a binding in
+    the units recording its references anew (`update`); the reads of a binding are walked again
+    only where its references judged as a whole changed or where the read found failing passes now
+    or left it.
+    """
+
+    def __init__(self, index: NoteIndex, holder: Holder):
+        self.reads: KeptAnswers[bool] = KeptAnswers(index, holder)
+        self.failing: dict[Binding, Node | None] = {}
+        self._asked: dict[Node, Binding] = {}
+
+    def passes(
+        self,
+        binding: Binding,
+        read: Node,
+        compute: Callable[[ReadNotes], bool],
+        unit_of: Callable[[Node], Node | None],
+    ) -> bool:
+        """
+        Whether the read *read* of *binding* passes the test: the answer kept, where it was asked for
+        the same binding, or else the one *compute* works out (`KeptAnswers.answer`).
+        """
+        if self._asked.get(read, binding) is not binding:
+            self.reads.forget(read)
+        self._asked[read] = binding
+        return self.reads.answer(read, compute, unit_of)
+
+    def holds(self, binding: Binding, passes: Callable[[Node], bool]) -> bool:
+        """
+        Whether every read of *binding* passes the test, asking a read with *passes*: the reads are
+        walked where the binding is asked for the first time, and the first one failing is kept.
+        """
+        failing = self.failing
+        if binding not in failing:
+            failing[binding] = _first_failing(binding.reads, passes)
+        return failing[binding] is None
+
+    def update(
+        self,
+        model: SemanticModel,
+        report: ModelChange,
+        reached: Iterable[Node],
+        anew: Mapping[Binding, set[Node]],
+        passes: Callable[[Binding, Node], bool],
+    ) -> list[Binding]:
+        """
+        Bring the test up to the update of *model* that *report* reports: forget the answers about
+        the reads *reached*, which its changes reached, and every binding the model dropped; find
+        again the first read failing for every binding asked that a forgotten answer was asked for,
+        whose references a unit records anew (*anew*,
+        `refinery.lib.scripts.js.analysis.model.SemanticModel.units_recording_anew`) or whose
+        references judged as a whole changed, asking a read with *passes*. Of a binding whose reads
+        all passed, only the reads of those answers that are still its reads and its reads in those
+        units are asked. The bindings whose answer changed are returned.
+        """
+        failing = self.failing
+        for binding in report.dropped_bindings:
+            failing.pop(binding, None)
+        moved: dict[Binding, list[Node]] = {}
+        for read in reached:
+            self.reads.forget(read)
+            if (asker := self._asked.pop(read, None)) is not None and asker in failing:
+                moved.setdefault(asker, []).append(read)
+        for binding, units in anew.items():
+            if binding in failing:
+                listed = moved.setdefault(binding, [])
+                for unit in units:
+                    listed.extend(model.reads_in(unit, binding))
+        judged = [binding for binding in report.rejudged_bindings if binding in failing]
+        changed: list[Binding] = []
+        for asked in dict.fromkeys((*moved, *judged)):
+            asks = functools.partial(passes, asked)
+            before = failing[asked]
+            if before is not None and before in asked.reads and not asks(before):
+                continue
+            if before is not None or asked in judged:
+                now = _first_failing(asked.reads, asks)
+            else:
+                reads = asked.reads
+                now = _first_failing((read for read in moved[asked] if read in reads), asks)
+            failing[asked] = now
+            if (now is None) != (before is None):
+                changed.append(asked)
+        return changed
+
+    def agrees_with(self, fresh: KeptReadTest) -> bool:
+        """
+        Whether this test, kept across edits, gives the answers *fresh*, worked out from scratch over
+        the same program, gives: about every binding *fresh* asked, and about every read both asked
+        for the same binding.
+        """
+        mine = self.failing
+        for binding, failing in fresh.failing.items():
+            if binding not in mine or (mine[binding] is None) != (failing is None):
+                return False
+        for read, binding in fresh._asked.items():
+            if self._asked.get(read) is not binding:
+                continue
+            kept = self.reads.kept(read)
+            theirs = fresh.reads.kept(read)
+            if kept is not None and theirs is not None and kept[0] != theirs[0]:
+                return False
+        return True
 
 
 def readers_of_the_code_of(index: NoteIndex, units: Iterable[Node]) -> set[_Key]:

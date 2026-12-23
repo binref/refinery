@@ -198,6 +198,14 @@ class DominanceModel(DominatorModel):
         self.intrinsic_writes = intrinsic_writes
         self._answers = _DominanceAnswers()
 
+    @property
+    def control_flow(self) -> JsControlFlowModel:
+        """
+        The control-flow model the ordering is read off, whose graphs its answers are noted as
+        reading: a state kept across edits that takes such answers stands at its reports.
+        """
+        return self._runs
+
     @read_path(ReadKind.GRAPH)
     def completes_before(self, definition: Node, point: Node) -> bool:
         """

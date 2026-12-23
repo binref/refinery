@@ -84,10 +84,7 @@ nothing where it is taken again, so what finding it noted has to be noted by the
 around the question at every call: the fact of its subject, a fact of the program it names, or a
 read at or below the body it names. Anything else would be noted only by the first unit to ask, and
 hidden from every unit taking the answer later. The answers a flow model keeps without notes are
-watched in a look as well. An answer of a model built for every version of the tree
-(`refinery.lib.scripts.js.analysis.reads.ReadKind.VERSION`) hides nothing: a unit that noted it asks
-it again at every update, and nothing read inside the read path of such an answer is noted or
-checked.
+watched in a look as well.
 """
 from __future__ import annotations
 
@@ -1043,8 +1040,6 @@ def _hidden(fill: _Fill, after: ReadNotes) -> list[str]:
     if before.whole:
         return []
     asked = fill.asked
-    if asked is not None and asked.kind is ReadKind.VERSION:
-        return []
     facts: frozenset[Fact] = frozenset() if asked is None else asked.path.facts
     walked: set[Node] = set()
     if asked is not None and asked.subject is not None and NOTED[asked.kind].body:
@@ -1344,14 +1339,11 @@ def _exempting(path: ReadPath) -> typing.Callable:
                 noted_before = notes.bindings.get(item, frozenset())
             asked_of = args[0] if args and isinstance(args[0], SemanticModel) else None
             _named.append(_Question(path, item, kind, notes, noted_before, asked_of))
-        unchecked = kind is ReadKind.VERSION
         _asked.append(_Asked(path, item, kind))
         _inside[0] += 1
-        _unchecked[0] += unchecked
         try:
             return function(*args, **kwargs)
         finally:
-            _unchecked[0] -= unchecked
             _inside[0] -= 1
             _asked.pop()
             if covering:

@@ -26,12 +26,17 @@ from typing import TYPE_CHECKING, AbstractSet, Collection, Iterable, Mapping, Na
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.components import strongly_connected_components
 from refinery.lib.scripts.analysis.units import covering_unit
+from refinery.lib.scripts.js.analysis.cfg import report_of
 from refinery.lib.scripts.js.analysis.changes import (
+    At,
     Changed,
     EffectChange,
     EffectFact,
     Fact,
+    FlowChange,
     ModelChange,
+    Nowhere,
+    Position,
     RecordChange,
     ReportChain,
     ScanChange,
@@ -58,13 +63,14 @@ from refinery.lib.scripts.js.analysis.model import (
     reference_role,
 )
 from refinery.lib.scripts.js.analysis.pieces import Piece, Region
-from refinery.lib.scripts.js.analysis.reach import Holder, NoteIndex, holders, reached
+from refinery.lib.scripts.js.analysis.reach import Holder, KeptReadTest, NoteIndex, holders, reached
 from refinery.lib.scripts.js.analysis.reads import (
     ReadKind,
     ReadNotes,
     computing,
     settle_every_standing,
 )
+from refinery.lib.scripts.js.analysis.records import RecordState
 from refinery.lib.scripts.js.analysis.units import RUN_UNITS
 from refinery.lib.scripts.js.analysis.writescan import ScanState, counted
 from refinery.lib.scripts.js.builtins import PURE_INTRINSIC_ROOTS
@@ -110,11 +116,6 @@ __all__ = [
     'update_kept_effects',
     'update_summaries',
 ]
-
-_ASKED_AGAIN = frozenset({ReadKind.VERSION})
-"""
-The kinds of read the last step of a run is asked again for at every update: the dead-zone answers.
-"""
 
 INDEXED_KINDS = frozenset({ReadKind.RESOLUTION, ReadKind.VALUES})
 """
@@ -601,11 +602,15 @@ class Summaries:
     run what its units give it (*inputs*): the one contribution where only one unit gives it any,
     counted where more do, per function the runs whose units call it (*callers*), the summary of
     each run (*summaries*), the notes of what the last step of each run read, where it read anything
-    (*steps*), the index of the notes of the parts and the last steps (*index*), the runs whose code
-    holds each unit, innermost first (*around*), the answers about dead zones the last steps took
-    (*dead_zones*), which an update asks again, and one copy of every chain of runs around a unit
-    with the number of units standing in it (*chains*), which the units standing in the same runs
-    share and which is forgotten with the last of them, and with it every run it names.
+    (*steps*), the index of the notes of the parts, the last steps and the answers about reads
+    (*index*), the runs whose code holds each unit, innermost first (*around*), the test of whether
+    the reads of a binding the last steps asked about run past its dead zone, kept per read with the
+    notes of what ordering it read (*zones*, `refinery.lib.scripts.js.analysis.reach.KeptReadTest`),
+    and one copy of every chain of runs around a unit with the number of units standing in it
+    (*chains*), which the units standing in the same runs share and which is forgotten with the last
+    of them, and with it every run it names. An update asks again the answers about reads its
+    changes reach, and a last step is due where the answer about a binding it took changed
+    (`update_summaries`).
     """
     runs: dict[Node, None] = field(default_factory=dict)
     parts: dict[Node, EffectPart] = field(default_factory=dict)
@@ -615,8 +620,11 @@ class Summaries:
     steps: dict[Node, ReadNotes] = field(default_factory=dict)
     index: NoteIndex = field(default_factory=NoteIndex)
     around: dict[Node, tuple[Node, ...]] = field(default_factory=dict)
-    dead_zones: dict[Binding, bool] = field(default_factory=dict)
+    zones: KeptReadTest = field(init=False)
     chains: dict[tuple[Node, ...], tuple[tuple[Node, ...], int]] = field(default_factory=dict)
+
+    def __post_init__(self):
+        self.zones = KeptReadTest(self.index, Holder.ANSWER)
 
 
 class UnitRuns(NamedTuple):
@@ -798,7 +806,8 @@ def last_step(judgments: EffectJudgments, func: Node, merged: EffectSummary) -> 
     where it calls through a name code in the global scope may name and the program holds code that
     may rebind such a name
     (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.code_may_rebind_a_global_name`).
-    The step is asked again at every update for the dead-zone answers it took (`update_summaries`).
+    The step reads where the references of each binding whose dead zone it asks about stand; an
+    update makes it due where the answer about such a binding changed (`update_summaries`).
     """
     model = judgments.model
     throws = merged.throws
@@ -807,7 +816,7 @@ def last_step(judgments: EffectJudgments, func: Node, merged: EffectSummary) -> 
     written_bindings = merged.written_bindings
     dead_zone_reads = merged.dead_zone_reads
     notes = ReadNotes()
-    with computing(judgments, None if func is model.root else func, notes, asked_again=_ASKED_AGAIN):
+    with computing(judgments, None if func is model.root else func, notes):
         if isinstance(func, FUNCTION_NODES) and wraps_return(func):
             wraps = True
         if func is not model.root and not (isinstance(func, FUNCTION_NODES) and is_generator_function(func)):
@@ -1113,9 +1122,6 @@ def _step(judgments: EffectJudgments, composed: Summaries, run: Node) -> EffectS
         settle_every_standing(notes, judgments.model.unit_of)
         composed.steps[run] = notes
         composed.index.take((Holder.LAST_STEP, run), notes)
-        for binding, kinds in notes.flattened().bindings.items():
-            if ReadKind.VERSION in kinds:
-                composed.dead_zones[binding] = judgments._binding_reads_past_dead_zone(binding)
     return summary
 
 
@@ -1173,6 +1179,7 @@ def build_summaries(judgments: EffectJudgments) -> Summaries:
     model = judgments.model
     root = model.root
     composed = Summaries()
+    judgments.zones = composed.zones
     composed.runs[root] = None
     for unit in model.pieces:
         if unit is not root and owns_a_run(unit):
@@ -1197,6 +1204,28 @@ class SummaryChange(NamedTuple):
     parts: list[Node]
 
 
+def _steps_whose_zones_changed(
+    judgments: EffectJudgments,
+    composed: Summaries,
+    report: ModelChange,
+    reads: list[Node],
+) -> set[Node]:
+    """
+    The runs whose last step is due because the answer about the dead zone of a binding it took
+    changed in the update *report* reports, after which the answers about the reads *reads*, which
+    its changes reached, are asked again (`refinery.lib.scripts.js.analysis.reach.KeptReadTest`):
+    where the answer about a binding changed, every last step that read where the references of the
+    binding stand is due.
+    """
+    model = judgments.model
+    anew = model.units_recording_anew(report)
+    due: set[Node] = set()
+    for binding in composed.zones.update(model, report, reads, anew, judgments._read_runs_past_dead_zone):
+        if (held := composed.index.held(binding, ReadKind.REFERENCES)) is not None:
+            due.update(node for holder, node in composed.index.owners_of(holders(held)) if holder is Holder.LAST_STEP)
+    return due
+
+
 def update_summaries(judgments: EffectJudgments, composed: Summaries, changed: Changed) -> SummaryChange:
     """
     Make *composed* the summaries of the model of *judgments* as it now stands, from what changed
@@ -1205,8 +1234,9 @@ def update_summaries(judgments: EffectJudgments, composed: Summaries, changed: C
     changed.
     The part of a unit is computed again where the rules of the shared index of notes reach it
     (`refinery.lib.scripts.js.analysis.reach.reached`); the part of a dropped unit is forgotten.
-    The last step of a run is due where those rules reach its notes, where a dead-zone answer it
-    took differs when asked again, where the part of its function gives another kind of run
+    The last step of a run is due where those rules reach its notes, where the answer about the
+    dead zone of a binding it took changed (`_steps_whose_zones_changed`), where the part of its
+    function gives another kind of run
     (`EffectPart.kind`), and where a unit below it is new, was dropped, or stands under other runs
     than before; the script owns nothing and is never due for that. The runs whose input changed,
     the new runs, the runs whose last step is due, and every run that calls one of them, directly
@@ -1231,22 +1261,18 @@ def update_summaries(judgments: EffectJudgments, composed: Summaries, changed: C
         if unit is not root and owns_a_run(unit) and unit in model.pieces:
             composed.runs[unit] = None
             marked.add(unit)
-    gone = set(report.dropped_bindings)
-    for binding, answer in list(composed.dead_zones.items()):
-        held = composed.index.held(binding, ReadKind.VERSION)
-        if binding in gone or held is None:
-            del composed.dead_zones[binding]
-            continue
-        if judgments._binding_reads_past_dead_zone(binding) != answer:
-            composed.dead_zones[binding] = not answer
-            marked.update(node for holder, node in composed.index.owners_of(holders(held)) if holder is Holder.LAST_STEP)
+    judgments.zones = composed.zones
     due: list[Node] = []
+    zones: list[Node] = []
     for holder, node in reached(composed.index, model, changed, INDEXED_KINDS):
         if holder is Holder.PART:
             if node in model.pieces:
                 due.append(node)
+        elif holder is Holder.ANSWER:
+            zones.append(node)
         elif node in composed.runs:
             marked.add(node)
+    marked |= _steps_whose_zones_changed(judgments, composed, report, zones)
     evaluating: dict[int, Node] = {}
     for unit in due:
         marked |= _take_part(composed, model, unit, part_of(judgments, model.pieces[unit], runs_of_unit(unit, evaluating)))
@@ -1346,11 +1372,27 @@ class KeptEffects:
     recorded: bool
 
 
-_READS: frozenset[type[ReportChain]] = frozenset({ModelChange, RecordChange, ScanChange})
+_READS: frozenset[type[ReportChain]] = frozenset({ModelChange, RecordChange, ScanChange, FlowChange})
 """
 The states the kept effect model reads the reports of
-(`refinery.lib.scripts.js.analysis.changes.Standing`).
+(`refinery.lib.scripts.js.analysis.changes.Standing`): the control-flow model among them, whose
+graphs an answer about a dead zone orders a read in.
 """
+
+
+def _kept_standing(model: SemanticModel, records: RecordState, scan: ScanState, dominance: DominanceModel | None) -> Standing:
+    """
+    Where the kept effect model stands in the reports of the states it reads: in the control-flow
+    model of *dominance*, the ordering model its answers about dead zones read, and nowhere where
+    it read one it built for itself, which no report follows.
+    """
+    flow: Position = Nowhere.NOTHING_TO_STAND_AT if dominance is None else At(report_of(dominance.control_flow))
+    return Standing(_READS, {
+        ModelChange: At(model.change),
+        RecordChange: At(records.change),
+        ScanChange: At(scan.change),
+        FlowChange: flow,
+    })
 
 
 def _judgments(model: SemanticModel, writes: IntrinsicWrites, dominance: DominanceModel | None, state: EffectState) -> EffectJudgments:
@@ -1369,8 +1411,7 @@ def build_kept_effects(scan: ScanState, writes: IntrinsicWrites, dominance: Domi
     state = EffectState(intrinsics_pristine(model), global_installs(model))
     composed = build_summaries(_judgments(model, writes, dominance, state))
     state = effect_state(state.intrinsics_pristine, state.installs, composed)
-    standing = Standing.at(_READS, model.change, records.change, scan.change)
-    return KeptEffects(scan, standing, composed, state, False)
+    return KeptEffects(scan, _kept_standing(model, records, scan, dominance), composed, state, False)
 
 
 def update_kept_effects(kept: KeptEffects, changes: ChangeSet) -> KeptEffects:
@@ -1399,7 +1440,7 @@ def update_kept_effects(kept: KeptEffects, changes: ChangeSet) -> KeptEffects:
     state.intrinsics_pristine = pristine
     state.installs = installs
     judgments = _judgments(model, models.intrinsic_writes, models.dominance, state)
-    now = Standing.at(_READS, model.change, records.change, kept.scan.change)
+    now = _kept_standing(model, records, kept.scan, models.dominance)
     changed = kept.standing.until(now).including(EffectChange(facts=frozenset(facts)))
     change = update_summaries(judgments, kept.composed, changed)
     writers = _publish(state, kept.composed, change)
@@ -1448,6 +1489,7 @@ def _index_of(composed: Summaries) -> NoteIndex:
         index.take((Holder.PART, unit), part.notes)
     for run, notes in composed.steps.items():
         index.take((Holder.LAST_STEP, run), notes)
+    composed.zones.reads.index_into(index)
     return index
 
 
@@ -1457,8 +1499,8 @@ def kept_effects_agree(kept: KeptEffects, fresh: KeptEffects) -> bool:
     the same scan, holds: the same runs, the same parts, of the same kind, with notes that cover the
     same reads (`_covered`), the same counted input and callers of every run, the same summaries,
     last steps whose notes cover the same reads, the same runs around every unit, held in chains as
-    many units stand in as in *fresh*, the dead-zone answers the fresh steps took, and the same
-    state served; and whether the index of the notes of *kept* is the one its notes make. Where
+    many units stand in as in *fresh*, the answers of the test of the dead zone *fresh* gives
+    (`refinery.lib.scripts.js.analysis.reach.KeptReadTest.agrees_with`), and the same state served; and whether the index of the notes of *kept* is the one its notes make. Where
     *kept* was served, the model records every key assumption of the fresh parts: *fresh* recorded
     none of them in the model (`build_kept_effects`), so none hides one the model lost.
     """
@@ -1486,7 +1528,7 @@ def kept_effects_agree(kept: KeptEffects, fresh: KeptEffects) -> bool:
         return False
     if any(_covered(notes) != _covered(other.steps[run]) for run, notes in mine.steps.items()):
         return False
-    if any(mine.dead_zones.get(binding) != answer for binding, answer in other.dead_zones.items()):
+    if not mine.zones.agrees_with(other.zones):
         return False
     if mine.index.holdings() != _index_of(mine).holdings():
         return False

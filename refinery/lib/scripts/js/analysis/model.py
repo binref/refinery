@@ -5244,6 +5244,28 @@ class SemanticModel:
             units.update(group.users.get(binding))
         return units
 
+    def reads_in(self, unit: Node, binding: Binding) -> Iterator[ReferenceNode]:
+        """
+        The reads of *binding* the code of *unit* records in a group kept per unit.
+        """
+        for kind, node in self._references_in(unit, binding):
+            if kind is _UseList.READS:
+                yield node
+
+    def units_recording_anew(self, report: ModelChange) -> dict[Binding, set[Node]]:
+        """
+        For every binding, the units whose record of its references the update reported by *report*
+        changed: those whose record of them moved in a group kept per unit (`ModelChange.moved_units`)
+        and those the update built again or made that reference it. A reference judged as a whole
+        is in none of them (`ModelChange.rejudged_bindings`).
+        """
+        units: dict[Binding, set[Node]] = {binding: set(moved) for binding, moved in report.moved_units.items()}
+        for unit in (*report.rebuilt_units, *report.new_units):
+            if unit in self.pieces:
+                for binding in self._bindings_referenced_in(unit):
+                    units.setdefault(binding, set()).add(unit)
+        return units
+
     def bindings_referenced_in(self, unit: Node) -> set[Binding]:
         """
         The bindings the code of *unit* references, as the model records them per unit: the code of

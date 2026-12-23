@@ -22,7 +22,7 @@ from test import (
 from test.lib.scripts.js import readguard, recordcheck
 from test.lib.scripts.js.analysis.editgen import read_every_analysis, summaries_by_round_robin
 from test.lib.scripts.js.analysis.jsgen import generate
-from test.lib.scripts.js.printing import function_named
+from test.lib.scripts.js.printing import declarator_named, function_named
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
 from refinery.lib.scripts import Node, set_child, set_child_list, set_value, tree_version
@@ -52,6 +52,8 @@ from refinery.lib.scripts.js.model import (
     JsPropertyDefinition,
     JsReturnStatement,
     JsScript,
+    JsSwitchCase,
+    JsSwitchStatement,
     JsVariableDeclarator,
     object_member_access_runs_accessor,
 )
@@ -3819,12 +3821,26 @@ class TestTheWorkOfTheKeptEffectModel(KeptAnalysisTest):
         )
         self.assertLess(work(400) - work(100), 300)
 
-    @todo
     def test_an_edit_in_one_of_many_functions_each_reading_a_const_of_its_own_costs_work_not_growing_with_them(self):
         def source(count: int) -> str:
             functions = ' '.join(F'function f{index}() {{ const c = {index}; return c; }}' for index in range(count))
             return F'{functions} function h() {{ }}'
         work = self._work(source, _body_of('h', 'x = 1;'))
+        self.assertLess(work(400) - work(100), 300)
+
+    def test_an_edit_in_one_of_many_functions_reading_a_const_of_the_function_around_them_costs_work_not_growing_with_them(self):
+        def source(count: int) -> str:
+            nested = ' '.join(F'function g{index}() {{ x({index}); return k; }}' for index in range(count))
+            return F'(function () {{ const k = 1; {nested} return g0(); }})();'
+        work = self._work(source, _body_of('g1', 'x(9); return k;'))
+        self.assertLess(work(400) - work(100), 300)
+
+    @backlog
+    def test_an_edit_in_one_of_many_closures_writing_a_let_of_the_function_around_them_costs_work_not_growing_with_them(self):
+        def source(count: int) -> str:
+            writers = ' '.join(F'function w{index}() {{ s = {index}; }}' for index in range(count))
+            return F'(function () {{ let s = 0; {writers} w0(); return s; }})();'
+        work = self._work(source, _body_of('w1', 's = 9;'))
         self.assertLess(work(400) - work(100), 300)
 
     @todo
@@ -3923,6 +3939,84 @@ class TestTheKeptEffectModelAsksTheDeadZoneAgain(KeptAnalysisTest):
         self.assertFalse(cache.effects.summary_of(function_named(ast, 'F')).throws)
         _body_of('h', 'u(w);')(ast)
         self.assertTrue(cache.effects.summary_of(function_named(ast, 'F')).throws)
+
+    def test_a_function_handed_on_before_a_const_starts_to_read_it(self):
+        ast, cache = _kept(
+            'var out; function f() { out = g; const c = 1; const k = () => c; return c; function g() { return 0; } } f();'
+        )
+        self.assertFalse(cache.effects.summary_of(function_named(ast, 'f')).throws)
+        _body_of('g', 'return c;')(ast)
+        self.assertTrue(cache.effects.summary_of(function_named(ast, 'f')).throws)
+
+    def test_a_read_moved_into_another_case_of_a_function_calling_itself_through_another(self):
+        ast, cache = _kept(
+            'var x; function f(n) { switch (n) { default: const c = 1; x = c; case 1: } g(n); }'
+            ' function g(n) { if (n) f(n - 1); } f(1);'
+        )
+        self.assertFalse(cache.effects.summary_of(function_named(ast, 'f')).throws)
+        body = function_named(ast, 'f').body
+        assert body is not None
+        switch = body.body[0]
+        assert isinstance(switch, JsSwitchStatement)
+        default, case = switch.cases
+        assert isinstance(default, JsSwitchCase) and isinstance(case, JsSwitchCase)
+        declaration, read = default.body
+        set_child_list(default, 'body', [declaration])
+        set_child_list(case, 'body', [read])
+        self.assertTrue(cache.effects.summary_of(function_named(ast, 'f')).throws)
+
+    def test_a_call_moved_before_the_const_in_a_function_calling_itself(self):
+        ast, cache = _kept(
+            'function f(n) { if (n) f(n - 1); const c = 1; function k() { return c; } k(); return c; } f(1);'
+        )
+        self.assertFalse(cache.effects.summary_of(function_named(ast, 'f')).throws)
+        body = function_named(ast, 'f').body
+        assert body is not None
+        test, declaration, callee, call, result = body.body
+        set_child_list(body, 'body', [test, call, declaration, callee, result])
+        self.assertTrue(cache.effects.summary_of(function_named(ast, 'f')).throws)
+
+    def test_a_function_handed_to_a_call_starts_to_read_a_const_a_closure_reads(self):
+        ast, cache = _kept(
+            'function h(p) { return p; } function f() { var g = function () { return 1; }; h(g);'
+            ' const c = 1; function k() { return c; } k(); return c; } f();'
+        )
+        self.assertFalse(cache.effects.summary_of(function_named(ast, 'f')).throws)
+        value = declarator_named(ast, 'g').init
+        assert isinstance(value, JsFunctionExpression) and value.body is not None
+        set_child_list(value.body, 'body', list(JsParser('return c;').parse().body))
+        self.assertTrue(cache.effects.summary_of(function_named(ast, 'f')).throws)
+
+    def test_a_const_two_closures_read_in_its_dead_zone_throws_until_neither_reads_it_there(self):
+        ast, cache = _kept(
+            'function f() { k(); g(); const c = 1; function k() { return c; } function g() { return c; } return c; } f();'
+        )
+        self.assertTrue(cache.effects.summary_of(function_named(ast, 'f')).throws)
+        _body_of('k', 'return 0;')(ast)
+        self.assertTrue(cache.effects.summary_of(function_named(ast, 'f')).throws)
+        _body_of('g', 'return 0;')(ast)
+        self.assertFalse(cache.effects.summary_of(function_named(ast, 'f')).throws)
+
+    def test_a_read_of_a_const_in_its_dead_zone_that_a_local_var_comes_to_shadow_no_longer_throws(self):
+        ast, cache = _kept('function f() { k(); const c = 1; function k() { return c; } return c; } f();')
+        self.assertTrue(cache.effects.summary_of(function_named(ast, 'f')).throws)
+        _prepend_to(ast, 'k', 'var c = 3;')
+        self.assertFalse(cache.effects.summary_of(function_named(ast, 'f')).throws)
+
+    def test_a_read_of_a_const_in_its_dead_zone_that_comes_to_read_a_const_declared_before_it_no_longer_throws(self):
+        ast, cache = _kept('function f() { k(); const c = 1; function k() { return c; } return c; } f();')
+        self.assertTrue(cache.effects.summary_of(function_named(ast, 'f')).throws)
+        _prepend_to(ast, 'k', 'const c = 2;')
+        self.assertFalse(cache.effects.summary_of(function_named(ast, 'k')).throws)
+        self.assertFalse(cache.effects.summary_of(function_named(ast, 'f')).throws)
+
+    def test_a_read_of_a_local_var_that_comes_to_read_a_const_in_its_dead_zone_throws(self):
+        ast, cache = _kept('function f() { k(); const c = 1; function k() { var c = 3; return c; } return c; } f();')
+        self.assertFalse(cache.effects.summary_of(function_named(ast, 'f')).throws)
+        body = function_named(ast, 'k').body
+        assert body is not None
+        set_child_list(body, 'body', list(body.body[1:]))
+        self.assertTrue(cache.effects.summary_of(function_named(ast, 'f')).throws)
 
 
 class TestTheKeptEffectModelUnderAPin(KeptAnalysisTest):

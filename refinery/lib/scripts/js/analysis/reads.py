@@ -152,12 +152,6 @@ class ReadKind(enum.Enum):
     """
     A fact about the whole program, by its name.
     """
-    VERSION = 'version'
-    """
-    The answer of a model built for every version of the tree. Only a computation asked again at
-    every update for what it read of this kind reads one (`computing`), so what finding the answer
-    reads is noted nowhere: only the read itself is.
-    """
     STANDING = 'standing'
     """
     A fact about the code around the unit, such as whether it is strict.
@@ -631,7 +625,6 @@ NOTED: dict[ReadKind, Noted] = {
     ReadKind.CALLEE       : Noted('bodies', body=True, stands=_itself),
     ReadKind.CALLS        : Noted(None),
     ReadKind.PROGRAM      : Noted(None),
-    ReadKind.VERSION      : _binding(),
     ReadKind.STANDING     : Noted('standing', stands=_itself, around=True),
     ReadKind.WRITTEN      : Noted('names', (Reported(ScanChange, lambda report: report.names),)),
     ReadKind.RUN          : Noted(None),
@@ -701,18 +694,11 @@ _KEPT_ALONE = _kept_alone()
 
 _frames: list[ReadNotes] = []
 
-_asked_again: list[AbstractSet[ReadKind]] = []
-"""
-For each of the notes on `_frames`, the kinds of read the computation noting in them is asked again
-for at every update (`computing`).
-"""
-
 _noted: list[AbstractSet[ReadKind]] = []
 """
 For each of the notes on `_frames`, the kinds of read noted in them.
 """
 
-_VERSIONS = frozenset({ReadKind.VERSION})
 _EVERY_KIND = frozenset(ReadKind)
 _THE_RUN = frozenset({ReadKind.RUN})
 
@@ -722,28 +708,21 @@ _watchers: list[_Watcher] = []
 
 
 @contextlib.contextmanager
-def _frame(
-    notes: ReadNotes,
-    asked_again: AbstractSet[ReadKind],
-    noted: AbstractSet[ReadKind],
-) -> Generator[ReadNotes, None, None]:
+def _frame(notes: ReadNotes, noted: AbstractSet[ReadKind]) -> Generator[ReadNotes, None, None]:
     _frames.append(notes)
-    _asked_again.append(asked_again)
     _noted.append(noted)
     try:
         yield notes
     finally:
         _noted.pop()
-        _asked_again.pop()
         _frames.pop()
 
 
-def noting(notes: ReadNotes, asked_again: AbstractSet[ReadKind] = frozenset()) -> contextlib.AbstractContextManager[ReadNotes]:
+def noting(notes: ReadNotes) -> contextlib.AbstractContextManager[ReadNotes]:
     """
-    Note in *notes* what every read path called in the block reads, for a computation that is asked
-    again at every update for what it read of the kinds *asked_again*.
+    Note in *notes* what every read path called in the block reads.
     """
-    return _frame(notes, asked_again, _EVERY_KIND)
+    return _frame(notes, _EVERY_KIND)
 
 
 def noting_the_run(notes: ReadNotes) -> contextlib.AbstractContextManager[ReadNotes]:
@@ -753,7 +732,7 @@ def noting_the_run(notes: ReadNotes) -> contextlib.AbstractContextManager[ReadNo
     which is asked again at every version. A read of another kind made in the block is noted only by
     the computation it is made in.
     """
-    return _frame(notes, _EVERY_KIND, _THE_RUN)
+    return _frame(notes, _THE_RUN)
 
 
 def noting_outside_the_looks(notes: ReadNotes) -> contextlib.AbstractContextManager[ReadNotes]:
@@ -761,9 +740,9 @@ def noting_outside_the_looks(notes: ReadNotes) -> contextlib.AbstractContextMana
     Note in *notes* what every read path called in the block reads outside every look, for one run
     of a pass that looks at one unit at a time (`refinery.lib.scripts.unitpass`), each look of which
     is computed with notes of its own (`computing`): what such a run reads outside its looks, every
-    one of its looks read. Neither the run nor a look is asked again at every version.
+    one of its looks read.
     """
-    return _frame(notes, frozenset(), _EVERY_KIND)
+    return _frame(notes, _EVERY_KIND)
 
 
 @contextlib.contextmanager
@@ -772,22 +751,19 @@ def computing(
     unit: Node | None,
     notes: ReadNotes,
     left_out: AbstractSet[ReadKind] = frozenset(),
-    asked_again: AbstractSet[ReadKind] = frozenset(),
 ) -> Generator[ReadNotes, None, None]:
     """
     Compute the result of *unit* of the analysis of *model*, or of what the analysis reads of the
     whole of it where *unit* is `None`, in the block, noting in *notes* what it reads. The reads of
     the kinds *left_out* of the bindings the code of *unit* references are left out of the notes
     before the block ends: the index the model keeps of the bindings each unit references finds
-    the results that read them (`refinery.lib.scripts.js.analysis.reach.reached`). The analysis
-    asks the result again at every update for what it read of the kinds *asked_again*: only such a
-    result reads the answers of a model built for every version (`ReadKind.VERSION`). Every watcher
+    the results that read them (`refinery.lib.scripts.js.analysis.reach.reached`). Every watcher
     (`watching`) sees the block.
     """
     with contextlib.ExitStack() as stack:
         for watcher in list(_watchers):
             stack.enter_context(watcher(model, unit, notes, left_out))
-        stack.enter_context(noting(notes, asked_again))
+        stack.enter_context(noting(notes))
         yield notes
 
 
@@ -798,7 +774,7 @@ def apart() -> contextlib.AbstractContextManager[ReadNotes]:
     updated apart, whoever asked for it first
     (`refinery.lib.scripts.js.analysis.cache.ModelCache`).
     """
-    return _frame(ReadNotes(), frozenset(), frozenset())
+    return _frame(ReadNotes(), frozenset())
 
 
 def watching(watcher: _Watcher) -> Callable[[], None]:
@@ -1022,12 +998,10 @@ def read_path(
     where it is held there, joined by dots, or *facts* names the facts of the program it reads,
     every call made while a unit is computed with notes (`computing`) notes them; a question
     whose answer is a fact of its own notes the facts *yes* where it answers true and the facts *no*
-    where it answers false. A read path of the answers of a model built for every version
-    (`ReadKind.VERSION`) names its subject, notes nothing of what it reads itself, and refuses to be
-    read by a computation that is not asked again for it at every update. A read path of the whole
-    program (`ReadKind.WHOLE`) notes that, every call made while a unit is computed with notes. A
-    read path naming a subject for a kind of read that is noted as the facts it names (`NOTED`) is
-    refused. A read path that notes nothing is returned as it is.
+    where it answers false. A read path of the whole program (`ReadKind.WHOLE`) notes that, every
+    call made while a unit is computed with notes. A read path naming a subject for a kind of read
+    that is noted as the facts it names (`NOTED`) is refused. A read path that notes nothing is
+    returned as it is.
     """
     noted_facts = frozenset(facts)
     yes_facts = frozenset(yes)
@@ -1036,12 +1010,8 @@ def read_path(
     kinds = set(kind.kinds.values()) if isinstance(kind, KindOf) else {kind}
     if subject is not None and any(NOTED[read].kept is None for read in kinds):
         raise TypeError('a read path names no subject for a kind of read noted as the facts it names')
-    if isinstance(kind, KindOf) and (subject is None or ReadKind.VERSION in kinds):
-        raise TypeError('a read path whose calls name the kind of its read names its subject, and no model built for every version')
-    if kind is ReadKind.VERSION and subject is None:
-        raise TypeError('a read path of the answers of a model built for every version names its subject')
-    if kind is ReadKind.VERSION and answered:
-        raise TypeError('a read path of the answers of a model built for every version notes nothing of its answer')
+    if isinstance(kind, KindOf) and subject is None:
+        raise TypeError('a read path whose calls name the kind of its read names its subject')
 
     def declare(function: _Function) -> _Function:
         kind_asked = _kind_asked(function, kind)
@@ -1072,18 +1042,10 @@ def read_path(
                 notes.read_facts(noted_facts)
             if read is ReadKind.WHOLE:
                 notes.whole = True
-            if read is not ReadKind.VERSION:
-                answer = function(*args, **kwargs)
-                if answered:
-                    notes.read_facts(yes_facts if answer else no_facts)
-                return answer
-            if ReadKind.VERSION not in _asked_again[-1]:
-                raise RuntimeError(
-                    'an answer of a model built for every version is read by a computation that is not'
-                    ' asked again for it at every update'
-                )
-            with noting(ReadNotes(), _VERSIONS):
-                return function(*args, **kwargs)
+            answer = function(*args, **kwargs)
+            if answered:
+                notes.read_facts(yes_facts if answer else no_facts)
+            return answer
 
         _READ_PATHS.append(ReadPath(
             noted,

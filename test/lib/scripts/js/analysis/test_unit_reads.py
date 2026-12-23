@@ -221,20 +221,6 @@ class TestAUnitReadsOutsideItselfOnlyThroughAReadPath(TestBase):
             with self.assertRaises(UnitReadRefused):
                 EffectModel(model, intrinsic_writes=writes)
 
-    def test_an_effect_part_that_reads_an_answer_of_a_model_built_for_every_version_is_refused(self):
-        model = build_semantic_model(_parse('function f(o) { let x = 1; return o.x + x; } f({});'))
-        writes = build_intrinsic_writes(model)
-        getter_free_read = EffectJudgments._getter_free_read
-
-        def asking_about_a_dead_zone(self, member, region=None):
-            if isinstance(member.object, JsIdentifier) and (binding := self.model.resolve(member.object)) is not None:
-                self._binding_reads_past_dead_zone(binding)
-            return getter_free_read(self, member, region)
-
-        with mock.patch.object(EffectJudgments, '_getter_free_read', asking_about_a_dead_zone):
-            with self.assertRaisesRegex(RuntimeError, 'asked again'):
-                EffectModel(model, intrinsic_writes=writes)
-
     def test_a_read_inside_a_read_path_that_the_kind_of_the_path_does_not_read_is_refused(self):
         source = 'function g() { var b = []; function h() { var c = []; b = c; } h(); b.k = 1; return 1; } g();'
         model = build_semantic_model(_parse(source))

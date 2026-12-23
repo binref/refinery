@@ -58,6 +58,7 @@ from refinery.lib.scripts.js.analysis.model import (
     is_plain_store_target,
     own_arguments_binding,
 )
+from refinery.lib.scripts.js.analysis.reach import KeptReadTest
 from refinery.lib.scripts.js.analysis.reads import (
     NotedAnswers,
     ReadKind,
@@ -632,14 +633,14 @@ class RunRecords:
 class _EffectAnswers:
     """
     The answers an effect model gave to the questions asked of it, each kept for the model that
-    gave it: whether a binding's dead zone ends before every read the model orders, and, each kept
-    with the notes of what deciding it read (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`)
-    since many askers take it, whether a value is immutable, whether a function reads its own
-    `arguments`, whether a writer of a binding escapes, whether a function escapes, how a function
-    or a name is used, whether the program may run code it does not hold, the intrinsic every
-    value of a binding denotes, and whether a binding holds no object.
+    gave it with the notes of what deciding it read
+    (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`), since many askers take it: whether a
+    read runs past the dead zone of its binding, whether a value is immutable, whether a function
+    reads its own `arguments`, whether a writer of a binding escapes, whether a function escapes,
+    how a function or a name is used, whether the program may run code it does not hold, the
+    intrinsic every value of a binding denotes, and whether a binding holds no object.
     """
-    dead_zone_safe: dict[int, bool] = field(default_factory=dict)
+    dead_zone_safe: NotedAnswers[Node, bool] = field(default_factory=NotedAnswers)
     immutable: NotedAnswers[tuple[int, frozenset[str] | None, bool], bool] = field(
         default_factory=NotedAnswers,
     )
@@ -692,7 +693,9 @@ class EffectJudgments:
     built-in alone (*pristine*, `refinery.lib.scripts.js.analysis.summaries.intrinsics_pristine`)
     and what it installs that a read or a store of a global name may run (*installs*,
     `refinery.lib.scripts.js.analysis.summaries.global_installs`). The answers they give are kept
-    for as long as the judgments live (`_EffectAnswers`).
+    for as long as the judgments live (`_EffectAnswers`), but for those about dead zones where the
+    summaries hand them *zones*, the test of the dead zone kept across edits
+    (`refinery.lib.scripts.js.analysis.reach.KeptReadTest`).
     """
 
     def __init__(
@@ -703,6 +706,7 @@ class EffectJudgments:
         records: RunRecords,
         pristine: bool,
         installs: GlobalInstalls,
+        zones: KeptReadTest | None = None,
     ):
         self.model = model
         self.assumed_keys = model.assumed_keys
@@ -713,6 +717,7 @@ class EffectJudgments:
         self._installs = installs
         self._version = tree_version(model.root)
         self._answers = _EffectAnswers()
+        self.zones = zones
 
     @contextlib.contextmanager
     def assuming(self, record: KeyAssumptions) -> Generator[KeyAssumptions, None, None]:
@@ -1261,40 +1266,51 @@ class EffectJudgments:
         own = self.model.binding_of(func.id)
         return own is not None and not own.dynamic_refs and all(_is_called_by_name(read) for read in own.reads)
 
-    @read_path(ReadKind.VERSION, subject='binding')
+    @read_path(ReadKind.REFERENCES, subject='binding')
     def _binding_reads_past_dead_zone(self, binding: Binding) -> bool:
         """
         Whether every read of *binding* is guaranteed to run past its temporal dead zone, so no call
         that reaches one raises the `ReferenceError` a read before the declaration would. The reads
         are enumerated from the binding itself rather than the scan that reached it: a function that
         owns the binding may read it directly or only through a nested function whose summary the
-        scan absorbed, and the question — does some read run before every declaration of it — is the
-        one `DominanceModel.past_dead_zone` answers per read, ordering the read against its
-        declaration across the nested call the same way the call-site gate orders an outer binding
-        against the call. Answered once per binding: it is a pure function of the binding and the
-        model, both fixed for this model's lifetime.
+        scan absorbed, so the computation in progress reads where the references of the binding
+        stand. Each read is answered on its own (`_read_runs_past_dead_zone`); where the summaries
+        keep the test across edits, the answer about the binding is kept there too.
 
         A function's generator is the one shape that never asks: its body runs at an iteration
         rather than the call, so a dead-zone read inside it is not an effect the call carries.
         """
-        cached = self._answers.dead_zone_safe.get(id(binding))
-        if cached is not None:
-            return cached
-        dominance = self._dominance_model()
-        cached = all(
-            dominance.past_dead_zone(binding, read)
-            for read in binding.reads
-        )
-        self._answers.dead_zone_safe[id(binding)] = cached
-        return cached
+        if self.zones is not None:
+            return self.zones.holds(binding, functools.partial(self._read_runs_past_dead_zone, binding))
+        return all(self._read_runs_past_dead_zone(binding, read) for read in binding.reads)
+
+    def _read_runs_past_dead_zone(self, binding: Binding, read: Node) -> bool:
+        """
+        Whether the read *read* of *binding* runs past the dead zone of the binding: the question
+        `DominanceModel.past_dead_zone` answers, ordering the read against the declarations across
+        a nested call the same way the call-site gate orders an outer binding against the call,
+        after noting what the read resolves to. The answer is kept with the notes of what ordering
+        it read, in *zones* where the summaries keep them across edits and per model elsewhere, and
+        asked apart from the computation in progress: a reordered read reaches the answer kept for
+        it, and only a read whose answer changes reaches what took it.
+        """
+        def compute(_: ReadNotes) -> bool:
+            if isinstance(read, JsIdentifier):
+                self.model.resolve(read)
+            return self._dominance_model().past_dead_zone(binding, read)
+        with apart():
+            if self.zones is not None:
+                return self.zones.passes(binding, read, compute, self.model.unit_of)
+            return self._answers.dead_zone_safe.answer(read, compute)
 
     def _dominance_model(self) -> DominanceModel:
         """
-        The dominance model this one was built with, or one built over the same semantic model
-        where none was given.
+        The dominance model this one was built with, or one built apart over the same semantic
+        model where none was given, which no computation in progress reads.
         """
         if self._dominance is None:
-            self._dominance = build_dominance(self.model, intrinsic_writes=self.intrinsic_writes)
+            with apart():
+                self._dominance = build_dominance(self.model, intrinsic_writes=self.intrinsic_writes)
         return self._dominance
 
     @read_path(ReadKind.RESOLUTION, subject='binding')
