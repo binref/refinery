@@ -2301,6 +2301,15 @@ class TestTheValuesAParameterReceivesThroughTheCallsShown(TestBase):
             'a name holding it bound'        : 'function f(p) { return p; } var g = f; g.bind(null)(2); f(1);',
             'a name holding it reflected'    : 'function f(p) { return p; } (function () { var g = f; eval(s); })(); f(1);',
             'a name holding its table'       : 'var t = { call: function (p) { return p; } }; var u = t; u.call(2, 3); t.call(1);',
+            'a method of it reading this'    : 'function f(p) { return p; } f.m = function () { return this(2); }; f(1); f.m();',
+            'a method a name holds for it'   : 'function f(p) { return p; } var m = function () { return this(2); }; f.m = m; f(1); f.m();',
+            'a method of it tagging a text'  : 'function f(p) { return p; } f.m = function () { return this(2); }; f(1); f.m``;',
+            'a store under a run-time key'   : 'function f(p) { return p; } f[q] = function () { return this(2); }; f(1); f.m();',
+            'a read under a run-time key'    : 'function f(p) { return p; } f(1); f[q](2);',
+            'its prototype'                  : 'function f(p) { return p; } f(1); f.prototype.constructor(2);',
+            'its prototype replaced'         : 'function f(p) { return p; } f.__proto__ = { get k() { return this(2); } }; f(1); f.k;',
+            'its value'                      : 'function f(p) { return p; } f(1); f.valueOf()(2);',
+            'a static getter of a class'     : 'class C { constructor(p) {} static get k() { return new this(2); } } new C(1); C.k;',
         }.items():
             with self.subTest(label):
                 values, complete = self._received(source)
@@ -2372,6 +2381,16 @@ class TestAFunctionReachedOnlyByTheCallsShown(TestBase):
         for source in (
             'function f(p) {} class D extends f {} f(1);',
             'function f(p) {} var g = f; class D extends g {} f(1);',
+        ):
+            with self.subTest(source=source):
+                self.assertFalse(self._reached_only_by_calls(source))
+
+    def test_a_function_whose_properties_the_program_reads_or_stores_is_reached_by_more_than_its_calls(self):
+        for source in (
+            'function f(p) {} f.k = 1; f(1);',
+            'function f(p) {} f(1); f.k;',
+            'function f(p) {} var g = f; g.k = 1; f(1);',
+            'function f(p) {} f(1); f.length;',
         ):
             with self.subTest(source=source):
                 self.assertFalse(self._reached_only_by_calls(source))

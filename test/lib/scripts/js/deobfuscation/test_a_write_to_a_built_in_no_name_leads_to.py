@@ -123,6 +123,29 @@ A_KEY_A_CALL_PASSES_TO_A_PARAMETER_WRITES = {
     'a parameter named twice': (
         'function a(k, k) { return [][k]; } a(0, \'__proto__\').join = function () { return \'J\'; }; console.log([1] + \'\');'
     ),
+    'a method of the function calling it through its receiver': (
+        'function a(k) { return [][k]; } a.m = function () { return this(\'__proto__\'); }; a(0);'
+        ' a.m().join = function () { return \'J\'; }; console.log([1] + \'\');'
+    ),
+    'a getter of a prototype the function is given': (
+        'function a(k) { return [][k]; } a.__proto__ = { get g() { return this(\'__proto__\'); } }; a(0);'
+        ' a.g.join = function () { return \'J\'; }; console.log([1] + \'\');'
+    ),
+    'a first statement keeping what the call passed': (
+        'function a(k) { k = k || 0; return [][k]; } a(\'__proto__\').join = function () { return \'J\'; };'
+        ' console.log([1] + \'\');'
+    ),
+    'a first statement calling a function that reads what the call passed': (
+        'function a(k) { k = inner() - 1; return 0; function inner() { [][k].join = function () { return \'J\'; }; return 0; } }'
+        ' a(\'__proto__\'); console.log([1] + \'\');'
+    ),
+    'a first statement followed by a write through the arguments': (
+        'function a(k) { k = k - 1; arguments[0] = \'__proto__\'; return [][k]; } a(1).join = function () { return \'J\'; };'
+        ' console.log([1] + \'\');'
+    ),
+    'a first statement completing a text': (
+        'function a(k) { k = k + \'oto__\'; return [][k]; } a(\'__pr\').join = function () { return \'J\'; }; console.log([1] + \'\');'
+    ),
 }
 
 
@@ -191,6 +214,14 @@ class TestAConversionWhereEveryWriteToABuiltInIsFollowedStillFolds(TestBase):
         self.assertEqual(
             {strict: folded(source, strict=strict) for strict in (False, True)},
             {False: 'console.log(\'y\', \'1,2\', 0);', True: 'console.log(\'y\', \'1,2\', 0);'},
+        )
+
+    def test_beside_a_handed_function_reading_a_list_under_a_number_its_first_statement_stores(self):
+        source = 'function a(k) { k = k - 1; return [\'x\', \'y\'][k]; } f(a); console.log([1] + \'\');'
+        output = 'function a(k) {\n  k = k - 1;\n  return [\'x\', \'y\'][k];\n}\nf(a);\nconsole.log(\'1\');'
+        self.assertEqual(
+            {strict: folded(source, strict=strict) for strict in (False, True)},
+            {False: output, True: output},
         )
 
 

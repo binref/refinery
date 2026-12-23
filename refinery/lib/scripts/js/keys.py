@@ -178,16 +178,39 @@ def _names_a_number(names: frozenset[str]) -> bool:
     return any(_a_number_has(name) for name in names)
 
 
+_LED_BY_A_NUMERIC = re.compile('-?[0-9]|-?Infinity|NaN|undefined')
+
+
+def _led_by_a_numeric(text: str) -> bool:
+    """
+    Whether *text* begins with what a numeric key (`KeyKind.numeric`) converts to as a property key:
+    a decimal digit, a minus sign before one or before `Infinity`, `Infinity`, `NaN`, or
+    `undefined`.
+    """
+    return _LED_BY_A_NUMERIC.match(text) is not None
+
+
+@functools.lru_cache(maxsize=64)
+def _names_led_by_a_numeric(names: frozenset[str]) -> bool:
+    """
+    Whether one of *names* begins with what a numeric key converts to (`_led_by_a_numeric`), kept
+    for the few sets of names the readers ask about.
+    """
+    return any(_led_by_a_numeric(name) for name in names)
+
+
 class KeyKind(NamedTuple):
     """
     What a key expression may evaluate to (`expression_kind`): one of the texts *texts*, a number
-    or a big integer of any value where *numbers* holds, `undefined` where *undefined* holds, and
-    any value at all where *anything* holds.
+    or a big integer of any value where *numbers* holds, `undefined` where *undefined* holds, any
+    value at all where *anything* holds, and any text that begins with what a number or
+    `undefined` converts to where *numeric_led* holds, as such a value followed by any text is.
     """
     texts: frozenset[str] = frozenset()
     numbers: bool = False
     undefined: bool = False
     anything: bool = False
+    numeric_led: bool = False
 
     def united(self, other: KeyKind) -> KeyKind:
         """
@@ -195,7 +218,12 @@ class KeyKind(NamedTuple):
         """
         if self.anything or other.anything:
             return ANY_KEY
-        return KeyKind(self.texts | other.texts, self.numbers or other.numbers, self.undefined or other.undefined)
+        return KeyKind(
+            self.texts | other.texts,
+            self.numbers or other.numbers,
+            self.undefined or other.undefined,
+            numeric_led=self.numeric_led or other.numeric_led,
+        )
 
     def may_be(self, names: frozenset[str]) -> bool:
         """
@@ -203,22 +231,35 @@ class KeyKind(NamedTuple):
         """
         if self.anything or not self.texts.isdisjoint(names):
             return True
-        return self.numbers and _names_a_number(names) or self.undefined and 'undefined' in names
+        return (
+            self.numbers and _names_a_number(names)
+            or self.undefined and 'undefined' in names
+            or self.numeric_led and _names_led_by_a_numeric(names)
+        )
 
     @property
     def numeric(self) -> bool:
         """
         Whether the key is a number, or `undefined`, which `+` reads as `NaN`.
         """
-        return not self.anything and not self.texts
+        return not self.anything and not self.texts and not self.numeric_led
+
+    @property
+    def begins_numeric(self) -> bool:
+        """
+        Whether the key is numeric (`numeric`) or a text that begins with what a numeric key
+        converts to: `+` then joins it to anything as a number or as such a text.
+        """
+        return not self.anything and all(_led_by_a_numeric(text) for text in self.texts)
 
     @property
     def an_element_or_length(self) -> bool:
         """
         Whether the key reads, off an array, an element or the length: a number, a text a number
-        has, `undefined`, or `length`. A read under any other key reads a property the prototypes
-        of an array hold, as a read under an index past the end or `undefined` does only where the
-        program writes such a key on them (`element_read_kind`).
+        has or that begins with what a numeric key converts to, `undefined`, or `length`. A read
+        under any other key reads a property the prototypes of an array hold, as a read under an
+        index past the end, under such a text or under `undefined` does only where the program
+        writes such a key on them (`element_read_kind`).
         """
         if self.anything:
             return False
@@ -240,6 +281,12 @@ NUMBER_KEY = KeyKind(numbers=True)
 The kind of a key that evaluates to a number or a big integer.
 """
 
+_NUMERIC_JOINED = KeyKind(numbers=True, numeric_led=True)
+"""
+The kind of a key `+` joins out of a numeric key and any value: a sum, or a text that begins with
+what the numeric key converts to.
+"""
+
 _LENGTH = frozenset({'length'})
 
 
@@ -247,9 +294,9 @@ def element_read_kind(index: KeyKind, elements: KeyKind) -> KeyKind:
     """
     What a read of an array, whose elements may evaluate to *elements*, under a key that may
     evaluate to *index* may evaluate to: an element or `undefined` under a number, a text a number
-    has or `undefined`, which is what the prototypes of an array hold where the program writes
-    nothing on them; a number under `length`; and any value under any other key, which may read a
-    member of its prototypes.
+    has or that begins with what a numeric key converts to, or `undefined`, which is what the
+    prototypes of an array hold where the program writes nothing on them; a number under `length`;
+    and any value under any other key, which may read a member of its prototypes.
     """
     if index.anything:
         return ANY_KEY
@@ -261,7 +308,7 @@ def element_read_kind(index: KeyKind, elements: KeyKind) -> KeyKind:
             kind = kind.united(elements).united(KeyKind(undefined=True))
         else:
             return ANY_KEY
-    if index.numbers or index.undefined:
+    if index.numbers or index.undefined or index.numeric_led:
         kind = kind.united(elements).united(KeyKind(undefined=True))
     return kind
 
@@ -292,6 +339,20 @@ What `typeof` may evaluate to; JScript answers `unknown` for some members of hos
 """
 
 
+def _joined(left: KeyKind, right: KeyKind) -> KeyKind:
+    """
+    What `+` gives for a left operand of kind *left* and a right one of kind *right*: a number where
+    both are numeric (`KeyKind.numeric`), a number or a text that begins with what a numeric key
+    converts to where the left one begins numeric (`KeyKind.begins_numeric`), and any value
+    otherwise.
+    """
+    if left.numeric and right.numeric:
+        return NUMBER_KEY
+    if left.begins_numeric:
+        return _NUMERIC_JOINED
+    return ANY_KEY
+
+
 def expression_kind(
     node: Node | None,
     name_kind: Callable[[JsIdentifier], KeyKind],
@@ -303,8 +364,8 @@ def expression_kind(
     integer literal; otherwise the text `expression_key` reads it as; a number for a numeric unary
     operator, a binary operator that yields one
     (`refinery.lib.scripts.js.model.NUMERIC_BINARY_OPERATORS`), an update, a numeric compound
-    assignment, and a `+` or a `+=` of two numeric operands (`KeyKind.numeric`); `true` or `false`
-    for a negation, the texts of `typeof`, and `undefined` for `void`; what either operand a
+    assignment; for a `+` or a `+=`, what `_joined` gives of the kinds of its operands; `true` or
+    `false` for a negation, the texts of `typeof`, and `undefined` for `void`; what either operand a
     conditional, a logical operator or a logical assignment may pick may be, the last expression
     of a sequence, the value of a plain assignment; what *name_kind* says of a name and
     *element_kind* of a member read, which it is handed the depth left to read; and any value for
@@ -334,10 +395,9 @@ def expression_kind(
         if node.operator != '+':
             return ANY_KEY
         left = expression_kind(node.left, name_kind, element_kind, depth)
-        if not left.numeric:
+        if not left.begins_numeric:
             return ANY_KEY
-        right = expression_kind(node.right, name_kind, element_kind, depth)
-        return NUMBER_KEY if right.numeric else ANY_KEY
+        return _joined(left, expression_kind(node.right, name_kind, element_kind, depth))
     if isinstance(node, JsAssignmentExpression):
         if node.operator == '=':
             return expression_kind(node.right, name_kind, element_kind, depth)
@@ -349,7 +409,7 @@ def expression_kind(
         right = expression_kind(node.right, name_kind, element_kind, depth)
         if node.operator != '+=':
             return left.united(right)
-        return NUMBER_KEY if left.numeric and right.numeric else ANY_KEY
+        return _joined(left, right)
     if isinstance(node, JsConditionalExpression):
         either = expression_kind(node.consequent, name_kind, element_kind, depth)
         return either.united(expression_kind(node.alternate, name_kind, element_kind, depth))

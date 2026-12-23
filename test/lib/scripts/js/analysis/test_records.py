@@ -299,6 +299,13 @@ class TestWhatTheLayerReportsOfTheKeysAVariableHolds(KeptAnalysisTest):
             _replace_in_parent(second, JsStringLiteral(value='a', raw='\'a\''))
             self.assertNotIn(RecordGroup.KEYS, _groups(cache, _bound(cache.model, 'r')))
 
+    def test_a_statement_added_before_the_store_overwriting_a_parameter_reports_its_keys(self):
+        ast = _parse('function a(k) { k = k - 1; return [1, 2][k]; } f(a);')
+        cache = ModelCache(ast)
+        cache.binding_records
+        _prepend(_body(ast, 'a'), 'g();')
+        self.assertIn(RecordGroup.KEYS, _groups(cache, _declared(cache.model, 'k')))
+
 
 class TestWhatTheLayerReportsOfTheValuesOfAVariable(KeptAnalysisTest):
 

@@ -164,18 +164,32 @@ def _key_fact(model: SemanticModel, binding: Binding, fact_of: FactOf, read: set
     where some value it may hold is not spelled
     (`refinery.lib.scripts.js.analysis.model.SemanticModel.values_through_calls`, where an
     update and a compound assignment of the name spell the value they store, and a parameter holds
-    what every call of its function passes it). The questions that read no fact of the program are
-    asked first, so that only a binding whose values are all spelled reads one.
+    what every call of its function passes it). A parameter whose first statement overwrites it
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.entry_overwrite`) holds, wherever a key
+    may read it, only what that store and the later writes give it
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.values_past_entry`), whatever a call
+    passes; in the value of that store it reads what the call passed, which may be any key. A
+    parameter holds no `undefined` before a store, as a call gives it a value on entry. The
+    questions that read no fact of the program are asked first, so that only a binding whose values
+    are all spelled reads one.
     """
     if binding.exported or model.dynamic_references(binding):
         return UNKNOWN_KEYS
     values, complete = model.values_through_calls(binding, compound_stores=True)
+    entry = None
+    if not complete and (entry := model.entry_overwrite(binding)) is not None:
+        values, complete = model.values_past_entry(binding, compound_stores=True)
     if not complete or not values or model.rewritable_by_code_it_cannot_read(binding):
         return UNKNOWN_KEYS
     name_kind, element_kind = _readers(model, fact_of, read)
-    value = _READ_BEFORE_A_STORE
+    entered = None if entry is None else strip_parens(entry.right)
+
+    def passed_kind(identifier: JsIdentifier) -> KeyKind:
+        return ANY_KEY if model.resolve(identifier) is binding else name_kind(identifier)
+
+    value = NO_KEY if binding.kind is BindingKind.PARAM else _READ_BEFORE_A_STORE
     for stored in values:
-        value = value.united(expression_kind(stored, name_kind, element_kind))
+        value = value.united(expression_kind(stored, passed_kind if stored is entered else name_kind, element_kind))
         if value.anything:
             break
     return KeyFact(value, _list_elements(model, binding, values, name_kind, element_kind))
@@ -321,24 +335,36 @@ def update_key_facts(
     later update answers again (`KeyFacts.gone`), and answer again every binding in *changed*,
     every binding whose notes name what changed in the model since the facts were answered
     (*since*, `refinery.lib.scripts.js.analysis.reach.reached_bindings`), and every binding reading
-    one dropped, after finding again what each of these reads (`_discover`). Each is answered with
-    the whole strongly connected component of the reads it stands in, from nothing up to the least
-    fixpoint, so that a fact that shrinks holds nothing up by a cycle, and after every binding it
-    reads that is still to be answered (`_Settling`); a reader outside the component is answered
-    again only where an answer of it moved. The bindings whose fact differs from the one they had
-    before are returned.
+    one dropped, after finding again what each of these reads (`_discover`): what every one of them
+    read is released first, then each is found again, all in the order of their names and
+    declarations (`_in_order`), so that the work of the index of their notes hangs on no order a set
+    of bindings happens to keep. Each is answered with the whole strongly
+    connected component of the reads it stands in, from nothing up to the least fixpoint, so that a
+    fact that shrinks holds nothing up by a cycle, and after every binding it reads that is still
+    to be answered (`_Settling`); a reader outside the component is answered again only where an
+    answer of it moved. The bindings whose fact differs from the one they had before are returned.
     """
     facts.gone.update(dropped)
     asked: dict[Binding, None] = dict.fromkeys(changed)
     asked.update(dict.fromkeys(reached_bindings(facts.index, model, since.including(RecordChange()))))
-    for binding in dropped:
+    for binding in _in_order(dropped):
         facts.answers.pop(binding, None)
         asked.update(dict.fromkeys(facts.readers.pop(binding, ())))
         _release(facts, binding)
-    stale = [binding for binding in asked if binding not in facts.gone]
+    stale = _in_order(binding for binding in asked if binding not in facts.gone)
+    for binding in stale:
+        _release(facts, binding)
     for binding in stale:
         _discover(model, facts, binding)
     return _Settling(model, facts).settle(stale)
+
+
+def _in_order(bindings: Iterable[Binding]) -> list[Binding]:
+    """
+    The bindings *bindings* by their names and the places of their declarations, an order that
+    hangs on the program alone.
+    """
+    return sorted(bindings, key=lambda binding: (binding.name, [declaration.offset for declaration in binding.declarations]))
 
 
 class _Settling:
@@ -453,10 +479,10 @@ class _Settling:
 
 def _discover(model: SemanticModel, facts: KeyFacts, binding: Binding) -> None:
     """
-    Find again what the answer of *binding* reads: answering every name and element it reads with
-    nothing, under which every operand it may read is read, keep the bindings it reads and their
-    readers (`KeyFacts.reads`), and the notes of what it read of the model (`KeyFacts.notes`), the
-    code around a node as the code of its unit.
+    Find again what the answer of *binding*, which holds no reads (`_release`), reads: answering
+    every name and element it reads with nothing, under which every operand it may read is read,
+    keep the bindings it reads and their readers (`KeyFacts.reads`), and the notes of what it read
+    of the model (`KeyFacts.notes`), the code around a node as the code of its unit.
     """
     read: set[Binding] = set()
     notes = ReadNotes()
@@ -465,7 +491,6 @@ def _discover(model: SemanticModel, facts: KeyFacts, binding: Binding) -> None:
     if notes.every_fact() and (binding.copies_made or binding.copies_received or binding.may_be_absent):
         notes.read_facts(_COPIES)
     settle_every_standing(notes, model.unit_of)
-    _release(facts, binding)
     if read:
         facts.reads[binding] = frozenset(read)
         for source in read:

@@ -206,6 +206,7 @@ from refinery.lib.scripts.js.model import (
 from refinery.lib.scripts.js.numbers import canonical_array_index
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.strict import (
+    directive_prologue,
     has_simple_parameters,
     joins_directive_prologue,
     strict_mode_at,
@@ -2240,6 +2241,33 @@ def _declared_parameter(declaration: Node) -> tuple[JsFunctionNode, int, Node | 
         if candidate is parameter:
             return parent, position, default
     return None
+
+
+_OPERATOR_PARTS = (
+    JsIdentifier,
+    JsNumericLiteral,
+    JsStringLiteral,
+    JsBooleanLiteral,
+    JsNullLiteral,
+    JsUnaryExpression,
+    JsBinaryExpression,
+    JsLogicalExpression,
+    JsConditionalExpression,
+    JsSequenceExpression,
+    JsParenthesizedExpression,
+)
+
+
+def _made_of_operators(expression: Node) -> bool:
+    """
+    Whether *expression* is made of names, literals and operators alone, but `delete`: evaluating
+    it calls no function but those a conversion of what a name holds finds, which no code of the
+    function it stands in can be yet where it opens the body.
+    """
+    return all(
+        isinstance(node, _OPERATOR_PARTS) and not (isinstance(node, JsUnaryExpression) and node.operator == 'delete')
+        for node in expression.walk()
+    )
 
 
 def constructed_class(function: Node) -> JsClassDeclaration | JsClassExpression | None:
@@ -6482,6 +6510,53 @@ class SemanticModel:
         channels, complete = self._binding_value_channels(binding, arguments, compound_stores=compound_stores)
         return [value for _, value in channels], complete
 
+    @read_path(ReadKind.VALUES, subject='binding')
+    def entry_overwrite(self, binding: Binding) -> JsAssignmentExpression | None:
+        """
+        The store that overwrites the parameter *binding* before any code but the value it stores
+        may read what a call passes, or `None`: the first statement of the body of its function,
+        after the directive prologue, is the plain store `p = E`; the parameters of the function are
+        plain names (`refinery.lib.scripts.js.strict.has_simple_parameters`), so that no default
+        runs first or keeps a scope of its own; nothing else declares the name; and *E* is made of
+        names, literals and operators alone (`_made_of_operators`), so that nothing runs before the
+        store that could reach a function of the body, which alone could read the parameter. A read
+        of the parameter anywhere but in *E* sees the value of the store or of a later write
+        (`values_past_entry`).
+        """
+        if len(binding.declarations) != 1:
+            return None
+        declared = _declared_parameter(binding.declarations[0])
+        if declared is None or not has_simple_parameters(function := declared[0]):
+            return None
+        body = function.body
+        if not isinstance(body, JsBlockStatement):
+            return None
+        statements = body.body[len(directive_prologue(body)):]
+        if not statements or not isinstance(first := statements[0], JsExpressionStatement):
+            return None
+        store = strip_parens(first.expression)
+        if (
+            not isinstance(store, JsAssignmentExpression)
+            or store.operator != '='
+            or not isinstance(target := strip_parens(store.left), JsIdentifier)
+            or self.resolve(target) is not binding
+            or store.right is None
+            or not _made_of_operators(store.right)
+        ):
+            return None
+        return store
+
+    @read_path(ReadKind.VALUES, subject='binding')
+    def values_past_entry(self, binding: Binding, *, compound_stores: bool = False) -> tuple[list[Node], bool]:
+        """
+        `binding_values` of a parameter its first statement overwrites (`entry_overwrite`), read
+        wherever no code but that store's value reads it: what a call passes is no value there, so
+        the declaration of the parameter is no channel, and every other rule is `binding_values`'
+        own.
+        """
+        channels, complete = self._binding_value_channels(binding, compound_stores=compound_stores, past_entry=True)
+        return [value for _, value in channels], complete
+
     def values_through_calls(
         self,
         binding: Binding | None,
@@ -7157,6 +7232,7 @@ class SemanticModel:
         *,
         ignore_dynamic_rebinds: bool = False,
         compound_stores: bool = False,
+        past_entry: bool = False,
     ) -> tuple[list[tuple[Node, Node]], bool]:
         """
         The readable value channels of *binding* as `(site, value)` pairs — the node whose execution
@@ -7169,9 +7245,11 @@ class SemanticModel:
         *ignore_dynamic_rebinds* the dynamic-rebind conjunct is left out of the completeness
         verdict: the channels answer the one value the text spells, and whether a rebind crosses a
         given read stays the caller's ordering question over `binding_dynamic_rebind_sites`. With
-        *compound_stores*, a store `compound_store` reads is a channel whose value is that store. The
-        value of a lone-assignment channel is returned with its parentheses stripped, the
-        normalization every consumer of `singular_value` has always received there.
+        *compound_stores*, a store `compound_store` reads is a channel whose value is that store.
+        With *past_entry*, the declaration of a parameter is no channel at all, the
+        `values_past_entry` reading of one its first statement overwrites. The value of a
+        lone-assignment channel is returned with its parentheses stripped, the normalization every
+        consumer of `singular_value` has always received there.
         """
         if binding is None or not binding.declarations:
             return [], False
@@ -7213,6 +7291,8 @@ class SemanticModel:
                     channels.append((declaration, default))
                 elif argument is None:
                     complete = False
+            elif past_entry and _declared_parameter(declaration) is not None:
+                continue
             else:
                 complete = False
         for write in binding.writes:
