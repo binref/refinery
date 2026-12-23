@@ -1389,11 +1389,14 @@ class DisassemblyContext:
             if alias_name == sub_name:
                 alias_name = None
         arg_list: list[ArgInfo] = []
+        arg_offsets_read: set[int] = set()
         while (
             arg_offset != 0xFFFFFFFF
             and arg_offset != 0
+            and arg_offset not in arg_offsets_read
             and arg_offset + 26 < len(self.indirect_table)
         ):
+            arg_offsets_read.add(arg_offset)
             arg = self.disasm_arg(arg_offset)
             if arg is not None:
                 arg_list.append(arg)

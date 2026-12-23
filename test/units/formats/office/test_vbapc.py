@@ -325,6 +325,18 @@ class TestVBAPC(VBAUnitTestBase):
         self.assertEqual(modules, {'Project/main': intact['Project/main']})
         self.assertTrue(any('VBA/ThisDocument' in message for message in log), log)
 
+    def test_an_argument_list_that_leads_back_to_its_first_argument_is_read_once(self):
+        project = self._project(STOMPED_DOCM)
+        first_argument_position = 0xA8
+        second_argument = bytes.fromhex('6983feffffffffffffffffffffffffff0801ffff00000000')
+        looped = replace_in_ole_stream(
+            project,
+            'VBA/ThisDocument',
+            second_argument + B'\xFF' * 4,
+            second_argument + first_argument_position.to_bytes(4, 'little'),
+        )
+        self.assertEqual(self._modules(looped), self._modules(project))
+
     def test_a_compound_file_that_cannot_be_opened_is_an_error(self):
         data = self.download_sample(DOC)[:0x1000]
         with self.assertRaises(EOFError):
