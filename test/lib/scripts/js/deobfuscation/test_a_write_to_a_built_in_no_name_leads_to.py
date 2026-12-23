@@ -148,6 +148,19 @@ A_BUILT_IN_CALLED_AFTER_A_WRITE_UNDER_A_KEY_THE_SCAN_CANNOT_READ = {
         F'{_A_PROTOTYPE_NO_NAME_LEADS_TO}.__proto__[(\'to\' + ([] + []) + \'String\')] = function () {{ return \'X\'; }};'
         ' function f() { return [{}].toString(); } console.log(f());'
     ),
+    'the iterator a for-of steps': (
+        F'{_A_PROTOTYPE_NO_NAME_LEADS_TO}[Symbol.iterator] = function* () {{ yield \'X\'; }};'
+        ' function f() { var s = \'\'; for (var x of [1, 2]) { s += x; } return s; } console.log(f());'
+    ),
+    'a static method of a constructor reached through no name': (
+        '\'\'[(process.argv[9] || \'constructor\')][(process.argv[9] || \'fromCharCode\')] = function () { return \'X\'; };'
+        ' function f() { return String.fromCharCode(65); } console.log(f());'
+    ),
+}
+
+A_MEMBERSHIP_AFTER_A_WRITE_THROUGH_A_PROTOTYPE_NO_NAME_LEADS_TO = {
+    'a key written': 'var o = {}; [].__proto__.__proto__.zz = 1; console.log(\'zz\' in o);',
+    'a key deleted': 'var o = {}; delete [].__proto__.__proto__.toString; console.log(\'toString\' in o);',
 }
 
 A_BUILT_IN_CALLED_AFTER_A_PROTOTYPE_IS_HANDED_TO_CODE_THAT_WRITES_IT = {
@@ -333,6 +346,17 @@ class TestABuiltInCalledAfterAWriteThroughAValueNoNameLeadsToPrintsWhatTheProgra
 
     def test_under_either_model(self):
         rows = A_BUILT_IN_CALLED_AFTER_A_WRITE_THROUGH_A_VALUE_NO_NAME_LEADS_TO
+        self.assertEqual(
+            {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
+            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
+
+
+@requires_node
+class TestAMembershipAfterAWriteThroughAPrototypeNoNameLeadsToPrintsWhatTheProgramPrints(TestBase):
+
+    def test_under_either_model(self):
+        rows = A_MEMBERSHIP_AFTER_A_WRITE_THROUGH_A_PROTOTYPE_NO_NAME_LEADS_TO
         self.assertEqual(
             {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
             {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},

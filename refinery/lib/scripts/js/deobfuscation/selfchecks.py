@@ -826,7 +826,7 @@ class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
         value = model.singular_value(binding)
         if not isinstance(value, FUNCTION_NODES) or value.source_text is None or '\n' in value.source_text:
             return []
-        if not effects.read_chain_intact(type(value)):
+        if not self._converts_to_its_text(effects, type(value)):
             return []
         declarator = check.parent
         if not isinstance(declarator, JsVariableDeclarator) or not isinstance(declarator.id, JsIdentifier):
@@ -848,6 +848,24 @@ class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
         if not calls or not effects.function_conversion_untouched(value, (subject,)):
             return []
         return calls
+
+    @staticmethod
+    def _converts_to_its_text(effects: EffectModel, function_type: type) -> bool:
+        """
+        Whether converting a function of *function_type* to a string runs what the language put
+        on its chain: the chain is intact
+        (`refinery.lib.scripts.js.analysis.effects.EffectModel.read_chain_intact`), no write through
+        a value no name leads to may store a key the conversion reads
+        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.conversion_keys_unwritten`),
+        and the scan follows every write
+        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.builtin_writes_followed`),
+        asked last since a no to it is told the run.
+        """
+        return (
+            effects.read_chain_intact(function_type)
+            and effects.conversion_keys_unwritten(function_type)
+            and effects.builtin_writes_followed()
+        )
 
     @staticmethod
     def _line_break_subject(model: SemanticModel, effects: EffectModel, check: JsFunctionNode) -> JsIdentifier | None:

@@ -781,15 +781,20 @@ def _is_object_create_null(node: Node, effects: EffectModel) -> bool:
     return not effects.global_key_written('Object', 'create')
 
 
-def _a_hole_reads_undefined(cache: ModelCache) -> bool:
+def _holes_read_undefined(cache: ModelCache, holes: list[int]) -> bool:
     """
-    Whether a payload position written with no element in it reads `undefined`, which is what
-    spelling it out as `undefined` at the call site claims. A hole is not an element whose value is
-    `undefined`: the callee reaches it by reading that index off the payload array, so what it finds
-    is whatever `Array.prototype` answers there, and a file that wrote that prototype answers
-    something else.
+    Whether the payload positions *holes*, written with no element in them, read `undefined`, which
+    is what spelling them out as `undefined` at the call site claims. A hole is not an element whose
+    value is `undefined`: the callee reaches it by reading that index off the payload array, so what
+    it finds is whatever `Array.prototype` answers there, and a file that wrote that prototype by
+    name, or wrote the index through a value no name leads to, answers something else
+    (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.holes_unwritten`). Whether the scan
+    follows every write is not asked, as
+    `refinery.lib.scripts.js.deobfuscation.helpers.property_absent_from_written_chain` does not ask
+    it.
     """
-    return cache.effects.chain_roots_unwritten(list)
+    effects = cache.effects
+    return effects.chain_roots_unwritten(list) and effects.holes_unwritten(holes)
 
 
 def _read_dispatch(
@@ -863,7 +868,8 @@ def _read_dispatch(
         if entries[key].unpacking is not None:
             return None
         return _Dispatch(expression, reference, key, [], receiver=receiver)
-    if None in in_front.elements and not _a_hole_reads_undefined(cache):
+    holes = [index for index, element in enumerate(in_front.elements) if element is None]
+    if holes and not _holes_read_undefined(cache, holes):
         return None
     arguments: list[Expression] = [
         make_undefined_expression() if element is None else element

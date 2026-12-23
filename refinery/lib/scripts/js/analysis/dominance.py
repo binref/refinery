@@ -973,11 +973,13 @@ class DominanceModel(DominatorModel):
         (`refinery.lib.scripts.js.analysis.model.SemanticModel.named_by_the_host`).
 
         An access hands the object to code when it is a method call in any form, whose callee
-        receives the object as `this`, and when it reads or writes the object's prototype
+        receives the object as `this`, when it reads or writes the object's prototype
         (`_may_name_the_prototype`), after which the object may inherit accessors from another
-        prototype. Every access does, the establishing writes included, when an accessor may run on
-        the object's prototype chain and receive the object as `this`, or at its own key the very
-        function being stored there. That is so when the literal declares an accessor or a prototype
+        prototype, and when a write through a value no name leads to may install an accessor under
+        its key (`_key_written_for_no_owner`). Every access does, the establishing writes included,
+        when an accessor may run on the object's prototype chain and receive the object as `this`,
+        or at its own key the very function being stored there. That is so when the literal declares
+        an accessor or a prototype
         (`refinery.lib.scripts.js.model.object_member_access_runs_accessor`); when the program
         writes the prototype chain of a plain object
         (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.chain_roots_unwritten`); when
@@ -1033,6 +1035,7 @@ class DominanceModel(DominatorModel):
                 every_access_runs_code
                 or is_invocation_target(access)
                 or _may_name_the_prototype(access)
+                or self._key_written_for_no_owner(access)
             ):
                 points.append(access)
             if is_simple_assignment_target(access):
@@ -1048,6 +1051,18 @@ class DominanceModel(DominatorModel):
             self.model.reflection_surface_sites(binding),
             binding.exported,
         )
+
+    def _key_written_for_no_owner(self, access: JsMemberExpression) -> bool:
+        """
+        Whether a write through a value no name leads to may store the key *access* names on
+        `Object.prototype`, under a key the scan bounds
+        (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.written_for_no_owner`): an
+        accessor installed so runs at the access, as `[].__proto__.__proto__` names that prototype
+        through no name. An access under a key with no text is a point already
+        (`_may_name_the_prototype`).
+        """
+        key = key_text(access)
+        return key is not None and self.intrinsic_writes.written_for_no_owner('Object', key)
 
     def _runs_after(self, definition: Node, point: Node) -> bool:
         owner = self.activation_of(point)

@@ -268,6 +268,9 @@ A_CHECK_THE_INPUT_TEXT_DOES_NOT_DECIDE = {
     ''')): 'tampered\nran\n',
     checked(before='RegExp.prototype.test = function () { return true; };'): 'tampered\nran\n',
     checked(before=r'Function.prototype.toString = function () { return "\n"; };'): 'tampered\nran\n',
+    checked(
+        before=r'''[][('constr' + ([] + []) + 'uctor')].constructor.prototype.toString = function () { return "\n"; };''',
+    ): 'tampered\nran\n',
     checked(before=r'Object.prototype[Symbol.toPrimitive] = function () { return "\n"; };'): 'tampered\nran\n',
     checked(
         r'var n = function () { const t = function () { const r = new RegExp("\n"); return r.test(n); }; '

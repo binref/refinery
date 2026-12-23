@@ -4884,12 +4884,9 @@ def _reaches_beyond_its_names(source: str, function: bool, environment: HostEnvi
     (`refinery.lib.scripts.js.analysis.summaries.global_installs`), binds or writes a global some
     host the environment covers has (`HostEnvironment.has_a_global`), as `escape = f` replaces the
     `escape` a fold trusts, or its write scan finds a key of a watched built-in written, a watched
-    built-in written under a key it cannot bound, or a write through a value no name leads to
-    (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites`).
-    A site running such code may replace a built-in a fold trusts, so it is opaque. A built-in the
-    code hands back or hands to a function of the file is not: the trusting model accepts what the
-    program does with a value code from a text gives it, and the code of the file is scanned where
-    it stands.
+    built-in written under a key it cannot bound or handed on, or a write through a value no name
+    leads to (`_writes_a_watched_key`). A site running such code may replace a built-in a fold
+    trusts, so it is opaque.
     """
     held, found = _held_reaches.get(source, (function, environment))
     if held:
@@ -4913,14 +4910,14 @@ def _reaches_beyond_its_names(source: str, function: bool, environment: HostEnvi
 def _writes_a_watched_key(part: WrittenPart) -> bool:
     """
     Whether the code of the unit *part* scans writes a key of a watched built-in, under a key the
-    scan names or one it cannot bound (a name it records as written with unbounded keys), or writes
-    through a value no name leads to. A binding is no write here, since a part holds no binding,
-    and neither is a watched name handed on, whose keys the part leaves unbounded without recording
-    the name written: code from a text that hands a built-in back is accepted.
+    scan names or one it cannot bound, or hands one on, after which its keys are unbounded, or
+    writes through a value no name leads to. A binding is no write here, since a part holds no
+    binding. A built-in the code hands back or to a function of the file is counted: the scan of
+    the file follows no parameter and no call result, so a write through what the code handed over
+    is one it may not see.
     """
-    for name, keys in part.keys.items():
-        if keys or keys is None and name in part.names:
-            return True
+    if any(keys is None or keys for keys in part.keys.values()):
+        return True
     return part.ownerless != NO_KEY or part.ownerless_unbounded
 
 

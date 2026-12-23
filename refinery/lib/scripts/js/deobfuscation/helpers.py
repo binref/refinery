@@ -498,17 +498,30 @@ def property_is_inherited_from_an_intact_chain(
     happened to be asked: an unresolvable `eval` that deleted `toString` would leave
     `'toString' in o` folding to `true` while `'zz' in o` refused. For the same reason it asks what
     that half asks of the writes through a value no name leads to: whether the scan follows each,
-    and whether one may write *key* (`EffectModel.chain_key_unwritten`), as
-    `delete [][k].prototype.join` takes `join` away from every array.
+    and whether one may write *key* (`chain_read_unchanged`), as `delete [][k].prototype.join`
+    takes `join` away from every array.
     """
     if not property_is_inherited(value_type, key):
         return False
-    if effects is None:
-        return True
+    return effects is None or chain_read_unchanged(effects, value_type, key)
+
+
+def chain_read_unchanged(effects: EffectModel, value_type: type, key: str) -> bool:
+    """
+    Whether reading *key* off the prototype chain of a value of *value_type* reads what the
+    language put there: the chain is intact
+    (`refinery.lib.scripts.js.analysis.effects.EffectModel.read_chain_intact`), no write by name or
+    through a value no name leads to may store or delete *key* on it
+    (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.chain_key_unwritten`), and the
+    scan follows every write to a built-in
+    (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.builtin_writes_followed`). The last
+    is asked last, since a no to it is told the run, which then runs again assuming every write it
+    does not follow writes nothing: a read the other two refuse gains nothing by that run.
+    """
     return (
-        effects.builtin_writes_followed()
-        and effects.read_chain_intact(value_type)
+        effects.read_chain_intact(value_type)
         and effects.chain_key_unwritten(value_type, key)
+        and effects.builtin_writes_followed()
     )
 
 
@@ -522,8 +535,9 @@ def property_is_inherited_from_an_unwritten_chain(
     an anchor: the chain is asked `EffectModel.chain_roots_unwritten` — the same half
     `property_absent_from_written_chain` takes — so an anchored execution answers the two halves of
     one read under one chain question, the keys written through a value no name leads to included
-    (`EffectModel.key_unwritten_for_no_owner`). A caller that has not asked the oracle takes the
-    intact-chain question, whose reflection term is what the oracle's clearance replaces.
+    (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.key_unwritten_for_no_owner`). A
+    caller that has not asked the oracle takes the intact-chain question, whose reflection term is
+    what the oracle's clearance replaces.
     """
     if not property_is_inherited(value_type, key):
         return False
@@ -586,15 +600,7 @@ def property_provably_absent(effects: EffectModel | None, value_type: type, key:
     """
     if effects is None:
         return _absent(value_type, key, None)
-    return _absent(
-        value_type,
-        key,
-        lambda kind: (
-            effects.builtin_writes_followed()
-            and effects.read_chain_intact(kind)
-            and effects.chain_key_unwritten(kind, key)
-        ),
-    )
+    return _absent(value_type, key, lambda kind: chain_read_unchanged(effects, kind, key))
 
 
 def _absent(value_type: type, key: str, chain_unchanged: Callable[[type], bool] | None) -> bool:

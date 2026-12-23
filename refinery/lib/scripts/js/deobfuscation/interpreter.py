@@ -824,7 +824,7 @@ def _arr_reverse(arr: list, args: list[Value]) -> Value:
 def _arr_concat(arr: list, args: list[Value]) -> Value:
     result = list(arr)
     for a in args:
-        if isinstance(a, list):
+        if isinstance(a, list) and not isinstance(a, JsBuffer):
             result.extend(a)
         else:
             result.append(a)
