@@ -24,11 +24,13 @@ from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import EffectModel
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
+    Role,
     Scope,
     SemanticModel,
     enclosing_operator,
     is_direct_eval_call,
     is_use_position,
+    reference_role,
     strict_at,
     timer_callee_name,
     walk_receiver_scope,
@@ -53,7 +55,7 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     value_landing,
     walk_scope,
 )
-from refinery.lib.scripts.js.keys import KnownKeys, unheld_knowing
+from refinery.lib.scripts.js.keys import concatenation_spells, expression_key, unheld_knowing
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
     JsArrayExpression,
@@ -247,39 +249,53 @@ def _statement_holding(node: Node) -> Node | None:
     return cursor
 
 
-def _copy_is_inert(value: Node, landing: Landing | None, known: KnownKeys, *, handed: bool) -> bool:
+def _copy_is_inert(held: ModelCache, value: Node, landing: Landing | None, *, handed: bool) -> bool:
     """
-    Whether a copy of *value* that lands at *landing* leaves the held models as true of the program
-    as they were where the value stood: in an object literal or, where it was *handed*, as an
-    argument of the call an inlined function answers. The models read a value by where it lands
+    Whether a copy of *value* that lands at *landing* leaves the *held* models as true of the
+    program as they were where the value stood: in an object literal or, where it was *handed*, as
+    an argument of the call an inlined function answers. The models read a value by where it lands
     (`refinery.lib.scripts.js.deobfuscation.helpers.value_landing`), and a copy brings no name they
     did not read where it stood:
 
     - Where they read nothing of the value, the copy shows them nothing.
     - A callee shows them something where the semantic model reads the call as running a string of
-      code (`refinery.lib.scripts.js.analysis.model.timer_callee_name`), knowing the keys *known*
-      that the models are built knowing.
+      code (`refinery.lib.scripts.js.analysis.model.timer_callee_name`), knowing the keys the
+      models are built knowing.
     - A key names a property from then on.
     - An argument that was an argument of the inlined call is handed on as it was.
-    - Anywhere else, a literal denotes no object and shows them nothing.
+    - A literal denotes no object and shows them nothing.
+    - In the value of a declarator or an assignment, and as an argument, a value shows them
+      something where they follow it only through bindings, a built-in or the global object
+      (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.follows_only_through_bindings`),
+      asked of the value where it stands, which the models were built over. Any other value read
+      in an object literal already reads as one that escapes and as a container code may change,
+      which is no less than they read of it where it lands
+      (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments`).
+    - Anywhere else, a value that is no literal may show them something.
 
-    Wherever it lands, a copy that completes a constant string shows them that string, which the
-    caller asks of the code it wrote (`_joins_a_constant_string`).
+    Wherever it lands, a copy that completes a constant string shows them that string where a
+    reader looks at every string; a direct copy asks that of the semantic model
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.literal_shows_a_name`), an inlined call
+    of the code it wrote (`_joins_a_string_read_anywhere`).
     """
     if landing is None or landing is Landing.ELSEWHERE:
         return True
     if landing is Landing.CALLEE:
-        return timer_callee_name(value, unheld_knowing(known)) is None
+        return timer_callee_name(value, unheld_knowing(held.model.assumed_keys.known)) is None
     if landing is Landing.KEY:
         return False
     if landing is Landing.ARGUMENT and handed:
         return True
-    return is_literal(value)
+    if is_literal(value):
+        return True
+    if landing is Landing.BINDING or landing is Landing.ARGUMENT:
+        return not held.intrinsic_writes.follows_only_through_bindings(value)
+    return False
 
 
-def _an_inlined_call_is_inert(func: JsFunctionExpression, call: JsCallExpression, known: KnownKeys) -> bool:
+def _an_inlined_call_is_inert(held: ModelCache, func: JsFunctionExpression, call: JsCallExpression) -> bool:
     """
-    Whether inlining *call* of *func* leaves the held models as true as they were
+    Whether inlining *call* of *func* leaves the *held* models as true as they were
     (`_copy_is_inert`). Each argument lands where an expression the call evaluates reads its
     parameter: inside that expression, where the call stands where the expression it answers
     evaluates to it, and nowhere where an expression ahead of that one does, whose value is
@@ -306,46 +322,38 @@ def _an_inlined_call_is_inert(func: JsFunctionExpression, call: JsCallExpression
                 continue
             argument = passed.get(node.name)
             if argument is None:
-                inert = _copy_is_inert(node, landing, known, handed=False)
+                inert = _copy_is_inert(held, node, landing, handed=False)
             else:
-                inert = _copy_is_inert(argument, landing, known, handed=True)
+                inert = _copy_is_inert(held, argument, landing, handed=True)
             if not inert:
                 return False
     return True
 
 
-def _joins_a_constant_string(node: Node) -> bool:
+def _joins_a_string_read_anywhere(node: Node, unseen: frozenset[str]) -> bool:
     """
     Whether *node*, code a fold just wrote, holds or stands in a concatenation the models read as
-    the one string it spells (`refinery.lib.scripts.js.model.static_string`): as a key, and where
-    they look for a name in every string. While a piece of it was a member access, they read it as
-    no string at all.
-
-    A concatenation the models read as one string is made of pieces they read as strings, so every
-    concatenation inside it is read as one too. Where *node* holds such a concatenation, it holds
-    one that joins no other, and where it stands in one, the nearest one around it is such a
-    concatenation. Only those are asked, so a chain of copied pieces costs each piece the length of
-    the chain rather than its square.
+    a string they read every string for, one of *unseen*, the names whose readers still answer no
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.strings_still_unseen`). While a piece of
+    it was a member access, they read it as no string at all; read as one, any other string shows
+    them nothing where it lands as no key, and a key is no landing of code an inlined call writes
+    that this asks about (`_an_inlined_call_is_inert`). The concatenations around *node*, each
+    before those it holds, and the ones in it are read once, from the inside out
+    (`refinery.lib.scripts.js.keys.concatenation_spells`), so a chain of copied pieces costs each
+    piece the length of the chain rather than its square.
     """
-    for joined in node.walk():
-        if (
-            isinstance(joined, JsBinaryExpression)
-            and joined.operator == '+'
-            and not _is_concatenation(joined.left)
-            and not _is_concatenation(joined.right)
-            and static_string(joined) is not None
-        ):
-            return True
+    if not unseen:
+        return False
+    around: list[JsBinaryExpression] = []
     parent = enclosing_operator(node)
-    return _is_concatenation(parent) and static_string(parent) is not None
-
-
-def _is_concatenation(node: Node | None) -> bool:
-    """
-    Whether *node*, inside any parentheses, is a `+`, the operator a constant string is joined with.
-    """
-    node = strip_parens(node)
-    return isinstance(node, JsBinaryExpression) and node.operator == '+'
+    while isinstance(parent, JsBinaryExpression) and parent.operator == '+':
+        around.append(parent)
+        parent = enclosing_operator(parent)
+    concatenations = [
+        *reversed(around),
+        *(joined for joined in node.walk() if isinstance(joined, JsBinaryExpression) and joined.operator == '+'),
+    ]
+    return any(concatenation_spells(concatenations, name) for name in unseen)
 
 
 def _plain_call_of(member: JsMemberExpression) -> JsCallExpression | None:
@@ -505,14 +513,17 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
                 continue
             binding = reached[node.name]
             if binding is None:
-                self._inserted_names.add(node.name)
+                if reference_role(node) is not Role.READ:
+                    self._inserted_names.add(node.name)
             else:
                 self._inserted_bindings.add(binding)
 
     def _names(self, binding: Binding | None, name: JsIdentifier) -> bool:
         """
-        Whether code inserted since the last renewal names *binding*, the one *name* reaches, or a
-        name spelled like *name* that the held model resolves to no binding.
+        Whether code inserted since the last renewal names *binding*, the one *name* reaches, or
+        stores into, updates or deletes a name spelled like *name* that the held model resolves to
+        no binding. A read of such a name changes no record the models keep: no binding holds it,
+        and code that only reads it declares none.
         """
         return binding in self._inserted_bindings or name.name in self._inserted_names
 
@@ -976,10 +987,12 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
         assert call is not None
         replacement = try_inline_trivial_function(value, call, transformer=self, held=None)
         if replacement is not None:
-            inert = _an_inlined_call_is_inert(value, call, answers.model.assumed_keys.known)
-            replacement = spelled_for_the_callee_position(call, replacement, answers.model.stands_in_a_with_body)
-            self._replace(answers.model, call, replacement)
-            return inert and not _joins_a_constant_string(replacement)
+            model = answers.model
+            inert = _an_inlined_call_is_inert(self.held_models(), value, call)
+            unseen = model.strings_still_unseen()
+            replacement = spelled_for_the_callee_position(call, replacement, model.stands_in_a_with_body)
+            self._replace(model, call, replacement)
+            return inert and not _joins_a_string_read_anywhere(replacement, unseen)
         if _function_observes_its_identity(value):
             return None
         return self._copy(answers, member, value)
@@ -987,10 +1000,15 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
     def _copy(self, answers: _Answers, member: JsMemberExpression, value: Node) -> bool | None:
         """
         Copy *value* where *member* reads it, and tell whether the copy leaves the held models as
-        true as they were (`_copy_is_inert`); `None` where the reference has to stay as it is. The
-        decision reads only scopes, from the model of *answers*, and the mode of the code at both
-        places: a function copied into code of the other mode runs in that mode, where a store to a
-        frozen object throws in strict code and does nothing elsewhere.
+        true as they were; `None` where the reference has to stay as it is. A value that reads as a
+        key, a string, a number, a boolean or `null`, written anywhere but as a callee, shows them
+        a fact only where it reveals one an answer assumed away or spells a name read in every
+        string (`refinery.lib.scripts.js.analysis.model.SemanticModel.literal_shows_a_name`), asked
+        while *member* still stands; any other value is judged by where it lands
+        (`_copy_is_inert`). Whether it may be copied at all reads only scopes, from the model of
+        *answers*, and the mode of the code at both places: a function copied into code of the other
+        mode runs in that mode, where a store to a frozen object throws in strict code and does
+        nothing elsewhere.
         """
         is_function = isinstance(value, (JsFunctionExpression, JsArrowFunctionExpression))
         if is_function and _plain_call_of(member) is None:
@@ -1004,7 +1022,12 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
             return None
         if not answers.resolve_consistently(value, model.scope_of(member)):
             return None
-        inert = _copy_is_inert(value, value_landing(member), model.assumed_keys.known, handed=False)
+        landing = value_landing(member)
+        text = expression_key(value)
+        if text is not None and landing is not Landing.CALLEE:
+            inert = not model.literal_shows_a_name(member, text, static_string(value) is not None)
+        else:
+            inert = _copy_is_inert(self.held_models(), value, landing, handed=False)
         copy = spelled_for_the_callee_position(member, _clone_node(value), model.stands_in_a_with_body)
         self._replace(model, member, copy)
-        return inert and not _joins_a_constant_string(copy)
+        return inert

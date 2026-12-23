@@ -945,6 +945,18 @@ class TestGeneratorUnflatteningHoldsTheModelsForARun(TestBase):
         self.assertEqual(self._held(source)[1], self._released(source)[1])
 
 
+A_COPY_THAT_SHOWS_THE_MODELS_A_FACT = (
+    'var P = Object.prototype; function p() { var O = {a: P, n: 1}; var t = O.a; t.q = 5; return O.n; }'
+    ' function q() { p(); var B = {y: 1}; return B.q; } console.log(q());',
+    'var w = globalThis; var C = {x: 1}; function p() { var O = {a: w, n: 1}; Object.assign(O.a, {C: {x: 5}}); return O.n; }'
+    ' p(); console.log(C.x);',
+    'function t(e) { var O = {f: function (g, a, b) { return g(a + b); }}; return O.f(e, "constr", "uctor"); }'
+    ' var B = {y: 1}; console.log(B.y, t(function (s) { return s; }));',
+    'function f() { var O = {a: function () { FREE = 1; }, n: 1}; O.a(); return O.n; }'
+    ' function g() { var P = {b: FREE, m: 2}; return P.b; } f(); console.log(g());',
+)
+
+
 class TestObjectFoldingHoldsTheModelsForARun(KeptAnalysisTest):
 
     @staticmethod
@@ -1120,7 +1132,6 @@ class TestObjectFoldingHoldsTheModelsForARun(KeptAnalysisTest):
             self._held(self._holding_the_parameter(16))[0],
         )
 
-    @todo
     @skipped_without_pin
     def test_a_value_reading_a_name_nothing_declares_needs_no_new_models(self):
         declaration = '{a: FREE + "/INDEX", b: INDEX}'
@@ -1158,7 +1169,6 @@ class TestObjectFoldingHoldsTheModelsForARun(KeptAnalysisTest):
         renewals = self._held(self._inlining_calls_that_read_members_under_handed_strings(16))[0] - 1
         self.assertLessEqual(renewals, 16)
 
-    @todo
     @skipped_without_pin
     def test_a_parameter_copied_into_an_argument_needs_no_new_models(self):
         self.assertEqual(
@@ -1166,7 +1176,6 @@ class TestObjectFoldingHoldsTheModelsForARun(KeptAnalysisTest):
             self._held(self._reading_a_parameter(16, 'var O = {a: e, b: INDEX};', 'g(O.a, O.b)'))[0],
         )
 
-    @todo
     @skipped_without_pin
     def test_a_parameter_an_inlined_call_hands_into_a_variable_needs_no_new_models(self):
         declarations = 'var O = {or: function (a, b) { return a || b; }}; var x = O.or(e, INDEX);'
@@ -1175,7 +1184,6 @@ class TestObjectFoldingHoldsTheModelsForARun(KeptAnalysisTest):
             self._held(self._reading_a_parameter(16, declarations, 'x'))[0],
         )
 
-    @todo
     @skipped_without_pin
     def test_a_constant_string_joined_in_an_argument_needs_no_new_models(self):
         self.assertEqual(
@@ -1183,7 +1191,6 @@ class TestObjectFoldingHoldsTheModelsForARun(KeptAnalysisTest):
             self._held(self._reading_a_parameter(16, 'var O = {a: "he", b: "llo", n: INDEX};', 'g(O.a + O.b, O.n)'))[0],
         )
 
-    @todo
     @skipped_without_pin
     def test_numbers_copied_into_keys_of_a_parameter_need_no_new_models(self):
         self.assertEqual(
@@ -1191,12 +1198,16 @@ class TestObjectFoldingHoldsTheModelsForARun(KeptAnalysisTest):
             self._held(self._reading_a_parameter(16, 'var O = {i: 0, j: INDEX};', 'e[O.i] + e[O.j]'))[0],
         )
 
-    @todo
     @skipped_without_pin
     def test_a_string_copied_into_a_key_beside_a_joining_call_renews_the_models_at_most_once_per_object(self):
         declarations = 'var O = {m: "log", add: function (a, b) { return a + b; }, k: INDEX};'
         renewals = self._held(self._reading_a_parameter(16, declarations, 'e[O.m](O.add("he", "llo"), O.k)'))[0] - 1
         self.assertLessEqual(renewals, 16)
+
+    def test_holding_the_models_does_not_change_the_result_of_a_copy_that_shows_them_a_fact(self):
+        for source in A_COPY_THAT_SHOWS_THE_MODELS_A_FACT:
+            with self.subTest(source=source):
+                self.assertEqual(self._held(source)[1], self._released(source)[1])
 
     @skipped_without_pin
     def test_released_models_are_built_more_often_for_sixteen_objects_than_for_two(self):

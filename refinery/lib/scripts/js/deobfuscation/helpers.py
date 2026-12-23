@@ -3318,11 +3318,12 @@ class PinnedTransformer(Transformer):
     - After an edit that may show the models a fact the held ones do not record, it renews before it
       next reads a fact from them: an edit that puts a value the models follow only through bindings
       (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.follows_only_through_bindings`)
-      where they read one (`value_landing`), a string where it names a property, a name where it
-      makes a call run a string of code, the last piece of a concatenation the models read as one
-      string, that removes the `with` statement between a name and a binding holding such a value,
-      or that declares or assigns a name the intrinsic-write scan watches
-      (`declares_a_watched_name`).
+      where they read one (`value_landing`), a key or the last piece of a concatenation the models
+      read as one string where an answer assumed it away or a reader of every string reads it
+      (`refinery.lib.scripts.js.analysis.model.SemanticModel.literal_shows_a_name`), a name where it
+      makes a call run a string of code, that removes the `with` statement between a name and a
+      binding holding such a value, or that declares or assigns a name the intrinsic-write scan
+      watches (`declares_a_watched_name`).
     - A per-pass docstring of its own shows that every other edit leaves the answers it reads no
       more permissive than rebuilt ones.
 

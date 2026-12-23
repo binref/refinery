@@ -116,6 +116,7 @@ from refinery.lib.scripts.js.keys import (
     key_spells,
     key_text,
     spelled_code_texts,
+    spelled_upward,
     string_spells,
 )
 from refinery.lib.scripts.js.lexer import is_identifier_name
@@ -7485,6 +7486,31 @@ class SemanticModel:
         if not self.spells_caller():
             unseen.add('caller')
         return frozenset(unseen)
+
+    def literal_shows_a_name(self, replaced: Node, text: str, string: bool) -> bool:
+        """
+        Whether a value whose key is *text*, a string where *string* says so and otherwise a number,
+        a boolean or `null`, written in place of *replaced*, shows this model a fact it does not
+        record: an answer assumed that *replaced*, or a parenthesis or a concatenation the value
+        completes, is none of the names a reader looked for, and the key read there is one of them
+        (`refinery.lib.scripts.js.keys.KeyAssumptions.revealed_by`); or a string on that climb
+        spells a name whose readers look at every string and still answer no
+        (`strings_still_unseen`). The climb starts at *replaced*, which still stands in the tree,
+        and builds each string from the one below it (`refinery.lib.scripts.js.keys.spelled_upward`).
+
+        Every other such write leaves the answers no more permissive than they were. A reader of a
+        key without a text either records that it read it as none of the names it looked for
+        (`refinery.lib.scripts.js.keys.KeyAssumptions.assume`), or reads it as a key that may be
+        any (`refinery.lib.scripts.js.keys.key_may_be`), which only grows more permissive once the
+        key is known; a reader that records nothing answers no only where no is the stricter
+        answer.
+        """
+        assumed = self.assumed_keys
+        unseen = self.strings_still_unseen()
+        return any(
+            spelled in unseen or assumed.revealed_by(node, spelled)
+            for node, spelled in spelled_upward(replaced, text, string)
+        )
 
     @read_path(ReadKind.PROGRAM, facts=(ProgramFact.OBSERVED_HAND_OVER, ProgramFact.OPAQUE_GLOBAL_WRITES,))
     def has_opaque_global_write(self) -> bool:

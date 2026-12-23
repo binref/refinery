@@ -5061,6 +5061,21 @@ class TestATextNamingANameThatHoldsTheGlobalObjectMayNameAnyGlobal(TestBase):
 
 
 @requires_node
+class TestAMemberOfABuiltInAnObjectHoldsIsReadWhereTheObjectReadIt(TestBase):
+
+    @backlog
+    def test_a_member_a_call_replaces_before_the_read_is_read_before_it(self):
+        source = (
+            'function q(g) { var R = {r: Math.abs, n: 0}; g(Math); return R.r(-1); }'
+            ' console.log(q(function (m) { m.abs = function () { return 9; }; }));'
+        )
+        self.assertEqual(
+            [host_behavior(folded(source, strict=strict)) for strict in (False, True)],
+            [host_behavior(source)] * 2,
+        )
+
+
+@requires_node
 class TestAStackFrameHandsOutTheGlobalObjectAsItsReceiver(TestBase):
 
     @backlog

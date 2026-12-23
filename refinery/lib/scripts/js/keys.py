@@ -10,9 +10,9 @@ and `a[0]` reads `0` to every reader. A reader asks one of three questions of a 
 - whether it may be one of a set of names (`key_may_be`), where a key without a text may be any;
 - whether it is certainly one of them (`key_is`), where a key without a text is none of them and is
   recorded as such in the `KeyAssumptions` of the model asking. A fold that writes one of the names
-  into such a key shows that model a fact its answers do not record, and the simplifier renews the
-  models it holds where one does
-  (`refinery.lib.scripts.js.deobfuscation.simplify.JsSimplifications.visit`).
+  into such a key shows that model a fact its answers do not record
+  (`refinery.lib.scripts.js.analysis.model.SemanticModel.literal_shows_a_name`), and a pass holding
+  the models renews them where one does.
 
 A reader that asks whether code may be built or run under a key asks which of the names it is
 (`code_key`), where a key without a text is none of them as for `key_is`. Such an assumption is also

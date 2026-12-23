@@ -1766,6 +1766,23 @@ AN_ACCESSOR_INSTALLED_ON_A_NAMESPACE_OBJECT = {
 }
 
 
+A_COPY_THAT_SHOWS_THE_MODELS_A_FACT = {
+    'var P = Object.prototype; function p() { var O = {a: P, n: 1}; var t = O.a; t.q = 5; return O.n; }'
+    ' function q() { p(); var B = {y: 1}; return B.q; } console.log(q());': '5\n',
+    'var w = globalThis; var C = {x: 1}; function p() { var O = {a: w, n: 1}; Object.assign(O.a, {C: {x: 5}}); return O.n; }'
+    ' p(); console.log(C.x);': '5\n',
+    'function f() { var O = {a: function () { FREE = 1; }, n: 1}; O.a(); return O.n; }'
+    ' function g() { var P = {b: FREE, m: 2}; return P.b; } f(); console.log(g());': '1\n',
+}
+
+
+@requires_node
+class TestACopyThatShowsTheModelsAFactStillPrintsWhatItPrints(TestBase):
+
+    def test_each_program_still_prints_what_it_prints(self):
+        each_program_still_prints(self, A_COPY_THAT_SHOWS_THE_MODELS_A_FACT, Reading.SCRIPT.read)
+
+
 A_PROTOTYPE_INSTALLED_ON_THROUGH_A_CALL_OF_A_COMMA = {
     'var B = {y: 1}; (0, Object.defineProperty)(Object.prototype, "k", {value: 1}); console.log(B.k);': '1\n',
     'var B = {y: 1}; (0, Object.defineProperties)(Object.prototype, {k: {value: 1}}); console.log(B.k);': '1\n',

@@ -66,7 +66,7 @@ from refinery.lib.scripts.js.deobfuscation.interpreter import (
     RegisteredBuiltin,
     registered_builtin,
 )
-from refinery.lib.scripts.js.keys import expression_key, key_text, spelled_upward
+from refinery.lib.scripts.js.keys import expression_key, key_text
 from refinery.lib.scripts.js.model import (
     LOGICAL_ASSIGNMENT_OPERATORS,
     JsArrayExpression,
@@ -152,27 +152,6 @@ def _declares_nothing(value: JsClassDeclaration | JsClassExpression) -> bool:
     return value.super_class is None and (value.body is None or not value.body.body)
 
 
-def _shows_the_models_a_name(held: ModelCache, replaced: Node, value: str, string: bool) -> bool:
-    """
-    Whether a value whose key is *value*, a string where *string* says so and otherwise a number,
-    a boolean or `null`, written in place of *replaced*, shows the held models a fact they do not
-    record: an answer assumed that *replaced*, or a parenthesis or a concatenation the value
-    completes, is none of the names a reader looked for, and the key read there is one of them
-    (`refinery.lib.scripts.js.keys.KeyAssumptions.revealed_by`); or a string on that climb spells a
-    name whose readers look at every string and still answer no
-    (`refinery.lib.scripts.js.analysis.model.SemanticModel.strings_still_unseen`). The climb starts
-    at *replaced*, which still stands in the tree, and builds each string from the one below it
-    (`refinery.lib.scripts.js.keys.spelled_upward`).
-    """
-    model = held.model
-    assumed = model.assumed_keys
-    unseen = model.strings_still_unseen()
-    return any(
-        text in unseen or assumed.revealed_by(node, text)
-        for node, text in spelled_upward(replaced, value, string)
-    )
-
-
 class JsSimplifications(PinnedUnitTransformer):
     """
     Folds what an expression denotes where the program decides it, with the models held for the
@@ -211,7 +190,8 @@ class JsSimplifications(PinnedUnitTransformer):
 
     Two edits do show the models a fact the held ones lack: a string written where an answer assumed
     a key it could not read is none of the names its reader looked for, or a string spelling a name
-    whose readers look at every string, which any fold collapsing a key may write (`visit`); and the
+    whose readers look at every string, which any fold collapsing a key may write (`visit`,
+    `refinery.lib.scripts.js.analysis.model.SemanticModel.literal_shows_a_name`); and the
     name of a constructor written where the scan then records a write or a hand-off through it. Such
     a fold renews the models before the next decision (`cache`).
 
@@ -282,7 +262,9 @@ class JsSimplifications(PinnedUnitTransformer):
         """
         Visit *node*, and make a renewal due where the replacement a fold returns for it reads as a
         key *node* did not read as, a string, a number, a boolean or `null`, and that key shows the
-        held models a fact (`_shows_the_models_a_name`). Every fold returns its replacement through
+        held models a fact
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.literal_shows_a_name`). Every fold
+        returns its replacement through
         here, so a key that `String.fromCharCode`, a `join`, a sequence or a conditional collapses
         to is seen as surely as one an operator computes. The dispatch of
         `refinery.lib.scripts.Visitor.visit` is written out rather than called, so that a deep tree
@@ -309,7 +291,7 @@ class JsSimplifications(PinnedUnitTransformer):
             value = expression_key(replacement)
             if value is not None and expression_key(node) != value:
                 string = static_string(replacement) is not None
-                self._renewal_due = _shows_the_models_a_name(self.held_models(), node, value, string)
+                self._renewal_due = self.held_models().model.literal_shows_a_name(node, value, string)
         if self._renewal_due and node is not self._unit:
             _replace_in_parent(node, replacement)
         return replacement
