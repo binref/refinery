@@ -490,6 +490,8 @@ class BZip2File(_DecompressionFile):
             buffer = bytearray()
             t = None
             while True:
+                if len(buffer) + repeat > self.blocksize:
+                    raise RuntimeError(F'BZip2 block is longer than the block size of {self.blocksize} bytes')
                 decoded -= 1
                 if decoded <= 0:
                     decoded = 50
