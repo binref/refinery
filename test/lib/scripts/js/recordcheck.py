@@ -120,6 +120,7 @@ class _Seen:
     values: tuple
     names: frozenset[str]
     unattributed: bool
+    owners: object
     keys: object
     sites: tuple
     tests: dict[records_module.ReferenceTest, bool]
@@ -163,11 +164,12 @@ def _seen(model: SemanticModel, state: RecordState, binding: Binding, asked: lis
     )
     names = state.names.answers.get(binding, frozenset())
     unattributed = state.unattributed.answers.get(binding, False)
+    owners = state.owners.answers.get(binding)
     keys = state.keys.of(binding)
     _, complete = model._binding_value_channels(binding)
     rebinds = model._dynamic_rebind_sites_of(binding)
     sites = (complete, model.singular_value(binding), None if rebinds is None else tuple(rebinds))
-    return _Seen(resolution, values, names, unattributed, keys, sites, tests)
+    return _Seen(resolution, values, names, unattributed, owners, keys, sites, tests)
 
 
 def _every_binding(model: SemanticModel) -> typing.Iterator[Binding]:
@@ -222,6 +224,8 @@ def _compare(before: _Taken, after: _Taken, change: RecordChange) -> None:
             missed.append('built-in names')
         if was.unattributed != now.unattributed and RecordGroup.UNATTRIBUTED not in groups:
             missed.append('whether it may hold a built-in object no name leads to')
+        if was.owners != now.owners and RecordGroup.OWNERS not in groups:
+            missed.append('the roots whose objects a built-in object no name leads to it holds may be')
         if was.keys != now.keys and RecordGroup.KEYS not in groups:
             missed.append('what it holds as a key')
         if was.sites != now.sites and RecordGroup.VALUES not in groups and not sited:

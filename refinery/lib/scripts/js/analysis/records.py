@@ -31,10 +31,15 @@ from refinery.lib.scripts.js.analysis.changes import (
 from refinery.lib.scripts.js.analysis.evaluation import enclosing_run
 from refinery.lib.scripts.js.analysis.intrinsics import (
     SPECIES_KEYS,
+    OwnerFacts,
     SourcesBelow,
+    binding_chains,
+    binding_owner_values,
     binding_unattributed_sources,
     binding_value_leaves,
     owners_spelled_at,
+    reach_off,
+    value_owners,
     value_sources,
 )
 from refinery.lib.scripts.js.analysis.keykinds import (
@@ -55,6 +60,7 @@ from refinery.lib.scripts.js.analysis.model import (
     is_delete_operand,
     is_member_write_target,
 )
+from refinery.lib.scripts.js.analysis.owners import EVERY_OWNER, NO_OWNERS, Owners, united_owners
 from refinery.lib.scripts.js.analysis.reads import (
     KINDS_OF_GROUPS,
     PARTS_READ,
@@ -196,14 +202,42 @@ class _Searched:
     it may take a value from with the key facts read on the way
     (`refinery.lib.scripts.js.analysis.intrinsics.SourcesBelow`). The searches of what each name
     of `a = b = c = g` holds start at the value of each assignment and share what lies below it.
-    The key facts the searches read are *keys*.
+    The key facts the searches read are *keys*. The searches of owners (`_owners_given`) read
+    whether a binding may hold a built-in object no name leads to off *unattributed* and its
+    built-in names off *names*, once those are carried, and keep the prototypes of the values of a
+    binding (`refinery.lib.scripts.js.analysis.intrinsics.binding_chains`) in *chains*, with the
+    bindings whose key facts each read.
     """
     keys: KeyFacts
     leaves: dict[Node, tuple[Node, ...]] = field(default_factory=dict)
     sources: dict[Node, SourcesBelow] = field(default_factory=dict)
+    unattributed: Mapping[Binding, bool] = field(default_factory=dict)
+    names: Mapping[Binding, frozenset[str]] = field(default_factory=dict)
+    chains: dict[Binding, tuple[Owners, frozenset[Binding]]] = field(default_factory=dict)
 
     def key_fact_of(self, binding: Binding) -> KeyFact:
         return self.keys.of(binding)
+
+    def may_hold_unattributed(self, binding: Binding) -> bool:
+        return self.unattributed.get(binding, False)
+
+    def names_of(self, binding: Binding) -> frozenset[str]:
+        return self.names.get(binding, _NO_NAMES)
+
+    def owner_facts(self, model: SemanticModel) -> OwnerFacts:
+        """
+        What the searches of owners ask of the bindings of *model* (`OwnerFacts`).
+        """
+        chains = self.chains
+
+        def chains_of(binding: Binding, read: set[Binding]) -> Owners:
+            if (known := chains.get(binding)) is None:
+                found: set[Binding] = set()
+                known = chains[binding] = binding_chains(model, binding, self.key_fact_of, found), frozenset(found)
+            read.update(known[1])
+            return known[0]
+
+        return OwnerFacts(self.key_fact_of, self.may_hold_unattributed, self.names_of, chains_of)
 
 
 _Direct = tuple[_Fact, tuple[Binding, ...], frozenset[Binding]]
@@ -241,6 +275,11 @@ class RecordState:
     - *keys*: what each binding holds as a property key (`BindingRecords.key_fact_of`);
     - *unattributed*: whether each binding may hold a built-in object no name leads to
       (`BindingRecords.may_hold_unattributed`);
+    - *owners*: the roots whose objects those may be (`BindingRecords.unattributed_owners`);
+    - *chains*: for every binding a search of owners read off, the roots whose prototypes the values
+      it holds that are no built-in objects inherit from
+      (`refinery.lib.scripts.js.analysis.intrinsics.binding_chains`), with the bindings whose key
+      facts that read;
     - *tests*: for every binding and test a reader asked (`ReferenceTest`), a reference failing the
       test, or `None` where none does;
     - *copies*: for every copy Annex B makes, taken by what it copies, whether it stores the
@@ -257,6 +296,8 @@ class RecordState:
     names: CarriedFact[frozenset[str]]
     keys: KeyFacts
     unattributed: CarriedFact[bool]
+    owners: CarriedFact[Owners]
+    chains: dict[Binding, tuple[Owners, frozenset[Binding]]]
     tests: dict[tuple[Binding, ReferenceTest], _Failing | None]
     copies: dict[tuple, bool]
     homes: dict[Binding, Node | None]
@@ -306,6 +347,17 @@ class BindingRecords:
         length and through cycles.
         """
         return self._state.unattributed.answers.get(binding, False)
+
+    @read_path(ReadKind.OWNERS, subject='binding')
+    def unattributed_owners(self, binding: Binding) -> Owners:
+        """
+        The roots whose objects a built-in object no name leads to that *binding* may hold may be
+        (`refinery.lib.scripts.js.analysis.owners.Owners`), through its declarations and writes and
+        through the bindings they take a value from: a reader that asks which built-ins a write
+        through such a value may reach asks this, and one that asks only whether it may reach any
+        asks `may_hold_unattributed`, which changes less often.
+        """
+        return self._state.owners.answers.get(binding, NO_OWNERS)
 
     @read_path(ReadKind.KEYS, subject='binding')
     def key_fact_of(self, binding: Binding) -> KeyFact:
@@ -397,6 +449,30 @@ def _unattributed_given(model: SemanticModel, binding: Binding, searched: _Searc
     return False, sources, frozenset(read)
 
 
+def _owners_given(model: SemanticModel, binding: Binding, searched: _Searched) -> _Direct[Owners]:
+    """
+    The roots whose objects a built-in object no name leads to that the declarations and the writes
+    of *binding* store may be by themselves
+    (`refinery.lib.scripts.js.analysis.intrinsics.value_owners`), with those a destructuring that
+    reads a key a built-in type's chain may supply reads off its value
+    (`refinery.lib.scripts.js.analysis.intrinsics.reach_off`), the bindings whose owners join them,
+    and the bindings whose facts the searches read.
+    """
+    stored, read_off = binding_owner_values(model, binding)
+    if read_off is None:
+        return EVERY_OWNER, (), _NOTHING_READ
+    facts = searched.owner_facts(model)
+    read: set[Binding] = set()
+    owners, sources = value_owners(model, stored, facts, read)
+    for destructured in read_off:
+        found, also = reach_off(model, destructured, facts, read)
+        owners = owners.united(found)
+        sources = (*sources, *also)
+    if owners.everywhere:
+        return EVERY_OWNER, (), frozenset(read)
+    return owners, tuple(dict.fromkeys(sources)), frozenset(read)
+
+
 def _united(names: list[frozenset[str]]) -> frozenset[str]:
     return _NO_NAMES.union(*names)
 
@@ -404,6 +480,8 @@ def _united(names: list[frozenset[str]]) -> frozenset[str]:
 _NAMES = _Carrier(RecordGroup.NAMES, _NO_NAMES, _names_given, _united)
 
 _UNATTRIBUTED = _Carrier(RecordGroup.UNATTRIBUTED, False, _unattributed_given, any)
+
+_OWNERS = _Carrier(RecordGroup.OWNERS, NO_OWNERS, _owners_given, united_owners)
 
 
 def _rehold(
@@ -507,13 +585,15 @@ def _carry(
     report: ModelChange,
     note: Callable[[Binding, RecordGroup], None],
     searched: _Searched,
-    keys_changed: AbstractSet[Binding] = frozenset(),
+    read_changed: AbstractSet[Binding] = frozenset(),
 ) -> None:
     """
     Make *fact* the fact *carrier* carries as *model* now stands, after the updates *report*
     describes: forget every binding the model dropped, answer again every binding whose values
-    changed, that the model made, or whose direct fact read the key fact of a binding in
-    *keys_changed*, and every binding holding one of these, from nothing, and note the group of
+    changed, that the model made, or whose direct fact read a fact of a binding in *read_changed*
+    (the key facts that changed; for the owners, also the names and whether a binding may hold a
+    built-in object no name leads to, and the values and references of a binding whose prototypes
+    a search read), and every binding holding one of these, from nothing, and note the group of
     the carrier for each binding whose answer changed.
     """
     released: dict[Binding, set[Binding]] = {}
@@ -525,7 +605,7 @@ def _carry(
             released.setdefault(source, set()).add(binding)
     changed = dict.fromkeys(binding for binding, parts in report.published_bindings.items() if parts & _VALUE_PARTS)
     changed.update(dict.fromkeys(report.new_bindings))
-    for binding in keys_changed:
+    for binding in read_changed:
         changed.update(dict.fromkeys(fact.readers.get(binding, ())))
     direct: dict[Binding, _Fact] = {}
     held: dict[Binding, list[Binding]] = {}
@@ -622,17 +702,23 @@ def _copy_answers(model: SemanticModel) -> dict[tuple, bool]:
 def build_records(model: SemanticModel) -> RecordState:
     """
     The records of the bindings of *model*, built from scratch: the names of every binding, what it
-    holds as a key, whether it may hold a built-in object no name leads to, and the answer of every
-    copy Annex B makes. No test is asked yet.
+    holds as a key, whether it may hold a built-in object no name leads to and which roots own it,
+    and the answer of every copy Annex B makes. No test is asked yet.
     """
     keys = build_key_facts(model, _every_binding(model))
     searched = _Searched(keys)
+    names = _carried(model, _NAMES, searched)
+    unattributed = _carried(model, _UNATTRIBUTED, searched)
+    searched.names = names.answers
+    searched.unattributed = unattributed.answers
     return RecordState(
         model,
         Standing.at(_READS, model.change),
-        _carried(model, _NAMES, searched),
+        names,
         keys,
-        _carried(model, _UNATTRIBUTED, searched),
+        unattributed,
+        _carried(model, _OWNERS, searched),
+        searched.chains,
         {},
         _copy_answers(model),
         {},
@@ -703,6 +789,11 @@ def update_records(state: RecordState, changes: ChangeSet) -> RecordState:
     searched = _Searched(state.keys)
     _carry(model, state.names, _NAMES, report, note, searched)
     _carry(model, state.unattributed, _UNATTRIBUTED, report, note, searched, keys_changed)
+    searched.names = state.names.answers
+    searched.unattributed = state.unattributed.answers
+    carried = {binding for binding, group in groups.items() if group & (RecordGroup.NAMES | RecordGroup.UNATTRIBUTED)}
+    chains_changed = _update_chains(state, report, asked_keys, keys_changed, searched)
+    _carry(model, state.owners, _OWNERS, report, note, searched, {*keys_changed, *carried, *chains_changed})
     for key, stores in copies.items():
         if state.copies.get(key, stores) != stores:
             note(key[2], RecordGroup.VALUES)
@@ -714,6 +805,35 @@ def update_records(state: RecordState, changes: ChangeSet) -> RecordState:
     state.change = change
     state.standing = now
     return state
+
+
+def _update_chains(
+    state: RecordState,
+    report: ModelChange,
+    asked: AbstractSet[Binding],
+    keys_changed: AbstractSet[Binding],
+    searched: _Searched,
+) -> set[Binding]:
+    """
+    Answer again the prototypes of the values of every binding a search of owners read them off
+    (`RecordState.chains`) where its values or references changed, which *asked* names, or a key
+    fact it read changed (*keys_changed*); forget those of a binding the model dropped; hand the
+    rest to *searched*, and give the bindings whose answer moved.
+    """
+    chains = state.chains
+    for binding in report.dropped_bindings:
+        chains.pop(binding, None)
+    moved: set[Binding] = set()
+    stale = [binding for binding, (_, read) in chains.items() if binding in asked or not read.isdisjoint(keys_changed)]
+    for binding in stale:
+        old, _ = chains[binding]
+        found: set[Binding] = set()
+        new = binding_chains(state.model, binding, searched.key_fact_of, found)
+        chains[binding] = new, frozenset(found)
+        if new != old:
+            moved.add(binding)
+    searched.chains = chains
+    return moved
 
 
 def _update_homes(
@@ -793,6 +913,10 @@ def records_agree(kept: RecordState, fresh: RecordState) -> bool:
     if kept.copies != fresh.copies:
         return False
     if not _carried_alike(kept.names, fresh.names) or not _carried_alike(kept.unattributed, fresh.unattributed):
+        return False
+    if not _carried_alike(kept.owners, fresh.owners):
+        return False
+    if any(kept.chains[binding] != chains for binding, chains in fresh.chains.items() if binding in kept.chains):
         return False
     if not kept.keys.agree(fresh.keys, _every_binding(fresh.model)):
         return False

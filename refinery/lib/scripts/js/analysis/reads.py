@@ -125,6 +125,11 @@ class ReadKind(enum.Enum):
     Whether a binding may hold a built-in object no name leads to
     (`refinery.lib.scripts.js.analysis.records.BindingRecords.may_hold_unattributed`).
     """
+    OWNERS = 'owners'
+    """
+    The roots whose objects a built-in object no name leads to that a binding may hold may be
+    (`refinery.lib.scripts.js.analysis.records.BindingRecords.unattributed_owners`).
+    """
     KEYS = 'keys'
     """
     What a value a binding holds, and an element of a list it holds, may evaluate to as a key
@@ -588,6 +593,7 @@ KINDS_OF_GROUPS: dict[RecordGroup, ReadKind] = {
     RecordGroup.OWNED        : ReadKind.OWNED,
     RecordGroup.NAMES        : ReadKind.NAMES,
     RecordGroup.UNATTRIBUTED : ReadKind.UNATTRIBUTED,
+    RecordGroup.OWNERS       : ReadKind.OWNERS,
     RecordGroup.KEYS         : ReadKind.KEYS,
     RecordGroup.ONE_FUNCTION : ReadKind.ONE_FUNCTION,
 }
@@ -626,6 +632,7 @@ NOTED: dict[ReadKind, Noted] = {
     ReadKind.VALUES       : _binding(_published(ReadKind.VALUES), _grouped(ReadKind.VALUES)),
     ReadKind.NAMES        : _binding(_grouped(ReadKind.NAMES)),
     ReadKind.UNATTRIBUTED : _binding(_grouped(ReadKind.UNATTRIBUTED)),
+    ReadKind.OWNERS       : _binding(_grouped(ReadKind.OWNERS)),
     ReadKind.KEYS         : _binding(_grouped(ReadKind.KEYS)),
     ReadKind.REFERENCES   : _binding(_published(ReadKind.REFERENCES), _MOVED),
     ReadKind.OWNED        : _binding(_published(ReadKind.OWNED), _MOVED, _grouped(ReadKind.OWNED)),
