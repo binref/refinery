@@ -30,6 +30,7 @@ from refinery.lib.scripts.js.analysis.model import (
     _Below,
     _governing_target,
     enclosing_member_access,
+    enclosing_operator,
     forwarded_operands,
     is_invocation_target,
     is_member_write_target,
@@ -1532,8 +1533,8 @@ def binding_unattributed_sources(model: SemanticModel, binding: Binding) -> tupl
         elif _destructured_under_a_builtin_key(declaration):
             return True, []
     for reference in (*binding.writes, *binding.indefinite_writes):
-        parent = reference.parent
-        if isinstance(parent, JsAssignmentExpression) and parent.left is reference:
+        parent = enclosing_operator(reference)
+        if isinstance(parent, JsAssignmentExpression) and strip_parens(parent.left) is reference:
             if parent.right is not None:
                 sources.append(parent.right)
         elif isinstance(parent, JsVariableDeclarator) and parent.id is reference:
@@ -1580,8 +1581,8 @@ def binding_value_leaves(
         if initializer is not None and not model.stores_elsewhere(declaration):
             yield from denoting_leaves(initializer, known)
     for reference in (*binding.writes, *binding.indefinite_writes):
-        parent = getattr(reference, 'parent', None)
-        if isinstance(parent, JsAssignmentExpression) and parent.left is reference:
+        parent = enclosing_operator(reference)
+        if isinstance(parent, JsAssignmentExpression) and strip_parens(parent.left) is reference:
             yield from denoting_leaves(parent.right, known)
         elif isinstance(parent, JsVariableDeclarator) and parent.id is reference:
             if parent.init is not None:

@@ -882,6 +882,18 @@ def strip_parens(node: Node | None) -> Node | None:
     return node
 
 
+def is_anonymous_definition(node: Node | None) -> bool:
+    """
+    Whether *node* defines a function or a class without a name of its own, through any
+    parentheses, which a store into a bare name gives the name it stores into: an arrow, or a
+    function or class expression with no name.
+    """
+    node = strip_parens(node)
+    if isinstance(node, JsArrowFunctionExpression):
+        return True
+    return isinstance(node, (JsFunctionExpression, JsClassExpression)) and node.id is None
+
+
 def evaluated_expression(statement: Node) -> Expression | None:
     """
     The one expression *statement* evaluates and then completes with: the expression of an

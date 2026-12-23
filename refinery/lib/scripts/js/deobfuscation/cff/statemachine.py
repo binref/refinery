@@ -76,7 +76,6 @@ from refinery.lib.scripts.js.model import (
     LOOP_NODES,
     JsArrayExpression,
     JsArrayPattern,
-    JsArrowFunctionExpression,
     JsAssignmentExpression,
     JsAssignmentPattern,
     JsAwaitExpression,
@@ -129,6 +128,7 @@ from refinery.lib.scripts.js.model import (
     JsWhileStatement,
     JsWithStatement,
     JsYieldExpression,
+    is_anonymous_definition,
     is_async_function,
     is_generator_function,
     object_member_access_runs_accessor,
@@ -4625,17 +4625,6 @@ def _activation_slot_identity(node: Node, activation: _Activation) -> tuple[str,
     return None
 
 
-def _is_anonymous_definition(node: Node | None) -> bool:
-    """
-    Whether *node* defines a function or a class without a name of its own, which a binding of a
-    plain name gives the name it binds: an arrow, or a function or class expression with no name.
-    """
-    node = strip_parens(node)
-    if isinstance(node, JsArrowFunctionExpression):
-        return True
-    return isinstance(node, (JsFunctionExpression, JsClassExpression)) and node.id is None
-
-
 def _default_reads(
     default: Expression,
     earlier: list[Expression],
@@ -4653,9 +4642,9 @@ def _default_reads(
     function, which reads it when called. `None` as well where the default holds a direct `eval`,
     which the parameter list runs where no name of the body exists, and where it is a function or a
     class without a name of its own, which a parameter names after itself and an element of the
-    store, a member, leaves unnamed (`_is_anonymous_definition`).
+    store, a member, leaves unnamed (`refinery.lib.scripts.js.model.is_anonymous_definition`).
     """
-    if _is_anonymous_definition(default):
+    if is_anonymous_definition(default):
         return None
     bound = _function_bound_names(function)
     slots = {

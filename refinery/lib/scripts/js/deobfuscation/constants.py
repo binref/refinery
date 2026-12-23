@@ -22,6 +22,7 @@ from refinery.lib.scripts.js.analysis.model import (
     Role,
     SemanticModel,
     enclosing_operator,
+    is_plain_store_target,
     pattern_identifiers,
     reference_role,
     statement_list_of,
@@ -237,9 +238,9 @@ def _counts_as_a_reference(node: JsIdentifier) -> bool:
     Whether *node* keeps a declarator its binding would lose: anything but the target of a plain
     `=`, which stores and reads nothing, and the name of a property.
     """
-    parent = node.parent
-    if isinstance(parent, JsAssignmentExpression) and parent.left is node and parent.operator == '=':
+    if is_plain_store_target(node):
         return False
+    parent = node.parent
     if isinstance(parent, JsMemberExpression) and parent.property is node and not parent.computed:
         return False
     return True

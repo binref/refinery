@@ -1552,7 +1552,6 @@ class TestConstantInlining(TestJsDeobfuscator):
             ),
         )
 
-    @opportunity
     def test_read_before_a_reassignment_takes_the_initial_value(self):
         self.assertEqual(
             inspect.cleandoc(
@@ -1560,10 +1559,23 @@ class TestConstantInlining(TestJsDeobfuscator):
                 var a = 5;
                 console.log(5);
                 a = 9;
-                console.log(a);
+                console.log(9);
                 """
             ),
             self._inline('var a = 5; console.log(a); a = 9; console.log(a);'),
+        )
+
+    def test_a_read_after_a_store_into_a_parenthesized_name_takes_the_stored_value(self):
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                var a = 5;
+                console.log(5);
+                (a) = 9;
+                console.log(9);
+                """
+            ),
+            self._inline('var a = 5; console.log(a); (a) = 9; console.log(a);'),
         )
 
     def test_parenthesized_update_target_not_inlined_past_the_update(self):

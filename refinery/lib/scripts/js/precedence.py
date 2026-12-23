@@ -16,6 +16,7 @@ from refinery.lib.scripts.js.model import (
     JsArrayExpression,
     JsArrowFunctionExpression,
     JsAssignmentExpression,
+    JsAssignmentPattern,
     JsAwaitExpression,
     JsBinaryExpression,
     JsCallExpression,
@@ -37,6 +38,7 @@ from refinery.lib.scripts.js.model import (
     JsUnaryExpression,
     JsUpdateExpression,
     JsYieldExpression,
+    is_anonymous_definition,
 )
 
 _BINARY_PRECEDENCE = {
@@ -173,6 +175,24 @@ def _nullish_logical_conflict(outer_op: str, inner: Node) -> bool:
     return '??' in pair and ('||' in pair or '&&' in pair)
 
 
+_NAMING_OPERATORS = frozenset({'=', '&&=', '||=', '??='})
+"""
+The operators of an assignment that gives an anonymous function or class it stores the name of a
+bare name it stores into.
+"""
+
+
+def _names_what_it_stores(target: Node, value: Node | None) -> bool:
+    """
+    Whether a store of *value* into *target* would give the value a name once the parentheses
+    around *target* went: the language names an anonymous function or class
+    (`refinery.lib.scripts.js.model.is_anonymous_definition`) stored into a bare name, and not one
+    stored into a name in parentheses, so `(f) = function () {}` leaves `f.name` empty. Only
+    parentheses that stand there are kept: a target written without them names the value already.
+    """
+    return isinstance(target, JsIdentifier) and is_anonymous_definition(value)
+
+
 def parens_required(inner: Node, parent: Node | None, paren_node: Node) -> bool:
     """
     Return whether *paren_node* (positioned within *parent*, wrapping *inner*) must be parenthesized
@@ -217,8 +237,14 @@ def parens_required(inner: Node, parent: Node | None, paren_node: Node) -> bool:
         return inner_p < _ASSIGN_PRECEDENCE
     if isinstance(parent, JsAssignmentExpression):
         if parent.left is paren_node:
-            return False
+            return (
+                paren_node is not inner
+                and parent.operator in _NAMING_OPERATORS
+                and _names_what_it_stores(inner, parent.right)
+            )
         return inner_p < _ASSIGN_PRECEDENCE
+    if isinstance(parent, JsAssignmentPattern) and parent.left is paren_node:
+        return paren_node is not inner and _names_what_it_stores(inner, parent.right)
     if isinstance(parent, JsMemberExpression):
         if parent.object is paren_node:
             if paren_node is not inner and _has_optional_in_spine(inner):

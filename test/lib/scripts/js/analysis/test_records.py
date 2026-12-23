@@ -101,6 +101,12 @@ class TestTheBuiltInNamesAVariableMayHold(KeptAnalysisTest):
         self.assertEqual(cache.binding_records.names_of(n), {'Math'})
         self.assertIn(RecordGroup.NAMES, _groups(cache, n))
 
+    def test_a_name_given_a_built_in_through_parentheses_holds_its_name(self):
+        for source in ('var m; (m) = Math;', 'var m; ((m)) = Math;'):
+            with self.subTest(source=source):
+                cache = ModelCache(_parse(source))
+                self.assertEqual(cache.binding_records.names_of(_bound(cache.model, 'm')), {'Math'})
+
     def test_a_built_in_renamed_in_the_value_of_an_alias_reports_its_names_and_not_its_values(self):
         ast = _parse('''
             var m = Math;

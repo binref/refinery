@@ -1762,22 +1762,16 @@ def _where_it_stores(binding: Binding, declaration: JsIdentifier) -> _Declaratio
 def stored_value(write: Node) -> Node | None:
     """
     The value the store *write* makes, or `None` where it spells none: the right side of the plain
-    `=` assignment it is the target of, or the value of the `var` declarator it is the whole target
-    of, through any parentheses around the target, as `(w) = v` stores `v`. The head of a `for-in`
-    or `for-of` loop stores what the loop iterates over, whatever its declarator spells, so it is no
-    such value.
+    `=` assignment it is the target of, through any parentheses around it, as `(w) = v` stores `v`
+    (`is_plain_store_target`), or the value of the declarator it is the whole target of. The head
+    of a `for-in` or `for-of` loop stores what the loop iterates over, whatever its declarator
+    spells, so it is no such value.
     """
     if not isinstance(write, JsIdentifier):
         return None
-    parent = write.parent
-    while isinstance(parent, JsParenthesizedExpression):
-        parent = parent.parent
+    parent = enclosing_operator(write)
     if isinstance(parent, JsAssignmentExpression):
-        if (
-            parent.operator == '='
-            and parent.right is not None
-            and strip_parens(parent.left) is write
-        ):
+        if is_plain_store_target(write) and parent.right is not None:
             return strip_parens(parent.right)
         return None
     if (
@@ -6261,11 +6255,11 @@ class SemanticModel:
         if self._facts().opaque_global_writes:
             targets.extend(self.opaque_global_write_replacement_sites(binding) or ())
         for target in targets:
-            assignment = target.parent
+            assignment = enclosing_operator(target)
             if (
                 isinstance(assignment, JsAssignmentExpression)
                 and assignment.operator in _STORING_WHOLE
-                and assignment.left is target
+                and strip_parens(assignment.left) is target
             ):
                 yield assignment.right
 

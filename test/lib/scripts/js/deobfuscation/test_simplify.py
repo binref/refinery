@@ -2755,3 +2755,19 @@ class TestACallOfTheSimplificationsWhereTheProgramStoresOnTheGlobalObjectUnderAC
             return self._call(F'globalThis[key()] = 1; {program}') - self._call(program)
 
         self.assertWorkDoesNotGrow(work, 10)
+
+
+A_FUNCTION_STORED_THROUGH_A_NAME_IN_PARENTHESES = {
+    'var f; (f) = function () {}; console.log(JSON.stringify(f.name));': '""\n',
+    'var C; (C) = class {}; console.log(JSON.stringify(C.name));': '""\n',
+    'var g; (g) = () => 0; console.log(JSON.stringify(g.name));': '""\n',
+    'var a; [(a) = function () {}] = []; console.log(JSON.stringify(a.name));': '""\n',
+    'var h; h = function () {}; console.log(JSON.stringify(h.name));': '"h"\n',
+}
+
+
+@requires_node
+class TestAFunctionStoredThroughANameInParenthesesGetsNoName(TestBase):
+
+    def test_each_program_still_prints_what_it_prints(self):
+        each_program_still_prints(self, A_FUNCTION_STORED_THROUGH_A_NAME_IN_PARENTHESES)

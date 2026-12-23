@@ -1452,6 +1452,21 @@ class TestWhereADynamicScopeCouldRebindABinding(TestBase):
         self.assertEqual(sites, [])
 
 
+class TestTheTimersACalleeMayBe(TestBase):
+
+    def test_a_name_given_the_timer_through_parentheses_may_be_the_timer(self):
+        for source in (
+            '''var s = setTimeout; s('y()');''',
+            '''var s; s = setTimeout; s('y()');''',
+            '''var s; (s) = setTimeout; s('y()');''',
+        ):
+            with self.subTest(source=source):
+                ast, model = _model(source)
+                call = next(n for n in ast.walk() if isinstance(n, JsCallExpression))
+                assert call.callee is not None
+                self.assertEqual(model.timers_a_callee_may_be(call.callee), {'setTimeout'})
+
+
 class TestWhetherCodeFromATextNamesNothingOfTheFile(TestBase):
 
     def _answer(self, source: str) -> bool:
