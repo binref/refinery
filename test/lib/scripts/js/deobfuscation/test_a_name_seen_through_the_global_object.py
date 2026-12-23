@@ -699,6 +699,24 @@ AN_ESCAPE_OF_THE_GLOBAL_OBJECT_GIVING_A_WRONG_VALUE: dict[str, Program] = {
         prints('2'),
         Reading.SCRIPT,
     ),
+    'a computed read through what a function returning its receiver gives': Program(
+        a_program("""
+            globalThis.zz = 1;
+            function G() { return this; }
+            console.log(G()[process.argv.length > 99 ? 'x' : 'zz']);
+            """),
+        prints('1'),
+        Reading.SCRIPT,
+    ),
+    'a listing of what a function returning its receiver gives': Program(
+        a_program("""
+            globalThis.zz = 1;
+            function G() { return this; }
+            console.log(Object.keys(G()).indexOf('zz') >= 0);
+            """),
+        prints('true'),
+        Reading.SCRIPT,
+    ),
     'an assign onto the this of a function': Program(
         a_program("""
             var q = 1;

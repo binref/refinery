@@ -78,6 +78,38 @@ A_STORE_THROUGH_THE_GLOBAL_OBJECT_A_CALL_GIVES = {
         'var k = process.argv.length > 99 ? \'z\' : \'String\'; function a() { return this; }'
         ' var b = a; b()[k] = 5; console.log(typeof String);'
     ),
+    'a function stored through the global object bound': (
+        'var k = process.argv.length > 99 ? \'z\' : \'String\';'
+        ' globalThis.G = (function () { return this; }).bind(null); G()[k] = 5; console.log(typeof String);'
+    ),
+    'a function stored through the global object after a comma': (
+        'var k = process.argv.length > 99 ? \'z\' : \'String\';'
+        ' globalThis.G = (0, function () { return this; }); G()[k] = 5; console.log(typeof String);'
+    ),
+    'a function stored through the global object on one branch': (
+        'var k = process.argv.length > 99 ? \'z\' : \'String\'; globalThis.G = process.argv.length > 99 ? null'
+        ' : function () { return this; }; G()[k] = 5; console.log(typeof String);'
+    ),
+    'the object read off a name holding it': (
+        'var k = process.argv.length > 99 ? \'z\' : \'String\';'
+        ' var a = globalThis; var b = a.globalThis; b[k] = 5; console.log(typeof String);'
+    ),
+    'the object read off what a function returns': (
+        'var k = process.argv.length > 99 ? \'z\' : \'String\'; function G() { return globalThis; }'
+        ' var g = G().globalThis; g[k] = 5; console.log(typeof String);'
+    ),
+    'the object read off the receiver a function returns': (
+        'var k = process.argv.length > 99 ? \'z\' : \'String\';'
+        ' var g = (function () { return this.globalThis; })(); g[k] = 5; console.log(typeof String);'
+    ),
+    'a function bound and called at once': (
+        'var k = process.argv.length > 99 ? \'z\' : \'String\'; function G() { return this; }'
+        ' var g = G.bind(null)(); g[k] = 5; console.log(typeof String);'
+    ),
+    'a function replaced through the receiver a function written in place returns': (
+        'function g() { return 1; } var G = (function () { return this; })();'
+        ' G[process.argv.length > 99 ? \'z\' : \'g\'] = function () { return 2; }; console.log(g());'
+    ),
     'an arrow returning the receiver of the script': (
         'var k = process.argv.length > 99 ? \'z\' : \'String\';'
         ' var g = (() => this)(); g[k] = 5; console.log(typeof String);'
@@ -125,6 +157,24 @@ THE_GLOBAL_OBJECT_A_CALL_GIVES_OR_SUPPLIES = {
             console.log(lib);
             """),
         prints('2'),
+        Reading.SCRIPT,
+    ),
+    'a global read back through the receiver a function written in place returns': Program(
+        a_program("""
+            globalThis.x = 1;
+            var g = (function () { return this; })();
+            console.log(g.x);
+            """),
+        prints('1'),
+        Reading.SCRIPT,
+    ),
+    'a global read back through the receiver a declared function returns': Program(
+        a_program("""
+            globalThis.x = 1;
+            function f() { return this; }
+            console.log(f().x);
+            """),
+        prints('1'),
         Reading.SCRIPT,
     ),
     'a write through a function returning it': Program(

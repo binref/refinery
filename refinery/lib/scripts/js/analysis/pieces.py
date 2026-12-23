@@ -45,6 +45,7 @@ from refinery.lib.scripts.js.analysis.model import (
     annex_b_target,
     call_whose_argument_may_be,
     declaration_under_export,
+    function_bound_by,
     hoists_its_functions,
     is_direct_eval_call,
     is_global_object_base,
@@ -829,16 +830,20 @@ def global_holder_store(
     """
     *node* where it is a plain `=` to a property of a spelling of the global object
     (`refinery.lib.scripts.js.analysis.model.is_global_object_base`), whose value may pass the
-    object on (`_may_pass_on_the_object`, which *known* is handed to) or is a function, whose call
-    may return it: a store into the global of that name, as `self.window = self` stores into
-    `window` and `globalThis.G = function () { return this; }` into `G`.
+    object on (`_may_pass_on_the_object`, which *known* is handed to) or may be a function a call
+    of the name runs, bound (`refinery.lib.scripts.js.analysis.model.function_bound_by`) or not,
+    whose call may return it: a store into the global of that name, as `self.window = self`
+    stores into `window` and a function written as the value of `globalThis.G` into `G`.
     """
     if not isinstance(node, JsAssignmentExpression) or node.operator != '=':
         return None
     target = strip_parens(node.left)
     if not isinstance(target, JsMemberExpression) or not is_global_object_base(target.object):
         return None
-    if not isinstance(strip_parens(node.right), FUNCTION_NODES) and not _may_pass_on_the_object(node.right, known):
+    if not _may_pass_on_the_object(node.right, known) and not any(
+        isinstance(leaf, FUNCTION_NODES) or function_bound_by(leaf) is not None
+        for leaf in object_leaves(node.right, known)
+    ):
         return None
     return node
 

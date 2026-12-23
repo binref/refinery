@@ -104,6 +104,11 @@ def _members_on(root: Node, name: str) -> list[JsMemberExpression]:
     ]
 
 
+def _key_of(member: JsMemberExpression) -> Node:
+    assert member.property is not None
+    return member.property
+
+
 def _members_on_a_conditional(root: Node) -> list[JsMemberExpression]:
     return [
         node for node in root.walk_in_order()
@@ -612,6 +617,16 @@ class TestAKeptModelFollowsAnEdit(KeptAnalysisTest):
             console.log(g.q);
         '''
         model = _updated(source, lambda ast: set_value(_names(ast, 'f')[1], 'name', 'h'))
+        self.assertTrue(model.may_hold_the_global_object(_names(model.root, 'g')[-1]))
+
+    def test_a_name_given_what_a_call_of_a_name_returns_holds_the_global_object_where_a_store_through_the_object_comes_to_name_it(self):
+        source = '''
+            function G() { return {}; }
+            var g = G();
+            g.q = 1;
+            globalThis.H = function () { return this; };
+        '''
+        model = _updated(source, lambda ast: set_value(_key_of(_members_on(ast, 'globalThis')[0]), 'name', 'G'))
         self.assertTrue(model.may_hold_the_global_object(_names(model.root, 'g')[-1]))
 
     def test_a_function_removed_from_the_top_together_with_the_directive_above_it_leaves_its_name_to_no_binding(self):

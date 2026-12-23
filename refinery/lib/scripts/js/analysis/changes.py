@@ -130,6 +130,7 @@ class ProgramFact(enum.Enum):
     """
     ANNEX_B_COPIES = 'annex_b_copies'
     GLOBAL_OBJECT_HOLDERS = 'global_object_holders'
+    GLOBAL_OBJECT_WIDE_HOLDERS = 'global_object_wide_holders'
     OBSERVED_HAND_OVER = 'observed_hand_over'
     DELETED_HOST_GLOBALS = 'deleted_host_globals'
     DIRECT_EVAL_SITES = 'direct_eval_sites'

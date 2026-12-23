@@ -3138,8 +3138,7 @@ class _UnitLayers(NamedTuple):
       object on (`SemanticModel._holding_needs`), and *held_always* whether a site does whatever
       the names holding it are;
     - *asked*: the holders other than names its code asks about (`SemanticModel._holders_asked_in`):
-      the `this` of the function each of its receivers is, and the value of each call supplying no
-      receiver that the base of one of its member accesses may be;
+      the value of each call it holds of a name or of a function written in place;
     - *arguments*: its references named `arguments`, each with its index among its identifiers;
     - *text_sites*: the sites running code the trusting model reads from texts the program spells,
       each with its index among the items of `Piece.walk` and the names those texts spell, `None`
@@ -4107,13 +4106,16 @@ def function_a_call_runs(call: JsCallExpression) -> JsIdentifier | JsFunctionNod
     """
     The name or the function written in place whose function *call* runs, as its text tells: the
     callee, also as the last of a sequence, as `(0, f)()` calls it, the function whose `call` or
-    `apply` the callee reads, as `f.call(o)` does, and the function `Reflect.apply` is handed
-    first; `None` for any other call, such as one of a method, whose function is a property of an
-    object. A name `Reflect` is read as the built-in, which only admits a call more.
+    `apply` the callee reads, as `f.call(o)` does, the function a callee binds
+    (`function_bound_by`), and the function `Reflect.apply` is handed first; `None` for any other
+    call, such as one of a method, whose function is a property of an object. A name `Reflect` is
+    read as the built-in, which only admits a call more.
     """
     callee = strip_parens(call.callee)
     if _reads_reflect_apply(callee):
         callee = strip_parens(call.arguments[0]) if call.arguments else None
+    elif (bound := function_bound_by(callee)) is not None:
+        callee = bound
     elif isinstance(callee, JsMemberExpression) and key_is(callee, _CALL_OR_APPLY, NO_IS_STRICTER):
         callee = strip_parens(callee.object)
     elif isinstance(callee, JsSequenceExpression) and callee.expressions:
@@ -4123,7 +4125,7 @@ def function_a_call_runs(call: JsCallExpression) -> JsIdentifier | JsFunctionNod
     return None
 
 
-def function_bound_by(value: Node) -> JsIdentifier | JsFunctionNode | None:
+def function_bound_by(value: Node | None) -> JsIdentifier | JsFunctionNode | None:
     """
     The name or the function written in place whose `bind` the call *value* is, as `f.bind(o)` is,
     whose calls run that function; `None` for any other node.
@@ -5076,10 +5078,13 @@ class ProgramLayers:
     variables, the direct `eval` calls and the unread spans of source text below it.
     *trusted_text_sites* holds the sites running code the trusting model reads from texts the
     program spells (`SemanticModel.trusted_text_sites`), filed with those. *facts* is `None` until
-    the build has found them.
+    the build has found them. *global_object_holders* and *global_object_wide_holders* hold what
+    holds the global object under the held and under the wide reading (`GlobalObjectHolders`),
+    two facts, so that an answer reading one is not asked again where only the other changed.
     """
     annex_b_copies: tuple[AnnexBCopy, ...] = ()
-    global_object_holders: GlobalObjectHolders = _NO_HOLDERS
+    global_object_holders: frozenset[Binding] = frozenset()
+    global_object_wide_holders: frozenset[_HolderKey] = frozenset()
     observed_hand_over: bool = False
     deleted_host_globals: frozenset[str] = frozenset()
     direct_eval_sites: Mapping[Node, tuple[Node, ...]] = field(default_factory=lambda: _filed({}))
@@ -6384,7 +6389,7 @@ class SemanticModel:
         value arrived without saying which. A write through a member access on a global-object alias
         is left unread and breaks completeness too: which member accesses are such writes depends on
         the names holding the global object, and those are found from these values
-        (`_bindings_holding_the_global_object`), so a value read out of such a write would feed the
+        (`_holders_of_the_global_object`), so a value read out of such a write would feed the
         very set that decides whether it is one. A binding with no declaration — an implicit global,
         and the binding `_global_an_alias_write_creates` mints — contributes nothing and
         is never complete, even where the file assigns it by name. Neither is a property of the
@@ -9076,7 +9081,11 @@ class SemanticModel:
         self._record_def_use_references()
         self._publish(1)
         holders = self._holders_of_the_global_object()
-        self._layers = replace(self._layers, global_object_holders=holders)
+        self._layers = replace(
+            self._layers,
+            global_object_holders=holders.held,
+            global_object_wide_holders=holders.wide,
+        )
         self._record_member_references()
         self._recording_def_use = False
         self._publish(2)
@@ -9654,7 +9663,7 @@ class SemanticModel:
             refile_texts = refile_texts or bool(before.text_sites)
             self._update.deletes_changed = self._update.deletes_changed or bool(before.deletes)
             holders_due.update(before.holders)
-            holders_due.update(self._globals_named(before.held_names))
+            holders_due.update(self._holders_named(before.held_names))
             for binding in before.exports:
                 hold(binding)
             self._forget_layers(unit)
@@ -9668,7 +9677,7 @@ class SemanticModel:
             refile_texts = refile_texts or bool(part.text_sites)
             self._update.deletes_changed = self._update.deletes_changed or bool(part.deletes)
             holders_due.update(part.holders)
-            holders_due.update(self._globals_named(part.held_names))
+            holders_due.update(self._holders_named(part.held_names))
             for binding in part.exports:
                 hold(binding)
             self._record_layers(unit, part)
@@ -9734,6 +9743,19 @@ class SemanticModel:
                 if isinstance(node, Node) and (code := self._trusted_code_at(node)) is not None
             ),
         )
+
+    def _holders_named(self, names: Iterable[str]) -> Iterator[_HolderKey]:
+        """
+        The holders a store through a spelling of the global object under one of *names* may give
+        a value: the binding of the scope of the script under the name (`_globals_named`), and the
+        value a call of it gives where that is judged (`_Called`), since the store may give the
+        name a function.
+        """
+        results = self._kept.holder_results
+        for binding in self._globals_named(names):
+            yield binding
+            if (called := _Called(binding)) in results:
+                yield called
 
     def _globals_named(self, names: Iterable[str]) -> Iterator[Binding]:
         """
@@ -10690,10 +10712,10 @@ class SemanticModel:
         an establishing definition before the read. A caller driving a rewrite has to — and needs the
         complete-singleton reading `singular_value` gives, not this one.
         """
-        held = self._layers.global_object_holders.held
+        held = self._layers.global_object_holders
         return bool(held) and (key := self._holder_key_of(node)) is not None and key in held
 
-    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.GLOBAL_OBJECT_HOLDERS,))
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.GLOBAL_OBJECT_WIDE_HOLDERS,))
     def may_hold_the_global_object(self, node: Node | None) -> bool:
         """
         Whether *node* is a name or a call the file may give the global object under the wide
@@ -10703,7 +10725,7 @@ class SemanticModel:
         `G()` gives it where `G` may run a function returning it. It holds wherever
         `names_the_global_object` does.
         """
-        wide = self._layers.global_object_holders.wide
+        wide = self._layers.global_object_wide_holders
         return bool(wide) and (key := self._holder_key_of(node)) is not None and key in wide
 
     def _holder_key_of(self, node: Node | None) -> _HolderKey | None:
@@ -10910,8 +10932,8 @@ class SemanticModel:
         """
         What a call of the name *binding* gives (`_Called`): what each function a value stored under
         the name may be or may bind (`function_bound_by`) returns (`_Returned`), and what a call of
-        each name such a value may be gives, a value stored into the name through a property of the
-        global object, as `globalThis.G = function () {}` stores one, among them. Every value
+        each name such a value may be gives, a function stored into the name through a property of
+        the global object among them, as a store to `globalThis.G` stores one into `G`. Every value
         counts, as for a name holding the object (`_values_a_holder_is_judged_by`); a value that is
         none of these, such as a property read, runs code the text does not show, which passes
         nothing on here. The judgment reads the units holding the declarations and the writes of the
@@ -10984,10 +11006,9 @@ class SemanticModel:
         """
         The values of the stores of what may be the global object or a function into *binding*
         through a spelling of the object (`_UnitLayers.held_names`), or `None` where no such store
-        names it
-        or it is no property of the object (`reaches_global_object`). Whether a store through a
-        spelling writes the global of its name is read the way `global_alias_member_name` reads
-        it, which asks nothing of the names holding the object that these values decide.
+        names it or it is no property of the object (`reaches_global_object`). Whether a store
+        through a spelling writes the global of its name is read the way `global_alias_member_name`
+        reads it, which asks nothing of the names holding the object that these values decide.
         """
         units = self._kept.holder_names.units.get(binding.name)
         if (
@@ -11039,39 +11060,40 @@ class SemanticModel:
         """
         What the node *leaf*, one that may give a value its value (`object_leaves`), passes on of
         the global object, by the kind of leaf it is (`object_leaf_kind`): spelled as the object
-        under the narrow reading (`_base_is_the_global_object`) or reading it off itself, it is the
-        object under the held reading; any other `this` may be it under the wide one, as
-        `may_be_global_object_base` reads it; a name passes on what it holds and a call of a name or
-        of a function written in place what it gives (`_holder_key_of`).
+        under the narrow reading (`_base_is_the_global_object`), it is the object under the held
+        reading; any other `this` may be it under the wide one, as `may_be_global_object_base` reads
+        it; a name passes on what it holds and a call of a name or of a function written in place
+        what it gives (`_holder_key_of`); and reading the object off itself
+        (`_base_read_off_itself`) passes on what its base does.
         """
         kind = object_leaf_kind(leaf)
         if kind is None:
             return None, None
-        if self._base_is_the_global_object(leaf) or self._reads_the_global_object_off_itself(leaf):
+        if self._base_is_the_global_object(leaf):
             return _Level.HELD, None
         if kind is LeafKind.READ_OFF:
-            return None, None
+            base = self._base_read_off_itself(leaf)
+            return (None, None) if base is None else self._source_of(base)
         if kind is LeafKind.THIS:
             return _Level.WIDE, None
         return None, self._holder_key_of(leaf)
 
-    def _reads_the_global_object_off_itself(self, node: Node | None) -> bool:
+    def _base_read_off_itself(self, node: Node | None) -> Node | None:
         """
-        Whether *node* reads the global object off itself under keys it spells: a chain of member
-        accesses, each under a spelling of the object (`GLOBAL_OBJECT_ALIASES`), on the object
-        under the narrow reading (`_base_is_the_global_object`), as `window.self` and
-        `globalThis.globalThis` do. A key only the runtime resolves is read as none of them, which
-        the model records (`refinery.lib.scripts.js.keys.key_is`): a name given `window[k]` would
-        otherwise hold the object wherever an obfuscator reads a global under a decoded key.
+        The base off which *node* reads what the base holds under keys it spells: a chain of member
+        accesses, each under a spelling of the global object (`GLOBAL_OBJECT_ALIASES`), as
+        `window.self` and `g.globalThis` read the object off itself where the base is it. `None`
+        where a key of the chain spells another name. A key only the runtime resolves is read as
+        none of them, which the model records (`refinery.lib.scripts.js.keys.key_is`): a name given
+        `window[k]` would otherwise hold the object wherever an obfuscator reads a global under a
+        decoded key.
         """
         node = strip_parens(node)
         while isinstance(node, JsMemberExpression):
             if not key_is(node, GLOBAL_OBJECT_ALIASES, self.assumed_keys):
-                return False
+                return None
             node = strip_parens(node.object)
-            if self._base_is_the_global_object(node):
-                return True
-        return False
+        return node
 
     def _global_an_alias_write_creates(self, member: JsMemberExpression) -> str | None:
         """
@@ -11513,7 +11535,7 @@ class SemanticModel:
         the names holding it are, and those of the units with a site that holds it where a name now
         holding the object does. No other site gives `_hand_over_at` anything to judge.
         """
-        holders = self._layers.global_object_holders.held
+        holders = self._layers.global_object_holders
         units = {*self._kept.held_always, *self._kept.hand_over_held.naming(holders)}
         placement = _Placement(self, lambda piece: piece.hand_overs)
         sites: list[tuple[tuple[int, ...], Node]] = []
