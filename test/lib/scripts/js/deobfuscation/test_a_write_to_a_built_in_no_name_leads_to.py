@@ -34,6 +34,42 @@ A_CONVERSION_AFTER_A_WRITE_THROUGH_A_PROTOTYPE_NO_NAME_LEADS_TO = {
     'a tag the conversion of an object reads': (
         F'Object.getPrototypeOf({_A_PROTOTYPE_NO_NAME_LEADS_TO})[Symbol.toStringTag] = \'X\'; console.log(({{}}) + \'\');'
     ),
+    'a function after a write under a key no conversion reads': (
+        F'function W(a) {{ return a + 1; }} {_A_PROTOTYPE_NO_NAME_LEADS_TO}.x = 1; console.log(String(W));'
+    ),
+}
+
+_A_CONSTRUCTOR_NO_NAME_LEADS_TO = '\'\'[(\'constr\' + ([] + []) + \'uctor\')]'
+
+A_BUILT_IN_CALLED_AFTER_A_WRITE_THROUGH_A_VALUE_NO_NAME_LEADS_TO = {
+    'a function a constructor holds': (
+        F'{_A_CONSTRUCTOR_NO_NAME_LEADS_TO}.fromCharCode = function () {{ return \'Z\'; }}; console.log(String.fromCharCode(65));'
+    ),
+    'the species a method building an array reads': (
+        F'function S(n) {{ this.tag = \'X\'; }} {_A_PROTOTYPE_NO_NAME_LEADS_TO}.constructor = {{ [Symbol.species]: S }};'
+        ' console.log(JSON.stringify([1].concat([2])));'
+    ),
+    'an element the method converts': (
+        F'{_A_PROTOTYPE_NO_NAME_LEADS_TO}.__proto__.toString = function () {{ return \'X\'; }}; console.log([{{}}].join(\'\'));'
+    ),
+    'an array the method returns, which a deleted call writes': (
+        F'var G = [1, 2, 3]; {_A_PROTOTYPE_NO_NAME_LEADS_TO}.slice = function () {{ return G; }};'
+        ' function f() { var b = [4].slice(); b[0] = 9; return 1; } var r = f(); console.log(G[0]);'
+    ),
+}
+
+AN_ELEMENT_AN_ARRAY_METHOD_CONVERTS_AFTER_A_WRITE_ITS_NAME_LEADS_TO = {
+    'an object joined': 'Object.prototype.toString = function () { return \'X\'; }; console.log([{}].join(\'\'));',
+    'an object converted by the array': 'Object.prototype.toString = function () { return \'X\'; }; console.log([{}].toString());',
+    'an object in a nested array': 'Object.prototype.toString = function () { return \'X\'; }; console.log([[{}]].join(\'-\'));',
+    'a function joined': 'Function.prototype.toString = function () { return \'X\'; }; console.log([function () {}].join(\'\'));',
+}
+
+A_KEY_CODE_THE_MODEL_CANNOT_READ_WRITES = {
+    'an indirect eval writing the key': (
+        'var k = \'x\'; (0, eval)(Date.now() > 0 ? \'k = "constr" + "uctor"\' : \'\');'
+        ' [][k].prototype.join = function () { return \'X\'; }; console.log([\'a\', \'b\'].join(\'\'));'
+    ),
 }
 
 
@@ -49,6 +85,41 @@ class TestAConversionAfterAWriteThroughAPrototypeNoNameLeadsToPrintsWhatTheProgr
         )
 
 
+@requires_node
+class TestABuiltInCalledAfterAWriteThroughAValueNoNameLeadsToPrintsWhatTheProgramPrints(TestBase):
+
+    @todo
+    def test_under_either_model(self):
+        rows = A_BUILT_IN_CALLED_AFTER_A_WRITE_THROUGH_A_VALUE_NO_NAME_LEADS_TO
+        self.assertEqual(
+            {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
+            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
+
+
+@requires_node
+class TestAnElementAnArrayMethodConvertsAfterAWriteItsNameLeadsToPrintsWhatTheProgramPrints(TestBase):
+
+    @todo
+    def test_under_either_model(self):
+        rows = AN_ELEMENT_AN_ARRAY_METHOD_CONVERTS_AFTER_A_WRITE_ITS_NAME_LEADS_TO
+        self.assertEqual(
+            {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
+            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
+
+
+@requires_node
+class TestAKeyCodeTheModelCannotReadWritesPrintsWhatTheProgramPrints(TestBase):
+
+    def test_under_either_model(self):
+        rows = A_KEY_CODE_THE_MODEL_CANNOT_READ_WRITES
+        self.assertEqual(
+            {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
+            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
+
+
 class TestAConversionWhereEveryWriteToABuiltInIsFollowedStillFolds(TestBase):
 
     def test_under_either_model(self):
@@ -56,4 +127,28 @@ class TestAConversionWhereEveryWriteToABuiltInIsFollowedStillFolds(TestBase):
         self.assertEqual(
             {strict: folded(source, strict=strict) for strict in (False, True)},
             {False: 'console.log(\'y\', \'1,2\', 0);', True: 'console.log(\'y\', \'1,2\', 0);'},
+        )
+
+
+class TestAMethodCallAfterAWriteUnderAKeyItDoesNotReadStillFolds(TestBase):
+
+    @todo
+    def test_a_write_through_a_value_no_name_leads_to(self):
+        source = F'{_A_PROTOTYPE_NO_NAME_LEADS_TO}.x = 1; console.log(\'abc\'.charCodeAt(0));'
+        self.assertEqual(
+            {strict: folded(source, strict=strict) for strict in (False, True)},
+            {False: '[].constructor.prototype.x = 1;\nconsole.log(97);', True: '[].constructor.prototype.x = 1;\nconsole.log(97);'},
+        )
+
+    def test_a_helper_writing_a_dictionary_under_a_key_it_computes(self):
+        source = (
+            'var e = {}; var s = \'ab\'; function put(r, n) { e[r] = e[r] || {}; e[r][s.charAt(n)] = n; } put(\'q\', 0);'
+            ' console.log(\'ab\'.charCodeAt(1));'
+        )
+        output = (
+            'var e = {};\nfunction put(r, n) {\n  e[r] = e[r] || {};\n  e[r][\'ab\'.charAt(n)] = n;\n}\nput(\'q\', 0);\nconsole.log(98);'
+        )
+        self.assertEqual(
+            {strict: folded(source, strict=strict) for strict in (False, True)},
+            {False: output, True: output},
         )
