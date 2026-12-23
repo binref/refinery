@@ -100,7 +100,10 @@ class TestCallWrapperInliner(TestJsDeobfuscator):
             'function w(a) { return t(a); } for (var i = 0; i < 2; i++) { w(i); globalThis[location.hash] = 0; }',
             'function w(a) { return t(a); } function g() { w(1); globalThis[location.hash] = 0; } g(); g();',
             'function w(a) { return t(a); } for (var i = 0; i < 2; i++) { (function () { w(i); })(); globalThis[location.hash] = 0; }',
-            'function w(a) { return t(a); } do { w(1); } while (globalThis[location.hash] = 0);',
+            'function w(a) { return t(a); } do { w(1); } while (globalThis[location.hash] = 1);',
+            'function w(a) { return t(a); } var h = (function () { w(1); return arguments.callee; })();'
+            ' globalThis[location.hash] = 0; h();',
+            'function w(a) { return t(a); } (function f() { w(1); setTimeout(f, 10); })(); globalThis[location.hash] = 0;',
         ):
             with self.subTest(source):
                 self.assertEqual(self._run_transformer(source, JsCallWrapperInliner), self._run_transformers(source))

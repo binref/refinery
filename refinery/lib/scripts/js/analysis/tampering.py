@@ -19,11 +19,16 @@ conjunction of:
   (`SemanticModel.code_load_sites`), and every recognized construction, followed to the
   positions that obtain its value: a callee position is an invocation of it, a binding initializer
   flows onward through that binding's reads, and any other position is an unreadable escape;
-- multiplicity: the anchor executes at most once, counted by invocation *capability* — the
-  activation chain up to the script root holds exactly one alias-resolved invocation each, off
-  cycle, with no `callee`/`caller` re-entry spelling and no activation the host may invoke freely;
-- ordering: every site is guaranteed to run after the anchor
-  (`DominanceModel.runs_before`, the interprocedural first-execution guarantee).
+- ordering: every site is guaranteed to run after every evaluation of the anchor
+  (`DominanceModel.none_can_precede`). In each body the anchor's run climbs through — its own and
+  each one evaluating the call of a function written where it is called that runs it — a site
+  follows where no path of the body's graph leads from it back to the node standing for the
+  anchor, so a call in a branch, a `try` or a loop before a store is trusted. Each such body is
+  run by that call alone, and the outermost one is the script or invoked at most once, counted by
+  invocation *capability*: exactly one alias-resolved invocation, off cycle, with no
+  `callee`/`caller` re-entry spelling and no activation the host may invoke freely. A site in
+  any other function needs the anchor to execute at most once and before every invocation of
+  that function.
 
 With no sites there is nothing a re-execution could cross, so the answer is `True` without the
 multiplicity walk — which is what keeps an ordinary clean program foldable at every anchor in it.
@@ -103,6 +108,7 @@ from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,
     JsCallExpression,
     JsExpressionStatement,
+    JsFunctionExpression,
     JsFunctionNode,
     JsIdentifier,
     JsImportExpression,
@@ -582,16 +588,18 @@ class _Gathered:
     def reach_of(self, owner: Node, dominance: DominanceModel) -> SiteReach | None:
         """
         What the sites of the activation *owner* reach in its graph
-        (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.reached_from`), `None` where they
-        stand in no one graph. Kept until the sites of *owner* change or the graph holding them is
-        built again, so that every anchor asks one walk of the graph for them all.
+        (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.reached_from`), `None` where
+        they stand in no one graph. Kept until the sites of *owner* change or the graph holding them
+        is built again, so that every anchor asks one walk of the graph for them all; an answer kept
+        for a graph built again since is let go of.
         """
         group = self.grouped.get(owner)
         if not group:
             return None
-        kept = self.reaches.get(owner)
-        if kept is not None and dominance.graph_holding(next(iter(group.values()))) is kept.graph:
-            return kept
+        if (kept := self.reaches.pop(owner, None)) is not None:
+            if dominance.graph_holding(next(iter(group.values()))) is kept.graph:
+                self.reaches[owner] = kept
+                return kept
         if (found := dominance.reached_from(group.values())) is not None:
             self.reaches[owner] = found
         return found
@@ -848,8 +856,10 @@ class TamperingModel:
             return False
         if not sites.two_or_more() and sites.all_at(anchor):
             return True
-        outermost = self.dominance.outermost_activation(anchor)
+        *inner, outermost = self.dominance.lifted_activations(anchor)
         if outermost is not self.model.root and not self._invoked_at_most_once(outermost):
+            return False
+        if not all(self._run_only_where_written(function) for function in inner):
             return False
         return sites.none_can_precede(
             anchor,
@@ -1005,6 +1015,23 @@ class TamperingModel:
         activation = self.dominance.activation_of(point)
         return None if activation is self.model.root else activation
 
+    def _run_only_where_written(self, function: Node) -> bool:
+        """
+        Whether *function*, written where a call runs it, runs by that call alone: nothing reaches
+        it without its name
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reached_without_its_name`), the one
+        position its value reaches is that call, it escapes nowhere, its own name among the ways
+        (`_invocations_of`), and nothing outside the text may run it
+        (`_invocation_enumeration_is_complete`). How often the call runs is the question of the body
+        holding it.
+        """
+        if self.model.reached_without_its_name(function):
+            return False
+        flow = self._invocations_of(function)
+        if flow.escapes or len(flow.invocations) != 1:
+            return False
+        return self._invocation_enumeration_is_complete(function)
+
     def _invoked_at_most_once(self, function: Node | None) -> bool:
         """
         Whether *function*, and every activation from it up to the script root, is invoked at most
@@ -1103,8 +1130,9 @@ class TamperingModel:
     def _invocations_of(self, function: Node) -> _Flow:
         """
         The positions *function*'s value reaches: the reads of the name it is invoked through, or
-        the function node itself when no name pins it — the immediate-invocation form. A name the
-        value is stored in that code the model cannot read may name lets the value escape
+        the function node itself when no name pins it — the immediate-invocation form — and the
+        reads of the own name of a function expression, through which its body may hand it on. A
+        name the value is stored in that code the model cannot read may name lets the value escape
         (`_flow`): that code may call the function there any number of times and use what it
         answers. Kept per function with the notes of what finding them read: the code around the
         function and around every position the value reaches, in the runs evaluating them, and
@@ -1115,6 +1143,10 @@ class TamperingModel:
     def _compute_invocations_of(self, function: Node, notes: ReadNotes) -> _Flow:
         names = self.dominance.names_of(function, notes)
         frontier: list[Node] = [*names.reads] if names is not None else [function]
+        if isinstance(function, JsFunctionExpression) and isinstance(function.id, JsIdentifier):
+            if (own := self.model.binding_of(function.id)) is not None:
+                notes.read_name(own)
+                frontier.extend(own.reads)
         return self._flow(frontier, through_constructions=False, notes=notes, reflection_escapes=True)
 
     @read_path(ReadKind.STANDING)

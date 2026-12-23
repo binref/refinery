@@ -408,9 +408,10 @@ class DominanceModel(DominatorModel):
         the script counting as once): a node after the branch, the `try` or the loop that evaluates
         *anchor* follows every evaluation of it. What the nodes of an activation reach is asked of
         *reach_of* (`reached_from`), so that an anchor reads no node of the group one by one, but
-        where *anchor* is itself among them (`_cannot_run_before`). A node in another activation
-        cannot where *anchor* is evaluated at most once (*once*) and before every invocation of that
-        activation (`_ordered`), which is asked once for all the nodes in it.
+        where *anchor* is itself among them (`_cannot_run_before`), where its own run precedes a
+        later one unless it is off every cycle of the graph (`_may_run_again`). A node in another
+        activation cannot where *anchor* is evaluated at most once (*once*) and before every
+        invocation of that activation (`_ordered`), which is asked once for all the nodes in it.
         """
         located = self.locate(anchor)
         orderable = located is not None and located[1].element is not None
@@ -429,6 +430,8 @@ class DominanceModel(DominatorModel):
                 if owner is not root and not invoked_once(owner):
                     return False
                 if among:
+                    if self._may_run_again(site):
+                        return False
                     others = [node for node in nodes.values() if node is not anchor]
                     if not all(self._cannot_run_before(node, site) for node in others):
                         return False
@@ -439,13 +442,13 @@ class DominanceModel(DominatorModel):
         return True
 
     @read_path(ReadKind.GRAPH)
-    def outermost_activation(self, anchor: Node) -> Node:
+    def lifted_activations(self, anchor: Node) -> list[Node]:
         """
-        The last activation the run of *anchor* climbs through (`_lifts`): the one evaluating it, or
-        the one evaluating the call of a function written where it is called that runs it, climbed
-        outward through such calls.
+        The activations the run of *anchor* climbs through (`_lifts`), innermost first: the one
+        evaluating it, then each one evaluating the call of a function written where it is called
+        that runs the one before.
         """
-        return self._lifts(anchor)[-1][1]
+        return [owner for _, owner in self._lifts(anchor)]
 
     def graph_holding(self, node: Node) -> ControlFlowGraph | None:
         """
@@ -489,6 +492,18 @@ class DominanceModel(DominatorModel):
         if reach is None or (located := self.locate(site)) is None:
             return False
         return located[0] is reach.graph and id(located[1]) not in reach.ids
+
+    def _may_run_again(self, node: Node) -> bool:
+        """
+        Whether *node* may be evaluated again within one invocation of the body holding it, after a
+        run of it: a path the graph draws leads from its node back to it, normally or after a throw,
+        or it is not located. A site that is the anchor itself then precedes a later run of it.
+        """
+        if (located := self.locate(node)) is None:
+            return True
+        graph, at = located
+        normal, raising = graph.exit_reach(at)
+        return id(at) in normal or id(at) in raising
 
     def _cannot_run_before(self, node: Node, site: Node) -> bool:
         """
