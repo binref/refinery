@@ -5117,6 +5117,54 @@ class TestAWrapperCodeFromAnUnreadTextMayReplaceIsNotInlined(TestBase):
         )
         self.assertEqual(host_behavior(folded(source, strict=True)), host_behavior(source))
 
+    @todo
+    def test_a_function_returning_an_eval_of_its_argument_under_the_suspecting_model(self):
+        source = (
+            'function w(code) { return eval(code); }'
+            ' eval(process.argv[2] || \'w = function () { return 9; }\'); console.log(w(\'1\'));'
+        )
+        self.assertEqual(host_behavior(folded(source, strict=True)), host_behavior(source))
+
+
+A_FUNCTION_CODE_THE_MODEL_CANNOT_READ_MAY_REPLACE = {
+    'through an indirect eval': (
+        'function k() { return 1; } (0, eval)(process.argv[2] || \'k = function () { return 2; }\');'
+        ' console.log(k());'
+    ),
+    'through a text the function handed eval rewrites': (
+        'function k() { return 1; } function w(cb, s) { s += \'; k = function () { return 2; }\'; return cb(s); }'
+        ' w(eval, \'0\'); console.log(k());'
+    ),
+}
+
+
+@requires_node
+class TestAFunctionCodeTheModelCannotReadMayReplaceIsNotFolded(TestBase):
+
+    @todo
+    def test_under_either_model(self):
+        rows = A_FUNCTION_CODE_THE_MODEL_CANNOT_READ_MAY_REPLACE
+        self.assertEqual(
+            {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
+            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
+
+
+@requires_node
+class TestAWrapperIsNotInlinedWhereADirectEvalMayDeclareTheNameItForwardsTo(TestBase):
+
+    @backlog
+    def test_under_either_model(self):
+        source = (
+            'function w(a) { return String(a); } function f() {'
+            ' eval(process.argv.length > 99 ? \'\' : \'var String = function () { return 9; }\'); return w(1); }'
+            ' console.log(f());'
+        )
+        self.assertEqual(
+            {strict: host_behavior(folded(source, strict=strict)) for strict in (False, True)},
+            {strict: host_behavior(source) for strict in (False, True)},
+        )
+
 
 A_FOLD_LANDING_AN_ANONYMOUS_FUNCTION_WHERE_A_STORE_NAMES_IT = {
     'a comma': 'var g = (0, function () {}); console.log(JSON.stringify(g.name));',

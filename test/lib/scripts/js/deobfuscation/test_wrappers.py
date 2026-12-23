@@ -298,6 +298,10 @@ class TestCallWrapperInliner(TestJsDeobfuscator):
 
 class TestAnArgumentBoundToEvalStaysAnIndirectCall(TestJsDeobfuscator):
 
+    def test_a_text_handed_to_eval_through_a_wrapper_naming_another_name_still_folds(self):
+        source = 'function w(cb, s) { return cb(s); } var k = 1; w(eval, \'k = 2\'); console.log(k);'
+        self.assertEqual({strict: folded(source, strict=strict) for strict in (False, True)}, {False: 'console.log(2);', True: 'console.log(2);'})
+
     def test_an_argument_bound_to_eval_is_inlined_as_an_indirect_call(self):
         self.assertEqual(
             inspect.cleandoc(
