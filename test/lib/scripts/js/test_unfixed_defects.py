@@ -5210,7 +5210,6 @@ class TestTheSuspectingModelKeepsWhatAGlobalHoldsWhereCodeItReadsAsOpaqueMayWrit
 @requires_node
 class TestAWrapperAStoreUnderARuntimeKeyReplacesIsNotInlined(TestBase):
 
-    @todo
     def test_under_either_model(self):
         source = (
             "function g() { return 1; } globalThis[process.argv.length > 99 ? 'z' : 'g'] = function () { return 2; };"

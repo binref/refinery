@@ -55,6 +55,46 @@ class TestCallWrapperInliner(TestJsDeobfuscator):
             ),
         )
 
+    def test_a_wrapper_a_store_under_a_runtime_key_may_replace_before_the_call_is_not_inlined(self):
+        source = inspect.cleandoc(
+            """
+            function w(a) {
+              return t(a);
+            }
+            var k = location.hash;
+            globalThis[k] = function() {};
+            w(1);
+            """
+        )
+        self.assertEqual(source, self._run_transformer(source, JsCallWrapperInliner))
+
+    def test_a_wrapper_a_store_under_a_runtime_key_may_replace_only_after_the_call_is_inlined(self):
+        self.assertEqual(
+            inspect.cleandoc(
+                """
+                function w(a) {
+                  return t(a);
+                }
+                t(1);
+                var k = location.hash;
+                globalThis[k] = function() {};
+                """
+            ),
+            self._run_transformer(
+                inspect.cleandoc(
+                    """
+                    function w(a) {
+                      return t(a);
+                    }
+                    w(1);
+                    var k = location.hash;
+                    globalThis[k] = function() {};
+                    """
+                ),
+                JsCallWrapperInliner,
+            ),
+        )
+
     def test_self_forwarding_wrapper_not_inlined(self):
         ast = JsParser('function W(a) { return W(a); } W(1);').parse()
         t = JsCallWrapperInliner()

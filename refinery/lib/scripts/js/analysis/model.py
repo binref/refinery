@@ -7630,6 +7630,18 @@ class SemanticModel:
         """
         return self.reaches_global_object(binding) or self._leaves_its_name_to_a_global(binding)
 
+    @read_path(ReadKind.RESOLUTION, subject='binding')
+    def replaceable_by_an_opaque_global_write(self, binding: Binding) -> bool:
+        """
+        Whether a store into the global object under a key only the runtime resolves may replace
+        the value of *binding*: it is a property of the object in some way the file may run
+        (`_global_object_may_hold`), and the program makes such a store (`has_opaque_global_write`).
+        The one channel of code the model cannot read that a complete `binding_values` answer leaves
+        out and that sites locate; the other is reflective code, which may name the binding
+        (`reachable_by_opaque_reflection`).
+        """
+        return self._global_object_may_hold(binding) and self.has_opaque_global_write()
+
     def _leaves_its_name_to_a_global(self, binding: Binding) -> bool:
         """
         Whether *binding* is one of the top scope that may be absent, which leaves its name to a
@@ -7685,7 +7697,7 @@ class SemanticModel:
         if self._global_code_may_name(binding):
             if self.has_reflection_surface() or binding.name in self.trusted_text_sites().named:
                 return True
-            return self._global_object_may_hold(binding) and self.has_opaque_global_write()
+            return self.replaceable_by_an_opaque_global_write(binding)
         return self.reflection_can_reach_from_its_scope(binding)
 
     @read_path(ReadKind.PROGRAM, facts=(ProgramFact.TRUSTED_TEXT_SITES,))
@@ -7779,7 +7791,7 @@ class SemanticModel:
         """
         if self.reachable_by_opaque_reflection(binding):
             return True
-        return self._global_object_may_hold(binding) and self.has_opaque_global_write()
+        return self.replaceable_by_an_opaque_global_write(binding)
 
     def reflection_surface_sites(self, binding: Binding) -> list[Node]:
         """
