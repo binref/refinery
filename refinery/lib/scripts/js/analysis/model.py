@@ -11519,6 +11519,15 @@ class SemanticModel:
             return self._destructures_a_reflective_intrinsic(node)
         return False
 
+    @read_path(ReadKind.CALLEE, subject='function')
+    def function_reads_its_receiver(self, function: JsFunctionNode) -> bool:
+        """
+        Whether *function* reads the `this` a call of it supplies (`_function_observes_its_this`):
+        a regular function naming `this` in its own receiver scope or running a direct `eval`, and
+        no arrow.
+        """
+        return self._function_observes_its_this(function, set(), 0)
+
     def _function_observes_its_this(
         self,
         function: JsFunctionNode,

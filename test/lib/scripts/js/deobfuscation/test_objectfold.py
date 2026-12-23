@@ -1867,21 +1867,60 @@ A_METHOD_A_NAME_HOLDS_READING_ITS_RECEIVER = {
         'var x = 1; function w(h) { var o = { m: h }; o.m(); return o; }'
         ' console.log(w(function () { this.x = 2; }).x, x);'
     ),
+    'a member read of a method of another object': (
+        'var a = { b: function () { return this; } }; var o = { m: a.b }; console.log(o.m() === o);'
+    ),
+    'one of two names': (
+        'function f() { return this; } var g = 0; var o = { m: g || f }; console.log(o.m() === o);'
+    ),
+    'a name given no value': (
+        'var g; var o = { m: g }; try { o.m(); } catch (e) { console.log(e.message); }'
+    ),
 }
 
 
 @requires_node
 class TestAMethodANameHoldsIsCalledOnItsObject(TestBase):
 
-    def test_an_object_holding_a_named_function_that_reads_no_receiver_still_folds(self):
-        source = 'function g(a) { return a + 1; } var o = { g: g }; console.log(o.g(1));'
-        self.assertEqual({strict: folded(source, strict=strict) for strict in (False, True)}, {False: 'console.log(2);', True: 'console.log(2);'})
-
     def test_either_model_prints_what_the_program_prints(self):
         rows = A_METHOD_A_NAME_HOLDS_READING_ITS_RECEIVER
         self.assertEqual(
-            {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
-            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+            {
+                (label, strict): host_behavior(folded(source, strict=strict))
+                for label, source in rows.items() for strict in (False, True)
+            },
+            {
+                (label, strict): host_behavior(source)
+                for label, source in rows.items() for strict in (False, True)
+            },
+        )
+
+    def test_the_suspecting_model_keeps_the_receiver_of_a_method_reading_it_through_a_direct_eval(self):
+        source = (
+            'function f(s) { return eval(s); } function w() { var o = { f: f }; return o.f("this") === o; }'
+            ' console.log(w());'
+        )
+        self.assertEqual(host_behavior(folded(source, strict=True)), host_behavior(source))
+
+
+class TestAMethodReadingNoReceiverStillFolds(TestBase):
+
+    def test_an_object_holding_a_named_function_that_reads_no_receiver_still_folds(self):
+        for source in (
+            'function g(a) { return a + 1; } var o = { g: g }; console.log(o.g(1));',
+            'function g(a) { return a + 1; } var p = { q: g }; var o = { m: p.q }; console.log(o.m(1));',
+        ):
+            with self.subTest(source):
+                self.assertEqual(
+                    {strict: folded(source, strict=strict) for strict in (False, True)},
+                    {False: 'console.log(2);', True: 'console.log(2);'},
+                )
+
+    def test_an_object_holding_an_arrow_still_folds(self):
+        source = 'var g = () => 7; var o = { m: g, s: \'x\' }; console.log(o.m(), o.s);'
+        self.assertEqual(
+            {strict: folded(source, strict=strict) for strict in (False, True)},
+            {False: "console.log(7, 'x');", True: "console.log(7, 'x');"},
         )
 
 

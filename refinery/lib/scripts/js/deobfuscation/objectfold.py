@@ -158,47 +158,51 @@ def _object_binds_this(prop_map: dict[str, Node]) -> bool:
     return any(references_receiver_this(value) for value in prop_map.values())
 
 
-def _a_method_call_hands_its_receiver_to_a_name(model: SemanticModel, binding: Binding, prop_map: dict[str, Node]) -> bool:
+def _a_method_call_may_lose_its_receiver(model: SemanticModel, binding: Binding, prop_map: dict[str, Node]) -> bool:
     """
-    Whether a method call on the object *binding* holds may hand its receiver to a function a name
-    among its values holds: a call `o.k()` under a key whose value is a name, or under a key only the
-    run knows, where that name may hold a function reading `this` (`_may_read_its_receiver`).
-    Folding the object makes such a call one without a receiver.
+    Whether a method call on the object *binding* holds, `o.k()` under a key the fold rewrites,
+    hands its receiver to a value that may read it (`_may_read_its_receiver`): the fold turns
+    such a call into one without a receiver. A call under a key only the run knows is left as
+    written, and keeps its receiver.
     """
-    named = {key: value for key, value in prop_map.items() if isinstance(value, JsIdentifier)}
-    if not named:
-        return False
+    answers: dict[str, bool] = {}
     for read in model.reads_of(binding):
         member = read.parent
         if not isinstance(member, JsMemberExpression) or member.object is not read or not is_invocation_target(member):
             continue
-        key = access_key(member)
-        values = named.values() if key is None else [named[key]] if key in named else []
-        if any(_may_read_its_receiver(model, value) for value in values):
+        if (key := access_key(member)) is None or (value := prop_map.get(key)) is None:
+            continue
+        if key not in answers:
+            answers[key] = _may_read_its_receiver(model, value)
+        if answers[key]:
             return True
     return False
 
 
-def _may_read_its_receiver(model: SemanticModel, name: JsIdentifier) -> bool:
+def _may_read_its_receiver(model: SemanticModel, value: Node) -> bool:
     """
-    Whether the name *name* may hold a function that reads the `this` a call supplies
-    (`references_receiver_this`): any value of it that is no function written in the file, and any
-    where the values the name holds are not all known.
+    Whether *value*, called as a method, may read the receiver the call supplies: a function that
+    reads it (`refinery.lib.scripts.js.analysis.model.SemanticModel.function_reads_its_receiver`),
+    a name that may hold such a function or a value other than a function written in the file, or
+    holds values not all known or none, and any other expression, which the fold would call as
+    written without the receiver.
     """
-    if (holder := model.resolve(name)) is None:
+    if isinstance(value, FUNCTION_NODES):
+        return model.reading_the_code_below(value, partial(model.function_reads_its_receiver, value))
+    if not isinstance(value, JsIdentifier):
+        return True
+    if (holder := model.resolve(value)) is None:
         return True
 
     def read() -> bool:
         values, complete = model.binding_values(holder)
-        if not complete:
+        if not complete or not values:
             return True
-        for value in values:
-            function = strip_parens(value)
-            if not isinstance(function, FUNCTION_NODES):
-                return True
-            if model.reading_the_code_below(function, partial(references_receiver_this, function)):
-                return True
-        return False
+        return any(
+            not isinstance(function := strip_parens(stored), FUNCTION_NODES)
+            or model.reading_the_code_below(function, partial(model.function_reads_its_receiver, function))
+            for stored in values
+        )
     return model.reading_the_values_of(holder, read)
 
 
@@ -663,10 +667,12 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
         """
         model = cache.model
         if not renewed:
-            if _object_binds_this(prop_map) or _a_method_call_hands_its_receiver_to_a_name(model, binding, prop_map):
+            if _object_binds_this(prop_map):
                 return None
             if self._edited_around(model, binding, name, init, prop_map):
                 return _Renewal.DUE
+        if _a_method_call_may_lose_its_receiver(model, binding, prop_map):
+            return None
         if model.writes_of(binding) or model.singular_value(binding) is not init:
             return None
         if model.reached_from_outside(binding):
