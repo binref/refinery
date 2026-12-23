@@ -7,7 +7,7 @@ from Cryptodome.Util.asn1 import DerObject
 from refinery.lib.asn1 import tree
 from refinery.lib.asn1.tree import MAX_NODES, Budget, Extent, Extents, Node, Problem, damaged, parse
 
-from ... import TestBase, lines_executed
+from ... import TestBase, lines_executed, opportunity
 from ...units.formats import test_pkcs7
 from ...units.pattern import test_carve_der
 
@@ -312,6 +312,33 @@ class TestTree(TestBase):
                     self.assertEqual(found[0] is not None, whole)
                     self.assertEqual(found, _whole_by_tree(data))
 
+    def test_extents_find_whole_elements_where_the_tree_reader_does_inside_nesting_too_deep_to_be_whole(self):
+        for indefinite in (False, True):
+            for levels in (102, 150):
+                with self.subTest(indefinite=indefinite, levels=levels):
+                    data = _nested(levels, indefinite)
+                    self.assertEqual(_whole_by_extents(data), _whole_by_tree(data))
+
+    def test_extents_asked_at_the_start_again_keep_little_memory_once_asked_at_the_end_again(self):
+        data = bytes.fromhex('3080') + bytes.fromhex('020101') * 30_000 + bytes(2)
+        last = len(data) - 1
+        tracemalloc.start()
+        try:
+            extents = Extents(memoryview(data))
+            for pos in (0, last, 0, last):
+                extents.whole(pos)
+            kept, _ = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertLess(kept, 1 << 20)
+
+    def test_extents_refuse_the_children_of_a_record_that_is_not_a_whole_element_of_their_input(self):
+        record = Extents(memoryview(bytes.fromhex('3006 020101 020102'))).whole(0)
+        assert record is not None
+        extents = Extents(memoryview(bytes.fromhex('3007 020101 020102 ff')))
+        with self.assertRaises(ValueError):
+            list(extents.children(record))
+
     def test_extents_read_one_hundred_thousand_levels_of_nesting_in_little_memory(self):
         data = bytes.fromhex('3080') * 100_000 + bytes(200_000)
         tracemalloc.start()
@@ -338,6 +365,13 @@ class TestTree(TestBase):
     def test_the_work_of_extents_at_an_element_whose_first_child_claims_to_run_past_it_does_not_grow_with_the_input(self):
         def work(count: int) -> int:
             extents = Extents(memoryview(b'0' + b' ' * count))
+            return lines_executed(lambda: extents.whole(0), tree)
+        self.assertWorkDoesNotGrow(work, 100)
+
+    @opportunity
+    def test_the_work_of_extents_at_an_element_whose_child_of_indefinite_length_runs_past_it_does_not_grow_with_the_input(self):
+        def work(count: int) -> int:
+            extents = Extents(memoryview(bytes.fromhex('3004a0800500') + bytes.fromhex('0500') * count))
             return lines_executed(lambda: extents.whole(0), tree)
         self.assertWorkDoesNotGrow(work, 100)
 

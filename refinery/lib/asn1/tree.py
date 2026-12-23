@@ -3,7 +3,8 @@ Reads BER and DER encoded bytes into a tree of `Node` objects that record where 
 the input. Reading never raises: an element whose bytes are damaged is kept and carries a `Problem`,
 and reading continues wherever the bytes allow. Bounds on tag numbers, lengths, depth and the number
 of elements keep the cost linear in the size of the input. `Extents` says at every offset of an
-input whether one whole element starts there, at a cost linear in the size of the input.
+input whether one whole element starts there, at a cost linear in the size of the input up to a
+logarithmic factor.
 """
 from __future__ import annotations
 
@@ -491,8 +492,8 @@ class Extents:
     """
     Says at any offset of an input whether one whole element starts there: an element that `parse`
     reads from that offset, within the whole input and with the given budget of elements, without
-    a problem in it or in any element inside it. Each offset is read at most once and judged on its
-    own terms, and what it holds is remembered: whether a whole element starts there, where it
+    a problem in it or in any element inside it. Each offset is judged at most once and on its own
+    terms, and what it holds is remembered: whether a whole element starts there, where it
     ends, how many constructed levels it nests and how many elements it counts. Elements that
     follow each other form chains, and skip pointers along the chains check the contents of an
     element without walking elements again, so that asking at every offset costs time linear in
@@ -529,8 +530,12 @@ class Extents:
     def children(self, extent: Extent) -> Iterator[Extent]:
         """
         The elements in the contents of a whole element that `whole` gave; none for a primitive
-        element.
+        element. A record that is not a whole element of this input is refused.
         """
+        start = extent.start
+        entry = self._read(start) if 0 <= start < self._size else _BROKEN
+        if entry & _KIND_MASK != _WHOLE or self._extent(start, entry) != extent:
+            raise ValueError(F'The element at {start} is not a whole element of this input.')
         if not extent.constructed:
             return
         pos = extent.body
@@ -560,6 +565,8 @@ class Extents:
         key = pos >> _BLOCK_BITS
         if (block := blocks.get(key)) is None:
             block = blocks[key] = {}
+            if key < self._floor:
+                self._floor = key
         block[pos & _BLOCK_MASK] = entry
 
     def _store_whole(self, pos: int, end: int, height: int, count: int):
