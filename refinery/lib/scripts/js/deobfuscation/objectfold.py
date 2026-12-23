@@ -28,6 +28,7 @@ from refinery.lib.scripts.js.analysis.model import (
     Scope,
     SemanticModel,
     is_direct_eval_call,
+    is_invocation_target,
     is_use_position,
     reference_role,
     strict_at,
@@ -155,6 +156,50 @@ def _object_binds_this(prop_map: dict[str, Node]) -> bool:
     folding the object away (detaching the value from its receiver) would change its meaning.
     """
     return any(references_receiver_this(value) for value in prop_map.values())
+
+
+def _a_method_call_hands_its_receiver_to_a_name(model: SemanticModel, binding: Binding, prop_map: dict[str, Node]) -> bool:
+    """
+    Whether a method call on the object *binding* holds may hand its receiver to a function a name
+    among its values holds: a call `o.k()` under a key whose value is a name, or under a key only the
+    run knows, where that name may hold a function reading `this` (`_may_read_its_receiver`).
+    Folding the object makes such a call one without a receiver.
+    """
+    named = {key: value for key, value in prop_map.items() if isinstance(value, JsIdentifier)}
+    if not named:
+        return False
+    for read in model.reads_of(binding):
+        member = read.parent
+        if not isinstance(member, JsMemberExpression) or member.object is not read or not is_invocation_target(member):
+            continue
+        key = access_key(member)
+        values = named.values() if key is None else [named[key]] if key in named else []
+        if any(_may_read_its_receiver(model, value) for value in values):
+            return True
+    return False
+
+
+def _may_read_its_receiver(model: SemanticModel, name: JsIdentifier) -> bool:
+    """
+    Whether the name *name* may hold a function that reads the `this` a call supplies
+    (`references_receiver_this`): any value of it that is no function written in the file, and any
+    where the values the name holds are not all known.
+    """
+    if (holder := model.resolve(name)) is None:
+        return True
+
+    def read() -> bool:
+        values, complete = model.binding_values(holder)
+        if not complete:
+            return True
+        for value in values:
+            function = strip_parens(value)
+            if not isinstance(function, FUNCTION_NODES):
+                return True
+            if model.reading_the_code_below(function, partial(references_receiver_this, function)):
+                return True
+        return False
+    return model.reading_the_values_of(holder, read)
 
 
 def _function_observes_its_identity(func: JsFunctionExpression) -> bool:
@@ -618,7 +663,7 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
         """
         model = cache.model
         if not renewed:
-            if _object_binds_this(prop_map):
+            if _object_binds_this(prop_map) or _a_method_call_hands_its_receiver_to_a_name(model, binding, prop_map):
                 return None
             if self._edited_around(model, binding, name, init, prop_map):
                 return _Renewal.DUE

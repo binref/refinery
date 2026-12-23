@@ -1853,6 +1853,38 @@ class TestAnObjectCodeRunFromATextAPropertyHoldsReadsIsKept(TestBase):
         )
 
 
+A_METHOD_A_NAME_HOLDS_READING_ITS_RECEIVER = {
+    'a store through the receiver': (
+        'var x = 1; function f() { this.x = 2; } var o = { f: f }; o.f(); console.log(x, o.x);'
+    ),
+    'the receiver returned': (
+        'function f() { return this; } var o = { f: f }; console.log(o.f() === o);'
+    ),
+    'a name given a function expression': (
+        'var x = 1; var g = function () { this.x = 2; }; var o = { m: g }; o.m(); console.log(x, o.x);'
+    ),
+    'a name an unknown value is given': (
+        'var x = 1; function w(h) { var o = { m: h }; o.m(); return o; }'
+        ' console.log(w(function () { this.x = 2; }).x, x);'
+    ),
+}
+
+
+@requires_node
+class TestAMethodANameHoldsIsCalledOnItsObject(TestBase):
+
+    def test_an_object_holding_a_named_function_that_reads_no_receiver_still_folds(self):
+        source = 'function g(a) { return a + 1; } var o = { g: g }; console.log(o.g(1));'
+        self.assertEqual({strict: folded(source, strict=strict) for strict in (False, True)}, {False: 'console.log(2);', True: 'console.log(2);'})
+
+    def test_either_model_prints_what_the_program_prints(self):
+        rows = A_METHOD_A_NAME_HOLDS_READING_ITS_RECEIVER
+        self.assertEqual(
+            {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
+            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
+
+
 @requires_node
 class TestAnAccessorInstalledOnANamespaceObjectIsStillRead(TestBase):
 
