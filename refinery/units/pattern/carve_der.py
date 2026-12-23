@@ -27,10 +27,7 @@ class carve_der(Unit):
     The unit reads an element at every offset where a byte with value 0x30 is found, since this
     can indicate the start of an ASN.1 SEQUENCE. The element is carved at its own length, which
     has no limit, when it and every element inside it is well-formed, lengths of indefinite form
-    included, and when it holds at least two elements below any wrappers that hold only one. What
-    is read at each offset of the input is remembered, so that the time it takes to carve grows
-    linearly with the size of the input, up to a logarithmic factor. A structure of more than
-    1,000,000 elements is not carved, since it is too large to be read whole.
+    included, and when it holds at least two elements below any wrappers that hold only one.
     """
     def process(self, data: bytearray):
         view = memoryview(data)
