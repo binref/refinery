@@ -21,6 +21,7 @@ from refinery.lib.scripts import Expression, Node, tree_root, tree_version
 from refinery.lib.scripts.js.analysis.changes import EffectFact, RunFact
 from refinery.lib.scripts.js.analysis.conversions import (
     CONVERSION_KEYS,
+    NAMES,
     RECEIVER_INSTALL_METHODS,
     ConversionInstalls,
     ConversionSettlement,
@@ -751,6 +752,22 @@ class EffectJudgments:
             return None
         with apart():
             return ConversionInstalls(self)
+
+    @property
+    def name_installs(self) -> ConversionInstalls | None:
+        """
+        The installs of the program that may give a function another `name` or take it away
+        (`refinery.lib.scripts.js.analysis.conversions.NAMES`), scanned when first asked for and
+        `None` on a moved tree, as the conversion installs are (`conversion_installs`).
+        """
+        return self._name_scan
+
+    @functools.cached_property
+    def _name_scan(self) -> ConversionInstalls | None:
+        if tree_version(self.model.root) != self._version:
+            return None
+        with apart():
+            return ConversionInstalls(self, NAMES)
 
     @property
     @read_path(ReadKind.PROGRAM, facts=(EffectFact.INTRINSICS_PRISTINE,))
@@ -2180,6 +2197,27 @@ class EffectJudgments:
         if installs is not None and use is FunctionUse.CONVERSION:
             return False
         if installs is not None and installs.may_reach(function):
+            return False
+        version = tree_version(self.model.root)
+        if installs is not None and self._records.settled(version):
+            return True
+        self._records.defer(version)
+        return False
+
+    def function_keeps_its_name(self, function: Node) -> bool:
+        """
+        Whether no code can give the function *function* another `name` or take its own away
+        (`name_installs`), so that reading it answers the name it was given. As for its conversions
+        (`function_conversion_untouched`), the absence of such an install is asked only of the tree
+        the run has settled, since a key the run decodes later may yet spell one; on any other tree
+        the question is refused and the run record notes the tree.
+        """
+        if tree_root(function) is not self.model.root:
+            return False
+        installs = self.name_installs
+        if installs is None:
+            self._asked_on_a_moved_tree()
+        elif installs.may_reach(function):
             return False
         version = tree_version(self.model.root)
         if installs is not None and self._records.settled(version):

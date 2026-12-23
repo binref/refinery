@@ -3748,6 +3748,36 @@ def arguments_reads_only_elements(binding: Binding) -> bool:
     return True
 
 
+def arguments_callee_is_its_function(model: SemanticModel, fn: Node, read: JsIdentifier) -> bool:
+    """
+    Whether `arguments.callee` read through the name *read* in the code of the regular function
+    *fn* answers *fn* itself: the name reads the object a call of *fn* is given
+    (`own_arguments_binding`), *fn* never runs as strict code, where the read throws, nor has a
+    parameter list that is not simple, where it throws as well (`SemanticModel.may_run_as_strict`,
+    `refinery.lib.scripts.js.strict.has_simple_parameters`), and nothing may replace what the object
+    holds under `callee`: every reference to the object is the base of a member read under a key the
+    text spells, no store, `delete` or install through it, no direct `eval` in the code of *fn*,
+    and no declaration of the name `arguments` there, which a block function would copy over it.
+    """
+    if not isinstance(fn, (JsFunctionExpression, JsFunctionDeclaration)):
+        return False
+    own = own_arguments_binding(model, fn)
+    if own is None or model.resolve(read) is not own:
+        return False
+    if model.may_run_as_strict(fn) or not has_simple_parameters(fn):
+        return False
+    for reference in [*own.reads, *own.writes, *own.dynamic_refs, *own.indefinite_writes]:
+        member = enclosing_member_access(reference)
+        if member is None or is_member_write_target(member) or key_text(member) is None:
+            return False
+    for node in walk_receiver_scope(fn):
+        if is_direct_eval_call(node):
+            return False
+        if isinstance(node, JsIdentifier) and node.name == 'arguments' and not model.is_reference(node):
+            return False
+    return True
+
+
 def call_supplies_an_arguments_object(model: SemanticModel, fn: Node) -> bool:
     """
     Whether a call to *fn* may be handed the arguments object the name `arguments` denotes in its

@@ -27,12 +27,14 @@ from refinery.lib.scripts.js.analysis.model import (
     ContainerRole,
     Role,
     SemanticModel,
+    arguments_callee_is_its_function,
     container_reference_role,
     enclosing_member_access,
     enclosing_operator,
     is_constructed_or_invoked,
     is_invocation_target,
     is_member_write_target,
+    receiver_owner,
     reference_role,
 )
 from refinery.lib.scripts.js.analysis.reaching import ReachingModel
@@ -113,6 +115,7 @@ from refinery.lib.scripts.js.values import (
     TextTooLong,
     converts_uninterceptably,
     joined_text,
+    recorded_function_name,
     to_string,
 )
 
@@ -1045,6 +1048,8 @@ class JsSimplifications(PinnedUnitTransformer):
                 return folded
             if (character := self._folded_date_character(node)) is not None:
                 return character
+            if (name := self._folded_own_name(node)) is not None:
+                return name
         if node.computed and node.object is not None and node.property is not None:
             prop_str = string_value(node.property)
             if prop_str is not None and is_valid_property_key(prop_str):
@@ -1053,6 +1058,37 @@ class JsSimplifications(PinnedUnitTransformer):
                 self.mark_changed()
                 return None
         return None
+
+    def _folded_own_name(self, node: JsMemberExpression) -> Node | None:
+        """
+        The name a function was recorded with (`refinery.lib.scripts.js.values.recorded_function_name`)
+        where *node* reads it as `arguments.callee.name` in its own code: `arguments.callee` answers
+        the function
+        (`refinery.lib.scripts.js.analysis.model.arguments_callee_is_its_function`) and no code may
+        give it another name
+        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.function_keeps_its_name`). A
+        function no transform recorded a name for owns the name the analyst sees, which no fold
+        reads. The shape is read before any model is asked.
+        """
+        if access_key(node) != 'name':
+            return None
+        callee = strip_parens(node.object)
+        if not isinstance(callee, JsMemberExpression) or access_key(callee) != 'callee':
+            return None
+        read = strip_parens(callee.object)
+        if not isinstance(read, JsIdentifier) or read.name != 'arguments':
+            return None
+        function = receiver_owner(callee)
+        if not isinstance(function, (JsFunctionExpression, JsFunctionDeclaration)):
+            return None
+        if (name := recorded_function_name(function)) is None:
+            return None
+        model = self.model
+        if not model.reading_the_code_below(function, lambda: arguments_callee_is_its_function(model, function, read)):
+            return None
+        if not self.effects.function_keeps_its_name(function):
+            return None
+        return folded_literal(name)
 
     def visit_JsProperty(self, node: JsProperty):
         self.generic_visit(node)

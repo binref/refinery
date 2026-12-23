@@ -3,7 +3,7 @@ SECURITY: Node runs every program here. Each is written by hand; never add one t
 """
 from __future__ import annotations
 
-from test import TestBase, todo, wontfix
+from test import TestBase, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import (
     Program,
@@ -12,7 +12,7 @@ from test.lib.scripts.js.differential import (
     node_prints_what_each_program_pins,
     prints,
 )
-from test.lib.scripts.js.node.oracle import requires_node
+from test.lib.scripts.js.node.oracle import host_behavior, requires_node
 from test.lib.scripts.js.printing import printed
 from test.lib.scripts.js.run import deobfuscate_source, folded
 
@@ -512,6 +512,43 @@ AN_ENTRY_READING_ITS_OWN_NAME = Program(
     Reading.SCRIPT,
 )
 
+STRICT_CALLEE_NAME = 'J3VzZSBzdHJpY3QnOyByZXR1cm4gYXJndW1lbnRzLmNhbGxlZS5uYW1lOw=='
+CALLEE_NAME_DEFINED_THROUGH_AN_ALIAS = (
+    'dmFyIGQgPSBPYmplY3QuZGVmaW5lUHJvcGVydHk7IGQoYXJndW1lbnRzLmNhbGxlZSwgJ25hbWUnLCB7IHZhbHVlOiAneCcgfSk7'
+    'IHJldHVybiBhcmd1bWVudHMuY2FsbGVlLm5hbWU7'
+)
+CALLEE_NAME_DELETED = 'dmFyIGYgPSBhcmd1bWVudHMuY2FsbGVlOyBkZWxldGUgZi5uYW1lOyByZXR1cm4gYXJndW1lbnRzLmNhbGxlZS5uYW1lOw=='
+CALLEE_REPLACED_THROUGH_ARGUMENTS = 'YXJndW1lbnRzID0geyBjYWxsZWU6IHsgbmFtZTogJ3gnIH0gfTsgcmV0dXJuIGFyZ3VtZW50cy5jYWxsZWUubmFtZTs='
+CALLEE_REPLACED_BY_AN_EVAL = 'ZXZhbCgnYXJndW1lbnRzLmNhbGxlZSA9IHsgbmFtZTogInkiIH0nKTsgcmV0dXJuIGFyZ3VtZW50cy5jYWxsZWUubmFtZTs='
+
+AN_ENTRY_WHOSE_OWN_NAME_NO_FOLD_MAY_READ = {
+    'a strict entry': Program(
+        a_registry(F"k1: '{STRICT_CALLEE_NAME}'", "try { load('k1'); } catch (e) { console.log(e.name); }"),
+        prints('TypeError'),
+        Reading.SCRIPT,
+    ),
+    'a name defined through an alias of the installer': Program(
+        a_registry(F"k1: '{CALLEE_NAME_DEFINED_THROUGH_AN_ALIAS}'", "console.log(load('k1'));"),
+        prints('x'),
+        Reading.SCRIPT,
+    ),
+    'a name deleted through another name': Program(
+        a_registry(F"k1: '{CALLEE_NAME_DELETED}'", "console.log(JSON.stringify(load('k1')));"),
+        prints('""'),
+        Reading.SCRIPT,
+    ),
+    'an arguments object replaced': Program(
+        a_registry(F"k1: '{CALLEE_REPLACED_THROUGH_ARGUMENTS}'", "console.log(load('k1'));"),
+        prints('x'),
+        Reading.SCRIPT,
+    ),
+    'a callee an eval replaces': Program(
+        a_registry(F"k1: '{CALLEE_REPLACED_BY_AN_EVAL}'", "console.log(load('k1'));"),
+        prints('y'),
+        Reading.SCRIPT,
+    ),
+}
+
 EVERY_REGISTRY = {
     **A_REGISTRY_THAT_FOLDS,
     **A_REGISTRY_THAT_STAYS,
@@ -547,9 +584,14 @@ class TestARegistryOfFunctionsKeptAsTextStillPrintsWhatItPrints(TestBase):
         program = AN_ENTRY_REPLACING_THE_DECODE_FROM_A_TEXT_IT_EVALUATES
         self.assertEqual(program.read(), program.required())
 
-    @wontfix('the name a deobfuscated function owns is the analyst\'s; a fold reads the recorded one')
     def test_an_entry_reading_its_own_name_still_prints_what_it_prints(self):
         self.assertEqual(AN_ENTRY_READING_ITS_OWN_NAME.read(), AN_ENTRY_READING_ITS_OWN_NAME.required())
+
+    def test_node_prints_what_each_entry_whose_own_name_no_fold_may_read_pins(self):
+        node_prints_what_each_program_pins(self, AN_ENTRY_WHOSE_OWN_NAME_NO_FOLD_MAY_READ)
+
+    def test_each_entry_whose_own_name_no_fold_may_read_still_prints_what_it_pins(self):
+        each_program_still_prints_what_it_pins(self, AN_ENTRY_WHOSE_OWN_NAME_NO_FOLD_MAY_READ)
 
 
 class TestARegistryOfFunctionsKeptAsTextIsWrittenOut(TestBase):
@@ -663,9 +705,22 @@ class TestARegistryOfFunctionsKeptAsTextIsWrittenOut(TestBase):
         functions = functions_written_at_the_top(A_REGISTRY_THAT_FOLDS['two entries, one holding state'].text)
         self.assertEqual([recorded_function_name(function) for function in functions], ['anonymous', 'anonymous'])
 
-    @todo
     def test_a_fold_of_the_name_of_a_written_function_answers_anonymous(self):
+        source = a_registry(F"k1: '{CALLEE_NAME}'", "console.log(load('k1'));")
         self.assertEqual(
-            folded(a_registry(F"k1: '{CALLEE_NAME}'", "console.log(load('k1'));")),
-            "console.log('anonymous');\n",
+            folded(source),
+            printed(
+                "const __inlined_fn_e891da2d = function () { return 'anonymous'; };"
+                ' var load = function () { var MM = { k1: __inlined_fn_e891da2d }; var e = {};'
+                " function c(M) { if (M in e == false) { if (M in MM != true) { throw new Error(''); }"
+                " e[M] = (0, MM[M])(); } return e[M]; } return c; }(); console.log(load('k1'));"
+            ),
+        )
+
+    @requires_node
+    def test_the_fold_of_the_name_of_a_written_function_prints_what_the_program_prints(self):
+        source = a_registry(F"k1: '{CALLEE_NAME}'", "console.log(load('k1'));")
+        self.assertEqual(
+            {strict: host_behavior(folded(source, strict=strict)) for strict in (False, True)},
+            {strict: host_behavior(source) for strict in (False, True)},
         )

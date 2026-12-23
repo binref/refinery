@@ -38,6 +38,7 @@ from refinery.lib.scripts.js.analysis.model import (
 )
 from refinery.lib.scripts.js.keys import SETTLED_TREE, expression_key, installers_read, key_is, key_text
 from refinery.lib.scripts.js.model import (
+    ACCESSOR_INSTALL_METHODS,
     CONVERSION_INSTALL_METHODS,
     RECEIVER_INSTALL_METHODS,
     JsArrayExpression,
@@ -90,10 +91,44 @@ for it whatever its object.
 """
 
 _TO_PRIMITIVE = frozenset({'toPrimitive'})
+
+
+class InstallFamily(NamedTuple):
+    """
+    The properties a scan of installs asks about (`ConversionInstalls`): the keys a member, a
+    property or an installer spells them under (*keys*), the well-known symbols a member read
+    named so stands for (*symbols*), the methods that install them given as a member's key
+    (*methods*), those of `Reflect` that do (*reflected*), whether a plain store under such a key
+    gives one (*stored*), whether a `delete` takes one away (*deleted*), and whether every function
+    owns one already (*owned*), so that a copy from a source the scan cannot read may carry one.
+    """
+    keys: frozenset[str]
+    symbols: frozenset[str]
+    methods: frozenset[str]
+    reflected: frozenset[str]
+    stored: bool
+    deleted: bool
+    owned: bool
+
+
+CONVERSIONS = InstallFamily(
+    CONVERSION_KEYS, _TO_PRIMITIVE, CONVERSION_INSTALL_METHODS, frozenset({'set'}), stored=True, deleted=False, owned=False)
+"""
+The conversions of a function: an own `toString`, `valueOf` or `Symbol.toPrimitive`, or a new
+prototype.
+"""
+
+NAMES = InstallFamily(
+    frozenset({'name'}), frozenset(), ACCESSOR_INSTALL_METHODS, frozenset({'deleteProperty'}), stored=False, deleted=True, owned=True)
+"""
+The `name` of a function, which a plain store leaves as it is, since the property is not writable,
+and which an installer redefines and a `delete` takes away, leaving the empty one of
+`Function.prototype`.
+"""
+
 _CALL_OR_APPLY = frozenset({'call', 'apply'})
 _PROTOTYPE = frozenset({'prototype'})
 _CREATE = frozenset({'create'})
-_SET = frozenset({'set'})
 _REFLECT = frozenset({'Reflect'})
 _BIND = frozenset({'bind'})
 _GET_OWN_PROPERTY_DESCRIPTOR = frozenset({'getOwnPropertyDescriptor'})
@@ -317,7 +352,11 @@ class ConversionInstalls:
     them (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.conversion_installs`): every
     place that may give a function a `toString`, `valueOf` or `Symbol.toPrimitive` of its own, or
     a new prototype. `reach` holds the function literals one of them may reach, or `None` when one
-    may reach any function. An install counts when the program certainly makes it:
+    may reach any function. The scan asks about the properties of the family it is built for
+    (`InstallFamily`), these conversions by default and the `name` of a function
+    (`NAMES`, `refinery.lib.scripts.js.analysis.judgments.EffectJudgments.name_installs`) besides,
+    where a `delete` counts and a plain store does not. An install counts when the program
+    certainly makes it:
 
     - a write, but no `delete`, under a conversion key on a receiver that may hold a function;
     - an installer call (`refinery.lib.scripts.js.model.CONVERSION_INSTALL_METHODS`, also through
@@ -351,9 +390,10 @@ class ConversionInstalls:
     that key alone.
     """
 
-    def __init__(self, effects: EffectJudgments):
+    def __init__(self, effects: EffectJudgments, family: InstallFamily = CONVERSIONS):
         self._effects = cast('EffectJudgments', weakref.proxy(effects))
         self._model = effects.model
+        self._family = family
         self._keys: dict[Binding | _ArgumentAt, bool | None] = {}
         self._sources: dict[tuple[Binding, int], bool | None] = {}
         self._may_hold: dict[tuple[Binding, int], bool] = {}
@@ -411,7 +451,7 @@ class ConversionInstalls:
 
         if installer == 'setPrototypeOf':
             return target == 0
-        if installer == 'defineProperty':
+        if installer in ('defineProperty', 'Reflect.deleteProperty'):
             if target != 0:
                 return False
             return None if unknown_past(1) else self.spells_key(argument(1))
@@ -443,7 +483,7 @@ class ConversionInstalls:
         if computed:
             return self.spells_key(key)
         name = key.name if isinstance(key, JsIdentifier) else expression_key(key)
-        return name in CONVERSION_KEYS
+        return name in self._family.keys
 
     def spells_key(self, node: Node | None) -> bool | None:
         """
@@ -476,9 +516,9 @@ class ConversionInstalls:
             return
         text = expression_key(node)
         if text is not None:
-            yield text in CONVERSION_KEYS
+            yield text in self._family.keys
         elif isinstance(node, JsMemberExpression):
-            if key_is(node, _TO_PRIMITIVE, SETTLED_TREE):
+            if self._family.symbols and key_is(node, self._family.symbols, SETTLED_TREE):
                 yield True
             elif key_text(node) is not None and self._effects.trusted_intrinsic(node.object) == 'Symbol':
                 yield False
@@ -929,12 +969,14 @@ class ConversionInstalls:
 
     def _installer_key(self, member: JsMemberExpression) -> str | None:
         """
-        The installer the member read *member* names, or `None`.
+        The installer the member read *member* names, or `None`: one of the methods of the family,
+        under its name, or one of its methods of `Reflect`, under the name `Reflect.` and its own.
         """
-        if key_is(member, CONVERSION_INSTALL_METHODS, SETTLED_TREE):
+        family = self._family
+        if key_is(member, family.methods, SETTLED_TREE):
             return key_text(member)
-        if self._is_global_reflect(member.object) and key_is(member, _SET, SETTLED_TREE):
-            return 'Reflect.set'
+        if family.reflected and self._is_global_reflect(member.object) and key_is(member, family.reflected, SETTLED_TREE):
+            return F'Reflect.{key_text(member)}'
         return None
 
     def _calls_or_tests_only(self, binding: Binding) -> bool:
@@ -999,7 +1041,7 @@ class ConversionInstalls:
                     escape = True
                     continue
                 key = key_text(node)
-                if key is None or not key_is(node, CONVERSION_INSTALL_METHODS, SETTLED_TREE):
+                if key is None or not key_is(node, self._family.methods, SETTLED_TREE):
                     continue
                 alias = self._pattern_alias(node)
             else:
@@ -1080,8 +1122,11 @@ class ConversionInstalls:
 
     def _gives_some_object_an_own_conversion(self) -> bool:
         """
-        Whether the program gives some object an own conversion method (`_gives_an_own_conversion`).
+        Whether the program gives some object an own conversion method (`_gives_an_own_conversion`),
+        as it does wherever every function owns a property of the family already.
         """
+        if self._family.owned:
+            return True
         return any(self._gives_an_own_conversion(node) for node in self._model.root.walk())
 
     def _reads_reflect_as_a_value(self, node: JsIdentifier) -> bool:
@@ -1106,10 +1151,11 @@ class ConversionInstalls:
                     return None
             elif isinstance(node, JsMemberExpression):
                 if is_member_write_target(node):
-                    if not _stores_under_its_key(node):
+                    stores = _stores_under_its_key(node)
+                    if not (self._family.stored if stores else self._family.deleted):
                         continue
                     spelled = self.spells_member_key(node.property, node.computed)
-                    if spelled is True:
+                    if spelled is True or spelled is None and not stores:
                         sites.append(node.object)
                     elif spelled is None and self._is_copy_write(node):
                         copies.append(node.object)
