@@ -770,7 +770,6 @@ class TestWrapperInliningWorkGrowsLinearlyWithTheSites(TestBase):
         stores = '\n'.join(F'globalThis[location.hash + {i}] = 0;' for i in range(count))
         return F'{TestWrapperInliningWorkGrowsLinearlyWithTheSites._sites(count)}\n{stores}'
 
-    @todo
     @skipped_without_pin
     @skipped_without_batching
     def test_call_sites_before_as_many_stores_under_a_runtime_key(self):

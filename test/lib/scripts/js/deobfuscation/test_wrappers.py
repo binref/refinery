@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, todo
+from test import TestBase
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.node.oracle import Behavior, host_behavior, requires_node
 from test.lib.scripts.js.run import folded
@@ -95,7 +95,16 @@ class TestCallWrapperInliner(TestJsDeobfuscator):
             ),
         )
 
-    @todo
+    def test_a_wrapper_called_where_a_store_under_a_runtime_key_may_run_before_another_call_of_it_is_kept(self):
+        for source in (
+            'function w(a) { return t(a); } for (var i = 0; i < 2; i++) { w(i); globalThis[location.hash] = 0; }',
+            'function w(a) { return t(a); } function g() { w(1); globalThis[location.hash] = 0; } g(); g();',
+            'function w(a) { return t(a); } for (var i = 0; i < 2; i++) { (function () { w(i); })(); globalThis[location.hash] = 0; }',
+            'function w(a) { return t(a); } do { w(1); } while (globalThis[location.hash] = 0);',
+        ):
+            with self.subTest(source):
+                self.assertEqual(self._run_transformer(source, JsCallWrapperInliner), self._run_transformers(source))
+
     def test_a_wrapper_called_in_a_branch_or_a_try_before_a_store_under_a_runtime_key_is_inlined(self):
         for opening, closing in (('if (x) {', '}'), ('try {', '} catch (e) {}')):
             with self.subTest(opening):
@@ -110,7 +119,6 @@ class TestCallWrapperInliner(TestJsDeobfuscator):
                     ),
                 )
 
-    @todo
     def test_a_wrapper_called_in_a_loop_before_a_store_under_a_runtime_key_is_inlined(self):
         self.assertEqual(
             self._run_transformer(

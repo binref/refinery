@@ -40,7 +40,7 @@ statement is enough, and the dominance queries `dominates`, `strictly_dominates`
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Iterable, Iterator, Mapping, Sequence
+from typing import Callable, Iterable, Iterator, Mapping, NamedTuple, Sequence
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.cfg import Projection
@@ -116,6 +116,17 @@ class _HandOver:
     unnamed: list[Node]
     surfaces: list[Node]
     exported: bool
+
+
+class SiteReach(NamedTuple):
+    """
+    What some nodes of one body reach in its *graph* (`DominanceModel.reached_from`): the ids of
+    the control-flow nodes evaluating them, whose parts the graph orders no further, and of those
+    control reaches after leaving one of them, normally or after a throw, along any edge the graph
+    draws (*ids*).
+    """
+    graph: ControlFlowGraph
+    ids: frozenset[int]
 
 
 _PROTO = frozenset({'__proto__'})
@@ -380,12 +391,26 @@ class DominanceModel(DominatorModel):
         return self._runs_after(anchor, reference)
 
     @read_path(ReadKind.GRAPH)
-    def none_can_precede(self, grouped: Mapping[Node, Mapping[int, Node]], anchor: Node) -> bool:
+    def none_can_precede(
+        self,
+        grouped: Mapping[Node, Mapping[int, Node]],
+        anchor: Node,
+        once: Callable[[], bool],
+        invoked_once: Callable[[Node], bool],
+        reach_of: Callable[[Node], SiteReach | None],
+    ) -> bool:
         """
-        Whether `cannot_precede` holds of *anchor* and every node of *grouped* other than *anchor*
-        itself, the nodes grouped by the activation evaluating each (`activation_where_it_stands`),
-        each by its identity. Whether *anchor* runs before every invocation of an activation is
-        asked once for all the nodes in it.
+        Whether no node of *grouped* other than *anchor* itself can run before any evaluation of
+        *anchor*, the nodes grouped by the activation evaluating each
+        (`activation_where_it_stands`), each by its identity. A node in an activation the run of
+        *anchor* climbs through (`_lifts`) cannot where it reaches no evaluation of the node
+        standing for *anchor* there and that activation is invoked at most once (*invoked_once*,
+        the script counting as once): a node after the branch, the `try` or the loop that evaluates
+        *anchor* follows every evaluation of it. What the nodes of an activation reach is asked of
+        *reach_of* (`reached_from`), so that an anchor reads no node of the group one by one, but
+        where *anchor* is itself among them (`_cannot_run_before`). A node in another activation
+        cannot where *anchor* is evaluated at most once (*once*) and before every invocation of that
+        activation (`_ordered`), which is asked once for all the nodes in it.
         """
         located = self.locate(anchor)
         orderable = located is not None and located[1].element is not None
@@ -393,18 +418,94 @@ class DominanceModel(DominatorModel):
         if orderable:
             for site, owner in self._lifts(anchor):
                 lifted.setdefault(owner, site)
+        root = self.model.root
         for owner, nodes in grouped.items():
-            others = [node for node in nodes.values() if node is not anchor]
-            if not others:
+            among = id(anchor) in nodes
+            if len(nodes) <= int(among):
                 continue
             if not orderable:
                 return False
             if (site := lifted.get(owner)) is not None:
-                if not all(self._statement_completes_before(site, node) for node in others):
+                if owner is not root and not invoked_once(owner):
                     return False
-            elif owner is self.model.root or not self._ordered(anchor, owner):
+                if among:
+                    others = [node for node in nodes.values() if node is not anchor]
+                    if not all(self._cannot_run_before(node, site) for node in others):
+                        return False
+                elif not self._reached_by_none(site, reach_of(owner)):
+                    return False
+            elif owner is root or not once() or not self._ordered(anchor, owner):
                 return False
         return True
+
+    @read_path(ReadKind.GRAPH)
+    def outermost_activation(self, anchor: Node) -> Node:
+        """
+        The last activation the run of *anchor* climbs through (`_lifts`): the one evaluating it, or
+        the one evaluating the call of a function written where it is called that runs it, climbed
+        outward through such calls.
+        """
+        return self._lifts(anchor)[-1][1]
+
+    def graph_holding(self, node: Node) -> ControlFlowGraph | None:
+        """
+        The graph of the body evaluating *node*, `None` where it is not located.
+        """
+        located = self.locate(node)
+        return None if located is None else located[0]
+
+    def reached_from(self, nodes: Iterable[Node]) -> SiteReach | None:
+        """
+        What *nodes* reach in the graph they stand in (`SiteReach`), in one walk for them all;
+        `None` where one of them is not located or they stand in more than one graph.
+        """
+        graph: ControlFlowGraph | None = None
+        seen: set[int] = set()
+        stack: list[CfgNode] = []
+        for node in nodes:
+            if (located := self.locate(node)) is None:
+                return None
+            if graph is None:
+                graph = located[0]
+            elif located[0] is not graph:
+                return None
+            if id(start := located[1]) not in seen:
+                seen.add(id(start))
+                stack.append(start)
+        if graph is None:
+            return None
+        while stack:
+            for successor in stack.pop().successors:
+                if id(successor) not in seen:
+                    seen.add(id(successor))
+                    stack.append(successor)
+        return SiteReach(graph, frozenset(seen))
+
+    def _reached_by_none(self, site: Node, reach: SiteReach | None) -> bool:
+        """
+        Whether the node evaluating *site* stands in the graph of *reach* and is none of the nodes
+        it holds: no node *reach* was found for shares it or leads to it.
+        """
+        if reach is None or (located := self.locate(site)) is None:
+            return False
+        return located[0] is reach.graph and id(located[1]) not in reach.ids
+
+    def _cannot_run_before(self, node: Node, site: Node) -> bool:
+        """
+        Whether *node* cannot run before any evaluation of *site* within one invocation of the body
+        holding both: the two stand in different control-flow nodes of its graph and no path the
+        graph draws leads from the node of *node*, normally or after a throw, to the node of *site*
+        (`refinery.lib.scripts.analysis.cfg.ControlFlowGraph.exit_reach`). Parts of one node are
+        ordered no further, so a node sharing the node of *site* may run before it.
+        """
+        located = self.locate_pair(site, node)
+        if located is None:
+            return False
+        graph, at, before = located
+        if at is before:
+            return False
+        normal, raising = graph.exit_reach(before)
+        return id(at) not in normal and id(at) not in raising
 
     @read_path(ReadKind.GRAPH)
     def callee_established_before(self, call: JsCallExpression | JsNewExpression) -> bool:

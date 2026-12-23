@@ -72,7 +72,7 @@ from refinery.lib.scripts.js.analysis.changes import (
     TamperingChange,
     TamperingFact,
 )
-from refinery.lib.scripts.js.analysis.dominance import DominanceModel
+from refinery.lib.scripts.js.analysis.dominance import DominanceModel, SiteReach
 from refinery.lib.scripts.js.analysis.effects import AnchoredTrust, EffectModel, side_effect_free
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
@@ -461,7 +461,8 @@ class _Gathered:
     last named (*moved*), each held as it is, so that no other node takes its identity meanwhile,
     which no answer reads. An answer reads the sites through the questions of this class alone, each
     of which notes the fact of the check it reads
-    (`refinery.lib.scripts.js.analysis.changes.TamperingFact`).
+    (`refinery.lib.scripts.js.analysis.changes.TamperingFact`). What the sites of an activation
+    reach in its graph is kept per activation until they change (*reaches*, `reach_of`).
     """
     listed: Counter[int] = field(default_factory=Counter)
     count: int = 0
@@ -469,6 +470,7 @@ class _Gathered:
     grouped: dict[Node, dict[int, Node]] = field(default_factory=dict)
     held: Counter[tuple[int, int]] = field(default_factory=Counter)
     moved: dict[_Site, int] = field(default_factory=dict)
+    reaches: dict[Node, SiteReach] = field(default_factory=dict)
 
     def add(self, sites: Iterable[_Site], times: int = 1) -> None:
         """
@@ -484,6 +486,7 @@ class _Gathered:
             self.count += times
             self.held[id(activation), id(node)] += times
             self.grouped.setdefault(activation, {}).setdefault(id(node), node)
+            self.reaches.pop(activation, None)
             self._move(site, times)
 
     def remove(self, sites: Iterable[_Site], times: int = 1) -> None:
@@ -509,6 +512,7 @@ class _Gathered:
             del self.held[pair]
             group = self.grouped[activation]
             del group[key]
+            self.reaches.pop(activation, None)
             if not group:
                 del self.grouped[activation]
 
@@ -554,12 +558,43 @@ class _Gathered:
         return self.listed.keys() <= {id(anchor)}
 
     @read_path(ReadKind.PROGRAM, facts=(TamperingFact.SITES,))
-    def none_can_precede(self, anchor: Node, dominance: DominanceModel) -> bool:
+    def none_can_precede(
+        self,
+        anchor: Node,
+        dominance: DominanceModel,
+        once: Callable[[], bool],
+        invoked_once: Callable[[Node], bool],
+    ) -> bool:
         """
         Whether no site but *anchor* itself can run before *anchor*
-        (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.none_can_precede`).
+        (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.none_can_precede`, which *once*
+        and *invoked_once* are handed to, and what the sites of an activation reach, `reach_of`).
         """
-        return dominance.none_can_precede(self.grouped, anchor)
+        return dominance.none_can_precede(
+            self.grouped,
+            anchor,
+            once,
+            invoked_once,
+            lambda owner: self.reach_of(owner, dominance),
+        )
+
+    @read_path(ReadKind.PROGRAM, facts=(TamperingFact.SITES,))
+    def reach_of(self, owner: Node, dominance: DominanceModel) -> SiteReach | None:
+        """
+        What the sites of the activation *owner* reach in its graph
+        (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.reached_from`), `None` where they
+        stand in no one graph. Kept until the sites of *owner* change or the graph holding them is
+        built again, so that every anchor asks one walk of the graph for them all.
+        """
+        group = self.grouped.get(owner)
+        if not group:
+            return None
+        kept = self.reaches.get(owner)
+        if kept is not None and dominance.graph_holding(next(iter(group.values()))) is kept.graph:
+            return kept
+        if (found := dominance.reached_from(group.values())) is not None:
+            self.reaches[owner] = found
+        return found
 
 
 _Places = tuple[Owner, ...]
@@ -791,25 +826,37 @@ class TamperingModel:
         Whether every built-in is still what the language says at the moment *anchor* is evaluated,
         so a fold or an interpreted execution at that point may trust a name, a prototype, or a
         chain the program-wide questions refuse. The answer is the conjunction of no program-wide
-        refusal, every tampering site being guaranteed to run after the anchor, and the anchor
-        executing at most once — the conjunct the name does not suggest: a site the anchor's
-        re-execution could cross on a second run is a site before it, so a call inside a loop or a
-        twice-called function is refused wherever a site exists at all. With no sites there is
-        nothing to cross and the answer is `True` without the multiplicity walk. Worked out at every
-        question, in the computation asking, which notes of the sites only the fact of the check the
-        answer reads (`refinery.lib.scripts.js.analysis.changes.TamperingFact`): whether an anchor
-        is vouched for at all, whether two sites or more stand where the anchor may run twice, and
-        the sites themselves where they are ordered against the anchor or fewer than two stand; what
-        it reads besides, the answers it shares with other anchors hand on.
+        refusal and every tampering site being guaranteed to run after every evaluation of the
+        anchor (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.none_can_precede`): a
+        site the anchor's re-execution could cross on a second run is a site before it. A site in
+        the body evaluating the anchor follows every evaluation where no path leads from it back to
+        the anchor and the body is invoked at most once (`_invoked_at_most_once`), so a call in a
+        loop, a branch or a `try` before a store is trusted; a site in another function needs the
+        anchor to run at most once (`at_most_once`). With no sites there is nothing to cross and the
+        answer is `True` without the multiplicity walk; where the outermost body the anchor runs in
+        (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.outermost_activation`) is a
+        function that may be invoked more than once, every site may precede a later run and the
+        answer is `False` without reading them. Worked out at every question, in the computation
+        asking, which notes of the sites only the fact of the check the answer reads
+        (`refinery.lib.scripts.js.analysis.changes.TamperingFact`): whether an anchor is vouched for
+        at all, whether two sites or more stand where the anchor may run twice, and the sites
+        themselves where they are ordered against the anchor or fewer than two stand; what it reads
+        besides, the answers it shares with other anchors hand on.
         """
         sites = self._placed_sites()
         if sites is None:
             return False
         if not sites.two_or_more() and sites.all_at(anchor):
             return True
-        if not self.at_most_once(anchor):
+        outermost = self.dominance.outermost_activation(anchor)
+        if outermost is not self.model.root and not self._invoked_at_most_once(outermost):
             return False
-        return sites.none_can_precede(anchor, self.dominance)
+        return sites.none_can_precede(
+            anchor,
+            self.dominance,
+            lambda: self.at_most_once(anchor),
+            self._invoked_at_most_once,
+        )
 
     def trust_at(self, anchor: Node) -> AnchoredTrust:
         """
