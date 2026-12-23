@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import tracemalloc
 
-from Cryptodome.Util.asn1 import DerObject
+from Cryptodome.Util.asn1 import DerInteger, DerObject, DerSequence
 
 from refinery.lib.asn1 import tree
 from refinery.lib.asn1.tree import MAX_NODES, Budget, Extent, Extents, Node, Problem, damaged, parse
@@ -43,10 +43,10 @@ def _work_asking_every_offset(data: bytes) -> int:
 def _nested(levels: int, indefinite: bool) -> bytes:
     if indefinite:
         return bytes.fromhex('3080') * levels + bytes.fromhex('0201ff') + bytes(2 * levels)
-    data = bytes.fromhex('0201ff')
+    element: DerObject = DerInteger(-1)
     for _ in range(levels):
-        data = bytes.fromhex('3083') + len(data).to_bytes(3, 'big') + data
-    return data
+        element = DerSequence([element])
+    return element.encode()
 
 
 def _read(hex_input: str) -> Node:
