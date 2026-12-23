@@ -409,18 +409,25 @@ class Headers:
         return result
 
 
-def damaged(node: Node) -> bool:
+def first_problem(node: Node) -> Problem | None:
     """
-    Whether the element or any element inside it has a problem.
+    The problem of the element, or else of the first element inside it that has one.
     """
     stack = [node]
     while stack:
         node = stack.pop()
-        if node.problem is not None:
-            return True
+        if (problem := node.problem) is not None:
+            return problem
         if node.children:
-            stack.extend(node.children)
-    return False
+            stack.extend(reversed(node.children))
+    return None
+
+
+def damaged(node: Node) -> bool:
+    """
+    Whether the element or any element inside it has a problem.
+    """
+    return first_problem(node) is not None
 
 
 class Extent(NamedTuple):

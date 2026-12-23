@@ -429,10 +429,14 @@ def pieces(node: Node) -> Iterator[Node]:
             stack.extend(reversed(piece.children))
 
 
-def _joined(view: memoryview, node: Node, number: int) -> memoryview | Invalid:
+def joined(view: memoryview, node: Node, number: int) -> memoryview | Invalid:
+    """
+    The contents of a constructed string of the universal type with the given tag number: the
+    contents of its pieces joined, or `Invalid` when a piece is damaged or of another type.
+    """
     piece_number = BIT_STRING if number == BIT_STRING else OCTET_STRING
     whole = view[node.body:node.stop]
-    joined = bytearray()
+    result = bytearray()
     unused = 0
     for piece in pieces(node):
         if piece.problem is not None:
@@ -447,10 +451,10 @@ def _joined(view: memoryview, node: Node, number: int) -> memoryview | Invalid:
                 return Invalid(whole, Problem.BAD_BIT_STRING)
             unused = contents[0]
             contents = contents[1:]
-        joined.extend(contents)
+        result.extend(contents)
     if piece_number == BIT_STRING:
-        joined[:0] = bytes((unused,))
-    return memoryview(joined)
+        result[:0] = bytes((unused,))
+    return memoryview(result)
 
 
 def value(view: memoryview, node: Node, number: int | None = None) -> Value:
@@ -466,7 +470,7 @@ def value(view: memoryview, node: Node, number: int | None = None) -> Value:
         return decode(kind, view[node.body:node.stop])
     if kind not in STRING_TYPES:
         return Invalid(view[node.body:node.stop], Problem.CONSTRUCTED_PRIMITIVE)
-    joined = _joined(view, node, kind)
-    if isinstance(joined, Invalid):
-        return joined
-    return decode(kind, joined)
+    contents = joined(view, node, kind)
+    if isinstance(contents, Invalid):
+        return contents
+    return decode(kind, contents)

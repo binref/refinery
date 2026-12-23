@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import hashlib
+
 from refinery.lib.asn1 import reader, tree, values
 from refinery.lib.asn1.compiler import compile_asn1
-from refinery.lib.asn1.defs import ContentInfo
+from refinery.lib.asn1.defs import ContentInfo, SignedContentInfo
 from refinery.lib.asn1.reader import decode, decode_element, plain
 from refinery.lib.asn1.schema import (
     ANY,
@@ -23,6 +25,7 @@ from refinery.lib.asn1.schema import (
 from refinery.lib.asn1.tree import Budget, Problem, parse
 from refinery.lib.asn1.values import Invalid
 
+from . import ECDSA_SIGNER_TOKEN, THREE_SIGNERS
 from ... import TestBase, lines_executed
 from ...units.formats import test_pkcs7
 
@@ -50,6 +53,25 @@ def _decode(hex_input: str, schema, strict: bool = False):
 
 def _problems(decoding) -> list[tuple[int, Problem, str]]:
     return [(issue.offset, issue.problem, issue.detail) for issue in decoding.problems()]
+
+
+def _record(data: bytes, schema) -> reader.Record:
+    record = decode(data, schema).value
+    assert isinstance(record, reader.Record)
+    return record
+
+
+def _octets(record: reader.Record, name: str) -> memoryview:
+    octets = record.octets(name)
+    assert isinstance(octets, memoryview)
+    return octets
+
+
+def _message_digest(signer: reader.Record) -> bytes:
+    for attribute in signer['signedAttrs']:
+        if attribute['attrType'] == '1.2.840.113549.1.9.4':
+            return bytes(attribute['attrValues'][0])
+    raise LookupError('the signer has no message digest')
 
 
 class TestReader(TestBase):
@@ -284,3 +306,39 @@ class TestReader(TestBase):
         decoding = decode_element(view, node, octets)
         self.assertEqual(plain(decoding.value), {'a': bytes.fromhex('003003020105')})
         self.assertEqual(_problems(decoding), [(2, Problem.NOT_ONE_ELEMENT, '')])
+
+    def test_the_bytes_of_a_signature_value_decoded_as_ecdsa_are_the_bytes_a_timestamp_token_stamped(self):
+        signer, = (
+            signer for signer in _record(THREE_SIGNERS, SignedContentInfo)['content']['signerInfos']
+            if signer['signatureAlgorithm']['algorithm'] == '1.2.840.10045.4.3.2'
+        )
+        token = _record(ECDSA_SIGNER_TOKEN, ContentInfo)['content']
+        imprint = token['encapContentInfo']['eContent']['messageImprint']['hashedMessage']
+        self.assertIsInstance(signer['signature'], reader.Record)
+        self.assertEqual(hashlib.sha256(_octets(signer, 'signature')).digest(), imprint)
+
+    def test_the_bytes_of_the_contents_inside_a_ber_timestamp_token_are_the_bytes_its_signer_digested(self):
+        token = _record(test_pkcs7.TestPKCS7.TIMESTAMP_TOKEN_BER, ContentInfo)['content']
+        self.assertIsInstance(token['encapContentInfo']['eContent'], reader.Record)
+        self.assertEqual(
+            hashlib.sha256(_octets(token['encapContentInfo'], 'eContent')).digest(),
+            _message_digest(token['signerInfos'][0]),
+        )
+
+    def test_the_bytes_of_the_contents_of_an_authenticode_signature_are_the_bytes_its_signer_digested(self):
+        signed = _record(test_pkcs7.TestPKCS7.SIGNATURE1, SignedContentInfo)['content']
+        self.assertIsInstance(signed['encapContentInfo']['eContent'], reader.Record)
+        self.assertEqual(
+            hashlib.sha1(_octets(signed['encapContentInfo'], 'eContent')).digest(),
+            _message_digest(signed['signerInfos'][0]),
+        )
+
+    def test_the_bytes_of_a_damaged_element_are_invalid(self):
+        octets = _record(bytes.fromhex('3004 0403 4142'), Seq(F('a', OCTET_STRING))).octets('a')
+        assert isinstance(octets, Invalid)
+        self.assertEqual((bytes(octets.data), octets.problem), (b'AB', Problem.CUT))
+
+    def test_a_field_without_an_element_has_no_bytes(self):
+        record = _record(bytes.fromhex('3000'), Seq(F('a', OCTET_STRING, optional=True)))
+        with self.assertRaises(KeyError):
+            record.octets('a')

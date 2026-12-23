@@ -43,11 +43,12 @@ from refinery.lib.asn1.tree import (
     Headers,
     Node,
     Problem,
+    first_problem,
     parse,
 )
 from refinery.lib.asn1.values import BitString, Invalid, ObjectId, Time
 from refinery.lib.asn1.values import decode as decode_value
-from refinery.lib.asn1.values import pieces, problem_of, value
+from refinery.lib.asn1.values import joined, pieces, problem_of, value
 
 
 class Issue(NamedTuple):
@@ -65,18 +66,48 @@ class Record(dict):
     alternative under its name when a tag of its own tells that alternative apart, since the tag
     does not show in the value; an alternative that its universal type tells apart is its value.
     A record carries the element it was decoded from, the buffer that the offsets of that element
-    refer to, its schema, the problems of the record itself, and whether it or anything in it is
-    damaged.
+    refer to, its schema, the elements that its fields were decoded from in the order of the
+    fields of its schema or of the alternatives of its CHOICE (`None` for a field without one),
+    the problems of the record itself, and whether it or anything in it is damaged.
     """
-    __slots__ = 'node', 'view', 'schema', 'problems', 'damaged'
+    __slots__ = 'node', 'view', 'schema', 'elements', 'problems', 'damaged'
 
     def __init__(self, node: Node, view: memoryview, schema: Seq | Set | Choice):
         super().__init__()
         self.node = node
         self.view = view
         self.schema = schema
+        self.elements: tuple[Node | None, ...] = ()
         self.problems: list[Issue] = []
         self.damaged = False
+
+    def octets(self, name: str) -> memoryview | Invalid:
+        """
+        The bytes that the value of the field encodes: the contents of its element, inside its
+        explicit tag, with the pieces of a constructed string joined; `Invalid` when the element
+        is damaged. Raises `KeyError` when the field has no element.
+        """
+        schema = self.schema
+        fields = schema.alternatives if isinstance(schema, Choice) else schema.fields
+        for field, node in zip(fields, self.elements):
+            if node is not None and field.name == name:
+                break
+        else:
+            raise KeyError(name)
+        view = self.view
+        if (problem := first_problem(node)) is not None:
+            return Invalid(view[node.body:node.stop], problem)
+        if field.explicit is not None:
+            children = node.children or ()
+            if len(children) != 1:
+                return Invalid(view[node.body:node.stop], Problem.EXPLICIT_COUNT)
+            node, = children
+        kind = field.type
+        if not isinstance(kind, int):
+            kind = node.number if node.tag_class == 0 else None
+        if node.children is not None and kind in STRING_TYPES:
+            return joined(view, node, kind)
+        return view[node.body:node.stop]
 
 
 class Items(list):
@@ -429,6 +460,7 @@ class _Decoder:
                 return result
             chosen = Record(node, self.view, schema)
             chosen[alternative.name] = result
+            chosen.elements = tuple(node if option is alternative else None for option in schema.alternatives)
             chosen.damaged = is_damaged(result)
             return chosen
         if isinstance(schema, Tagged):
@@ -621,6 +653,7 @@ class _Decoder:
         if node.problem is not None:
             self.report(problems, node.start, node.problem)
         fields = schema.fields
+        elements: list[Node | None] = [None] * len(fields)
         extras: list[tuple[Node, bool]] = []
         strays: list[object] = []
         damaged = False
@@ -644,6 +677,7 @@ class _Decoder:
                         self.report(problems, node.start, Problem.FIELD_MISSING, field.name)
                     continue
                 result[field.name] = item
+                elements[index] = child
                 if type(item) is Record or type(item) is Element:
                     damaged = damaged or item.damaged
                 elif type(item) is Items:
@@ -661,6 +695,7 @@ class _Decoder:
                     self.report(problems, child.start, Problem.UNEXPECTED_ELEMENT)
                 raw.append(self.any(child, problems))
             raw.extend(strays)
+        result.elements = tuple(elements)
         result.damaged = damaged or bool(problems)
         return result
 
