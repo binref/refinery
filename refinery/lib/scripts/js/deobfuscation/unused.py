@@ -160,8 +160,10 @@ def _global_alias_read_names(model: SemanticModel, root: Node) -> frozenset[str]
     the write side keys on, and deliberately: a name found here keeps a write, and keeping one costs
     a reduction where missing one deletes a read.
 
-    A name the file gives the object to counts as well, and the model is asked which those are —
-    `refinery.lib.scripts.js.analysis.model.SemanticModel.names_the_global_object`.
+    A name or a call the file may give the object to counts as well, and the model is asked which
+    those are under its wide reading, which takes the receiver any call may supply and what any call
+    may give for the object —
+    `refinery.lib.scripts.js.analysis.model.SemanticModel.may_hold_the_global_object`.
 
     A computed access with a statically known string key (`globalThis['g']`) reads the same name its
     dot spelling reads, so it counts here through `access_key`; one whose key the text does not state
@@ -178,7 +180,7 @@ def _global_alias_read_names(model: SemanticModel, root: Node) -> frozenset[str]
         if is_simple_assignment_target(node):
             continue
         if any(
-            may_be_global_object_base(leaf) or model.names_the_global_object(leaf)
+            may_be_global_object_base(leaf) or model.may_hold_the_global_object(leaf)
             for leaf in object_leaves(node.object)
         ):
             names.add(name)

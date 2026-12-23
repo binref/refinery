@@ -37,7 +37,6 @@ from refinery.lib.scripts.js.analysis.model import (
     AnnexBTarget,
     Binding,
     BindingKind,
-    LeafKind,
     LexicalNameCache,
     ReferenceNode,
     Scope,
@@ -63,6 +62,7 @@ from refinery.lib.scripts.js.analysis.model import (
 )
 from refinery.lib.scripts.js.analysis.units import MODEL_UNITS, stands_at_the_top
 from refinery.lib.scripts.js.model import (
+    FUNCTION_NODES,
     JsArrowFunctionExpression,
     JsAssignmentExpression,
     JsBlockStatement,
@@ -798,7 +798,7 @@ def _may_be_the_object(node: Node | None) -> bool:
     value (`refinery.lib.scripts.js.analysis.model.object_leaves`) is of a kind that may hand the
     object on (`refinery.lib.scripts.js.analysis.model.object_leaf_kind`): a `this`, a name, a
     property of what may be the object under a key that may spell it, as `window.window` is, or a
-    call supplying no receiver, whose value is what the function it runs returns.
+    call of a name or of a function written in place, whose value is what that function returns.
     """
     return any(object_leaf_kind(leaf) is not None for leaf in object_leaves(node))
 
@@ -829,25 +829,18 @@ def global_holder_store(
     """
     *node* where it is a plain `=` to a property of a spelling of the global object
     (`refinery.lib.scripts.js.analysis.model.is_global_object_base`), whose value may pass the
-    object on (`_may_pass_on_the_object`, which *known* is handed to): a store into the global of
-    that name, as `self.window = self` stores into `window`.
+    object on (`_may_pass_on_the_object`, which *known* is handed to) or is a function, whose call
+    may return it: a store into the global of that name, as `self.window = self` stores into
+    `window` and `globalThis.G = function () { return this; }` into `G`.
     """
     if not isinstance(node, JsAssignmentExpression) or node.operator != '=':
         return None
     target = strip_parens(node.left)
     if not isinstance(target, JsMemberExpression) or not is_global_object_base(target.object):
         return None
-    if not _may_pass_on_the_object(node.right, known):
+    if not isinstance(strip_parens(node.right), FUNCTION_NODES) and not _may_pass_on_the_object(node.right, known):
         return None
     return node
-
-
-_PASSING_ON = frozenset({LeafKind.NAME, LeafKind.THIS, LeafKind.READ_OFF})
-"""
-The kinds of leaf a store into a name passes the global object on with
-(`refinery.lib.scripts.js.analysis.model.object_leaf_kind`), as the judgment of the names holding
-the object reads them.
-"""
 
 
 def _may_pass_on_the_object(value: Node | None, known: dict[Node, tuple[Node, ...]]) -> bool:
@@ -855,12 +848,12 @@ def _may_pass_on_the_object(value: Node | None, known: dict[Node, tuple[Node, ..
     Whether *value* may be the global object or pass on what another name holds
     (`refinery.lib.scripts.js.analysis.model.SemanticModel.names_the_global_object`): a node that
     may give it its value (`refinery.lib.scripts.js.analysis.model.object_leaves`, which *known* is
-    handed to) is a name, a `this`, or the object read off itself (`_PASSING_ON`), which the
-    judgment of the names holding the object takes for the object as well.
+    handed to) is of a kind that may hand the object on
+    (`refinery.lib.scripts.js.analysis.model.object_leaf_kind`).
     """
     if value is None:
         return False
-    return any(object_leaf_kind(leaf) in _PASSING_ON for leaf in object_leaves(value, known))
+    return any(object_leaf_kind(leaf) is not None for leaf in object_leaves(value, known))
 
 
 def hand_over_site(node: Node) -> bool:

@@ -402,7 +402,6 @@ A_GLOBAL_PROPERTY_READ_THROUGH_A_RETURNED_THIS = {
 
 class TestAGlobalObjectReturnedAsAFunctionsThisKeepsTheWritesReadThroughIt(TestBase):
 
-    @todo
     @requires_node
     def test_a_write_read_back_through_a_returned_this_is_kept(self):
         each_program_still_prints(self, A_GLOBAL_PROPERTY_READ_THROUGH_A_RETURNED_THIS)
@@ -2185,27 +2184,6 @@ class TestALongStringAnUnreadableEvalMayReplaceIsNotWrittenIntoTheAccessor(TestB
     pass
 
 
-A_DECLARATION_ALSO_READ_THROUGH_THE_GLOBAL_OBJECT = {
-    'a namespace read through the object a sloppy function gets as its receiver': Program(
-        a_program("""
-            var App = {};
-            App.name = 'x';
-            var root = (function () { return this; })();
-            console.log(App.name);
-            console.log(root.App.name);
-            """),
-        prints('x', 'x'),
-        Reading.SCRIPT,
-    ),
-}
-
-
-@requires_node
-@one_expected_failure_per_program(A_DECLARATION_ALSO_READ_THROUGH_THE_GLOBAL_OBJECT, todo)
-class TestADeclarationAlsoReadThroughTheGlobalObjectIsKept(TestBase):
-    pass
-
-
 A_FUNCTION_CALLED_THROUGH_THE_GLOBAL_OBJECT = Program(
     a_program("""
         var counter = 0;
@@ -2259,50 +2237,6 @@ class TestAnIntrinsicPatchedThroughAConditionalBaseIsSeen(TestBase):
     def test_the_program_prints_what_is_pinned(self):
         row = AN_INTRINSIC_PATCHED_THROUGH_A_CONDITIONAL_BASE
         self.assertEqual(row.behaves(), row.prints)
-
-
-THE_GLOBAL_OBJECT_A_CALL_SUPPLIES_HANDED_ON = {
-    'a write through it': Program(
-        a_program("""
-            var q = 1;
-            function a(g, k) { g[k] = 2; }
-            function f() { a(this, 'q'); }
-            f();
-            console.log(q);
-            """),
-        prints('2'),
-        Reading.SCRIPT,
-    ),
-    'a read through it': Program(
-        a_program("""
-            var q = 1;
-            function a(g, k) { console.log(g[k]); }
-            function f() { a(this, 'q'); }
-            f();
-            """),
-        prints('1'),
-        Reading.SCRIPT,
-    ),
-    'a name given it': Program(
-        a_program("""
-            var lib = 1;
-            (function () {
-              var root = this;
-              function set() { root.lib = 2; }
-              set();
-            })();
-            console.log(lib);
-            """),
-        prints('2'),
-        Reading.SCRIPT,
-    ),
-}
-
-
-@requires_node
-@one_expected_failure_per_program(THE_GLOBAL_OBJECT_A_CALL_SUPPLIES_HANDED_ON, todo)
-class TestAReceiverACallSuppliesMayBeHandedOn(TestBase):
-    pass
 
 
 class TestAnObjectPropertyFlagVariantIsStillRemoved(TestBase):
@@ -4596,26 +4530,6 @@ class TestAnEntryOfATableHandedBackUnderAKeyKnownOnlyAtRuntimeKeepsWhatItIsHande
         each_program_still_prints(self, A_TABLE_HANDED_BACK_UNDER_A_KEY_KNOWN_ONLY_AT_RUNTIME)
 
 
-A_RECEIVER_A_BARE_CALL_SUPPLIES_READ_UNDER_A_RUNTIME_KEY = {
-    'the indirect eval read off the receiver': Program(
-        a_program("""
-            function f(k) { return this[k]; }
-            var x = 1;
-            f('eval')('x = 2');
-            console.log(x);
-            """),
-        prints('2'),
-        Reading.SCRIPT,
-    ),
-}
-
-
-@requires_node
-@one_expected_failure_per_program(A_RECEIVER_A_BARE_CALL_SUPPLIES_READ_UNDER_A_RUNTIME_KEY, todo)
-class TestAReceiverABareCallSuppliesReadUnderARuntimeKeyIsAReflectionSurface(TestBase):
-    pass
-
-
 THE_GLOBAL_OBJECT_RETURNED_BY_A_FUNCTION_AND_HANDED_ON = {
     'a write of String through the handed object': Program(
         a_program("""
@@ -4625,16 +4539,6 @@ THE_GLOBAL_OBJECT_RETURNED_BY_A_FUNCTION_AND_HANDED_ON = {
             console.log(String.fromCharCode(65));
             """),
         prints('B'),
-        Reading.COMMONJS,
-        HostEnvironment.node,
-    ),
-    'an accessor installed on the receiver a function returns': Program(
-        a_program("""
-            var G = (function () { return this; })();
-            G.__defineGetter__('escape', function () { return function () { return 'X'; }; });
-            console.log(escape('a b'));
-            """),
-        prints('X'),
         Reading.COMMONJS,
         HostEnvironment.node,
     ),
@@ -5281,6 +5185,10 @@ A_STORE_UNDER_A_RUNTIME_KEY_THROUGH_ANOTHER_SPELLING_OF_THE_GLOBAL_OBJECT = {
         "function g() { return 1; } var { globalThis: G } = globalThis;"
         " G[process.argv.length > 99 ? 'z' : 'g'] = function () { return 2; }; console.log(g());"
     ),
+    'a property given what a call returns': (
+        "function g() { return 1; } var req = {}; req.g = (function () { return this; })();"
+        " req.g[process.argv.length > 99 ? 'z' : 'g'] = function () { return 2; }; console.log(g());"
+    ),
 }
 
 
@@ -5296,10 +5204,88 @@ class TestAWrapperAStoreUnderARuntimeKeyThroughAnotherSpellingReplacesIsNotInlin
         )
 
 
+THE_RECEIVER_A_CALL_SUPPLIES_HANDED_ON_OR_READ_UNDER_A_RUNTIME_KEY = {
+    'a write through it': Program(
+        a_program("""
+            var q = 1;
+            function a(g, k) { g[k] = 2; }
+            function f() { a(this, 'q'); }
+            f();
+            console.log(q);
+            """),
+        prints('2'),
+        Reading.SCRIPT,
+    ),
+    'a read through it': Program(
+        a_program("""
+            var q = 1;
+            function a(g, k) { console.log(g[k]); }
+            function f() { a(this, 'q'); }
+            f();
+            """),
+        prints('1'),
+        Reading.SCRIPT,
+    ),
+    'the receiver of a function written in place handed to a writer': Program(
+        a_program("""
+            var k = process.argv.length > 99 ? 'z' : 'String';
+            function w(o) { o[k] = 5; }
+            (function () { w(this); })();
+            console.log(typeof String);
+            """),
+        prints('number'),
+        Reading.SCRIPT,
+    ),
+    'the indirect eval read off the receiver': Program(
+        a_program("""
+            function f(k) { return this[k]; }
+            var x = 1;
+            f('eval')('x = 2');
+            console.log(x);
+            """),
+        prints('2'),
+        Reading.SCRIPT,
+    ),
+}
+
+
+@requires_node
+@one_expected_failure_per_program(THE_RECEIVER_A_CALL_SUPPLIES_HANDED_ON_OR_READ_UNDER_A_RUNTIME_KEY, todo)
+class TestAReceiverACallSuppliesHandedOnOrReadUnderARuntimeKeyIsTheGlobalObject(TestBase):
+    pass
+
+
+A_STORE_THROUGH_THE_GLOBAL_OBJECT_A_CALL_NO_HOLDER_FOLLOWS_GIVES = {
+    'a function called as a property of the global object handing its receiver on': (
+        "var k = process.argv.length > 99 ? 'z' : 'String'; function f() { var r = this; w(r); }"
+        ' function w(o) { o[k] = 5; } globalThis.f(); console.log(typeof String);'
+    ),
+    'a parameter returned': (
+        "var k = process.argv.length > 99 ? 'z' : 'String'; function id(x) { return x; }"
+        ' var g = id((function () { return this; })()); g[k] = 5; console.log(typeof String);'
+    ),
+    'a method read into a name and called': (
+        "var k = process.argv.length > 99 ? 'z' : 'String'; var o = { m: function () { return this; } };"
+        ' var h = o.m; h()[k] = 5; console.log(typeof String);'
+    ),
+}
+
+
+@requires_node
+class TestAStoreThroughTheGlobalObjectACallNoHolderFollowsGivesKeepsWhatItMayReplace(TestBase):
+
+    @backlog
+    def test_under_either_model(self):
+        rows = A_STORE_THROUGH_THE_GLOBAL_OBJECT_A_CALL_NO_HOLDER_FOLLOWS_GIVES
+        self.assertEqual(
+            {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
+            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
+
+
 @requires_node
 class TestAStoreUnderARuntimeKeyThroughTheThisACallReturnsReplacesAFunction(TestBase):
 
-    @todo
     def test_under_either_model(self):
         source = (
             'function g() { return 1; } var G = (function () { return this; })();'

@@ -582,6 +582,38 @@ class TestAKeptModelFollowsAnEdit(KeptAnalysisTest):
         model = _updated(source, lambda ast: set_value(_names(ast, 'f')[0], 'name', 'h'))
         self.assertTrue(model.names_the_global_object(_names(model.root, 'G')[-1]))
 
+    def test_a_name_given_what_a_function_returns_stops_holding_the_global_object_where_its_return_changes(self):
+        source = '''
+            function f() { return a; }
+            var a = globalThis;
+            var b = {};
+            var g = f();
+            console.log(g.q);
+        '''
+        model = _updated(source, lambda ast: set_value(_names(ast, 'a')[0], 'name', 'b'))
+        self.assertFalse(model.may_hold_the_global_object(_names(model.root, 'g')[-1]))
+
+    def test_a_name_given_what_a_function_returns_holds_the_global_object_where_its_return_comes_to_give_it(self):
+        source = '''
+            function f() { return a; }
+            var a = {};
+            var b = globalThis;
+            var g = f();
+            console.log(g.q);
+        '''
+        model = _updated(source, lambda ast: set_value(_names(ast, 'a')[0], 'name', 'b'))
+        self.assertTrue(model.may_hold_the_global_object(_names(model.root, 'g')[-1]))
+
+    def test_a_name_given_what_a_call_of_a_name_returns_holds_the_global_object_where_the_name_comes_to_run_a_function_returning_it(self):
+        source = '''
+            function f() { return {}; }
+            function h() { return globalThis; }
+            var g = f();
+            console.log(g.q);
+        '''
+        model = _updated(source, lambda ast: set_value(_names(ast, 'f')[1], 'name', 'h'))
+        self.assertTrue(model.may_hold_the_global_object(_names(model.root, 'g')[-1]))
+
     def test_a_function_removed_from_the_top_together_with_the_directive_above_it_leaves_its_name_to_no_binding(self):
         model = _updated('''
             'use strict';
@@ -1779,6 +1811,34 @@ class TestTheWorkOfAnUpdate(KeptAnalysisTest):
     def test_an_edit_inside_one_of_many_functions_costs_at_most_twenty_five_lines_for_each_other_function(self):
         def work(count: int) -> int:
             ast = _parse(' '.join(F'function f{index}() {{ a{index}(); }}' for index in range(count)))
+            cache = ModelCache(ast)
+            cache.model
+            set_value(_names(ast, F'a{count // 2}')[0], 'name', 'z')
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False):
+                return lines_executed(lambda: cache.model)
+
+        self.assertLess(work(400) - work(100), 25 * 300)
+
+    def test_an_edit_inside_one_of_many_functions_whose_return_a_name_is_given_costs_at_most_25_lines_per_other_function(self):
+        def work(count: int) -> int:
+            ast = _parse(' '.join(
+                F'function f{index}() {{ a{index}(); return r{index}; }} var v{index} = f{index}();'
+                for index in range(count)
+            ))
+            cache = ModelCache(ast)
+            cache.model
+            set_value(_names(ast, F'a{count // 2}')[0], 'name', 'z')
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False):
+                return lines_executed(lambda: cache.model)
+
+        self.assertLess(work(400) - work(100), 25 * 300)
+
+    def test_an_edit_inside_one_of_many_functions_storing_their_receiver_costs_at_most_25_lines_per_other_function(self):
+        def work(count: int) -> int:
+            ast = _parse(' '.join(
+                F'function f{index}() {{ a{index}(); var r = this; use(r); }} f{index}();'
+                for index in range(count)
+            ))
             cache = ModelCache(ast)
             cache.model
             set_value(_names(ast, F'a{count // 2}')[0], 'name', 'z')

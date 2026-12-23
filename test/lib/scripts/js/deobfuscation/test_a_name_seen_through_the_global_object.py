@@ -470,6 +470,17 @@ A_DECLARATION_SEEN_THROUGH_THE_GLOBAL_OBJECT: dict[str, Program] = {
         Reading.WINDOW,
         HostEnvironment.browser,
     ),
+    'a name given the window of the window in a browser': Program(
+        a_program("""
+            var App = {};
+            App.name = 'x';
+            var w = window.window;
+            console.log(w.App.name);
+            """),
+        prints('x', 'onload=undefined'),
+        Reading.WINDOW,
+        HostEnvironment.browser,
+    ),
     'a hasOwnProperty on it under a computed key': Program(
         a_program("""
             var q = 1;
@@ -688,25 +699,6 @@ AN_ESCAPE_OF_THE_GLOBAL_OBJECT_GIVING_A_WRONG_VALUE: dict[str, Program] = {
         prints('2'),
         Reading.SCRIPT,
     ),
-    'a write through a function returning it': Program(
-        a_program("""
-            var q = 1;
-            function get() { return globalThis; }
-            get().q = 2;
-            console.log(q);
-            """),
-        prints('2'),
-        Reading.SCRIPT,
-    ),
-    'a read through a function returning it': Program(
-        a_program("""
-            var q = 1;
-            function get() { return globalThis; }
-            console.log(get().q, q + 1);
-            """),
-        prints('1 2'),
-        Reading.SCRIPT,
-    ),
     'an assign onto the this of a function': Program(
         a_program("""
             var q = 1;
@@ -838,17 +830,6 @@ A_NAME_GIVEN_THE_GLOBAL_OBJECT_IN_A_FORM_NO_HOLDER_READS: dict[str, Program] = {
             """),
         prints('2'),
         Reading.SCRIPT,
-    ),
-    'a name given the window of the window in a browser': Program(
-        a_program("""
-            var App = {};
-            App.name = 'x';
-            var w = window.window;
-            console.log(w.App.name);
-            """),
-        prints('x', 'onload=undefined'),
-        Reading.WINDOW,
-        HostEnvironment.browser,
     ),
 }
 

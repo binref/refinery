@@ -265,6 +265,7 @@ _EXPORTS = frozenset({'exports'})
 _LENGTH = frozenset({'length'})
 _CALLEE_OR_LENGTH = frozenset({'callee', 'length'})
 _APPLY = frozenset({'apply'})
+_BIND = frozenset({'bind'})
 _CALL = frozenset({'call'})
 _CALL_OR_APPLY = _CALL | _APPLY
 _CONSTRUCTOR = frozenset({'constructor'})
@@ -2943,6 +2944,179 @@ class _Holding(enum.Enum):
     ALWAYS = 'always'
 
 
+class _Level(enum.IntEnum):
+    """
+    How a holder of the global object (`_HolderKey`) may hold it: *WIDE* under the reading that
+    takes every receiver a call may supply and every value a call may give for the object
+    (`SemanticModel.may_be_the_global_object`), which only the readers recording a write or a
+    reference ask, *HELD* under the reading of the readers that hand the object on or reflect
+    through it as well (`SemanticModel.names_the_global_object`), which takes a name given a
+    spelling of the object and no `this` of a function and no value a call gives: a self-defending
+    wrapper is handed the `this` of the function around it, and a finder's answer is read under
+    keys the string decoder computes, so that reading either for the object refuses every fold
+    in the samples that do so. What holds the object under the held reading holds it under the
+    wide one.
+    """
+    WIDE = 1
+    HELD = 2
+
+
+@dataclass(frozen=True)
+class _Called:
+    """
+    The value a call of the name *binding* gives where the call supplies no receiver, as `G()` does:
+    what the functions the name may hold return.
+    """
+    binding: Binding
+
+
+@dataclass(frozen=True)
+class _Returned:
+    """
+    The value a call of the function *function* gives: what its `return` statements hand back.
+    """
+    function: Node
+
+
+_HolderKey = Binding | _Called | _Returned
+"""
+What may hold the global object for the holder layer of the model
+(`SemanticModel._holders_of_the_global_object`): a name, the value a call of a name gives, and the
+value a call of a function written in place gives.
+"""
+
+
+class GlobalObjectHolders(NamedTuple):
+    """
+    What may hold the global object (`_HolderKey`) under the held reading (*held*), the names, and
+    under the wide one (*wide*, which holds every key *held* does) (`_Level`).
+    """
+    held: frozenset[Binding]
+    wide: frozenset[_HolderKey]
+
+
+_NO_HOLDERS = GlobalObjectHolders(frozenset(), frozenset())
+
+
+class _HolderJudgment(NamedTuple):
+    """
+    What a holder of the global object (`_HolderKey`) is judged to be: the *level* it holds the
+    object at by itself, `None` where it does only through another, the holders it passes on
+    (*sources*), and the units and bindings whose change may change the judgment where they are not
+    the key's own (*units*, *bindings*).
+    """
+    level: _Level | None
+    sources: tuple[_HolderKey, ...]
+    units: frozenset[Node] = frozenset()
+    bindings: frozenset[Binding] = frozenset()
+
+
+class _HolderWatch:
+    """
+    For every holder of the global object judged from code beyond its own (`_HolderJudgment`), the
+    units and the bindings its judgment read, kept across updates, so that it is judged again where
+    one of them changed.
+    """
+
+    def __init__(self):
+        self.of: dict[_HolderKey, tuple[frozenset[Node], frozenset[Binding]]] = {}
+        self.by_unit: dict[Node, set[_HolderKey]] = {}
+        self.by_binding: dict[Binding, set[_HolderKey]] = {}
+
+    def forget(self, key: _HolderKey) -> None:
+        """
+        Forget what the judgment of *key* read.
+        """
+        if (watched := self.of.pop(key, None)) is None:
+            return
+        units, bindings = watched
+        for unit in units:
+            if (keys := self.by_unit.get(unit)) is not None:
+                keys.discard(key)
+                if not keys:
+                    del self.by_unit[unit]
+        for binding in bindings:
+            if (keys := self.by_binding.get(binding)) is not None:
+                keys.discard(key)
+                if not keys:
+                    del self.by_binding[binding]
+
+    def record(self, key: _HolderKey, units: frozenset[Node], bindings: frozenset[Binding]) -> None:
+        """
+        Record that the judgment of *key* read *units* and *bindings*, in place of what it read
+        before.
+        """
+        self.forget(key)
+        if not units and not bindings:
+            return
+        self.of[key] = units, bindings
+        for unit in units:
+            self.by_unit.setdefault(unit, set()).add(key)
+        for binding in bindings:
+            self.by_binding.setdefault(binding, set()).add(key)
+
+    def due(self, units: Iterable[Node], bindings: Iterable[Binding]) -> set[_HolderKey]:
+        """
+        The keys whose judgment read one of *units* or *bindings*.
+        """
+        keys: set[_HolderKey] = set()
+        for unit in units:
+            keys.update(self.by_unit.get(unit, ()))
+        for binding in bindings:
+            keys.update(self.by_binding.get(binding, ()))
+        return keys
+
+
+def _names_only(key: _HolderKey) -> bool:
+    """
+    Whether *key* is a name, the one holder the held reading admits (`_Level`).
+    """
+    return isinstance(key, Binding)
+
+
+def _reclose(
+    closure: set[_HolderKey],
+    changed: Iterable[_HolderKey],
+    dependents: Mapping[_HolderKey, set[_HolderKey]],
+    results: Mapping[_HolderKey, tuple[_Level | None, tuple[_HolderKey, ...]]],
+    level: _Level,
+    admits: Callable[[_HolderKey], bool] = lambda key: True,
+) -> None:
+    """
+    Bring *closure*, the holders holding the global object at *level* or above before the judgments
+    *changed* changed, up to date: every holder downstream of a changed one that held the object is
+    taken out (*dependents* maps a holder to the holders it passes the object on to), and the object
+    is passed on again from every one of those and every changed one that holds it at *level* by
+    itself or through a source still holding it, where the level *admits* the holder. A judgment
+    no change reaches keeps its answer.
+    """
+    changed = set(changed)
+    down = {key for key in changed if key in closure}
+    lost = list(down)
+    while lost:
+        for dependent in dependents.get(lost.pop(), ()):
+            if dependent not in down:
+                down.add(dependent)
+                lost.append(dependent)
+    closure.difference_update(down)
+
+    def holds(key: _HolderKey) -> bool:
+        if not admits(key) or (result := results.get(key)) is None:
+            return False
+        direct, sources = result
+        return (direct is not None and direct >= level) or any(source in closure for source in sources)
+
+    queued = {key for key in down | changed if holds(key)}
+    pending = list(queued)
+    while pending:
+        key = pending.pop()
+        closure.add(key)
+        for dependent in dependents.get(key, ()):
+            if dependent not in queued and dependent not in closure and admits(dependent):
+                queued.add(dependent)
+                pending.append(dependent)
+
+
 class _UnitLayers(NamedTuple):
     """
     What the code of one unit gives the facts of the whole program besides the references its
@@ -2960,9 +3134,12 @@ class _UnitLayers(NamedTuple):
       the object (`refinery.lib.scripts.js.analysis.pieces.global_holder_store`), as the text spells
       them: a binding of the name may come or go and the spelling may come to denote another
       object while the unit stays as it is, so both are asked when the store is judged;
-    - *held*: the bindings whose holding the global object decides whether a site of it may hand the
+    - *held*: the holders whose holding the global object decides whether a site of it may hand the
       object on (`SemanticModel._holding_needs`), and *held_always* whether a site does whatever
       the names holding it are;
+    - *asked*: the holders other than names its code asks about (`SemanticModel._holders_asked_in`):
+      the `this` of the function each of its receivers is, and the value of each call supplying no
+      receiver that the base of one of its member accesses may be;
     - *arguments*: its references named `arguments`, each with its index among its identifiers;
     - *text_sites*: the sites running code the trusting model reads from texts the program spells,
       each with its index among the items of `Piece.walk` and the names those texts spell, `None`
@@ -2976,11 +3153,12 @@ class _UnitLayers(NamedTuple):
     held_names: frozenset[str]
     held: frozenset[Binding]
     held_always: bool
+    asked: frozenset[_HolderKey]
     arguments: tuple[tuple[int, JsIdentifier], ...]
     text_sites: tuple[tuple[int, TextSite, frozenset[str] | None], ...]
 
 
-_NO_LAYERS = _UnitLayers((), frozenset(), False, (), frozenset(), frozenset(), frozenset(), False, (), ())
+_NO_LAYERS = _UnitLayers((), frozenset(), False, (), frozenset(), frozenset(), frozenset(), False, frozenset(), (), ())
 
 
 class _Fact(enum.Enum):
@@ -3239,8 +3417,11 @@ class _KeptParts:
     deleted: frozenset[str] = frozenset()
     holder_targets: _Index[Binding] = field(default_factory=_Index)
     holder_names: _Index[str] = field(default_factory=_Index)
-    holder_results: dict[Binding, tuple[bool, tuple[Binding, ...]]] = field(default_factory=dict)
-    holders: frozenset[Binding] = frozenset()
+    holder_results: dict[_HolderKey, tuple[_Level | None, tuple[_HolderKey, ...]]] = field(default_factory=dict)
+    holder_dependents: dict[_HolderKey, set[_HolderKey]] = field(default_factory=dict)
+    holder_watch: _HolderWatch = field(default_factory=_HolderWatch)
+    holder_asked: _Index[_HolderKey] = field(default_factory=_Index)
+    holders: GlobalObjectHolders = _NO_HOLDERS
     member_names: _Index[str] = field(default_factory=_Index)
     hand_over_held: _Index[Binding] = field(default_factory=_Index)
     held_always: set[Node] = field(default_factory=set)
@@ -3295,8 +3476,9 @@ class _UpdateState:
     rejudged: set[Binding] = field(default_factory=set)
     root_names: frozenset[str] = frozenset()
     named_again: set[Node] = field(default_factory=set)
-    holders_due: set[Binding] = field(default_factory=set)
-    holders_flipped: frozenset[Binding] = frozenset()
+    holders_due: set[_HolderKey] = field(default_factory=set)
+    holders_unasked: set[_HolderKey] = field(default_factory=set)
+    holders_flipped: frozenset[_HolderKey] = frozenset()
     deletes_changed: bool = False
     published: int = 0
     stage: int = -1
@@ -3892,14 +4074,14 @@ class LeafKind(enum.Enum):
     What a node that may give a value its value (`object_leaves`) is, as far as handing the global
     object on goes, as its text tells: a name (*NAME*), a `this` (*THIS*), a property read under a
     key that may spell the object off what may be the object, as `window.self` is (*READ_OFF*), or
-    a call that supplies no receiver, of a name, of a function written in place or of `(0, f)`,
-    whose value is what the function it runs returns (*BARE_CALL*). Every pre-filter of the units
-    and every reading of the model classify a leaf by this one rule (`object_leaf_kind`).
+    a call of a name or of a function written in place (`function_a_call_runs`), whose value is
+    what the function it runs returns (*CALL*). Every pre-filter of the units and every reading of
+    the model classify a leaf by this one rule (`object_leaf_kind`).
     """
     NAME = 'name'
     THIS = 'this'
     READ_OFF = 'read_off'
-    BARE_CALL = 'bare_call'
+    CALL = 'call'
 
 
 def object_leaf_kind(leaf: Node) -> LeafKind | None:
@@ -3916,20 +4098,57 @@ def object_leaf_kind(leaf: Node) -> LeafKind | None:
         ):
             return LeafKind.READ_OFF
         return None
-    if isinstance(leaf, JsCallExpression) and _supplies_no_receiver(leaf):
-        return LeafKind.BARE_CALL
+    if isinstance(leaf, JsCallExpression) and function_a_call_runs(leaf) is not None:
+        return LeafKind.CALL
     return None
 
 
-def _supplies_no_receiver(call: JsCallExpression) -> bool:
+def function_a_call_runs(call: JsCallExpression) -> JsIdentifier | JsFunctionNode | None:
     """
-    Whether *call* runs what its callee evaluates to without a receiver: a name, a function written
-    in place, or either as the last of a sequence, as `(0, f)()` calls it.
+    The name or the function written in place whose function *call* runs, as its text tells: the
+    callee, also as the last of a sequence, as `(0, f)()` calls it, the function whose `call` or
+    `apply` the callee reads, as `f.call(o)` does, and the function `Reflect.apply` is handed
+    first; `None` for any other call, such as one of a method, whose function is a property of an
+    object. A name `Reflect` is read as the built-in, which only admits a call more.
     """
     callee = strip_parens(call.callee)
-    if isinstance(callee, JsSequenceExpression) and callee.expressions:
+    if _reads_reflect_apply(callee):
+        callee = strip_parens(call.arguments[0]) if call.arguments else None
+    elif isinstance(callee, JsMemberExpression) and key_is(callee, _CALL_OR_APPLY, NO_IS_STRICTER):
+        callee = strip_parens(callee.object)
+    elif isinstance(callee, JsSequenceExpression) and callee.expressions:
         callee = strip_parens(callee.expressions[-1])
-    return isinstance(callee, (JsIdentifier, *FUNCTION_NODES))
+    if isinstance(callee, (JsIdentifier, JsFunctionExpression, JsArrowFunctionExpression)):
+        return callee
+    return None
+
+
+def function_bound_by(value: Node) -> JsIdentifier | JsFunctionNode | None:
+    """
+    The name or the function written in place whose `bind` the call *value* is, as `f.bind(o)` is,
+    whose calls run that function; `None` for any other node.
+    """
+    if not isinstance(value, JsCallExpression):
+        return None
+    callee = strip_parens(value.callee)
+    if not isinstance(callee, JsMemberExpression) or not key_is(callee, _BIND, NO_IS_STRICTER):
+        return None
+    bound = strip_parens(callee.object)
+    if isinstance(bound, (JsIdentifier, JsFunctionExpression, JsArrowFunctionExpression)):
+        return bound
+    return None
+
+
+def _reads_reflect_apply(callee: Node | None) -> bool:
+    """
+    Whether *callee* reads `apply` off the name `Reflect`.
+    """
+    return (
+        isinstance(callee, JsMemberExpression)
+        and isinstance(base := strip_parens(callee.object), JsIdentifier)
+        and base.name == 'Reflect'
+        and key_is(callee, _APPLY, NO_IS_STRICTER)
+    )
 
 
 def may_be_spelled_as_the_global_object(node: Node | None) -> bool:
@@ -4860,7 +5079,7 @@ class ProgramLayers:
     the build has found them.
     """
     annex_b_copies: tuple[AnnexBCopy, ...] = ()
-    global_object_holders: frozenset[Binding] = frozenset()
+    global_object_holders: GlobalObjectHolders = _NO_HOLDERS
     observed_hand_over: bool = False
     deleted_host_globals: frozenset[str] = frozenset()
     direct_eval_sites: Mapping[Node, tuple[Node, ...]] = field(default_factory=lambda: _filed({}))
@@ -8856,7 +9075,7 @@ class SemanticModel:
         growth.settle()
         self._record_def_use_references()
         self._publish(1)
-        holders = self._bindings_holding_the_global_object()
+        holders = self._holders_of_the_global_object()
         self._layers = replace(self._layers, global_object_holders=holders)
         self._record_member_references()
         self._recording_def_use = False
@@ -9016,16 +9235,13 @@ class SemanticModel:
         update = self._update
         for unit in update.gone:
             parts.forget(unit)
-        users = self._kept.identifier_refs.users
         growth = self._growth
         readers = parts.host_readers
         changed = [
             binding for binding in update.touched
             if binding in readers.units and growth.parts_changed(binding) & _HOST_PARTS
         ]
-        due = {*update.due, *readers.naming(changed)}
-        for binding in update.holders_flipped:
-            due.update(users.get(binding))
+        due = {*update.due, *readers.naming(changed), *self._units_asking_about(update.holders_flipped)}
         pieces = self._pieces
         for unit in due:
             parts.record(unit, self._facts_in(pieces[unit]))
@@ -9429,6 +9645,7 @@ class SemanticModel:
         refile_texts = any(unit in self._kept.texting for unit in self._update.reordered)
         self._update.deletes_changed = not names.isdisjoint(GLOBAL_OBJECT_ALIASES)
         holders_due = self._update.holders_due = set()
+        self._update.holders_unasked = set()
         hold = self._growth.hold
         for unit in (*self._update.gone, *due):
             if (before := parts.pop(unit, None)) is None:
@@ -9441,10 +9658,12 @@ class SemanticModel:
             for binding in before.exports:
                 hold(binding)
             self._forget_layers(unit)
+        results = self._kept.holder_results
         for unit in due:
             part = self._layers_in(pieces[unit])
             if part != _NO_LAYERS:
                 parts[unit] = part
+            holders_due.update(key for key in part.asked if key not in results)
             refile = refile or bool(part.reflective)
             refile_texts = refile_texts or bool(part.text_sites)
             self._update.deletes_changed = self._update.deletes_changed or bool(part.deletes)
@@ -9505,6 +9724,7 @@ class SemanticModel:
             _frozen([name for store in piece.global_holder_stores if (name := _key_a_store_spells(store)) is not None]),
             _frozen(held),
             held_always,
+            _frozen([*self._holders_asked_in(piece)]),
             tuple(
                 (index, node) for index, node in enumerate(piece.identifiers)
                 if isinstance(node, JsIdentifier) and node.name == 'arguments' and self.is_reference(node)
@@ -9538,6 +9758,7 @@ class SemanticModel:
         self._kept.holder_targets.record(unit, part.holders)
         self._kept.holder_names.record(unit, part.held_names)
         self._kept.hand_over_held.record(unit, part.held)
+        self._kept.holder_asked.record(unit, part.asked)
         if part.held_always:
             self._kept.held_always.add(unit)
         if part.arguments:
@@ -9555,7 +9776,9 @@ class SemanticModel:
         self._kept.deleting.discard(unit)
         self._kept.holder_targets.forget(unit)
         self._kept.holder_names.forget(unit)
+        self._update.holders_unasked.update(self._kept.holder_asked.of.get(unit, ()))
         self._kept.hand_over_held.forget(unit)
+        self._kept.holder_asked.forget(unit)
         self._kept.held_always.discard(unit)
         self._kept.arguments_units.discard(unit)
         self._kept.texting.discard(unit)
@@ -10371,11 +10594,12 @@ class SemanticModel:
 
     def _holds_the_global_object(self, node: Node | None) -> bool:
         """
-        Whether *node* is the global object: spelled as one, or a name the file gives it to. A
-        program meant to run in a browser and in something else names it once — `var w = window ||
-        {}` — and every read through that name afterwards reads a global property, which
-        `_base_is_the_global_object` cannot see, because the name it is asked about is `w`. A
-        spelling the file stores on the object is still one (`_spelled_and_only_stored`).
+        Whether *node* is the global object: spelled as one, or a name the file gives it to
+        (`names_the_global_object`). A program meant to run in a browser and in something else
+        names it once — `var w = window || {}` — and every read through that name afterwards reads
+        a global property, which `_base_is_the_global_object` cannot see, because the name it is
+        asked about is `w`. A spelling the file stores on the object is still one
+        (`_spelled_and_only_stored`).
         """
         return (
             self._base_is_the_global_object(node)
@@ -10416,7 +10640,7 @@ class SemanticModel:
         return any(
             (may_be_global_object_base(leaf) and not self._is_bound_here(leaf))
             or self._spelled_and_only_stored(leaf)
-            or self.names_the_global_object(leaf)
+            or self.may_hold_the_global_object(leaf)
             for leaf in object_leaves(node)
         )
 
@@ -10449,87 +10673,290 @@ class SemanticModel:
     @read_path(ReadKind.PROGRAM, facts=(ProgramFact.GLOBAL_OBJECT_HOLDERS,))
     def names_the_global_object(self, node: Node | None) -> bool:
         """
-        Whether *node* is a name the file gives the global object, so a property read on it may be a
-        read of a global: one of the names `_bindings_holding_the_global_object` finds. ANY value
-        stored under the name being the object is enough (`_values_a_holder_is_judged_by`), and
-        completeness is not asked: the callers record a reference, where one admission too many
-        keeps a declaration and one refusal too many deletes one, so admitting is this answer's safe
-        direction — a name that held the object on one branch of its life records the reads made
-        through it even where another branch gave it something else. Parentheses around the name
-        are looked through, as they are for a name spelled as the object (`is_global_object_base`).
-        A name the file never declares counts as well: an implicit global the file assigns by name,
-        and the binding `_global_an_alias_write_creates` mints for a name the file installs on the
-        global object through a spelling of it.
+        Whether *node* is a name the file gives the global object under the held reading
+        (`_Level.HELD`), so a property read on it may be a read of a global: one of the holders
+        `_holders_of_the_global_object` finds (`_holder_key_of`). ANY value stored under the name
+        being the object is enough (`_values_a_holder_is_judged_by`), and completeness is not asked:
+        the callers record a reference, where one admission too many keeps a declaration and one
+        refusal too many deletes one, so admitting is this answer's safe direction — a name that
+        held the object on one branch of its life records the reads made through it even where
+        another branch gave it something else. Parentheses are looked through, as they are for a
+        name spelled as the object (`is_global_object_base`). A name the file never declares counts
+        as well: an implicit global the file assigns by name, and the binding
+        `_global_an_alias_write_creates` mints for a name the file installs on the global object
+        through a spelling of it.
 
         The values hold wherever the name is not in their temporal dead zone, and nothing here orders
         an establishing definition before the read. A caller driving a rewrite has to — and needs the
         complete-singleton reading `singular_value` gives, not this one.
         """
-        if not self._layers.global_object_holders:
-            return False
+        held = self._layers.global_object_holders.held
+        return bool(held) and (key := self._holder_key_of(node)) is not None and key in held
+
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.GLOBAL_OBJECT_HOLDERS,))
+    def may_hold_the_global_object(self, node: Node | None) -> bool:
+        """
+        Whether *node* is a name or a call the file may give the global object under the wide
+        reading (`_Level.WIDE`), which takes the receiver any call may supply for the object, as
+        `may_be_global_object_base` does, and what a call may give: `var r = this` gives `r` the
+        object wherever a callback or a handler runs the function around it without a receiver, and
+        `G()` gives it where `G` may run a function returning it. It holds wherever
+        `names_the_global_object` does.
+        """
+        wide = self._layers.global_object_holders.wide
+        return bool(wide) and (key := self._holder_key_of(node)) is not None and key in wide
+
+    def _holder_key_of(self, node: Node | None) -> _HolderKey | None:
+        """
+        The holder of the global object (`_HolderKey`) that *node* is, through parentheses, by the
+        kind of leaf it is (`object_leaf_kind`): the binding a name reaches, the value a call gives
+        where the function it runs is a name (`_Called`) or a function written in place
+        (`_Returned`, `function_a_call_runs`), and `None` for anything else, a `this` among it,
+        which may be the object under the wide reading by itself (`_source_of`). Only the code of
+        the unit holding *node* is read, so a unit asking about the holder of one of its nodes asks
+        about nothing outside it.
+        """
         node = strip_parens(node)
-        return isinstance(node, JsIdentifier) and self.resolve(node) in self._layers.global_object_holders
+        if node is None:
+            return None
+        kind = object_leaf_kind(node)
+        if kind is LeafKind.NAME and isinstance(node, JsIdentifier):
+            return self.resolve(node)
+        if kind is not LeafKind.CALL or not isinstance(node, JsCallExpression):
+            return None
+        function = function_a_call_runs(node)
+        if isinstance(function, JsIdentifier):
+            return None if (binding := self.resolve(function)) is None else _Called(binding)
+        return None if function is None else _Returned(function)
 
-    def _bindings_holding_the_global_object(self) -> frozenset[Binding]:
+    def _holders_asked_in(self, piece: Piece) -> Iterator[_HolderKey]:
         """
-        Every binding the text gives the global object, directly or through any number of other
-        names, read from the values stored under each name that a value which may be the object is
-        stored into (`_values_a_holder_is_judged_by`); no other value is the object or a name
-        passing it on. A value may be the object where a node that may give it its value
-        (`object_leaves`) is spelled as one, so that the guard `A || B` and the choice `c ? A : B` a
-        program writes to survive a host lacking the name it prefers may be the object wherever `A`
-        is. Such a node that is a name passes on whatever that name holds.
+        The holders other than names the code of *piece* asks about (`_holder_key_of`): the value
+        of each call it holds of a name or of a function written in place. Every one of them is
+        judged (`_holders_of_the_global_object`), so no reading takes one nothing judged for one
+        holding nothing.
+        """
+        for item in piece.walk:
+            if isinstance(item, JsCallExpression):
+                if (key := self._holder_key_of(item)) is not None and not isinstance(key, Binding):
+                    yield key
 
-        What each such name is given is kept across updates (`_holding_of`) and read again only for
-        the names a unit recorded again stores into, those whose record the update changed, those
-        of the scope of the script that came or changed under a name a store through the object
-        names, those the update dropped, and every one where a spelling of the global object became
-        an implicit global or stopped being one; the names holding the object are found again from
-        those where one changed. The names that came to hold the object or stopped holding it are
-        `_UpdateState.holders_flipped`.
+    def _units_asking_about(self, holders: Iterable[_HolderKey]) -> set[Node]:
         """
-        candidates = self._kept.holder_targets.units
-        named = self._kept.holder_names.units
-        results = self._kept.holder_results
-        judge = self._update.holders_due
-        judge.update(binding for binding in self._update.touched if binding in candidates)
-        names: AbstractSet[str] | _Units[str] = self._update.root_names
+        The units whose code asks about one of *holders*: every unit with a reference to a name
+        among them, and every unit asking about one of the others (`_holders_asked_in`). These are
+        recorded again where one of them came to hold the global object or stopped holding it.
+        """
+        users = self._kept.identifier_refs.users
+        asked = self._kept.holder_asked
+        units: set[Node] = set()
+        for key in holders:
+            if isinstance(key, Binding):
+                units.update(users.get(key))
+            else:
+                units.update(asked.units.get(key))
+        return units
+
+    def _holders_of_the_global_object(self) -> GlobalObjectHolders:
+        """
+        Every holder (`_HolderKey`) the text gives the global object, directly or through any number
+        of others, under the held reading and under the wide one (`_Level`). A name is judged by the
+        values stored under it where a value which may be the object is stored into it
+        (`_values_a_holder_is_judged_by`), every other holder by the code it reads
+        (`_holder_judgment`), and each node that may give such a value its value (`object_leaves`)
+        by one rule (`_source_of`). A value may be the object where such a node is spelled as one,
+        so that the guard `A || B` and the choice `c ? A : B` a program writes to survive a host
+        lacking the name it prefers may be the object wherever `A` is; a name passes on whatever it
+        holds, a call of a name or of a function written in place whatever the functions it may run
+        return under the wide reading, and a `this` may be the object under the wide reading.
+
+        What each holder is judged to be is kept across updates and read again only where the code
+        it read changed: a name where a unit recorded again stores into it, where its record
+        changed, where the scope of the script came or changed under a name a store through the
+        object names, where the update dropped it, and every one where a spelling of the global
+        object became an implicit global or stopped being one; any other holder where a unit or a
+        binding its judgment read changed (`_HolderWatch`) and where a unit first asks about it
+        (`_holders_asked_in`). The holders holding the object are found again downstream of those
+        whose judgment changed (`_reclose`). The holders that came to hold the object or stopped
+        holding it at either level are `_UpdateState.holders_flipped`.
+        """
+        kept = self._kept
+        update = self._update
+        candidates = kept.holder_targets.units
+        named = kept.holder_names.units
+        results = kept.holder_results
+        judge = update.holders_due
+        judge.update(binding for binding in update.touched if binding in candidates)
+        names: AbstractSet[str] | _Units[str] = update.root_names
         if not names.isdisjoint(GLOBAL_OBJECT_ALIASES):
             judge.update(candidates)
-            judge.update(results)
+            judge.update(key for key in results if isinstance(key, Binding))
             names = named
         judge.update(self._globals_named(name for name in names if name in named))
-        judge.update(binding for binding in self._growth.bindings_dropped() if binding in results)
-        changed = False
+        dropped = self._growth.bindings_dropped()
+        judge.update(binding for binding in dropped if binding in results)
+        judge.update(kept.holder_watch.due((*update.gone, *update.due), (*update.touched, *dropped)))
         stored: dict[Node, tuple[Node, ...]] = {}
-        for binding in judge:
-            values = self._values_a_holder_is_judged_by(binding)
-            result = None if values is None else self._holding_of(values, stored)
-            if result == results.get(binding):
-                continue
-            changed = True
-            if result is None:
-                del results[binding]
-            else:
-                results[binding] = result
-        before = self._kept.holders
-        if not changed:
-            self._update.holders_flipped = frozenset()
-            return self._kept.holders
-        holders = {binding for binding, (direct, _) in results.items() if direct}
-        copies: dict[Binding, list[Binding]] = {}
-        for binding, (_, sources) in results.items():
-            for source in sources:
-                copies.setdefault(source, []).append(binding)
-        pending = list(holders)
+        changed: dict[_HolderKey, tuple[_Level | None, tuple[_HolderKey, ...]] | None] = {}
+        queued: set[_HolderKey] = set(judge)
+        pending = list(queued)
         while pending:
-            for binding in copies.get(pending.pop(), ()):
-                if binding not in holders:
-                    holders.add(binding)
-                    pending.append(binding)
-        found = self._kept.holders = frozenset(holders)
-        self._update.holders_flipped = found ^ before
+            key = pending.pop()
+            judgment = self._holder_judgment(key, stored)
+            if not isinstance(key, Binding):
+                if judgment is None:
+                    kept.holder_watch.forget(key)
+                else:
+                    kept.holder_watch.record(key, judgment.units, judgment.bindings)
+            result = None if judgment is None else (judgment.level, judgment.sources)
+            before = results.get(key)
+            if result == before:
+                continue
+            changed[key] = before
+            if result is None:
+                del results[key]
+                continue
+            results[key] = result
+            for source in result[1]:
+                if not isinstance(source, Binding) and source not in results and source not in queued:
+                    queued.add(source)
+                    pending.append(source)
+        previous = kept.holders
+        dependents = kept.holder_dependents
+        unheld: set[_HolderKey] = set(update.holders_unasked)
+        for key, before in changed.items():
+            for source in () if before is None else before[1]:
+                if (keys := dependents.get(source)) is not None:
+                    keys.discard(key)
+                    unheld.add(source)
+                    if not keys:
+                        del dependents[source]
+            if (after := results.get(key)) is not None:
+                for source in after[1]:
+                    dependents.setdefault(source, set()).add(key)
+        swept = self._sweep_holders(unheld)
+        if not changed and not swept:
+            update.holders_flipped = frozenset()
+            return previous
+        held: set[_HolderKey] = set(previous.held)
+        wide = set(previous.wide)
+        _reclose(held, changed, dependents, results, _Level.HELD, _names_only)
+        _reclose(wide, changed, dependents, results, _Level.WIDE)
+        wide.difference_update(swept)
+        found = kept.holders = GlobalObjectHolders(
+            frozenset(key for key in held if isinstance(key, Binding)),
+            frozenset(wide),
+        )
+        update.holders_flipped = (found.held ^ previous.held) | (found.wide ^ previous.wide)
         return found
+
+    def _sweep_holders(self, candidates: Iterable[_HolderKey]) -> set[_HolderKey]:
+        """
+        Forget each holder other than a name among *candidates* that no unit asks about
+        (`_holders_asked_in`) and that passes the object on to no name and to no holder a unit asks
+        about, directly or through others, together with the holders it passes it on to: a model
+        built from scratch judges only the holders a unit asks about and those a name or such a
+        holder is judged by. Forgetting a holder makes the sources of its judgment candidates in
+        turn. Answer the holders forgotten.
+        """
+        kept = self._kept
+        results = kept.holder_results
+        dependents = kept.holder_dependents
+        asked = kept.holder_asked.units
+        swept: set[_HolderKey] = set()
+        pending: list[_HolderKey] = [key for key in candidates if not isinstance(key, Binding)]
+        while pending:
+            start = pending.pop()
+            if start in swept or start not in results:
+                continue
+            reached: set[_HolderKey] = {start}
+            climb: list[_HolderKey] = [start]
+            while climb:
+                for dependent in dependents.get(climb.pop(), ()):
+                    if dependent not in reached:
+                        reached.add(dependent)
+                        climb.append(dependent)
+            if [key for key in reached if isinstance(key, Binding) or key in asked]:
+                continue
+            for key in reached:
+                _, sources = results.pop(key)
+                kept.holder_watch.forget(key)
+                dependents.pop(key, None)
+                for source in sources:
+                    if (keys := dependents.get(source)) is not None:
+                        keys.discard(key)
+                        if not keys:
+                            del dependents[source]
+                    pending.append(source)
+            swept.update(reached)
+        return swept
+
+    def _holder_judgment(self, key: _HolderKey, stored: dict[Node, tuple[Node, ...]]) -> _HolderJudgment | None:
+        """
+        What *key* is judged to be (`_HolderJudgment`), or `None` where it is not judged: a name no
+        value which may be the global object is stored into, and a holder whose function or name
+        the program no longer holds. *stored* is handed to `object_leaves`.
+        """
+        if isinstance(key, Binding):
+            values = self._values_a_holder_is_judged_by(key)
+            return None if values is None else self._holding_of(values, stored)
+        if isinstance(key, _Called):
+            return self._judged_call_of_a_name(key.binding)
+        if key.function not in self._pieces:
+            return None
+        return self._judged_return(key.function, stored)
+
+    def _judged_call_of_a_name(self, binding: Binding) -> _HolderJudgment | None:
+        """
+        What a call of the name *binding* gives (`_Called`): what each function a value stored under
+        the name may be or may bind (`function_bound_by`) returns (`_Returned`), and what a call of
+        each name such a value may be gives, a value stored into the name through a property of the
+        global object, as `globalThis.G = function () {}` stores one, among them. Every value
+        counts, as for a name holding the object (`_values_a_holder_is_judged_by`); a value that is
+        none of these, such as a property read, runs code the text does not show, which passes
+        nothing on here. The judgment reads the units holding the declarations and the writes of the
+        name and the stores through the global object under its name.
+        """
+        if binding.scope.bindings.get(binding.name) is not binding:
+            return None
+        values: list[Node] = []
+        if binding.declarations:
+            found, _ = self.binding_values(binding, ignore_dynamic_rebinds=True)
+            values.extend(found or ())
+        elif binding.kind is BindingKind.IMPLICIT_GLOBAL:
+            values.extend(value for write in binding.writes if (value := stored_value(write)) is not None)
+        values.extend(self._values_stored_through_the_object(binding) or ())
+        sources: list[_HolderKey] = []
+        for value in values:
+            for leaf in object_leaves(value):
+                if (bound := function_bound_by(leaf)) is not None:
+                    leaf = bound
+                if isinstance(leaf, FUNCTION_NODES):
+                    sources.append(_Returned(leaf))
+                elif isinstance(leaf, JsIdentifier) and (called := self.resolve(leaf)) is not None:
+                    sources.append(_Called(called))
+        units = {unit for node in (*binding.declarations, *binding.writes) if (unit := self.unit_of(node)) is not None}
+        units.update(self._kept.holder_names.units.get(binding.name))
+        return _HolderJudgment(None, tuple(sources), frozenset(units), frozenset({binding}))
+
+    def _judged_return(self, function: Node, stored: dict[Node, tuple[Node, ...]]) -> _HolderJudgment:
+        """
+        What a call of *function* gives (`_Returned`): what the arguments of the `return` statements
+        of its own code may be (`_holding_of`), or the body of an arrow written as an expression,
+        which the held reading admits for no call (`_names_only`). A generator and an `async`
+        function return an object of their own, which passes nothing on.
+        """
+        units = frozenset({function})
+        if getattr(function, 'generator', False) or getattr(function, 'is_async', False):
+            return _HolderJudgment(None, (), units)
+        if isinstance(function, JsArrowFunctionExpression) and not isinstance(function.body, JsBlockStatement):
+            values: list[Node] = [] if function.body is None else [function.body]
+        else:
+            values = [
+                item.argument for item in self._pieces[function].walk
+                if isinstance(item, JsReturnStatement) and item.argument is not None
+            ]
+        return self._holding_of(values, stored)._replace(units=units)
 
     def _values_a_holder_is_judged_by(self, binding: Binding) -> list[Node] | None:
         """
@@ -10555,8 +10982,9 @@ class SemanticModel:
 
     def _values_stored_through_the_object(self, binding: Binding) -> list[Node] | None:
         """
-        The values of the stores of what may be the global object into *binding* through a
-        spelling of the object (`_UnitLayers.held_names`), or `None` where no such store names it
+        The values of the stores of what may be the global object or a function into *binding*
+        through a spelling of the object (`_UnitLayers.held_names`), or `None` where no such store
+        names it
         or it is no property of the object (`reaches_global_object`). Whether a store through a
         spelling writes the global of its name is read the way `global_alias_member_name` reads
         it, which asks nothing of the names holding the object that these values decide.
@@ -10589,22 +11017,43 @@ class SemanticModel:
         self,
         values: list[Node],
         known: dict[Node, tuple[Node, ...]],
-    ) -> tuple[bool, tuple[Binding, ...]]:
+    ) -> _HolderJudgment:
         """
-        Whether one of *values*, stored under a name, may be the global object, and the names
-        whose values they pass on (`_bindings_holding_the_global_object`). Each node that may give
-        a value its value is asked (`object_leaves`, which *known* is handed to), so that a name
-        given the object on one branch of a choice, as `c ? window : self` gives it, holds it.
+        The level at which one of *values* may be the global object by itself, and the holders whose
+        object they pass on (`_holders_of_the_global_object`). Each node that may give a value its
+        value is asked (`object_leaves`, which *known* is handed to, and `_source_of`), so that a
+        name given the object on one branch of a choice, as `c ? window : self` gives it, holds it.
         """
-        direct = False
-        sources: list[Binding] = []
+        level: _Level | None = None
+        sources: list[_HolderKey] = []
         for value in values:
             for leaf in object_leaves(value, known):
-                if self._base_is_the_global_object(leaf) or self._reads_the_global_object_off_itself(leaf):
-                    direct = True
-                elif isinstance(leaf, JsIdentifier) and (source := self.resolve(leaf)) is not None:
+                found, source = self._source_of(leaf)
+                if found is not None and (level is None or found > level):
+                    level = found
+                if source is not None:
                     sources.append(source)
-        return direct, tuple(sources)
+        return _HolderJudgment(level, tuple(sources))
+
+    def _source_of(self, leaf: Node) -> tuple[_Level | None, _HolderKey | None]:
+        """
+        What the node *leaf*, one that may give a value its value (`object_leaves`), passes on of
+        the global object, by the kind of leaf it is (`object_leaf_kind`): spelled as the object
+        under the narrow reading (`_base_is_the_global_object`) or reading it off itself, it is the
+        object under the held reading; any other `this` may be it under the wide one, as
+        `may_be_global_object_base` reads it; a name passes on what it holds and a call of a name or
+        of a function written in place what it gives (`_holder_key_of`).
+        """
+        kind = object_leaf_kind(leaf)
+        if kind is None:
+            return None, None
+        if self._base_is_the_global_object(leaf) or self._reads_the_global_object_off_itself(leaf):
+            return _Level.HELD, None
+        if kind is LeafKind.READ_OFF:
+            return None, None
+        if kind is LeafKind.THIS:
+            return _Level.WIDE, None
+        return None, self._holder_key_of(leaf)
 
     def _reads_the_global_object_off_itself(self, node: Node | None) -> bool:
         """
@@ -10671,16 +11120,13 @@ class SemanticModel:
         group = self._kept.member_refs
         named = self._kept.member_names
         pieces = self._pieces
-        users = self._kept.identifier_refs.users
         for unit in self._update.gone:
             named.forget(unit)
         for unit in self._update.dropped:
             group.forget(unit)
         named_again = self._update.named_again
         named_again.update(named.naming(self._update.root_names))
-        due = {*self._update.due, *named_again}
-        for binding in self._update.holders_flipped:
-            due.update(users.get(binding))
+        due = {*self._update.due, *named_again, *self._units_asking_about(self._update.holders_flipped)}
         for unit in due:
             uses, names = self._member_uses_in(pieces[unit])
             group.record(unit, uses)
@@ -11067,7 +11513,7 @@ class SemanticModel:
         the names holding it are, and those of the units with a site that holds it where a name now
         holding the object does. No other site gives `_hand_over_at` anything to judge.
         """
-        holders = self._layers.global_object_holders
+        holders = self._layers.global_object_holders.held
         units = {*self._kept.held_always, *self._kept.hand_over_held.naming(holders)}
         placement = _Placement(self, lambda piece: piece.hand_overs)
         sites: list[tuple[tuple[int, ...], Node]] = []
@@ -11119,7 +11565,8 @@ class SemanticModel:
         names holding the object are (`_Holding.ALWAYS`), it does where the binding it reaches holds
         the object, or it never does (`None`). A spelling of the object no declaration binds holds
         it, also where the file only stores into the name (`_spelled_and_only_stored`), and so does
-        the `this` of a script.
+        the `this` of a script; the `this` of a function is no holder under the held reading
+        (`_Level`).
         """
         if isinstance(node, JsThisExpression):
             return _Holding.ALWAYS if is_the_this_of_a_script(node) else None

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, backlog, todo, wontfix
+from test import TestBase, backlog, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.js.differential import (
     Program,
@@ -452,7 +452,6 @@ class TestAStoreUnderARuntimeKeyOnTheGlobalObjectSpelledAnotherWay(TestBase):
                 self.assertIn('Date.now() > 1000', text)
                 self.assertIn('typeof String', text)
 
-    @todo
     def test_the_builtins_read_after_a_store_through_the_this_a_function_called_without_a_receiver_returns_stay_standing(self):
         text = folded(_A_STORE_THROUGH_THE_THIS_A_FUNCTION_CALLED_WITHOUT_A_RECEIVER_RETURNS)
         self.assertIn('Date.now() > 1000', text)
