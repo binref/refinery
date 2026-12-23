@@ -36,6 +36,7 @@ class dnds(JSONEncoderUnit):
             keep_meta=True,
             dereference=self.args.dereference,
             ignore_errors=not self.log_debug(),
+            log_warn=self.log_warn,
         )
 
         return self.to_json([

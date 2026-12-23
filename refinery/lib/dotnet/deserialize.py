@@ -13,7 +13,7 @@ from __future__ import annotations
 import enum
 
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import partial
 from itertools import repeat
@@ -28,11 +28,39 @@ E = TypeVar('E', list, memoryview)
 
 Assignment = Callable[[Any], None]
 
+MaximumObjectSize = 2 ** 31
+"""
+The .NET Framework cannot allocate an object larger than 2 GB, so it cannot deserialize an array
+whose elements take up more space than this.
+"""
+
+ReferenceSize = 8
+"""
+The memory size of an array element that is not a primitive value, i.e. that of a reference.
+"""
+
+NullRunBudget = 2 ** 24
+"""
+The number of nulls that the null run records in one stream may expand to in total. A null run
+record of a few bytes can stand for billions of nulls; arrays are cut once the budget is spent.
+"""
+
+
+def _ignore_warning(_: str):
+    pass
+
 
 @dataclass
 class Context:
     object_catalogue: dict[int, Record]
     unresolved_references: defaultdict[int, list[Assignment]]
+    log_warn: Callable[[str], Any]
+    null_run_budget: int = NullRunBudget
+
+    def expand_null_run(self, nulls: int) -> int:
+        expanded = min(nulls, self.null_run_budget)
+        self.null_run_budget -= expanded
+        return expanded
 
 
 class BinaryTypeCode(enum.IntEnum):
@@ -64,6 +92,25 @@ class PrimitiveTypeCode(enum.IntEnum):
     UInt64 = 0x10
     Null = 0x11
     LengthPrefixedString = 0x12
+
+
+PrimitiveTypeSize = {
+    PrimitiveTypeCode.Boolean  : 1,
+    PrimitiveTypeCode.Byte     : 1,
+    PrimitiveTypeCode.Char     : 2,
+    PrimitiveTypeCode.Decimal  : 16,
+    PrimitiveTypeCode.Double   : 8,
+    PrimitiveTypeCode.Int16    : 2,
+    PrimitiveTypeCode.Int32    : 4,
+    PrimitiveTypeCode.Int64    : 8,
+    PrimitiveTypeCode.SByte    : 1,
+    PrimitiveTypeCode.Single   : 4,
+    PrimitiveTypeCode.TimeSpan : 8,
+    PrimitiveTypeCode.DateTime : 8,
+    PrimitiveTypeCode.UInt16   : 2,
+    PrimitiveTypeCode.UInt32   : 4,
+    PrimitiveTypeCode.UInt64   : 8,
+}
 
 
 PrimitiveTypeCodeDispatch = {
@@ -99,6 +146,11 @@ class DotNetRsrcReader(DotNetStructReader):
         if tc in (PrimitiveTypeCode.Null, PrimitiveTypeCode.LengthPrefixedString):
             self._dn_raise(F'Invalid type {tc.name} for a primitive value.')
         return tc
+
+    def read_dn_array_length(self):
+        if (length := self.i32()) < 0:
+            self._dn_raise(F'Invalid negative array length {length}.')
+        return length
 
     def read_dn_primitive_type(self, tc: PrimitiveTypeCode | None = None):
         if tc is None:
@@ -207,6 +259,10 @@ class Record(DotNetStruct):
 
 class Null(Record):
     NullCount = 1
+
+
+class NullRun(Null):
+    pass
 
 
 class MethodReturn(Record):
@@ -359,6 +415,12 @@ class ArrayRecord(Record):
         primitive: PrimitiveTypeCode | None = None,
     ):
         count = prod(lengths)
+        size = ReferenceSize if primitive is None else PrimitiveTypeSize[primitive]
+        if count * size > MaximumObjectSize:
+            reader._dn_raise(
+                F'{self!r} of {count} elements with {size} bytes each exceeds the .NET object size '
+                F'limit of {MaximumObjectSize} bytes.'
+            )
         if primitive is None:
             elements, references = self._read_element_records(reader, count)
             self.Value = values = _nested(elements, lengths)
@@ -369,17 +431,34 @@ class ArrayRecord(Record):
             elements = [reader.read_dn_primitive_type(primitive) for _ in range(count)]
             self.Value = _nested(elements, lengths)
 
+    def _element_records(self, reader: DotNetRsrcReader, count: int) -> Iterator[tuple[Record, int]]:
+        position = 0
+        while position < count:
+            record = self._next_record(reader)
+            slots = min(record.NullCount, count - position) if isinstance(record, Null) else 1
+            yield record, slots
+            position += slots
+
     def _read_element_records(self, reader: DotNetRsrcReader, count: int):
         elements: list[Any] = []
         references: list[int] = []
-        while len(elements) < count:
-            record = self._next_record(reader)
-            if isinstance(record, Null):
-                elements.extend(repeat(None, min(record.NullCount, count - len(elements))))
+        cut = False
+        for record, slots in self._element_records(reader, count):
+            if cut:
                 continue
-            if isinstance(record, MemberReference):
-                references.append(len(elements))
-            elements.append(record.unpack())
+            if not isinstance(record, Null):
+                if isinstance(record, MemberReference):
+                    references.append(len(elements))
+                elements.append(record.unpack())
+                continue
+            nulls = self._context.expand_null_run(slots) if isinstance(record, NullRun) else slots
+            elements.extend(repeat(None, nulls))
+            if nulls < slots:
+                cut = True
+                self._context.log_warn(
+                    F'{self!r} with ObjectId {self.ObjectId} declares {count} elements; cut at index '
+                    F'{len(elements)} because null runs in this stream exceed {NullRunBudget} nulls'
+                )
         return elements, references
 
     def _resolve_references(self, values: list, references: list[int], lengths: list[int]):
@@ -397,7 +476,7 @@ class BinaryArray(ArrayRecord):
         self.ObjectId = reader.u32()
         self.BinaryArrayTypeEnum = kind = BinaryArrayType(reader.u8())
         self.Rank = reader.u32()
-        self.Lengths = [reader.u32() for _ in range(self.Rank)]
+        self.Lengths = [reader.read_dn_array_length() for _ in range(self.Rank)]
         self.LowerBounds = []
 
         if kind.name.endswith('Offset'):
@@ -419,12 +498,12 @@ class BinaryArray(ArrayRecord):
             self._parse_elements(reader, lengths)
 
 
-class ObjectNullMultiple256(Null):
+class ObjectNullMultiple256(NullRun):
     def _parse(self, reader: DotNetRsrcReader):
         self.NullCount = reader.u8()
 
 
-class ObjectNullMultiple(Null):
+class ObjectNullMultiple(NullRun):
     def _parse(self, reader: DotNetRsrcReader):
         self.NullCount = reader.u32()
 
@@ -438,7 +517,7 @@ class MemberPrimitiveTyped(Record):
 class ArraySingleObject(ArrayRecord):
     def _parse(self, reader: DotNetRsrcReader):
         self.ObjectId = reader.u32()
-        self.Length = reader.u32()
+        self.Length = reader.read_dn_array_length()
         self._parse_elements(reader, [self.Length])
 
 
@@ -449,7 +528,7 @@ class ArraySingleString(ArraySingleObject):
 class ArraySinglePrimitive(ArrayRecord):
     def _parse(self, reader: DotNetRsrcReader):
         self.ObjectId = reader.u32()
-        self.Length = reader.u32()
+        self.Length = reader.read_dn_array_length()
         self.PrimitiveType = tc = reader.read_dn_primitive_value_type()
         self._parse_elements(reader, [self.Length], tc)
 
@@ -504,8 +583,15 @@ class Overflow(DotNetStruct):
 
 
 class BinaryFormatterParser(list):
-    def __init__(self, data, keep_meta=False, dereference=True, ignore_errors=False):
-        context = Context({}, defaultdict(list))
+    def __init__(
+        self,
+        data,
+        keep_meta=False,
+        dereference=True,
+        ignore_errors=False,
+        log_warn: Callable[[str], Any] = _ignore_warning,
+    ):
+        context = Context({}, defaultdict(list), log_warn)
 
         def refcount(obj: Record):
             try:

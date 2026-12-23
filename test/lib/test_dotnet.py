@@ -33,6 +33,14 @@ INT_ARRAY_OF_TWO_BY_THREE = bytes.fromhex(
     '00000002000000030000000400000005000000060000000B'
 )
 
+JAGGED_INT_ARRAY = bytes.fromhex(
+    '0001000000FFFFFFFF0100000000000000070100000001010000000200000007080902000000'
+    '09030000000F02000000020000000801000000020000000F0300000003000000080300000004'
+    '000000050000000B'
+)
+
+NULL_RUN_BUDGET = 2 ** 24
+
 
 def peak_memory_of_parsing(stream: bytes) -> int:
     tracemalloc.start()
@@ -445,6 +453,89 @@ class TestDotNetParser(TestBase):
             bytes.fromhex('00100000 00100000 00 08'),
         )
         self.assertLess(peak_memory_of_parsing(stream), 1 << 20)
+
+    def test_object_array_larger_than_net_can_allocate_is_refused_at_little_cost(self):
+        stream = OBJECT_ARRAY_OF_SIX.replace(
+            bytes.fromhex('10 01000000 06000000'),
+            bytes.fromhex('10 01000000 01000010'),
+        )
+        tracemalloc.start()
+        try:
+            with self.assertRaises(ParserException):
+                BinaryFormatterParser(stream)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 1 << 20)
+
+    def test_object_array_of_negative_length_is_refused(self):
+        stream = OBJECT_ARRAY_OF_SIX.replace(
+            bytes.fromhex('10 01000000 06000000'),
+            bytes.fromhex('10 01000000 FFFFFFFF'),
+        )
+        with self.assertRaises(ParserException):
+            BinaryFormatterParser(stream)
+
+    def test_rectangular_array_whose_lengths_multiply_beyond_what_net_can_allocate_is_refused(self):
+        stream = INT_ARRAY_OF_TWO_BY_THREE.replace(
+            bytes.fromhex('02000000 03000000 00 08'),
+            bytes.fromhex('00800000 00800000 00 08'),
+        )
+        with self.assertRaises(ParserException):
+            BinaryFormatterParser(stream)
+
+    def test_null_run_beyond_the_stream_budget_cuts_its_array_and_the_records_after_it_still_parse(self):
+        stream = JAGGED_INT_ARRAY.replace(
+            bytes.fromhex('01000000 02000000 07 08 09 02000000 09 03000000'),
+            bytes.fromhex('01000000 03000001 07 08 09 02000000 0E 01000001 09 03000000'),
+        )
+        warnings = []
+        result = BinaryFormatterParser(stream, log_warn=warnings.append)
+        self.assertEqual(len(result), 3)
+        header, outer, inner = result
+        self.assertEqual(struct_to_json(header), {
+            'RootId': 1,
+            'HeadId': 0xFFFFFFFF,
+            'MajorVersion': 1,
+            'MinorVersion': 0,
+        })
+        self.assertEqual(outer[0], [1, 2])
+        self.assertEqual(len(outer), 1 + NULL_RUN_BUDGET)
+        self.assertEqual(outer.count(None), NULL_RUN_BUDGET)
+        self.assertEqual(inner, [3, 4, 5])
+        self.assertEqual(warnings, [
+            'BinaryArray with ObjectId 1 declares 16777219 elements; cut at index 16777217 because null '
+            'runs in this stream exceed 16777216 nulls'
+        ])
+
+    def test_second_of_two_arrays_whose_null_runs_together_exceed_the_stream_budget_is_cut(self):
+        first = OBJECT_ARRAY_OF_SIX.replace(
+            bytes.fromhex('10 01000000 06000000'),
+            bytes.fromhex('10 01000000 01000001'),
+        ).replace(
+            bytes.fromhex('0D 05 0B'),
+            bytes.fromhex('0E 00000001'),
+        )
+        second = OBJECT_ARRAY_OF_SIX.replace(
+            bytes.fromhex('10 01000000'),
+            bytes.fromhex('10 03000000'),
+        ).replace(
+            bytes.fromhex('06 02000000'),
+            bytes.fromhex('06 04000000'),
+        )
+        stream = first + second[second.index(bytes.fromhex('10 03000000')):]
+        warnings = []
+        result = BinaryFormatterParser(stream, log_warn=warnings.append)
+        self.assertEqual(len(result), 3)
+        _, whole, cut = result
+        self.assertEqual(whole[0], 'first')
+        self.assertEqual(len(whole), 1 + NULL_RUN_BUDGET)
+        self.assertEqual(whole.count(None), NULL_RUN_BUDGET)
+        self.assertEqual(cut, ['first'])
+        self.assertEqual(warnings, [
+            'ArraySingleObject with ObjectId 3 declares 6 elements; cut at index 1 because null runs '
+            'in this stream exceed 16777216 nulls'
+        ])
 
 
 class TestDotNetTables(TestBase):
