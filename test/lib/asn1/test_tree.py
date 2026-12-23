@@ -1,12 +1,52 @@
 from __future__ import annotations
 
+import tracemalloc
+
 from Cryptodome.Util.asn1 import DerObject
 
 from refinery.lib.asn1 import tree
-from refinery.lib.asn1.tree import Budget, Node, Problem, parse
+from refinery.lib.asn1.tree import MAX_NODES, Budget, Extent, Extents, Node, Problem, damaged, parse
 
 from ... import TestBase, lines_executed
 from ...units.formats import test_pkcs7
+from ...units.pattern import test_carve_der
+
+_Layout = tuple[int, int, int, int, int]
+
+
+def _whole_by_tree(data: bytes, budget: int = MAX_NODES) -> dict[int, _Layout | None]:
+    view = memoryview(data)
+    rows: dict[int, _Layout | None] = {}
+    for pos in range(len(data) + 1):
+        node = parse(view, pos, budget=Budget(budget))
+        rows[pos] = None if node is None or damaged(node) else (node.start, node.end, node.tag, node.body, node.stop)
+    return rows
+
+
+def _whole_by_extents(data: bytes, offsets: range | None = None, budget: int = MAX_NODES) -> dict[int, _Layout | None]:
+    extents = Extents(memoryview(data), budget)
+    rows: dict[int, _Layout | None] = {}
+    for pos in range(len(data) + 1) if offsets is None else offsets:
+        extent = extents.whole(pos)
+        rows[pos] = None if extent is None else (extent.start, extent.end, extent.tag, extent.body, extent.stop)
+    return dict(sorted(rows.items()))
+
+
+def _work_asking_every_offset(data: bytes) -> int:
+    def ask():
+        extents = Extents(memoryview(data))
+        for pos in range(len(data)):
+            extents.whole(pos)
+    return lines_executed(ask, tree)
+
+
+def _nested(levels: int, indefinite: bool) -> bytes:
+    if indefinite:
+        return bytes.fromhex('3080') * levels + bytes.fromhex('0201ff') + bytes(2 * levels)
+    data = bytes.fromhex('0201ff')
+    for _ in range(levels):
+        data = bytes.fromhex('3083') + len(data).to_bytes(3, 'big') + data
+    return data
 
 
 def _read(hex_input: str) -> Node:
@@ -216,3 +256,160 @@ class TestTree(TestBase):
             view = memoryview(bytes.fromhex('1f') + bytes.fromhex('81') * count + bytes.fromhex('0100'))
             return lines_executed(lambda: parse(view), tree)
         self.assertWorkDoesNotGrow(work, 100)
+
+    def test_extents_find_whole_elements_where_the_tree_reader_does_at_every_offset_of_real_messages(self):
+        messages = {
+            'signature': bytes(test_pkcs7.TestPKCS7.SIGNATURE1),
+            'token': bytes(test_pkcs7.TestPKCS7.TIMESTAMP_TOKEN_BER),
+            'streamed': bytes(test_carve_der.TestCarveDER.STREAMED_CMS),
+        }
+        for name, data in messages.items():
+            with self.subTest(name):
+                self.assertEqual(_whole_by_extents(data), _whole_by_tree(data))
+
+    def test_extents_find_whole_elements_where_the_tree_reader_does_at_every_offset_of_damaged_messages(self):
+        for name, data in (
+            ('signature', bytes(test_pkcs7.TestPKCS7.SIGNATURE1)),
+            ('token', bytes(test_pkcs7.TestPKCS7.TIMESTAMP_TOKEN_BER)),
+        ):
+            copies = {F'cut at {cut}': data[:cut] for cut in range(len(data) // 5, len(data), len(data) // 5)}
+            for offset in range(len(data) // 7, len(data), len(data) // 3):
+                for byte in (0x00, 0xFF, 0x80):
+                    damaged_copy = bytearray(data)
+                    damaged_copy[offset] = byte
+                    copies[F'{byte:02x} at {offset}'] = bytes(damaged_copy)
+            for label, copy in copies.items():
+                with self.subTest(F'{name}, {label}'):
+                    self.assertEqual(_whole_by_extents(copy), _whole_by_tree(copy))
+
+    def test_extents_asked_at_decreasing_offsets_find_whole_elements_where_the_tree_reader_does(self):
+        data = bytes(test_pkcs7.TestPKCS7.SIGNATURE1)
+        self.assertEqual(_whole_by_extents(data, range(len(data), -1, -1)), _whole_by_tree(data))
+
+    def test_extents_find_whole_elements_where_the_tree_reader_does_around_end_of_contents_markers(self):
+        rows = [
+            '3080 020101 020102 008100',
+            '3080 020101 020102 008100 0000',
+            '3080 020101 020102 00820000 00',
+            '3080 3080 020101 020102 008100 0000',
+            '300d 3080 020101 020102 008100',
+            '3080 1f0000 0000',
+            '000000 3080 020101 020101 008100 000000',
+            '3080 3080 0000 0000 0000',
+            '3004 0000 0500',
+        ]
+        for row in rows:
+            with self.subTest(row):
+                data = bytes.fromhex(row)
+                self.assertEqual(_whole_by_extents(data), _whole_by_tree(data))
+
+    def test_extents_find_one_hundred_levels_of_nesting_whole_and_one_hundred_and_one_levels_not(self):
+        for indefinite in (False, True):
+            for levels, whole in ((100, True), (101, False)):
+                with self.subTest(indefinite=indefinite, levels=levels):
+                    data = _nested(levels, indefinite)
+                    found = _whole_by_extents(data)
+                    self.assertEqual(found[0] is not None, whole)
+                    self.assertEqual(found, _whole_by_tree(data))
+
+    def test_extents_read_one_hundred_thousand_levels_of_nesting_in_little_memory(self):
+        data = bytes.fromhex('3080') * 100_000 + bytes(200_000)
+        tracemalloc.start()
+        try:
+            extents = Extents(memoryview(data))
+            self.assertIsNone(extents.whole(0))
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 16 << 20)
+
+    def test_extents_asked_at_every_offset_of_many_small_elements_keep_little_memory(self):
+        data = bytes.fromhex('3006020101020102') * 10_000
+        tracemalloc.start()
+        try:
+            extents = Extents(memoryview(data))
+            for pos in range(len(data)):
+                extents.whole(pos)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 1 << 20)
+
+    def test_the_work_of_extents_at_an_element_whose_first_child_claims_to_run_past_it_does_not_grow_with_the_input(self):
+        def work(count: int) -> int:
+            extents = Extents(memoryview(b'0' + b' ' * count))
+            return lines_executed(lambda: extents.whole(0), tree)
+        self.assertWorkDoesNotGrow(work, 100)
+
+    def test_extents_with_a_budget_of_elements_find_whole_elements_where_the_tree_reader_does(self):
+        rows = [
+            '3014' + '0500' * 10,
+            '3080' + '0500' * 10 + '0000',
+            '3080 3006 0500 0500 0500 0000',
+            '3008 3006 0500 0500 0500',
+        ]
+        for row in rows:
+            data = bytes.fromhex(row)
+            for budget in range(14):
+                with self.subTest(row, budget=budget):
+                    self.assertEqual(_whole_by_extents(data, budget=budget), _whole_by_tree(data, budget))
+
+    def test_extents_find_a_whole_element_after_one_with_more_elements_than_the_budget(self):
+        data = bytes.fromhex('3014' + '0500' * 10 + '3006020101020102')
+        extents = Extents(memoryview(data), 6)
+        self.assertIsNone(extents.whole(0))
+        self.assertEqual(extents.whole(22), Extent(22, 30, tree.packed_tag(0, True, 16), 24, 30))
+
+    def test_extents_refuse_a_budget_above_the_most_elements_the_tree_reader_reads(self):
+        with self.assertRaises(ValueError):
+            Extents(memoryview(bytes(2)), MAX_NODES + 1)
+
+    def test_the_children_of_a_whole_element_are_the_children_that_the_tree_reader_reads(self):
+        def layout(element: Node | Extent) -> _Layout:
+            return element.start, element.end, element.tag, element.body, element.stop
+        data = bytes(test_pkcs7.TestPKCS7.SIGNATURE1)
+        root = parse(memoryview(data))
+        assert root is not None
+        extents = Extents(memoryview(data))
+        whole = extents.whole(0)
+        assert whole is not None
+        pairs: list[tuple[Node, Extent]] = [(root, whole)]
+        count = 0
+        while pairs:
+            node, extent = pairs.pop()
+            children = list(extents.children(extent))
+            self.assertEqual([layout(child) for child in children], [layout(child) for child in node.children or ()])
+            pairs.extend(zip(node.children or (), children))
+            count += 1
+        self.assertGreater(count, 500)
+
+    def test_the_work_of_extents_grows_linearly_on_chains_of_elements_that_merge(self):
+        def work(count: int) -> int:
+            end = 9 * count - 1
+            return _work_asking_every_offset(b''.join(
+                bytes.fromhex('04073083') + (end - 9 * index - 7).to_bytes(3, 'big') + bytes.fromhex('0500')
+                for index in range(count)
+            ))
+        self.assertWorkGrowsLinearly(work, 100)
+
+    def test_the_work_of_extents_grows_linearly_on_sequences_claiming_more_than_the_input(self):
+        def work(count: int) -> int:
+            return _work_asking_every_offset(bytes.fromhex('0406308227000500') * count)
+        self.assertWorkGrowsLinearly(work, 50)
+
+    def test_the_work_of_extents_grows_linearly_on_a_list_of_elements(self):
+        def work(count: int) -> int:
+            return _work_asking_every_offset(bytes.fromhex('3083') + (3 * count).to_bytes(3, 'big') + bytes.fromhex('020101') * count)
+        self.assertWorkGrowsLinearly(work, 300)
+
+    def test_the_work_of_extents_grows_linearly_on_hex_text(self):
+        text = bytes(test_pkcs7.TestPKCS7.SIGNATURE1).hex().encode()
+
+        def work(count: int) -> int:
+            return _work_asking_every_offset(text[:count])
+        self.assertWorkGrowsLinearly(work, 1000)
+
+    def test_the_work_of_extents_grows_linearly_on_nesting(self):
+        def work(count: int) -> int:
+            return _work_asking_every_offset(bytes.fromhex('3080') * count + bytes(2 * count))
+        self.assertWorkGrowsLinearly(work, 250)

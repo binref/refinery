@@ -2,13 +2,14 @@
 Reads BER and DER encoded bytes into a tree of `Node` objects that record where each element sits in
 the input. Reading never raises: an element whose bytes are damaged is kept and carries a `Problem`,
 and reading continues wherever the bytes allow. Bounds on tag numbers, lengths, depth and the number
-of elements keep the cost linear in the size of the input.
+of elements keep the cost linear in the size of the input. `Extents` says at every offset of an
+input whether one whole element starts there, at a cost linear in the size of the input.
 """
 from __future__ import annotations
 
 import enum
 
-from typing import NamedTuple
+from typing import Generator, Iterator, NamedTuple
 
 MAX_TAG_BYTES = 4
 """
@@ -416,3 +417,331 @@ def damaged(node: Node) -> bool:
         if node.children:
             stack.extend(node.children)
     return False
+
+
+class Extent(NamedTuple):
+    """
+    Where a whole element sits in the input: where it starts and ends, its tag as `Node.tag` stores
+    it, and where its contents start and stop.
+    """
+    start: int
+    end: int
+    tag: int
+    body: int
+    stop: int
+
+    @property
+    def tag_class(self) -> int:
+        return self.tag >> 1 & 3
+
+    @property
+    def constructed(self) -> bool:
+        return bool(self.tag & 1)
+
+    @property
+    def number(self) -> int:
+        return self.tag >> 3
+
+
+class _Reached(NamedTuple):
+    target: int
+    height: int
+    elements: int
+
+
+class _Blocked(NamedTuple):
+    frontier: int
+
+
+_BLOCK_BITS = 12
+_BLOCK_MASK = (1 << _BLOCK_BITS) - 1
+
+_KIND_MASK = 3
+_WHOLE = 1
+_BROKEN = 2
+_MARKER = 3
+_REACHED = 1
+_BLOCKED = 2
+
+_HEIGHT_SHIFT = 2
+_HEIGHT_MASK = 0x7F
+_COUNT_SHIFT = 9
+_COUNT_MASK = 0x1FFFFF
+_DISTANCE_SHIFT = 30
+
+
+def _packed(kind: int, height: int, count: int, distance: int) -> int:
+    return kind | height << _HEIGHT_SHIFT | count << _COUNT_SHIFT | distance << _DISTANCE_SHIFT
+
+
+class Extents:
+    """
+    Says at any offset of an input whether one whole element starts there: an element that `parse`
+    reads from that offset, within the whole input and with the given budget of elements, without
+    a problem in it or in any element inside it. Each offset is read at most once and judged on its
+    own terms, and what it holds is remembered: whether a whole element starts there, where it
+    ends, how many constructed levels it nests and how many elements it counts. Elements that
+    follow each other form chains, and skip pointers along the chains check the contents of an
+    element without walking elements again, so that asking at every offset costs time linear in
+    the size of the input, up to a logarithmic factor. Questions are expected at increasing
+    offsets: what is remembered about offsets well below a question is dropped, and asking below
+    it again reads those offsets again.
+    """
+    __slots__ = 'view', 'budget', '_size', '_blocks', '_floor', '_width', '_lane', '_top'
+
+    def __init__(self, data: bytes | bytearray | memoryview, budget: int = MAX_NODES):
+        if not 0 <= budget <= MAX_NODES:
+            raise ValueError(F'The budget of elements must lie between 0 and {MAX_NODES}.')
+        self.view = view = memoryview(data)
+        self.budget = budget
+        self._size = size = len(view)
+        self._blocks: dict[int, dict[int, int]] = {}
+        self._floor = 0
+        self._width = width = _DISTANCE_SHIFT + (size + 2).bit_length()
+        self._lane = (1 << width) - 1
+        self._top = size.bit_length()
+
+    def whole(self, pos: int) -> Extent | None:
+        """
+        The whole element at `pos`, or `None` when none starts there.
+        """
+        if not 0 <= pos < self._size:
+            return None
+        self._forget(pos)
+        self._read(pos)
+        entry = self._entry(pos)
+        if entry & _KIND_MASK != _WHOLE:
+            return None
+        return self._extent(pos, entry)
+
+    def children(self, extent: Extent) -> Iterator[Extent]:
+        """
+        The elements in the contents of a whole element that `whole` gave; none for a primitive
+        element.
+        """
+        if not extent.constructed:
+            return
+        pos = extent.body
+        while pos < extent.stop:
+            self._read(pos)
+            entry = self._entry(pos)
+            if entry & _KIND_MASK != _WHOLE:
+                raise ValueError(F'The element at {extent.start} is not a whole element of this input.')
+            child = self._extent(pos, entry)
+            yield child
+            pos = child.end
+
+    def _extent(self, pos: int, entry: int) -> Extent:
+        end = pos + (entry >> _DISTANCE_SHIFT)
+        tag, head, size, _, _ = _header(self.view, pos, self._size)
+        return Extent(pos, end, tag, pos + head, end if size >= 0 else end - 2)
+
+    def _entry(self, pos: int) -> int:
+        if pos >= self._size:
+            return _BROKEN
+        block = self._blocks.get(pos >> _BLOCK_BITS)
+        if block is None:
+            return 0
+        return block.get(pos & _BLOCK_MASK, 0) & self._lane
+
+    def _store(self, pos: int, entry: int):
+        blocks = self._blocks
+        key = pos >> _BLOCK_BITS
+        if (block := blocks.get(key)) is None:
+            block = blocks[key] = {}
+        block[pos & _BLOCK_MASK] = entry
+
+    def _store_whole(self, pos: int, end: int, height: int, count: int):
+        if height > MAX_DEPTH or count > self.budget:
+            self._store(pos, _BROKEN)
+        else:
+            self._store(pos, _packed(_WHOLE, height, count, end - pos))
+
+    def _level(self, pos: int, entry: int) -> int:
+        if entry & _KIND_MASK != _WHOLE:
+            return self._top
+        return (pos ^ (pos + (entry >> _DISTANCE_SHIFT))).bit_length() - 1
+
+    def _claimed_end(self, pos: int) -> int | None:
+        _, head, size, marker, problem = _header(self.view, pos, self._size)
+        if problem is not None or marker or size < 0:
+            return None
+        return pos + head + size
+
+    def _forget(self, pos: int):
+        floor = pos >> _BLOCK_BITS
+        if floor <= self._floor:
+            return
+        blocks = self._blocks
+        if floor - self._floor > len(blocks):
+            for key in [key for key in blocks if key < floor]:
+                del blocks[key]
+        else:
+            for key in range(self._floor, floor):
+                blocks.pop(key, None)
+        self._floor = floor
+
+    def _read(self, pos: int):
+        """
+        Judges the element at `pos` and every element that its judgement needs. Each element waits
+        for the one it needs, which lies inside it; when more than `MAX_DEPTH` elements wait, the
+        one that waits longest nests too deep to be whole.
+        """
+        if self._entry(pos):
+            return
+        waiting = [(pos, self._judge(pos))]
+        while waiting:
+            need = next(waiting[-1][1], None)
+            if need is None:
+                waiting.pop()
+                continue
+            if len(waiting) > MAX_DEPTH:
+                bottom, judge = waiting.pop(0)
+                judge.close()
+                self._store(bottom, _BROKEN)
+            waiting.append((need, self._judge(need)))
+
+    def _judge(self, pos: int) -> Generator[int, None, None]:
+        size = self._size
+        tag, head, length, marker, problem = _header(self.view, pos, size)
+        if problem is not None:
+            self._store(pos, _BROKEN)
+            return
+        if marker:
+            self._store(pos, _MARKER)
+            return
+        body = pos + head
+        if length < 0:
+            stop, height, count = yield from self._search(body, size + 1)
+            if self._entry(stop) & _KIND_MASK == _MARKER:
+                self._store_whole(pos, stop + 2, height + 1, count + 2)
+            else:
+                self._store(pos, _BROKEN)
+            return
+        end = body + length
+        if end > size:
+            self._store(pos, _BROKEN)
+            return
+        if not tag & 1:
+            self._store_whole(pos, end, 0, 1)
+            return
+        stop, height, count = yield from self._search(body, end)
+        if stop == end:
+            self._store_whole(pos, end, height + 1, count + 1)
+        else:
+            self._store(pos, _BROKEN)
+
+    def _search(self, start: int, limit: int) -> Generator[int, None, tuple[int, int, int]]:
+        """
+        Follows the chain of elements from `start`. Returns the first offset on it at or past
+        `limit`, or the first one before it where no whole element starts, with the greatest
+        height and the count of the elements passed. An element whose header claims an end past
+        `limit` is not read; its claimed end is returned.
+        """
+        budget = self.budget
+        cap = budget + 1
+        here = start
+        height = count = level = 0
+        while here < limit:
+            entry = self._entry(here)
+            if not entry:
+                claimed = self._claimed_end(here)
+                if claimed is not None and claimed > limit:
+                    return claimed, height, count
+                yield here
+                entry = self._entry(here)
+            if entry & _KIND_MASK != _WHOLE or count > budget:
+                return here, height, count
+            level = min(self._level(here, entry), level + 1)
+            reached = None
+            while level > 0:
+                pointer = yield from self._pointer(here, entry, level, limit)
+                if isinstance(pointer, _Reached) and pointer.target <= limit:
+                    reached = pointer
+                    break
+                level -= 1
+            if reached is not None:
+                height = max(height, reached.height)
+                count = min(cap, count + reached.elements)
+                here = reached.target
+            else:
+                height = max(height, entry >> _HEIGHT_SHIFT & _HEIGHT_MASK)
+                count = min(cap, count + (entry >> _COUNT_SHIFT & _COUNT_MASK))
+                here += entry >> _DISTANCE_SHIFT
+        return here, height, count
+
+    def _pointer(self, pos: int, entry: int, level: int, limit: int) -> Generator[int, None, _Reached | _Blocked]:
+        """
+        Finds the first element after the whole element at `pos` on its chain whose level is at
+        least `level`, where the level of an element is the highest bit in which the offsets of
+        its start and end differ, and a root, where no whole element starts, has every level. The
+        result carries the greatest height and the count of the elements from `pos` up to it. It
+        is blocked when that element lies at or past `limit`, or past an element whose header
+        claims an end past `limit`. Between two elements of a level above `level` on a chain lies
+        at most one of `level`, so the pointer is found from at most two of the level below. A
+        reached pointer is kept in the slot of its level unless it leads to the next element; a
+        blocked one keeps its frontier, the greatest limit for which it stays blocked, and is found
+        again when a later search reaches past it.
+        """
+        lane = self._lane
+        shift = self._width * level
+        block = self._blocks[pos >> _BLOCK_BITS]
+        offset = pos & _BLOCK_MASK
+        slot = block[offset] >> shift & lane
+        kind = slot & _KIND_MASK
+        if kind == _REACHED:
+            return _Reached(
+                pos + (slot >> _DISTANCE_SHIFT),
+                slot >> _HEIGHT_SHIFT & _HEIGHT_MASK,
+                slot >> _COUNT_SHIFT & _COUNT_MASK,
+            )
+        if kind == _BLOCKED and limit <= pos + (slot >> _DISTANCE_SHIFT):
+            return _Blocked(pos + (slot >> _DISTANCE_SHIFT))
+        height = entry >> _HEIGHT_SHIFT & _HEIGHT_MASK
+        count = entry >> _COUNT_SHIFT & _COUNT_MASK
+        following = pos + (entry >> _DISTANCE_SHIFT)
+        if following < limit and (known := self._entry(following)) and self._level(following, known) >= level:
+            return _Reached(following, height, count)
+        if level == 1:
+            here = following
+        else:
+            lower = yield from self._pointer(pos, entry, level - 1, limit)
+            if isinstance(lower, _Blocked):
+                return self._block(pos, level, lower.frontier)
+            here, height, count = lower
+        cap = self.budget + 1
+        while True:
+            if here >= limit:
+                return self._block(pos, level, here)
+            here_entry = self._entry(here)
+            if not here_entry:
+                claimed = self._claimed_end(here)
+                if claimed is not None and claimed > limit:
+                    return self._block(pos, level, claimed - 1)
+                yield here
+                here_entry = self._entry(here)
+            if self._level(here, here_entry) >= level:
+                if here != following:
+                    slots = block[offset] & ~(lane << shift)
+                    block[offset] = slots | _packed(_REACHED, height, count, here - pos) << shift
+                return _Reached(here, height, count)
+            if level == 1:
+                height = max(height, here_entry >> _HEIGHT_SHIFT & _HEIGHT_MASK)
+                count = min(cap, count + (here_entry >> _COUNT_SHIFT & _COUNT_MASK))
+                here += here_entry >> _DISTANCE_SHIFT
+                continue
+            lower = yield from self._pointer(here, here_entry, level - 1, limit)
+            if isinstance(lower, _Blocked):
+                return self._block(pos, level, lower.frontier)
+            height = max(height, lower.height)
+            count = min(cap, count + lower.elements)
+            here = lower.target
+
+    def _block(self, pos: int, level: int, frontier: int) -> _Blocked:
+        frontier = min(frontier, self._size + 1)
+        shift = self._width * level
+        block = self._blocks[pos >> _BLOCK_BITS]
+        offset = pos & _BLOCK_MASK
+        slots = block[offset] & ~(self._lane << shift)
+        block[offset] = slots | _packed(_BLOCKED, 0, 0, frontier - pos) << shift
+        return _Blocked(frontier)
