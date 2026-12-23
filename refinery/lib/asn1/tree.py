@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import enum
 
-from typing import Generator, Iterator, NamedTuple
+from typing import Generator, Iterator, NamedTuple, TypeAlias
 
 MAX_TAG_BYTES = 4
 """
@@ -190,7 +190,10 @@ class Contents(NamedTuple):
     pieces: tuple[list[int], list[int]] | None
 
 
-def _header(view: memoryview, pos: int, end: int) -> tuple[int, int, int, bool, Problem | None]:
+_Header: TypeAlias = 'tuple[int, int, int, bool, Problem | None]'
+
+
+def _header(view: memoryview, pos: int, end: int) -> _Header:
     """
     Reads the header of the element at `pos` within the input up to `end`. Returns the tag as
     `Node.tag` stores it, the length of the header, the length of the contents (-1 for an
@@ -474,6 +477,16 @@ def _packed(kind: int, height: int, count: int, distance: int) -> int:
     return kind | height << _HEIGHT_SHIFT | count << _COUNT_SHIFT | distance << _DISTANCE_SHIFT
 
 
+def _claimed_end(pos: int, header: _Header) -> int | None:
+    _, head, size, marker, problem = header
+    if problem is not None or marker or size < 0:
+        return None
+    return pos + head + size
+
+
+_Contents: TypeAlias = 'Generator[tuple[int, _Contents], None, None]'
+
+
 class Extents:
     """
     Says at any offset of an input whether one whole element starts there: an element that `parse`
@@ -508,8 +521,7 @@ class Extents:
         if not 0 <= pos < self._size:
             return None
         self._forget(pos)
-        self._read(pos)
-        entry = self._entry(pos)
+        entry = self._read(pos)
         if entry & _KIND_MASK != _WHOLE:
             return None
         return self._extent(pos, entry)
@@ -523,8 +535,7 @@ class Extents:
             return
         pos = extent.body
         while pos < extent.stop:
-            self._read(pos)
-            entry = self._entry(pos)
+            entry = self._read(pos)
             if entry & _KIND_MASK != _WHOLE:
                 raise ValueError(F'The element at {extent.start} is not a whole element of this input.')
             child = self._extent(pos, entry)
@@ -562,12 +573,6 @@ class Extents:
             return self._top
         return (pos ^ (pos + (entry >> _DISTANCE_SHIFT))).bit_length() - 1
 
-    def _claimed_end(self, pos: int) -> int | None:
-        _, head, size, marker, problem = _header(self.view, pos, self._size)
-        if problem is not None or marker or size < 0:
-            return None
-        return pos + head + size
-
     def _forget(self, pos: int):
         floor = pos >> _BLOCK_BITS
         if floor <= self._floor:
@@ -581,57 +586,63 @@ class Extents:
                 blocks.pop(key, None)
         self._floor = floor
 
-    def _read(self, pos: int):
+    def _read(self, pos: int) -> int:
         """
-        Judges the element at `pos` and every element that its judgement needs. Each element waits
-        for the one it needs, which lies inside it; when more than `MAX_DEPTH` elements wait, the
-        one that waits longest nests too deep to be whole.
+        Judges the element at `pos` and every element that its judgement needs, and returns what
+        is known about it. Each element waits for the one it needs, which lies inside it; when
+        more than `MAX_DEPTH` elements wait, the one that waits longest nests too deep to be whole.
         """
-        if self._entry(pos):
-            return
-        waiting = [(pos, self._judge(pos))]
-        while waiting:
-            need = next(waiting[-1][1], None)
-            if need is None:
-                waiting.pop()
-                continue
-            if len(waiting) > MAX_DEPTH:
-                bottom, judge = waiting.pop(0)
-                judge.close()
-                self._store(bottom, _BROKEN)
-            waiting.append((need, self._judge(need)))
+        if entry := self._entry(pos):
+            return entry
+        contents = self._judge(pos, _header(self.view, pos, self._size))
+        if contents is not None:
+            waiting = [(pos, contents)]
+            while waiting:
+                need = next(waiting[-1][1], None)
+                if need is None:
+                    waiting.pop()
+                    continue
+                if len(waiting) > MAX_DEPTH:
+                    bottom, judge = waiting.pop(0)
+                    judge.close()
+                    self._store(bottom, _BROKEN)
+                waiting.append(need)
+        return self._entry(pos)
 
-    def _judge(self, pos: int) -> Generator[int, None, None]:
-        size = self._size
-        tag, head, length, marker, problem = _header(self.view, pos, size)
+    def _judge(self, pos: int, header: _Header) -> _Contents | None:
+        """
+        Judges the element at `pos` from its header when the header decides; otherwise returns
+        the judge of its contents, which decides it once it has run.
+        """
+        tag, head, length, marker, problem = header
         if problem is not None:
             self._store(pos, _BROKEN)
-            return
-        if marker:
+        elif marker:
             self._store(pos, _MARKER)
-            return
-        body = pos + head
-        if length < 0:
-            stop, height, count = yield from self._search(body, size + 1)
+        elif length < 0:
+            return self._contents(pos, pos + head, None)
+        elif (end := pos + head + length) > self._size:
+            self._store(pos, _BROKEN)
+        elif tag & 1:
+            return self._contents(pos, pos + head, end)
+        else:
+            self._store_whole(pos, end, 0, 1)
+        return None
+
+    def _contents(self, pos: int, body: int, end: int | None) -> _Contents:
+        if end is None:
+            stop, height, count = yield from self._search(body, self._size + 1)
             if self._entry(stop) & _KIND_MASK == _MARKER:
                 self._store_whole(pos, stop + 2, height + 1, count + 2)
-            else:
-                self._store(pos, _BROKEN)
-            return
-        end = body + length
-        if end > size:
-            self._store(pos, _BROKEN)
-            return
-        if not tag & 1:
-            self._store_whole(pos, end, 0, 1)
-            return
-        stop, height, count = yield from self._search(body, end)
-        if stop == end:
-            self._store_whole(pos, end, height + 1, count + 1)
+                return
         else:
-            self._store(pos, _BROKEN)
+            stop, height, count = yield from self._search(body, end)
+            if stop == end:
+                self._store_whole(pos, end, height + 1, count + 1)
+                return
+        self._store(pos, _BROKEN)
 
-    def _search(self, start: int, limit: int) -> Generator[int, None, tuple[int, int, int]]:
+    def _search(self, start: int, limit: int) -> Generator[tuple[int, _Contents], None, tuple[int, int, int]]:
         """
         Follows the chain of elements from `start`. Returns the first offset on it at or past
         `limit`, or the first one before it where no whole element starts, with the greatest
@@ -645,10 +656,12 @@ class Extents:
         while here < limit:
             entry = self._entry(here)
             if not entry:
-                claimed = self._claimed_end(here)
+                header = _header(self.view, here, self._size)
+                claimed = _claimed_end(here, header)
                 if claimed is not None and claimed > limit:
                     return claimed, height, count
-                yield here
+                if (contents := self._judge(here, header)) is not None:
+                    yield here, contents
                 entry = self._entry(here)
             if entry & _KIND_MASK != _WHOLE or count > budget:
                 return here, height, count
@@ -670,7 +683,13 @@ class Extents:
                 here += entry >> _DISTANCE_SHIFT
         return here, height, count
 
-    def _pointer(self, pos: int, entry: int, level: int, limit: int) -> Generator[int, None, _Reached | _Blocked]:
+    def _pointer(
+        self,
+        pos: int,
+        entry: int,
+        level: int,
+        limit: int,
+    ) -> Generator[tuple[int, _Contents], None, _Reached | _Blocked]:
         """
         Finds the first element after the whole element at `pos` on its chain whose level is at
         least `level`, where the level of an element is the highest bit in which the offsets of
@@ -715,10 +734,12 @@ class Extents:
                 return self._block(pos, level, here)
             here_entry = self._entry(here)
             if not here_entry:
-                claimed = self._claimed_end(here)
+                header = _header(self.view, here, self._size)
+                claimed = _claimed_end(here, header)
                 if claimed is not None and claimed > limit:
                     return self._block(pos, level, claimed - 1)
-                yield here
+                if (contents := self._judge(here, header)) is not None:
+                    yield here, contents
                 here_entry = self._entry(here)
             if self._level(here, here_entry) >= level:
                 if here != following:

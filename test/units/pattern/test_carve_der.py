@@ -4,7 +4,7 @@ from refinery.lib.asn1 import reader, tree
 from refinery.lib.asn1.tree import parse
 from refinery.units.pattern import carve_der
 
-from ... import backlog, lines_executed, todo
+from ... import lines_executed
 from .. import TestUnitBase
 from ..formats import test_pkcs7
 from . import DER_SEQUENCE
@@ -78,7 +78,6 @@ class TestCarveDER(TestUnitBase):
         data = bytes(4) + bytes.fromhex('3005 a003020101') + bytes(4)
         self.assertListEqual(data | self.load() | [], [])
 
-    @todo
     def test_a_signature_longer_than_ten_kilobytes_is_carved_whole(self):
         data = bytes(test_pkcs7.TestPKCS7.SIGNATURE1)
         root = parse(memoryview(data))
@@ -88,12 +87,21 @@ class TestCarveDER(TestUnitBase):
         data = bytes(5) + signature + bytes(5)
         self.assertEqual((data | self.load() | [])[0], signature)
 
-    @backlog
     def test_the_work_of_carving_grows_linearly_with_the_input(self):
         def work(count: int) -> int:
             data = bytes.fromhex('0406308227000500') * count
             return lines_executed(lambda: data | self.load() | [], carve_der, tree, reader)
         self.assertWorkGrowsLinearly(work, 50)
+
+    def test_the_work_of_carving_grows_linearly_on_chains_of_elements_that_merge(self):
+        def work(count: int) -> int:
+            end = 9 * count - 1
+            data = b''.join(
+                bytes.fromhex('04073083') + (end - 9 * index - 7).to_bytes(3, 'big') + bytes.fromhex('0500')
+                for index in range(count)
+            )
+            return lines_executed(lambda: data | self.load() | [], carve_der, tree, reader)
+        self.assertWorkGrowsLinearly(work, 100)
 
     STREAMED_CMS = base64.b64decode(
         'MIAGCSqGSIb3DQEHAqCAMIACAQExDTALBglghkgBZQMEAgEwgAYJKoZIhvcNAQcBoIAkgAQsaGVsbG8gcGFuZWwgY29udGVudCwg'
