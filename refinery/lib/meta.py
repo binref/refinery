@@ -314,12 +314,9 @@ class ByteStringWrapper(bytearray, CustomStringRepresentation):
     def __fspath__(self):
         return self.string
 
-    def requires_prefix(self, string) -> bool:
-        try:
-            from refinery.lib.argformats import DelayedArgument
-            return bool(DelayedArgument(string).modifiers)
-        except Exception:
-            return True
+    def requires_prefix(self, string: str) -> bool:
+        from refinery.lib.argformats import DelayedArgument
+        return DelayedArgument.starts_with_handler(string)
 
     @property
     def string(self):

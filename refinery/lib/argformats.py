@@ -118,6 +118,7 @@ from typing import (
     Iterable,
     Mapping,
     MutableMapping,
+    NamedTuple,
     TypeVar,
     get_type_hints,
     overload,
@@ -441,6 +442,14 @@ class VariableMissing(ArgumentTypeError):
         self.name = name
 
 
+class _UnitReference(NamedTuple):
+    """
+    The unit that a modifier refers to by name, and whether the modifier asks for its reverse.
+    """
+    name: str
+    reverse: bool
+
+
 class DelayedArgumentDispatch:
     """
     This class is used as a decorator for the default handler of classes that inherit from
@@ -451,6 +460,9 @@ class DelayedArgumentDispatch:
     class Wrapper:
         def can_handle(self, *a):
             return self.ego.can_handle(*a)
+
+        def knows(self, *a):
+            return self.ego.knows(*a)
 
         def terminates(self, *a):
             return self.ego.terminates(*a)
@@ -483,6 +495,13 @@ class DelayedArgumentDispatch:
         self.final = {}
         self.units = {}
 
+    @staticmethod
+    def _unit_reference(modifier: str) -> _UnitReference | None:
+        prefix, sign, name = normalize_to_identifier(modifier).rpartition(_REVERSE_SIGN)
+        if prefix:
+            return None
+        return _UnitReference(name, bool(sign))
+
     def _get_unit(self, name: str, *args) -> Unit | None:
         empty, rev, name = normalize_to_identifier(name).rpartition(_REVERSE_SIGN)
         if empty:
@@ -499,6 +518,19 @@ class DelayedArgumentDispatch:
             unit.args.squeeze = True
         self.units[uhash] = unit
         return unit
+
+    def knows(self, modifier: str) -> bool:
+        """
+        Indicates whether the given modifier names a registered handler or a unit. A unit is looked
+        up by name in the static map of all units: It is neither loaded nor built, and none of its
+        arguments are evaluated.
+        """
+        if modifier in self.handlers:
+            return True
+        if (reference := self._unit_reference(modifier)) is None:
+            return False
+        from refinery.__unit__ import UNITS
+        return reference.name in UNITS
 
     def __get__(self, instance, t=None):
         return self.Wrapper(self, instance)
@@ -630,11 +662,12 @@ class DelayedArgument(LazyEvaluation):
             self.seed = expression
         self.modifiers.reverse()
 
-    def _split_expression(self, expression: str, reverse: bool = False) -> tuple[str, str | None]:
+    @classmethod
+    def _split_expression(cls, expression: str, reverse: bool = False) -> tuple[str, str | None]:
         argument_list_visited = False
         brackets = 0
-        inc = self._ARG_BEGIN_TOKEN
-        dec = self._ARG_CLOSE_TOKEN
+        inc = cls._ARG_BEGIN_TOKEN
+        dec = cls._ARG_CLOSE_TOKEN
         itx = enumerate(expression)
         if reverse:
             inc, dec = dec, inc
@@ -655,14 +688,15 @@ class DelayedArgument(LazyEvaluation):
                     break
                 brackets -= 1
                 continue
-            if not brackets and character == self._CMD_SPLIT_TOKEN:
+            if not brackets and character == cls._CMD_SPLIT_TOKEN:
                 head = expression[:k]
                 tail = expression[k + 1:]
                 return (head, tail) if reverse else (tail, head)
         return expression, None
 
+    @classmethod
     def _split_modifier(
-        self,
+        cls,
         sequence: str,
         reverse: bool = False,
         requires_seed: bool = True,
@@ -672,7 +706,7 @@ class DelayedArgument(LazyEvaluation):
         argoffset = 0
         arguments = ()
 
-        rest, expression = self._split_expression(sequence, reverse)
+        rest, expression = cls._split_expression(sequence, reverse)
 
         if expression is None:
             if requires_seed:
@@ -682,7 +716,7 @@ class DelayedArgument(LazyEvaluation):
         name = expression
 
         for k, character in enumerate(expression):
-            if character == self._ARG_BEGIN_TOKEN:
+            if character == cls._ARG_BEGIN_TOKEN:
                 if not brackets:
                     if argoffset:
                         raise ArgumentTypeError(F'Unexpected error parsing "{expression}": Double argument list.')
@@ -690,7 +724,7 @@ class DelayedArgument(LazyEvaluation):
                     argoffset = k + 1
                 brackets += 1
                 continue
-            if character == self._ARG_CLOSE_TOKEN:
+            if character == cls._ARG_CLOSE_TOKEN:
                 if brackets == 1:
                     arguments += expression[argoffset:k],
                 elif not brackets:
@@ -700,13 +734,26 @@ class DelayedArgument(LazyEvaluation):
                         break
                 brackets -= 1
                 continue
-            if character == self._ARG_SPLIT_TOKEN:
+            if character == cls._ARG_SPLIT_TOKEN:
                 if brackets == 1:
                     arguments += expression[argoffset:k],
                     argoffset = k + 1
-            if character == self._CMD_SPLIT_TOKEN and not brackets:
+            if character == cls._CMD_SPLIT_TOKEN and not brackets:
                 raise ArgumentTypeError(F'Unexpected error parsing "{expression}".')
         return name, arguments, rest
+
+    @classmethod
+    def starts_with_handler(cls, expression: str) -> bool:
+        """
+        Indicates whether the parser reads the given expression as a handler that is applied to the
+        rest of it, rather than passing all of it to the default handler. The answer is decided from
+        the name of the first handler alone, by `DelayedArgumentDispatch.knows`: No unit is built
+        and no part of the expression is evaluated, so the check is safe to run on any data.
+        """
+        name, _, _ = cls._split_modifier(expression)
+        if not name:
+            return False
+        return cls.handler.knows(name)
 
     def __call__(self, data: buf | None = None) -> bytes:
         arg = self.seed

@@ -1,11 +1,19 @@
 import hashlib
 import io
+import sys
 
 from typing import Iterable, List
 
+from refinery.lib.argformats import multibin
 from refinery.lib.frame import Chunk, FrameUnpacker, generate_frame_header
 from refinery.lib.loader import load_pipeline as L, load_detached as U
-from refinery.lib.meta import LazyMetaOracle, MV, is_valid_variable_name, metavars
+from refinery.lib.meta import (
+    ByteStringWrapper,
+    LazyMetaOracle,
+    MV,
+    is_valid_variable_name,
+    metavars,
+)
 from refinery.units import Unit
 
 from .. import TestBase
@@ -158,6 +166,42 @@ class TestMeta(TestBase):
     def test_meta_custom_variable_roundtrip(self):
         pl = L('emit DATA [| put x hello | pf {x} ]')
         self.assertEqual(pl(), b'hello')
+
+    def test_repr_of_a_variable_shaped_like_a_unit_handler_does_not_evaluate_its_arguments(self):
+        marker = '_cf1_format'
+        code = F'__import__("sys".decode()).modules.setdefault("{marker}".decode())'
+        value = F'xor[{code} or 1]:abc'
+        output = F'name={value};'.encode() | L('rex "name=(?P<n>[^;]+)" [| pf {n!r} ]') | bytes
+        self.assertFalse(marker in sys.modules)
+        self.assertEqual(output, F's:{value}'.encode())
+
+    def test_repr_of_a_handler_chain_does_not_evaluate_the_arguments_of_a_later_handler(self):
+        marker = '_cf1_chain'
+        code = F'__import__("sys".decode()).modules.setdefault("{marker}".decode())'
+        value = F'b64:xor[e:{code} or 1]:abc'
+        output = F'name={value};'.encode() | L('rex "name=(?P<n>[^;]+)" [| pf {n!r} ]') | bytes
+        self.assertFalse(marker in sys.modules)
+        self.assertEqual(output, F's:{value}'.encode())
+
+    def test_repr_of_a_variable_holding_a_help_switch_for_a_unit_handler_is_shown_as_text(self):
+        output = B'name=xor[-h]:abc;' | L('rex "name=(?P<n>[^;]+)" [| pf {n!r} ]') | bytes
+        self.assertEqual(output, B's:xor[-h]:abc')
+
+    def test_repr_of_a_text_variable_reads_back_as_the_same_value_when_given_as_an_argument(self):
+        for value in [
+            'b64:Zm9v',
+            ' b64 :Zm9v',
+            'sha3-256:abc',
+            '!b64:foo',
+            'h:41',
+            'x::1',
+            'ftp://t.com',
+            'nosuchunit:abc',
+            '!nosuchunit:abc',
+            'u[:!krz--dk',
+        ]:
+            displayed = repr(ByteStringWrapper(value.encode()))
+            self.assertEqual(multibin(displayed), value.encode(), displayed)
 
     def test_a_string_that_the_first_codec_cannot_decode_leaves_nothing_to_the_collector(self):
         from refinery.lib.meta import ByteStringWrapper

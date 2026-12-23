@@ -1,4 +1,5 @@
 import inspect
+import sys
 
 from .. import TestUnitBase
 from . import errbuf, TESTBUFFER_BIN, TESTBUFFER_TXT
@@ -213,6 +214,22 @@ class TestPeek(TestUnitBase):
                 prefix = 's:' * requires_prefix
                 self.load_pipeline(pfmt.format(value))()
                 self.assertIn(F'test = {prefix}{value}', stderr.getvalue())
+
+    def test_variable_shaped_like_a_unit_handler_is_shown_without_evaluating_its_arguments(self):
+        marker = '_cf1_peek'
+        code = F'__import__("sys".decode()).modules.setdefault("{marker}".decode())'
+        value = F'xor[e:{code} or 1]:abc'
+        peek = self.load_pipeline('rex "name=(?P<n>[^;]+)" [| peek -2 -l0 -N -W24 ]')
+        output = F'name={value};'.encode() | peek | str
+        self.assertFalse(marker in sys.modules)
+        separator = '-' * 97
+        self.assertEqual(output, inspect.cleandoc(F"""
+            {separator}
+              start = 0
+                end = 88
+                  n = s:{value}
+            {separator}
+        """) + '\n')
 
     def test_brief_mode(self):
         peek = self.load(brief=True, gray=True)
