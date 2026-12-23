@@ -162,21 +162,44 @@ class TestReflectionInlining(_ReflectionTest):
         self.assertEqual(source, self._reflect(source))
 
     def test_an_indirect_eval_through_a_name_holding_eval_is_inlined_and_the_name_retired(self):
-        self.assertEqual('var x = 1;', self._reflect("var e = eval; e('var x = 1;');"))
+        self.assertEqual('var x = 1;', self._reflect('var e = eval; e("var x = 1;");'))
 
-    def test_an_indirect_eval_through_a_name_read_elsewhere_is_inlined_and_the_name_kept(self):
-        self.assertEqual('var e = eval;\nvar x = 1;\ng(e);', self._reflect("var e = eval; e('var x = 1;'); g(e);"))
+    def test_an_indirect_eval_through_a_name_holding_eval_in_parentheses_is_inlined_and_the_name_retired(self):
+        self.assertEqual('var x = 1;', self._reflect('var e = (eval); e("var x = 1;");'))
+
+    def test_an_indirect_eval_through_a_name_read_elsewhere_is_kept(self):
+        source = 'var e = eval;\ne(\'var x = 1;\');\ng(e);'
+        self.assertEqual(source, self._reflect(source))
+
+    def test_an_indirect_eval_through_a_name_called_twice_is_kept(self):
+        for source in (
+            'var e = eval;\ne(\'e = 5;\');\ne(\'console.log(2);\');',
+            'var e = eval;\ne(z);\ne(\'var y = 2;\');',
+            'var e = eval;\ne(\'window.e = 5;\');\ne(\'console.log(2);\');',
+        ):
+            with self.subTest(source):
+                self.assertEqual(source, self._reflect(source))
+
+    def test_a_call_of_a_body_after_one_wrote_its_name_through_the_global_object_is_kept(self):
+        self.assertEqual(
+            'var m = Function(\'window.m = 5; return 1\');\nwindow.m = 5;\n1;\nm();',
+            self._reflect('var m = Function(\'window.m = 5; return 1\'); m(); m();'),
+        )
+
+    def test_an_indirect_eval_through_a_name_beside_another_surface_is_kept(self):
+        source = 'var e = eval;\ne(\'var x = 1;\');\nvar f = eval;\nf(\'var y = 2;\');\nf(z);'
+        self.assertEqual(source, self._reflect(source))
 
     def test_an_indirect_eval_through_a_name_holding_eval_and_another_value_is_kept(self):
-        source = "var e = eval;\nif (c) {\n  e = f;\n}\ne('var x = 1;');"
+        source = 'var e = eval;\nif (c) {\n  e = f;\n}\ne(\'var x = 1;\');'
         self.assertEqual(source, self._reflect(source))
 
     def test_an_indirect_eval_through_a_name_before_it_holds_eval_is_kept(self):
-        source = "e('var x = 1;');\nvar e = eval;"
+        source = 'e(\'var x = 1;\');\nvar e = eval;'
         self.assertEqual(source, self._reflect(source))
 
     def test_an_indirect_eval_through_a_name_after_a_store_under_a_runtime_key_is_kept(self):
-        source = "var e = eval;\nglobalThis[location.hash] = 0;\ne('var x = 1;');"
+        source = 'var e = eval;\nglobalThis[location.hash] = 0;\ne(\'var x = 1;\');'
         self.assertEqual(source, self._reflect(source))
 
     def test_indirect_eval_through_a_host_conditional_alias_is_kept(self):

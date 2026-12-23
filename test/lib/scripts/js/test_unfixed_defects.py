@@ -5233,6 +5233,18 @@ class TestAWrapperCodeFromAnUnreadTextMayReplaceIsNotInlined(TestBase):
         self.assertEqual(host_behavior(folded(source, strict=True)), host_behavior(source))
 
 
+@requires_node
+class TestAVarAnIndirectEvalDeclaresStaysDeletable(TestBase):
+
+    @wontfix('deleting a global that an indirect eval declared is a shape made up for a review')
+    def test_under_either_model(self):
+        source = '(0, eval)("var x = 1;"); delete x; console.log(typeof x);'
+        self.assertEqual(
+            {strict: host_behavior(folded(source, strict=strict)) for strict in (False, True)},
+            {strict: host_behavior(source) for strict in (False, True)},
+        )
+
+
 A_STORE_UNDER_A_RUNTIME_KEY_THROUGH_ANOTHER_SPELLING_OF_THE_GLOBAL_OBJECT = {
     'a property of an object holding it': (
         "function g() { return 1; } var o = { r: globalThis };"

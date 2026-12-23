@@ -51,6 +51,7 @@ from refinery.lib.scripts.js.analysis.model import (
     enclosing_function,
     enclosing_operator,
     is_direct_eval_call,
+    is_member_write_target,
     name_uses_in_scope,
     reference_role,
     references_new_target,
@@ -1092,14 +1093,24 @@ def _direct_eval_of_its_parameter(
 def _body_written_free_names(body_model: SemanticModel, parsed: JsScript) -> set[str]:
     """
     The names *parsed* writes without binding them locally — the subset of `_body_free_names` whose
-    reference is an assignment target rather than a read. A body that only reads a free name changes
-    nothing about what the name denotes elsewhere, while one that writes it gives every later
-    consultation of that name a value the pinned model has never seen.
+    reference is an assignment target rather than a read — and the globals it writes through a
+    spelling of the global object (`window.m = 5`,
+    `refinery.lib.scripts.js.analysis.model.SemanticModel.global_alias_member_name`). A body that
+    only reads a free name changes nothing about what the name denotes elsewhere, while one that
+    writes it gives every later consultation of that name a value the pinned model has never seen.
     """
-    return {
+    written = {
         ident.name for ident in _free_references(body_model, parsed)
         if reference_role(ident) is not Role.READ
     }
+    for node in parsed.walk():
+        if (
+            isinstance(node, JsMemberExpression)
+            and is_member_write_target(node)
+            and (name := body_model.global_alias_member_name(node)) is not None
+        ):
+            written.add(name)
+    return written
 
 
 _NEVER_A_STRING = (
@@ -1334,14 +1345,16 @@ class JsReflectionInlining(PinnedUnitTransformer):
         """
         Drop the declarator of each single-assignment temporary whose construction invocations this
         pass inlined, or whose `eval` it called and this pass inlined the code of, and which nothing
-        in the post-splice tree still names. The read of `eval` is free of effects, and it is the one
-        surface whose code this pass read. The construction itself is side-effect-free precisely
-        because the inlining succeeded — `_resolve_reflected_body` parses the
-        code and declines a body it cannot, so a construction whose body was inlined provably parses and
-        cannot throw — which is the judgment `refinery.lib.scripts.js.analysis.effects.EffectModel`
-        withholds from an intrinsic under a live reflection surface and only this pass, having parsed
-        the code, can make. That judgment covers the construction alone: its arguments are ordinary
-        expressions whose effects the retirement would delete, so each must be droppable on its own.
+        in the post-splice tree still names. The read of `eval` is free of effects, and it no longer
+        surfaces once the temporary holding it goes, which is how it is read for the others: a
+        temporary another surface may name goes only once every such surface is the `eval` of one
+        that goes. The construction itself is side-effect-free precisely because the inlining
+        succeeded — `_resolve_reflected_body` parses the code and declines a body it cannot, so a
+        construction whose body was inlined provably parses and cannot throw — which is the judgment
+        `refinery.lib.scripts.js.analysis.effects.EffectModel` withholds from an intrinsic under a
+        live reflection surface and only this pass, having parsed the code, can make. That judgment
+        covers the construction alone: its arguments are ordinary expressions whose effects the
+        retirement would delete, so each must be droppable on its own.
 
         Every question is asked of the model rebuilt after the pin, because the splices this pass
         committed are exactly what the pinned model cannot see: a spliced `eval` body or lowered timer
@@ -1360,7 +1373,7 @@ class JsReflectionInlining(PinnedUnitTransformer):
         cache = model_cache(self, root)
         model = cache.model
         transparent: set[int] = set()
-        candidates: list[tuple[Binding, JsVariableDeclarator, list[Expression]]] = []
+        candidates: list[tuple[Binding, JsVariableDeclarator, list[Expression], int | None]] = []
         for declaration in self._retire_candidates.values():
             binding = model.binding_of(declaration)
             if binding is None or binding.exported or len(binding.declarations) != 1:
@@ -1373,24 +1386,31 @@ class JsReflectionInlining(PinnedUnitTransformer):
             value = strip_parens(declarator.init)
             if isinstance(value, (JsCallExpression, JsNewExpression)):
                 transparent.add(id(value.callee))
-                candidates.append((binding, declarator, list(value.arguments)))
+                candidates.append((binding, declarator, list(value.arguments), None))
             elif isinstance(value, JsIdentifier) and value.name == 'eval' and model.resolve(value) is None:
-                transparent.add(id(value))
-                candidates.append((binding, declarator, []))
+                candidates.append((binding, declarator, [], id(value)))
         retired: list[JsVariableDeclarator] = []
-        for binding, declarator, arguments in candidates:
-            if not nothing_still_names(model, [declarator]):
-                continue
-            if model.reached_from_outside(binding):
-                continue
-            if any(
-                id(site) not in transparent
-                for site in model.reflection_surface_sites(binding)
-            ):
-                continue
-            if not all(_droppable(cache, argument) for argument in arguments):
-                continue
-            retired.append(declarator)
+        pending = candidates
+        while pending:
+            left: list[tuple[Binding, JsVariableDeclarator, list[Expression], int | None]] = []
+            for candidate in pending:
+                binding, declarator, arguments, read = candidate
+                if not nothing_still_names(model, [declarator]) or model.reached_from_outside(binding):
+                    continue
+                if not all(_droppable(cache, argument) for argument in arguments):
+                    continue
+                if any(
+                    id(site) not in transparent and id(site) != read
+                    for site in model.reflection_surface_sites(binding)
+                ):
+                    left.append(candidate)
+                    continue
+                retired.append(declarator)
+                if read is not None:
+                    transparent.add(read)
+            if len(left) == len(pending):
+                break
+            pending = left
         for declarator in retired:
             remove_declarator(declarator)
             self.mark_changed()
@@ -1925,29 +1945,43 @@ class JsReflectionInlining(PinnedUnitTransformer):
         code = _extract_indirect_eval_code(
             node, read_effect, alias_name=alias_name, free_global_name=free_global_name,
             eval_string=self._eval_string, base_droppable=self._base_droppable)
+        temporary: Binding | None = None
         if code is None and (through := self._eval_through_a_name(node, root)) is not None:
             code, temporary = through
-            self._note_retirement(site, temporary)
         if code is not None:
             parsed = self._resolve_reflected_body(
                 code, site, root, ReflectedScope.GLOBAL_EVAL, at_global_scope,
             )
-            return (ReflectedScope.GLOBAL_EVAL, parsed) if parsed is not None else None
+            if parsed is None:
+                return None
+            self._note_retirement(site, temporary)
+            return ReflectedScope.GLOBAL_EVAL, parsed
         parsed = self._resolve_eval_wrapper_call(node, site, root)
         return (ReflectedScope.DIRECT_EVAL, parsed) if parsed is not None else None
 
     def _eval_through_a_name(self, node: JsCallExpression, root: JsScript) -> tuple[str, Binding] | None:
         """
-        The text *node* runs where it is an indirect `eval` through a name, as `var e = eval;
-        e(text)` is, with that name, or `None`: the callee is a name whose one value is the free
-        global `eval` (`refinery.lib.scripts.js.analysis.model.SemanticModel.singular_value`), in
-        place before the call
+        The text *node* runs where it is an indirect `eval` through a name, with that name, or
+        `None`:
+
+            var e = eval;
+            e(text);
+
+        The callee is a name whose one value is the free global `eval`
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.singular_value`), in place before
+        the call
         (`refinery.lib.scripts.js.analysis.dominance.DominanceModel.binding_established_before`),
-        and no store under a key only the run knows may have replaced `eval` or the name by then
+        that no text this run spliced writes (`_spliced_names`), and that the call is the one read
+        of: no other call through it runs code that may give it another value first. The read of
+        `eval` the name holds is the one reflective surface that may name it
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.reflection_surface_sites`), and no
+        store under a key only the run knows may have replaced `eval` or the name by the call
         (`_no_opaque_global_write_before`).
         """
         callee = strip_parens(node.callee)
         if node.optional or len(node.arguments) != 1 or not isinstance(callee, JsIdentifier):
+            return None
+        if callee.name in self._spliced_names:
             return None
         cache = model_cache(self, root)
         model = cache.model
@@ -1955,10 +1989,12 @@ class JsReflectionInlining(PinnedUnitTransformer):
             return None
 
         def holds_eval() -> bool:
-            value = model.singular_value(binding)
+            value = strip_parens(model.singular_value(binding))
             return (
                 isinstance(value, JsIdentifier)
                 and self._free_global(value) == 'eval'
+                and model.reads_of(binding) == (callee,)
+                and all(site is value for site in model.reflection_surface_sites(binding))
                 and cache.dominance.binding_established_before(binding, node)
             )
         if not model.reading_the_values_of(binding, holds_eval) or not self._no_opaque_global_write_before(root, node):

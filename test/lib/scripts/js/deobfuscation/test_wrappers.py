@@ -318,7 +318,7 @@ class TestAnArgumentBoundToEvalStaysAnIndirectCall(TestJsDeobfuscator):
         source = (
             'function w(cb, s) { return cb(s); }'
             ' function f(){ var loc = 7;'
-            " try { return w(eval, 'loc'); } catch (e) { return e.constructor.name; } }"
+            ' try { return w(eval, "loc"); } catch (e) { return e.constructor.name; } }'
             ' console.log(f());'
         )
         expected = inspect.cleandoc(
@@ -335,8 +335,8 @@ class TestAnArgumentBoundToEvalStaysAnIndirectCall(TestJsDeobfuscator):
         )
         self.assertEqual({strict: folded(source, strict=strict) for strict in (False, True)}, {False: expected, True: expected})
 
-    def test_a_function_nothing_calls_is_removed_beside_eval_called_under_another_name(self):
-        source = "function unused() { return 2; } var e = eval; e('console.log(1)');"
+    def test_a_function_nothing_calls_is_removed_once_an_eval_called_under_another_name_is_unpacked(self):
+        source = 'function unused() { return 2; } var e = eval; e("console.log(1)");'
         expected = 'console.log(1);'
         self.assertEqual({strict: folded(source, strict=strict) for strict in (False, True)}, {False: expected, True: expected})
 
