@@ -4914,7 +4914,9 @@ def _writes_a_watched_key(part: WrittenPart) -> bool:
     writes through a value no name leads to. A binding is no write here, since a part holds no
     binding. A built-in the code hands back or to a function of the file is counted: the scan of
     the file follows no parameter and no call result, so a write through what the code handed over
-    is one it may not see.
+    is one it may not see. A built-in the scan records by name alone, as `return Date` hands one
+    back, is not: code written in six characters reads letters off `Function('return Date')()`, and
+    counting it leaves every such program unread.
     """
     if any(keys is None or keys for keys in part.keys.values()):
         return True

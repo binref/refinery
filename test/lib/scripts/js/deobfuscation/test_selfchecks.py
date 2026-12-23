@@ -315,6 +315,18 @@ A_CHECK_THE_INPUT_TEXT_DOES_NOT_DECIDE = {
     checked_by_name(F'(function (s, v) {{ v.toString = {SET_A_LINE_BREAK}; }})`${{N}}`; '): 'tampered\n',
     checked_by_name(F'function g() {{ g.caller.toString = {SET_A_LINE_BREAK}; }} ', 'g(); '): 'tampered\n',
     guarded(DOUBLE, 'double', 42, DOUBLE_42 + 1, 'console.log(guarded(21));'): 'tampered\nundefined\n',
+    guarded(
+        DOUBLE, 'double', 42, DOUBLE_42, 'console.log(guarded(21));',
+        before='[][(\'constr\' + ([] + []) + \'uctor\')].constructor.prototype.toString = function () { return \'x\'; };',
+    ): 'tampered\nundefined\n',
+    guarded(
+        DOUBLE, 'double', 42, DOUBLE_42, 'console.log(guarded(21));',
+        before='\'\'[(process.argv[9] || \'__proto__\')].charCodeAt = function () { return 0; };',
+    ): 'tampered\nundefined\n',
+    guarded(
+        DOUBLE, 'double', 42, DOUBLE_42, 'console.log(guarded(21));',
+        before='\'\'[(process.argv[9] || \'__proto__\')].replace = function () { return \'x\'; };',
+    ): 'tampered\nundefined\n',
     guarded(DOUBLE, 'double', 42, DOUBLE_42, 'console.log(guarded(21), typeof guarded.memo);'): '42 number\n',
     guarded(DOUBLE, 'double', 42, DOUBLE_42, 'console.log(guarded(21), Object.keys(guarded).length);'): '42 1\n',
     guarded(

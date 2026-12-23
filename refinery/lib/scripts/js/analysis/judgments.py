@@ -2045,6 +2045,28 @@ class EffectJudgments:
         writes = self.intrinsic_writes
         return not any(writes.written_for_no_owner('Object', each) for each in (key, _PROTOTYPE_REPLACING_KEY))
 
+    def method_keys_unwritten_for_no_owner(self, owner: str, method: str) -> bool:
+        """
+        The part of `method_keys_unwritten` no question about names answers: no write through a
+        value no name leads to may store the method *method* of the built-in *owner*, a key the
+        method reads besides (`refinery.lib.scripts.js.builtins.METHOD_KEYS_READ`), or a prototype
+        through `__proto__` (`key_unwritten_for_no_owner`). A pass whose refusal costs more than
+        one fold asks this beside the question about the names, as an escape of the owner to code
+        the scan cannot read leaves every key of it unbounded in real files.
+        """
+        keys = {method}.union(*METHOD_KEYS_READ.get((owner, method), {}).values())
+        return all(self.key_unwritten_for_no_owner(key) for key in keys)
+
+    def conversion_keys_unwritten_for_no_owner(self) -> bool:
+        """
+        The part of `conversion_keys_unwritten` no question about names answers: no write through a
+        value no name leads to may store a key converting a value to a primitive reads
+        (`refinery.lib.scripts.js.analysis.conversions.CONVERSION_KEYS`), or a prototype through
+        `__proto__` (`key_unwritten_for_no_owner`), for the callers
+        `method_keys_unwritten_for_no_owner` names.
+        """
+        return all(self.key_unwritten_for_no_owner(key) for key in CONVERSION_KEYS)
+
     def holes_unwritten(self, holes: Iterable[int]) -> bool:
         """
         Whether the program writes none of the indices *holes* of an array on the prototypes a read

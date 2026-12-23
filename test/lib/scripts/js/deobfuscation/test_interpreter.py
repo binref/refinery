@@ -436,16 +436,24 @@ class TestABufferMethodTakenFromUint8ArrayRunsTheReplacementTheProgramInstalls(T
 
 
 @requires_node
-class TestABufferIsOneElementOfTheArrayAMethodBuildsFromIt(TestJsDeobfuscator):
+class TestABufferAnArrayHoldsIsOneElementOfWhatFlatGives(TestJsDeobfuscator):
 
     def test_under_either_model(self):
-        sources = [
-            'function f() { return [Buffer.from(\'ab\')].flat().length; } console.log(f());',
-            'function f() { return [1].concat(Buffer.from(\'ab\')).length; } console.log(f());',
-        ]
+        source = 'function f() { return [Buffer.from(\'ab\')].flat().length; } console.log(f());'
         self.assertEqual(
-            {(source, strict): host_behavior(folded(source, strict=strict)) for source in sources for strict in (False, True)},
-            {(source, strict): host_behavior(source) for source in sources for strict in (False, True)},
+            {strict: host_behavior(folded(source, strict=strict)) for strict in (False, True)},
+            {strict: host_behavior(source) for strict in (False, True)},
+        )
+
+
+@requires_node
+class TestABufferConcatenatedOntoAnArrayIsOneElementOfIt(TestJsDeobfuscator):
+
+    def test_under_either_model(self):
+        source = 'function f() { return [1].concat(Buffer.from(\'ab\')).length; } console.log(f());'
+        self.assertEqual(
+            {strict: host_behavior(folded(source, strict=strict)) for strict in (False, True)},
+            {strict: host_behavior(source) for strict in (False, True)},
         )
 
 

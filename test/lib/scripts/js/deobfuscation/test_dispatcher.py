@@ -684,6 +684,10 @@ A_DISPATCH_WHOSE_PAYLOAD_HOLDS_A_HOLE = {
         dict_lines=['"f1": function() { var [a, b, c] = p; return a + b + c; }'],
         tail_lines=['console.log((p = ["first", , "third"], d("f1")));'],
     ): 'firstXthird\n',
+    '[][(\'constr\' + ([] + []) + \'uctor\')].prototype[2] = \'X\';\nvar s = [1, 2];\n' + a_dispatcher(
+        dict_lines=['"f1": function() { var [a, b, c, e] = p; return a + b + c + e; }'],
+        tail_lines=['console.log((p = [...s, , "third"], d("f1")));'],
+    ): '3Xthird\n',
 }
 
 
