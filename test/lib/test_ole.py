@@ -10,6 +10,7 @@ import base64
 import datetime
 import lzma
 import struct
+import tracemalloc
 import unittest
 
 from refinery.lib.ole.file import (
@@ -17,6 +18,20 @@ from refinery.lib.ole.file import (
     STGTY, MAGIC, VirtualOleFile, is_ole_file, _clsid,
 )
 from refinery.lib.structures import MemoryFile
+
+
+def with_difat_chain(document: bytes | bytearray, *entries: bytes) -> bytearray:
+    """
+    Appends one DIFAT sector for each of the given runs of 127 sector numbers to the given compound
+    file with 512-byte sectors, chains them in order, and points the header at the first of them.
+    """
+    first = len(document) // 512 - 1
+    chained = bytearray(document)
+    chained[68:76] = struct.pack('<II', first, len(entries))
+    for k, run in enumerate(entries, 1):
+        following = first + k if k < len(entries) else 0xFFFFFFFE
+        chained.extend(run + struct.pack('<I', following))
+    return chained
 
 
 class TestOleSamples:
@@ -174,6 +189,28 @@ class TestOleFile(unittest.TestCase):
     def test_basic_root_entry_name(self):
         ole = OleFile(TestOleSamples.BASIC)
         self.assertEqual(ole.get_rootentry_name(), 'Root Entry')
+
+    def test_a_fat_sector_listed_only_in_the_difat_chain_is_read(self):
+        unlisted = bytearray(TestOleSamples.BASIC)
+        unlisted[76:80] = B'\xFF' * 4
+        ole = OleFile(with_difat_chain(unlisted, struct.pack('<I', 0) + B'\xFF' * 4 * 126))
+        self.assertEqual(ole.listdir(), [['TestStream']])
+        self.assertEqual(ole.openstream('TestStream').read(),
+            b'Hello, OLE World! This is a test stream with known content.')
+
+    def test_a_difat_chain_repeating_one_fat_sector_opens_as_the_original_within_the_file_size(self):
+        original = TestOleSamples.BASIC
+        repeated = with_difat_chain(original, *[original[76:80] * 127] * 100)
+        tracemalloc.start()
+        try:
+            ole = OleFile(repeated)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(ole.listdir(), [['TestStream']])
+        self.assertEqual(ole.openstream('TestStream').read(),
+            b'Hello, OLE World! This is a test stream with known content.')
+        self.assertLess(peak, len(repeated))
 
     # --- Nested storages (NESTED sample) ---
 

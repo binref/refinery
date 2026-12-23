@@ -11,7 +11,7 @@ import math
 import re
 import struct
 
-from typing import Any
+from typing import Any, Iterator
 from uuid import UUID
 
 from refinery.lib.dt import filetime
@@ -472,42 +472,33 @@ class OleFile:
             return out
         return mv[offset:end]
 
+    def _fat_sector_indices(self) -> Iterator[int]:
+        for sect_index in self._initial_difat:
+            if sect_index == FREESECT or sect_index == ENDOFCHAIN:
+                break
+            if sect_index <= MAXREGSECT:
+                yield sect_index
+        entries_per_difat = self._sector_size // 4 - 1
+        difat_sect = self._first_difat_sector
+        visited_difat: set[int] = set()
+        for _ in range(self._num_difat_sectors):
+            if difat_sect == ENDOFCHAIN or difat_sect == FREESECT or difat_sect in visited_difat:
+                break
+            visited_difat.add(difat_sect)
+            difat_data = self._getsect(difat_sect)
+            for sect_index in struct.unpack_from(F'<{entries_per_difat}I', difat_data):
+                if sect_index <= MAXREGSECT:
+                    yield sect_index
+            difat_sect = struct.unpack_from('<I', difat_data, entries_per_difat * 4)[0]
+
     def _load_fat(self):
         fat: list[int] = []
         sector_ints = self._sector_size // 4
-
-        for i in range(109):
-            sect_index = self._initial_difat[i]
-            if sect_index == FREESECT or sect_index == ENDOFCHAIN:
+        for sect_index in self._fat_sector_indices():
+            if len(fat) >= self._nb_sect:
                 break
-            if sect_index > MAXREGSECT:
-                continue
-            sect_data = self._getsect(sect_index)
-            fat.extend(struct.unpack_from(F'<{sector_ints}I', sect_data))
-
-        if self._num_difat_sectors > 0:
-            difat_sect = self._first_difat_sector
-            visited_difat = set()
-            for _ in range(self._num_difat_sectors):
-                if difat_sect == ENDOFCHAIN or difat_sect == FREESECT:
-                    break
-                if difat_sect in visited_difat:
-                    break
-                visited_difat.add(difat_sect)
-                difat_data = self._getsect(difat_sect)
-                entries_per_difat = sector_ints - 1
-                entries = struct.unpack_from(F'<{entries_per_difat}I', difat_data)
-                for sect_index in entries:
-                    if sect_index == FREESECT or sect_index == ENDOFCHAIN:
-                        continue
-                    if sect_index > MAXREGSECT:
-                        continue
-                    sect_data = self._getsect(sect_index)
-                    fat.extend(struct.unpack_from(F'<{sector_ints}I', sect_data))
-                difat_sect = struct.unpack_from('<I', difat_data, entries_per_difat * 4)[0]
-
-        if len(fat) > self._nb_sect:
-            fat = fat[:self._nb_sect]
+            fat.extend(struct.unpack_from(F'<{sector_ints}I', self._getsect(sect_index)))
+        del fat[self._nb_sect:]
         self._fat = fat
 
     def _load_ministream(self):
