@@ -125,6 +125,11 @@ class ReadKind(enum.Enum):
     Whether a binding may hold a built-in object no name leads to
     (`refinery.lib.scripts.js.analysis.records.BindingRecords.may_hold_unattributed`).
     """
+    KEYS = 'keys'
+    """
+    What a value a binding holds, and an element of a list it holds, may evaluate to as a key
+    (`refinery.lib.scripts.js.analysis.records.BindingRecords.key_kind_of`).
+    """
     REFERENCES = 'references'
     """
     Where the references of a binding stand and of which kind they are.
@@ -583,6 +588,7 @@ KINDS_OF_GROUPS: dict[RecordGroup, ReadKind] = {
     RecordGroup.OWNED        : ReadKind.OWNED,
     RecordGroup.NAMES        : ReadKind.NAMES,
     RecordGroup.UNATTRIBUTED : ReadKind.UNATTRIBUTED,
+    RecordGroup.KEYS         : ReadKind.KEYS,
     RecordGroup.ONE_FUNCTION : ReadKind.ONE_FUNCTION,
 }
 """
@@ -620,6 +626,7 @@ NOTED: dict[ReadKind, Noted] = {
     ReadKind.VALUES       : _binding(_published(ReadKind.VALUES), _grouped(ReadKind.VALUES)),
     ReadKind.NAMES        : _binding(_grouped(ReadKind.NAMES)),
     ReadKind.UNATTRIBUTED : _binding(_grouped(ReadKind.UNATTRIBUTED)),
+    ReadKind.KEYS         : _binding(_grouped(ReadKind.KEYS)),
     ReadKind.REFERENCES   : _binding(_published(ReadKind.REFERENCES), _MOVED),
     ReadKind.OWNED        : _binding(_published(ReadKind.OWNED), _MOVED, _grouped(ReadKind.OWNED)),
     ReadKind.CALLEE       : Noted('bodies', body=True, stands=_itself),

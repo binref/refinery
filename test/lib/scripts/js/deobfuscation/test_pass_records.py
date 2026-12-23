@@ -48,7 +48,7 @@ _A_HASH_GUARD_OVER_A_FUNCTION_KEPT_IN_AN_ARRAY = guarded(DOUBLE, 'double', 42, D
 _A_FUNCTION_HANDED_ON_BESIDE_A_BUILT_IN_HANDED_ON = inspect.cleandoc('''
     var f = function () { return 1; };
     var keep = [f];
-    var k = Math.random() < 2 ? 'a' : 'b';
+    var k = Math.random() < 2 ? 'a' : String(Math.random());
     h([][k]);
     markA(f);
     markB();

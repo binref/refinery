@@ -1,0 +1,358 @@
+"""
+What each binding of a JavaScript program may hold as a property key, kept with the records of its
+bindings (`refinery.lib.scripts.js.analysis.records`): what a value it holds may evaluate to, and
+what an element of a list it holds may evaluate to where it holds lists no code may change
+(`KeyFact`). A key such as `o[k]` or `o[l[i]]` is read through what the names in it hold
+(`refinery.lib.scripts.js.keys.expression_kind`), so that a loop counter, a remainder `m % y` and an
+element of `['log', 'warn']` read under one are known to name no member a built-in object hands
+out.
+
+The facts are a least fixpoint over the bindings, answered per strongly connected component of
+the bindings whose facts each one reads, every component after those it reads. A name holds
+`undefined` before its first store, which every value it holds is united with. An update answers
+again the bindings whose values or references changed, those the model made, those whose answer
+read a fact of the program that changed, and every binding reading one of these, through chains
+of any length.
+"""
+from __future__ import annotations
+
+import weakref
+
+from dataclasses import dataclass, field
+from typing import Callable, Collection, Iterable, NamedTuple
+
+from refinery.lib.scripts.analysis.components import strongly_connected_components
+from refinery.lib.scripts.js.analysis.changes import ProgramFact
+from refinery.lib.scripts.js.analysis.model import (
+    Binding,
+    ContainerRole,
+    SemanticModel,
+    container_reference_role,
+)
+from refinery.lib.scripts.js.analysis.reads import Fact, ReadNotes, noting
+from refinery.lib.scripts.js.keys import (
+    ANY_KEY,
+    NO_KEY,
+    KeyKind,
+    element_read_kind,
+    expression_kind,
+    key_text,
+)
+from refinery.lib.scripts.js.model import (
+    JsArrayExpression,
+    JsIdentifier,
+    JsMemberExpression,
+    JsSpreadElement,
+    strip_parens,
+)
+
+
+class KeyFact(NamedTuple):
+    """
+    What a binding holds as a property key: what a value it holds may evaluate to (*value*), and
+    what an element of a list it holds may evaluate to (*elements*), which is any value where it
+    holds anything but array literals no code may change.
+    """
+    value: KeyKind
+    elements: KeyKind
+
+
+UNKNOWN_KEYS = KeyFact(ANY_KEY, ANY_KEY)
+"""
+The fact of a binding that may hold any value.
+"""
+
+_NOTHING_YET = KeyFact(NO_KEY, NO_KEY)
+
+_READ_BEFORE_A_STORE = KeyKind(undefined=True)
+
+_ONLY_READING = frozenset({
+    ContainerRole.MEMBER_READ,
+    ContainerRole.VERDICT_READ,
+    ContainerRole.REBIND,
+})
+"""
+The ways a reference may touch a list without changing it or handing it to code that could
+(`refinery.lib.scripts.js.analysis.model.container_reference_role`).
+"""
+
+FactOf = Callable[[Binding], KeyFact]
+
+_COPIES: frozenset[Fact] = frozenset({ProgramFact.ANNEX_B_COPIES})
+"""
+The fact of the program that decides, for a binding Annex B copies into or out of, or one that may
+be absent, whether code in the global scope may name it, which the questions about code the model
+cannot read ask without noting it.
+"""
+
+
+def member_key_kind(
+    model: SemanticModel,
+    member: JsMemberExpression,
+    fact_of: FactOf,
+    read: set[Binding] | None = None,
+) -> KeyKind:
+    """
+    What the key of *member* may evaluate to: the text it certainly names, and otherwise what its
+    key expression may evaluate to, with the names and elements it reads answered by *fact_of*.
+    Every binding whose fact is read is added to *read*, where given.
+    """
+    text = key_text(member)
+    if text is not None:
+        return KeyKind(frozenset({text}))
+    if not member.computed:
+        return ANY_KEY
+    name_kind, element_kind = _readers(model, fact_of, read)
+    return expression_kind(member.property, name_kind, element_kind)
+
+
+def _readers(
+    model: SemanticModel,
+    fact_of: FactOf,
+    read: set[Binding] | None,
+) -> tuple[Callable[[JsIdentifier], KeyKind], Callable[[JsMemberExpression], KeyKind]]:
+    """
+    The two questions `refinery.lib.scripts.js.keys.expression_kind` asks of what lies outside an
+    expression, answered by *fact_of*: what a name holds, and what a read of an element of a list
+    a name holds may evaluate to (`refinery.lib.scripts.js.keys.element_read_kind`).
+    """
+    def name_kind(identifier: JsIdentifier) -> KeyKind:
+        binding = model.resolve(identifier)
+        if binding is None:
+            return ANY_KEY
+        if read is not None:
+            read.add(binding)
+        return fact_of(binding).value
+
+    def element_kind(member: JsMemberExpression) -> KeyKind:
+        base = strip_parens(member.object)
+        if not isinstance(base, JsIdentifier) or (binding := model.resolve(base)) is None:
+            return ANY_KEY
+        if read is not None:
+            read.add(binding)
+        elements = fact_of(binding).elements
+        if elements.anything:
+            return ANY_KEY
+        return element_read_kind(member_key_kind(model, member, fact_of, read), elements)
+
+    return name_kind, element_kind
+
+
+def _key_fact(model: SemanticModel, binding: Binding, fact_of: FactOf, read: set[Binding] | None) -> KeyFact:
+    """
+    The fact of *binding* with the facts of the bindings its values read answered by *fact_of*. A
+    binding is unknown where code the model cannot see may name it: an exported one, one a dynamic
+    scope may resolve to, and one code the model cannot read may name
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.reachable_by_opaque_reflection`); and
+    where some value it may hold is not spelled (`SemanticModel.binding_values`, where an update
+    and a compound assignment of the name spell the value they store). The questions that read no
+    fact of the program are asked first, so that only a binding whose values are all spelled reads
+    one.
+    """
+    if binding.exported or model.dynamic_references(binding):
+        return UNKNOWN_KEYS
+    values, complete = model.binding_values(binding, compound_stores=True)
+    if not complete or not values or model.reachable_by_opaque_reflection(binding):
+        return UNKNOWN_KEYS
+    name_kind, element_kind = _readers(model, fact_of, read)
+    value = _READ_BEFORE_A_STORE
+    for stored in values:
+        value = value.united(expression_kind(stored, name_kind, element_kind))
+        if value.anything:
+            break
+    return KeyFact(value, _list_elements(model, binding, values, name_kind, element_kind))
+
+
+def _list_elements(
+    model: SemanticModel,
+    binding: Binding,
+    values: list,
+    name_kind: Callable[[JsIdentifier], KeyKind],
+    element_kind: Callable[[JsMemberExpression], KeyKind],
+) -> KeyKind:
+    """
+    What an element of a list *binding* holds may evaluate to, where every value it holds is an
+    array literal and every reference only reads through it, consumes it for a verdict or stores a
+    list into it (`_ONLY_READING`): such a list is handed to no code and no method runs on it, so
+    its elements are those it was written with. Any value otherwise, and where a list spreads.
+    """
+    arrays: list[JsArrayExpression] = []
+    for value in values:
+        if not isinstance(value := strip_parens(value), JsArrayExpression):
+            return ANY_KEY
+        arrays.append(value)
+    model.read_around_the_references_of(binding)
+    if any(container_reference_role(reference) not in _ONLY_READING for reference in model.references(binding)):
+        return ANY_KEY
+    kind = NO_KEY
+    for array in arrays:
+        for element in array.elements:
+            if element is None:
+                continue
+            if isinstance(element, JsSpreadElement):
+                return ANY_KEY
+            kind = kind.united(expression_kind(element, name_kind, element_kind))
+            if kind.anything:
+                return ANY_KEY
+    return kind
+
+
+@dataclass(eq=False)
+class KeyFacts:
+    """
+    The facts of the bindings of a model (`KeyFact`): *answers* for every binding whose fact is not
+    `UNKNOWN_KEYS`, *reads* the other bindings the answer of each was read off, and *readers* for
+    each binding those whose answers read it; *facts* the facts of the program the answer of each
+    binding read, such as the sites of code the model cannot read, and *fact_readers* for each
+    such fact the bindings whose answers read it; *gone* the bindings an update dropped, which a
+    later update may still name as changed.
+    """
+    answers: dict[Binding, KeyFact] = field(default_factory=dict)
+    reads: dict[Binding, frozenset[Binding]] = field(default_factory=dict)
+    readers: dict[Binding, set[Binding]] = field(default_factory=dict)
+    facts: dict[Binding, frozenset[Fact]] = field(default_factory=dict)
+    fact_readers: dict[Fact, set[Binding]] = field(default_factory=dict)
+    gone: weakref.WeakSet[Binding] = field(default_factory=weakref.WeakSet)
+
+    def of(self, binding: Binding) -> KeyFact:
+        """
+        The fact of *binding*.
+        """
+        return self.answers.get(binding, UNKNOWN_KEYS)
+
+    def agree(self, fresh: KeyFacts) -> bool:
+        """
+        Whether these facts, kept across updates, answer what *fresh*, built from scratch, answers,
+        and are answered again wherever those would be: every binding and fact of the program the
+        answer of a binding in *fresh* read is one these note it read. These may note more, as for
+        a binding a rename took out of the model with no update dropping it, which costs an answer
+        given again and loses none.
+        """
+        if self.answers != fresh.answers:
+            return False
+        for binding, read in fresh.reads.items():
+            if not read <= self.reads.get(binding, frozenset()):
+                return False
+        for binding, program in fresh.facts.items():
+            if not program <= self.facts.get(binding, frozenset()):
+                return False
+        return True
+
+
+def build_key_facts(model: SemanticModel, bindings: Iterable[Binding]) -> KeyFacts:
+    """
+    The facts of *bindings*, every binding of *model*, answered from nothing.
+    """
+    facts = KeyFacts()
+    _answer(model, facts, dict.fromkeys(bindings))
+    return facts
+
+
+def update_key_facts(
+    model: SemanticModel,
+    facts: KeyFacts,
+    changed: Iterable[Binding],
+    dropped: Collection[Binding],
+    program: Iterable[Fact] = (),
+) -> set[Binding]:
+    """
+    Make *facts* those of *model* as it now stands: forget every binding in *dropped*, which no
+    later update answers again (`KeyFacts.gone`), and answer again every binding in *changed*,
+    every binding whose answer read a fact of the program in *program*, and every binding reading
+    one of these or one dropped, through chains of any length. The bindings whose fact changed are
+    returned.
+    """
+    facts.gone.update(dropped)
+    pending = [*changed, *dropped]
+    for fact in program:
+        pending.extend(facts.fact_readers.get(fact, ()))
+    for binding in dropped:
+        facts.answers.pop(binding, None)
+        _release(facts, binding)
+    seen: set[Binding] = set()
+    asked: dict[Binding, None] = {}
+    while pending:
+        binding = pending.pop()
+        if binding in seen:
+            continue
+        seen.add(binding)
+        if binding in facts.gone:
+            pending.extend(facts.readers.pop(binding, ()))
+            continue
+        asked[binding] = None
+        pending.extend(facts.readers.get(binding, ()))
+    return _answer(model, facts, asked)
+
+
+def _release(facts: KeyFacts, binding: Binding) -> None:
+    for source in facts.reads.pop(binding, ()):
+        if readers := facts.readers.get(source):
+            readers.discard(binding)
+            if not readers:
+                del facts.readers[source]
+    for fact in facts.facts.pop(binding, ()):
+        if readers := facts.fact_readers.get(fact):
+            readers.discard(binding)
+            if not readers:
+                del facts.fact_readers[fact]
+
+
+def _answer(model: SemanticModel, facts: KeyFacts, asked: dict[Binding, None]) -> set[Binding]:
+    """
+    Answer every binding in *asked* again: first find what each reads, answering every name and
+    element it reads with nothing, under which every operand it may read is read; then answer each
+    strongly connected component of those reads from nothing up to its least fixpoint, after every
+    component it reads. The bindings whose fact changed are returned.
+    """
+    found: dict[Binding, frozenset[Binding]] = {}
+    for binding in asked:
+        read: set[Binding] = set()
+        notes = ReadNotes()
+        with noting(notes):
+            _key_fact(model, binding, lambda _: _NOTHING_YET, read)
+        found[binding] = frozenset(read)
+        _release(facts, binding)
+        if read:
+            facts.reads[binding] = found[binding]
+            for source in read:
+                facts.readers.setdefault(source, set()).add(binding)
+        program = frozenset(notes.flattened().facts)
+        if program and (binding.copies_made or binding.copies_received or binding.may_be_absent):
+            program |= _COPIES
+        if program:
+            facts.facts[binding] = program
+            for fact in program:
+                facts.fact_readers.setdefault(fact, set()).add(binding)
+    answered: dict[Binding, KeyFact] = {}
+
+    def inside(binding: Binding) -> list[Binding]:
+        return [source for source in found[binding] if source in asked]
+
+    for component in strongly_connected_components(asked, inside):
+        current = dict.fromkeys(component, _NOTHING_YET)
+
+        def fact_of(binding: Binding) -> KeyFact:
+            if (fact := current.get(binding)) is not None:
+                return fact
+            if (fact := answered.get(binding)) is not None:
+                return fact
+            return facts.of(binding)
+
+        moved = True
+        while moved:
+            moved = False
+            for member in component:
+                fact = _key_fact(model, member, fact_of, None)
+                if fact != current[member]:
+                    current[member] = fact
+                    moved = True
+        answered.update(current)
+    changed: set[Binding] = set()
+    for binding, fact in answered.items():
+        if fact != facts.of(binding):
+            changed.add(binding)
+        if fact == UNKNOWN_KEYS:
+            facts.answers.pop(binding, None)
+        else:
+            facts.answers[binding] = fact
+    return changed

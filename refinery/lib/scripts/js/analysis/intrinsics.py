@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Iterable, Iterator, Mapping, NamedTuple, Seque
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.units import covering_unit
+from refinery.lib.scripts.js.analysis.keykinds import FactOf, member_key_kind
 from refinery.lib.scripts.js.analysis.model import (
     _TESTED_FORMS,
     FUNCTION_NODES,
@@ -34,6 +35,7 @@ from refinery.lib.scripts.js.analysis.model import (
     forwarded_operands,
     is_invocation_target,
     is_member_write_target,
+    is_simple_assignment_target,
     reference_role,
 )
 from refinery.lib.scripts.js.analysis.pieces import Piece, Region
@@ -259,9 +261,11 @@ class _BuiltinReach:
     scan records the key of each such write for no owner as well (`IntrinsicWrites.ownerless`). A
     value is *unattributed* where it may be such an object:
 
-    - a member read whose key is unknown, or one a built-in type's chain supplies
-      (`refinery.lib.scripts.js.builtins.BUILTIN_MEMBER_NAMES`): each may hand out a prototype or a
-      function the language installed;
+    - a member read whose key may be one a built-in type's chain supplies
+      (`refinery.lib.scripts.js.builtins.BUILTIN_MEMBER_NAMES`), which a key without a text may be
+      unless what the names and list elements it reads hold say it is none
+      (`refinery.lib.scripts.js.analysis.keykinds.member_key_kind`, the key facts the records
+      keep): each may hand out a prototype or a function the language installed;
     - `prototype` read off an unattributed value;
     - a call of a method whose key may be `getPrototypeOf` (`refinery.lib.scripts.js.keys.key_may_be`);
     - a name of a binding that a declarator or an assignment stores an unattributed value into, or
@@ -323,7 +327,7 @@ class _BuiltinReach:
                 found = item
                 continue
             searched.append(item)
-            leaf, sources = unattributed_sources(self.model, item)
+            leaf, sources = unattributed_sources(self.model, item, records.key_fact_of)
             if leaf:
                 found = item
                 continue
@@ -346,8 +350,10 @@ class _BuiltinReach:
         value that may be a built-in object, or is an unattributed value and hands it off. The scan
         reads no call as a write, so `Array.prototype.push(5)`, which stores an element every array
         then inherits, counts here although it names its owner. A name an assignment stores into
-        hands no value anywhere; what a logical assignment evaluates to, which may be the name's old
-        value, is asked of the assignment.
+        hands no value anywhere, and neither does a member a plain `=` stores into, whose value the
+        store does not read: `c[k] = v` writes through `c` alone, which the first question asks;
+        what a logical assignment evaluates to, which may be the target's old value, is asked of
+        the assignment.
         """
         for member in _written_members(_write_target(node)):
             if member.object is not None and self.unattributed(member.object):
@@ -358,6 +364,8 @@ class _BuiltinReach:
                 if key_may_be(callee, RECEIVER_WRITING_METHODS) and self._may_be_a_builtin(callee.object):
                     return True
         if isinstance(node, JsIdentifier) and reference_role(node) is not Role.READ:
+            return False
+        if isinstance(node, JsMemberExpression) and is_simple_assignment_target(node):
             return False
         return self.unattributed(node) and self._handed_off(node)
 
@@ -850,7 +858,7 @@ _NO_KEYS: Mapping[str, frozenset[str] | None] = MappingProxyType({})
 
 _UNWRITTEN = WrittenPart(_NO_NAMES, _NO_KEYS, True, _NO_NAMES, None, ())
 
-INDEXED_KINDS = frozenset({ReadKind.NAMES, ReadKind.UNATTRIBUTED})
+INDEXED_KINDS = frozenset({ReadKind.NAMES, ReadKind.UNATTRIBUTED, ReadKind.KEYS})
 """
 The kinds of read of a binding the code of a unit references that a part of the write scan leaves
 out of its notes (`written_part`): the index the model keeps of the bindings each unit references
@@ -1433,20 +1441,30 @@ class _IntrinsicAliases:
         return frozenset(names)
 
 
-def unattributed_sources(model: SemanticModel, value: Node) -> tuple[bool, list[Node | Binding]]:
+def unattributed_sources(
+    model: SemanticModel,
+    value: Node,
+    fact_of: FactOf,
+    read: set[Binding] | None = None,
+) -> tuple[bool, list[Node | Binding]]:
     """
     Whether *value* is unattributed by itself (`_BuiltinReach`), and otherwise the values and the
     bindings it may take its value from: the binding a name resolves to, the value `prototype` is
-    read off, and the operands a forwarding form hands on.
+    read off, and the operands a forwarding form hands on. A member read is unattributed by itself
+    where its key may name a member a built-in object hands out, which a key without a text is
+    asked through what the names it reads hold (*fact_of*,
+    `refinery.lib.scripts.js.analysis.keykinds.member_key_kind`); every binding whose fact that
+    reads is added to *read*, where given.
     """
     node = strip_parens(value)
     if isinstance(node, JsIdentifier):
         binding = model.resolve(node)
         return False, [] if binding is None else [binding]
     if isinstance(node, JsMemberExpression):
-        if key_may_be(node, BUILTIN_MEMBER_NAMES):
+        key = member_key_kind(model, node, fact_of, read)
+        if key.may_be(BUILTIN_MEMBER_NAMES):
             return True, []
-        if key_may_be(node, _PROTOTYPE_KEY) and node.object is not None:
+        if key.may_be(_PROTOTYPE_KEY) and node.object is not None:
             return False, [node.object]
         return False, []
     if isinstance(node, JsCallExpression):
@@ -1468,26 +1486,43 @@ def unattributed_sources(model: SemanticModel, value: Node) -> tuple[bool, list[
     return False, [source for source in sources if source is not None]
 
 
+class SourcesBelow(NamedTuple):
+    """
+    What `value_sources` found below an assignment: the bindings the value may take a value from,
+    `None` where it is unattributed by itself, and the bindings whose key facts the search read on
+    the way there (`unattributed_sources`).
+    """
+    sources: tuple[Binding, ...] | None
+    read: frozenset[Binding]
+
+
 def value_sources(
     model: SemanticModel,
     values: Iterable[Node],
-    known: dict[Node, tuple[Binding, ...] | None] | None = None,
+    fact_of: FactOf,
+    known: dict[Node, SourcesBelow] | None = None,
+    read: set[Binding] | None = None,
 ) -> tuple[Binding, ...] | None:
     """
-    The bindings *values* may take a value from (`unattributed_sources`), or `None` where one of
-    them is unattributed by itself. The values are searched with a stack rather than by recursion,
-    so a chain of any length costs no depth. Where *known* is given, what the search finds below
-    every assignment it passes is kept in it and taken from it, `None` where the assignment is
-    unattributed by itself: the searches of what each name of `a = b = c = g` holds start at the
-    value of each assignment, and with *known* shared between them, each assignment is walked once.
+    The bindings *values* may take a value from (`unattributed_sources`, which reads keys through
+    *fact_of*), or `None` where one of them is unattributed by itself. The values are searched with
+    a stack rather than by recursion, so a chain of any length costs no depth. Where *known* is
+    given, what the search finds below every assignment it passes is kept in it and taken from it
+    (`SourcesBelow`): the searches of what each name of `a = b = c = g` holds start at the value of
+    each assignment, and with *known* shared between them, each assignment is walked once. Every
+    binding whose key fact the search read is added to *read*, where given, those read below an
+    assignment taken from *known* among them.
     """
     found: list[Binding] = []
     pending: list[Node | Binding | _Below] = list(values)
+    below_read: dict[Node, set[Binding]] = {}
+    sources: tuple[Binding, ...] | None = None
+    log: set[Binding] = set()
     while pending:
         item = pending.pop()
         if isinstance(item, _Below):
             if known is not None:
-                known[item.assignment] = tuple(found[item.start:])
+                known[item.assignment] = SourcesBelow(tuple(found[item.start:]), frozenset(below_read.pop(item.assignment)))
             continue
         if isinstance(item, Binding):
             found.append(item)
@@ -1496,29 +1531,52 @@ def value_sources(
         if known is not None and isinstance(node, JsAssignmentExpression):
             if node in known:
                 below = known[node]
-                if below is None:
-                    _unattributed_below(pending, known)
-                    return None
-                found.extend(below)
+                _log(log, below_read, below.read)
+                if below.sources is None:
+                    _unattributed_below(pending, known, below_read)
+                    break
+                found.extend(below.sources)
                 continue
             pending.append(_Below(node, len(found)))
-        leaf, sources = unattributed_sources(model, item)
+            below_read[node] = set()
+        item_read: set[Binding] = set()
+        leaf, items = unattributed_sources(model, item, fact_of, item_read)
+        _log(log, below_read, item_read)
         if leaf:
             if known is not None:
-                _unattributed_below(pending, known)
-            return None
-        pending.extend(sources)
-    return tuple(dict.fromkeys(found))
+                _unattributed_below(pending, known, below_read)
+            break
+        pending.extend(items)
+    else:
+        sources = tuple(dict.fromkeys(found))
+    if read is not None:
+        read.update(log)
+    return sources
 
 
-def _unattributed_below(pending: list[Node | Binding | _Below], known: dict[Node, tuple[Binding, ...] | None]) -> None:
+def _log(log: set[Binding], below_read: dict[Node, set[Binding]], read: Iterable[Binding]) -> None:
+    """
+    Add *read* to what the search read, *log*, and to what it read below every assignment whose
+    search has not ended, *below_read*.
+    """
+    log.update(read)
+    for open_read in below_read.values():
+        open_read.update(read)
+
+
+def _unattributed_below(
+    pending: list[Node | Binding | _Below],
+    known: dict[Node, SourcesBelow],
+    below_read: dict[Node, set[Binding]],
+) -> None:
     """
     Keep in *known* that every assignment whose search `value_sources` has not ended, marked on its
-    stack *pending*, is unattributed: the value found unattributed lies below each of them.
+    stack *pending*, is unattributed: the value found unattributed lies below each of them, with
+    what the search read below it (*below_read*).
     """
     for item in pending:
         if isinstance(item, _Below):
-            known[item.assignment] = None
+            known[item.assignment] = SourcesBelow(None, frozenset(below_read.get(item.assignment, ())))
 
 
 def binding_unattributed_sources(model: SemanticModel, binding: Binding) -> tuple[bool, list[Node]]:

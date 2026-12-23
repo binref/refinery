@@ -1790,6 +1790,27 @@ def stored_value(write: Node) -> Node | None:
     return None
 
 
+def compound_store(write: Node) -> JsUpdateExpression | JsAssignmentExpression | None:
+    """
+    The update or the compound assignment the name *write* is the whole target of, as in `k++`,
+    `--k`, `k += 2` and `k ||= v`; `None` for any other store. Such a store reads the name and
+    stores what the expression evaluates to, which for a postfix update is the number after the
+    one it evaluates to.
+    """
+    if not isinstance(write, JsIdentifier):
+        return None
+    parent = enclosing_operator(write)
+    if isinstance(parent, JsUpdateExpression) and strip_parens(parent.argument) is write:
+        return parent
+    if (
+        isinstance(parent, JsAssignmentExpression)
+        and parent.operator != '='
+        and strip_parens(parent.left) is write
+    ):
+        return parent
+    return None
+
+
 _GOVERNING_A_STORE = (JsVariableDeclarator, JsAssignmentExpression, JsUpdateExpression)
 
 
@@ -6373,7 +6394,11 @@ class SemanticModel:
 
     @read_path(ReadKind.VALUES, subject='binding')
     def binding_values(
-        self, binding: Binding | None, *, ignore_dynamic_rebinds: bool = False,
+        self,
+        binding: Binding | None,
+        *,
+        ignore_dynamic_rebinds: bool = False,
+        compound_stores: bool = False,
     ) -> tuple[list[Node], bool]:
         """
         Every value expression the text stores under *binding* through a channel that spells its stored
@@ -6397,7 +6422,11 @@ class SemanticModel:
         back what the file stored. With *ignore_dynamic_rebinds* the dynamic-rebind conjunct is left
         out of the completeness verdict: the values answer what the text spells, and whether a
         rebind crosses a given read is the caller's ordering question over
-        `binding_dynamic_rebind_sites`.
+        `binding_dynamic_rebind_sites`. With *compound_stores*, an update or a compound assignment
+        of the name (`compound_store`), such as the `k++` of a loop, is a readable channel too,
+        whose value is the update or the assignment itself: a value the name holds is then one such
+        an expression may evaluate to only as far as what kind of value it is, which is all a caller
+        asking for them may read off it.
 
         The values hold wherever the name is not in their temporal dead zone; a bare declarator
         contributes no value even though the name reads `undefined` there, and a consumer that needs a
@@ -6410,7 +6439,10 @@ class SemanticModel:
         the one that lists where a value is stored rather than which.
         """
         channels, complete = self._binding_value_channels(
-            binding, ignore_dynamic_rebinds=ignore_dynamic_rebinds)
+            binding,
+            ignore_dynamic_rebinds=ignore_dynamic_rebinds,
+            compound_stores=compound_stores,
+        )
         return [value for _, value in channels], complete
 
     def values_at_call(
@@ -7071,6 +7103,7 @@ class SemanticModel:
         arguments: dict[Binding | None, Node | None] | None = None,
         *,
         ignore_dynamic_rebinds: bool = False,
+        compound_stores: bool = False,
     ) -> tuple[list[tuple[Node, Node]], bool]:
         """
         The readable value channels of *binding* as `(site, value)` pairs — the node whose execution
@@ -7082,7 +7115,8 @@ class SemanticModel:
         reading; without it, a parameter declaration is an unseen channel. With
         *ignore_dynamic_rebinds* the dynamic-rebind conjunct is left out of the completeness
         verdict: the channels answer the one value the text spells, and whether a rebind crosses a
-        given read stays the caller's ordering question over `binding_dynamic_rebind_sites`. The
+        given read stays the caller's ordering question over `binding_dynamic_rebind_sites`. With
+        *compound_stores*, a store `compound_store` reads is a channel whose value is that store. The
         value of a lone-assignment channel is returned with its parentheses stripped, the
         normalization every consumer of `singular_value` has always received there.
         """
@@ -7132,6 +7166,8 @@ class SemanticModel:
             if isinstance(write.parent, JsVariableDeclarator):
                 self.read_around(write)
             stored = stored_value(write)
+            if stored is None and compound_stores:
+                stored = compound_store(write)
             if stored is None:
                 complete = False
             else:

@@ -434,7 +434,7 @@ _EDITS_ELSEWHERE = {
         ''',
         lambda root: _replace_statement(root, 2, 'function h() { Object["keys"] = 1; }'),
         True,
-        False,
+        True,
     ),
     'a table refused for a read under an inherited key loses that read in another function': _Edit(
         'Math',
@@ -673,7 +673,7 @@ _EDITS_OF_A_FACT_ELSEWHERE = {
         _RETURNED,
         lambda root: _prepend(_body(root, 'G'), 'window[k] = 1;'),
         True,
-        False,
+        True,
     ),
     'the global object is handed to a call in another function': _Edit(
         'Array',

@@ -443,6 +443,8 @@ class RecordGroup(enum.Flag):
       (`refinery.lib.scripts.js.analysis.records.BindingRecords.names_of`);
     - *UNATTRIBUTED*: whether it may hold a built-in object no name leads to
       (`refinery.lib.scripts.js.analysis.records.BindingRecords.may_hold_unattributed`);
+    - *KEYS*: what a value it holds, and an element of a list it holds, may evaluate to as a key
+      (`refinery.lib.scripts.js.analysis.records.BindingRecords.key_kind_of`);
     - *ONE_FUNCTION*: the one function holding every read of it and every site that stores into
       it, where one does
       (`refinery.lib.scripts.js.analysis.records.BindingRecords.one_function_holding`).
@@ -452,6 +454,7 @@ class RecordGroup(enum.Flag):
     OWNED = enum.auto()
     NAMES = enum.auto()
     UNATTRIBUTED = enum.auto()
+    KEYS = enum.auto()
     ONE_FUNCTION = enum.auto()
 
 

@@ -463,10 +463,39 @@ class TestTheGuardOfTheFolds(TestBase):
         return build_effects(model).builtin_writes_followed()
 
     def test_a_read_under_an_unknown_key_stored_into_a_name_hands_nothing_off(self):
-        self.assertTrue(self._followed('var a = [1, 2, 3], i = 0, k; k = a[i];'))
+        self.assertTrue(self._followed('var a = [1, 2, 3], i = q, k; k = a[i];'))
 
     def test_the_name_holding_it_is_handed_off_where_it_is_read(self):
-        self.assertFalse(self._followed('var a = [1, 2, 3], i = 0, k; k = a[i]; f(k);'))
+        self.assertFalse(self._followed('var a = [1, 2, 3], i = q, k; k = a[i]; f(k);'))
+
+    def test_a_read_under_a_key_that_is_a_number_hands_nothing_off(self):
+        for source in (
+            'var c = [1, 2]; for (var k = 0; k < 2; k++) { f(c[k]); }',
+            'var c = [1, 2]; for (var k = 0; k < 2; k -= -1) { f(c[k]); }',
+            'var c = [1, 2]; for (var k = 0; k < 2; k += 1) { f(c[k]); }',
+            'var c = [1, 2], m = q % 2, n = -q; f(c[m], c[n], c[m * n]);',
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(self._followed(source))
+
+    def test_a_read_under_an_element_of_a_list_of_texts_that_is_only_read_hands_nothing_off(self):
+        self.assertTrue(self._followed('var l = [\'log\', \'warn\']; for (var i = 0; i < l.length; i++) { f(console[l[i]]); }'))
+
+    def test_a_read_under_a_key_that_may_name_a_prototype_is_handed_off(self):
+        for source in (
+            'var l = [\'__proto__\']; for (var i = 0; i < l.length; i++) { f([][l[i]]); }',
+            'var l = [\'log\']; l[0] = q; for (var i = 0; i < l.length; i++) { f([][l[i]]); }',
+            'var l = [\'log\']; l.push(q); for (var i = 0; i < l.length; i++) { f([][l[i]]); }',
+            'var l = [\'log\']; h(l); for (var i = 0; i < l.length; i++) { f([][l[i]]); }',
+            'var l = [\'log\']; f([][l[q]]);',
+            'for (var k in o) { f([][k]); }',
+            'var k = \'proto\'; k = \'__\' + k + \'__\'; f([][k]);',
+            'var k = q ? \'__proto__\' : 0; f([][k]);',
+            'var k = \'x\'; (0, eval)(s); f([][k]);',
+            'function g() { var k = \'x\'; eval(s); f([][k]); }',
+        ):
+            with self.subTest(source=source):
+                self.assertFalse(self._followed(source))
 
     def test_a_logical_assignment_hands_off_the_value_the_name_held(self):
         self.assertFalse(self._followed('var k = [].at; f(k ||= 1);'))
