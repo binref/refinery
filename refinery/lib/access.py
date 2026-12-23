@@ -403,8 +403,7 @@ def _parse_columns(
     index_count: int,
     is_v3: bool,
 ) -> list[_Column]:
-    for _ in range(real_index_count):
-        reader.skip(12 if not is_v3 else 8)
+    reader.skip(real_index_count * (12 if not is_v3 else 8))
 
     raw_columns = []
     for _ in range(column_count):
@@ -481,12 +480,8 @@ def _parse_columns(
             name = codecs.decode(reader.read(name_len), 'utf-16-le', errors='replace')
         columns.append(col._replace(name=name))
 
-    for _ in range(real_index_count):
-        reader.skip(52 if not is_v3 else 39)
-
-    for _ in range(index_count):
-        reader.skip(28 if not is_v3 else 20)
-
+    reader.skip(real_index_count * (52 if not is_v3 else 39))
+    reader.skip(index_count * (28 if not is_v3 else 20))
     return columns
 
 
@@ -919,13 +914,7 @@ class AccessDatabase:
     def _get_table_columns(self, table_obj: _TableObj):
         reader = StructReader[memoryview](table_obj.value)
         head = _parse_table_head(reader, self._is_v3)
-
-        merged = table_obj.value[head.header_end:]
-        if head.next_page:
-            extra = self._merge_tdef_pages(head.next_page)
-            merged = memoryview(bytes(merged) + bytes(extra))
-
-        col_reader = StructReader[memoryview](merged)
+        col_reader = StructReader[memoryview](self._merge_tdef_pages(table_obj, head))
         columns_list = _parse_columns(
             col_reader, head.column_count, head.real_index_count,
             head.index_count, self._is_v3)
@@ -937,22 +926,21 @@ class AccessDatabase:
 
         return column_dict, head.variable_columns, head.column_count
 
-    def _merge_tdef_pages(self, first_page_num: int) -> memoryview:
-        parts = bytearray()
-        page_data = self._table_defs.get(first_page_num * self._page_size)
-        if page_data is None:
-            return memoryview(parts)
-        reader = StructReader[memoryview](page_data)
-        next_page, header_end = _parse_tdef_header(reader)
-        parts.extend(page_data[header_end:])
+    def _merge_tdef_pages(self, table_obj: _TableObj, head: _TableHead) -> memoryview:
+        definition = table_obj.value[head.header_end:]
+        if not head.next_page:
+            return definition
+        merged = bytearray(definition)
+        visited = {table_obj.offset}
+        next_page = head.next_page
         while next_page:
-            page_data = self._table_defs.get(next_page * self._page_size)
-            if page_data is None:
+            offset = next_page * self._page_size
+            if offset in visited or (page := self._table_defs.get(offset)) is None:
                 break
-            reader = StructReader[memoryview](page_data)
-            next_page, header_end = _parse_tdef_header(reader)
-            parts.extend(page_data[header_end:])
-        return memoryview(parts)
+            visited.add(offset)
+            next_page, header_end = _parse_tdef_header(StructReader[memoryview](page))
+            merged.extend(page[header_end:])
+        return memoryview(merged)
 
     def _parse_row(
         self,
@@ -1106,26 +1094,24 @@ class AccessDatabase:
                 return None
             memo_data = result
         else:
-            rec_data = self._get_overflow_record(record_pointer)
-            if rec_data is None:
-                return None
-            next_page = struct.unpack_from('<I', rec_data, 0)[0]
-            parts = bytearray()
-            while next_page:
-                parts.extend(rec_data[4:])
-                rec_data = self._get_overflow_record(next_page)
-                if rec_data is None:
-                    break
-                next_page = struct.unpack_from('<I', rec_data, 0)[0]
-            if rec_data is not None:
-                parts.extend(rec_data[4:])
-            memo_data = memoryview(parts)
+            memo_data = self._read_lval_chain(record_pointer)
 
         if not memo_data:
             return None
         if raw:
             return bytes(memo_data)
         return _parse_type(ColumnType.TEXT, memo_data, len(memo_data), self._is_v3)
+
+    def _read_lval_chain(self, record_pointer: int) -> memoryview:
+        parts = bytearray()
+        visited: set[int] = set()
+        while record_pointer and record_pointer not in visited:
+            visited.add(record_pointer)
+            if (record := self._get_overflow_record(record_pointer)) is None:
+                break
+            record_pointer, = struct.unpack_from('<I', record, 0)
+            parts.extend(record[4:])
+        return memoryview(parts)
 
     def _get_overflow_record(self, record_pointer: int) -> memoryview | None:
         record_offset = record_pointer & 0xFF

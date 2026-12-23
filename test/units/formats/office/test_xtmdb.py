@@ -246,6 +246,58 @@ class TestAccessExtractor(TestUnitBase):
         self.assertIn('cliente', result)
         self.assertEqual(len(result['cliente']), 6)
 
+    def _extract(self, data: bytes | bytearray) -> list[tuple[str, bytes]]:
+        return [(str(chunk['path']), bytes(chunk)) for chunk in data | self.load() | []]
+
+    @staticmethod
+    def _tables(data: bytes | bytearray) -> list[tuple[str, dict[str, list]]]:
+        db = AccessDatabase(data)
+        return [(name, db.parse_table_id(table_id)) for name, table_id in db.tables]
+
+    def _patched(self, data: bytes, offset: int, value: int, replacement: int) -> bytearray:
+        patched = bytearray(data)
+        self.assertEqual(struct.unpack_from('<I', patched, offset)[0], value)
+        struct.pack_into('<I', patched, offset, replacement)
+        return patched
+
+    def test_a_one_page_table_definition_that_names_itself_as_its_next_page_reads_unchanged(self):
+        data = self.download_sample('3dd8253db12a8f799efd3daba79533df3df259db43d0daaed369335012d609a4')
+        looped = self._patched(data, 2 * 0x1000 + 4, 0, 2)
+        self.assertEqual(self._extract(looped), self._extract(data))
+
+    def test_a_table_definition_chain_that_returns_to_an_earlier_page_reads_unchanged(self):
+        data = self.download_sample('40b4fe5250ad72931a28022fcc21f10abfcab1824b1f73b0588642d3b34c6808')
+        looped = self._patched(data, 22 * 0x800 + 4, 0, 24)
+        self.assertEqual(self._tables(looped), self._tables(data))
+
+    def test_a_table_definition_whose_first_page_names_itself_reads_as_if_it_ended_there(self):
+        data = self.download_sample('40b4fe5250ad72931a28022fcc21f10abfcab1824b1f73b0588642d3b34c6808')
+        looped = self._tables(self._patched(data, 20 * 0x800 + 4, 24, 20))
+        ended = self._tables(self._patched(data, 20 * 0x800 + 4, 24, 0))
+        self.assertEqual(looped, ended)
+        self.assertEqual(dict(looped)['MSysObjects'], dict(self._tables(data))['MSysObjects'])
+
+    def test_a_memo_record_that_points_back_at_an_earlier_record_ends_the_memo_there(self):
+        data = self.download_sample('1858693a66aafdacf78a254d5c392e6165b909696d1ed953d93610f4e6be7126')
+        looped = self._patched(data, 0x2F014, 0x3000, 0x2D00)
+        text_of_three_records = (b'ABCDEFGHIJ' * 1000)[:6108]
+        expected = [
+            (path, text_of_three_records if path == 'LargeData/0/LongMemo' else chunk)
+            for path, chunk in self._extract(data)
+        ]
+        self.assertEqual(self._extract(looped), expected)
+
+    def test_an_index_count_the_table_definition_cannot_hold_leaves_the_output_unchanged(self):
+        data = self.download_sample('3dd8253db12a8f799efd3daba79533df3df259db43d0daaed369335012d609a4')
+        patched = self._patched(data, 46 * 0x1000 + 0x2F, 0, 0xFFFFFFFF)
+        self.assertEqual(self._extract(patched), self._extract(data))
+
+    def test_a_real_index_count_the_table_definition_cannot_hold_drops_only_that_table(self):
+        data = self.download_sample('3dd8253db12a8f799efd3daba79533df3df259db43d0daaed369335012d609a4')
+        patched = self._patched(data, 46 * 0x1000 + 0x33, 0, 0xFFFFFFFF)
+        expected = [(path, chunk) for path, chunk in self._extract(data) if not path.startswith('TableB/')]
+        self.assertEqual(self._extract(patched), expected)
+
 
 class TestAccessLib(unittest.TestCase):
 
